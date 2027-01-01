@@ -169,6 +169,11 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_begin", SESSION),
     ("service_changes", SESSION),
     ("service_cleared", SESSION),
+    ("service_cache_boundaries", SESSION),
+    ("service_cache_choices", SESSION),
+    ("service_cache_decisions", SESSION),
+    ("service_cache_facts", SESSION),
+    ("service_cache_turns", SESSION),
     ("service_closed_questions", SESSION),
     ("service_colocated", SESSION),
     ("service_creation_titles", SESSION),
@@ -268,6 +273,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_agents", Not),
     // How a person arranged the list.
     ("service_about_layout", Not),
+    ("service_cache_settings", Not),
     // The time of each turn of an account counts against its limit.
     ("service_direct_turns", Not),
     ("service_extension_operations", Not),
@@ -666,6 +672,8 @@ fn needed(tx: &Transaction<'_>) -> Result<BTreeMap<String, u64>> {
 /// So much is overwritten in one turn. What a session said has no limit, and
 /// whoever sends, stops or approves waits behind this.
 const STEP: i64 = 256 << 10;
+/// So at most 256 rows.
+const ROW: i64 = 1 << 10;
 
 /// Drop a piece of what no copy shows any more, and records that have nothing
 /// left to say. False when nothing is left to do.
@@ -729,8 +737,8 @@ fn trim_some(tx: &Transaction<'_>, session: &str, before: u64) -> Result<bool> {
         while size < STEP
             && let Some(row) = rows.next()?
         {
-            // A row costs something even when it says nothing.
-            size += row.get::<_, Option<i64>>(2)?.unwrap_or(0) + 256;
+            // A row costs something even when it says nothing, four tables hold it.
+            size += row.get::<_, Option<i64>>(2)?.unwrap_or(0) + ROW;
             piece.push((row.get(0)?, row.get(1)?));
         }
         if piece.is_empty() {

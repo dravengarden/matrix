@@ -2,6 +2,7 @@ import { nonEmpty, isTruthy } from "./truth.ts";
 // Project only the signed-in person's named accounts. The old quota reader
 // also asks about default accounts. This service has no default credential.
 import { cacheMetrics, identityUsage, supply } from "./observed.ts";
+import { renewalPreferences } from "./cacheRenewal.ts";
 import { record } from "../crates/service/contract.generated.ts";
 import {
   decodeSettingsSnapshot,
@@ -12,7 +13,7 @@ import {
 } from "../crates/service/account/contract.generated.ts";
 import { accountActionForPerson } from "./settings.ts";
 import { limits, refreshWindows, emptyUsage, unread } from "./quota.ts";
-import { accounts } from "./accounts.ts";
+import { accounts, paidKey } from "./accounts.ts";
 import { accountName, machineName } from "./names.ts";
 import { homes } from "./placements.ts";
 import { NO_SERVICE_ACCOUNT } from "./providerMarks.ts";
@@ -108,16 +109,13 @@ const signedOut = (raw: unknown, waiting: readonly string[], signedIn: boolean) 
   targets: waiting.map((machine) => ({ machine_id: machineName(raw, machine), state: "pending" })),
 });
 
-const paidKey = (provider: string) =>
-  ["matrix-pi-openai", "codex-deepseek", "deepseek-harness", "claude-deepseek"].includes(provider);
-
 function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
   presented.set(dataset, new Map(rows.filter(row => clearable(row) != null).map((row) => [row.label, identity(row)])));
   const defaults = Object.fromEntries(
     rows.filter((r) => r.primary).map((r) => [r.provider, id(r.label)]),
   );
-  // These Machine receipts belong to the local operator. Expose only status.
-  // The display catalog has no secret_input method, so the field stays disabled.
+  // Only the state of a key is shown, never the key. The catalog opens the
+  // field while the service accepts sign-in, and keyEntry.ts sends it once.
   const keys = rows.filter(r => paidKey(r.provider));
   return answer({
     dataset,
@@ -193,6 +191,7 @@ export async function dashboard(
   dataset: Json,
   call: Call,
 ): Promise<Response | undefined> {
+  if (path === "/api/preferences/context_rollover" && req.method === "GET") return renewalPreferences(req, raw, dataset, call);
   if (!record(raw) || !dashboardPath(path)) return undefined;
   if (path === "/api/metrics") {
     if (req.method !== "GET" || raw["settings_about"] !== true) return undefined;
@@ -225,20 +224,6 @@ export async function dashboard(
     }
     return answer(result);
   }
-  if (path === "/api/preferences/context_rollover") {
-    if (req.method !== "GET" || raw["settings_agents"] !== true) return undefined;
-    // No renewal engine or eligible providers. Keep the old editor's default
-    // token threshold inert and never acknowledge an edit as saved.
-    return answer({
-      dataset,
-      preferences: {
-        scope: "context_rollover",
-        revision: 0,
-        values: { enabled: false, min_context_tokens: 80_000, idle_minutes: {} },
-      },
-      providers: [],
-    });
-  }
   const layout = "/v1/settings/layout";
   if (path === "/api/preferences") {
     if (req.method !== "PUT") return undefined;
@@ -247,13 +232,7 @@ export async function dashboard(
       .json()
       .catch(() => undefined);
     if (!record(input)) return undefined;
-    if (input["scope"] === "context_rollover" && raw["settings_agents"] === true) {
-      const code =
-        req.headers.get("x-cowboy-dataset") === dataset["dataset_id"]
-          ? "This service does not renew prompt caches"
-          : "dataset_changed";
-      return Response.json({ error: { code } }, { status: 409 });
-    }
+    if (input["scope"] === "context_rollover") return renewalPreferences(req, raw, dataset, call);
     if (
       input["scope"] !== "about" ||
       raw["settings_layout"] !== true ||
@@ -283,7 +262,7 @@ async function providerDashboard(req:Request,path:string,raw:Json,dataset:Json,c
     if (new Set(rows.map((r) => r.label)).size !== rows.length)
       throw new Error("Ambiguous account");
     return rows.filter((r) => r.provider === "codex" || r.provider === "antigravity" ||
-      (["grok", "claude-code", "codex-deepseek", "deepseek-harness", "claude-deepseek", "matrix-pi-openai"].includes(r.provider) &&
+      ((r.provider === "grok" || r.provider === "claude-code" || paidKey(r.provider)) &&
         placed.some(a => a.scope === r.label && a.provider === r.provider)));
   };
   if (req.method === "POST" && path.endsWith("/controls")) {
@@ -373,7 +352,7 @@ async function providerDashboard(req:Request,path:string,raw:Json,dataset:Json,c
     const rows = (await snapshot("usage", call, req.signal, label)).filter(r => r.label === label);
     const data = rows.length === 1 ? rows[0]?.observed : undefined;
     if (data == null) return new Response("No worker history for this sign-in.", { status: 404 });
-    return answer(match[2] === "identity-usage" ? identityUsage(id(label), data) : cacheMetrics(label, accountName(raw, label), data, window, rows[0]?.since_ms));
+    return answer(match[2] === "identity-usage" ? identityUsage(id(label), data) : cacheMetrics(label, placed.find(a => a.scope === label)?.provider ?? "codex", accountName(raw, label), data, window, rows[0]?.since_ms));
   }
   if (quota && req.method === "POST" && (path === "/api/usage" || path.endsWith("/usage")))
     return refreshWindows(path, placed, dataset["user_id"], req.signal, call, (scope) => accountName(raw, scope), google);

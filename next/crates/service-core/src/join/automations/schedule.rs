@@ -72,8 +72,10 @@ fn stop_failing(tx: &Transaction<'_>, session: &str) -> Result<()> {
     Ok(())
 }
 
-/// One whose row makes no sense is left as it is, and the others go on.
-pub(super) fn tick(tx: &Transaction<'_>, account: &str, now: u64) -> Result<()> {
+/// One whose row makes no sense is left as it is, and the others go on. The
+/// answer names those.
+pub(super) fn tick(tx: &Transaction<'_>, account: &str, now: u64) -> Result<Vec<String>> {
+    let mut odd = Vec::new();
     let mut stmt=tx.prepare("SELECT owner,id,due,every_ms,window_ms FROM automations WHERE account=? AND state='active' AND due<=? ORDER BY due LIMIT 32")?;
     let due = stmt
         .query_map((account, now), |r| {
@@ -88,6 +90,7 @@ pub(super) fn tick(tx: &Transaction<'_>, account: &str, now: u64) -> Result<()> 
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (owner, id, at, every, window) in due {
         let Some((next, slot)) = advance(at, every, window, now) else {
+            odd.push(id);
             continue;
         };
         if let Some(slot) = slot {
@@ -98,7 +101,7 @@ pub(super) fn tick(tx: &Transaction<'_>, account: &str, now: u64) -> Result<()> 
             (next, owner, id),
         )?;
     }
-    Ok(())
+    Ok(odd)
 }
 
 // The definition can change while a worker or checkout is pending. The
@@ -205,7 +208,10 @@ impl Joined {
             });
             self.apart(&session, "automations", done);
         }
-        self.db.write_with(|tx| tick(tx, &self.scope, now))?;
+        for id in self.db.write_with(|tx| tick(tx, &self.scope, now))? {
+            let odd = Err(anyhow::anyhow!("impossible interval"));
+            self.apart::<()>(&format!("{}{id}", apart::SCHEDULE), "automations", odd);
+        }
         let queued = self.db.read_with(|tx| {
             let mut stmt = tx.prepare(
                 "SELECT owner,session FROM automation_runs

@@ -1478,6 +1478,7 @@ fn gateway_launch_pins_the_worker_cache_policy() -> Result<()> {
     for (provider, expected) in [
         ("codex-deepseek", Some(false)),
         ("deepseek-harness", Some(false)),
+        ("matrix-pi-deepseek", Some(false)),
         ("grok", None),
         ("codex", None),
     ] {
@@ -1589,6 +1590,7 @@ fn portable_key_requires_one_current_receipt() -> Result<()> {
         "matrix-pi-openai",
         "codex-deepseek",
         "deepseek-harness",
+        "matrix-pi-deepseek",
     ] {
         let root = tempfile::tempdir()?;
         let (route, _db) = provider_fixture(root.path(), provider)?;
@@ -1613,7 +1615,7 @@ fn portable_key_requires_one_current_receipt() -> Result<()> {
         let deliver = login_delivery();
         let send = |f| {
             let frame = match provider {
-                "codex-deepseek" | "deepseek-harness" => deliver(f),
+                "codex-deepseek" | "deepseek-harness" | "matrix-pi-deepseek" => deliver(f),
                 _ => serde_json::to_value(f).unwrap(),
             };
             frames.borrow_mut().push(frame);

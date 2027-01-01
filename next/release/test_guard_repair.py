@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import service
 import workers
@@ -48,7 +48,7 @@ class GuardRepair(unittest.TestCase):
                         healthy=lambda *_: ["red"],
                         local=lambda _: None,
                         when_quiet=lambda change, _: change(),
-                        counts=lambda: {},
+                        before_change=Mock(),
                     ),
                     patch.multiple(
                         service,
@@ -119,6 +119,56 @@ check_places() { echo admitted; exit 0; }
             with self.assertRaisesRegex(ValueError, "unknown"):
                 resident_probe.registrations(proc, "fallback", PROGRAM, {"/different": {}})
 
+    def test_a_setting_that_closes_the_way_back_needs_it_in_the_release_before(self):
+        name = "cache_renewal"
+        for known in (False, True):
+            for how in ("on", "live"):
+                live = dict(page="/page", plugins=[], other=1)
+                if how == "live":
+                    live[name] = False
+                state = dict(kind="service", commit="base", old="before", new="now", before="b", added=["other"])
+                stored, commands = {}, []
+
+                def remote(command, *_):
+                    commands.append(command)
+                    if "check_config" in command:
+                        self.assertIn(" before " if how == "on" else " now ", command)
+                        config = next(c for n, c in stored.items() if n in command)
+                        self.assertIs(config[name], True)
+                        self.assertEqual("other" in config, how == "live")
+                        return (0, "") if known else (2, "candidate configuration rejected")
+                    if "setting.sh" in command or "test -d" in command:
+                        raise StopIteration
+                    return 0, ""
+
+                with tempfile.TemporaryDirectory() as tmp, patch.multiple(
+                    service.page,
+                    released=lambda: state,
+                    before_change=Mock(),
+                    worker_proof=lambda *_: "",
+                    when_quiet=lambda change, _: change(),
+                ), patch.multiple(
+                    service,
+                    KEEP=Path(tmp),
+                    tested=lambda *_: None,
+                    current=lambda: "now",
+                    manifest=lambda label: dict(service="/" + label),
+                    live_config=lambda: dict(live),
+                    asked=lambda *_: "sha",
+                    remote=remote,
+                    put=lambda config, file: stored.update({file: config}),
+                ), self.subTest(how=how, known=known):
+                    (Path(tmp) / "next").mkdir()
+                    (Path(tmp) / "next/from.json").write_text(json.dumps(dict(commit="c", base="base", old="now")))
+                    with self.assertRaises(StopIteration if known else SystemExit) as end:
+                        if how == "on":
+                            service.turn_on({name: True}, 1)
+                        else:
+                            service.live("next", 1, values={name: True})
+                    self.assertTrue(any("check_config" in c for c in commands))
+                    if not known:
+                        self.assertIn("way back", str(end.exception))
+
     def test_slow_copy_precedes_rehearsal_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "new"
@@ -141,6 +191,9 @@ check_places() { echo admitted; exit 0; }
                     service.page,
                     released=lambda: dict(commit="base"),
                     counts=counts,
+                    asked=lambda _: "5000",
+                    told=dict(blocked=False).copy,
+                    log=lambda _: [],
                     worker_proof=lambda *_: clock[0],
                 ),
                 patch.multiple(

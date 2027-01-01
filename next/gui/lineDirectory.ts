@@ -188,10 +188,10 @@ export abstract class Directory extends LineState {
         ...(isTruthy(this.submissions.get(record.summary.session)?.operations.size) ? {saving:true} : {}),
         ...(this.leases != null ? editFields(record.queue?.editing) : {}),
         queue: await Promise.all(
-          inOrder(record.items.filter(queued), record).map((item) => row(item, this.service, record.summary.session)),
+          inOrder(record.items.filter(queued), record).map((item) => row(item, this.service, record.summary.session, this.titles.get(item.origin?.child ?? ""))),
         ),
         drafts: [
-          ...(await Promise.all(record.items.filter(kept).map((item) => row(item, this.service, record.summary.session)))),
+          ...(await Promise.all(record.items.filter(kept).map((item) => row(item, this.service, record.summary.session, this.titles.get(item.origin?.child ?? ""))))),
           ...explained,
         ],
       },
@@ -445,6 +445,7 @@ export abstract class Directory extends LineState {
       id,
       name: id === undefined ? undefined : machineName(this.choice, id),
       account: account === undefined ? undefined : accountOf(this.choice, account),
+      waits: summary.start.tag === "waiting" || summary.start.tag === "held" ? this.waitText(summary.start.reason) : undefined,
     };
   }
   providers(): Drawn[] {

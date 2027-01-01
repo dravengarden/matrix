@@ -45,7 +45,7 @@ async fn until<T>(host: &Process, s: &str, of: impl Fn(&Value) -> Option<T>) -> 
             "the session does not go on: {:?}",
             summary(host, s).await
         );
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 fn idle(page: &Value) -> Option<()> {
@@ -75,8 +75,17 @@ async fn commands(host: &Process, s: &str, rounds: usize) -> Result<Took> {
         let id = name("l");
         let prompt = json!({"tag":"prompt","session":s,"operation":id,"text":"talk long"});
         timed(host, &mut took, "send", &prompt).await?;
-        until(host, s, |p| idle(p).is_none().then_some(())).await?;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Until the worker said that it began.
+        let begun = Instant::now();
+        until(host, s, |p| {
+            p["items"]
+                .as_array()?
+                .iter()
+                .any(|i| i["prompt"] == id && i["state"]["tag"] == "running")
+                .then_some(())
+        })
+        .await?;
+        took.push(("begin", begun.elapsed().as_secs_f64() * 1000.0));
         let stop = json!({"tag":"stop","session":s,"operation":name("s"),"prompt":id});
         timed(host, &mut took, "stop", &stop).await?;
         // A prompt that comes while it still ends is a supplement to it.

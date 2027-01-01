@@ -45,6 +45,7 @@ impl Binding {
                     | "matrix-pi-openai"
                     | "codex-deepseek"
                     | "deepseek-harness"
+                    | "matrix-pi-deepseek"
                     | "claude-deepseek"
             ) {
                 "api-key"

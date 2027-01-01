@@ -127,7 +127,8 @@ impl Joined {
         if state["cursor"]["phase"] != "ready" || state["cursor"]["queue"] != json!([]) {
             return Ok(false);
         }
-        self.db.write_with(|tx|{
+        let mut mark = None;
+        let done = self.db.write_with(|tx|{
                 let Some(policy)=self.auto_policy(tx,s,&reg)?.filter(|p|p.enabled) else{return Ok(false)};
                 let Some(plan)=self.update_plan(tx,s,&reg)?.filter(|p|!p.scheduled) else{return Ok(false)};
                 if Self::check_revision(tx,s,rev).is_err() || self.check_rest(tx,s,&state["cursor"]).is_err(){return Ok(false)}
@@ -137,8 +138,10 @@ impl Joined {
                   DO UPDATE SET session=excluded.session,epoch=excluded.epoch,until_ms=excluded.until_ms WHERE until_ms<=?",
                   (machine,target,s,plan.epoch,now.saturating_add(86400000),now))?==0{return Ok(false)}
                 tx.execute("INSERT INTO service_provider_updates VALUES(?,?,?,?,?,?,1)",(s,plan.epoch,&op,&by,&plan.source,target))?;
-                self.begin_update(tx,s,&state,&plan,&op,&by)?;
+                mark = Some(self.begin_update(tx,s,&state,&plan,(&op,&by),true)?);
                 Ok(true)
-            })
+            })?;
+        self.show_update(s, mark);
+        Ok(done)
     }
 }

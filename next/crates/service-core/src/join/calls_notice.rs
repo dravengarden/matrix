@@ -2,6 +2,7 @@
 //! in its own intake transaction, including when the response is lost.
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
+use std::collections::BTreeSet;
 
 /// The two tables whose rows can owe a session a notice, with the same columns.
 const OWERS: [&str; 2] = ["agent_calls", "agent_watches"];
@@ -25,14 +26,32 @@ fn mark(tx: &Transaction<'_>, id: &str, parent: &str, from: &str, to: &str) -> R
 }
 
 fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
-    let result = match state {
-        "unclear" => "unclear, a person must look",
-        "needs_person" => "a person must look",
-        other => other,
+    let cause = calls::unstarted(tx, id)?.filter(|_| state == "stopped");
+    let state = if cause.is_some() { "failed" } else { state };
+    let result = match (state, cause) {
+        (_, Some(why)) => format!(
+            "failed, error {}: {} and its prompt was not sent",
+            why.code, why.text
+        ),
+        ("unclear", _) => "unclear, a person must look".into(),
+        ("needs_person", _) => "a person must look".into(),
+        (other, _) => other.into(),
     };
+    // The title the caller gave it, as in the old notice. Never words of its task.
+    let title: String = tx
+        .query_row(
+            "SELECT title FROM agent_calls c JOIN service_creation_titles t ON t.session=c.child
+             JOIN service_activity a ON a.session=c.child WHERE call=? AND title<>''",
+            [id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .map_or_else(String::new, |t| {
+            format!(" ({})", t.replace(['\n', '\r'], " "))
+        });
     let notice = |key: &str| {
         format!(
-            "Call {id} ended: {result}. Read it with matrix_execute, action calls.result and arguments {{\"{key}\":\"{id}\"}}."
+            "Call {id}{title} ended: {result}. Read it with matrix_execute, action calls.result and arguments {{\"{key}\":\"{id}\"}}."
         )
     };
     // The native result reader is also responsible for delivery of an image.
@@ -47,6 +66,31 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
         tx.execute(
             "UPDATE agent_calls SET state=? WHERE call=? AND state IN ('unclear','needs_person')",
             (state, id),
+        )?;
+    }
+    // Its result is stored, so the worker of the child gives its place back at
+    // once. The dispatcher ends it once it is idle, also one whose start left
+    // while the prompt was taken back. A newer prompt takes this back, and after one that came before the end the usual idle time counts.
+    if changed == 1 && matches!(state, "finished" | "failed" | "stopped") {
+        // The stop of this call is a newer command of the child too.
+        let stop = tx
+            .query_row(
+                "SELECT caller,cancel_operation FROM agent_calls WHERE call=? AND cancel_operation IS NOT NULL",
+                [id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .map(|(caller, op)| calls::call_id(&caller, &op))
+            .transpose()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO service_rest
+             SELECT session,epoch FROM service_runs JOIN agent_calls ON child=session
+             WHERE call=?1 AND exited=0 AND NOT EXISTS(
+                SELECT 1 FROM service_ops o JOIN service_ops own
+                ON own.session=child AND own.id='command:'||prompt
+                WHERE o.session=child AND o.rowid>own.rowid AND o.id GLOB 'command:*'
+                AND o.id IS NOT 'command:'||?2)",
+            (id, stop),
         )?;
     }
     Ok(())
@@ -143,6 +187,43 @@ impl Notice {
             "notice changed"
         );
         Ok(())
+    }
+}
+
+/// As in the old system: a call that cannot start fails instead of waiting for
+/// ever. What `Launches` names does not count.
+const LAUNCH_LIMIT_MS: u64 = 10 * 60_000;
+
+/// Until when the open calls waited for something that has its own end: a hold
+/// of the account, the crash brake, a place or the next permitted start. The
+/// ten minutes count from there, or from the creation of the call.
+///
+/// Only in memory, as in the old system. After a restart nobody knows what a
+/// call waited for, so its time counts from when the Machine is back, or from
+/// the restart if it does not come back.
+#[derive(Default)]
+pub(super) struct Launches {
+    since: Option<u64>,
+    met: bool,
+    until: BTreeMap<String, u64>,
+}
+impl Launches {
+    /// Every look, also without an open call. Returns the first one.
+    fn look(&mut self, online: bool, now: u64) -> u64 {
+        self.met |= online;
+        *self.since.get_or_insert(now)
+    }
+    fn late(&mut self, call: &str, created: u64, free: bool, online: bool, now: u64) -> bool {
+        let since = self.look(online, now);
+        let unknown = created < since
+            && (!self.met || now == since)
+            && now.saturating_sub(since) < LAUNCH_LIMIT_MS;
+        if free || unknown {
+            self.until.insert(call.into(), now);
+            return false;
+        }
+        let from = self.until.get(call).map_or(created, |at| created.max(*at));
+        now.saturating_sub(from) > LAUNCH_LIMIT_MS
     }
 }
 
@@ -265,22 +346,28 @@ fn available(tx: &Transaction<'_>, parent: &str) -> Result<bool> {
     }))
 }
 
+/// What a notice is about, of a call or of a watched message. It is read from
+/// the stored operation, which stays when the call or the other session goes.
 pub(super) fn origin(tx: &Transaction<'_>, parent: &str, op: &str) -> Result<Option<CallOrigin>> {
     let Some(id) = op.strip_prefix("notice:") else {
         return Ok(None);
     };
-    Ok(tx
+    let by: Option<Vec<u8>> = tx
         .query_row(
-            "SELECT call,child FROM agent_calls WHERE caller=? AND call=? AND notice='queued'",
-            (parent, id),
-            |r| {
-                Ok(CallOrigin {
-                    call: r.get(0)?,
-                    child: r.get(1)?,
-                })
-            },
+            "SELECT principal FROM service_ops WHERE session=? AND id=?",
+            (parent, command(op)),
+            |r| r.get(0),
         )
-        .optional()?)
+        .optional()?;
+    Ok(
+        match by.as_deref().map(serde_json::from_slice).transpose()? {
+            Some(Principal::Agent(child)) => Some(CallOrigin {
+                call: id.into(),
+                child,
+            }),
+            _ => None,
+        },
+    )
 }
 
 impl Joined {
@@ -618,6 +705,16 @@ impl Joined {
         if matches!(status, ledger::Status::Possible(_)) {
             return Ok(None);
         }
+        // Nothing of it can be sent any more, whatever its start does.
+        if self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_dropped WHERE session=? AND id=?)",
+                (child, command(prompt)),
+                |r| r.get(0),
+            )?)
+        })? {
+            return Ok(Some("stopped"));
+        }
         let reg = self.registration(child)?;
         let summary = self.summary(child, &reg)?;
         if let Start::Unknown(ref u) = summary.start {
@@ -641,31 +738,12 @@ impl Joined {
         {
             return Ok(Some("failed"));
         }
-        if self.db.read_with(|tx| {
-            Ok(tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM service_dropped WHERE session=? AND id=?)",
-                (child, command(prompt)),
-                |r| r.get(0),
-            )?)
-        })? {
-            return Ok(Some("stopped"));
-        }
         if matches!((self.gate)(child), StartGate::AccountHold) {
-            let manual = self.db.read_with(|tx| {
-                let bytes: Option<Vec<u8>> = tx
-                    .query_row(
-                        "SELECT state FROM snapshots WHERE scope=?",
-                        [&self.account_scope()],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let Some(bytes) = bytes else { return Ok(true) };
-                let state = account_authority::State::read(&bytes).map_err(anyhow::Error::msg)?;
-                Ok(state
-                    .holds
+            let manual = self.account_holds()?.is_none_or(|holds| {
+                holds
                     .iter()
-                    .any(|h| h.lift != account_authority::Lift::Time))
-            })?;
+                    .any(|h| h.lift != account_authority::Lift::Time)
+            });
             if manual {
                 return Ok(Some("needs_person"));
             }
@@ -679,10 +757,122 @@ impl Joined {
         .then_some("needs_person"))
     }
 
+    /// The only prompt of this child was taken back before its worker started.
+    /// The start stays for a later message, and until then takes no place.
+    pub(super) fn call_withdrawn(&self, session: &str) -> Result<bool> {
+        let dropped = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_calls JOIN service_dropped
+                 ON session=child AND id='command:'||prompt WHERE child=?)",
+                [session],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })?;
+        Ok(dropped && {
+            let c = &self.latest(session)?.1["cursor"];
+            c["current"].is_null() && c["queue"] == json!([])
+        })
+    }
+
+    /// Known only where a host serves the line.
+    pub(super) fn offline(&self) -> bool {
+        self.line.get().is_some_and(|line| !line())
+    }
+
+    /// The account of this child refused its sign-in. Only a new one helps.
+    fn sign_in_refused(&self) -> Result<bool> {
+        Ok(self.account_holds()?.is_some_and(|holds| {
+            holds
+                .iter()
+                .any(|h| h.lift == account_authority::Lift::Login)
+        }))
+    }
+
+    /// `None`: nothing of the account is stored.
+    fn account_holds(&self) -> Result<Option<Vec<account_authority::Hold>>> {
+        self.db.read_with(|tx| {
+            let bytes: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT state FROM snapshots WHERE scope=?",
+                    [&self.account_scope()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            bytes
+                .map(|bytes| {
+                    account_authority::State::read(&bytes)
+                        .map(|state| state.holds)
+                        .map_err(anyhow::Error::msg)
+                })
+                .transpose()
+        })
+    }
+
+    /// Why this call fails now, with nothing of it sent and its start not sent
+    /// either. A lost sign-in fails at once. A place or a permitted start comes
+    /// some day, so waiting for one never does.
+    fn unstarted(
+        &self,
+        call: &str,
+        child: &str,
+        prompt: &str,
+        now: u64,
+    ) -> Result<Option<&'static calls::Unstarted>> {
+        let (created, unsent): (u64, bool) = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT created_ms,cancel_operation IS NULL AND EXISTS(SELECT 1 FROM service_ops
+                 WHERE session=?2 AND id=?3 AND attempt IS NULL) AND NOT EXISTS(
+                 SELECT 1 FROM service_dropped WHERE session=?2 AND id=?3)
+                 FROM agent_calls WHERE call=?1",
+                (call, child, command(prompt)),
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })?;
+        if !unsent {
+            return Ok(None);
+        }
+        let gate = (self.gate)(child);
+        let signed_out = match gate {
+            StartGate::LoginLost => true,
+            StartGate::AccountHold => self.sign_in_refused()?,
+            _ => false,
+        };
+        let cause = if signed_out {
+            &calls::SIGNED_OUT
+        } else {
+            let free = matches!(
+                gate,
+                StartGate::AccountHold
+                    | StartGate::CrashUntil(_)
+                    | StartGate::Brake
+                    | StartGate::Spacing
+            ) || self.runtime.lock().unwrap().waiting.contains_key(child);
+            let online = !self.offline();
+            if !self
+                .launches
+                .lock()
+                .unwrap()
+                .late(call, created, free, online, now)
+            {
+                return Ok(None);
+            }
+            &calls::LATE
+        };
+        let start = self.summary(child, &self.registration(child)?)?.start;
+        let waits = match start {
+            Start::Pending(_) | Start::Held(_) => true,
+            Start::Starting(s) => self.db.attempt(&s.attempt_id)?.is_none(),
+            _ => false,
+        };
+        Ok(waits.then_some(cause))
+    }
+
     pub(super) async fn call_notices(&self, now: u64) -> Result<()> {
         self.settle_watches(now)?;
+        self.launches.lock().unwrap().look(!self.offline(), now);
         // One account sweep handles its own children, then its own parents.
         let mut after = 0u64;
+        let mut open = BTreeSet::new();
         loop {
             let rows=self.db.read_with(|tx|{
                 let mut stmt=tx.prepare("SELECT rowid,call,child,prompt FROM agent_calls WHERE account=? AND state='open' AND rowid>? ORDER BY rowid LIMIT 32")?;
@@ -693,6 +883,11 @@ impl Joined {
             }
             for (pos, id, child, prompt) in rows {
                 after = pos;
+                open.insert(id.clone());
+                if let Ok(Some(cause)) = self.unstarted(&id, &child, &prompt, now) {
+                    // A refusal leaves it open for the next sweep.
+                    let _ = self.expire_call(&id, cause).await;
+                }
                 if let Ok(Some(state)) = self.resting(&id, &child, &prompt, now) {
                     let done = self.db.write_with(|tx| rest(tx, &id, state, now));
                     if self.apart(&child, "notices", done).is_some() {
@@ -701,6 +896,11 @@ impl Joined {
                 }
             }
         }
+        self.launches
+            .lock()
+            .unwrap()
+            .until
+            .retain(|call, _| open.contains(call));
         let before = {
             let mut rt = self.runtime.lock().unwrap();
             rt.notice.clear();
@@ -915,7 +1115,13 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
     let mut db = rusqlite::Connection::open_in_memory()?;
     let tx = db.transaction()?;
     tx.execute_batch(
-        "CREATE TABLE agent_calls(call,input_digest,state,ended_ms,notice_text,notice);",
+        "CREATE TABLE agent_calls(call,input_digest,state,ended_ms,notice_text,notice,
+            caller,child,prompt,cancel_operation);
+         CREATE TABLE service_runs(session,epoch,exited);
+         CREATE TABLE service_ops(session,id);
+         CREATE TABLE service_rest(session PRIMARY KEY,epoch);
+         CREATE TABLE service_creation_titles(session); CREATE TABLE service_activity(session,title);
+         INSERT INTO service_creation_titles VALUES('named'); INSERT INTO service_activity VALUES('named','A (b)\nc'),('task','private words');",
     )?;
     for (tag, want) in [
         ("silent:analysis:abc", "dropped"),
@@ -925,8 +1131,8 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
         ("abcdef", "owed"),
     ] {
         tx.execute(
-            "INSERT INTO agent_calls VALUES(?1,?1,'open',NULL,NULL,'none')",
-            [tag],
+            "INSERT INTO agent_calls(call,input_digest,state,notice,child) VALUES(?1,?1,'open','none',?2)",
+            (tag, if tag == "abcdef" { "named" } else { "task" }),
         )?;
         rest(&tx, tag, "finished", 1)?;
         rest(&tx, tag, "finished", 2)?;
@@ -935,6 +1141,11 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
             [tag],
             |r| r.get(0),
         )?;
+        let name = if tag == "abcdef" { " (A (b) c)" } else { "" };
+        assert!(
+            text.starts_with(&format!("Call {tag}{name} ended: finished. ")),
+            "{text}"
+        );
         let arguments = text
             .split_once(" and arguments ")
             .unwrap()
@@ -960,4 +1171,33 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn launches_count_ten_minutes_after_the_last_wait() {
+    const MIN: u64 = 60_000;
+    let mut l = Launches::default();
+    l.look(true, 0);
+    // Nothing held it: from its creation.
+    assert!(!l.late("a", MIN, false, true, 11 * MIN));
+    assert!(l.late("a", MIN, false, true, 11 * MIN + 1));
+    // A place: from the end of the wait, each time anew.
+    for end in [30 * MIN, 90 * MIN] {
+        assert!(!l.late("b", MIN, true, true, end));
+        assert!(!l.late("b", MIN, false, true, end + 10 * MIN));
+        assert!(l.late("b", MIN, false, true, end + 10 * MIN + 1));
+    }
+    // After a restart: from when the Machine is back.
+    let mut l = Launches::default();
+    l.look(false, 100 * MIN);
+    assert!(!l.late("b", MIN, false, false, 104 * MIN));
+    assert!(!l.late("b", MIN, false, true, 105 * MIN));
+    assert!(!l.late("b", MIN, false, true, 114 * MIN));
+    assert!(l.late("b", MIN, false, true, 114 * MIN + 1));
+    // From the restart if it does not come back.
+    let mut l = Launches::default();
+    l.look(false, 100 * MIN);
+    assert!(!l.late("b", MIN, false, false, 109 * MIN));
+    assert!(l.late("b", MIN, false, false, 120 * MIN));
 }
