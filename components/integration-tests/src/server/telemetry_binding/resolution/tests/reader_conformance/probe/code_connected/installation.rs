@@ -6,11 +6,6 @@ pub(super) async fn run(pair: &Pair<'_>, request: &Value) -> Result<(), Failure>
     let endpoint = format!("/api/machines/{MACHINE}/plugins/zed");
     let history = format!("{endpoint}/installation-operations");
     let before = pair.http.get(&history).await?;
-    eprintln!(
-        "Code installation history: enabled={}, empty={}",
-        before["admission_enabled"] == true,
-        before["operations"] == json!([])
-    );
     check(before["admission_enabled"] == true && before["operations"] == json!([]))?;
     let anonymous = Http::secured(pair.address)?;
     let denied = anonymous

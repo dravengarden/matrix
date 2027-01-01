@@ -99,8 +99,8 @@ pub struct ServeArgs {
     )]
     pub product_auth_enabled: bool,
 
-    /// Protected Cardea profile. Defaults to legacy. Only an explicit protocol
-    /// of "v4" in this host file selects Principal X and disables legacy flows.
+    /// Protected Cardea profile. Explicit "v4" or "v1" selects the Principal
+    /// for sign-in and approvals. Unversioned legacy documents stay legacy.
     #[arg(long, env = crate::config::compat::env_name("MATRIX_CARDEA_OIDC_CONFIG", "COWBOY_CARDEA_OIDC_CONFIG"))]
     pub cardea_oidc_config: Option<PathBuf>,
 

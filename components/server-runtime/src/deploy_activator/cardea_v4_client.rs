@@ -89,7 +89,26 @@ impl CardeaV4DeployConsumeClient {
 }
 
 impl DeployConsumeClient for CardeaV4DeployConsumeClient {
-    fn consume(&mut self, c: &Consumption) -> AuthorizationResult<ConsumptionConfirmation> {
+    fn preflight_consume(&self) -> Result<(), DeployApprovalError> {
+        let profile = self
+            .provider
+            .v4()
+            .ok_or(DeployApprovalError::InvalidRequest)?;
+        tokio::runtime::Handle::current()
+            .block_on(profile.preflight_deploy())
+            .map_err(|error| {
+                // The error chain can include details from the remote response.
+                let reason = if error.is::<reqwest::Error>() {
+                    "jwks_transport_failed"
+                } else {
+                    "jwks_check_failed"
+                };
+                tracing::warn!(reason, "Cardea deployment preflight failed");
+                DeployApprovalError::PersistenceFailed
+            })
+    }
+
+    fn consume(&self, c: &Consumption) -> AuthorizationResult<ConsumptionConfirmation> {
         self.execute(c, ConsumeStep::Consume)
     }
 

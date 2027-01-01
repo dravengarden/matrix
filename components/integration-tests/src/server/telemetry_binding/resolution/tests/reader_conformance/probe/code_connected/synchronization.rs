@@ -50,12 +50,6 @@ fn change_content(root: &Path) -> Result<(), Failure> {
 }
 
 fn snapshot(value: &Value, resource: &str, state: &str) -> Result<String, Failure> {
-    eprintln!(
-        "Code synchronization observation: expected={state}, actual={:?}, reason={:?}, pending={:?}",
-        value["state"]["kind"].as_str(),
-        value["state"]["reason"].as_str(),
-        value["pending"].as_bool(),
-    );
     let id = value["operationId"]
         .as_str()
         .ok_or(Failure::WrongObservation)?;
@@ -189,9 +183,14 @@ pub(super) async fn finish(
     let gate = pair.proxy.hold("codeSyncApply")?;
     exercise::cancel(pair, &gate, Method::PUT, &endpoint(&operation), json!({})).await?;
     fenced(pair, &resource).await?;
+    let started = std::time::Instant::now();
     gate.discard();
     *stage = "synchronization_lost_apply_reply";
     let unknown = settled(pair, &operation, Method::PUT).await?;
+    eprintln!(
+        "stage=synchronization_lost_apply_reply elapsed_ms={}",
+        started.elapsed().as_millis()
+    );
     snapshot(&unknown, &resource, "unknown")?;
     fenced(pair, &resource).await?;
     check(pair.proxy.counts()?.commands.get("codeSyncApply") == Some(&1))?;

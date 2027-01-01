@@ -104,7 +104,10 @@ def graph(text):
     for block in text.split("[[package]]")[1:]:
         head, _, deps = block.strip().partition("dependencies = [")
         name, version = re.match(r'name = "([^"]+)"\nversion = "([^"]+)"', head).groups()
-        key = (name, version)
+        # Two cardea-core revisions share a name and version. Cargo qualifies
+        # those edges with the source URL, omitting the resolved commit fragment.
+        source = re.search(r'(?m)^source = "([^"#]+)', head)
+        key = (name, version, f"({source.group(1)})" if source else "")
         if key in units:
             raise ValueError("ambiguous package source")
         units[key] = (head.strip(), re.findall(r'(?m)^ "([^"]+)",$', deps))

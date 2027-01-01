@@ -32,10 +32,7 @@ const DEPLOY_PATH: &str = "/v1/home/packs/deploy";
 
 struct OfflineDeploy;
 impl DeployConsumeClient for OfflineDeploy {
-    fn consume(
-        &mut self,
-        _: &Consumption,
-    ) -> cardea_authorization::Result<ConsumptionConfirmation> {
+    fn consume(&self, _: &Consumption) -> cardea_authorization::Result<ConsumptionConfirmation> {
         panic!("unexpected consume")
     }
     fn reconcile(&self, _: &Consumption) -> cardea_authorization::Result<ConsumptionConfirmation> {

@@ -313,7 +313,42 @@ fallback. Deploy Web and Controller together; an existing unbound browser
 session must log in again to register its local key. The login gate remains
 provider-independent.
 
-Cardea is independently optional. The provider file uses schema
+### Switching Cardea Principal profiles
+
+The Controller reads one protected JSON file at startup, selected by
+`--cardea-oidc-config` or `MATRIX_CARDEA_OIDC_CONFIG`. This is separate from
+the authentication method list and the Service TOML. Keep the existing
+`protocol: "v4"` profile selected when installing the dual-mode Controller.
+The explicit protocol selects both sign-in and approvals. The browser's
+`v4_begin` and `v4_confirm` messages and the owner review page stay the same.
+
+1. Check Cardea's v1 metadata and the Principal's grants. Stage a separate
+   profile and secret outside Git and the Nix store. Both must be regular
+   files readable by the service alone (for example mode 0600). Set
+   `client_private_key_file` to the absolute path of the new Ed25519 seed,
+   exactly 32 bytes encoded as 43 unpadded base64url characters without a
+   trailing newline. Use Cardea's key ID for `kid`.
+2. Set `protocol` to `v1`, `origin` to `https://cardea.stormbird.xyz`,
+   `issuer` to `https://cardea.stormbird.xyz/oidc/v1` and `redirect_uri` to
+   `https://matrix.stormbird.xyz/api/auth/providers/cardea/callback`.
+   Use the registered Principal ID as `client_id`. Check `subject`, `account`,
+   optional `admin_account`, `action_audience` and optional `environment`.
+   Pin the Ed25519 receipt signing JWK as `receipt_jwk`. Omit v4's
+   `public_key`, `identity_audience`, `id_jwks`, `access_jwks` and `receipt_jwks`.
+3. Finish pending approvals and sign-ins. Rotate on v4 with proofs from
+   both keys, then poll on v1 with the proposed key. After approval use the
+   returned `account_epoch`, `key_generation` and `capability_generation`.
+   Run `matrix cardea check --config /absolute/path/to/profile` offline as
+   the service user. Select the validated profile and restart only the
+   Controller. Verify a fresh login and approval. Sessions from the other
+   issuer cannot authorize requests. No database migration is needed.
+4. Before approval, keep v4 selected and track the outstanding rotation.
+   After approval the former key is retired. To return, rotate on v1 to a
+   fresh hybrid key and poll on v4. Update the v4 profile with its new seed,
+   public key, ID, generations and current hybrid pins. Validate, select it,
+   restart the Controller and verify fresh sign-in and approval again.
+
+The separate legacy provider file uses schema
 `dravengarden.cowboy.cardea-oidc/v1` and pins `issuer`, `client_id`,
 `client_key_id`, `client_private_key_file`, `id_token_key_id`,
 `id_token_public_key_jwk`, `subject`, `account`, optional `admin_account`, and
