@@ -282,8 +282,33 @@ fn tail_bytes(
     answers: bool,
     hint: Option<&str>,
     runs: bool,
+    complete: bool,
 ) -> Result<Vec<u8>> {
-    let mut page = transcript_page(tx, q, answers)?;
+    // A 32-event phone opening can accept up to 64 when that completes
+    // the exchange cheaply. Never change the overlap used by a saved tail.
+    let wide = complete
+        && runs
+        && hint.is_none()
+        && q.limit == Some(32)
+        && q.before.is_none()
+        && q.after.is_none();
+    let mut page = if wide {
+        transcript_page(
+            tx,
+            &TranscriptAsk {
+                session: q.session.clone(),
+                before: None,
+                after: None,
+                limit: Some(64),
+            },
+            answers,
+        )?
+    } else {
+        transcript_page(tx, q, answers)?
+    };
+    if wide && let Some(bytes) = complete_opening(&mut page) {
+        return Ok(bytes);
+    }
     if q.after.is_none() {
         align_reply(&mut page);
     }
@@ -335,6 +360,26 @@ fn tail_bytes(
         return Ok(bytes);
     }
     Ok(serde_json::to_vec(&page)?)
+}
+
+fn complete_opening(page: &mut Transcript) -> Option<Vec<u8>> {
+    align_reply(page);
+    if page.events.len() <= 32 {
+        return None;
+    }
+    // Longer single answers, tools and expensive pages keep the original
+    // phone budget. The next cursor still names the first returned event.
+    if let Some(first) = page.events.first()
+        && first.frame.len() <= 4096
+        && let Ok(raw) = serde_json::from_str::<Value>(&first.frame)
+        && raw["frame"]["event"]["update"]["sessionUpdate"] == "user_message_chunk"
+        && let Some(bytes) = text_runs(page)
+        && bytes.len() <= 12 * 1024
+    {
+        return Some(bytes);
+    }
+    page.events.drain(..page.events.len() - 32);
+    None
 }
 
 // Factor out only the identical framing of consecutive plain text chunks.
@@ -471,7 +516,10 @@ impl Joined {
             self.check_read(identity.as_deref(), &q.session)?;
             let hint = headers.get("matrix-tail").and_then(|v| v.to_str().ok());
             let runs = crate::http::reads(&headers, "text_runs");
-            self.read_open(&q.session, |tx| tail_bytes(tx, &q, answers, hint, runs))
+            let complete = crate::http::reads(&headers, "complete64");
+            self.read_open(&q.session, |tx| {
+                tail_bytes(tx, &q, answers, hint, runs, complete)
+            })
         }))
         .await;
         match result {

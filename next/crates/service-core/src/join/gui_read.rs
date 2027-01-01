@@ -1260,3 +1260,36 @@ async fn reply_boundary_text_runs_keep_exact_frame_bytes() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn reply_boundary_complete_small_opening_only_by_agreement() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    history(&s, 1, 80, |i| {
+        if i == 24 {
+            chunk("user_message_chunk", "q", "dance")
+        } else {
+            chunk("agent_message_chunk", "a", "word ")
+        }
+    })
+    .await?;
+    let body = json!({"session":"n-0","limit":32});
+    assert_eq!(page(&s, body.clone()).await.events.len(), 32);
+    for (reads, position) in [("text_runs", 49), ("text_runs,complete64", 24)] {
+        let req = HttpRequest::post("/v1/transcript")
+            .header("matrix-reads", reads)
+            .body(Body::from(body.to_string()))?;
+        let res = s
+            .clone()
+            .read_routes()
+            .layer(Extension(Caller::Person {
+                subject: "reader".into(),
+            }))
+            .oneshot(req)
+            .await?;
+        let bytes = to_bytes(res.into_body(), 1 << 20).await?;
+        let packed: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(packed["pieces"][0]["position"], position);
+        assert!(bytes.len() < 12 * 1024);
+    }
+    Ok(())
+}
