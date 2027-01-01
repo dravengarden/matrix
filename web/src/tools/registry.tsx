@@ -356,7 +356,7 @@ const mcpTool: Renderer = (ctx) => {
         >
           {widget.primary === "code" || widget.primary === "function"
             ? <CodeView code={primary} lang={widget.language ?? "typescript"} maxHeight={260} touchWrap hideCopy />
-            : <Collapsible maxHeight={200}><Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontFamily: ["id", "operation", "action"].includes(widget.primary) ? "ui-monospace, monospace" : "inherit" }}>{primary}</Typography></Collapsible>}
+            : <Collapsible maxHeight={200}><Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontFamily: ["id", "operation", "action"].includes(widget.primary) ? "ui-monospace, SFMono-Regular, monospace" : "inherit" }}>{primary}</Typography></Collapsible>}
         </Labeled>
       )}
       {Object.keys(args).length > 0 && (

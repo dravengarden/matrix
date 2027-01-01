@@ -59,6 +59,12 @@ EDIT = ("(state?.count ?? 0) + 1", "1 + (state?.count ?? 0)")
 ACTOR_RUNS = ("first", "again", "edited")
 # Each check gets the DevTools endpoint and an absolute directory for its screenshots.
 CHECKS = {"switcher": "tools/cdp-switcher-acceptance.ts", "palette": "tools/cdp-palette-acceptance.ts"}
+CHROME = ()
+# tools/mac-fonts-check sends a built page and this one check instead of the checkout. It compares
+# system fonts, which Chrome asks for in the size of the real screen.
+FONTS_PAGE = ROOT / "web/mac-fonts-page"
+if FONTS_PAGE.is_dir():
+    CHECKS, CHROME = {"fonts": "tools/mac-fonts-acceptance.ts"}, ("--force-device-scale-factor=2",)
 
 
 class OutOfTime(Exception):
@@ -134,7 +140,7 @@ class Gate:
                     [
                         binary, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={profile}",
                         "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
-                        "--disable-background-networking", "--disable-component-update", "about:blank",
+                        "--disable-background-networking", "--disable-component-update", *CHROME, "about:blank",
                     ],
                     stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
                 )
@@ -155,9 +161,10 @@ class Gate:
         env = self.environment()
         self.step = "packages"
         begun = time.monotonic()
-        code, _ = self.run(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], env, "packages.log")
-        if code:
-            raise RuntimeError("bun install failed")
+        if not FONTS_PAGE.is_dir():
+            code, _ = self.run(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], env, "packages.log")
+            if code:
+                raise RuntimeError("bun install failed")
         report["build_ms"] = int((time.monotonic() - begun) * 1000)
         shots = self.out / "screenshots"
         shots.mkdir(exist_ok=True)
