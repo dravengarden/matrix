@@ -70,6 +70,46 @@ test("one revision-bound save, no writes for unsupported features", async () => 
   ]);
 });
 
+test("memory from the service configuration is no choice of the person", async () => {
+  const path = "/api/agent-tools/codex";
+  const on = { provider: "codex", revision: 0, memory_tools: true, memory_recall: true };
+  const list = (policy: object, origin?: object) => ({
+    settings_agents: true,
+    session_memory: true,
+    agent_catalog: { enabled: true, open: 2, policies: [policy] },
+    ...(origin !== undefined ? { memory_configured: { codex: origin } } : {}),
+  });
+  const first = (raw: unknown) => readObject(JSON.stringify(agentTools(raw)))["agents"];
+  const both = { tools: true, recall: true };
+  expect(first(list(on, both))).toMatchObject([
+    { customized: false, memory_configured: both, settings: { memory: both } },
+  ]);
+  expect(first(list(on))).toMatchObject([{ customized: true }]);
+  let state: unknown = list(on, both);
+  const reply = await agentRequest(
+    new Request("https://example.test" + path, {
+      method: "PUT",
+      body: JSON.stringify({ settings: { ...settings, memory: { tools: false, recall: true } } }),
+    }),
+    path,
+    state,
+    async (url, init) =>
+      url === "/v1/projects"
+        ? Response.json(list(on, { tools: false, recall: true }))
+        : Response.json({ ...readObject(init.body), revision: 1 }),
+    (next) => {
+      state = next;
+    },
+  );
+  const now = {
+    customized: true,
+    memory_configured: { tools: false, recall: true },
+    settings: { memory: { tools: false, recall: true } },
+  };
+  expect(await reply?.json()).toMatchObject(now);
+  expect(first(state)).toMatchObject([now]);
+});
+
 test("a fixed Agent rejects edits locally and leaves placement to the form", async () => {
   const send = async () => {
     throw new Error("unexpected call");

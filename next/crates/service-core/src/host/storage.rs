@@ -617,6 +617,7 @@ fn choices(
     let routing = cfg.review_routing;
     let agent_profiles = cfg.agent_profiles && !db.needs_review();
     let agent_settings = agents::settings(cfg, routes);
+    let standing = cfg.memory_defaults();
     let live = cfg.everyday.clone();
     if cfg.tools_enabled() {
         list["session_tools"] = json!(true);
@@ -943,8 +944,14 @@ fn choices(
                     }
                     list["settings_agents"] = json!(true);
                     list["agent_catalog"] = settings
-                        .catalog(&live, &db, &subject)
+                        .catalog(&live, &standing, &db, &subject)
                         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                    let origin = settings
+                        .memory_origin(&standing, &db, &subject)
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                    if !origin.is_empty() {
+                        list["memory_configured"] = json!(origin);
+                    }
                 }
                 Ok(Json(list))
             },
@@ -1021,6 +1028,7 @@ pub(super) fn connect(
     let mut routes = std::collections::BTreeMap::new();
     let notices = join::order::Notices::new();
     let mut members = std::collections::BTreeMap::new();
+    let memory_defaults = Arc::new(cfg.memory_defaults());
     // Worker and code connections must share one router, including on a
     // Machine with no local account routes.
     let mut execution = None;
@@ -1183,6 +1191,7 @@ pub(super) fn connect(
         }
         if cfg.session_memory {
             service.memory = Some(Arc::default());
+            service.memory_defaults = memory_defaults.clone();
         }
         if cfg.settings_automations && cfg.access_modes && provider == "codex" {
             service.automation_account = account
@@ -1233,6 +1242,7 @@ pub(super) fn connect(
         .with_modes(cfg.access_modes)
         .with_offers(cfg.offers())
         .directory(members);
+    service.memory_defaults = memory_defaults;
     if !db.needs_review()
         && !db.read_with(|tx| {
             Ok(tx.query_row(

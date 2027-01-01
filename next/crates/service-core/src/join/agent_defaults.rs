@@ -67,6 +67,7 @@ pub(crate) enum Refused {
 
 pub(crate) fn change(
     tx: &Transaction<'_>,
+    memory: &super::memory::Defaults,
     owner: &str,
     mut row: AgentPolicy,
     open: u32,
@@ -74,7 +75,9 @@ pub(crate) fn change(
     recent: bool,
 ) -> Result<std::result::Result<AgentPolicy, Refused>> {
     ensure!(supported(&row.provider), "invalid provider");
-    let before = read(tx, owner, &row.provider)?;
+    let before = memory.read(tx, owner, &row.provider)?;
+    // A reset brings back the operator's values, so it can widen too.
+    let after = memory.fill(owner, row.clone());
     // A fresh sign-in helps with neither of these, so they are said first.
     if before.revision != row.revision {
         return Ok(Err(Refused::Stale));
@@ -88,8 +91,8 @@ pub(crate) fn change(
         return Ok(Err(Refused::Invalid));
     }
     if !recent
-        && ((row.memory_tools == Some(true) && before.memory_tools != Some(true))
-            || (row.memory_recall == Some(true) && before.memory_recall != Some(true)))
+        && ((after.memory_tools == Some(true) && before.memory_tools != Some(true))
+            || (after.memory_recall == Some(true) && before.memory_recall != Some(true)))
     {
         return Ok(Err(Refused::Recent));
     }
@@ -118,9 +121,16 @@ pub(crate) fn change(
     {
         return Ok(Err(Refused::Recent));
     }
+    let own = read(tx, owner, &row.provider)?;
+    (row.memory_tools, row.memory_recall) = memory.chosen(
+        owner,
+        &row.provider,
+        (own.memory_tools, own.memory_recall),
+        (row.memory_tools, row.memory_recall),
+    );
     row.revision += 1;
     tx.execute("INSERT INTO service_agent_defaults VALUES(?,?,?) ON CONFLICT(owner,provider) DO UPDATE SET policy=excluded.policy",(owner,&row.provider,serde_json::to_vec(&row)?))?;
-    Ok(Ok(row))
+    Ok(Ok(memory.fill(owner, row)))
 }
 
 pub(crate) fn effective(
@@ -232,6 +242,7 @@ mod tests {
         let mut db = rusqlite::Connection::open_in_memory()?;
         let tx = db.transaction()?;
         install(&tx)?;
+        let none = super::super::memory::Defaults::default();
         tx.execute_batch(
             "CREATE TABLE agent_calls(caller,state);
             CREATE TABLE service_begin(session,attempt);
@@ -254,8 +265,10 @@ mod tests {
             concurrent: 1,
             per_turn: 4,
         });
-        assert!(change(&tx, "owner", row.clone(), 2, &["antigravity"], false)?.is_ok());
-        assert!(change(&tx, "owner", row, 2, &["antigravity"], false)? == Err(Refused::Stale));
+        assert!(change(&tx, &none, "owner", row.clone(), 2, &["antigravity"], false)?.is_ok());
+        assert!(
+            change(&tx, &none, "owner", row, 2, &["antigravity"], false)? == Err(Refused::Stale)
+        );
         assert_eq!(blocked()?, ["provider codex"]);
         for name in ["owner", "other"] {
             tx.execute(
@@ -293,28 +306,49 @@ mod tests {
         let mut reset = read(&tx, "owner", "codex")?;
         reset.settings.as_mut().unwrap().per_turn = 8;
         assert!(
-            change(&tx, "owner", reset.clone(), 2, &["antigravity"], false)?
-                == Err(Refused::Recent)
+            change(
+                &tx,
+                &none,
+                "owner",
+                reset.clone(),
+                2,
+                &["antigravity"],
+                false
+            )? == Err(Refused::Recent)
         );
         reset.settings = None;
         assert!(
-            change(&tx, "owner", reset.clone(), 2, &["antigravity"], false)?
-                == Err(Refused::Recent)
+            change(
+                &tx,
+                &none,
+                "owner",
+                reset.clone(),
+                2,
+                &["antigravity"],
+                false
+            )? == Err(Refused::Recent)
         );
         assert_eq!(blocked()?, ["owner"]);
         assert!(ask("codex").unwrap_err().is::<ToolLimit>());
-        assert!(change(&tx, "owner", reset, 2, &["antigravity"], true)?.is_ok());
+        assert!(change(&tx, &none, "owner", reset, 2, &["antigravity"], true)?.is_ok());
         assert!(blocked()?.is_empty());
         let mut policy = read(&tx, "owner", "codex")?;
         policy.memory_tools = Some(true);
         assert!(
-            change(&tx, "owner", policy.clone(), 2, &["antigravity"], false)?
-                == Err(Refused::Recent)
+            change(
+                &tx,
+                &none,
+                "owner",
+                policy.clone(),
+                2,
+                &["antigravity"],
+                false
+            )? == Err(Refused::Recent)
         );
-        let mut policy = change(&tx, "owner", policy, 2, &["antigravity"], true)?.unwrap();
+        let mut policy = change(&tx, &none, "owner", policy, 2, &["antigravity"], true)?.unwrap();
         assert_eq!(blocked()?, ["owner"]);
         policy.memory_tools = Some(false);
-        assert!(change(&tx, "owner", policy, 2, &["antigravity"], false)?.is_ok());
+        assert!(change(&tx, &none, "owner", policy, 2, &["antigravity"], false)?.is_ok());
         let mut policy = read(&tx, "owner", "codex")?;
         let wide = |mut p: AgentPolicy| {
             p.memory_tools = Some(true);
@@ -325,6 +359,7 @@ mod tests {
         for recent in [false, true] {
             let edit = change(
                 &tx,
+                &none,
                 "owner",
                 wide(policy.clone()),
                 2,
@@ -345,7 +380,15 @@ mod tests {
             per_turn: 8,
         });
         for recent in [false, true] {
-            let edit = change(&tx, "owner", much.clone(), 2, &["antigravity"], recent)?;
+            let edit = change(
+                &tx,
+                &none,
+                "owner",
+                much.clone(),
+                2,
+                &["antigravity"],
+                recent,
+            )?;
             assert_eq!(edit.err(), Some(Refused::Invalid));
         }
         Ok(())

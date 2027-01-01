@@ -1,6 +1,9 @@
 //! Optional private relay on authenticated Machine sockets. A reply belongs
 //! to one home connection. Neither bodies nor credentials enter the ledger.
+//! Where the backend listens on this host, the service asks it directly.
+mod backend;
 use super::*;
+pub(in crate::host) use backend::Backend;
 use machine_wire::{MachineCommand, MachineEvent, MemoryResponse};
 use tokio::sync::oneshot;
 
@@ -12,9 +15,17 @@ struct Pending {
 #[derive(Default)]
 pub(super) struct Relay {
     pending: Mutex<BTreeMap<String, Pending>>,
+    direct: Option<Arc<backend::Client>>,
 }
 
 impl Relay {
+    pub(super) fn new(backend: Option<&Backend>) -> Self {
+        Self {
+            pending: Mutex::default(),
+            direct: backend.map(|b| Arc::new(backend::Client::open(b))),
+        }
+    }
+
     pub(super) fn event(
         self: &Arc<Self>,
         home: Option<Arc<Peer>>,
@@ -70,6 +81,21 @@ impl Relay {
                 else {
                     return reply(denied());
                 };
+                let asked = Asked {
+                    service: service.clone(),
+                    machine,
+                    session: session_id.clone(),
+                    recall,
+                    identity: identity.clone(),
+                    epoch,
+                };
+                if let Some(direct) = self.direct.clone() {
+                    tokio::spawn(async move {
+                        let response = direct.ask(&identity, &request).await;
+                        asked.answer(from, id, request_id, response).await;
+                    });
+                    return;
+                }
                 let Some(home) = home else {
                     return reply(denied());
                 };
@@ -98,7 +124,6 @@ impl Relay {
                         },
                     );
                 }
-                let expected = identity.clone();
                 if home
                     .link
                     .memory(
@@ -125,28 +150,45 @@ impl Relay {
                     let response = response
                         .filter(|r| (200..600).contains(&r.status) && r.body.len() <= 1048576)
                         .unwrap_or_else(MemoryResponse::unavailable);
-                    let _ = spawn_blocking(move || {
-                        let report = service.clone();
-                        let session = session_id.clone();
-                        let sent = from.link.memory_reply(id, request_id, move || {
-                            if !service
-                                .memory_identity(&session_id, &machine, recall)
-                                .is_ok_and(|current| current.1 == epoch && current.0 == expected)
-                            {
-                                return denied();
-                            }
-                            service.memory_result(&session_id, response.status < 500);
-                            response
-                        });
-                        if matches!(sent, Err(Error::Limit)) {
-                            report.memory_result(&session, false);
-                        }
-                    })
-                    .await;
+                    asked.answer(from, id, request_id, response).await;
                 });
             }
             _ => {}
         }
+    }
+}
+
+/// What was allowed when the question left. It is checked again at the answer.
+struct Asked {
+    service: crate::join::Joined,
+    machine: String,
+    session: String,
+    recall: bool,
+    identity: machine_wire::MemoryIdentity,
+    epoch: u64,
+}
+
+impl Asked {
+    async fn answer(self, to: Arc<Peer>, on: Connection, request: String, got: MemoryResponse) {
+        let _ = spawn_blocking(move || {
+            let report = self.service.clone();
+            let session = self.session.clone();
+            let sent = to.link.memory_reply(on, request, move || {
+                if !self
+                    .service
+                    .memory_identity(&self.session, &self.machine, self.recall)
+                    .is_ok_and(|now| now.1 == self.epoch && now.0 == self.identity)
+                {
+                    return denied();
+                }
+                self.service.memory_result(&self.session, got.status < 500);
+                got
+            });
+            if matches!(sent, Err(Error::Limit)) {
+                report.memory_result(&session, false);
+            }
+        })
+        .await;
     }
 }
 

@@ -297,7 +297,10 @@ mod tests {
             concurrent: 1,
             per_turn: 4,
         });
-        assert!(agent_defaults::change(&tx, "owner", row, 2, &["codex"], true)?.is_ok());
+        assert!(
+            agent_defaults::change(&tx, &Default::default(), "owner", row, 2, &["codex"], true)?
+                .is_ok()
+        );
         assert!(matches!(pick(low)?, Some(LOW)));
         assert!(pick(medium).is_err());
         assert!(matches!(

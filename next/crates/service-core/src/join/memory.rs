@@ -8,6 +8,91 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+/// What the operator set for the owner's sessions of a provider. It counts
+/// only until the owner chooses in the page, and is never stored as a choice.
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Standing {
+    tools: bool,
+    recall: bool,
+}
+
+/// The backend keeps the memory of this one person. Another person here gets
+/// none until the identity names the person.
+#[derive(Clone, Default)]
+pub(crate) struct Defaults {
+    pub owner: String,
+    pub providers: std::collections::BTreeMap<String, Standing>,
+}
+
+impl Defaults {
+    pub(crate) fn read(
+        &self,
+        tx: &Transaction<'_>,
+        owner: &str,
+        provider: &str,
+    ) -> Result<crate::preferences::AgentPolicy> {
+        Ok(self.fill(owner, agent_defaults::read(tx, owner, provider)?))
+    }
+
+    pub(super) fn fill(
+        &self,
+        owner: &str,
+        mut row: crate::preferences::AgentPolicy,
+    ) -> crate::preferences::AgentPolicy {
+        if owner == self.owner
+            && let Some(standing) = self.providers.get(&row.provider)
+        {
+            row.memory_tools = row.memory_tools.or(Some(standing.tools));
+            row.memory_recall = row.memory_recall.or(Some(standing.recall));
+        }
+        row
+    }
+
+    /// Which of the two count from the configuration, without a choice of the
+    /// owner's own. Nothing for a provider or a person the key does not name.
+    pub(crate) fn origin(
+        &self,
+        tx: &Transaction<'_>,
+        owner: &str,
+        provider: &str,
+    ) -> Result<Option<serde_json::Value>> {
+        if owner != self.owner || !self.providers.contains_key(provider) {
+            return Ok(None);
+        }
+        let own = agent_defaults::read(tx, owner, provider)?;
+        Ok(Some(serde_json::json!({
+            "tools": own.memory_tools.is_none(),
+            "recall": own.memory_recall.is_none(),
+        })))
+    }
+
+    /// What to store of (tools, recall) as sent. The page sends both with every
+    /// edit, so an "on" which only repeats the operator's value is no choice.
+    /// Stored, it would outlive that value without any sign-in.
+    pub(super) fn chosen(
+        &self,
+        owner: &str,
+        provider: &str,
+        own: Switches,
+        sent: Switches,
+    ) -> Switches {
+        let Some(standing) = self.providers.get(provider).filter(|_| owner == self.owner) else {
+            return sent;
+        };
+        let keep = |own: Option<bool>, sent: Option<bool>, standing: bool| {
+            sent.filter(|on| !(*on && standing && own.is_none()))
+        };
+        (
+            keep(own.0, sent.0, standing.tools),
+            keep(own.1, sent.1, standing.recall),
+        )
+    }
+}
+
+/// Memory tools and automatic recall, where a person chose them.
+pub(super) type Switches = (Option<bool>, Option<bool>);
+
 #[derive(Default)]
 pub(crate) struct Memory {
     pub installed: AtomicBool,
@@ -15,6 +100,16 @@ pub(crate) struct Memory {
 }
 
 impl Joined {
+    /// The person's defaults as they count, with the operator's for memory.
+    pub(super) fn agent_defaults(
+        &self,
+        tx: &Transaction<'_>,
+        owner: &str,
+        provider: &str,
+    ) -> Result<crate::preferences::AgentPolicy> {
+        self.memory_defaults.read(tx, owner, provider)
+    }
+
     pub(super) fn switches(
         &self,
         tx: &Transaction<'_>,
@@ -25,6 +120,7 @@ impl Joined {
             return Ok(None);
         };
         if self.memory.is_none()
+            || self.memory_defaults.owner != *owner
             || reg.project().is_none()
             || !matches!(reg.provider.as_str(), "codex" | "antigravity")
             || reg.account().unwrap_or(&self.original) != self.scope
@@ -32,7 +128,7 @@ impl Joined {
         {
             return Ok(None);
         }
-        let base = agent_defaults::read(tx, owner, &reg.provider)?;
+        let base = self.agent_defaults(tx, owner, &reg.provider)?;
         let rules = session_tools::stored(tx, s)?.and_then(|r| r.rules);
         let memory_tools = rules
             .as_ref()
@@ -348,4 +444,78 @@ fn native_google_wake_keeps_the_machine_binding_after_two_logins_and_sharing() -
         .unwrap();
     assert!(native.login_block("n-old", &reg)?.is_some());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_defaults::{Refused, change, install};
+
+    #[test]
+    fn standing_values_end_with_the_owners_choice() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        install(&tx)?;
+        let on = Standing {
+            tools: true,
+            recall: true,
+        };
+        let all = Defaults {
+            owner: "owner".into(),
+            providers: [("codex".to_owned(), on)].into(),
+        };
+        let both = |row: &crate::preferences::AgentPolicy| (row.memory_tools, row.memory_recall);
+        let save = |row, recent| change(&tx, &all, "owner", row, 2, &["codex"], recent);
+        let origin = |tools, recall| Some(serde_json::json!({"tools":tools,"recall":recall}));
+        assert_eq!(all.origin(&tx, "owner", "codex")?, origin(true, true));
+        assert_eq!(all.origin(&tx, "other", "codex")?, None);
+        assert_eq!(all.origin(&tx, "owner", "antigravity")?, None);
+        // Only for the owner and the provider that is named.
+        let row = all.read(&tx, "owner", "codex")?;
+        assert_eq!(both(&row), (Some(true), Some(true)));
+        assert_eq!(both(&all.read(&tx, "other", "codex")?), (None, None));
+        assert_eq!(both(&all.read(&tx, "owner", "antigravity")?), (None, None));
+        // Saving what already counts asks for nothing, and is not kept as a
+        // choice: with the operator's setting gone, memory is off again.
+        let none = Defaults::default();
+        for recent in [false, true] {
+            let row = all.read(&tx, "owner", "codex")?;
+            let row = save(row, recent)?.unwrap();
+            assert_eq!(both(&row), (Some(true), Some(true)));
+            assert_eq!(both(&none.read(&tx, "owner", "codex")?), (None, None));
+        }
+        // Off is kept.
+        let mut row = all.read(&tx, "owner", "codex")?;
+        row.memory_tools = Some(false);
+        row.memory_recall = Some(false);
+        let row = save(row, false)?.unwrap();
+        assert_eq!(
+            both(&all.read(&tx, "owner", "codex")?),
+            (Some(false), Some(false))
+        );
+        assert_eq!(all.origin(&tx, "owner", "codex")?, origin(false, false));
+        // Back on needs the fresh sign-in, as a switch and as a reset.
+        let mut again = row.clone();
+        again.memory_recall = Some(true);
+        assert!(save(again, false)? == Err(Refused::Recent));
+        let mut reset = row;
+        reset.memory_tools = None;
+        reset.memory_recall = None;
+        assert!(save(reset.clone(), false)? == Err(Refused::Recent));
+        // Chosen with a sign-in after an own "off", it is the owner's and stays.
+        let mut mine = reset.clone();
+        mine.memory_tools = Some(true);
+        mine.memory_recall = Some(false);
+        let mut row = save(mine, true)?.unwrap();
+        assert_eq!(
+            both(&none.read(&tx, "owner", "codex")?),
+            (Some(true), Some(false))
+        );
+        row.memory_tools = None;
+        row.memory_recall = None;
+        let row = save(row, true)?.unwrap();
+        assert_eq!(both(&row), (Some(true), Some(true)));
+        assert_eq!(all.origin(&tx, "owner", "codex")?, origin(true, true));
+        Ok(())
+    }
 }
