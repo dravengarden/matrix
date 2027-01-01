@@ -50,7 +50,15 @@ impl Joined {
                 {
                     continue;
                 }
-                let caller: Principal = serde_json::from_slice(&raw)?;
+                let by: Principal = serde_json::from_slice(&raw)?;
+                // A session asked for it, for the owner of both.
+                let (caller, order) = match by {
+                    Principal::Agent(from) => (
+                        self.registration(&from)?.owner,
+                        Some(control::Order::helping(from, &op)),
+                    ),
+                    person => (person, None),
+                };
                 if self.latest(&s)?.1["cursor"]["queue"] == json!([])
                     && self.check_person(&caller, &s).is_ok()
                 {
@@ -60,7 +68,10 @@ impl Joined {
                         session: s.clone(),
                         operation: format!("reload/{op}"),
                     });
-                    match self.accept_with(caller, &request, None, None, None).await {
+                    match self
+                        .accept_all(caller, &request, None, None, None, order)
+                        .await
+                    {
                         Ok(_) => continue,
                         Err(e) if matches!(e.to_string().as_str(), BUSY | CHANGED) => continue,
                         Err(_) => {}

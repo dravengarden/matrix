@@ -84,6 +84,7 @@ pub(super) fn is_message(id: &str) -> bool {
 pub(super) fn by_session(id: &str, sender: &Principal) -> bool {
     matches!(sender, Principal::Agent(_))
         && (is_message(id)
+            || id.starts_with("command:reload/agent-")
             || id.starts_with("command:now-agent-")
             || id.starts_with("command:stop-agent-"))
 }
@@ -144,6 +145,28 @@ fn works_for(tx: &Transaction<'_>, reg: &Registration, owner: &Principal) -> Res
 }
 
 impl Order {
+    /// Whom the record of the effect names.
+    pub(super) fn by(&self) -> Principal {
+        Principal::Agent(self.caller.clone())
+    }
+
+    /// For a step that only completes what `caller` asked for before.
+    pub(super) fn helping(caller: String, operation: &str) -> Self {
+        Self {
+            helps: true,
+            plain: true,
+            caller,
+            operation: operation.into(),
+            digest: String::new(),
+            receipt: Value::Null,
+            watch: None,
+            turn: None,
+            asleep: None,
+            place: None,
+            route: None,
+        }
+    }
+
     /// The caller still acts, for a person.
     fn sender(&self, tx: &Transaction<'_>, service: &Joined) -> Result<Registration> {
         calls::live(tx, &self.caller, service.recovered.is_some())?;

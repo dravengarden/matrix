@@ -1,10 +1,10 @@
-//! Create, delegate, cancel, trash, wake and hibernate: the old names sessions.*.
+//! What a session does with another one as a whole: the old names sessions.*.
 use super::{
     Operation, Part, Write,
     errors::{self, Error, argument, only_keys, text},
     patient, protected,
 };
-use crate::join::control::{Target, acts, again};
+use crate::join::control::{Target, acts, again, past};
 use serde_json::{Value, json};
 
 pub(super) const PART: Part = Part {
@@ -21,6 +21,26 @@ pub(super) const PART: Part = Part {
             input: "{session_id:string}",
         },
         Operation {
+            name: "sessions.reload",
+            write: true,
+            input: "{session_id:string}; a new worker of the same provider version continues the conversation. Only a person moves it to another version",
+        },
+        Operation {
+            name: "sessions.pause",
+            write: true,
+            input: "{session_id:string,paused:true}; holds the queue after the running turn. Only a person resumes it",
+        },
+        Operation {
+            name: "sessions.rename",
+            write: true,
+            input: "{session_id:string,title:string}",
+        },
+        Operation {
+            name: "sessions.configure",
+            write: true,
+            input: "{session_id:string,config_id:'model'|'effort'|'reasoning_effort'|'thought_level',value:string}; from the next prompt on. The access mode is for a person",
+        },
+        Operation {
             name: "sessions.cancel",
             write: true,
             input: "{session_id:string}; accepted means cancellation requested, not confirmed stopped",
@@ -30,11 +50,16 @@ pub(super) const PART: Part = Part {
             write: true,
             input: "{session_ids?:string[],folder_ids?:string[]}; move to Trash (recoverable until the owner's preferences.trash retention_days). A session takes its ordinary sidebar descendants; a folder takes every session filed in it. All-or-nothing: a working session refuses the request. Observe trashed_at_ms on the sessions",
         },
+        Operation {
+            name: "sessions.restore",
+            write: true,
+            input: "{session_ids?:string[],folder_ids?:string[]}; restore from Trash to the original folder, or its nearest live ancestor. A session restores its original Trash batch; a folder restores everything below it. All-or-nothing. Restored sessions stay asleep until opened or sent work",
+        },
     ],
     answer: |write| {
         Box::pin(async move {
             match write.name.as_str() {
-                "sessions.trash" => trash(write).await,
+                "sessions.trash" | "sessions.restore" => several(write).await,
                 _ => single(write).await,
             }
         })
@@ -42,7 +67,7 @@ pub(super) const PART: Part = Part {
 };
 
 /// What the old Matrix said of an operation that its own check refused.
-fn wrong(write: &Write, error: Error) -> Value {
+pub(super) fn wrong(write: &Write, error: Error) -> Value {
     let message = errors::hint(&error.code);
     let said = match error.detail {
         Some(detail) => format!("{}: {detail}", error.code),
@@ -52,7 +77,7 @@ fn wrong(write: &Write, error: Error) -> Value {
 }
 
 /// `None` if this session may be acted on, and whether it is in the Trash.
-fn target(write: &Write, session: &str) -> Result<bool, Value> {
+pub(super) fn target(write: &Write, session: &str) -> Result<bool, Value> {
     Err(
         match write.door.root.message_target(write.caller(), session) {
             Ok(Target::Open(_)) => return Ok(false),
@@ -71,6 +96,67 @@ fn closed() -> Value {
         "message":"This session's provider is closed for other sessions in the new Matrix. Only a person can act on it."})
 }
 
+/// What is to be done with one session, with its checked input.
+enum Act {
+    Wake,
+    Sleep { reload: bool },
+    Cancel,
+    Pause,
+    Rename(String),
+    Configure(String, Value),
+}
+
+/// Codes of the old Matrix that leave the operation unused.
+const REFUSALS: &[&str] = &["model_retired", "astra_max_approval_required"];
+
+fn act(write: &Write) -> Result<Act, Error> {
+    let input = &write.input;
+    let keys: &[&str] = match write.name.as_str() {
+        "sessions.reload" => &["session_id", "query"],
+        "sessions.pause" => &["session_id", "paused"],
+        "sessions.rename" => &["session_id", "title"],
+        "sessions.configure" => &["session_id", "config_id", "value"],
+        _ => &["session_id"],
+    };
+    only_keys(input, keys)?;
+    Ok(match write.name.as_str() {
+        "sessions.reload" => {
+            let query = input.get("query");
+            if query.is_some_and(|q| *q != json!({}) && *q != json!({"upgrade_provider":false})) {
+                return Err(argument(
+                    "only a person moves a session to another provider version",
+                ));
+            }
+            Act::Sleep { reload: true }
+        }
+        "sessions.pause" => match &input["paused"] {
+            Value::Bool(true) => Act::Pause,
+            Value::Bool(false) => return Err(past::NEEDS_PERSON.into()),
+            _ => return Err(argument("paused must be a boolean")),
+        },
+        "sessions.rename" => match input["title"].as_str().map(str::trim) {
+            Some(title) if !title.is_empty() => Act::Rename(title.into()),
+            _ => return Err(argument("title must be a text that is not empty")),
+        },
+        "sessions.configure" => {
+            let option = input["config_id"].as_str().unwrap_or_default();
+            if !matches!(
+                option,
+                "model" | "effort" | "reasoning_effort" | "thought_level"
+            ) {
+                return Err(argument("config_id must be the model or the effort"));
+            }
+            if !input["value"].is_string() {
+                return Err(argument("value must be a string"));
+            }
+            Act::Configure(option.into(), input["value"].clone())
+        }
+        "sessions.hibernate" => Act::Sleep { reload: false },
+        "sessions.cancel" => Act::Cancel,
+        _ => Act::Wake,
+    })
+}
+
 async fn single(write: Write) -> Value {
     let root = write.door.root.clone();
     let session = match text(&write.input, "session_id") {
@@ -82,13 +168,19 @@ async fn single(write: Write) -> Value {
         Err(refusal) => return refusal,
     };
     let name = write.name.as_str();
-    if session == write.caller() && name != "sessions.wake" {
+    if session == write.caller()
+        && matches!(
+            name,
+            "sessions.hibernate" | "sessions.reload" | "sessions.cancel"
+        )
+    {
         return wrong(&write, acts::INTERRUPTS.into());
     }
-    if let Err(error) = only_keys(&write.input, &["session_id"]) {
-        return wrong(&write, error);
-    }
-    let sleeps = name == "sessions.hibernate";
+    let act = match act(&write) {
+        Ok(act) => act,
+        Err(error) => return wrong(&write, error),
+    };
+    let sleeps = matches!(act, Act::Sleep { .. });
     let no = |said: &str| {
         if sleeps {
             json!({"status":"rejected","http_status":409,"result":old_reason(said)})
@@ -99,25 +191,35 @@ async fn single(write: Write) -> Value {
     if trashed {
         return write.rejected(no("the session is in the Trash"));
     }
-    let mut order = write.order(if sleeps {
-        json!({"status":"accepted","http_status":202,"result":"hibernating"})
-    } else {
-        json!({"status":"accepted","completion":"observe domain state"})
+    let mut order = write.order(match act {
+        Act::Sleep { reload } => json!({"status":"accepted","http_status":202,
+            "result":if reload {"reloading"} else {"hibernating"}}),
+        _ => json!({"status":"accepted","completion":"observe domain state"}),
     });
     order.plain = true;
-    let (root, session, id, order) = (&root, &session, &write.domain, &order);
+    let (root, session, id, order, act) = (&root, &session, &write.domain, &order, &act);
     let done = patient(|| async move {
-        match name {
-            "sessions.cancel" => root.cancel_turn(session, id, order).await,
-            "sessions.hibernate" => root.sleep_now(session, id, order),
-            _ => root.wake_now(session, id, order).await,
+        match act {
+            Act::Cancel => root.cancel_turn(session, id, order).await,
+            Act::Sleep { reload } => root.sleep_now(session, id, order, *reload),
+            Act::Wake => root.wake_now(session, id, order).await,
+            Act::Pause => root.pause_now(session, id, order),
+            Act::Rename(title) => root.rename_now(session, id, order, title),
+            Act::Configure(option, value) => {
+                root.choose_now(session, id, order, (option.as_str(), value))
+            }
         }
     })
     .await;
+    if let Err(error) = &done
+        && let Some(code) = REFUSALS.iter().find(|code| error.to_string() == **code)
+    {
+        return write.refused((*code).into());
+    }
     settle(&write, done, no)
 }
 
-fn settle(write: &Write, done: anyhow::Result<()>, no: impl Fn(&str) -> Value) -> Value {
+pub(super) fn settle(write: &Write, done: anyhow::Result<()>, no: impl Fn(&str) -> Value) -> Value {
     let Err(error) = done else {
         return write.settled(None);
     };
@@ -159,7 +261,7 @@ fn ids(input: &Value, key: &str, what: &str) -> Result<Vec<String>, Error> {
     Ok(ids)
 }
 
-async fn trash(write: Write) -> Value {
+async fn several(write: Write) -> Value {
     let sessions = match ids(&write.input, "session_ids", "session") {
         Ok(sessions) => sessions,
         Err(error) => return write.refused(error),
@@ -187,7 +289,15 @@ async fn trash(write: Write) -> Value {
     let mut order = write.order(json!({"status":"accepted","completion":"observe domain state"}));
     order.plain = true;
     let (root, sessions, folders, order) = (&write.door.root, &sessions, &folders, &order);
-    let done = patient(|| async { root.trash_all(sessions, folders, &write.domain, order) }).await;
+    let back = write.name == "sessions.restore";
+    let done = patient(|| async {
+        if back {
+            root.restore_all(sessions, folders, &write.domain, order)
+        } else {
+            root.trash_all(sessions, folders, &write.domain, order)
+        }
+    })
+    .await;
     settle(&write, done, |said| match said {
         acts::PERSON_ONLY => closed(),
         acts::INTERRUPTS | acts::ELSEWHERE => {

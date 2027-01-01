@@ -192,6 +192,34 @@ fn allowed(choice: &Choice) -> Result<()> {
     Ok(())
 }
 
+/// The same for an option that a session sets for another one. A session on a
+/// retired model keeps it, and its effort can still change.
+pub(in crate::join) fn may_choose(
+    tx: &Transaction<'_>,
+    provider: &str,
+    session: &str,
+    name: &str,
+    value: &Value,
+) -> Result<()> {
+    let mut options = options::desired(tx, session, false, "service_options")?;
+    options.insert(name.into(), value.clone());
+    let text = |key: &str| options.get(key).and_then(Value::as_str).map(str::to_owned);
+    let choice = Choice {
+        provider: provider.into(),
+        model: text("model"),
+        effort: text("reasoning_effort"),
+        ..Choice::default()
+    };
+    match allowed(&choice) {
+        Err(error)
+            if name != "model" && matches!(error.downcast_ref(), Some(No("model_retired", _))) =>
+        {
+            Ok(())
+        }
+        checked => checked,
+    }
+}
+
 fn retired(id: &str) -> bool {
     id.contains("-6-2-") || matches!(id, "astra-medium" | "astra-max" | "luna-6-max")
 }
@@ -264,6 +292,22 @@ impl Joined {
             .iter()
             .filter_map(|c| Some(format!("{}/{}", c.provider, route_review::choice(c)?.id)))
             .collect())
+    }
+
+    /// The saved agents of the owner of the caller, without the archived ones.
+    pub fn own_agents(&self, caller: &str) -> Result<Vec<Value>> {
+        let Principal::Person(owner) = self.registration(caller)?.owner else {
+            bail!("person required")
+        };
+        if !self.agent_profiles {
+            return Ok(Vec::new());
+        }
+        self.db
+            .read_with(|tx| profiles::list(tx, &owner))?
+            .iter()
+            .filter(|agent| !agent.archived())
+            .map(|agent| Ok(serde_json::to_value(agent)?))
+            .collect()
     }
 
     fn chosen_agent(
