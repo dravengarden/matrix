@@ -67,7 +67,7 @@ pub(super) fn refused(code: &str) -> Value {
     json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted","message":r#"When the session is connected, check matrix_read({help:"actions"}) for permitted operations."#}})
 }
 impl<L: Ledger + 'static> Link<L> {
-    /// The release fence waits for writes. Shutdown also drains replies ready to send.
+    /// The release fence waits for writes. Shutdown skips only the pause itself.
     pub fn gateway_writing(&self) -> bool {
         self.0
             .inner
