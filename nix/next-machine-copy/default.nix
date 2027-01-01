@@ -19,7 +19,7 @@ in
 machine.overrideAttrs (old: {
   pname = "next-machine-copy-release";
   NEXT_CHECKOUT_WRITER_REVISION = if checkoutWriter then project.rev else null;
-  patches = (old.patches or []) ++ [ ./copy.patch ./questions.patch ./checkout.patch ./storage.patch ./person-only.patch ./origin.patch ]
+  patches = (old.patches or []) ++ [ ./copy.patch ./questions.patch ./checkout.patch ./storage.patch ./person-only.patch ./pauses.patch ./origin.patch ]
     ++ pkgs.lib.optional (registeredWorker != null) ./registered.patch;
   patchFlags = [ "-p1" "--fuzz=0" ];
   postPatch = (old.postPatch or "") + ''

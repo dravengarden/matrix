@@ -229,8 +229,14 @@ async fn provider_update_after_a_turn_is_pinned_and_cancellable() -> Result<()> 
     let mark = pausing::pause_mark(&l).await?;
     api(&l.host, &ask("next", true)).await?;
     quiet(&mut l.ws).await?;
+    assert!(states(&l).await?["updating"].is_null());
     finish(&mut l).await?;
     workers::next(&mut l.ws, "hibernate_session").await?;
+    let now = states(&l).await?["updating"].clone();
+    assert_eq!(now["source"], plan["current"], "{now}");
+    assert_eq!(now["target"], plan["version"]);
+    assert_eq!(now["automatic"], true);
+    assert!(now["since"].as_u64() > Some(0));
     let gone = vec![slept(&l.start, 4)];
     again(&mut l, true, gone).await?;
     let next = workers::next(&mut l.ws, "ensure_session").await?;
@@ -504,6 +510,10 @@ async fn provider_update_now_kill_each_step() -> Result<()> {
         }
         let n = workers::next(&mut l.ws, "ensure_session").await?;
         assert_eq!(n["session"]["provider_generation_digest"], plan["target"]);
+        // Also a service that died in between knows that it updates.
+        let now = states(&l).await?["updating"].clone();
+        assert_eq!(now["source"], plan["current"], "{now}");
+        assert_eq!(now["automatic"], false);
         if kill == 2 {
             let mut started = worker(&n, 0);
             started["worker_epoch"] = json!("w2");
@@ -697,3 +707,48 @@ mod reload_probes;
 
 #[path = "refusals.rs"]
 mod refusals;
+
+async fn states(l: &Lab) -> Result<Value> {
+    let q = json!({"tag":"history","session":"n-a"});
+    Ok(api_reading(&l.host, &q, "child_states").await?["summary"].clone())
+}
+
+/// Only a turn without its own end was interrupted. Rest is no fault.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn an_exit_in_a_turn_is_told_from_rest() -> Result<()> {
+    for finished in [false, true] {
+        let mut l = lab_with(600_000, false, true).await?;
+        until_running(&l.host).await?;
+        let seq = if finished { 5 } else { 4 };
+        let mut gone = slept(&l.start, seq);
+        gone["exit_detail"] = json!("killed");
+        if finished {
+            finish(&mut l).await?;
+        }
+        assert!(states(&l).await?["broken"].is_null());
+        let exit = json!({"event":"status","state":"exited","detail":"killed"});
+        event(&mut l.ws, seq, exit).await?;
+        send(&mut l.ws, json!({"type":"snapshot","worker":gone})).await?;
+        let row = timeout(Duration::from_secs(5), async {
+            loop {
+                let row = states(&l).await?;
+                if row["again"] == "offered" {
+                    return Ok::<_, anyhow::Error>(row);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await??;
+        let want = if finished {
+            Value::Null
+        } else {
+            json!("interrupted")
+        };
+        assert_eq!(row["broken"], want, "{row}");
+        // An older page does not know the field.
+        assert!(history(&l.host, "n-a").await?["summary"]["broken"].is_null());
+        l.host.stop().await?;
+    }
+    Ok(())
+}
