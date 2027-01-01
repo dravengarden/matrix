@@ -79,6 +79,10 @@ pub(super) const DRAFTS: Part = Part {
             "{session_id:string,id?:string,text?:string,content?:unknown[],fire_at_ms:number,delivery?:'back'|'front'}",
         ),
         write("drafts.unschedule", "{session_id:string,id:string}"),
+        write(
+            "documents.undo_copy",
+            "{session_id:string,cmid:string,body:{text:string,content:unknown[]}}; removes the draft copy only if unchanged",
+        ),
     ],
     answer: |write| Box::pin(drafts(write)),
 };
@@ -278,6 +282,7 @@ fn edit(name: &str, input: &Value) -> Result<DraftEdit, Error> {
         "drafts.edit" => &["session_id", "id", "text", "content"],
         "drafts.move" => &["session_id", "id", "to_session"],
         "drafts.reorder" => &["session_id", "order"],
+        "documents.undo_copy" => &["session_id", "cmid", "body"],
         "drafts.schedule" => &[
             "session_id",
             "id",
@@ -296,6 +301,10 @@ fn edit(name: &str, input: &Value) -> Result<DraftEdit, Error> {
         "drafts.move" => DraftEdit::Move(id(input, "id")?, id(input, "to_session")?),
         "drafts.reorder" => DraftEdit::Order(ids(input, "order")?),
         "drafts.activate" => DraftEdit::Send(id(input, "id")?),
+        "documents.undo_copy" => {
+            only_keys(&input["body"], &["text", "content"])?;
+            DraftEdit::Undo(id(input, "cmid")?, message(&input["body"], true)?)
+        }
         "drafts.unschedule" => DraftEdit::Untime(id(input, "id")?),
         _ => {
             let draft = input.get("id").map(|_| id(input, "id")).transpose()?;

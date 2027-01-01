@@ -1,11 +1,11 @@
 //! Reads of the page in the name of the owner of the caller, as the old
 //! service answered these names. Its routes decide on rights and hide the same.
 use super::{
-    Door, Operation,
+    Door, Operation, Write,
     errors::{Error, argument},
 };
 use serde_json::{Value, json};
-use service_core::host::pages::Ask;
+pub(super) use service_core::host::pages::Ask;
 use std::pin::Pin;
 
 pub(super) type Answer = Pin<Box<dyn Future<Output = Result<Value, Error>> + Send>>;
@@ -35,13 +35,18 @@ pub(super) async fn ask(
     body: Option<Value>,
     reads: &'static str,
 ) -> Result<Value, Error> {
-    let owner = owner(door)?;
-    let peers = door.peers.upgrade().ok_or("unavailable")?;
     let asked = Ask {
         path: path.to_owned(),
         body,
         reads,
+        headers: Vec::new(),
     };
+    with(door, asked).await
+}
+
+pub(super) async fn with(door: &Door, asked: Ask) -> Result<Value, Error> {
+    let owner = owner(door)?;
+    let peers = door.peers.upgrade().ok_or("unavailable")?;
     let (status, value) = peers.page(&owner, asked).await.map_err(|_| "unavailable")?;
     match status.as_u16() {
         200..=299 => Ok(value),
@@ -61,6 +66,74 @@ pub(super) async fn ask(
 
 pub(super) async fn get(door: &Door, path: &str) -> Result<Value, Error> {
     ask(door, path, None, "").await
+}
+
+/// A change through a route of the page. The receipt is open until the route
+/// has answered, and stays so if nobody knows what became of it.
+pub(super) async fn change(write: &Write, asked: Ask) -> Value {
+    changes(write, vec![(String::new(), asked)]).await
+}
+
+/// The same for several under one receipt, each with its name. It is accepted
+/// if one of them was, and the receipt tells what each answered.
+pub(super) async fn changes(write: &Write, asked: Vec<(String, Ask)>) -> Value {
+    let owner = match owner(&write.door) {
+        Ok(owner) => owner,
+        Err(error) => return write.refused(error),
+    };
+    let Some(peers) = write.door.peers.upgrade() else {
+        return write.refused("unavailable".into());
+    };
+    let root = &write.door.root;
+    let mut order = write.order(json!({}));
+    order.plain = true;
+    if let Err(error) = root.begin(&order) {
+        return write.settled(Some(error));
+    }
+    let mut all = Vec::new();
+    for (name, asked) in asked {
+        let mut one = said_of(
+            peers
+                .page(&owner, asked)
+                .await
+                .map(|(status, value)| (status.as_u16(), value)),
+        );
+        one["name"] = json!(name);
+        all.push(one);
+    }
+    let has = |status: &str| all.iter().any(|one| one["status"] == status);
+    let status = ["unknown", "accepted"].into_iter().find(|s| has(s));
+    let receipt = &mut order.receipt;
+    if let [one] = all.as_mut_slice() {
+        for key in ["http_status", "result"] {
+            if !one[key].is_null() {
+                receipt[key] = one[key].take();
+            }
+        }
+    } else {
+        receipt["result"] = json!(all);
+    }
+    receipt["status"] = json!(status.unwrap_or("rejected"));
+    if receipt["status"] == "unknown" {
+        receipt["outcome"] = json!("unknown");
+    }
+    write.settled(root.conclude(&order).err())
+}
+
+fn said_of(answer: anyhow::Result<(u16, Value)>) -> Value {
+    let Ok((status, value)) = answer else {
+        return json!({"status":"unknown"});
+    };
+    let mut one = json!({"http_status":status,"status":match status {
+        200..=299 => "accepted",
+        // No route changes anything before it says one of these.
+        400..=499 => "rejected",
+        _ => "unknown",
+    }});
+    if !value.is_null() && value != "" {
+        one["result"] = value;
+    }
+    one
 }
 
 /// The reason in an answer of the page.

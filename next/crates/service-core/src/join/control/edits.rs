@@ -24,6 +24,8 @@ pub enum DraftEdit {
     Add(content::Message),
     Change(String, content::Message),
     Drop(String),
+    /// Away with a copy, if nobody has touched it since.
+    Undo(String, content::Message),
     Move(String, String),
     Order(Vec<String>),
     /// A new draft or one that is there, with its new text if it has one.
@@ -229,6 +231,26 @@ impl Joined {
                     operation,
                     session: session.clone(),
                     draft: mark(draft)?,
+                };
+                service.drop_draft(&owner, &wish, Some(order))?;
+            }
+            DraftEdit::Undo(draft, message) => {
+                let now = service.draft_now(&owner, &session, draft)?;
+                ensure!(
+                    message.only_text()
+                        && now.text == message.text
+                        && now.content.is_none()
+                        && now.schedule.is_none(),
+                    "not accepted: This draft was edited, scheduled, sent or removed; it has been kept"
+                );
+                let wish = DropDraft {
+                    tag: DropDraftTag::DropDraft,
+                    operation,
+                    session: session.clone(),
+                    draft: DraftMark {
+                        id: now.id,
+                        revision: now.revision,
+                    },
                 };
                 service.drop_draft(&owner, &wish, Some(order))?;
             }

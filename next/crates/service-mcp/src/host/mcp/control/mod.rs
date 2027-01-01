@@ -8,12 +8,14 @@ mod edits;
 mod errors;
 mod evals;
 mod inline;
+mod looks;
 mod more;
 mod page;
 mod queue;
 mod reads;
 mod select;
 mod sessions;
+mod wide;
 
 use super::{
     Ask, Door, Family, Mode, Reply,
@@ -51,6 +53,7 @@ const PARTS: &[Part] = &[
     edits::DRAFTS,
     sessions::PART,
     more::PART,
+    wide::PART,
     copies::PART,
     create::PART,
     delegate::PART,
@@ -269,7 +272,13 @@ fn parse(door: Door, ask: Ask) -> Result<(Write, &'static Part), Value> {
     let name = args["name"].as_str().unwrap_or_default().to_owned();
     if matches!(
         name.as_str(),
-        "agents.create" | "agents.update" | "agents.patch" | "agents.duplicate" | "agents.archive"
+        "agents.create"
+            | "agents.update"
+            | "agents.patch"
+            | "agents.duplicate"
+            | "agents.archive"
+            | "queue.release_hold"
+            | "accounts.browser_reset"
     ) {
         return Err(refused("owner_only_preference".into()));
     }
@@ -405,6 +414,26 @@ async fn read(door: &Door, op: &str, args: &Value) -> Result<Value, Error> {
                 "page":select::select(&value, args.get("selection").unwrap_or(&all))?}))
         }
     }
+}
+
+/// The value of another read of this Matrix.
+async fn through(door: &Door, family: &Family, op: &str, args: Value) -> Result<Value, Error> {
+    if !(family.open)(door) {
+        return Err("unavailable".into());
+    }
+    let ask = Ask {
+        action: op.into(),
+        arguments: args,
+        operation: None,
+    };
+    let mut said = (family.answer)(door.clone(), ask).await;
+    if said["state"] == "ok" {
+        return Ok(said["value"].take());
+    }
+    Err(said["error"]["code"]
+        .as_str()
+        .unwrap_or("unavailable")
+        .into())
 }
 
 fn readable() -> impl Iterator<Item = &'static Operation> {

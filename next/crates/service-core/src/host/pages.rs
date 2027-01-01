@@ -5,7 +5,7 @@
 //! No browser stands behind such a request. A route that wants a recent sign-in
 //! or the browser refuses it, so a session can never do what only a person may.
 use super::{http::Caller, mcp::Machines};
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use axum::{
     Extension, Router,
     body::{Body, to_bytes},
@@ -25,6 +25,8 @@ pub struct Ask {
     pub body: Option<Value>,
     /// The newer fields that the answer may have.
     pub reads: &'static str,
+    /// What the page says beside it, never a credential.
+    pub headers: Vec<(&'static str, String)>,
 }
 
 impl Pages {
@@ -37,6 +39,25 @@ impl Pages {
 }
 
 impl Machines {
+    /// Where the page shows this subagent now, if it can be stopped: the
+    /// worker, the position and the slot.
+    pub fn subagent(
+        &self,
+        root: &crate::join::Joined,
+        session: &str,
+        id: &str,
+    ) -> Result<Option<(String, u64, u64)>> {
+        let machine = root.machine_of(session)?.context("no Machine")?;
+        let link = self.active_link(&machine).context("not connected")?;
+        let worker = match link.activity_worker(session) {
+            Ok(worker) => worker,
+            Err(machine_link::Error::Stale) => return Ok(None),
+            Err(_) => bail!("unavailable"),
+        };
+        let found = root.work_target(&worker, id)?;
+        Ok(found.map(|(position, slot)| (worker.worker_epoch, position, slot)))
+    }
+
     /// What the page would answer `owner`. Only an error says nothing about
     /// what became of a change.
     pub async fn page(&self, owner: &str, ask: Ask) -> Result<(StatusCode, Value)> {
@@ -51,6 +72,9 @@ impl Machines {
         let mut request = Request::builder().method(method).uri(ask.path);
         if !ask.reads.is_empty() {
             request = request.header(crate::http::READS, ask.reads);
+        }
+        for (name, value) in ask.headers {
+            request = request.header(name, value);
         }
         let body = match ask.body {
             Some(body) => {

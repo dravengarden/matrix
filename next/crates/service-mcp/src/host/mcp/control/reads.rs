@@ -3,7 +3,7 @@
 use super::{
     Door, Operation, diagnostics,
     errors::{Error, only_keys, text},
-    evals, page,
+    evals, looks, page,
 };
 use serde_json::{Value, json};
 
@@ -62,7 +62,8 @@ pub(super) const ALL: &[(Operation, Answer)] = &[
 ];
 
 /// The ones that the page answers.
-pub(super) const PAGES: &[&[(Operation, page::Read)]] = &[diagnostics::READS, evals::READS];
+pub(super) const PAGES: &[&[(Operation, page::Read)]] =
+    &[diagnostics::READS, evals::READS, looks::READS];
 
 /// Without an input it is asked for everything.
 pub(super) async fn answer(door: &Door, name: &str, input: &Value) -> Result<Value, Error> {

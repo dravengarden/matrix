@@ -13,6 +13,7 @@ pub mod edits;
 mod goal;
 pub mod inline;
 pub(crate) mod routes;
+pub mod served;
 mod wave;
 pub(super) use goal::Progress;
 pub mod past;

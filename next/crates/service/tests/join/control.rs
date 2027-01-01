@@ -13,6 +13,8 @@ mod more;
 mod pages;
 #[path = "control_sessions.rs"]
 mod sessions;
+#[path = "control_wide.rs"]
+mod wide;
 
 const TARGET: &str = "n-b";
 

@@ -1,0 +1,298 @@
+// What stands beside one conversation, under the old names: lineage, calls,
+// folders, Machines, accounts and the documents of the person.
+use super::*;
+
+const FLAGS: &[&str] = &[
+    "activity",
+    "agent_sessions",
+    "drafts",
+    "draft_library",
+    "folders",
+    "folder_defaults",
+    "call_view",
+    "call_stop",
+    "hibernate",
+    "session_reload",
+    "worker_subagents",
+    "settings_about",
+    "settings_capacity",
+    "settings_machines",
+    "settings_maintenance",
+    "settings_usage",
+    "settings_quota",
+    "queue_control",
+    "fork",
+    "fork_target",
+    "create_context",
+    "session_replace",
+    "session_options",
+];
+
+async fn rig(root: &Path, all: bool) -> Result<Rig> {
+    pair(root, |v| {
+        for flag in FLAGS {
+            v[*flag] = json!(true);
+        }
+        v["agent_reach"] = if all { json!(["fixture"]) } else { json!([]) };
+    })
+    .await
+}
+
+fn on(name: &str, input: Value) -> Value {
+    json!({"name":name,"input":input})
+}
+
+impl Rig {
+    async fn seen(&mut self, name: &str, input: Value) -> Result<Value> {
+        let args = json!({"name":name,"input":input,"selection":{"limit":200,"chars":4000,"describe":false}});
+        let answer = self.ask("n-a", "", "control.read", args).await?;
+        ensure!(answer["state"] == "ok", "{name} {answer}");
+        Ok(answer["value"]["page"]["data"].clone())
+    }
+    async fn code(&mut self, op: &str, args: Value) -> Result<String> {
+        let said = self.apply(op, args).await?;
+        let code = said["error"]["code"].as_str();
+        Ok(code
+            .or(said["value"]["status"].as_str())
+            .unwrap_or("none")
+            .to_owned())
+    }
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn the_other_reads_answer_from_what_the_page_shows() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path(), true).await?;
+    let b = json!({"session_id":TARGET});
+    let index = r.seen("sessions.questions", b.clone()).await?;
+    assert_eq!(index["pages"][0]["text"], "keep", "{index}");
+    let question = json!({"session_id":TARGET,"page":index["pages"][0]["page"]});
+    assert_eq!(r.seen("sessions.question", question).await?["text"], "keep");
+    for name in [
+        "sessions.reload_plan",
+        "sessions.context",
+        "sessions.lineage",
+        "sessions.calls",
+        "tools.session",
+        "tools.capabilities",
+    ] {
+        r.seen(name, b.clone()).await?;
+    }
+    let sol = r
+        .seen("sessions.sol_delegation", json!({"session_id":"n-a"}))
+        .await?;
+    assert_eq!(sol["retired"], true);
+    for name in [
+        "tools.defaults",
+        "folders.list",
+        "machines.maintenance",
+        "projects.policies",
+        "configuration.service",
+        "usage.logs",
+    ] {
+        r.seen(name, json!({})).await?;
+    }
+    let machines = r.seen("machines.maintenance", json!({})).await?;
+    let machine = machines["machines"][0]["machine"].clone();
+    for name in [
+        "machines.health",
+        "machines.durable_state",
+        "projects.placements",
+    ] {
+        r.seen(name, json!({"machine":machine})).await?;
+    }
+    let kept = r
+        .seen("machines.durable_state", json!({"machine":machine}))
+        .await?;
+    assert_eq!(kept["sessions"].as_array().map(Vec::len), Some(2), "{kept}");
+    let owner = format!(
+        "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nMatrix-Library: {:x}\r\n",
+        <sha2::Sha256 as sha2::Digest>::digest("matrix.gui.off:person")
+    );
+    for (n, body) in ["first", "second"].into_iter().enumerate() {
+        let change = if n == 0 {
+            json!({"type":"create","kind":"document","title":"Plan","body":body,"parent_id":null,"attachments":[]})
+        } else {
+            json!({"type":"write","body":body,"attachments":[]})
+        };
+        let put =
+            json!({"document_id":"plan","operation_id":body,"expected_revision":n,"change":change});
+        let path = "/v1/drafts/library/mutations";
+        let (status, said) = r.host.request(path, Some(&put.to_string()), &owner).await?;
+        ensure!(status == 200, "{status} {said}");
+    }
+    let history = r.seen("documents.history", json!({"id":"plan"})).await?;
+    assert_eq!(
+        history["revisions"].as_array().map(Vec::len),
+        Some(1),
+        "{history}"
+    );
+    let old = r
+        .seen(
+            "documents.history_snapshot",
+            json!({"id":"plan","revision":"1"}),
+        )
+        .await?;
+    ensure!(old.to_string().contains("first"), "{old}");
+    for (name, input) in [
+        ("sessions.lineage", json!({"session_id":"n-x"})),
+        ("machines.health", json!({"machine":"none"})),
+        ("folders.defaults", json!({"folder":"none"})),
+        ("documents.history", json!({"id":"none"})),
+        ("agents.get", json!({"id":"none"})),
+    ] {
+        let args = json!({"name":name,"input":input});
+        let answer = r.ask("n-a", "", "control.read", args).await?;
+        assert_eq!(answer["error"]["code"], "not_found", "{name} {answer}");
+    }
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn folders_belong_to_sessions_that_reach_every_machine() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path(), true).await?;
+    let make = on(
+        "folders.create",
+        json!({"body":{"name":"Work","defaults":{"provider":"codex","preset":null}}}),
+    );
+    let made = r.apply("make", make.clone()).await?;
+    assert_eq!(made["value"]["status"], "accepted", "{made}");
+    let list = r.seen("folders.list", json!({})).await?;
+    assert_eq!(list["folders"][0]["name"], "Work", "{list}");
+    let id = list["folders"][0]["id"].clone();
+    let set = on(
+        "folders.defaults_set",
+        json!({"folder":id,"body":{"values":{"language_servers":"off"},"inherit":["preset"]}}),
+    );
+    assert_eq!(r.code("set", set).await?, "accepted");
+    let now = r.seen("folders.defaults", json!({"folder":id})).await?;
+    assert_eq!(now["effective"]["provider"]["value"], "codex", "{now}");
+    assert_eq!(now["effective"]["language_servers"]["value"], "off");
+    ensure!(now["effective"]["preset"].is_null(), "{now}");
+    r.restart("").await?;
+    assert_eq!(r.apply("make", make).await?, made);
+    let list = r.seen("folders.list", json!({})).await?;
+    assert_eq!(list["folders"].as_array().map(Vec::len), Some(1));
+    for (op, body) in [
+        ("odd", json!({"name":"x","defaults":{"color":"red"}})),
+        ("none", json!({"name":""})),
+        ("more", json!({"name":"x","secret":1})),
+    ] {
+        let bad = on("folders.create", json!({"body":body}));
+        assert_eq!(r.code(op, bad).await?, "rejected", "{op}");
+    }
+    r.host.stop().await?;
+
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path(), false).await?;
+    for (op, args) in [
+        ("f1", on("folders.create", json!({"body":{"name":"x"}}))),
+        (
+            "f2",
+            on(
+                "folders.defaults_set",
+                json!({"folder":"x","body":{"values":{}}}),
+            ),
+        ),
+        ("f3", on("machines.refresh", json!({"machine":"elsewhere"}))),
+    ] {
+        assert_eq!(r.code(op, args).await?, "machine_scope_denied", "{op}");
+    }
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_subagent_ends_while_its_turn_goes_on() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path(), true).await?;
+    let stop = |id: &str| {
+        on(
+            "sessions.cancel_subagent",
+            json!({"session_id":TARGET,"subagent_session_id":id}),
+        )
+    };
+    r.ev(TARGET, json!({"event":"update","update":{"sessionUpdate":"cowboy_subagent","sessionId":"child","title":"Check","state":"running","cancellable":true}})).await?;
+    r.pump(500).await?;
+    assert_eq!(r.code("other", stop("nobody")).await?, "rejected");
+    // This worker cannot do it, and nothing else ends instead.
+    assert_eq!(r.code("child", stop("child")).await?, "rejected");
+    let mut worker = r.worker(TARGET)?;
+    worker["supports_subagent_cancel"] = json!(true);
+    worker["state"] = json!("busy");
+    send(&mut r.ws, json!({"type":"snapshot","worker":worker})).await?;
+    r.pump(500).await?;
+    let done = r.apply("now", stop("child")).await?;
+    assert_eq!(done["value"]["http_status"], 202, "{done}");
+    assert_eq!(r.apply("now", stop("child")).await?, done);
+    ensure!(r.hist(TARGET).await?["summary"]["activity"] == "busy");
+    let call = on(
+        "sessions.call_cancel",
+        json!({"session_id":TARGET,"call":"c-none"}),
+    );
+    assert_eq!(r.code("call", call).await?, "rejected");
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn only_an_untouched_copy_is_taken_back() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path(), true).await?;
+    for (op, text) in [("one", "same"), ("two", "mine")] {
+        let add = on("drafts.add", json!({"session_id":TARGET,"text":text}));
+        assert_eq!(r.code(op, add).await?, "accepted");
+    }
+    let list = api(&r.host, &json!({"tag":"drafts","session":TARGET})).await?;
+    let rows = list["items"].as_array().context("no drafts")?.clone();
+    let undo = |id: &Value| {
+        on(
+            "documents.undo_copy",
+            json!({"session_id":TARGET,"cmid":id,"body":{"text":"same","content":[]}}),
+        )
+    };
+    for (n, row) in rows.iter().enumerate() {
+        let wanted = if row["text"] == "same" {
+            "accepted"
+        } else {
+            "rejected"
+        };
+        assert_eq!(
+            r.code(&format!("undo-{n}"), undo(&row["id"])).await?,
+            wanted
+        );
+    }
+    let list = api(&r.host, &json!({"tag":"drafts","session":TARGET})).await?;
+    assert_eq!(list["items"].as_array().map(Vec::len), Some(1), "{list}");
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn what_only_a_person_decides_is_refused_before_anything_else() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path(), true).await?;
+    for name in [
+        "queue.release_hold",
+        "accounts.browser_reset",
+        "agents.create",
+    ] {
+        let code = r.code(name, on(name, json!({"session_id":TARGET}))).await?;
+        assert_eq!(code, "owner_only_preference", "{name}");
+    }
+    let machines = r.seen("machines.maintenance", json!({})).await?;
+    let machine = &machines["machines"][0]["machine"];
+    let look = on("machines.refresh", json!({"machine":machine}));
+    assert_eq!(r.code("look", look).await?, "accepted");
+    let none = on("usage.refresh", json!({"account":"none"}));
+    assert_eq!(r.code("none", none).await?, "not_found");
+    let all = r.apply("all", on("usage.refresh", json!({}))).await?;
+    ensure!(
+        ["accepted", "rejected"].contains(&all["value"]["status"].as_str().unwrap_or("")),
+        "{all}"
+    );
+    r.host.stop().await
+}
