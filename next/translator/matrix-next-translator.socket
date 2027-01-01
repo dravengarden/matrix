@@ -1,0 +1,12 @@
+[Unit]
+Description=Socket of the Matrix document translator
+
+[Socket]
+ListenStream=/run/matrix-next-translator.sock
+# Only the service may ask. That is the whole access control.
+SocketUser=matrix-next
+SocketGroup=matrix-next
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

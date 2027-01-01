@@ -88,7 +88,8 @@ impl Joined {
                 .collect::<rusqlite::Result<_>>()?)
         };
         for session in self.db.read_with(|tx| named(tx, 1))? {
-            self.db.write_with(|tx| forget(tx, &session))?;
+            let done = self.db.write_with(|tx| forget(tx, &session));
+            self.apart(&session, "clear", done);
         }
         self.db.read_with(|tx| named(tx, 0))
     }

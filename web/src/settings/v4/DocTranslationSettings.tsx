@@ -5,6 +5,7 @@ import type {
   DocTranslationMode,
   DocTranslationPreferences,
   DocTranslationProvider,
+  DocTranslationSpending,
   DocTranslationStats,
 } from "../../api/docTranslationApi";
 import { newServiceOnly } from "../../auth/probeLater";
@@ -209,6 +210,33 @@ export function CodexTranslationRows({
   );
 }
 
+const usd = (micros: number) => `$${(micros / 1e6).toFixed(2)}`;
+
+/** What everybody's translations on this service cost, against its limits. */
+export function spendingText(spending: DocTranslationSpending | null): string {
+  if (!spending) return "The spending cannot be read right now";
+  const { day_micros, day_limit_micros, month_micros, month_limit_micros } = spending;
+  return [
+    `${usd(day_micros)} of ${usd(day_limit_micros)} today`,
+    `${usd(month_micros)} of ${usd(month_limit_micros)} this month`,
+    spending.model_name,
+    ...(spending.stopped ? [`paused: ${spending.stopped}`] : []),
+  ].join(" · ");
+}
+
+function BudgetRow({ spending }: { spending: DocTranslationSpending | null }) {
+  return (
+    <Box data-doc-translation-budget>
+      <Typography variant="body2" fontWeight={650}>
+        Budget
+      </Typography>
+      <Typography variant="caption" color="text.secondary">
+        {spendingText(spending)}
+      </Typography>
+    </Box>
+  );
+}
+
 export function DocTranslationSettingsContent(): React.JSX.Element {
   const { prefs, stats, busy, error, patch, clearCache } = useDocTranslationSettingsController();
 
@@ -221,7 +249,6 @@ export function DocTranslationSettingsContent(): React.JSX.Element {
   }
 
   const fixed = newServiceOnly();
-  const torres = fixed && prefs.provider === "openai-compatible" && prefs.model === "torres";
   const cachedRows = stats?.stats?.total_rows ?? 0;
   const cachedKb = Math.round(((stats?.stats?.total_bytes ?? 0) / 1024) * 10) / 10;
 
@@ -233,11 +260,9 @@ export function DocTranslationSettingsContent(): React.JSX.Element {
             Enable bilingual reading
           </Typography>
           <Typography variant="caption" color="text.secondary">
-            {torres
-              ? "Bilingual reading sends document text to Torres, which stores translations. The original stays unchanged."
-              : fixed
-                ? `Translation sends document blocks to Codex using ${stats?.account_label ?? "the configured account"} (${prefs.model}). Verified translations are cached in Matrix.`
-                : "English Markdown in Git stays canonical. Translations live only in Controller cache."}
+            {fixed
+              ? `Documents read in Chinese are sent to ${stats?.destination ?? "the translator of this service"}. Translations are kept on this server, and the original stays unchanged.`
+              : "English Markdown in Git stays canonical. Translations live only in Controller cache."}
           </Typography>
         </Box>
         <Switch
@@ -309,7 +334,9 @@ export function DocTranslationSettingsContent(): React.JSX.Element {
         </>
       )}
 
-      {!torres && (
+      {fixed ? (
+        <BudgetRow spending={stats?.spending ?? null} />
+      ) : (
         <>
           <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
             <Box>

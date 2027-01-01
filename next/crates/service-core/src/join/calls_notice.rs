@@ -712,8 +712,10 @@ impl Joined {
             for (pos, id, child, prompt) in rows {
                 after = pos;
                 if let Ok(Some(state)) = self.resting(&id, &child, &prompt, now) {
-                    self.db.write_with(|tx| rest(tx, &id, state, now))?;
-                    self.changed(&child);
+                    let done = self.db.write_with(|tx| rest(tx, &id, state, now));
+                    if self.apart(&child, "notices", done).is_some() {
+                        self.changed(&child);
+                    }
                 }
             }
         }
@@ -735,7 +737,7 @@ impl Joined {
                 .collect::<rusqlite::Result<Vec<(String, String, String)>>>()?)
         })?;
         for (parent, call, child) in waiting {
-            if !self.owns(&parent)? {
+            if !self.mine(&parent, "notices") {
                 continue;
             }
             // A refusal leaves the queue as it is, for the next sweep.
@@ -763,12 +765,16 @@ impl Joined {
             }
             for (pos, id, parent, child, text) in rows {
                 after = pos;
-                if !self.owns(&parent)? {
+                if !self.mine(&parent, "notices") {
                     continue;
                 }
                 if table == "agent_watches" && self.offers.agent_create {
                     if !groups.contains_key(&parent) {
-                        groups.insert(parent.clone(), self.group_notices(&parent, (self.now)())?);
+                        let group = self.group_notices(&parent, (self.now)());
+                        let Some(group) = self.apart(&parent, "notices", group) else {
+                            continue;
+                        };
+                        groups.insert(parent.clone(), group);
                     }
                     if groups[&parent].contains(&id) {
                         continue;
@@ -813,33 +819,39 @@ impl Joined {
                 .collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         for (parent, call, id) in waiting {
-            if !self.owns(&parent)? || (self.notice_gate)(&parent) {
-                continue;
-            }
-            let Some(ticket) = self.reserve(&parent)? else {
-                continue;
-            };
-            let a = &ticket.request().attempt;
-            if ticket.by() != account_authority::By::Unasked || a.attempt_id != id {
-                continue;
-            }
-            let reference = a::AttemptRef {
-                session: parent.clone(),
-                epoch: a.epoch,
-                attempt_id: id.clone(),
-            };
-            let result=self.db.claim_with(&self.scope,&ticket.actor,Some(&ticket.item),&reference,|tx,_|{
-                ensure!(mark(tx,&call,&parent,"queued","owed")?,CHANGED);
+            let done = self.defer_notice(&parent, &call, &id);
+            self.apart(&parent, "notices", done);
+        }
+        Ok(())
+    }
+
+    fn defer_notice(&self, parent: &str, call: &str, id: &str) -> Result<()> {
+        if !self.owns(parent)? || (self.notice_gate)(parent) {
+            return Ok(());
+        }
+        let Some(ticket) = self.reserve(parent)? else {
+            return Ok(());
+        };
+        let a = &ticket.request().attempt;
+        if ticket.by() != account_authority::By::Unasked || a.attempt_id != id {
+            return Ok(());
+        }
+        let reference = a::AttemptRef {
+            session: parent.into(),
+            epoch: a.epoch,
+            attempt_id: id.into(),
+        };
+        let result=self.db.claim_with(&self.scope,&ticket.actor,Some(&ticket.item),&reference,|tx,_|{
+                ensure!(mark(tx,call,parent,"queued","owed")?,CHANGED);
                 let op=format!("command:notice:{call}");
-                ensure!(tx.execute("UPDATE service_ops SET attempt=NULL WHERE session=? AND id=? AND attempt=?",(&parent,&op,&id))?==1,CHANGED);
-                tx.execute("INSERT INTO service_retired VALUES(?,?,?,'notice-deferred',1)",(&id,&parent,&op))?;
+                ensure!(tx.execute("UPDATE service_ops SET attempt=NULL WHERE session=? AND id=? AND attempt=?",(parent,&op,id))?==1,CHANGED);
+                tx.execute("INSERT INTO service_retired VALUES(?,?,?,'notice-deferred',1)",(id,parent,&op))?;
                 Ok(())
             });
-            if result.is_ok() {
-                self.changed(&parent)
-            } else if self.db.attempt(&id)?.is_none() {
-                result?;
-            }
+        if result.is_ok() {
+            self.changed(parent)
+        } else if self.db.attempt(id)?.is_none() {
+            result?;
         }
         Ok(())
     }
