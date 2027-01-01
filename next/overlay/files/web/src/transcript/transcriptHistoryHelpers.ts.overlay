@@ -222,6 +222,9 @@ export async function runScrollbackFillLoop(
       );
       const fromBottom = columnReverseDistanceFromLatest(el.scrollTop);
       const fromTop = el.scrollHeight - el.clientHeight - fromBottom;
+      // An opening only fills the viewport. Reader-initiated scrolling
+      // still gets the normal reserve in the direction of travel.
+      if (stick.current && fromTop >= bandHeight) break;
       const continuing = currentPaging && shouldContinueScrollbackFill({
           remaining,
           loadedRows,
