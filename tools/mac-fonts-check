@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Compare the fonts of the page in Chrome and in WebKit on the Mac sandbox.
+# Needs installed packages and the dev shell.
+#   tools/mac-fonts-check [DIRECTORY_FOR_THE_RESULTS]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=$(realpath -m "${1:-node_modules/.cache/mac-fonts}")
+scratch=$(mktemp -d -p "${TMPDIR:?}")
+trap 'rm -rf "$scratch"' EXIT
+page=$scratch/web/mac-fonts-page
+(cd web && MATRIX_VISUAL_DIST="$page" node_modules/.bin/vite build --config ../tests/visual/vite.config.ts --logLevel error)
+# The sandbox takes 8 MiB. Images and the reading fonts take no part in this.
+find "$page" -type f ! -name index.html ! -path "*/assets/*.js" ! -path "*/assets/*.css" -delete
+cp --parents tools/mac-gate/gate.py tools/mac-fonts-acceptance.ts tools/mac-fonts-webkit.swift tools/lib/command.ts "$scratch"
+git -C "$scratch" init --quiet
+git -C "$scratch" remote add origin "$(git remote get-url origin)"
+git -C "$scratch" add --force .
+git -C "$scratch" -c user.name=fixture -c user.email=fixture@example.invalid commit --quiet --no-verify -m "Page for the font check"
+run=$(grok-sandbox run --repo matrix --dir "$scratch" --task matrix-web-test --full-snapshot |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["run_id"])')
+status=0
+grok-sandbox wait --sandbox mac-matrix --run-id "$run" --max-wait-s 1500 >/dev/null || status=$?
+mkdir -p "$out"
+grok-sandbox pull --repo matrix --sandbox mac-matrix --run-id "$run" --out "$out"
+cat "$out/$run"/*/files/fonts.log "$out/$run"/*/files/gate.json
+exit "$status"
