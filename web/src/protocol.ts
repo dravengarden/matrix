@@ -18,6 +18,8 @@ export type Status =
 export type MachinePresence = "online" | "reconnecting" | "offline" | "updating" | "degraded";
 
 export interface MachineSummary {
+  runtime_target?: boolean;
+  extension_target?: boolean;
   id: string;
   display_name: string;
   platform: "linux" | "macos";

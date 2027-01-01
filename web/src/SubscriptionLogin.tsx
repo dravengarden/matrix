@@ -376,7 +376,14 @@ function SubscriptionLoginPendingStatus({
     <>
       {done && (
         <Alert severity="success" role="status">
-          {sharedCodex ? (zh ? "Codex 登录成功。" : "Signed in to Codex.") : "Signed in on this Machine"}
+          {sharedCodex ? (zh ? "Codex 登录成功。" : "Signed in to Codex.") :
+            c.shared ? (zh ? "共享登录成功。" : "Shared sign-in complete.") : "Signed in on this Machine"}
+          {c.shared && c.confirmed && (
+            <Typography variant="body2">
+              {c.confirmed.length ? (zh ? "已确认登录的机器：" : "Confirmed by ") + c.confirmed.join(", ")
+                : zh ? "正在等待机器确认。" : "Waiting for Machine confirmation."}
+            </Typography>
+          )}
         </Alert>
       )}
       {code && loginAllowed && (
@@ -511,7 +518,7 @@ function SubscriptionLoginActions({
               })();
           }}
         >
-          {options?.native_profile ? "Sign in again" : "Start sign-in"}
+          {options?.native_profile ? (c.zh ? "重新登录" : "Sign in again") : (c.zh ? "开始登录" : "Start sign-in")}
         </Button>
       )}
       {alreadySignedIn && renewing && <Button onClick={() => setRenewing(false)}>Back</Button>}
@@ -573,7 +580,12 @@ function SubscriptionLoginActions({
           {c.zh ? "完成" : "Done"}
         </Button>
       )}
-      {done && !c.sharedCodex && (
+      {done && c.shared && c.confirmed && (
+        <Button disabled={view.busy} onClick={checkStatus}>
+          {c.zh ? "刷新确认状态" : "Refresh confirmations"}
+        </Button>
+      )}
+      {done && !c.shared && (
         <Button
           disabled={!loginAllowed || view.busy}
           onClick={() => {
@@ -637,43 +649,60 @@ function SubscriptionLoginSetupFields({
           existing sign-in.
         </Alert>
       )}
+      {c.shared && !done && (
+        <Typography variant="body2">
+          {c.zh ? "登录一次，所有 Machine 都会使用此次登录。" : "Sign in once. All your Machines use this sign-in."}
+        </Typography>
+      )}
       {view.pending ? (
         <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: "anywhere" }}>
           {label} · {machineName}
         </Typography>
-      ) : (
-        <Typography variant="body2">
-          Choose a Machine to view or set up this account’s sign-in.
-        </Typography>
-      )}
-      {!reference && !view.pending && (
-        <TextField
-          select
-          size="small"
-          fullWidth
-          label="Machine"
-          value={machine}
-          disabled={view.busy}
-          onChange={(event) => setMachine(event.target.value)}
-        >
-          <MenuItem value="" disabled>
-            Select a Machine
-          </MenuItem>
-          {machine && !machines.some((entry) => entry.id === machine) && (
-            <MenuItem value={machine}>{machine}</MenuItem>
+      ) : !reference && c.placesLoaded && (
+        <>
+          {c.shared && c.localOnly && (
+            <Alert severity="info">
+              {c.zh ? "此账号尚未共享登录，当前只有旧的本机登录。" : "Shared sign-in is still missing. The existing sign-in is local only."}
+            </Alert>
           )}
-          {machines.map((entry) => (
-            <MenuItem key={entry.id} value={entry.id} disabled={!entry.connected}>
-              {entry.display_name || entry.id}
-              {entry.connected ? "" : " · offline"}
-            </MenuItem>
-          ))}
-        </TextField>
+          {c.shared && machines.length === 1 ? (
+            <Typography variant="body2">
+              {c.zh ? `在 ${machines[0]?.display_name} 上完成登录` : `Runs on ${machines[0]?.display_name}`}
+            </Typography>
+          ) : machines.length > 0 && (
+            <TextField
+              select size="small" fullWidth
+              label={c.shared ? (c.zh ? "用哪台 Machine 完成登录" : "Run the sign-in on") : (c.zh ? "机器" : "Machine")}
+              value={machine}
+              disabled={view.busy}
+              helperText={c.shared ? (c.zh ? "所选 Machine 只负责登录，所有 Machine 使用相同的登录结果。" :
+                "This Machine only runs the sign-in. The result is the same for all.") : undefined}
+              onChange={(event) => setMachine(event.target.value)}
+            >
+              <MenuItem value="" disabled>{c.zh ? "请选择机器" : "Select a Machine"}</MenuItem>
+              {machines.map((entry) => (
+                <MenuItem key={entry.id} value={entry.id} disabled={!c.ready(entry.id)}>
+                  {entry.display_name || entry.id}
+                  {!entry.connected ? (c.zh ? " · 离线" : " · offline") :
+                    !c.ready(entry.id) ? (c.zh ? " · 暂不可用" : " · unavailable") : ""}
+                </MenuItem>
+              ))}
+            </TextField>
+          )}
+        </>
+      )}
+      {!reference && !view.pending && (c.noPlace || c.placeError) && (
+        <Alert severity="info">
+          {c.placeError ? (c.zh ? "无法检查登录位置。" : "Could not check sign-in availability.")
+            : machines.length === 1 && !machines[0]?.connected
+              ? (c.zh ? `${machines[0]?.display_name} 已离线。` : `${machines[0]?.display_name} is offline.`)
+              : c.zh ? "当前没有可登录此账号的机器。" : "No connected Machine can sign in to this account right now."}
+        </Alert>
       )}
       {(error || view.error) && <Alert severity="warning">{error || view.error}</Alert>}
-      {error && !reference && !view.pending && (
+      {(error || c.noPlace || c.placeError || (options && !options.available)) && !reference && !view.pending && (
         <Button disabled={view.busy} onClick={() => setReadinessRevision((value) => value + 1)}>
-          Check readiness again
+          {c.zh ? "重新检查" : "Check readiness again"}
         </Button>
       )}
       {view.submissionError && !done && !cancelling && !failure && (
@@ -692,7 +721,8 @@ function SubscriptionLoginSetupFields({
       )}
       {options && !options.available && !view.pending && (
         <Alert severity="info">
-          {loginReasonText(options.reason ?? "native_identity_verification_unavailable")}
+          {c.shared ? (c.zh ? "暂时无法登录，请重新检查。" : "Sign-in is unavailable. Check again.")
+            : loginReasonText(options.reason ?? "native_identity_verification_unavailable")}
         </Alert>
       )}
       {!reference && !view.pending && showLoginSetup && options && options.methods.length > 1 && (
@@ -716,7 +746,7 @@ function SubscriptionLoginSetupFields({
           ))}
         </TextField>
       )}
-      {!reference && !view.pending && showLoginSetup && options?.methods.length === 1 && (
+      {!reference && !view.pending && showLoginSetup && !c.shared && options?.methods.length === 1 && (
         <Typography variant="body2">
           {options.methods[0]!.label ?? options.methods[0]!.id}
         </Typography>

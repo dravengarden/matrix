@@ -37,8 +37,19 @@ export function accountName(raw: unknown, scope: string): string {
   return table(raw, "accounts").get(account) ?? account;
 }
 
-export const machineName = (raw: unknown, id: string): string =>
-  table(raw, "machines").get(id) ?? id;
+export function machineName(raw: unknown, id: string): string {
+  const name = table(raw, "machines").get(id);
+  if (name !== undefined && name !== id) return name;
+  // Older inventories name the browser on the account, without publishing
+  // its host. Only prettify the label. Never infer permissions from an ID.
+  const browser = /(?:^|[-_])browser(?:[-_](\d+))?$/i.exec(id);
+  if (browser !== null && rows(raw).some(a => a["machine_browser"] === true) &&
+      !rows(raw).some(a => a["machine"] === id)) {
+    const label = /^zh/i.test(globalThis.navigator?.language ?? "") ? "登录浏览器" : "Sign-in browser";
+    return browser[1] === undefined ? label : label + " " + browser[1];
+  }
+  return id;
+}
 
 /** Rows for the page. Inside the adapter the label stays the scope. */
 export const labelled = (raw: unknown, rows: readonly Json[]): Json[] =>

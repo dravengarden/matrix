@@ -1,4 +1,6 @@
 import { Alert, Button, Stack, Typography } from "@mui/material";
+import { loadedAccountControl } from "./accountControls";
+import { useSubscriptionAccounts } from "./subscriptionAccounts";
 import { useState } from "react";
 import { ProviderAccountStatus } from "./ProviderAccountIdentity";
 import { ConfirmSheet } from "./Sheet";
@@ -47,6 +49,9 @@ export function SubscriptionLogins({
   /** Reload the account snapshot: a sign-in changes the vault state it shows. */
   onSignedIn?: () => void;
 }): React.JSX.Element {
+  const {data} = useSubscriptionAccounts();
+  const common = data?.dataset.dataset_id === scope.dataset && data.dataset.user_id === scope.owner &&
+    loadedAccountControl(data,scope.account)?.shared_sign_in === true;
   const shared = vault?.authentication_state === "ready";
   const { machines, page, error, busy, load } = useSubscriptionLoginsController(scope);
   const [renewalMachine, setRenewalMachine] = useState<string | undefined>(undefined);
@@ -144,7 +149,7 @@ export function SubscriptionLogins({
                 : page?.logins.some(needsSubscriptionReSignIn)
                   ? "Sign in again…"
                   : page?.logins.some((login) => login.status === "completed")
-                    ? "Sign in on another Machine…"
+                    ? common ? "Sign in again…" : "Sign in on another Machine…"
                     : "Sign in…"
             }
             onChange={() => {

@@ -14,7 +14,7 @@ type Pending = LoginScope & { machine: string; cancelling: boolean; codeState?: 
   | { operation: string; version: string; digest: string; method: string; request?: never }
   | { request: string; operation?: never; version?: never; digest?: never; method?: never }
 );
-export interface LoginObservation { status: string; request_id?: string; cancel_requested?: boolean }
+export interface LoginObservation { confirmed?: string[]; status: string; request_id?: string; cancel_requested?: boolean }
 export interface LoginView {
   storageBlocked?: boolean;
   pending?: Pending | undefined; observation?: LoginObservation | undefined; events: ProviderLoginEvent[]; busy: boolean; error: string;
@@ -96,6 +96,7 @@ function sameAttempt(left: Pending, right: Pending): boolean {
 
 function validateObservation(value: unknown, pending: Pending, previous?: LoginObservation): asserts value is Record<string, unknown> & LoginObservation {
   if (!object(value) || !text(value.status) ||
+    (value.confirmed !== undefined && (!Array.isArray(value.confirmed) || !value.confirmed.every(id))) ||
     (value.cancel_requested !== undefined && typeof value.cancel_requested !== "boolean") ||
     (!["unknown", "cancellation_requested"].includes(value.status) &&
       (value.account_id !== pending.account || value.provider_id !== pending.provider || value.machine_id !== pending.machine || !id(value.request_id))) ||
@@ -107,6 +108,14 @@ function validateObservation(value: unknown, pending: Pending, previous?: LoginO
     (previous?.request_id && value.request_id && previous.request_id !== value.request_id)) {
     throw new Error("Sign-in response does not match this operation.");
   }
+}
+
+function loginBody(pending: Pending) {
+  if (pending.codeState) throw new Error("An authorization code was already submitted. Check the original sign-in.");
+  if (pending.request) throw new Error("Continue this existing sign-in with Check status. It cannot be restarted here.");
+  if (pending.cancelling) throw new Error("Cancellation is pending. Check status to reconcile this attempt.");
+  return JSON.stringify({ operation: pending.operation, machine_id: pending.machine, provider_version: pending.version,
+    generation_digest: pending.digest, method: pending.method });
 }
 
 /** One persisted operation per account. Only metadata is stored, never codes or links.
@@ -140,7 +149,7 @@ export function subscriptionLogin(scope: LoginScope, ports: {
     const previous = saved();
     if (previous && sameAttempt(previous, pending)) clearDualStorage(key, legacyKey, ports.storage);
   };
-  async function request(path: string, init?: RequestInit, reply: "json" | "accepted" = "json"): Promise<unknown> {
+  async function request(path: string, init?: RequestInit, reply: "json" | "accepted" | "fresh" = "json"): Promise<unknown> {
     if (!ports.current()) throw new Error("Account changed. Reopen subscriptions.");
     const response = await ports.fetch(path, { cache: "no-store", ...init });
     if (!ports.current()) throw new Error("Account changed. Reopen subscriptions.");
@@ -153,6 +162,13 @@ export function subscriptionLogin(scope: LoginScope, ports: {
     const value: unknown = await apiFetchJson(response).catch(() => undefined);
     if (!ports.current()) throw new Error("Account changed. Reopen subscriptions.");
     if (!response.ok) {
+      if (reply === "fresh" && response.status === 409 && object(value) && object(value.error) &&
+          value.error.code === "login_place_unavailable" && state.pending) {
+        forget(state.pending);
+        publish({pending:undefined});
+        throw new Error(/^zh(?:-|$)/i.test(globalThis.navigator?.language ?? "") ? "此机器无法登录此账号，请选择其他机器。" :
+          "This Machine cannot sign in to this account. Choose another Machine.");
+      }
       const code = object(value) && object(value.error) && id(value.error.code) ? ` (${value.error.code})` : "";
       throw new Error(`Sign-in is not confirmed${code}. Check status or retry the same operation.`);
     }
@@ -192,15 +208,10 @@ export function subscriptionLogin(scope: LoginScope, ports: {
       publish({ error: error instanceof Error ? error.message : "Sign-in is not confirmed. Check status.", events: [], observation: undefined });
     } finally { publish({ busy: false, checking: false }); }
   }
-  async function send(pending: Pending) {
-    if (pending.codeState) throw new Error("An authorization code was already submitted. Check the original sign-in.");
-    if (pending.request) throw new Error("Continue this existing sign-in with Check status. It cannot be restarted here.");
-    if (pending.cancelling) throw new Error("Cancellation is pending. Check status to reconcile this attempt.");
+  async function send(pending: Pending, fresh = false) {
     const value = await request(`/api/provider-accounts/${scope.account}/login`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ operation: pending.operation, machine_id: pending.machine, provider_version: pending.version,
-        generation_digest: pending.digest, method: pending.method }),
-    });
+      method: "POST", headers: { "Content-Type": "application/json" }, body: loginBody(pending),
+    }, fresh ? "fresh" : "json");
     observe(value, pending);
     await check(pending);
   }
@@ -258,7 +269,7 @@ export function subscriptionLogin(scope: LoginScope, ports: {
       const pending: Pending = { ...scope, operation: ports.operation(), machine: options.machine_id,
         version: options.release.provider_version, digest: options.release.generation_digest, method, cancelling: false };
       save(restore(pending, scope)); // Durable reservation before any POST.
-      await send(pending);
+      await send(pending, true);
       const running = state.observation?.status === "not_started" && runningLogin(await request(`/api/provider-accounts/${scope.account}/logins?limit=50`), scope, pending.machine);
       if (running) { forget(pending); publish({ pending: undefined, observation: undefined, events: [] }); await adopt(running); } // One login per account and Machine: continue it.
     }); },

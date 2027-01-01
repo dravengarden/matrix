@@ -144,6 +144,7 @@ function useLoginReadinessEffect(
         const next = loginOptions(await apiFetchJson(response), scope, machine);
         if (abort.signal.aborted || !alive.current || productSyncPrincipal() !== scope.owner)
           return;
+        setError("");
         setOptions(next);
         setMethod((prev) =>
           !targetChanged && next.methods.some((entry) => entry.available && entry.id === prev)
@@ -152,7 +153,7 @@ function useLoginReadinessEffect(
         );
       } catch {
         if (!abort.signal.aborted && alive.current) {
-          setError("Could not load login readiness. Check again to retry on this Machine.");
+          setError("Could not check sign-in availability. Please check again.");
         }
       }
     })();
@@ -172,15 +173,54 @@ function useLoginReadinessEffect(
   ]);
 }
 
+function useLoginPlaces(scope: LoginScope, picking: boolean, selected: string, readinessRevision: number) {
+  const inventory = useStoreSelector((state) => state.machines);
+  const connections = JSON.stringify(inventory.map(m => [m.id, m.connected]));
+  const [places, setPlaces] = useState<{ ids: string[]; available: string[]; shared: boolean; localOnly: boolean }>();
+  const [placeError, setPlaceError] = useState(false);
+  useEffect(() => {
+    if (!picking) return;
+    const abort = new AbortController();
+    setPlaceError(false);
+    void (async () => {
+      try {
+        const reply = await fetchProviderAccountLoginReadinessRaw(scope.account, "",
+          AbortSignal.any([abort.signal, productSessionSignal(), AbortSignal.timeout(15000)]));
+        const data = await apiFetchJson(reply);
+        if (!reply.ok || !data || typeof data !== "object" || !("machines" in data) ||
+            !Array.isArray(data.machines) || !data.machines.every((id: unknown) => typeof id === "string") ||
+            !("available" in data) || !Array.isArray(data.available) ||
+            !data.available.every((id: unknown) => typeof id === "string"))
+          throw new Error("Invalid sign-in places");
+        if (!abort.signal.aborted && productSyncPrincipal() === scope.owner)
+          setPlaces({ids:data.machines, available:data.available,localOnly:"local_only" in data && data.local_only === true, shared:"shared_sign_in" in data && data.shared_sign_in === true});
+      } catch {
+        if (!abort.signal.aborted) {
+          setPlaces(undefined);
+          setPlaceError(true);
+        }
+      }
+    })();
+    return () => abort.abort();
+  }, [scope.account, scope.owner, picking, connections, readinessRevision]);
+  // The service reports the account's home first, even if another place
+  // appears earlier in the fleet inventory.
+  const machines = picking ? (places?.ids ?? []).flatMap(id =>
+    inventory.filter(m => m.id === id && (places?.shared || m.connected))) : inventory;
+  const ready = (id: string) => places?.available.includes(id) && machines.some(m => m.id === id && m.connected);
+  const machine = !picking || ready(selected) ? selected :
+    places?.shared ? machines.find(m => ready(m.id))?.id ?? "" : "";
+  return {places, placeError, machines, machine, ready, inventory};
+}
+
 export function useSubscriptionLoginFormController({
   scope,
   request,
   machine: initialMachine,
   onStarted,
 }: LoginFormControllerProps) {
-  const machines = useStoreSelector((state) => state.machines);
   const [view, setView] = useState<LoginView>({ events: [], busy: false, error: "" });
-  const [machine, setMachine] = useState(initialMachine ?? "");
+  const [selected, setMachine] = useState(initialMachine ?? "");
   const [options, setOptions] = useState<LoginOptions>();
   const [method, setMethod] = useState("");
   const [renewing, setRenewing] = useState(false);
@@ -242,8 +282,11 @@ export function useSubscriptionLoginFormController({
       alive.current = false;
     };
   }, [owner, request, initialMachine]);
+  const picking = !reference && !view.pending;
+  const {places, placeError, machines, machine, ready, inventory} =
+    useLoginPlaces(scope, picking, selected, readinessRevision);
   useUsageInvalidationRefresh(
-    Boolean(machine && !reference && !view.pending),
+    picking,
     scope.owner,
     setReadinessRevision,
   );
@@ -275,17 +318,24 @@ export function useSubscriptionLoginFormController({
 
   // A resumed request can open without passing through the Machine picker.
   const { data } = useSubscriptionAccounts();
-  const sharedCodex = scope.provider === "codex" && (options?.shared_sign_in === true ||
+  const shared = places?.shared ?? options?.shared_sign_in ??
     (data?.dataset.dataset_id === scope.dataset && data.dataset.user_id === scope.owner &&
-      loadedAccountControl(data, scope.account)?.shared_sign_in === true));
+      loadedAccountControl(data, scope.account)?.shared_sign_in === true);
   return {
-    sharedCodex,
-    zh: sharedCodex && /^zh(?:-|$)/i.test(navigator.language),
+    shared,
+    sharedCodex: shared && scope.provider === "codex",
+    localOnly: places?.localOnly,
+    placesLoaded: places !== undefined,
+    ready,
+    confirmed: view.observation?.confirmed?.map(id => inventory.find(m => m.id === id)?.display_name ?? id),
+    zh: /^zh(?:-|$)/i.test(navigator.language),
+    placeError,
+    noPlace: places !== undefined && !machines.some(m => ready(m.id)),
     machines,
     view,
     machine,
     setMachine,
-    options,
+    options: options?.machine_id === machine && (!picking || ready(machine)) ? options : undefined,
     setOptions,
     method,
     setMethod,
