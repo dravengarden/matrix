@@ -165,3 +165,29 @@ test("only confirmed places of this account can start, with a safe primary-only 
     }
   }
 });
+
+test("a fresh Claude challenge belongs only to its named Machine browser", async () => {
+  const provider = "claude-code";
+  const account = { ...placement, provider, fresh_subscription:true, machine_browser:true };
+  const source = { session_login:true, accounts:[account, {...account,scope:"second"}] };
+  const request = { ...start, method:"claude-subscription" };
+  const auth = "/api/providers/claude-code/auth/request";
+  const url = "https://claude.ai/oauth/authorize?state=fixture";
+  const commands:string[] = [];
+  const read = make(async (target,init) => {
+    if (target === "/v1/settings/providers") return Response.json({providers:[{...row,provider},{...row,provider,label:"second"}]});
+    expect(target).toBe("/v1/account/chosen");
+    commands.push(textBody(init.body));
+    return Response.json({owner:"new",login_confirmed:false,brake_unseen:false,holds:[],
+      login:{request_id:"request",state:"sent",generation:1,expires_at_ms:Date.now()+10000,verification_url:url,input_required:true}});
+  });
+  for (const override of [{machine_browser:false},{fresh_subscription:false},{account:"another"}])
+    expect(await read(path,request,{session_login:true,accounts:[{...account,...override}]})).toBeUndefined();
+  expect(commands).toHaveLength(0);
+  expect((await read(path,request,source))?.ok).toBe(true);
+  expect((await read(path.replace("chosen","second"),request,source))?.ok).toBe(false);
+  expect(await (await read(auth,undefined,source))?.json()).toMatchObject({events:[{verification_url:url,input_required:true}]});
+  expect((await read(auth,{code:"fixture"},source))?.status).toBe(202);
+  expect(commands.map(s=>readObject(s))).toEqual([{tag:"begin_login",operation:"request"},
+    {tag:"login_status",request_id:"request"},{tag:"submit_login_code",request_id:"request",code:"fixture"}]);
+});

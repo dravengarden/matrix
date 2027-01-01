@@ -295,6 +295,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("settings_quota", Not),
     ("settings_quota_worker", SESSION),
     ("settings_turn", Not),
+    ("subscription_resets", Not),
 ];
 
 fn known(tables: &[ledger::Table]) -> Result<()> {

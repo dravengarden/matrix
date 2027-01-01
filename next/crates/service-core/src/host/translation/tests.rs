@@ -1041,3 +1041,85 @@ async fn an_erase_ends_the_open_reader_and_nothing_comes_back() -> Result<()> {
     assert_eq!(sent, 1);
     Ok(())
 }
+
+/// For a dataset that is none: the ledger works, and nothing changes.
+fn off() -> ReaderWrite {
+    ReaderWrite {
+        dataset: String::new(),
+        operation: "o".into(),
+        expected_revision: 1,
+        values: Reader {
+            enabled: false,
+            default_mode: "en".into(),
+        },
+    }
+}
+
+/// Keeps the ledger busy until the sender goes.
+fn busy(reading: &Reading) -> std::sync::mpsc::Sender<()> {
+    let (db, (free, held)) = (reading.db.clone(), std::sync::mpsc::channel());
+    let (began, begins) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        db.write_with(|_| {
+            began.send(())?;
+            // Ends also without the test, which would hang otherwise.
+            let _ = held.recv_timeout(Duration::from_secs(3));
+            Ok(())
+        })
+    });
+    begins.recv().unwrap();
+    free
+}
+
+/// The service has one network thread, as this test has.
+#[tokio::test]
+async fn a_change_that_waits_for_the_ledger_holds_nobody_else_up() -> Result<()> {
+    let lab = lab(|_| status(204)).await?;
+    lab.turn("a", true)?;
+    lab.turn("b", true)?;
+    let free = busy(&lab.reading);
+    let reading = lab.reading.clone();
+    let begun = std::time::Instant::now();
+    let change = tokio::task::spawn_blocking(move || reading.edit("a", off(), true));
+    // And one who asks the ledger for the first time.
+    let reading = lab.reading.clone();
+    let first = tokio::spawn(async move { reading.admit("c").await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let path = format!("/{ID}/focus");
+    let focus = json!({"reader": "r-1", "seq": 2, "visible": [0], "nearby": []});
+    for _ in 0..5 {
+        let answer = lab.ask("b", "PUT", &path, focus.clone()).await;
+        assert_eq!(answer.status(), 204);
+    }
+    let took = begun.elapsed();
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    assert!(!change.is_finished() && !first.is_finished());
+    assert_eq!(lab.reading.known("a"), None);
+    drop(free);
+    change.await??;
+    assert_eq!(first.await?, Err(Code::CONFLICT));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_older_answer_of_the_ledger_never_hides_a_newer_change() -> Result<()> {
+    let lab = lab(|_| status(204)).await?;
+    let r = &lab.reading;
+    lab.turn("a", true)?;
+    assert_eq!(r.known("a"), Some(true));
+    // A look that began before a change, and ends after it.
+    let begun = r.choice("a", |choice| choice.changes);
+    lab.turn("a", false)?;
+    r.keep("a", begun, true);
+    assert_eq!(r.known("a"), Some(false));
+    // A change that fails leaves nothing known, and the ledger is asked.
+    lab.turn("a", true)?;
+    let broken = "UPDATE reader_settings SET revision=-revision";
+    r.db.write_with(|tx| Ok(tx.execute(broken, [])?))?;
+    assert!(r.edit("a", off(), true).is_err());
+    assert_eq!(r.known("a"), None);
+    r.db.write_with(|tx| Ok(tx.execute(broken, [])?))?;
+    assert_eq!(r.admit("a").await, Ok(()));
+    assert_eq!(r.known("a"), Some(true));
+    Ok(())
+}
