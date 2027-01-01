@@ -884,7 +884,9 @@ fn silent_stream_is_timed_out_and_closed_even_after_a_partial_write() {
         run(async {
             let result =
                 tokio::time::timeout(std::time::Duration::from_secs(2), link.write(&a, "hi")).await;
-            unknown(result.expect("the link must supply its own write deadline"));
+            let out = result.expect("the link must supply its own write deadline");
+            // No byte left, so this is no doubt: the person has the text back.
+            assert_eq!(matches!(out, Outcome::NotWritten(_)), taken == 0, "{out:?}");
         });
         assert_eq!(peer.bytes(), taken);
         assert!(!store.leased());
@@ -899,7 +901,8 @@ fn silent_stream_is_timed_out_and_closed_even_after_a_partial_write() {
         }
         let next = Machine::new(&store, None);
         open(&link, &next, "next", vec![worker(0)]).unwrap();
-        unknown(run(link.write(&a, "hi")));
+        let again = run(link.write(&a, "hi"));
+        assert_eq!(matches!(again, Outcome::NotWritten(_)), taken == 0);
         assert!(next.commands().is_empty());
     }
 }
