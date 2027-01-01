@@ -296,6 +296,9 @@ export const prefetch = createPrefetchRunner({
 
 let quietPrefetch: ReturnType<typeof setTimeout> | undefined;
 function deferPrefetch(): boolean {
+  // The open conversation still fills its screen, one page after another.
+  const open = rt.openedSessionId === undefined ? undefined : rt.state.pagination.get(rt.openedSessionId);
+  if (open?.loadingOlder === true) quietAt = Math.max(quietAt, performance.now() + 600);
   const waiting = weakLine() && (performance.now() < quietAt || isUiResponsePending() ||
     globalThis.document?.visibilityState === "hidden" ||
     (rt.openedSessionId !== undefined && sessionHydrations.has(rt.openedSessionId)));
