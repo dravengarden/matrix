@@ -1198,6 +1198,9 @@ async fn pick(host: &Process, scope: &str, machine: &str, id: &str) -> Result<bo
 async fn candidate(ws: &mut Socket, who: &str, id: &str) -> Result<()> {
     let frame = asked(ws, "begin_login").await?;
     assert_eq!(frame["request_id"], id);
+    answer_candidate(ws, who, id).await
+}
+async fn answer_candidate(ws: &mut Socket, who: &str, id: &str) -> Result<()> {
     let (version, digest) = release();
     say(ws,json!({"event":"service_auth_candidate","request_id":id,"provider_id":"codex",
         "account_id":UUID,"auth_method":"chatgpt-subscription","provider_version":version,
@@ -1317,5 +1320,70 @@ async fn picker_keeps_challenge_and_cancel_bound_to_the_starting_line() -> Resul
     let cancel = account_request(&host, json!({"tag":"cancel_login","request_id":"pick"})).await?;
     assert_eq!(cancel["login"]["state"], "cancelled");
     assert!(pick(&host, "fixture", "fixture", "fresh").await?);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn picker_removal_ends_the_open_request_across_restart() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["session_login"] = json!(true);
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    let mut far = second_line(&host, root.path()).await?;
+    installed(&mut near).await?;
+    installed(&mut far).await?;
+    sign_in(&host, &mut near, "initial", "one").await?;
+    applied(&mut near).await?;
+    applied(&mut far).await?;
+    assert!(pick(&host, "other", "second", "removed").await?);
+    assert_eq!(
+        asked(&mut far, "begin_login").await?["request_id"],
+        "removed"
+    );
+    drop((near, far));
+    host.stop().await?;
+    cfg["accounts"].as_object_mut().unwrap().remove("other");
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    installed(&mut near).await?;
+    let status =
+        account_request(&host, json!({"tag":"login_status","request_id":"removed"})).await?;
+    assert_eq!(status["login"]["state"], "cancelled");
+    assert!(status["login"]["user_code"].is_null());
+    assert!(!pick(&host, "other", "second", "absent").await?);
+    assert_eq!(row(&host).await?["can_logout"], true);
+    sign_in(&host, &mut near, "fresh", "two").await?;
+    assert!(applied(&mut near).await? > 2);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn picker_confirms_the_sign_in_after_an_intervening_refresh() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut near, mut far) = picker(root.path(), false).await?;
+    sign_in(&host, &mut near, "initial", "one").await?;
+    let first = applied(&mut near).await?;
+    assert_eq!(applied(&mut far).await?, first);
+    assert!(pick(&host, "other", "second", "again").await?);
+    assert_eq!(asked(&mut far, "begin_login").await?["request_id"], "again");
+    let (version, digest) = release();
+    say(&mut near,json!({"event":"provider_auth_refresh_candidate","request_id":"r","provider_id":"codex",
+        "account_id":UUID,"expected_generation":first,"provider_version":version,"generation_digest":digest,
+        "auth_contract_fingerprint":"native","portable_schema":"codex-auth-v1","auth_method":"chatgpt",
+        "native_identity":identity("someone"),"bundle":credential("two")})).await?;
+    assert_eq!(applied(&mut near).await?, first + 1);
+    assert_eq!(applied(&mut far).await?, first + 1);
+    answer_candidate(&mut far, "someone", "again").await?;
+    assert_eq!(applied(&mut near).await?, first + 2);
+    confirmed_places(&host, "fixture").await?;
+    assert_eq!(applied(&mut far).await?, first + 2);
+    confirmed_places(&host, "fixture,second").await?;
     host.stop().await
 }

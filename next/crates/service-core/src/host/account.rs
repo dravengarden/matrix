@@ -256,14 +256,14 @@ fn login_route(
     machines: &Machines,
     cmd: &Command,
     headers: &axum::http::HeaderMap,
-) -> Result<Route, Code> {
+) -> Result<(Route, Option<String>), Code> {
     if let Some(machine) = headers.get("x-matrix-login-machine")
         && machine.as_bytes() != route.machine.as_bytes()
     {
         return Err(Code::FORBIDDEN);
     }
     let Some(login) = route.login().filter(|l| l.codex_place()) else {
-        return Ok(route);
+        return Ok((route, None));
     };
     if login.stands_for() != Some(&route.scope) {
         if matches!(
@@ -275,22 +275,29 @@ fn login_route(
         {
             return Err(Code::FORBIDDEN);
         }
-        return Ok(route);
+        return Ok((route, None));
     }
     let Some(machine) = login
         .sign_in_machine(cmd)
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?
     else {
-        return Ok(route);
+        return Ok((route, None));
     };
-    machines
+    let selected = machines
         .login_places(&route.scope)
         .find(|r| r.machine == machine)
-        .cloned()
-        .ok_or(Code::CONFLICT)
+        .cloned();
+    // Only status and cancellation reach this lookup. The account can
+    // show a retired place's receipt, still labelled with its original name.
+    Ok((selected.unwrap_or(route), Some(machine)))
 }
 
-fn login_headers(route: &Route, machines: &Machines, view: &AccountView) -> axum::http::HeaderMap {
+fn login_headers(
+    route: &Route,
+    machines: &Machines,
+    view: &AccountView,
+    recorded: Option<&str>,
+) -> axum::http::HeaderMap {
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(
         axum::http::header::CACHE_CONTROL,
@@ -299,7 +306,7 @@ fn login_headers(route: &Route, machines: &Machines, view: &AccountView) -> axum
     if let Some(receipt) = &view.login
         && let Some(login) = route.login().filter(|l| l.codex_place())
     {
-        if let Ok(value) = route.machine.parse() {
+        if let Ok(value) = recorded.unwrap_or(&route.machine).parse() {
             headers.insert("x-matrix-login-machine", value);
         }
         if receipt.state == "completed"
@@ -399,7 +406,7 @@ pub(super) fn routes(
             let scoped = target.is_some();
             // The route lookup and the delivery receipts read durable state too.
             tokio::task::spawn_blocking(move || {
-                let route = login_route(route, &machines, &cmd, &headers)?;
+                let (route, recorded) = login_route(route, &machines, &cmd, &headers)?;
                 // List and event snapshots never ask a Machine for an observation.
                 let mut view = if headers.contains_key("x-matrix-login-snapshot") {
                     if !headers.contains_key("x-matrix-provider-digest")
@@ -419,7 +426,10 @@ pub(super) fn routes(
                 if scoped {
                     view.holds.clear();
                 }
-                Ok((login_headers(&route, &machines, &view), Json(view)))
+                Ok((
+                    login_headers(&route, &machines, &view, recorded.as_deref()),
+                    Json(view),
+                ))
             })
             .await
             .map_err(|_| Code::SERVICE_UNAVAILABLE)?

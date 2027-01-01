@@ -228,6 +228,17 @@ impl Shared {
         if account.is_none() {
             eprintln!("Account vault unavailable, no sign-in or refresh is kept");
         }
+        let sign_ins = Records::install(db.clone(), &format!("one:{scope}"), &b.machine)?;
+        // Places change only at restart. No line from the previous process
+        // can complete this request. Keep its receipt even if the place returns.
+        if b.provider == "codex"
+            && let Some(row) = sign_ins.read(None)?
+            && row.open()
+            && row.binding.same_provider_account(b)
+            && !places.contains(&row.binding.machine)
+        {
+            sign_ins.mark(&row, "cancelled")?;
+        }
         Ok(Self {
             scope: scope.into(),
             account: b.account_id.clone(),
@@ -257,7 +268,7 @@ impl Shared {
             signer: portable::SigningKey::open(a.service_signer.clone().context("no signer")?)?,
             sign_in_gate: Mutex::new(()),
             native_floor: AtomicU64::new(0),
-            sign_ins: Records::install(db.clone(), &format!("one:{scope}"), &b.machine)?,
+            sign_ins,
             sent: Records::install(db, &format!("vault:{scope}"), &b.machine)?,
             places,
             packages,
@@ -604,10 +615,17 @@ impl Login {
     }
 
     pub(in crate::host) fn confirmed(&self, sign_in: u64) -> bool {
-        self.shared()
-            .and_then(|s| s.status())
-            .is_some_and(|s| s.sign_in == sign_in)
-            && self.delivered_replica().is_some()
+        let Some(shared) = self.shared() else {
+            return false;
+        };
+        let Some(status) = shared.status() else {
+            return false;
+        };
+        // A refresh between reservation and completion may have consumed
+        // the reserved number. Never credit an older or uncommitted login.
+        sign_in <= status.sign_in
+            && matches!(shared.sign_ins.latest_completed(), Ok(Some(row)) if row.generation == sign_in)
+            && self.delivered_replica() == Some(status.generation)
     }
 
     pub(super) fn one_status(&self, place: &Place) -> Result<(bool, bool, bool)> {
@@ -676,6 +694,16 @@ impl Login {
             return Ok(None);
         }
         ensure!(row.who == who, "different requester");
+        if self.codex_place()
+            && route.scope == place.shared.scope
+            && !place.shared.places.contains(&row.binding.machine)
+            && row.binding.same_provider_account(&self.binding)
+            && !row.open()
+            && matches!(cmd, Command::LoginStatus(_) | Command::CancelLogin(_))
+        {
+            // No challenge, cancellation or other activity on this line.
+            return Ok(Some(view(&row, &mut Live::default(), now())));
+        }
         ensure!(
             row.binding.machine == self.binding.machine,
             "another sign-in Machine"
@@ -1602,5 +1630,15 @@ impl Login {
             .ok()?
             .with_ready("antigravity", generation, send)
             .ok()
+    }
+}
+
+#[cfg(test)]
+impl Shared {
+    pub(super) fn assert_gate_held(&self) {
+        assert!(matches!(
+            self.sign_in_gate.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
     }
 }
