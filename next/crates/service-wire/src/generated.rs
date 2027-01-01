@@ -12470,6 +12470,53 @@ impl TryFrom<String> for SourceKind {
 
 pub type SourceRows = Vec<LinkedSource>;
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SplitPlace {
+    pub runtime: Id,
+    pub files: Id,
+}
+impl<'de> serde::Deserialize<'de> for SplitPlace {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            runtime: Id,
+            files: Id,
+        }
+        let wire: Wire = object(d)?;
+        if wire.runtime.len() > 128
+            || !wire.runtime.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.runtime.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SplitPlace.runtime: expected Id token up to 128, got {:?}",
+                wire.runtime
+            )));
+        }
+        if wire.files.len() > 128
+            || !wire.files.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.files.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SplitPlace.files: expected Id token up to 128, got {:?}",
+                wire.files
+            )));
+        }
+        Ok(Self {
+            runtime: wire.runtime,
+            files: wire.files,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Start {
@@ -13025,6 +13072,12 @@ impl TryFrom<String> for StoredTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub split_place: Option<SplitPlace>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watching: Option<Watching>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub review_model: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order: Option<Count>,
@@ -13140,6 +13193,12 @@ impl<'de> serde::Deserialize<'de> for Summary {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            split_place: Option<SplitPlace>,
+            #[serde(default, deserialize_with = "present")]
+            background: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            watching: Option<Watching>,
+            #[serde(default, deserialize_with = "present")]
             review_model: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             order: Option<Count>,
@@ -13250,6 +13309,16 @@ impl<'de> serde::Deserialize<'de> for Summary {
             worker: Option<WorkerView>,
         }
         let wire: Wire = object(d)?;
+
+        for value in wire.background.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.background: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+
         for value in wire.review_model.as_slice() {
             if value.len() > 128
                 || !value.starts_with(|c: char| {
@@ -13618,6 +13687,9 @@ impl<'de> serde::Deserialize<'de> for Summary {
         }
 
         Ok(Self {
+            split_place: wire.split_place,
+            background: wire.background,
+            watching: wire.watching,
             review_model: wire.review_model,
             order: wire.order,
             automation: wire.automation,
@@ -14893,6 +14965,52 @@ impl TryFrom<String> for WaitingTag {
             "waiting" => Ok(Self::Waiting),
             _ => Err(format!("expected WaitingTag, got {:?}", value)),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Watching {
+    pub count: Count,
+    pub oldest: Count,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<Count>,
+}
+impl<'de> serde::Deserialize<'de> for Watching {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            count: Count,
+            oldest: Count,
+            #[serde(default, deserialize_with = "present")]
+            inputs: Option<Count>,
+        }
+        let wire: Wire = object(d)?;
+        if !(0..=9007199254740991).contains(&wire.count) {
+            return Err(serde::de::Error::custom(format!(
+                "Watching.count: expected 0..=9007199254740991, got {:?}",
+                wire.count
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.oldest) {
+            return Err(serde::de::Error::custom(format!(
+                "Watching.oldest: expected 0..=9007199254740991, got {:?}",
+                wire.oldest
+            )));
+        }
+        for value in wire.inputs.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Watching.inputs: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            count: wire.count,
+            oldest: wire.oldest,
+            inputs: wire.inputs,
+        })
     }
 }
 

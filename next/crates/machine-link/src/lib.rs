@@ -189,6 +189,8 @@ pub trait Ledger: Send {
     }
     /// Positive evidence for every stale request in a caught-up worker snapshot.
     fn questions_ended(&self, view: &View, requests: &[String]) -> Result<bool, Error>;
+    /// A display count only. Never used for admission or retirement.
+    fn background(&self, _binding: &Session, _worker: &str, _count: Option<u32>) {}
     /// Diagnostic only. Includes repeated, unchanged, caught-up snapshots.
     fn worker_activity(&self, _view: &View, _working: bool) -> Result<(), Error> {
         Ok(())
