@@ -650,7 +650,7 @@ export class Service {
     )
       throw new Error("Incomplete transcript page.");
     // A saved overlap can name at most the newest ordinary packet.
-    tail?.remember(screen == null ? rawPage : { events: screen.events.slice(-128) });
+    tail?.remember({ events: page.events.slice(-128) });
     return page;
   }
 

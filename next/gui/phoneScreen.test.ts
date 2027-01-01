@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
 import { readObject } from "./fixture/inspect.ts";
 import { Service } from "./service.ts";
@@ -43,4 +44,38 @@ test("the opening screen checks both packets, including the connecting positions
   await expect(read(1,31)).rejects.toThrow();
   await expect(read(1,33)).rejects.toThrow();
   await expect(read(1,32,true)).rejects.toThrow();
+});
+
+test("a reload reuses decoded events after a packed opening or a 37 overlap", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  const entries = new Map<string, string>();
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: {
+    getItem: (key: string) => entries.get(key),
+    setItem: (key: string, value: string) => entries.set(key, value),
+    removeItem: (key: string) => entries.delete(key),
+  }});
+  try {
+    const hints: (string | null)[] = [];
+    const open = () => new Service(async (_, init) => {
+      hints.push(new Headers(init.headers).get("matrix-tail"));
+      if (hints.length === 1) return Response.json({first: 1, last: 3, pieces: [
+        {frame: "{}", position: 1},
+        {position: 2, seq: 2, left: "[", middle: ",", right: "]", text_first: false, texts: ["1", "2"]},
+      ]});
+      if (hints.length === 2) return Response.json({first: 1, last: 4, reuse: 3,
+        events: [{frame: "{}", position: 4}]});
+      return Response.json({first: 1, last: 4, reuse: 4, events: []});
+    }, undefined, undefined, undefined, undefined, undefined, () => "one").transcript("n-a", {limit: 32});
+    const events = ["{}", "[2,1]", "[3,2]", "{}"].map((frame, i) => ({position: i + 1, frame}));
+    await open();
+    await open();
+    expect<unknown>((await open()).events).toEqual(events);
+    for (const size of [3, 4]) {
+      const digest = createHash("sha256").update(JSON.stringify(events.slice(0, size))).digest("hex");
+      expect(hints[size - 2]).toBe("1-" + String(size) + ":" + digest);
+    }
+  } finally {
+    if (previous != null) Object.defineProperty(globalThis, "sessionStorage", previous);
+    else Reflect.deleteProperty(globalThis, "sessionStorage");
+  }
 });

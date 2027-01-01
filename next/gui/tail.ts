@@ -1,7 +1,7 @@
 import { isTruthy } from "./truth.ts";
 // A tab-local transport cache. Never paint from these bytes. Even an unchanged
 // page needs a fresh, authenticated read and a match of all reused events.
-import { decodeTranscript, fromService, record, Refusal, type T_Transcript } from "../crates/service/contract.generated.ts";
+import { decodeEvents, decodeTranscript, fromService, record, Refusal, type T_Transcript } from "../crates/service/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
 
 const cache = "matrix.tab-tail.";
@@ -20,18 +20,19 @@ export async function savedTail(session: string, scope: string | undefined): Pro
 }> {
   const current = generation;
   const key = cache + session;
-  let saved: unknown[] = [];
+  let saved: readonly unknown[] = [];
   let hint: string | undefined;
   try {
     const raw = isTruthy(scope) ? sessionStorage.getItem(key) : undefined;
     const entry = isTruthy(raw) ? strictJson(raw, bound, 10) : undefined;
-    if (record(entry) && entry["scope"] === scope && Array.isArray(entry["events"])) {
-      const events: unknown[] = entry["events"];
-      const first = events[0], last = events.at(-1);
-      if (record(first) && record(last) && Number.isSafeInteger(first["position"]) && Number.isSafeInteger(last["position"])) {
+    if (record(entry) && entry["scope"] === scope) {
+      // A previous page may have saved the same fields in wire order.
+      // Decode before hashing so both sides use the contract's event order.
+      const events = decodeEvents(entry["events"]);
+      if (!(events instanceof Refusal) && events.length > 0) {
         const bytes = new TextEncoder().encode(JSON.stringify(events));
         const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-        hint = String(first["position"]) + "-" + String(last["position"]) + ":" +
+        hint = String(events[0]?.position) + "-" + String(events.at(-1)?.position) + ":" +
           Array.from(digest, b => b.toString(16).padStart(2,"0")).join("");
         saved = events;
       }
