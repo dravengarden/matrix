@@ -179,11 +179,11 @@ export function decodeReviewSelection(raw: unknown): T_ReviewSelection | Refusal
   return { task: v_task, captured: v_captured };
 }
 
-export type T_CallView = { readonly preset?: T_Id; readonly selection?: T_ReviewSelection; readonly id: T_Id; readonly purpose: T_CallPurpose; readonly state: T_CallState; readonly notice: T_CallNotice; readonly notice_reason?: T_Detail };
+export type T_CallView = { readonly preset?: T_Id; readonly selection?: T_ReviewSelection; readonly id: T_Id; readonly purpose: T_CallPurpose; readonly state: T_CallState; readonly notice: T_CallNotice; readonly notice_reason?: T_Detail; readonly error?: T_Id };
 
 export function decodeCallView(raw: unknown): T_CallView | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["preset", "selection", "id", "purpose", "state", "notice", "notice_reason"];
+  const keys: readonly string[] = ["preset", "selection", "id", "purpose", "state", "notice", "notice_reason", "error"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   const v_preset = Object.hasOwn(raw, "preset") ? decodeId(raw["preset"]) : undefined;
   if (v_preset instanceof Refusal) return v_preset.at("preset");
@@ -203,7 +203,9 @@ export function decodeCallView(raw: unknown): T_CallView | Refusal {
   if (v_notice instanceof Refusal) return v_notice.at("notice");
   const v_notice_reason = Object.hasOwn(raw, "notice_reason") ? decodeDetail(raw["notice_reason"]) : undefined;
   if (v_notice_reason instanceof Refusal) return v_notice_reason.at("notice_reason");
-  return { ...(v_preset === undefined ? {} : { preset: v_preset }), ...(v_selection === undefined ? {} : { selection: v_selection }), id: v_id, purpose: v_purpose, state: v_state, notice: v_notice, ...(v_notice_reason === undefined ? {} : { notice_reason: v_notice_reason }) };
+  const v_error = Object.hasOwn(raw, "error") ? decodeId(raw["error"]) : undefined;
+  if (v_error instanceof Refusal) return v_error.at("error");
+  return { ...(v_preset === undefined ? {} : { preset: v_preset }), ...(v_selection === undefined ? {} : { selection: v_selection }), id: v_id, purpose: v_purpose, state: v_state, notice: v_notice, ...(v_notice_reason === undefined ? {} : { notice_reason: v_notice_reason }), ...(v_error === undefined ? {} : { error: v_error }) };
 }
 
 export type T_ChangeStatus = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
