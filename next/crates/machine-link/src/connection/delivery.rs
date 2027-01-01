@@ -21,6 +21,7 @@ struct Write<L: Ledger> {
     admission: account_authority::Attempt,
     timeout: Duration,
     frame: String,
+    options: Option<serde_json::Value>,
     conn: Connection,
 }
 
@@ -157,12 +158,14 @@ impl<L: Ledger> Link<L> {
             admission,
             timeout,
             frame,
+            options,
             conn,
         } = match pending {
             Ok(Ok(write)) => *write,
             Ok(Err(done)) => return done,
             Err(_) => return unknown(),
         };
+        let worker = admission.worker;
         let mut writer = Writer {
             execution,
             link: self,
@@ -188,7 +191,8 @@ impl<L: Ledger> Link<L> {
                     break tokio::time::timeout(
                         timeout,
                         lease.send(&mut writer, frame.as_bytes(), || {
-                            if self.0.inner.try_lock().is_ok_and(|i| {
+                            if self.0.inner.try_lock().is_ok_and(|mut i| {
+                                i.look_again(&req, &frame, worker, options.as_ref());
                                 i.connection != conn
                                     || i.pending.is_none()
                                     || i.phase != Phase::Online
@@ -268,6 +272,43 @@ impl<L: Ledger> Inner<L> {
         }
         self.controls.push_back(control);
         Ok(())
+    }
+    /// A frame of the worker came between the claim of a prompt and its first
+    /// byte. It refuses the prompt only if the prompt would not be prepared as
+    /// the same frame now: same worker, still idle, same options. An attempt
+    /// is admitted once, so a refusal hands the text back to a person.
+    fn look_again(
+        &mut self,
+        req: &Request,
+        frame: &str,
+        ready: Option<u64>,
+        options: Option<&serde_json::Value>,
+    ) {
+        if std::mem::take(&mut self.moved) && matches!(req.action, Action::Prompt(_)) {
+            let same = self.same(req, frame, ready, options);
+            self.changed = !same.unwrap_or(false);
+        }
+    }
+    fn same(
+        &self,
+        req: &Request,
+        frame: &str,
+        ready: Option<u64>,
+        options: Option<&serde_json::Value>,
+    ) -> Result<bool, Error> {
+        let session = &req.attempt.session;
+        let Some(v) = self.ledger.view(session)? else {
+            return Ok(false);
+        };
+        let worker = self.workers.get(session);
+        Ok(self.pending.as_ref() == Some(session)
+            && v.binding.epoch == req.attempt.epoch
+            && !v.held
+            && !v.worker_fault
+            && !v.unreachable
+            && v.ready == ready
+            && worker.and_then(|w| w.config_options.as_ref()) == options
+            && wire::command(&self.ledger, req, &v, worker).as_deref() == Ok(frame))
     }
     fn refused(&mut self, a: &Attempt, why: &account_authority::Refusal) -> Result<Outcome, Error> {
         let outcome = not_written(&a.attempt_id);
@@ -507,6 +548,7 @@ impl<L: Ledger> Inner<L> {
         };
         self.pending = Some(session.clone());
         self.changed = false;
+        self.moved = false;
         Ok(Ok(Box::new(Write {
             execution,
             floor,
@@ -516,6 +558,7 @@ impl<L: Ledger> Inner<L> {
             admission: attempt,
             timeout: Duration::from_millis(write_ms),
             frame,
+            options: (self.workers.get(session)).and_then(|w| w.config_options.clone()),
             conn: self.connection,
         })))
     }

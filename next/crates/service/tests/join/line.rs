@@ -329,9 +329,15 @@ fn t1_reopen_reports_committed_end() {
 #[test]
 #[ignore = "staged Pack"]
 fn t2_event_and_snapshot_before_first_byte() {
-    for raw in [
-        event(1, json!({"event":"context_usage","used":1,"size":2})),
-        snap("w", 1, "running"),
+    // What only reports the state of the worker does not take the prompt back.
+    for (raw, sent) in [
+        (
+            event(1, json!({"event":"context_usage","used":1,"size":2})),
+            true,
+        ),
+        (snap("w", 1, "running"), true),
+        (snap("w", 1, "crashed"), false),
+        (started(1, "own"), false),
     ] {
         let (lab, link) = setup(true);
         let peer = lab.peer();
@@ -349,8 +355,13 @@ fn t2_event_and_snapshot_before_first_byte() {
             peer.resume();
             write.await
         });
-        assert!(matches!(out, Outcome::NotWritten(_)));
-        assert_eq!(peer.bytes(), 0);
+        if sent {
+            unknown(out);
+        } else {
+            assert!(matches!(out, Outcome::NotWritten(_)));
+            assert_eq!(peer.bytes(), 0);
+        }
+        assert_eq!(peer.commands().len(), usize::from(sent), "{raw}");
         peer.deliver(&link, c, &frame(json!({"type":"heartbeat"})), 5)
             .unwrap();
     }

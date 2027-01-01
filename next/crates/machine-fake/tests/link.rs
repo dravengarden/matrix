@@ -1743,7 +1743,7 @@ mod recovery {
                 .is_none_or(|t| t.attempt.id != "a")
         );
     }
-    fn t2(raw: String, taken: usize) {
+    fn t2(raws: &[String], taken: usize, refused: bool) {
         let (store, link) = setup(Some("w"));
         let peer = Machine::new(&store, None);
         let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
@@ -1752,33 +1752,43 @@ mod recovery {
         let out = run(async {
             let mut p = std::pin::pin!(link.write(&a, "t"));
             stalled(p.as_mut(), &peer, taken).await;
-            peer.deliver(&link, c, &raw, 3).unwrap();
+            for raw in raws {
+                peer.deliver(&link, c, raw, 3).unwrap();
+            }
             peer.resume();
             p.await
         });
         let alive = peer.deliver(&link, c, &frame(json!({"type":"heartbeat"})), 5);
         alive.unwrap();
-        if taken == 0 {
+        if refused {
             assert!(matches!(out, Outcome::NotWritten(_)));
             assert_eq!(peer.bytes(), 0);
+            assert!(store.proof("a").unwrap().contains("caller"));
         } else {
             unknown(out);
             assert_eq!(peer.commands().len(), 1);
         }
     }
-    #[test]
-    fn own_event_does_not_truncate_a_partial_frame() {
-        t2(
-            event(1, json!({"event":"context_usage","used":1,"size":2})),
-            1,
-        );
+    fn usage(seq: u64) -> String {
+        event(seq, json!({"event":"context_usage","used":seq,"size":9}))
     }
     #[test]
+    fn own_event_does_not_truncate_a_partial_frame() {
+        t2(&[usage(1)], 1, false);
+    }
+    /// A new worker reports its state and its thread while its first prompt
+    /// is on the way. That must not hand the prompt back to the person.
+    #[test]
     fn t2_own_event_before_the_first_byte() {
-        t2(
-            event(1, json!({"event":"context_usage","used":1,"size":2})),
-            0,
-        );
+        t2(&[usage(1)], 0, false);
+        let status = event(1, json!({"event":"status","state":"running"}));
+        let thread = json!({"event":"agent_session_id","agent_session_id":"t"});
+        t2(&[status, event(2, thread)], 0, false);
+    }
+    #[test]
+    fn a_turn_of_its_own_before_the_first_byte_refuses_the_prompt() {
+        t2(&[started(1, "own")], 0, true);
+        t2(&[usage(1), snap("w", 2, "crashed")], 0, true);
     }
     /// A worker reports one change of its options twice in a row.
     #[test]
@@ -1815,7 +1825,9 @@ mod recovery {
     }
     #[test]
     fn t2b_own_snapshot_before_the_first_byte() {
-        t2(snap("w", 1, "running"), 0);
+        t2(&[snap("w", 1, "running")], 0, false);
+        // Ahead of the events that arrived: those must come first.
+        t2(&[snap("w", 2, "running")], 0, true);
     }
     #[test]
     fn t3_killed_worker_can_be_replaced() {

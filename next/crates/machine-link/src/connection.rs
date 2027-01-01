@@ -84,6 +84,8 @@ pub(super) struct Inner<L> {
     pending: Option<String>,
     controls: std::collections::VecDeque<delivery::Control>,
     changed: bool,
+    /// Its cause was a frame of the worker. Such a claim is looked at again.
+    moved: bool,
 }
 
 /// Owned by a single service instance. Its generation token fences callbacks
@@ -146,6 +148,7 @@ impl<L: Ledger> Link<L> {
                 pending: None,
                 controls: Default::default(),
                 changed: false,
+                moved: false,
             }),
             waiter: Mutex::new(None),
         }))
@@ -326,6 +329,7 @@ impl<L: Ledger> Inner<L> {
     fn invalidate(&mut self, id: &str) {
         if self.pending.as_deref() == Some(id) {
             self.changed = true;
+            self.moved = true;
         }
     }
 
