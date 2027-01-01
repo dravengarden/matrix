@@ -671,6 +671,12 @@ export function decodeAutomationResult(raw: unknown): T_AutomationResult | Refus
   return { ...(v_proposed_plan === undefined ? {} : { proposed_plan: v_proposed_plan }), ...(v_proposed_digest === undefined ? {} : { proposed_digest: v_proposed_digest }), rows: v_rows, runs: v_runs, ...(v_plan === undefined ? {} : { plan: v_plan }), ...(v_token === undefined ? {} : { token: v_token }), ...(v_digest === undefined ? {} : { digest: v_digest }), fresh: v_fresh };
 }
 
+export type T_Broken = "interrupted" | "failed_start";
+
+export function decodeBroken(raw: unknown): T_Broken | Refusal {
+  return raw === "interrupted" || raw === "failed_start" ? raw : new Refusal("", "interrupted | failed_start", raw);
+}
+
 export type T_CallPurpose = "task" | "review";
 
 export function decodeCallPurpose(raw: unknown): T_CallPurpose | Refusal {

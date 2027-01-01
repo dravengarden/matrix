@@ -1,7 +1,22 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part5.generated.ts";
-import { Refusal, record, refusal, newer, type T_PinMeta, decodePinMeta, type T_Count, decodeCount, type T_Id, decodeId, type T_AnswerInput, decodeAnswerInput, type T_FrameText, decodeFrameText, array, type T_Detail, decodeDetail, brand, type T_FileName, decodeFileName, type T_UploadDigest, decodeUploadDigest, type T_CallFlag, decodeCallFlag, type T_DefaultField, decodeDefaultField, type T_DefaultText, decodeDefaultText } from "./contract.part5.generated.ts";
+import { Refusal, record, refusal, newer, type T_ErasedTag, decodeErasedTag, type T_Id, decodeId, type T_PinMeta, decodePinMeta, type T_Count, decodeCount, type T_AnswerInput, decodeAnswerInput, type T_FrameText, decodeFrameText, array, type T_Detail, decodeDetail, brand, type T_FileName, decodeFileName, type T_UploadDigest, decodeUploadDigest, type T_CallFlag, decodeCallFlag, type T_DefaultField, decodeDefaultField, type T_DefaultText, decodeDefaultText } from "./contract.part5.generated.ts";
 
+
+export type T_Erased = { readonly tag: T_ErasedTag; readonly operation: T_Id };
+
+export function decodeErased(raw: unknown): T_Erased | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "operation"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeErasedTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  return { tag: v_tag, operation: v_operation };
+}
 
 export type T_Event = { readonly card?: T_PinMeta; readonly position: T_Count; readonly prompt?: T_Id; readonly answer?: T_AnswerInput; readonly frame: T_FrameText };
 
@@ -765,19 +780,4 @@ export type T_SortRowsTag = "sort_rows";
 
 export function decodeSortRowsTag(raw: unknown): T_SortRowsTag | Refusal {
   return raw === "sort_rows" ? raw : refusal;
-}
-
-export type T_SortRows = { readonly tag: T_SortRowsTag; readonly order: T_RowKeys };
-
-export function decodeSortRows(raw: unknown): T_SortRows | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "order"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeSortRowsTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "order")) return new Refusal("order", "required");
-  const v_order = decodeRowKeys(raw["order"]);
-  if (v_order instanceof Refusal) return v_order.at("order");
-  return { tag: v_tag, order: v_order };
 }

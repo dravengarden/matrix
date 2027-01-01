@@ -150,7 +150,8 @@ model Transcript { events: Events; first: Count; last: Count; }
 // part of a very long one ended.
 alias SearchText = NonBlankText<256>;
 model TranscriptSearch { session: Id; text: SearchText; before?: Count; }
-model FoundMessage { position: Count; person: CallFlag; text: Detail; }
+enum FoundBy { session, notice }
+model FoundMessage { position: Count; person: CallFlag; by?: FoundBy; text: Detail; }
 alias FoundMessages = List<FoundMessage, 30>;
 model SearchResult { found: FoundMessages; before?: Count; }
 // The open conversation as it grows: one line for every change, with the
@@ -354,7 +355,11 @@ model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail;
 alias Steers = List<SteerView, 128>;
 model Watching { count: Count; oldest: Count; inputs?: Count; }
 model SplitPlace { runtime: Id; files: Id; }
-model Summary { split_place?: SplitPlace; background?: Count; watching?: Watching; review_model?: Id; order?: Count; automation?: Detail; automation_state?: Id; trash_root?: Count; trash_kept?: CallFlag; trash_kept_reason?: Detail; trash_version?: Count; trash_content?: Count; trash_waited_ms?: Count; policy_revision?: Count; memory_notice?: Detail; automatic?: AutoPolicy; agent?: AgentRef; update?: UpdatePlan; login_scope?: Id; handoff_version?: Count; fork_account?: Id; continued_from?: Id; handoff_resumed?: CallFlag; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; wrap?: DeliveryTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; extensions?: CallFlag; pulls?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+/** How the last run of a session ended, if it is neither rest nor a finished turn. */
+enum Broken { interrupted, failed_start }
+/** A Provider release switch under way. An empty `from` is not known any more. */
+model Updating { source: Detail; target: Detail; automatic: CallFlag; since: Count; }
+model Summary { task?: Id; passive?: Count; broken?: Broken; updating?: Updating; split_place?: SplitPlace; background?: Count; watching?: Watching; review_model?: Id; order?: Count; automation?: Detail; automation_state?: Id; trash_root?: Count; trash_kept?: CallFlag; trash_kept_reason?: Detail; trash_version?: Count; trash_content?: Count; trash_waited_ms?: Count; policy_revision?: Count; memory_notice?: Detail; automatic?: AutoPolicy; agent?: AgentRef; update?: UpdatePlan; login_scope?: Id; handoff_version?: Count; fork_account?: Id; continued_from?: Id; handoff_resumed?: CallFlag; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; wrap?: DeliveryTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; extensions?: CallFlag; pulls?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";

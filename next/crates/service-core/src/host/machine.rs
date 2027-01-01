@@ -121,7 +121,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> account_authority::Stream for Con
     }
 }
 
-mod documents;
 pub(super) mod extensions;
 mod reclaim;
 mod search;
@@ -141,7 +140,6 @@ struct Presence {
     /// Its key from the proof, for the wipe of an account without a place here.
     recipient: Option<String>,
     programs: search::Searches,
-    translation: Option<documents::Pending>,
     active: Option<Connection>,
     away: Option<u64>,
 }
@@ -204,7 +202,6 @@ impl Machines {
                             views: search::Searches::views(),
                             recipient: None,
                             programs: search::Searches::programs(),
-                            translation: None,
                             active: None,
                             away: Some(now()),
                         }),
@@ -427,6 +424,9 @@ impl Machines {
             .get(machine)
             .is_some_and(|p| p.presence.lock().unwrap().active.is_none())
     }
+    pub(super) fn timings(&self) -> Option<&timings::Timings> {
+        self.traces.as_ref().map(|t| t.timings())
+    }
     pub(super) fn away(&self) -> BTreeMap<String, Option<u64>> {
         self.peers
             .iter()
@@ -586,7 +586,6 @@ impl Machines {
             state.maximum = Some(hello.capacity.max_sessions);
             state.views.disconnected();
             state.programs.disconnected();
-            state.translation = None;
             peer.browsers.connected(id, hello.browser);
             state.active = Some(id);
             drop(state);
@@ -601,6 +600,16 @@ impl Machines {
                 connecting,
             );
         }
+        let mut line = self.traces.as_ref().map(|traces| {
+            let number = self.peers.keys().take_while(|id| **id != *name).count() as u64 + 1;
+            let since = session.peer.presence.lock().unwrap().away;
+            traces.machine(number, since.map_or(0, |at| now().saturating_sub(at)))
+        });
+        let mut ended = |why| {
+            if let Some(line) = &mut line {
+                line.end = why;
+            }
+        };
         let mut refresh = session.refresh()?;
         let revoked = access.revoked();
         tokio::pin!(revoked);
@@ -609,11 +618,11 @@ impl Machines {
         while !ws.lock().unwrap().stuck(SILENCE) {
             tokio::select! {
                 biased;
-                _=&mut revoked=>break,
-                _=tokio::time::sleep_until(deadline)=>break,
-                _=&mut rx=>break,
+                _=&mut revoked=>{ended("revoked");break},
+                _=tokio::time::sleep_until(deadline)=>{ended("silent");break},
+                _=&mut rx=>{ended("replaced");break},
                 _=async { if let Some(at)=refresh {tokio::time::sleep_until(at).await} else {std::future::pending::<()>().await} }=>{refresh=session.refresh()?},
-                moved=poll_fn(|cx|ws.lock().unwrap().drain(cx))=>{if moved.is_err(){break}},
+                moved=poll_fn(|cx|ws.lock().unwrap().drain(cx))=>{if moved.is_err(){ended("broken");break}},
                 frame=poll_fn(|cx|ws.lock().unwrap().next(cx))=>{
                     match frame {
                         Some(Ok(Message::Text(text)))=>{
@@ -636,7 +645,6 @@ impl Machines {
                                 if let Ok(MachineFrame::Event{event})=&decoded {
                                     if peer.browsers.received(event) {return Ok(())}
                                     if state.extensions.receive(event) {return Ok(())}
-                                    if documents::answered(&mut state.translation,event){return Ok(())}
                                     if state.searches.answered(event) || state.views.answered(event) || state.programs.answered(event) {return Ok(())}
                                     if let Some(work)=workspace::response(&mut state.preparing,event)? {
                                         work.wake_dispatch();
@@ -670,7 +678,7 @@ impl Machines {
                             if floor {refresh=session.refresh()?}
                         }
                         Some(Ok(Message::Ping(_) | Message::Pong(_)))=>{},
-                        _=>break,
+                        _=>{ended("closed");break},
                     }
                 }
             }
@@ -709,7 +717,6 @@ impl Drop for Session {
             state.searches.disconnected();
             state.views.disconnected();
             state.programs.disconnected();
-            state.translation = None;
             state.away.get_or_insert_with(now);
         }
     }

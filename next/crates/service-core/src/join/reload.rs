@@ -79,6 +79,8 @@ impl Joined {
                     session: s.into(),
                     operation: format!("reload/{op}"),
                 });
+                // The wish leaves the ledger with this start.
+                self.mark_update(s)?;
                 match self
                     .accept_all(caller, &request, None, None, None, order)
                     .await

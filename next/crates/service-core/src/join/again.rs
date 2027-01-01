@@ -204,10 +204,16 @@ impl Joined {
             if !self.mine(&s, "again") {
                 continue;
             }
-            let Some(caller) = self.apart(&s, "again", apart::read_principal(&caller)) else {
-                continue;
+            // Nobody knows who wished it. Like a failed one it ends here, and a
+            // dead worker asks for the next Resume by itself.
+            let done = match apart::read_principal(&caller) {
+                Ok(caller) => self.again(&s, epoch, &op, caller).await,
+                Err(e) => {
+                    self.apart::<()>(&s, "again", Err(e));
+                    Ok(false)
+                }
             };
-            match self.again(&s, epoch, &op, caller).await {
+            match done {
                 Ok(true) => {}
                 Err(e) if matches!(e.to_string().as_str(), BUSY | CHANGED) => {}
                 Ok(false) | Err(_) => {
@@ -342,7 +348,8 @@ impl Joined {
     /// What the page offers. A session that wakes with its next prompt needs
     /// no Resume, and neither does one whose start was refused.
     pub(super) fn describe_again(&self, row: &mut Summary, state: &Value) -> Result<()> {
-        let s = &row.session;
+        let session = row.session.clone();
+        let s = &session;
         if row.trashed_ms.is_some() {
             return Ok(());
         }
@@ -359,6 +366,7 @@ impl Joined {
             }
             Ok((view, ends, wished(tx, s)?))
         })?;
+        self.describe_states(row, view.as_ref())?;
         let Some(v) = view else { return Ok(()) };
         let cursor = &state["cursor"];
         let stopped = v.exited

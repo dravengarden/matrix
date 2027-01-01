@@ -37,9 +37,21 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
         ("needs_person", _) => "a person must look".into(),
         (other, _) => other.into(),
     };
+    // The title the caller gave it, as in the old notice. Never words of its task.
+    let title: String = tx
+        .query_row(
+            "SELECT title FROM agent_calls c JOIN service_creation_titles t ON t.session=c.child
+             JOIN service_activity a ON a.session=c.child WHERE call=? AND title<>''",
+            [id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .map_or_else(String::new, |t| {
+            format!(" ({})", t.replace(['\n', '\r'], " "))
+        });
     let notice = |key: &str| {
         format!(
-            "Call {id} ended: {result}. Read it with matrix_execute, action calls.result and arguments {{\"{key}\":\"{id}\"}}."
+            "Call {id}{title} ended: {result}. Read it with matrix_execute, action calls.result and arguments {{\"{key}\":\"{id}\"}}."
         )
     };
     // The native result reader is also responsible for delivery of an image.
@@ -334,22 +346,28 @@ fn available(tx: &Transaction<'_>, parent: &str) -> Result<bool> {
     }))
 }
 
+/// What a notice is about, of a call or of a watched message. It is read from
+/// the stored operation, which stays when the call or the other session goes.
 pub(super) fn origin(tx: &Transaction<'_>, parent: &str, op: &str) -> Result<Option<CallOrigin>> {
     let Some(id) = op.strip_prefix("notice:") else {
         return Ok(None);
     };
-    Ok(tx
+    let by: Option<Vec<u8>> = tx
         .query_row(
-            "SELECT call,child FROM agent_calls WHERE caller=? AND call=? AND notice='queued'",
-            (parent, id),
-            |r| {
-                Ok(CallOrigin {
-                    call: r.get(0)?,
-                    child: r.get(1)?,
-                })
-            },
+            "SELECT principal FROM service_ops WHERE session=? AND id=?",
+            (parent, command(op)),
+            |r| r.get(0),
         )
-        .optional()?)
+        .optional()?;
+    Ok(
+        match by.as_deref().map(serde_json::from_slice).transpose()? {
+            Some(Principal::Agent(child)) => Some(CallOrigin {
+                call: id.into(),
+                child,
+            }),
+            _ => None,
+        },
+    )
 }
 
 impl Joined {
@@ -1101,7 +1119,9 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
             caller,child,prompt,cancel_operation);
          CREATE TABLE service_runs(session,epoch,exited);
          CREATE TABLE service_ops(session,id);
-         CREATE TABLE service_rest(session PRIMARY KEY,epoch);",
+         CREATE TABLE service_rest(session PRIMARY KEY,epoch);
+         CREATE TABLE service_creation_titles(session); CREATE TABLE service_activity(session,title);
+         INSERT INTO service_creation_titles VALUES('named'); INSERT INTO service_activity VALUES('named','A (b)\nc'),('task','private words');",
     )?;
     for (tag, want) in [
         ("silent:analysis:abc", "dropped"),
@@ -1111,8 +1131,8 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
         ("abcdef", "owed"),
     ] {
         tx.execute(
-            "INSERT INTO agent_calls(call,input_digest,state,notice) VALUES(?1,?1,'open','none')",
-            [tag],
+            "INSERT INTO agent_calls(call,input_digest,state,notice,child) VALUES(?1,?1,'open','none',?2)",
+            (tag, if tag == "abcdef" { "named" } else { "task" }),
         )?;
         rest(&tx, tag, "finished", 1)?;
         rest(&tx, tag, "finished", 2)?;
@@ -1121,6 +1141,11 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
             [tag],
             |r| r.get(0),
         )?;
+        let name = if tag == "abcdef" { " (A (b) c)" } else { "" };
+        assert!(
+            text.starts_with(&format!("Call {tag}{name} ended: finished. ")),
+            "{text}"
+        );
         let arguments = text
             .split_once(" and arguments ")
             .unwrap()

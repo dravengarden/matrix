@@ -161,7 +161,7 @@ async fn a_task_is_delegated_once_when_the_service_dies() -> Result<()> {
     r.join(&["n-a", TARGET, &child]).await?;
     r.granted().await?;
     assert_eq!(r.apply("go", ask).await?, sent);
-    let list = api_reading(&r.host, &json!({"tag":"list"}), "planner").await?;
+    let list = api_reading(&r.host, &json!({"tag":"list"}), "planner,child_states").await?;
     let executor = list["sessions"]
         .as_array()
         .unwrap()
@@ -170,6 +170,8 @@ async fn a_task_is_delegated_once_when_the_service_dies() -> Result<()> {
         .unwrap();
     assert_eq!(executor["parent"], "n-a", "{list}");
     assert!(executor["call"].is_null());
+    assert_eq!(executor["task"], "t-1");
+    assert!(executor["broken"].is_null());
     assert!(r.hist(&child).await?["summary"]["parent"].is_null());
     r.pump(500).await?;
     ensure!(r.launched().len() == 3 && r.texts(&child).len() == 1);

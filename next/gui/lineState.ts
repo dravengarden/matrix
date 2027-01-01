@@ -1,3 +1,4 @@
+import { isNotice } from "./notices.ts";
 import type { UploadProgress } from "./uploadProgress.ts";
 import { validMark } from "./holds.ts";
 import { isTruthy, nonEmpty } from "./truth.ts";
@@ -28,6 +29,18 @@ import { type Send, NO_DRAFTS, type Known, older, type Growing, queued, unclear,
 
 // Managed calls are reached through the parent. Never hide a row whose
 // parent has no Calls entry, or which requires a direct person action.
+/** A session which an automation began. */
+function automationMeta(summary: T_Summary, title: string): Json {
+  if (summary.automation === undefined) return {};
+  const outcome = summary.approvals + summary.questions > 0 ? "needs_approval"
+    : summary.automation_state === "completed" ? "resolved"
+    : summary.automation_state === "unknown" ? "escalated"
+    : summary.automation_state === "running" || summary.automation_state === "starting" ? "running" : "failed";
+  return {
+    title: summary.automation + " · " + title,
+    trigger: { kind: "automation", source: summary.automation, correlation_key: summary.session, outcome },
+  };
+}
 function sidebarFacts(summary: T_Summary, parent: T_Summary | undefined): Json {
   const call = summary.call;
   const managed = call !== undefined && parent?.calls === true && parent.session !== summary.session &&
@@ -41,6 +54,12 @@ function sidebarFacts(summary: T_Summary, parent: T_Summary | undefined): Json {
       cwd: summary.worktree ?? summary.project ?? "",
     } } : {}),
     ...(isTruthy(summary.background) ? { background_tasks: summary.background } : {}),
+    ...(isTruthy(summary.passive) ? { passive_background_tasks: summary.passive } : {}),
+    ...(summary.broken === "failed_start" ? { startup_failed: true } : {}),
+    ...(summary.updating === undefined ? {} : { provider_update: {
+      from: summary.updating.source, to: summary.updating.target,
+      automatic: summary.updating.automatic, started_at_ms: summary.updating.since,
+    } }),
     ...(summary.watching === undefined ? {} : {
       awaiting: {
         delegations: summary.watching.count,
@@ -312,7 +331,7 @@ export abstract class LineState {
     for (const steer of complete.items.flatMap((item) => item.steers ?? []))
       if (steer.from_session !== undefined) known.added.add(steer.operation);
     for (const item of complete.items)
-      if (item.origin !== undefined || item.from_session !== undefined) known.notices.set(item.prompt, item);
+      if (isNotice(item) || item.from_session !== undefined) known.notices.set(item.prompt, item);
     return complete;
   }
   // Older Stop commands held the queue independently of Pause drain.
@@ -500,7 +519,8 @@ export abstract class LineState {
       next_reviewer: summary.review_model ?? known?.record?.summary.review_model,
       ...(call === undefined
         ? summary.call === undefined && summary.parent !== undefined && summary.parent !== summary.session
-          ? { parent_session_id: summary.parent, parent_relation: "delegation" }
+          ? { parent_session_id: summary.parent, parent_relation: "delegation",
+              ...(summary.task === undefined ? {} : { delegation_task_id: summary.task }) }
           : {}
         : {
             parent_session_id: summary.parent,
@@ -511,17 +531,11 @@ export abstract class LineState {
       ...(summary.muted === true ? { next_muted: true } : {}),
       ...(summary.paused === true || this.stopHold(summary.session) ? { paused: true } : {}),
       ...this.trash.show(summary, title),
-      status: rests ? "exited" : status(summary),
+      status: rests && summary.updating === undefined && summary.broken === undefined ? "exited" : status(summary),
       origin: "web",
       ...sidebarFacts(summary, summary.parent === undefined ? undefined :
         listing === undefined ? this.actions.row(summary.parent) : listing.get(summary.parent)),
-      ...(summary.automation === undefined ? {} : {
-        title: summary.automation + " · " + title,
-        trigger: { kind: "automation", source: summary.automation, correlation_key: summary.session, outcome: approvals + questions > 0 ? "needs_approval"
-            : summary.automation_state === "completed" ? "resolved"
-            : summary.automation_state === "unknown" ? "escalated"
-            : summary.automation_state === "running" || summary.automation_state === "starting" ? "running" : "failed" },
-      }),
+      ...automationMeta(summary, title),
       ...(needsPerson
         ? { attention: { approvals, questions, other: 1 } }
         : approvals + questions === 0

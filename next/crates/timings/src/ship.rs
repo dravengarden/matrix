@@ -28,11 +28,28 @@ const AWAY: Duration = Duration::from_secs(10);
 pub(crate) struct Sender {
     rows: mpsc::Sender<Row>,
     lost: Arc<AtomicU64>,
+    told: Arc<Told>,
     /// Of the queue and of the batch on its way.
     held: Arc<AtomicUsize>,
 }
 
+/// Since the start of the service, for a person who asks.
+#[derive(Default)]
+struct Told {
+    arrived: AtomicU64,
+    batches: AtomicU64,
+    lost: AtomicU64,
+    last_ms: AtomicU64,
+}
+
 impl Sender {
+    /// Records that arrived, in how many batches, records lost, and when the
+    /// last ones arrived.
+    pub(crate) fn told(&self) -> [u64; 4] {
+        let told = &self.told;
+        let read = |n: &AtomicU64| n.load(Relaxed);
+        [&told.arrived, &told.batches, &told.lost, &told.last_ms].map(read)
+    }
     pub(crate) fn put(&self, row: Row) {
         let row = row.bounded();
         let size = row.size();
@@ -40,6 +57,7 @@ impl Sender {
         if !fits || self.rows.try_send(row).is_err() {
             self.held.fetch_sub(size, Relaxed);
             self.lost.fetch_add(1, Relaxed);
+            self.told.lost.fetch_add(1, Relaxed);
         }
     }
 }
@@ -48,8 +66,14 @@ pub(crate) fn start(socket: PathBuf) -> Sender {
     let (rows, queue) = mpsc::channel(QUEUE);
     let lost = Arc::new(AtomicU64::new(0));
     let held = Arc::new(AtomicUsize::new(0));
-    tokio::spawn(run(socket, queue, lost.clone(), held.clone()));
-    Sender { rows, lost, held }
+    let told = Arc::new(Told::default());
+    tokio::spawn(run(socket, queue, lost.clone(), held.clone(), told.clone()));
+    Sender {
+        rows,
+        lost,
+        told,
+        held,
+    }
 }
 
 async fn run(
@@ -57,7 +81,9 @@ async fn run(
     mut queue: mpsc::Receiver<Row>,
     lost: Arc<AtomicU64>,
     held: Arc<AtomicUsize>,
+    told: Arc<Told>,
 ) {
+    let version = crate::host::version();
     let mut batch: Vec<Row> = Vec::new();
     let done = |batch: &mut Vec<Row>| {
         held.fetch_sub(batch.iter().map(Row::size).sum(), Relaxed);
@@ -75,8 +101,11 @@ async fn run(
             }
         }
         let missing = lost.load(Relaxed);
-        match timeout(ANSWER, send(&socket, body(&batch, missing))).await {
+        match timeout(ANSWER, send(&socket, body(&batch, missing, &version))).await {
             Ok(Ok(())) => {
+                told.arrived.fetch_add(batch.len() as u64, Relaxed);
+                told.batches.fetch_add(1, Relaxed);
+                told.last_ms.store(now_ms(), Relaxed);
                 done(&mut batch);
                 lost.fetch_sub(missing, Relaxed);
             }
@@ -85,6 +114,7 @@ async fn run(
             // It may have stored them. A second time would count them twice.
             Ok(Err(Failed::Unsure)) | Err(_) => {
                 lost.fetch_add(batch.len() as u64, Relaxed);
+                told.lost.fetch_add(batch.len() as u64, Relaxed);
                 done(&mut batch);
                 sleep(AWAY).await;
             }
@@ -146,7 +176,7 @@ fn attribute((key, value): (&String, &Value)) -> Value {
     json!({"key": key, "value": value})
 }
 
-fn body(rows: &[Row], missing: u64) -> Vec<u8> {
+fn body(rows: &[Row], missing: u64, version: &str) -> Vec<u8> {
     let gap = (missing > 0).then(|| {
         log(&Row {
             service: "matrix-next",
@@ -166,7 +196,11 @@ fn body(rows: &[Row], missing: u64) -> Vec<u8> {
             .chain(gap.clone().filter(|_| service == "matrix-next"))
             .collect();
         json!({
-            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": service}}]},
+            "resource": {"attributes": [
+                {"key": "service.name", "value": {"stringValue": service}},
+                // For the rows of a page: the service that took its report.
+                {"key": "service.version", "value": {"stringValue": version}},
+            ]},
             "scopeLogs": [{"scope": {"name": "matrix.timings", "version": "1"}, "logRecords": logs}],
         })
     };

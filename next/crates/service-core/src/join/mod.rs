@@ -98,6 +98,7 @@ mod recovery;
 mod reload;
 mod reply;
 mod resume;
+mod states;
 mod steer_source;
 pub use dispatch::Reservation;
 pub(crate) use dispatch::chunk;
@@ -621,6 +622,11 @@ impl Joined {
         control: Option<control::Order>,
     ) -> Result<Response> {
         let (op, session) = request.key().context("expected command")?;
+        // Everything else tells a notice by this prefix.
+        ensure!(
+            notice.is_some() || !op.starts_with("notice:"),
+            "not accepted: reserved operation"
+        );
         let mut registration = self.find_registration(session)?;
         let drawing = call.as_ref().is_some_and(calls::Record::draws);
         let create = matches!(request, Request::Create(_));
@@ -1282,9 +1288,13 @@ impl Backend for Joined {
             {
                 bail!(shelved::FULL);
             }
-            let service = self
-                .select_account(&request)
-                .context("not accepted: account unavailable or ambiguous")?;
+            let service = match self.select_account(&request) {
+                // Without its record it has no account, but it can be shown.
+                Err(_) if matches!(&request, Request::History(q) if self.unreadable(&q.session)) => {
+                    self.clone()
+                }
+                other => other.context("not accepted: account unavailable or ambiguous")?,
+            };
             let result = service.execute_here(owner.clone(), &request).await;
             // An internal writer or a simultaneous close can win during admission.
             if result.is_err()

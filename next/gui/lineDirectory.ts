@@ -188,10 +188,10 @@ export abstract class Directory extends LineState {
         ...(isTruthy(this.submissions.get(record.summary.session)?.operations.size) ? {saving:true} : {}),
         ...(this.leases != null ? editFields(record.queue?.editing) : {}),
         queue: await Promise.all(
-          inOrder(record.items.filter(queued), record).map((item) => row(item, this.service, record.summary.session)),
+          inOrder(record.items.filter(queued), record).map((item) => row(item, this.service, record.summary.session, this.titles.get(item.origin?.child ?? ""))),
         ),
         drafts: [
-          ...(await Promise.all(record.items.filter(kept).map((item) => row(item, this.service, record.summary.session)))),
+          ...(await Promise.all(record.items.filter(kept).map((item) => row(item, this.service, record.summary.session, this.titles.get(item.origin?.child ?? ""))))),
           ...explained,
         ],
       },
