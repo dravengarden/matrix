@@ -109,7 +109,7 @@ fn workspaces(door: &Door, input: &Value) -> Result<Value, Error> {
     Ok(rows.collect())
 }
 
-fn projects(door: &Door, input: &Value) -> Result<Value, Error> {
+pub(super) fn projects(door: &Door, input: &Value) -> Result<Value, Error> {
     only_keys(input, &["machine"])?;
     let machine = text(input, "machine")?;
     let rows: Vec<_> = door

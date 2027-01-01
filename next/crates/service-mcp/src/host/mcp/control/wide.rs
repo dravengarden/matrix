@@ -6,7 +6,7 @@ use super::{
     edits::{id, no},
     errors::{Error, argument, only_keys},
     page::{self, Ask},
-    sessions,
+    reads, sessions,
 };
 use serde_json::{Value, json};
 
@@ -42,6 +42,10 @@ pub(super) const PART: Part = Part {
             "{machine:string}; the inventory of a connected Machine is always current here, so this only says whether it is connected",
         ),
         write(
+            "projects.request",
+            "{machine:string,body:{action:'list'}}; the projects of the Machine, in result. They are part of the deployed configuration here, so adopt, upsert, remove and discover are refused: a release changes them",
+        ),
+        write(
             "usage.refresh",
             "{account?:string}; asks for the limits of an account of usage.list again; no account asks for all. Shared cooldown per account",
         ),
@@ -54,6 +58,7 @@ async fn answer(write: Write) -> Value {
         "sessions.call_cancel" | "sessions.cancel_subagent" => one_session(&write).await,
         "folders.create" | "folders.defaults_set" => folder(&write).await,
         "machines.refresh" => machine(&write).await,
+        "projects.request" => projects(&write),
         _ => limits(&write).await,
     };
     done.unwrap_or_else(|refusal| refusal)
@@ -157,16 +162,44 @@ fn defaults(input: &Value) -> Result<Value, Error> {
     )
 }
 
-async fn machine(write: &Write) -> Result<Value, Value> {
-    let wrong = |error| sessions::wrong(write, error);
-    only_keys(&write.input, &["machine"]).map_err(wrong)?;
-    let machine = id(&write.input, "machine").map_err(wrong)?;
-    let root = &write.door.root;
-    let own = root.machine_of(write.caller());
+/// Its own Machine, or any for a session that reaches all of them.
+fn within(write: &Write) -> Result<String, Value> {
+    let machine = id(&write.input, "machine").map_err(|error| sessions::wrong(write, error))?;
+    let own = write.door.root.machine_of(write.caller());
     let own = own.map_err(|_| write.refused("unavailable".into()))?;
     if own.as_deref() != Some(machine.as_str()) {
         everywhere(write)?;
     }
+    Ok(machine)
+}
+
+fn projects(write: &Write) -> Result<Value, Value> {
+    let wrong = |error| sessions::wrong(write, error);
+    let machine = within(write)?;
+    only_keys(&write.input, &["machine", "body"]).map_err(wrong)?;
+    let action = write.input["body"]["action"].as_str().unwrap_or_default();
+    if matches!(action, "adopt" | "upsert" | "remove" | "discover") {
+        return Ok(write.rejected(no(
+            "projects are part of the deployed configuration here; a release changes them",
+        )));
+    }
+    if write.input["body"] != json!({"action":"list"}) {
+        return Err(wrong(argument(
+            "body.action must be list, adopt, upsert, remove or discover",
+        )));
+    }
+    let list = reads::projects(&write.door, &json!({"machine":machine}))
+        .map_err(|error| write.refused(error))?;
+    let receipt = json!({"status":"accepted","completion":"observe domain state","result":list});
+    let stored = write.door.root.keep(&write.order(receipt));
+    Ok(write.settled(stored.err()))
+}
+
+async fn machine(write: &Write) -> Result<Value, Value> {
+    let wrong = |error| sessions::wrong(write, error);
+    only_keys(&write.input, &["machine"]).map_err(wrong)?;
+    let machine = within(write)?;
+    let root = &write.door.root;
     let rows = page::get(&write.door, "/v1/settings/machines").await;
     let rows = rows.map_err(|error| write.refused(error))?;
     let row = rows["machines"]

@@ -3,6 +3,7 @@
 //! Action spellings from the protocol at 68e580ad7ad79c634f211474a3e522253b27a265.
 //!
 //! A family is one constant in its own file and one line in [`FAMILIES`].
+mod absent;
 mod calls;
 mod commands;
 mod control;
@@ -187,7 +188,9 @@ async fn dispatch(door: Door, ask: Ask) -> Value {
             (calls::FAMILY.answer)(door, ask).await
         }
         None if ask.action == "commands.start" => commands::start(&door, ask.operation.as_deref()),
-        None if help::known_before(&ask.action) => help::missing(&ask.action),
+        None if help::known_before(&ask.action) || absent::reason(&ask.action).is_some() => {
+            help::missing(&ask.action)
+        }
         None => no("unknown_operation"),
     }
 }

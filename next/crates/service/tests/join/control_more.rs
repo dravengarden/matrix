@@ -19,6 +19,20 @@ impl Rig {
         let args = json!({"name":name,"input":input,"selection":{"describe":false}});
         self.ask("n-a", "", "control.read", args).await
     }
+    /// Around the start and the end of a turn nobody knows for a moment what
+    /// was sent, and the answer then leaves it to a person.
+    async fn goes_on(&mut self, op: &str, ask: &Value) -> Result<()> {
+        for n in 0..20 {
+            let said = self.apply(&format!("{op}{n}"), ask.clone()).await?;
+            if said["value"]["status"] == "accepted" {
+                return Ok(());
+            }
+            let why = said["value"]["error"].as_str().unwrap_or_default();
+            ensure!(why.contains("A person must look at it"), "{said}");
+            self.pump(250).await?;
+        }
+        anyhow::bail!("{op} was never accepted")
+    }
     async fn drafts(&mut self, session: &str) -> Result<usize> {
         let list = api(&self.host, &json!({"tag":"drafts","session":session})).await?;
         list["items"].as_array().map(Vec::len).context("no drafts")
@@ -94,7 +108,7 @@ async fn a_waiting_message_is_taken_back_or_kept_as_a_draft() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "staged service"]
-async fn a_session_pauses_a_queue_and_only_a_person_resumes_it() -> Result<()> {
+async fn a_session_pauses_a_queue_and_lets_it_go_on() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut r = pair(root.path(), |v| {
         for flag in ["queue_control", "agent_sessions"] {
@@ -111,26 +125,29 @@ async fn a_session_pauses_a_queue_and_only_a_person_resumes_it() -> Result<()> {
     r.apply("later", submit(TARGET, "later", json!({}))).await?;
     r.finish(TARGET, "EndTurn").await?;
     r.pump(1000).await?;
-    let go = on("sessions.pause", TARGET, json!({"paused":false}));
-    let go = r.apply("go", go).await?;
-    assert_eq!(go["value"]["status"], "rejected", "{go}");
-    let said = go["value"]["error"].as_str().context("no reason")?;
-    ensure!(said.contains("only a person resumes a queue"), "{said}");
     let bad = on("sessions.pause", TARGET, json!({"paused":"yes"}));
     let bad = r.apply("bad", bad).await?;
     assert_eq!(bad["value"]["status"], "rejected", "{bad}");
     r.pump(1000).await?;
     ensure!(r.texts(TARGET) == ["keep"], "{:?}", r.prompts);
-    r.person(json!({"tag":"pause","session":TARGET,"operation":"on","paused":false}))
-        .await?;
+    let on_again = on("sessions.pause", TARGET, json!({"paused":false}));
+    r.goes_on("go", &on_again).await?;
     r.until("the queue did not go on", |r| r.texts(TARGET).len() == 2)
         .await?;
+    // Nothing is held any more, and the running turn is left alone.
+    r.goes_on("none", &on_again).await?;
+    // A pause of the running turn is lifted before the turn ends.
+    for (op, paused) in [("hold2", true), ("go2", false)] {
+        let change = on("sessions.pause", TARGET, json!({"paused":paused}));
+        r.goes_on(op, &change).await?;
+        ensure!(r.options(TARGET).await?["paused"] == paused);
+    }
     r.restart("").await?;
-    // The answer was lost. The person decided since then.
+    // The answer was lost. The queue went on since then.
     assert_eq!(r.apply("hold", hold).await?, held);
     ensure!(r.options(TARGET).await?["paused"] == false);
     let acts = r.acts(TARGET)?;
-    ensure!(acts == ["pause"], "{acts:?}");
+    ensure!(acts == ["pause", "pause", "pause", "resume"], "{acts:?}");
     r.host.stop().await
 }
 
@@ -307,6 +324,7 @@ async fn the_choices_for_a_new_session_are_read() -> Result<()> {
     let mut r = pair(root.path(), |v| {
         v["agent_profiles"] = json!(true);
         v["settings_agents"] = json!(true);
+        v["agent_sessions"] = json!(true);
     })
     .await?;
     let all = r.lookup("projects.workspaces", json!({})).await?;
@@ -325,6 +343,27 @@ async fn the_choices_for_a_new_session_are_read() -> Result<()> {
     assert_eq!(data["managed"], true, "{list}");
     assert_eq!(data["projects"][0]["id"], all[0]["label"], "{list}");
     assert_eq!(data["projects"][0]["canonical_path"], all[0]["value"]);
+    for (n, (asked, why)) in [
+        (
+            json!({"machine":machine,"body":{"action":"list"}}),
+            "accepted",
+        ),
+        (
+            json!({"machine":machine,"body":{"action":"remove"}}),
+            "rejected",
+        ),
+        (json!({"machine":machine,"body":{"action":"x"}}), "rejected"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let asked = json!({"name":"projects.request","input":asked});
+        let said = r.apply(&format!("projects{n}"), asked).await?;
+        assert_eq!(said["value"]["status"], why, "{said}");
+        if why == "accepted" {
+            assert_eq!(said["value"]["result"], *data, "{said}");
+        }
+    }
     let none = r.lookup("projects.list", json!({"machine":"none"})).await?;
     assert_eq!(none["error"]["code"], "not_found", "{none}");
     let wrong = r
@@ -339,7 +378,7 @@ async fn the_choices_for_a_new_session_are_read() -> Result<()> {
     let places = r.lookup("sessions.placements", json!({})).await?;
     assert_eq!(places["value"]["page"]["data"]["enabled"], false);
     // What the old one had and this one has not says so.
-    let gone = json!({"name":"accounts.update","input":{}});
+    let gone = json!({"name":"plugins.install","input":{}});
     let gone = r.apply("gone", gone).await?;
     assert_eq!(gone["error"]["code"], "capability_disabled", "{gone}");
     let typo = r
@@ -402,11 +441,7 @@ async fn the_help_offers_only_what_answers() -> Result<()> {
             ensure!(describe["value"]["available"] == true, "{describe}");
         }
     }
-    for gone in [
-        "automations.run_now",
-        "automations.report_outcome",
-        "swarm.add",
-    ] {
+    for gone in ["swarm.add", "code.search", "superagent.propose"] {
         let answer = r.ask("n-a", "gone", gone, json!({})).await?;
         assert_eq!(answer["error"]["code"], "capability_disabled", "{answer}");
     }
@@ -456,3 +491,98 @@ const OFFERED: &[&str] = &[
     "transcript_search",
     "trash",
 ];
+
+/// The old Matrix and this one know nothing of each other. An ID of the old
+/// one is a session that does not exist, for reads, writes and receipts.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn an_id_of_the_old_matrix_leads_nowhere() -> Result<()> {
+    const OLD: &str = "sess-hp1abcd4";
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        for flag in [
+            "queue_control",
+            "drafts",
+            "agent_sessions",
+            "clear_conversation",
+        ] {
+            v[flag] = json!(true);
+        }
+    })
+    .await?;
+    for (n, write) in [
+        submit(OLD, "hello", json!({"notify":true})),
+        on("sessions.pause", OLD, json!({"paused":true})),
+        on("sessions.interrupt", OLD, json!({})),
+        on("sessions.reload", OLD, json!({})),
+        on("sessions.delete", OLD, json!({})),
+        on("sessions.rename", OLD, json!({"title":"x"})),
+        on("queue.remove", OLD, json!({"id":"n-x"})),
+        on("drafts.create", OLD, json!({"text":"x"})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = write["name"].clone();
+        let said = r.apply(&format!("old{n}"), write).await?;
+        ensure!(
+            said["error"].is_object() || said["value"]["status"] == "rejected",
+            "{name}: {said}"
+        );
+    }
+    for name in ["queue.options", "queue.list", "drafts.list", "sessions.get"] {
+        let said = r.lookup(name, json!({"session_id":OLD})).await?;
+        ensure!(said["error"].is_object(), "{name}: {said}");
+    }
+    let path = r.cfg.parent().context("no root")?;
+    let db = rusqlite::Connection::open(path.join("ledger/ledger.sqlite"))?;
+    for table in [
+        "service_sessions",
+        "service_ops",
+        "service_drafts",
+        "link_views",
+    ] {
+        let sql = format!("SELECT count(*) FROM {table} WHERE session=?");
+        let rows: u64 = db.query_row(&sql, [OLD], |row| row.get(0))?;
+        ensure!(rows == 0, "{table} names it");
+    }
+    r.host.stop().await
+}
+
+/// A queue that a session held and let go on again goes on in the release
+/// before, and one that it holds stays held there.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_held_queue_survives_a_return_to_the_release_before() -> Result<()> {
+    let before = std::env::var_os("RETURN_SERVICE").map(PathBuf::from);
+    let binary = before.as_deref().unwrap_or(Path::new(BIN));
+    for resumed in [true, false] {
+        let root = tempfile::tempdir()?;
+        let mut r = pair(root.path(), |v| {
+            for flag in ["queue_control", "agent_sessions"] {
+                v[flag] = json!(true);
+            }
+        })
+        .await?;
+        for (op, paused) in [("hold", true), ("go", false)] {
+            if paused || resumed {
+                let ask = on("sessions.pause", TARGET, json!({"paused":paused}));
+                r.goes_on(op, &ask).await?;
+            }
+        }
+        r.apply("later", submit(TARGET, "later", json!({}))).await?;
+        r.host.child.kill().await?;
+        r.check_return(binary)?;
+        r.restart_as(binary, "").await?;
+        r.finish(TARGET, "EndTurn").await?;
+        if resumed {
+            r.until("the queue did not go on", |r| r.texts(TARGET).len() == 2)
+                .await?;
+        } else {
+            r.pump(2000).await?;
+            ensure!(r.texts(TARGET) == ["keep"], "{:?}", r.texts(TARGET));
+        }
+        r.host.stop().await?;
+    }
+    Ok(())
+}

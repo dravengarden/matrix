@@ -473,6 +473,12 @@ fn find(name: &str) -> Option<&'static Operation> {
     catalogue().find(|op| op.name == name)
 }
 
+/// Whether this name of the old catalogue is built here.
+#[cfg(test)]
+pub(super) fn offers(name: &str) -> bool {
+    find(name).is_some()
+}
+
 fn known_domain(name: &str) -> bool {
     name.split_once('.')
         .is_some_and(|(domain, _)| DOMAINS.contains(&domain))

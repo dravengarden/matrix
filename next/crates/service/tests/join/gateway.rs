@@ -327,14 +327,19 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
                 .is_some_and(|s| s.contains("is not available in the new Matrix"))
         );
     }
-    // The new Matrix has no code queries, so it does not know their names.
+    // The owner left out the code queries, and the answer says so.
     for dropped in ["code.search", "calls,code"] {
         let answer = help(&mut ws, &g, dropped).await?;
-        assert_eq!(answer["error"]["code"], "invalid_help", "{answer}");
+        assert_eq!(answer["error"]["code"], "capability_disabled", "{answer}");
+        assert!(
+            answer["error"]["message"]
+                .to_string()
+                .contains("owner left this out")
+        );
     }
     for (name, code) in [
         ("process.run", "unknown_operation"),
-        ("code.search", "unknown_operation"),
+        ("code.search", "capability_disabled"),
     ] {
         let answer = ask(&mut ws, &g, invoke(name, json!({}))).await?;
         assert_eq!(answer["error"]["code"], code);
