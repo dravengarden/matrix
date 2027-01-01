@@ -6,9 +6,12 @@ import type { SessionMeta } from "../protocol";
 import { upsertSession } from "../sessionDelta";
 import { send, sendWithAck } from "./connection";
 import { hydrateSession } from "./history";
-import { prefetch, restoreReplicaTail, schedulePrefetch } from "./replica";
+import { prioritizeOpening } from "./readAhead";
+import { restoreReplicaTail, schedulePrefetch } from "./replica";
 import {
   closingDeletes,
+  readAheadSources,
+  inFlightLoadOlder,
   seededCreatedLineage,
   sessionHydrationRetryTimers,
   setInteractiveState,
@@ -141,10 +144,18 @@ export function retrySessionHydration(sessionId: string): Promise<void> {
 
 export function openSession(id: string, { reassert = true } = {}): void {
   if (!reassert && rt.openedSessionId === id) return;
+  const previous = rt.openedSessionId;
+  if (previous !== undefined && previous !== id) inFlightLoadOlder.get(previous)?.controller.abort();
   rt.openedSessionId = id;
   // Keep an in-flight prefetch for this session and yield other work to it.
-  prefetch.cancel(id);
+  prioritizeOpening(id);
   touchTranscriptSession(id);
+  const source = rt.state.transcriptSources.get(id);
+  if (source && readAheadSources.has(source)) {
+    const transcriptSources = new Map(rt.state.transcriptSources);
+    transcriptSources.set(id, { source: "replica", syncedAt: source.syncedAt });
+    setInteractiveState({ ...rt.state, transcriptSources });
+  }
   send({ type: "open_session", session_id: id });
   void restoreReplicaTail(id);
   void hydrateSession(id, false, 0, false, true).then(schedulePrefetch);

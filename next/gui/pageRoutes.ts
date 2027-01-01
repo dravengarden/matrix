@@ -724,7 +724,7 @@ export class PageRoutes {
               : parts[4] === "info"
               ? this.app.infoOffered ? await matrix.info(session) : undefined
               : parts[2] === "history"
-              ? await matrix.older(session, Number(url.searchParams.get("before_seq")))
+              ? await matrix.older(session, Number(url.searchParams.get("before_seq")), req.signal)
               : await matrix.bootstrap(session, req.signal);
           return body === undefined ? this.app.no("Conversation unavailable.", 404) : Response.json(body);
         } catch {

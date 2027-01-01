@@ -1,6 +1,4 @@
 import { openingTail } from "./openingTail";
-import { isUiResponsePending } from "../stallContext";
-import { isUiTelemetryBusy } from "../uiTelemetry";
 import { recordActionFailure } from "../clientFailure";
 import type { OtlpSignalCode } from "../signalCodes.generated";
 import { deferredReceipt, type DeferredReceipt } from "../deferredReceipt";
@@ -9,7 +7,6 @@ import { createAuthoredSendGate } from "../authoredSendGate";
 import { forgetSessionAuthority } from "../backgroundTasks";
 import { dropEventsBefore } from "../canonicalTimeline";
 import { draftsDurable, getDraft } from "../draftStore";
-import { createPrefetchRunner, prefetchCandidates } from "../hydrationScheduler";
 import { projectMachineOccupancy } from "../machineState";
 import { type NativeDeliveryState, nativeDeliveryReason } from "../nativeDeliveryState";
 import { restoreKnownRows } from "../lastKnownRows";
@@ -23,13 +20,12 @@ import { type OrderList, type TitleMap } from "../sessionDerivation";
 import { EMPTY_SESSION_FOLDERS, type SessionFoldersValue, sessionFolderMutators } from "../sessionFolders";
 import { mergeEvents } from "../storeTimeline";
 import { type SyncStatus, type SyncStatusInput, deriveSyncStatus } from "../syncStatus";
-import { canPrefetchTranscriptSession, TRANSCRIPT_SESSION_CACHE_LIMIT } from "../transcriptSessionCache";
 import { editorHoldsUpdate } from "../updateIdleGate";
 import { type ArgsOf, type ClientSnapshot, type LocalPersistence, type Mutators, replicatedStore, snapshotPatch } from "@cowboy/state-sync";
 import { IdbPersistenceError } from "@cowboy/state-sync-idb";
 import { useSyncExternalStore } from "react";
 import { type HeldDeliverySummary, NO_OBLIGATIONS, type QValue, type QueuedMessage, type SessionObligations, type State, type TranscriptSource, newCmid, orderMutators, titleMutators } from "./types";
-import { cachedTailListeners, clearBoundaries, clearOptTimers, completeQuestionPages, emitInteractive, isRemovedSession, liveness, notify, outage, peekedSessions, qClients, qFailure, qNativeReceipts, qStatus, reconnect, replica, replicaTails, rt, sessionHydrations, setInteractiveState, setState, syncBase, syncClients, syncStatusListeners, touchTranscriptSession, transcriptEpoch, transcriptIsCached } from "./state";
+import { cachedTailListeners, clearBoundaries, clearOptTimers, completeQuestionPages, emitInteractive, isRemovedSession, liveness, notify, outage, qClients, qFailure, qNativeReceipts, qStatus, reconnect, replica, replicaTails, rt, setInteractiveState, setState, syncBase, syncClients, syncStatusListeners, transcriptEpoch, transcriptIsCached } from "./state";
 
 export function withoutReplicaSyncedAt(current: State): Omit<State, "replicaSyncedAt"> {
   const { replicaSyncedAt: _replicaSyncedAt, ...rest } = current;
@@ -261,92 +257,7 @@ export function useCachedTailSessions(): ReadonlySet<string> {
   );
 }
 
-// --- Background tail prefetch (docs/offline-first-sync.md §3, P2) ----------
-// After the opened session's bootstrap settles, fetch the tails of busy
-// sessions and the transcript MRU so a switch, or a later offline open, paints
-// from cache. A weak connection has only one spare read, while idle.
-const weakLine = (): boolean =>
-  (globalThis as { matrixWeakLine?: () => boolean }).matrixWeakLine?.() === true;
-const speculative = new Map<string, AbortController>();
-let quietAt = 0;
-function pauseAhead(): void {
-  if (!weakLine()) return;
-  quietAt = performance.now() + 600;
-  prefetch.cancel(rt.openedSessionId);
-  deferPrefetch();
-}
-for (const type of ["pointerdown", "keydown", "input", "wheel", "touchmove"]) {
-  globalThis.addEventListener?.(type, pauseAhead, { capture: true, passive: true });
-}
-export const prefetch = createPrefetchRunner({
-  get concurrency() { return weakLine() ? 1 : 2; },
-  start: (sessionId): Promise<void> => {
-    if (sessionHydrations.has(sessionId) || deferPrefetch() || !rt.state.sessions.some((session) => session.id === sessionId)) return Promise.resolve();
-    touchTranscriptSession(sessionId);
-    const reading = rt.ops.hydrateSession(sessionId);
-    const controller = sessionHydrations.get(sessionId)?.controller;
-    if (controller) speculative.set(sessionId, controller);
-    return reading.finally(() => speculative.delete(sessionId));
-  },
-  abort: (sessionId): void => {
-    // A foreground replacement or an open child panel owns its own read.
-    if (!peekedSessions.has(sessionId)) speculative.get(sessionId)?.abort();
-  },
-});
-
-let quietPrefetch: ReturnType<typeof setTimeout> | undefined;
-function deferPrefetch(): boolean {
-  const waiting = weakLine() && (performance.now() < quietAt || isUiResponsePending() ||
-    globalThis.document?.visibilityState === "hidden" ||
-    (rt.openedSessionId !== undefined && sessionHydrations.has(rt.openedSessionId)));
-  if (!isUiTelemetryBusy() && !waiting) return false;
-  quietPrefetch ??= setTimeout(() => {
-    quietPrefetch = undefined;
-    schedulePrefetchAfterActive();
-  }, 500);
-  return true;
-}
-
-export function schedulePrefetch(): void {
-  if (
-    !rt.liveBootstrapped || !rt.state.connected || rt.productSessionAbandoned ||
-    !rt.state.sessionsLoaded || globalThis.document?.visibilityState === "hidden" || deferPrefetch()
-  ) return;
-  prefetch.schedule(prefetchCandidates({
-    sessions: rt.state.sessions,
-    activeId: rt.openedSessionId,
-    recent: rt.transcriptSessionCache,
-    hydrated: rt.state.hydrated,
-    // Leave one MRU slot for the opened session; it is also pinned against
-    // eviction, because prefetch rounds keep touching new ids over time.
-    limit: TRANSCRIPT_SESSION_CACHE_LIMIT - 1,
-    capacity: TRANSCRIPT_SESSION_CACHE_LIMIT,
-  }));
-}
-
-/** P3: a Desktop hover (or any pointer intent) on a sessions row fetches that
- * one tail ahead of the queued P2 work, so the switch paints at once. */
-export function prefetchSessionTail(sessionId: string): void {
-  if (
-    !rt.liveBootstrapped || !rt.state.connected || rt.productSessionAbandoned ||
-    sessionId === rt.openedSessionId || rt.state.hydrated.has(sessionId) ||
-    !canPrefetchTranscriptSession(rt.transcriptSessionCache, sessionId) ||
-    !rt.state.sessions.some((session) => session.id === sessionId)
-  ) return;
-  prefetch.schedule([sessionId]);
-}
-
-/** P1 first: the opened session's bootstrap settles before P2 spends. */
-export function schedulePrefetchAfterActive(): void {
-  const active = rt.openedSessionId === undefined
-    ? undefined
-    : sessionHydrations.get(rt.openedSessionId);
-  if (active === undefined) {
-    schedulePrefetch();
-    return;
-  }
-  void active.promise.then(schedulePrefetch, schedulePrefetch);
-}
+export { prefetch, prefetchSessionTail, schedulePrefetch, schedulePrefetchAfterActive } from "./readAhead";
 
 // --- Held deliveries -------------------------------------------------------
 // A row the user left unsent after a timeout must stay that way across a
