@@ -1063,7 +1063,25 @@ lint-plugins:
 dependencies:
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo deny check
+    # Everything is fetched first and with retries, then audited offline. Each
+    # audit used to fetch the advisory database by itself, and one broken
+    # connection to GitHub failed the whole gate.
+    fetch() {
+      local try
+      for try in 1 2 3; do
+        if "$@"; then return 0; fi
+        sleep $((try * 5))
+      done
+      echo "Failed three times: $*" >&2
+      return 1
+    }
+    audit() {
+      fetch cargo fetch --locked
+      fetch cargo deny fetch index
+      cargo deny --offline check
+    }
+    fetch cargo deny fetch db
+    audit
     # Audit declared workspace members; independent experiments own their gates
     # and may require path-patched locks that recursive metadata would rewrite.
     python3 - <<'PY'
@@ -1078,11 +1096,11 @@ dependencies:
         raise SystemExit("dependency audit requires a non-empty workspace")
     subprocess.run(["cargo", "machete", "--with-metadata", *paths], check=True)
     PY
-    (cd plugins/zed/adapter && cargo deny check && cargo machete --with-metadata)
-    (cd plugins/claude-code/relay && cargo deny check && cargo machete --with-metadata)
-    (cd plugins/antigravity/relay && cargo deny check && cargo machete --with-metadata)
-    (cd components/session-rules && cargo deny check && cargo machete --with-metadata)
-    (cd components/config && cargo deny check && cargo machete --with-metadata)
+    (cd plugins/zed/adapter; audit; cargo machete --with-metadata)
+    (cd plugins/claude-code/relay; audit; cargo machete --with-metadata)
+    (cd plugins/antigravity/relay; audit; cargo machete --with-metadata)
+    (cd components/session-rules; audit; cargo machete --with-metadata)
+    (cd components/config; audit; cargo machete --with-metadata)
 
 typecheck:
     cd web && bun run typecheck
@@ -1416,6 +1434,11 @@ check-gate: toolchain-check source-scans
     scratch="$(bash tools/gate-tmpdir.sh)"
     logs="$(mktemp -d -p "$scratch" cowboy-check.XXXXXX)"
     pending=()
+    # MATRIX_GATE_PART runs one part of the full gate; tools/gate-parts.sh says
+    # which lane belongs to which. The full gate asks it too, so a lane that
+    # belongs to no part stops every gate.
+    source tools/gate-parts.sh
+    gate_part_check
     form=full why="not asked for web-only" base="" noted="not recorded"
     skipped="test-rust-main test-rust-clock machine-slice code-adapter"
     began="$(bun tools/gate-scope.ts state || true)"
@@ -1426,7 +1449,11 @@ check-gate: toolchain-check source-scans
       fi
       why="${why#full: }"
     fi
-    if [[ "$form" == full ]]; then
+    if [[ "$part" != all ]]; then
+      [[ "$form" == full && "${MATRIX_GATE_WEB_ONLY:-}" != 1 ]] || { echo "A part of the gate is never web-only" >&2; exit 2; }
+      form="part-$part" about="NOT a full gate: only part $part of $gate_parts"
+      echo "GATE START: part $part of the full gate of ${began:-a checkout with changes}; $about"
+    elif [[ "$form" == full ]]; then
       about="nothing skipped"
       echo "GATE START: full gate of ${began:-a checkout with changes} ($why); $about"
     else
@@ -1489,6 +1516,7 @@ check-gate: toolchain-check source-scans
     if ((tokens)); then printf "%${tokens}s" "" | tr ' ' '+' >&9; fi
     bash tools/gate-memory.test.sh > /dev/null
     bash tools/gate-tmpdir.test.sh
+    bash tools/gate-parts.test.sh
     if ((serial)); then
       bash tools/gate-rustc.test.sh
       gate_memory_watch "$gate_memory_mib" "$logs/times" &
@@ -1497,6 +1525,7 @@ check-gate: toolchain-check source-scans
     timed_lane() {
       local name="$1" start=$SECONDS status=0
       shift
+      ours "$name" || return 0
       "$@" 2>&1 | tee "$logs/$name.log" || status=$?
       echo "$((SECONDS - start))s $name (exit $status)" >>"$logs/times"
       return "$status"
@@ -1506,6 +1535,7 @@ check-gate: toolchain-check source-scans
     background() {
       local name="$1"
       shift
+      ours "$name" || return 0
       # Stream a lone lane so the log identifies the active crate even on OOM.
       if ((serial)) && [[ "$name" != test-rust-clock && "$name" != gate-audits ]]; then
         echo "==> $name (serial)"
@@ -1550,7 +1580,7 @@ check-gate: toolchain-check source-scans
     # recorded artifact map once collected.
     background test-graph-build "$cargo_js"
     # The Node suites resolve `ws` from the prepared Claude ACP packages.
-    just claude-source-deps
+    steps claude-source-deps
     # These three each start with `claude-remote-prepare`: whichever builds the
     # execution host first, the others find it built. The suites are collected
     # before the main Rust tests, so they never overlap them.
@@ -1575,17 +1605,16 @@ check-gate: toolchain-check source-scans
     # Antigravity's native facade relay and PreToolUse hook live in their own workspace too.
     background antigravity-remote-relay "$cargo_js"
     background session-rules-check "$cargo_js"
-    just release-bundles-check
-    if ((!serial)); then
-      just namespace-check
-      just public-names-check
-    fi
+    steps release-bundles-check
+    if ((!serial)); then steps namespace-check public-names-check; fi
+    # No part leaves this line out: the failure signals are checked in every run,
+    # and a change of how they are started needs the owner's approval.
     just retained-worker-interface-check failure-signals-check failure-signals-approval-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
-    just design-check
+    steps design-check
     reap
     timed_lane evals-stats-oracle env "$cargo_js" just evals-stats-oracle
     reap
-    just query-benchmark-check idb-conformance-check site-check native-shell-check lint-plugins plugin-check
+    steps query-benchmark-check idb-conformance-check site-check native-shell-check lint-plugins plugin-check
     reap
     # Start provider-build-check as soon as test-rust-slices-build releases the
     # gate-slices build lock, so cowboy-plugin-pack and the plugin package checks
@@ -1593,11 +1622,13 @@ check-gate: toolchain-check source-scans
     collect_named test-rust-slices-build
     background provider-build-check "$cargo_js"
     collect_named test-graph-build
-    export MATRIX_TEST_GRAPH_ARTIFACTS="$PWD/target/test-graph/artifacts.json"
-    just test-rust-halves-check
+    if ours test-graph-build; then
+      export MATRIX_TEST_GRAPH_ARTIFACTS="$PWD/target/test-graph/artifacts.json"
+    fi
+    steps test-rust-halves-check
     timed_lane test-rust-sources just test-rust-sources
     timed_lane composition-check just composition-check
-    just evals-registry-check
+    steps evals-registry-check
     reap
     while ((${#pending[@]})); do
       job="${pending[0]}"
@@ -1607,7 +1638,7 @@ check-gate: toolchain-check source-scans
     # Stop sharing the compile jobserver before timing-sensitive test suites run.
     unset MAKEFLAGS
     { exec 9>&-; } 2>/dev/null || true
-    if [[ "$form" == full ]]; then
+    if [[ "$form" != web-only ]]; then
       # The clock tests only wait, so they run beside everything below.
       background test-rust-clock
       # Run the two full-core nextest suites one after the other, then overlap the
@@ -1625,6 +1656,7 @@ check-gate: toolchain-check source-scans
     post_jobs=()
     run_post() {
       local name="$1"; shift
+      ours "$name" || return 0
       (
         SECONDS=0 status=0
         "$@" || status=$?
@@ -1651,7 +1683,7 @@ check-gate: toolchain-check source-scans
         echo "The checkout changed during a web-only gate" >&2
         exit 1
       }
-    elif ((post_status == 0)) && [[ -n "$began" ]]; then
+    elif ((post_status == 0)) && [[ "$form" == full && -n "$began" ]]; then
       # Without a record the next web-only gate and the go-live ask for a full one.
       if file="$(bun tools/gate-scope.ts record $began)"; then noted="recorded in $file"; fi
     fi
@@ -1712,7 +1744,18 @@ check-compact: (compact "check-gate")
 # The Fleet entry point: a worker checks out a clean tree without dependencies.
 # Commits that change the new system alone (next/) leave every old build as it
 # was, so the gate of the old system has nothing to find in them.
-verify:
+verify: (verify-part "all")
+
+# The same gate in parts, each a Fleet action of its own. Only all of them
+# together check what `verify` checks.
+verify-tests: (verify-part "tests")
+
+verify-rust: (verify-part "rust")
+
+verify-checks: (verify-part "checks")
+
+[private]
+verify-part PART:
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ -x next/overlay/check && -z "$(git status --porcelain)" ]] &&
@@ -1721,7 +1764,8 @@ verify:
       echo "$sides"
       if [[ "${sides##*$'\n'}" == "sides: new" ]]; then exit; fi
     fi
-    just install check-compact
+    bash tools/gate-cargo-mirror.sh
+    MATRIX_GATE_PART={{quote(PART)}} just install check-compact
 
 # Prepare a fresh worktree while reading the task: install the dependencies and
 # compile every Rust lane of the gate (the shared test graph, Clippy, the
