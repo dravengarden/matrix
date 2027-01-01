@@ -4,7 +4,7 @@ import { DetentSheet, MobileSheetDismiss } from "@cowboy/app-shell";
 import { KeyboardDoubleArrowLeft, ViewListOutlined } from "@mui/icons-material";
 import { Box, Stack, Toolbar, Typography, useTheme } from "@mui/material";
 import type React from "react";
-import { lazy, Suspense } from "react";
+import { Suspense } from "react";
 import type { SettingsProductFocus } from "../appSettings";
 import { DESKTOP_SHORTCUTS } from "../desktop/commands/workspaceShortcuts";
 import { DESKTOP_TOP_STRIP_HEIGHT } from "../desktop/DesktopEmbeddedControl";
@@ -476,10 +476,3 @@ export function AppDesktopSidebarChrome(
     </>
   );
 }
-
-/** Only evaluated when DesktopCockpitShell mounts. Mobile's sidebar module
- * does not load the tiling, Navigator or Agents controller graph. */
-export const AppCockpitSidebarChrome = lazy(async () => {
-  const module = await import("../desktop/tiling/CockpitSidebarChrome");
-  return { default: module.AppCockpitSidebarChrome };
-});
