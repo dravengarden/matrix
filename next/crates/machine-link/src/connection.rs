@@ -83,6 +83,7 @@ pub(super) struct Inner<L> {
     workers: BTreeMap<String, WorkerSnapshot>,
     panels: BTreeMap<String, activity::Panel>,
     pending: Option<String>,
+    waits: Option<Box<delivery::Waits>>,
     controls: std::collections::VecDeque<delivery::Control>,
     changed: bool,
 }
@@ -145,6 +146,7 @@ impl<L: Ledger> Link<L> {
                 workers: BTreeMap::new(),
                 panels: BTreeMap::new(),
                 pending: None,
+                waits: None,
                 controls: Default::default(),
                 changed: false,
             }),
@@ -810,7 +812,12 @@ impl<L: Ledger> Inner<L> {
         let Some(id) = about(&frame).map(str::to_owned) else {
             return self.handle(frame, text);
         };
+        let waiting = !self.changed && self.pending.as_ref() == Some(&id);
+        let options = waiting.then(|| self.options(&id));
         let result = self.handle(frame, text);
+        if result.is_ok() && self.changed && options.is_some_and(|o| o == self.options(&id)) {
+            self.changed = !self.unaffected();
+        }
         self.session_result(&id, result)
     }
 

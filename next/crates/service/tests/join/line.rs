@@ -329,9 +329,25 @@ fn t1_reopen_reports_committed_end() {
 #[test]
 #[ignore = "staged Pack"]
 fn t2_event_and_snapshot_before_first_byte() {
-    for raw in [
-        event(1, json!({"event":"context_usage","used":1,"size":2})),
-        snap("w", 1, "running"),
+    // Whether the same prompt may still be sent after it.
+    for (raw, same) in [
+        (
+            event(1, json!({"event":"context_usage","used":1,"size":2})),
+            true,
+        ),
+        (snap("w", 1, "running"), true),
+        (started(1, "other"), false),
+        (snap("w", 1, "busy"), false),
+        (snap("w", 1, "crashed"), false),
+        (snap("w", 1, "exited"), false),
+        (snap("w2", 1, "running"), false),
+        (
+            event(
+                1,
+                json!({"event":"permission_request","request_id":"rq","tool_call":{"title":"Continue?"},"options":[{"optionId":"yes"}]}),
+            ),
+            false,
+        ),
     ] {
         let (lab, link) = setup(true);
         let peer = lab.peer();
@@ -346,11 +362,17 @@ fn t2_event_and_snapshot_before_first_byte() {
             })
             .await;
             peer.deliver(&link, c, &raw, 3).unwrap();
+            assert_eq!(peer.bytes(), 0);
             peer.resume();
             write.await
         });
-        assert!(matches!(out, Outcome::NotWritten(_)));
-        assert_eq!(peer.bytes(), 0);
+        if same {
+            unknown(out);
+            assert_eq!(peer.commands().len(), 1, "{raw}");
+        } else {
+            assert!(matches!(out, Outcome::NotWritten(_)), "{raw}");
+            assert_eq!(peer.bytes(), 0, "{raw}");
+        }
         peer.deliver(&link, c, &frame(json!({"type":"heartbeat"})), 5)
             .unwrap();
     }

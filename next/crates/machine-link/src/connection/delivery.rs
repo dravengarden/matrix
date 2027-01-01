@@ -260,7 +260,44 @@ pub(super) fn not_written(proof: &str) -> Outcome {
     })
 }
 
+/// What the claim of the pending send was decided on.
+pub(super) struct Waits {
+    request: Request,
+    view: crate::View,
+    frame: String,
+}
+
 impl<L: Ledger> Inner<L> {
+    pub(super) fn options(&self, id: &str) -> Option<serde_json::Value> {
+        self.workers.get(id).and_then(|w| w.config_options.clone())
+    }
+
+    /// The worker may report while its claimed send waits for the account.
+    /// Such a report refuses the send only if the same command could not be
+    /// sent after it. A refused one waits for its author.
+    pub(super) fn unaffected(&self) -> bool {
+        let Some(Waits {
+            request,
+            view: old,
+            frame,
+        }) = self.waits.as_deref()
+        else {
+            return false;
+        };
+        let id = &request.attempt.session;
+        let Ok(Some(new)) = self.ledger.view(id) else {
+            return false;
+        };
+        new.binding == old.binding
+            && new.ready == old.ready
+            && new.steer_turn == old.steer_turn
+            && new.wrap_turn == old.wrap_turn
+            && new.checkpoint == old.checkpoint
+            && !(new.held || new.worker_fault || new.unreachable || new.exited || new.crashed)
+            && wire::command(&self.ledger, request, &new, self.workers.get(id)).as_ref()
+                == Ok(frame)
+    }
+
     pub(super) fn wait(&mut self, control: Control) -> Result<(), Error> {
         if self.controls.len() >= MAX_WAITING {
             self.close()?;
@@ -506,6 +543,14 @@ impl<L: Ledger> Inner<L> {
             return Ok(Err(unknown()));
         };
         self.pending = Some(session.clone());
+        // A start has no worker yet that could report.
+        self.waits = (req.action != Action::Start).then(|| {
+            Box::new(Waits {
+                request: req.clone(),
+                view: stream.clone(),
+                frame: frame.clone(),
+            })
+        });
         self.changed = false;
         Ok(Ok(Box::new(Write {
             execution,
