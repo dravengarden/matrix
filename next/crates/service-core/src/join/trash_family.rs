@@ -1,7 +1,6 @@
 //! Membership belongs to two specific moves. A second move in the same
 //! millisecond, or another child of the same parent, cannot inherit an Undo.
 use super::*;
-use ledger::Kept as _;
 use rusqlite::{OptionalExtension, Transaction};
 
 pub(super) fn root(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {

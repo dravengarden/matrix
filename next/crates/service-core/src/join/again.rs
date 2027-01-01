@@ -3,7 +3,6 @@
 //! first, then the worker ends with its proof, then the ordinary Resume runs.
 //! A kill between two steps repeats none of them.
 use super::*;
-use ledger::Kept as _;
 use machine_link::View;
 use rusqlite::{OptionalExtension, Transaction};
 

@@ -1,6 +1,5 @@
 use super::*;
 use a::Outcome;
-use ledger::Kept as _;
 use ledger::Status;
 
 fn unknown(session: &str, id: &str) -> Unknown {

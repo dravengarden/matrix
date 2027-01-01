@@ -7,7 +7,6 @@
 //! with it, so no restart and no sweep can come between the two.
 use super::purge::{QUIET, Rule, TABLES};
 use super::*;
-use ledger::Kept as _;
 use rusqlite::{OptionalExtension, Transaction};
 
 /// The journal's own tables, and whose rows they are.

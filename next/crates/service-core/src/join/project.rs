@@ -1,7 +1,6 @@
 //! A session owns its Machine checkout for its entire lifetime. The
 //! registration and source pin are committed together, before preparation.
 use super::*;
-use ledger::Kept as _;
 pub(crate) mod colocated;
 use rusqlite::{OptionalExtension, Transaction};
 

@@ -567,7 +567,7 @@ fn choices(
     routes: &std::collections::BTreeMap<String, Route>,
     translation: bool,
 ) -> axum::Router {
-    use axum::{Extension, Json, http::StatusCode, routing::get};
+    use axum::{Extension, http::StatusCode, routing::get};
     use serde_json::json;
     let projects: Vec<_> = cfg
         .projects
