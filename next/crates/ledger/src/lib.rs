@@ -23,6 +23,8 @@ pub use pages::{Cause, Entry, Pending, Unresolved};
 mod readers;
 mod snapshots;
 mod spent;
+#[cfg(feature = "steps")]
+pub mod steps;
 mod turns;
 mod upkeep;
 mod watch;

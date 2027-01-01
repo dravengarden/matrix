@@ -11,11 +11,14 @@ struct Scene {
 
 impl Scene {
     async fn new() -> Result<Self> {
+        Self::with(false).await
+    }
+    async fn with(steer: bool) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
         Joined::install_events(&db)?;
         let cat = catalog().await?;
-        let service = fixture_service(db.clone(), cat.clone(), "fixture".into());
+        let service = fixture_service(db.clone(), cat.clone(), "fixture".into()).with_steer(steer);
         let lab = Lab {
             root,
             db,
@@ -786,3 +789,6 @@ async fn unanswered_turn_releases_its_place_even_with_an_old_worker() -> Result<
     }
     Ok(())
 }
+
+#[path = "between.rs"]
+mod between;

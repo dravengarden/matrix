@@ -965,7 +965,17 @@ async fn a_refresh_leaves_a_running_turn_its_tools_and_controls() -> Result<()> 
     assert_eq!(answer["value"]["calls"], json!([]), "{answer}");
 
     let read = json!({"tag":"history","session":"n-a"});
-    let page = api_reading(&host, &read, "delivery").await?;
+    // The page follows the reports of the worker a moment later.
+    let page = timeout(Duration::from_secs(4), async {
+        loop {
+            let page = api_reading(&host, &read, "delivery").await?;
+            if !page["items"][0]["state"]["approval"]["request"].is_null() {
+                return Ok::<_, anyhow::Error>(page);
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await??;
     let target = &page["summary"]["steer"]["target"];
     assert_eq!(target["turn_id"], id, "{page}");
     let steer = json!({"tag":"steer","session":"n-a","operation":"more","text":"more",

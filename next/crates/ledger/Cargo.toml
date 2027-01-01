@@ -7,6 +7,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# For tests only: something else happens before each call to the ledger.
+steps = []
+
 [dependencies]
 actor-contract.workspace = true
 account-authority = { path = "../account-authority" }

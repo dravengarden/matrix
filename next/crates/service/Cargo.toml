@@ -62,6 +62,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 tokio = { version = "1", features = ["test-util"] }
 futures-util = {version="0.3",features=["sink"]}
 tower = { version = "0.5", features = ["util"] }
+ledger = { path = "../ledger", features = ["steps"] }
 machine-fake = { path = "../machine-fake" }
 machine-wire = { path = "../machine-wire" }
 tempfile = "3"
