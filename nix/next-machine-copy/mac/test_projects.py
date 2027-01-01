@@ -334,6 +334,12 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.command("start"), 0)
         self.assertEqual(self.state(), before)
 
+    def test_the_way_back_accepts_the_words_of_check(self):
+        self.ready()
+        for word in ("previous", "off", "start", "off"):
+            self.assertEqual(self.command(word, "--codex", "none"), 0, word)
+        self.assertFalse(self.state()["running"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -487,10 +487,11 @@ def main(argv, extra=None):
     add.add_argument("--codex", required=True, help="digest the service expects, or none")
     add.add_argument("--codex-from", type=Path, help="plugins directory holding that signed release")
     check = commands.add_parser("check", help="read only")
-    check.add_argument("--codex", help="digest the service expects")
-    commands.add_parser("start", help="start again after off")
+    start = commands.add_parser("start", help="start again after off")
     back = commands.add_parser("previous", help="return to the program before the last update")
     off = commands.add_parser("off", help="way back: stop, keep registration and sessions")
+    for command in (check, start, back, off):  # the way back must not fail over a word too much
+        command.add_argument("--codex", help="digest the service expects")
     for command in (add, back, off):
         command.add_argument("--end-sessions", action="store_true")
     args = parser.parse_args(argv)
@@ -525,9 +526,11 @@ def main(argv, extra=None):
     healthy = report["running"] and report["registered"] and not report["token_waiting"]
     if args.command == "off":
         healthy = not laptop.loaded() and not laptop.machines() and not laptop.workers()
-    if args.command == "check" and args.codex:
-        report["codex_matches"] = (report["codex"] or {}).get("digest") == args.codex
-        healthy = healthy and report["codex_matches"]
+    if args.codex:
+        codex = report["codex"] or dict(digest="none", version="none")
+        report["codex_matches"] = codex["digest"] == args.codex and bool(codex["version"])
+        if args.command == "check":
+            healthy = healthy and report["codex_matches"]
     print(json.dumps(report, indent=1, sort_keys=True))
     return 0 if healthy and not report["others_changed"] else 1
 
