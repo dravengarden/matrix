@@ -81,6 +81,15 @@ fn person(c: Caller) -> Result<String, Code> {
     }
 }
 
+/// What is known of one person's switch.
+#[derive(Default)]
+struct Choice {
+    /// Counts when a change begins and when it ends. An answer of the ledger
+    /// counts only when nothing changed since it was asked.
+    changes: u64,
+    on: Option<bool>,
+}
+
 #[derive(Clone)]
 struct Reading {
     settings: Settings,
@@ -88,8 +97,9 @@ struct Reading {
     db: Journal,
     client: Client,
     /// Who turned translation on. Streams and scrolling ask this, not the
-    /// ledger. The lock is held through a change, so both always agree.
-    on: Arc<Mutex<BTreeMap<String, bool>>>,
+    /// ledger. The network thread takes this lock, so nobody holds it while the
+    /// ledger works.
+    on: Arc<Mutex<BTreeMap<String, Choice>>>,
 }
 
 /// None when translation is off, also for want of usable settings or a token.
@@ -193,17 +203,44 @@ async fn write(
 
 impl Reading {
     fn edit(&self, owner: &str, q: ReaderWrite, recent: bool) -> Result<(Code, ReaderView)> {
-        let mut on = self.on.lock().unwrap_or_else(PoisonError::into_inner);
         // Until the change is known to be stored, ask the ledger again.
-        on.remove(owner);
-        let (code, view) =
-            (self.db).write_with(|tx| settings::edit(tx, &self.settings, owner, q, recent))?;
-        on.insert(owner.into(), view.values.enabled);
-        Ok((code, view))
+        let begun = self.choice(owner, |choice| {
+            choice.changes += 1;
+            choice.on = None;
+            choice.changes
+        });
+        let edited =
+            (self.db).write_with(|tx| settings::edit(tx, &self.settings, owner, q, recent));
+        self.choice(owner, |choice| {
+            // Of two changes at once nobody knows here which one was last.
+            let alone = choice.changes == begun;
+            let stored = edited.as_ref().ok().filter(|_| alone);
+            choice.on = stored.map(|(_, view)| view.values.enabled);
+            choice.changes += 1;
+        });
+        edited
+    }
+    /// Asks the ledger. Only for a thread that may wait.
+    fn look(&self, owner: &str) -> Result<bool> {
+        let begun = self.choice(owner, |choice| choice.changes);
+        let view = (self.db).read_with(|tx| settings::view(tx, &self.settings, owner))?;
+        self.keep(owner, begun, view.values.enabled);
+        Ok(view.values.enabled)
+    }
+    fn keep(&self, owner: &str, begun: u64, on: bool) {
+        self.choice(owner, |choice| {
+            if choice.changes == begun {
+                choice.on = Some(on);
+            }
+        });
+    }
+    fn choice<T>(&self, owner: &str, with: impl FnOnce(&mut Choice) -> T) -> T {
+        let mut on = self.on.lock().unwrap_or_else(PoisonError::into_inner);
+        with(on.entry(owner.to_owned()).or_default())
     }
     fn known(&self, owner: &str) -> Option<bool> {
         let on = self.on.lock().unwrap_or_else(PoisonError::into_inner);
-        on.get(owner).copied()
+        on.get(owner)?.on
     }
     /// No text leaves for a person who has translation off.
     async fn admit(&self, owner: &str) -> Result<(), Code> {
@@ -211,13 +248,7 @@ impl Reading {
             Some(on) => on,
             None => {
                 let (r, owner) = (self.clone(), owner.to_owned());
-                blocking(move || {
-                    let mut on = r.on.lock().unwrap_or_else(PoisonError::into_inner);
-                    let view = (r.db).read_with(|tx| settings::view(tx, &r.settings, &owner))?;
-                    on.insert(owner, view.values.enabled);
-                    Ok(view.values.enabled)
-                })
-                .await?
+                blocking(move || r.look(&owner)).await?
             }
         };
         // Final for the page, which a 403 is as well, but this is no matter of rights.
