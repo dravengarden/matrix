@@ -82,7 +82,7 @@ def controller(ws):
     try:
         for message in ws:
             frame = json.loads(message)
-            if frame["type"] == "event" and frame["event"]["event"] == "command_result":
+            if frame["type"] == "event" and frame["event"]["event"] in ("command_result", "adapter_response"):
                 replies.put(frame["event"])
             if frame["type"] == "event" and frame["event"]["event"] == "browser":
                 browser = frame["event"]["browser"]
@@ -98,6 +98,36 @@ def machine_args(binary, root, number, runtime, usage):
             "--provider-usage-socket", str(usage), "--state-dir", str(root / "state"),
             "--spawn-mode", "systemd-user", "--desired-generation", "fixture", "--worker-command", "/run/current-system/sw/bin/false",
             "--controller-url", endpoint, "--max-sessions", "6"]
+
+
+def storage_reload(binary, root):
+    """A reconnect can re-advertise a project before its storage is admitted."""
+    source = root / "development/checkout"
+    source.mkdir(parents=True)
+    (source.parent / ".cowboy-storage").write_text("cowboy-workspace-storage-v1\n")
+    (root / "state").mkdir()
+    (root / "default").mkdir()
+    config = root / "workspaces.json"
+    config.write_text(json.dumps(dict(version=1, revision="before", workspaces=[])))
+    args = machine_args(binary, root, 3, root / "broker", root / "usage")
+    unit("storage", *args, "--no-browser", "--workspace-config", str(config),
+         "--worktree-root", str(root / "default"))
+    try:
+        _, ws, _ = connections.get(timeout=30)
+        config.write_text(json.dumps(dict(version=1, revision="back",
+                                          workspaces=[f"local={source}"])))
+        ws.close()
+        _, ws, replies = connections.get(timeout=30)
+        ws.send(json.dumps(dict(type="command", command=dict(
+            command="adapter_request", request_id="prepare", adapter="workspace",
+            payload=dict(operation="create-test", root=str(source), session_id="n-guard")))))
+        reply = replies.get(timeout=15)
+        assert reply["request_id"] == "prepare" and not reply["accepted"], reply
+        assert "project storage is not registered" in reply["detail"], reply
+        assert not (root / "default/n-guard").exists()
+        print("missing storage after reconnect refused")
+    finally:
+        ctl("stop", "storage")
 
 
 def start(binary, root, number, isolated):
@@ -217,6 +247,9 @@ if __name__ == "__main__":
     with serve(controller, "127.0.0.1", 0, ping_interval=None) as server:
         endpoint = "http://127.0.0.1:" + str(server.socket.getsockname()[1])
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        storage_reload(candidate, base / "storage")
+        if control == "storage-only":
+            raise SystemExit(0)
         # Red control: the unmodified program inventories an unrecorded fake.
         probe = "cowboy-browser-control"
         unit(probe, "/run/current-system/sw/bin/sleep", "infinity")

@@ -182,3 +182,111 @@ with tempfile.TemporaryDirectory() as tmp:
             assert error.code == 78
         else:
             raise AssertionError(invalid)
+
+    # Only the host's path wiring can select local storage. In particular an
+    # extra member of the exported workspace list is not an instruction.
+    from shlex import join
+    storage = root / "project disk"
+    checkout = storage / "checkout"
+    checkout.mkdir(parents=True)
+    marker = storage / ".cowboy-storage"
+
+    route = f"{checkout}={storage}"
+    roots = dict(version=1, revision="test", workspaces=[f"local={checkout}"],
+                 workspace_storage_roots=[route])
+    Path("config/workspaces.json").write_text(json.dumps(roots))
+    launch()
+    assert not any("storage-root" in s for s in launched[-1])
+    (checkout / ".git").mkdir()
+    marker.write_text("cowboy-workspace-storage-v1\n")
+    _, clean = launch(NEXT_WORKSPACE_STORAGE_ROOTS=join([route]))
+    assert "--workspace-storage-root=" + route in launched[-1]
+    assert "NEXT_WORKSPACE_STORAGE_ROOTS" not in clean
+
+    def reject(*entries):
+        try:
+            launch(NEXT_WORKSPACE_STORAGE_ROOTS=join(entries))
+        except SystemExit as error:
+            assert error.code == 78
+        else:
+            raise AssertionError(entries)
+
+    other = root / "other"
+    (other / "checkout/.git").mkdir(parents=True)
+    (other / ".cowboy-storage").write_bytes(marker.read_bytes())
+    second = f"{other}/checkout={other}"
+    roots["workspaces"].append(f"second={other}/checkout")
+    Path("config/workspaces.json").write_text(json.dumps(roots))
+    launch(NEXT_WORKSPACE_STORAGE_ROOTS=join([route, second]))
+    assert [s for s in launched[-1] if s.startswith("--workspace-storage-root=")] == [
+        "--workspace-storage-root=" + pair for pair in (route, second)]
+    from contextlib import redirect_stderr
+    from io import StringIO
+
+    failures = []
+
+    def probe(case, code, message, expected=(), **settings):
+        diagnostics = StringIO()
+        with redirect_stderr(diagnostics), patch("time.sleep") as sleep:
+            try:
+                launch(**settings)
+                actual = 0
+            except SystemExit as error:
+                actual = error.code
+        if (actual != code or message not in diagnostics.getvalue()
+                or (code == 0 and [s for s in launched[-1] if s.startswith("--workspace-storage-root=")]
+                    != ["--workspace-storage-root=" + pair for pair in expected])
+                or (code == 75 and (not sleep.called or sleep.call_args.args[0] < 60))):
+            failures.append((case, actual, diagnostics.getvalue()))
+
+    listed = Path("config/workspaces.json")
+    both = dict(NEXT_WORKSPACE_STORAGE_ROOTS=join([route, second]))
+    listed.write_text(json.dumps(dict(roots, workspaces=[roots["workspaces"][1]])))
+    probe("withdrawn", 0, "not registered", [second], **both)
+    storage.rename(root / "offline")
+    probe("withdrawn offline", 0, "not registered", [second], **both)
+    listed.write_text(json.dumps(roots))
+    probe("missing volume", 75, "retry", **both)
+    checkout.mkdir(parents=True)
+    probe("empty underlying directories", 75, "retry", **both)
+    checkout.rmdir()
+    storage.rmdir()
+    (root / "offline").rename(storage)
+    marker.rename(storage / ".saved")
+    probe("missing marker", 75, "retry", **both)
+    (storage / ".saved").rename(marker)
+    probe("restored", 0, "", [route, second], **both)
+    probe("no routes", 78, "requires")
+    probe("one omitted", 78, "requires", NEXT_WORKSPACE_STORAGE_ROOTS=join([second]))
+    probe("typo", 78, "unknown", NEXT_WORKSPACE_STORAGE_ROOT=join([route]), **both)
+    probe("unknown", 78, "unknown", NEXT_UNUSED="x", **both)
+    envfile = Path("config/resident.env")
+    envfile.write_text("# good key below\nNEX_WORKSPACE_STORAGE_ROOTS=typo\n")
+    probe("misspelt prefix", 78, "unknown", **both)
+    envfile.unlink()
+    listed.write_text(json.dumps(dict(roots, workspaces=[f"new={root}/development/checkout"])))
+    probe("no route and no volume", 78, "requires")
+    listed.write_text(json.dumps(roots))
+    marker.write_text("partial")
+    probe("marker not ready", 75, "retry", **both)
+    marker.write_bytes((other / ".cowboy-storage").read_bytes())
+    assert not failures, failures
+    roots["workspaces"].pop()
+    listed.write_text(json.dumps(roots))
+    (checkout / ".git").rmdir()
+    reject(route)
+    (checkout / ".git").mkdir()
+    reject(route, route)
+    reject(f"{root}={storage}")
+    reject(f"{checkout}=project")
+    reject(f"{checkout}={storage}/../other")
+    reject(f"{checkout}={checkout}")
+    link = root / "link"
+    link.symlink_to(storage)
+    reject(f"{checkout}={link}")
+    reject(f"{checkout}={link}/checkout")
+    with patch.object(os, "getuid", return_value=os.getuid()+1):
+        reject(route)
+    marker.unlink()
+    marker.symlink_to(root / "state/machine-id")
+    reject(route)
