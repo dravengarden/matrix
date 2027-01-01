@@ -3073,3 +3073,85 @@ fn bare_steer_refusal_needs_the_first_ack_on_the_writing_connection() {
         assert_eq!(peer.commands().len(), 2);
     }
 }
+
+#[test]
+fn refused_roll_sleep_recovers_without_another_snapshot() {
+    let store = Store::default();
+    let link = store.link();
+    link.enroll(enrollment()).unwrap();
+    let mut binding = session("n-a", Some("old"));
+    binding.launch.provider = "codex".into();
+    binding.launch.provider_account_id = "11111111-2222-3333-4444-555555555555"
+        .to_string()
+        .try_into()
+        .unwrap();
+    binding.launch.provider_auth_generation = Some(3);
+    store.one_sign_in(binding.launch.provider_account_id.clone(), 4);
+    store.route(&binding.launch);
+    let mut w = worker(0);
+    w["launch"] = json!(binding.launch);
+    w["agent_session_id"] = Value::Null;
+    link.bind(binding).unwrap();
+    // A roll sleeps a Machine-created replacement over the control channel.
+    // It must never write through the account's delivery stream.
+    #[derive(Default, Clone)]
+    struct Control(std::sync::Arc<std::sync::Mutex<Vec<Value>>>);
+    impl account_authority::Stream for Control {
+        fn poll_write(
+            &mut self,
+            _: &mut std::task::Context<'_>,
+            _: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            panic!("unexpected delivery")
+        }
+    }
+    impl machine_link::Channel for Control {
+        fn control(&mut self, text: &str) -> Result<(), Error> {
+            let v: Value = serde_json::from_str(text).unwrap();
+            if v["frame"]["type"] == "core_command" {
+                self.0.lock().unwrap().push(v["frame"]["command"].clone());
+            }
+            Ok(())
+        }
+    }
+    let peer = Control::default();
+    let commands = || peer.0.lock().unwrap().clone();
+    let c = link.connect(peer.clone(), challenge("a"), 0).unwrap();
+    link.receive(c, &hello("a").to_string(), 1).unwrap();
+    link.receive(c, &inventory(vec![w.clone()]), 2).unwrap();
+    let beat = json!({"type":"heartbeat","sent_at_ms":3}).to_string();
+    let first = commands();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0]["command"], "hibernate_session");
+    assert_eq!(first[0]["command_id"], "roll:w");
+    assert_eq!(first[0]["expected_worker_epoch"], "w");
+    link.receive(c, &beat, 3).unwrap();
+    link.receive(c, &ack("roll:other", false), 4).unwrap();
+    link.receive(c, &beat, 5).unwrap();
+    assert_eq!(commands(), first);
+    let refused = frame(json!({"type":"command_ack","session_id":"n-a",
+        "command_id":"roll:w","accepted":false,"reason":"session is starting"}));
+    link.receive(c, &refused, 6).unwrap();
+    assert_eq!(commands(), first);
+    link.receive(c, &beat, 7).unwrap();
+    let twice = vec![first[0].clone(), first[0].clone()];
+    assert_eq!(commands(), twice);
+    link.receive(c, &ack("roll:w", true), 8).unwrap();
+    link.receive(c, &beat, 9).unwrap();
+    assert_eq!(commands(), twice);
+
+    // A new epoch cannot inherit the previous request. A busy replacement
+    // must never be put to sleep, even after a late refusal and heartbeat.
+    w["worker_epoch"] = json!("new");
+    w["state"] = json!("busy");
+    link.receive(c, &frame(json!({"type":"snapshot","worker":w})), 10)
+        .unwrap();
+    link.receive(c, &refused, 11).unwrap();
+    link.receive(c, &beat, 12).unwrap();
+    assert_eq!(commands(), twice);
+    w["state"] = json!("running");
+    link.receive(c, &frame(json!({"type":"snapshot","worker":w})), 13)
+        .unwrap();
+    assert_eq!(commands().len(), 3);
+    assert_eq!(commands()[2]["expected_worker_epoch"], "new");
+}
