@@ -206,6 +206,74 @@ pub(super) fn transcript_page(
     })
 }
 
+// Backward reads already allow a short contiguous suffix (the byte cap).
+// Leave a cut reply behind the cursor when a newer exchange fits. Never
+// trim through a tool, a permission, or an unknown event. A page consisting
+// of just one long reply must still advance by its full frame budget.
+fn align_reply(page: &mut Transcript) {
+    if page.events.first().is_none_or(|e| e.position <= page.first) {
+        return;
+    }
+    let mut prompt_at = None;
+    for (i, event) in page.events.iter().enumerate() {
+        if event.frame.len() > 4096 {
+            return;
+        }
+        let Ok(raw) = serde_json::from_str::<Value>(&event.frame) else {
+            return;
+        };
+        let data = &raw["frame"]["event"];
+        match (
+            data["event"].as_str(),
+            data["update"]["sessionUpdate"].as_str(),
+        ) {
+            (Some("update"), Some("agent_message_chunk")) => {
+                if let Some(start) = prompt_at {
+                    page.events.drain(..start);
+                    return;
+                }
+            }
+            (Some("turn_ended"), _) if i > 0 && prompt_at.is_none() => {}
+            (Some("update"), Some("user_message_chunk")) if i > 0 => {
+                prompt_at.get_or_insert(i);
+            }
+            _ => return,
+        }
+    }
+}
+
+#[test]
+fn reply_boundary_leaves_the_entire_prefix_for_the_next_read() {
+    let mut page = Transcript {
+        first: 1,
+        last: 7,
+        events: [
+            "agent_message_chunk",
+            "agent_message_chunk",
+            "user_message_chunk",
+            "agent_message_chunk",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, kind)| Event {
+            position: index as u64 + 4,
+            card: None,
+            prompt: None,
+            answer: None,
+            frame: json!({"frame":{"event":{"event":"update","update":{"sessionUpdate":kind}}}})
+                .to_string(),
+        })
+        .collect(),
+    };
+    let mut long = page.clone();
+    long.events.truncate(2);
+    align_reply(&mut long);
+    assert_eq!(long.events.len(), 2);
+    align_reply(&mut page);
+    assert_eq!(page.events[0].position, 6);
+    assert_eq!(page.events.len(), 2);
+}
+
 // Only a hint. Read and authorize the normal tail, including mutable answers
 // and pins. Omit an overlap only after checking its exact bytes on this read.
 fn tail_bytes(
@@ -213,8 +281,12 @@ fn tail_bytes(
     q: &TranscriptAsk,
     answers: bool,
     hint: Option<&str>,
+    runs: bool,
 ) -> Result<Vec<u8>> {
-    let page = transcript_page(tx, q, answers)?;
+    let mut page = transcript_page(tx, q, answers)?;
+    if q.after.is_none() {
+        align_reply(&mut page);
+    }
     if q.before.is_none()
         && q.after.is_none()
         && let Some((range, digest)) = hint.and_then(|s| s.split_once(':'))
@@ -256,7 +328,99 @@ fn tail_bytes(
             )?);
         }
     }
+    if runs
+        && q.after.is_none()
+        && let Some(bytes) = text_runs(&page)
+    {
+        return Ok(bytes);
+    }
     Ok(serde_json::to_vec(&page)?)
+}
+
+// Factor out only the identical framing of consecutive plain text chunks.
+// Store the original JSON string literals verbatim. No text is compared,
+// compressed with another message, or used to infer a missing position.
+#[derive(PartialEq)]
+struct Shell<'a> {
+    left: &'a str,
+    middle: &'a str,
+    right: &'a str,
+    text_first: bool,
+}
+
+fn piece(event: &Event) -> Option<(Shell<'_>, u64, &str)> {
+    let raw = &event.frame;
+    if raw.len() > 4096 || event.card.is_some() || event.answer.is_some() || event.prompt.is_some()
+    {
+        return None;
+    }
+    let parsed = serde_json::from_str::<Value>(raw).ok()?;
+    let update = &parsed["frame"]["event"]["update"];
+    if update["sessionUpdate"] != "agent_message_chunk" || update["content"]["type"] != "text" {
+        return None;
+    }
+    let text = serde_json::to_string(update["content"]["text"].as_str()?).ok()?;
+    let seq = parsed["frame"]["runtime_seq"].as_u64()?;
+    let number = seq.to_string();
+    let t = raw.find("\"text\":")? + "\"text\":".len();
+    let n = raw.find("\"runtime_seq\":")? + "\"runtime_seq\":".len();
+    let literal = raw.get(t..t + text.len())?;
+    if literal != text || !raw.get(n..)?.starts_with(&number) || seq > 9007199254740991 {
+        return None;
+    }
+    let (a, b, c, d) = if t < n {
+        (t, t + text.len(), n, n + number.len())
+    } else {
+        (n, n + number.len(), t, t + text.len())
+    };
+    Some((
+        Shell {
+            left: raw.get(..a)?,
+            middle: raw.get(b..c)?,
+            right: raw.get(d..)?,
+            text_first: t < n,
+        },
+        seq,
+        literal,
+    ))
+}
+
+fn text_runs(page: &Transcript) -> Option<Vec<u8>> {
+    // Never duplicate a large image or tool response to try a text saving.
+    if page.events.len() < 2 || page.events.iter().any(|event| event.frame.len() > 4096) {
+        return None;
+    }
+    let mut events = page.events.as_slice();
+    let mut pieces = Vec::new();
+    let mut saved = false;
+    while let Some((first, rest)) = events.split_first() {
+        events = rest;
+        if let Some((shell, seq, text)) = piece(first) {
+            let mut texts = vec![text];
+            while let Some((event, tail)) = events.split_first() {
+                let Some((other, n, t)) = piece(event) else {
+                    break;
+                };
+                let count = texts.len() as u64;
+                if other != shell || n != seq + count || event.position != first.position + count {
+                    break;
+                }
+                texts.push(t);
+                events = tail;
+            }
+            if texts.len() > 1 {
+                pieces.push(json!({"position":first.position,"seq":seq,"texts":texts,
+                    "left":shell.left,"middle":shell.middle,"right":shell.right,"text_first":shell.text_first}));
+                saved = true;
+                continue;
+            }
+        }
+        pieces.push(serde_json::to_value(first).ok()?);
+    }
+    if !saved {
+        return None;
+    }
+    serde_json::to_vec(&json!({"first":page.first,"last":page.last,"pieces":pieces})).ok()
 }
 
 fn within_page_limit(bytes: usize) -> bool {
@@ -306,7 +470,8 @@ impl Joined {
             let _slot = slot;
             self.check_read(identity.as_deref(), &q.session)?;
             let hint = headers.get("matrix-tail").and_then(|v| v.to_str().ok());
-            self.read_open(&q.session, |tx| tail_bytes(tx, &q, answers, hint))
+            let runs = crate::http::reads(&headers, "text_runs");
+            self.read_open(&q.session, |tx| tail_bytes(tx, &q, answers, hint, runs))
         }))
         .await;
         match result {
