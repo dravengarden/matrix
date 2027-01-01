@@ -700,7 +700,7 @@ fn matrix_and_cowboy_tools_share_validation_and_peer_wait_classification() {
         );
     }
     for prefix in ["matrix", "cowboy"] {
-        assert!(peer_wait_call(
+        assert!(cancellable_call(
             "tools/call",
             &json!({
                 "name": format!("{prefix}_execute"),
@@ -825,6 +825,31 @@ async fn matrix_and_cowboy_tools_route_through_one_gateway_child() {
             );
         }
     }
+    // Leave the gateway read open. Both an explicit cancellation and EOF
+    // must close its one-shot socket without waiting for a server response.
+    for cancel in [true, false] {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let (mut client, input) = tokio::io::duplex(4096);
+            let server = tokio::spawn(serve_io(input, tokio::io::sink(), surface.clone()));
+            let call = json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+                "params":{"name":"matrix_read","arguments":{"code":"while(true){}"}}});
+            client.write_all(format!("{call}\n").as_bytes()).await.unwrap();
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.contains("agent_read"));
+            if cancel {
+                let stop = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":9}});
+                client.write_all(format!("{stop}\n").as_bytes()).await.unwrap();
+            } else {
+                client.shutdown().await.unwrap();
+            }
+            assert_eq!(reader.read_line(&mut line).await.unwrap(), 0);
+            drop(client);
+            server.await.unwrap().unwrap();
+        }).await.expect("gateway socket still held by the read program");
+    }
     let mut read_only = surface;
     read_only.actions = false;
     for prefix in ["matrix", "cowboy"] {
@@ -922,4 +947,16 @@ fn rows_with_logs_keep_metadata_and_validate_shapes() {
         json!({"value":{"columns":["id"],"rows":[[0],[false]]},"logs":["ok"]})
     );
     assert_eq!(encode(json!([{"id":0},{}]))["isError"], true);
+}
+
+#[test]
+fn program_cancel_only_tracks_reads_and_existing_peer_waits() {
+    use super::*;
+    for prefix in ["matrix", "cowboy"] {
+        let read = json!({"name":format!("{prefix}_read"),"arguments":{"code":"return 1"}});
+        assert!(cancellable_call("tools/call", &read));
+        assert!(!cancellable_call("tools/list", &read));
+        let write = json!({"name":format!("{prefix}_execute"),"arguments":{"action":"preferences.update","operation":"write"}});
+        assert!(!cancellable_call("tools/call", &write));
+    }
 }

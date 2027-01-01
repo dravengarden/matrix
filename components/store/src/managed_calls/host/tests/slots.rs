@@ -149,3 +149,42 @@ async fn machine_budget_recovers_after_a_client_drops_its_wait() {
     host.read_stops().cancel("n-parent-3");
     assert_eq!(new.await.unwrap()["error"]["code"], "gateway_unavailable");
 }
+
+#[tokio::test]
+async fn program_cancel_on_socket_loss_and_turn_stop() {
+    let root = tempfile::tempdir().unwrap();
+    let host = CallHost::new(root.path()).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let _line = host.attach(tx.clone());
+    host.install_on(&parent(), &tx).unwrap();
+    for stop in [false, true] {
+        let path = host.context_path("n-parent").unwrap();
+        let task = tokio::spawn(async move {
+            request(&path, json!({"kind":"agent_read","code":"while(true){}"})).await
+        });
+        let Some(MachineEvent::ManagedCall { request_id, .. }) = rx.recv().await else {
+            panic!()
+        };
+        if stop {
+            host.read_stops().cancel("n-parent");
+            assert_eq!(task.await.unwrap()["state"], "error");
+        } else {
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+        }
+        let Some(MachineEvent::ManagedCall {
+            request_id: cancel,
+            grant,
+            action,
+        }) = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("program cancellation")
+        else {
+            panic!()
+        };
+        assert_eq!(grant.grant_id, parent().grant_id);
+        assert_eq!(cancel, format!("cancel-program-{request_id}"));
+        assert!(matches!(*action,Action::AgentInvoke{action,..} if action=="programs.cancel"));
+        assert!(host.pending.lock().is_empty());
+    }
+}

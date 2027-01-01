@@ -28,7 +28,7 @@ struct Running {
     parent: String,
     /// A read program. It may last a minute and must not take the place of
     /// the other calls; the service has its own old admission for programs.
-    program: bool,
+    program: Option<Grant>,
     task: AbortHandle,
 }
 impl Running {
@@ -383,6 +383,25 @@ impl<L: Ledger> Inner<L> {
         else {
             unreachable!()
         };
+        // Only the Machine can issue this request ID. A local agent invoking
+        // the same action gets a normal call ID and cannot cancel another call.
+        // A changed grant, late notice or repeated cancellation is a no-op.
+        if let Some(target) = id.strip_prefix("cancel-program-")
+            && action["kind"] == "agent_invoke"
+            && action["action"] == "programs.cancel"
+        {
+            if self
+                .calls
+                .running
+                .get(target)
+                .and_then(|r| r.program.as_ref())
+                == Some(&grant)
+                && let Some(job) = self.calls.running.remove(target)
+            {
+                job.task.abort();
+            }
+            return Ok(());
+        }
         let write = !crate::gateway_read(&action);
         // A Machine can expose its newly installed gateway before the
         // installation reply reaches us. Wait only on that exact offer.
@@ -403,7 +422,7 @@ impl<L: Ledger> Inner<L> {
             return Ok(());
         }
         let program = action["kind"] == "agent_read";
-        let same = || (self.calls.running.values()).filter(|r| r.program == program);
+        let same = || (self.calls.running.values()).filter(|r| r.program.is_some() == program);
         let full = if program {
             same().count() >= PROGRAMS
         } else {
@@ -419,6 +438,7 @@ impl<L: Ledger> Inner<L> {
             && (action["kind"] == "wait"
                 || (action["kind"] == "agent_invoke" && action["action"] == "calls.wait")))
             .then(|| Arc::new(AtomicBool::new(false)));
+        let program = program.then(|| grant.clone());
         let task = spawn(Job {
             paused: paused.clone(),
             pending,
@@ -568,7 +588,7 @@ fn stop_poll_pause_releases_shutdown_but_never_a_write() {
                 paused: Some(paused),
                 write: false,
                 parent: "caller".into(),
-                program: false,
+                program: None,
                 task: task.abort_handle(),
             };
             assert!(job.drain());

@@ -151,11 +151,34 @@ impl ReadStops {
 }
 
 // Gateway revocation can drop the forwarding future at any await.
-struct Ticket<'a>(&'a CallHost, &'a str);
+struct Ticket<'a> {
+    host: &'a CallHost,
+    id: &'a str,
+    program: Option<(u64, Grant)>,
+}
 impl Drop for Ticket<'_> {
     fn drop(&mut self) {
-        self.0.reads.0.lock().remove(self.1);
-        self.0.pending.lock().remove(self.1);
+        self.host.reads.0.lock().remove(self.id);
+        if self.host.pending.lock().remove(self.id).is_none() {
+            return;
+        }
+        // Only an unanswered read program on its original line. The local
+        // tool cannot assign request IDs. An older service simply refuses
+        // the unknown action, with no change to the wire or to any write.
+        if let Some((line, grant)) = self.program.take()
+            && let Some(c) = self.host.uplink.lock().as_ref().filter(|c| c.id == line)
+        {
+            let _ = c.events.send(MachineEvent::ManagedCall {
+                request_id: format!("cancel-program-{}", self.id),
+                grant,
+                action: Box::new(Action::AgentInvoke {
+                    action: "programs.cancel".into(),
+                    arguments: Value::Null,
+                    operation: None,
+                    peer_wait_ms: None,
+                }),
+            });
+        }
     }
 }
 
@@ -168,11 +191,12 @@ impl CallHost {
         &self,
         grant: &Grant,
         action: &Action,
-        id: &str,
+        ticket: &mut Ticket<'_>,
         previous: Option<u64>,
         end: Instant,
     ) -> Result<(u64, oneshot::Receiver<Value>), Value> {
         let unavailable = || refusal("gateway_unavailable", "not_submitted");
+        let id = ticket.id;
         let mut parked = false;
         loop {
             {
@@ -198,6 +222,9 @@ impl CallHost {
                     grant.grant_id.clone_from(&entry.grant_id);
                     let (tx, rx) = oneshot::channel();
                     self.pending.lock().insert(id.to_owned(), tx);
+                    if matches!(action, Action::AgentRead { .. }) && grant.agent_actions {
+                        ticket.program = Some((c.id, grant.clone()));
+                    }
                     if c.events
                         .send(MachineEvent::ManagedCall {
                             request_id: id.to_owned(),
@@ -253,11 +280,18 @@ impl CallHost {
                 },
             );
         }
-        let _ticket = Ticket(self, &id);
+        let mut ticket = Ticket {
+            host: self,
+            id: &id,
+            program: None,
+        };
         let read = async {
             let mut previous = None;
             loop {
-                let (line, rx) = match self.on_line(&grant, &action, &id, previous, end).await {
+                let (line, rx) = match self
+                    .on_line(&grant, &action, &mut ticket, previous, end)
+                    .await
+                {
                     Ok(sent) => sent,
                     Err(reply) => return reply,
                 };

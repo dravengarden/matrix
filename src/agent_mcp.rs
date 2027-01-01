@@ -702,9 +702,15 @@ async fn confirm_inline_handoff(params: &Value, reply: &Value) {
     }
 }
 
-fn peer_wait_call(method: &str, params: &Value) -> bool {
-    method == "tools/call"
-        && params["name"].as_str().and_then(tool_name) == Some("cowboy_execute")
+fn cancellable_call(method: &str, params: &Value) -> bool {
+    if method != "tools/call" {
+        return false;
+    }
+    let tool = params["name"].as_str().and_then(tool_name);
+    if tool == Some("cowboy_read") {
+        return params["arguments"]["code"].is_string();
+    }
+    tool == Some("cowboy_execute")
         && params["arguments"]["action"]
             .as_str()
             .is_some_and(|action| {
@@ -825,7 +831,7 @@ async fn serve_io(
             check_reply_task(result)?;
         }
         inline_calls.retain(|_, task| !task.is_closed());
-        let inline_id = peer_wait_call(&method, &params).then(|| id.to_string());
+        let inline_id = cancellable_call(&method, &params).then(|| id.to_string());
         let output = std::sync::Arc::clone(&output);
         let surface = surface.clone();
         let cancellation = inline_id.map(|id| {
