@@ -319,7 +319,7 @@ model CallResult { call: Id; offset?: Count; chars?: Count; }
 model CallCancel { call: Id; }
 alias CallDomain = "calls";
 model CallReceipt { domain: CallDomain; operation: Id; }
-model Call { call: Id; child: Id; purpose: CallPurpose; state: CallState; reason?: Detail; approval_waiting: CallFlag; }
+model Call { call: Id; child: Id; purpose: CallPurpose; state: CallState; reason?: Detail; approval_waiting: CallFlag; created_ms?: Count; ended_ms?: Count; }
 model CallPage { calls: Calls; next?: Count; }
 alias Calls = List<Call, 64>;
 /** `earlier`: messages before the answer that are not part of it. */

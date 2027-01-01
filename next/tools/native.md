@@ -29,6 +29,20 @@ SHA-256 of the nextest binary ID, one space and the Rust test name to
 milliseconds. Sum each key across rows to rank daily costs. Match keys
 against the corresponding nextest list locally. A null tree identifies a dirty checkout. No test text is retained.
 
+build_s ends when the test binaries are ready, cpu_s counts all child
+processes, peak_gib is the largest single process, scratch says where the
+tests kept their files.
+
+Tests keep their files in /dev/shm/next-tests, one directory per run,
+removed with it. A run holds a lock on its directory, and every run first
+removes those that nobody holds. With less than 12 GiB of free memory, or with
+NEXT_TESTS_PLAIN=1, the files stay on disk.
+
+Do not raise the number of staged tests at a time to shorten a release. They
+wait on protocol times (2250 test seconds use 500 CPU seconds), so 64 at a
+time once took 47 s instead of 96 s, but four of five runs went red on
+deadlines while other sessions compiled.
+
 Desk edits confined to host Rust files use both service libraries. Ordinary
 edits select host units and browser assembly. MCP-only edits select MCP units
 and top-level host tests. Each group and the three source readers must match.

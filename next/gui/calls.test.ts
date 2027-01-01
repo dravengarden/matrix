@@ -303,3 +303,67 @@ test("an addition of the owner stays the owner's", async () => {
   const update = obj(obj(rows((await f.snapshot())[0]?.["events"])[0])["update"]);
   expect(update["promptOrigin"]).toEqual({ actor: "human", source: "composer" });
 });
+
+const round = (id: string, more: Json = {}): Json =>
+  ({ call: id, child: child.session, purpose: "review", state: "finished", approval_waiting: false, ...more });
+async function continued(read: (body: Json) => Response) {
+  const asked: Json[] = [];
+  const data = { call: { ...call, id: "c-second", state: "open" }, at: 9 };
+  const line = new Matrix(new Service(async (path, init) => {
+    const body = obj(JSON.parse(typeof init.body === "string" ? init.body : ""));
+    if (path === "/v1/commands") {
+      const sessions = [{ ...parent, calls: true }, { ...child, call: data.call, changed_ms: data.at }];
+      return body["tag"] === "list" ? Response.json({ tag: "listing", sessions })
+        : Response.json({ tag: "record", summary: sessions.find((s) => s.session === body["session"]), items: [
+          { prompt: "p-person", text: "Later", state: { tag: "delivered", reply: "A later answer" } },
+        ] });
+    }
+    if (path !== "/v1/reviews/read") throw new Error("Unexpected path " + path);
+    expect(new Headers(init.headers).get("matrix-reads")?.split(",")).toContain("call_rounds");
+    asked.push(body);
+    return read(body);
+  }));
+  await line.connect(() => undefined);
+  const list = async () => rows(obj(await (await line.calls({ session: parent.session })).json())["calls"]);
+  const one = async (id: string) => await line.calls({ session: parent.session, call: id });
+  return { asked, data, line, list, one };
+}
+
+test("every round of a continued call keeps its own row, state, times and answer", async () => {
+  const f = await continued((body) => body["result"] === undefined
+    ? Response.json({ calls: [round("c-second", { state: "open", created_ms: 7 }), round("c-first", { state: "failed", created_ms: 3, ended_ms: 5 }), round("c-zero", { created_ms: 1, ended_ms: 2 })] })
+    : Response.json({ text: "The answer of " + String(obj(body["result"])["call"]), state: "finished" }));
+  const list = await f.list();
+  expect(list.map((row) => [row["call_id"], row["child_session_id"], row["state"]])).toEqual([
+    ["c-first", "n-child", "failed"], ["c-second", "n-child", "running"], ["c-zero", "n-child", "completed"],
+  ]);
+  expect(list[0]).toMatchObject({ created_at_ms: 3, updated_at_ms: 5, has_result: false, labels: { title: "Child" } });
+  // They have ended: nothing is read again until there is another call.
+  await f.list();
+  expect(f.asked).toHaveLength(1);
+  const answer = obj(obj(await (await f.one("c-zero")).json())["call"]);
+  expect(answer["result"]).toEqual({ text: "The answer of c-zero" });
+  expect(obj(obj(await (await f.one("c-first")).json())["call"])["result"]).toBeNull();
+  expect((await f.one("c-nobody")).status).toBe(404);
+});
+
+test("a service from before names the rounds of reviews in pages without times", async () => {
+  const f = await continued((body) => Response.json(body["before"] === undefined
+    ? { calls: [round("c-second", { state: "open" })], next: 4 }
+    : { calls: [round("c-first"), round("c-other", { child: "n-gone" })] }));
+  expect((await f.list()).map((row) => [row["call_id"], row["created_at_ms"]])).toEqual([["c-second", 1], ["c-first", 1]]);
+  expect(f.asked).toEqual([{ session: "n-parent" }, { session: "n-parent", before: 4 }]);
+});
+
+test("a lost read of the rounds keeps the last calls and is made again, a refused one is not", async () => {
+  let status = 503;
+  const f = await continued(() => status === 200
+    ? Response.json({ calls: [round("c-first")] }) : Response.json({ reason: "no" }, { status }));
+  expect((await f.list()).map((row) => row["call_id"])).toEqual(["c-second"]);
+  status = 200;
+  expect((await f.list()).map((row) => row["call_id"])).toEqual(["c-second", "c-first"]);
+  const none = await continued(() => Response.json({ reason: "no" }, { status: 404 }));
+  await none.list();
+  expect((await none.list()).map((row) => row["call_id"])).toEqual(["c-second"]);
+  expect(none.asked).toHaveLength(1);
+});

@@ -580,6 +580,6 @@ export abstract class Following extends Directory {
   protected ahead(session: string, before: number, count: number, cancel?: AbortSignal): void {
     if (this.service.adaptive) return;
     for (let i = 0; i < count && before - i * 128 > 1; i++)
-      this.service.early("/v1/transcript", { session, limit: 128, before: before - i * 128 }, false, undefined, cancel)?.catch(() => undefined);
+      this.service.early("/v1/transcript", { session, limit: 128, before: before - i * 128 }, false, undefined, cancel, "ahead")?.catch(() => undefined);
   }
 }

@@ -39,6 +39,41 @@ class Portable(unittest.TestCase):
                         patch.object(page, "log", return_value=[]), patch.object(page.time, "sleep"):
                     self.assertEqual(page.healthy(Path(tmp), {}) == [], ok, h)
 
+    def test_worker_check_never_needs_the_laptop(self):
+        # The laptop has another worker build, at another kind of path, and is often asleep.
+        import time
+        import workers
+        from kit.worker_guard import required, verify
+        program = "/nix/store/" + "b" * 32 + "-worker/bin/matrix-acp-worker"
+        def places(*names):
+            return dict(places=[dict(machine=m) for m in names])
+        config = dict(account=dict(place=dict(machine="required"), generation="worker-linux",
+                                   policy=places("required", "portable")),
+                      accounts=dict(mobile=dict(place=dict(machine="portable"), generation="worker-mac",
+                                                policy=places("required", "portable"))))
+        # An account that only lives on the laptop asks nothing of the other Machines either.
+        self.assertEqual(required(config), {"required": ["worker-linux"]})
+        row = dict(host="required", approved={"worker-linux": program})
+        asked = []
+        def observe(host, embedded=None):
+            asked.append(host)
+            if host != "required":
+                raise subprocess.TimeoutExpired("ssh", 20)
+            return "required", {"worker-linux": program}
+        with patch.object(workers, "observe", observe):
+            for routes in (dict(required=row), dict(required=row, portable=dict(host="laptop", approved={}))):
+                proof = workers.collect(routes)
+                verify(proof, config)
+                verify(proof, config, config)
+                workers.machine_change(routes, required(config), dict(required={"worker-linux": program}))
+            with self.assertRaisesRegex(ValueError, "the laptop is updated separately"):
+                workers.collect(routes, dict(portable={}))
+        self.assertEqual(set(asked), {"required"})
+        other = json.loads(json.dumps(config))
+        other["account"]["generation"] = "worker-unknown"
+        with self.assertRaisesRegex(ValueError, "worker-unknown"):
+            verify(dict(proof, observed=time.time()), config, other)
+
     def test_wait_after_switch(self):
         # Use the installed script's loop, with a stub sleep so waiting is observable.
         for h, waits in [(status(12), False), (status(12, 10), True)]:

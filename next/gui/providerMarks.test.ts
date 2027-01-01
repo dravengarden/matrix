@@ -45,6 +45,33 @@ test("the display the service sends itself stays the only one of its provider", 
   expect(rows.map((row) => row["provider_version"])).toEqual(["9.9.9"]);
 });
 
+test("the display the service sends keeps the motion of a running turn", () => {
+  const digest = "sha256:" + "b".repeat(64);
+  const assets = ["icon", "loading"].map((role) => ({ role, id: "sent-" + role, media_type: "image/svg+xml", digest,
+    accessible_label: role, content: { kind: "vector_path", view_box: "0 0 1 1", path: "M0 0" } }));
+  const sent = { version: "9.9.9", schema: 2, assets };
+  const moving = (choice: unknown, provider: string) => {
+    const row = drawn(choice, [provider]).get(provider);
+    const manifest = record(row?.["manifest"]) ? row["manifest"] : {};
+    const ui = record(manifest["ui"]) ? manifest["ui"] : {};
+    const host = record(manifest["host"]) ? manifest["host"] : {};
+    return { version: manifest["version"], loading: record(ui["surfaces"]) ? ui["surfaces"]["loading"] : undefined,
+      host: host["schema_version"], transcript: host["transcript"] };
+  };
+  const choice = { settings_quota: true, compact: true, context_display: sent, context_display_antigravity: sent };
+  for (const provider of ["codex", "antigravity"]) {
+    const own = moving({}, provider);
+    const shown = moving(choice, provider);
+    expect(own.loading).toMatchObject({ component: "activity" });
+    expect(shown.version).toBe("9.9.9");
+    // The same motion, with the picture from the service's own list.
+    const text = JSON.stringify(own.loading).replace(provider + "-loading", "sent-loading");
+    expect(shown.loading).toEqual(JSON.parse(text));
+    expect([shown.host, shown.transcript]).toEqual([2, own.transcript]);
+    expect(own.transcript).toBeDefined();
+  }
+});
+
 test("a session pinned to another release has an entry of exactly that release", () => {
   const digest = "sha256:" + "a".repeat(64);
   const pinned = { provider: "codex", version: "1.2.3", digest };
