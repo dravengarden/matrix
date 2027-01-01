@@ -63,9 +63,16 @@ async fn run() -> Result<()> {
         };
         return credential(Config::read(Path::new(file))?.signin, issue, kind, name).await;
     }
+    if let [cmd, file, scope] = args.as_slice()
+        && cmd == "--check-signed-out"
+    {
+        service::host::check_signed_out(&Config::read(Path::new(file))?, scope)?;
+        println!("signed out everywhere: {scope}");
+        return Ok(());
+    }
     let [mode, file] = &args[..] else {
         bail!(
-            "usage: service --config|--check-config|--init|--restore|--release-restored FILE or credentials FILE issue|revoke host|session NAME or account FILE [--scope SCOPE] ACTION"
+            "usage: service --config|--check-config|--init|--restore|--release-restored FILE or --check-signed-out FILE SCOPE or credentials FILE issue|revoke host|session NAME or account FILE [--scope SCOPE] ACTION"
         )
     };
     match mode.as_str() {

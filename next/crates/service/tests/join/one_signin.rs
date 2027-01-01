@@ -430,6 +430,20 @@ async fn waits(host: &Process, names: Value) -> Result<()> {
     anyhow::bail!("expected {names}: {last}")
 }
 
+/// What the release tool asks before it takes the account out of the settings.
+fn gone_everywhere(path: &Path) -> Result<std::result::Result<(), String>> {
+    let output = std::process::Command::new(BIN)
+        .arg("--check-signed-out")
+        .arg(path)
+        .arg("fixture")
+        .output()?;
+    Ok(if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).into())
+    })
+}
+
 /// The person ends the sign-in while a Machine is away, and that Machine loses
 /// its place in the settings. It is named until it comes back and confirms.
 #[tokio::test]
@@ -455,6 +469,8 @@ async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
     let before = row(&host).await?;
     assert_eq!(before["can_logout"], true, "{before}");
     assert_eq!(before["sign_out"], json!({}), "{before}");
+    let why = gone_everywhere(&path)?.unwrap_err();
+    assert!(why.contains("still signed in"), "{why}");
     let out = json!({"tag":"logout","operation":"out","generation":before["generation"]});
     let person = format!(
         "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nx-matrix-account: fixture\r\n"
@@ -477,6 +493,8 @@ async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
     send(&mut near, json!({"type":"snapshot","worker":refused})).await?;
     say(&mut near, gone(&frame)).await?;
     waits(&host, json!(["second"])).await?;
+    let why = gone_everywhere(&path)?.unwrap_err();
+    assert!(why.trim_end().ends_with("gone: second"), "{why}");
     let after = row(&host).await?;
     assert_eq!(
         (
@@ -503,6 +521,7 @@ async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
     assert_eq!(frame["envelope"]["action"], "wipe");
     say(&mut far, gone(&frame)).await?;
     waits(&host, json!([])).await?;
+    assert_eq!(gone_everywhere(&path)?, Ok(()));
     host.stop().await
 }
 

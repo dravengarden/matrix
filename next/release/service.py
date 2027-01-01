@@ -28,6 +28,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import page
+from kit.check_places import PROVIDERS
 from page import KEEP, KIT, asked, no, remote, run, step
 
 HOME = "/opt/matrix-next"
@@ -275,14 +276,35 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False, ove
     remote(f"rm -r {pack}")      # this run's own upload; the release is staged and healthy
 
 
-def page_reader(rev):
+def host_source(rev, name):
     # Rollback can cross the move of the host into service-core.
-    new = "next/crates/service-core/src/host/page.rs"
-    old = "next/crates/service/src/host/page.rs"
+    new = "next/crates/service-core/src/host/" + name
+    old = "next/crates/service/src/host/" + name
     path = run("git", "ls-tree", "--full-tree", "--name-only", rev, "--", new, old)
     if path not in (new, old):
-        no("cannot locate the previous page reader")
+        no(f"cannot locate {name} of the previous service")
     return run("git", "show", f"{rev}:{path}")
+
+
+def page_reader(rev):
+    return host_source(rev, "page.rs")
+
+
+def known(config, rev):
+    """The settings without the accounts whose provider the service of this commit
+    refuses. back.sh takes them only once each of these accounts is signed out."""
+    paid = {a["one_sign_in"]: a["provider"] for a in config.get("accounts", {}).values()
+            if a["provider"] in PROVIDERS and a.get("one_sign_in")}
+    if not paid:
+        return config
+    source = host_source(rev, "login/shared.rs")
+    for scope, provider in sorted(paid.items()):
+        if f'"{provider}"' not in source:
+            sys.path.insert(0, str(page.HERE.parent / "install/paid/share-providers"))
+            import share
+            config = share.remove(config, scope)
+            step(f"the service before does not know {provider}, without the account {scope}")
+    return config
 
 
 def back(state):
@@ -303,7 +325,7 @@ def back(state):
         no("the service before does not start with the page that is live: page.py back first")
     # Files of sessions that are already deleted are still removed only with this setting on.
     config = closed(config, sorted(set(state.get("added", [])) - {"delete_permanently"}))
-    candidate = changed(config, state.get("values", {}))[0]
+    candidate = known(changed(config, state.get("values", {}))[0], state["before"])
     proof = page.return_proof(config, candidate)
     put(candidate, f"service.of-{old}.json")
     code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/back.sh {old} {new} --busy", proof)

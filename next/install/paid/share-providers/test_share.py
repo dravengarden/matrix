@@ -83,6 +83,19 @@ class Share(unittest.TestCase):
             with self.assertRaises(ValueError):
                 share.close(after, scope)
 
+    def test_a_removed_account_leaves_only_the_kind_of_its_sessions(self):
+        for provider in share.KINDS:
+            before = config()
+            after = share.close(switched(before, provider, title_request=True, name="Key"), "extra")
+            gone = share.remove(after, "extra")
+            self.assertEqual(gone["provider_kinds"], before["provider_kinds"] | {"d" * 64: share.KINDS[provider]})
+            self.assertEqual(gone["display_names"], dict(accounts={}))
+            left = {k: v for k, v in gone.items() if k not in ("provider_kinds", "display_names", "shared_provider_machines")}
+            self.assertEqual(left, {k: v for k, v in before.items() if k != "provider_kinds"})
+            for scope in ("codex", "google", "extra-far"):
+                with self.assertRaises(ValueError):
+                    share.remove(after, scope)
+
     def test_an_update_keeps_the_account_and_its_sessions(self):
         after = switched(config(), "matrix-pi-deepseek")
         newer = FACTS | dict(digest="e" * 64, version="0.1.1044", artifact="sha256:b")

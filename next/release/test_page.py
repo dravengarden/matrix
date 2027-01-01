@@ -56,6 +56,21 @@ class Test(unittest.TestCase):
             service.back(state)
         self.assertEqual(events, ["page", state["page"]])
 
+    def test_service_back_leaves_out_an_account_the_service_before_refuses(self):
+        def account(scope, provider):
+            return {name: dict(provider=provider, one_sign_in=scope, provider_policy=f"/opt/matrix-next/provider/{scope}/grant.json")
+                    for name in (scope, scope + "-far")}
+        packs = {scope: dict(directory=f"/opt/matrix-next/provider/{scope}/pack", digest=scope) for scope in ("pi", "grok")}
+        live = dict(page="/page", plugins=list(packs.values()), provider_kinds=dict(pi="deepseek", grok="grok"),
+                    accounts=account("pi", "matrix-pi-deepseek") | account("grok", "grok"))
+        sent = []
+        with patch.multiple(page, released=lambda: {}, return_proof=Mock(return_value="{}"), remember=Mock()), patch.multiple(
+                service, current=lambda: "new", manifest=lambda label: {"service": "/" + label}, live_config=lambda: live,
+                host_source=lambda rev, name: {"page.rs": service.LIST, "login/shared.rs": '("grok", "xai-account")'}[name], put=lambda cfg, name: sent.append(cfg),
+                remote=lambda command, stdin=None: (0, "")):
+            service.back(dict(new="new", old="old", before="base"))
+        self.assertEqual(sent, [live | dict(plugins=[packs["grok"]], accounts=account("grok", "grok"))])
+
     def test_refuses_everything_but_the_page(self):
         self.assertEqual(page.outside(["next/gui/line.ts", "web/shown.ts", "web/src/App.tsx", "next/install/phone-guard.ts",
                                        "tests/session-choice/select.mts", "next/release/page.py",
