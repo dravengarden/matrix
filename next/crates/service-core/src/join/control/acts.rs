@@ -322,7 +322,7 @@ impl Joined {
     }
 
     /// The person for whom the caller acts.
-    fn person_of(&self, order: &Order) -> Result<(Principal, Caller)> {
+    pub(super) fn person_of(&self, order: &Order) -> Result<(Principal, Caller)> {
         let owner = self.registration(&order.caller)?.owner;
         let Principal::Person(subject) = &owner else {
             bail!("person required")
@@ -334,7 +334,7 @@ impl Joined {
     }
 
     /// Everything that a move took along is within reach of the caller.
-    fn may_move<'a>(
+    pub(super) fn may_move<'a>(
         &self,
         tx: &Transaction<'_>,
         order: &Order,
@@ -370,7 +370,7 @@ fn gone(tx: &Transaction<'_>) -> Result<BTreeSet<String>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn folders_now(tx: &Transaction<'_>) -> Result<u64> {
+pub(super) fn folders_now(tx: &Transaction<'_>) -> Result<u64> {
     Ok(tx.query_row(
         "SELECT coalesce(max(revision),0) FROM service_folder_ops",
         [],

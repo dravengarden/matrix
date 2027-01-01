@@ -13,6 +13,8 @@ mod edits;
 mod more;
 #[path = "control_pages.rs"]
 mod pages;
+#[path = "control_purge.rs"]
+mod purged;
 #[path = "control_sessions.rs"]
 mod sessions;
 #[path = "control_wide.rs"]

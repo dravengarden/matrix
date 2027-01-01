@@ -13,6 +13,7 @@ mod logins;
 mod looks;
 mod more;
 mod page;
+mod purge;
 mod queue;
 mod reads;
 mod select;
@@ -61,6 +62,7 @@ const PARTS: &[Part] = &[
     create::PART,
     delegate::PART,
     accounts::PART,
+    purge::PART,
 ];
 
 pub(super) const FAMILY: Family = Family {

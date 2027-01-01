@@ -11,6 +11,7 @@ pub mod copies;
 pub mod create;
 pub mod edits;
 mod goal;
+pub mod gone;
 pub mod inline;
 pub(crate) mod routes;
 pub mod served;

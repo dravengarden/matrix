@@ -4,7 +4,7 @@ use super::{
     errors::{self, Error, argument, only_keys, text},
     patient, protected,
 };
-use crate::join::control::{INVALID, Target, acts, again};
+use crate::join::control::{INVALID, Target, acts, again, past::NEEDS_PERSON};
 use serde_json::{Value, json};
 
 pub(super) const PART: Part = Part {
@@ -91,7 +91,7 @@ pub(super) fn target(write: &Write, session: &str) -> Result<bool, Value> {
     )
 }
 
-fn closed() -> Value {
+pub(super) fn closed() -> Value {
     json!({"status":"rejected","error":acts::PERSON_ONLY,
         "message":"This session's provider is closed for other sessions in the new Matrix. Only a person can act on it."})
 }
@@ -237,7 +237,13 @@ pub(super) fn settle(write: &Write, done: anyhow::Result<()>, no: impl Fn(&str) 
             ),
         );
     }
-    if again(&said) {
+    let definite = [
+        acts::INTERRUPTS,
+        acts::ELSEWHERE,
+        acts::PERSON_ONLY,
+        NEEDS_PERSON,
+    ];
+    if again(&said) && !definite.contains(&said.as_str()) {
         return write.settled(Some(error));
     }
     // A definite no of the service. Whatever got a receipt meanwhile wins.
@@ -255,7 +261,7 @@ fn old_reason(said: &str) -> &str {
     }
 }
 
-fn ids(input: &Value, key: &str, what: &str) -> Result<Vec<String>, Error> {
+pub(super) fn ids(input: &Value, key: &str, what: &str) -> Result<Vec<String>, Error> {
     let Some(list) = input.get(key) else {
         return Ok(vec![]);
     };

@@ -717,7 +717,7 @@ pub(super) type Observed = Arc<std::sync::Mutex<Looks>>;
 
 /// A checked plan: each session with the number of its move to the Trash, and
 /// what a person saw of its content.
-type Plan = BTreeMap<String, (u64, u64)>;
+pub(super) type Plan = BTreeMap<String, (u64, u64)>;
 #[derive(Default)]
 struct Outcome {
     gone: Vec<String>,
@@ -963,6 +963,36 @@ impl Joined {
         folders: Option<&FolderPlan>,
         swept: &Swept,
     ) -> Result<Result<Outcome, Vec<KeptItem>>> {
+        self.erase_also(who, plan, drafts, folders, swept, &|_| Ok(()))
+    }
+
+    /// The same for `who` with a receipt of its own in the same transaction.
+    pub(super) fn erase_for(
+        &self,
+        who: &Principal,
+        operation: &str,
+        plan: &Plan,
+        folders: Option<&FolderPlan>,
+        also: &dyn Fn(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Result<(), Vec<(String, String)>>> {
+        let who = Some((who, operation));
+        let done = self.erase_also(who, plan, &[], folders, &Swept::default(), also)?;
+        Ok(done.map(drop).map_err(|kept| {
+            kept.into_iter()
+                .map(|k| (k.session.to_string(), k.reason.to_string()))
+                .collect()
+        }))
+    }
+
+    fn erase_also(
+        &self,
+        who: Option<(&Principal, &str)>,
+        plan: &Plan,
+        drafts: &[TrashDraft],
+        folders: Option<&FolderPlan>,
+        swept: &Swept,
+        also: &dyn Fn(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Result<Outcome, Vec<KeptItem>>> {
         ensure!(!self.db.needs_review(), "review required");
         // Keep old receipts readable across an upgrade.
         let digest = match folders {
@@ -1087,6 +1117,7 @@ impl Joined {
             if let Some((who, operation)) = who {
                 record(tx, who, operation, Some((&digest, &done)))?;
             }
+            also(tx)?;
             Ok(done)
         });
         if !kept.is_empty() {
