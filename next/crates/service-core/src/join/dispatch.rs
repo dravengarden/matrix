@@ -961,6 +961,7 @@ impl Joined {
                 if self.offers.schedule_draft {
                     self.fire_due(started).await?;
                 }
+                self.after_refresh()?;
                 self.start_again().await?;
                 self.reload_ready().await?;
                 let sessions = self.pending_sessions()?;

@@ -88,6 +88,11 @@ impl<L: Ledger> Inner<L> {
             // The line was down when the old one ended.
             self.ledger.rolled(v, None)?;
         }
+        if self.workers.get(&id).is_some_and(|old| {
+            old.worker_epoch == w.worker_epoch && old.last_runtime_seq > w.last_runtime_seq
+        }) {
+            return Ok(true);
+        }
         self.invalidate(&id);
         self.workers.insert(id.clone(), w.clone());
         if !self.rolls.is(&id, &w.worker_epoch) {

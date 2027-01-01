@@ -3143,15 +3143,22 @@ fn refused_roll_sleep_recovers_without_another_snapshot() {
     // A new epoch cannot inherit the previous request. A busy replacement
     // must never be put to sleep, even after a late refusal and heartbeat.
     w["worker_epoch"] = json!("new");
+    w["current_turn_id"] = json!("goal");
     w["state"] = json!("busy");
     link.receive(c, &frame(json!({"type":"snapshot","worker":w})), 10)
         .unwrap();
     link.receive(c, &refused, 11).unwrap();
     link.receive(c, &beat, 12).unwrap();
     assert_eq!(commands(), twice);
-    w["state"] = json!("running");
-    link.receive(c, &frame(json!({"type":"snapshot","worker":w})), 13)
-        .unwrap();
+    let ended = |epoch: &str, seq: u64| {
+        frame(json!({"type":"worker_event","session_id":"n-a",
+        "worker_epoch":epoch,"runtime_seq":seq,"event":{"event":"turn_ended","turn_id":"goal","stop_reason":"EndTurn"}}))
+    };
+    link.receive(c, &ended("new", 1), 13).unwrap();
+    link.receive(c, &beat, 14).unwrap();
+    assert_eq!(commands(), twice);
+    link.receive(c, &ended("new", 2), 15).unwrap();
+    link.receive(c, &beat, 16).unwrap();
     assert_eq!(commands().len(), 3);
     assert_eq!(commands()[2]["expected_worker_epoch"], "new");
 }

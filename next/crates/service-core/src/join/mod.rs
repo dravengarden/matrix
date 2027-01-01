@@ -48,6 +48,7 @@ pub(crate) mod manage;
 pub(crate) mod models;
 pub(crate) mod modes;
 pub(crate) mod quota;
+mod renewed;
 pub(crate) mod traces;
 mod usage;
 pub(crate) mod usage_totals;
@@ -181,6 +182,7 @@ pub struct Joined {
     person_window: std::time::Duration,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
+    confirmed_credential: Arc<renewed::Confirmed>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
     first_login: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
     vault: bool,
@@ -390,6 +392,7 @@ impl Joined {
             person_window: person_send::WINDOW,
             runtime: Default::default(),
             idle_plugins: Default::default(),
+            confirmed_credential: Arc::new(|| None),
             login_generation: Arc::new(|| None),
             first_login: Arc::new(|| None),
             vault: false,
@@ -1049,6 +1052,14 @@ impl Joined {
             let (reg, id) = (intake.registration.clone(), intake.id.clone());
             self.check_person_send(session, &reg, request)?;
             self.person_sent(session, &reg, request, &id)?;
+            let refused = (self.vault
+                && matches!(request, Request::Prompt(_))
+                && intake.sender().signed_in()
+                && intake.draft.is_none()
+                && intake.notice.is_none())
+            .then(|| self.refused_attempt(session))
+            .transpose()?
+            .flatten();
             if let Some(traces) = &self.traces
                 && matches!(request, Request::Create(_) | Request::Prompt(_))
             {
@@ -1062,6 +1073,9 @@ impl Joined {
             }
             let result = result?;
             ensure!(result != a::Commit::Stale, CHANGED);
+            if let Some(attempt) = refused {
+                self.requested_after_failure(session, &attempt, op);
+            }
             if let Request::Prompt(q) = request
                 && let Some(target) = &q.wrap
             {

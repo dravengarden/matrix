@@ -21,7 +21,7 @@ pub(super) fn dead(v: &View) -> bool {
     v.crashed && !v.exited && !v.unreachable && !v.worker_fault && v.binding.worker.is_some()
 }
 
-fn ending(tx: &Transaction<'_>, s: &str, v: &View) -> Result<bool> {
+pub(super) fn ending(tx: &Transaction<'_>, s: &str, v: &View) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
         (s, v.binding.epoch),
@@ -29,7 +29,7 @@ fn ending(tx: &Transaction<'_>, s: &str, v: &View) -> Result<bool> {
     )?)
 }
 
-fn wished(tx: &Transaction<'_>, s: &str) -> Result<bool> {
+pub(super) fn wished(tx: &Transaction<'_>, s: &str) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM service_again WHERE session=?)",
         [s],
@@ -42,7 +42,7 @@ pub(super) fn drop_wish(tx: &Transaction<'_>, s: &str) -> Result<()> {
     Ok(())
 }
 
-fn unclaimed_prompt<'a>(
+pub(super) fn unclaimed_prompt<'a>(
     tx: &Transaction<'_>,
     s: &str,
     state: &'a Value,
