@@ -131,6 +131,16 @@ struct Run {
 }
 
 impl Run {
+    async fn start(mut self, start: ProgramStep) -> Result<Self, Refusal> {
+        let started = self.step(start).await?;
+        self.id = started["run"]
+            .as_str()
+            .ok_or(Refusal::Unavailable)?
+            .to_owned();
+        self.over = false;
+        Ok(self)
+    }
+
     async fn step(&self, step: ProgramStep) -> Result<Value, Refusal> {
         let (machine, session) = (self.machine.clone(), self.session.clone());
         self.peers.clone().program(machine, session, step).await
@@ -159,19 +169,22 @@ impl Drop for Run {
 
 async fn run(door: &Door, session: String, start: ProgramStep) -> Result<Value, Refusal> {
     let peers = door.peers.upgrade().ok_or(Refusal::Away)?;
-    let mut run = Run {
+    let run = Run {
         peers,
         machine: door.machine.clone(),
         session,
         id: String::new(),
         over: true,
     };
-    let started = run.step(start).await?;
-    run.id = started["run"]
-        .as_str()
-        .ok_or(Refusal::Unavailable)?
-        .to_owned();
-    run.over = false;
+    // A cancelled caller releases admission immediately. If Start is already
+    // on the line, still collect its run ID so Drop can cancel that exact run.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        if !tx.is_closed() {
+            let _ = tx.send(run.start(start).await);
+        }
+    });
+    let mut run = rx.await.map_err(|_| Refusal::Unavailable)??;
     let run_ref = &run;
     let poll = || {
         let id = run_ref.id.clone();
