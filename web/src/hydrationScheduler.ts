@@ -4,8 +4,9 @@
 // After the active session's bootstrap settles, the tails of sessions the user
 // is likely to switch to are fetched in the background so a later switch, or a
 // later offline open, paints from cache. Busy sessions come first: they are
-// the ones changing. The transcript MRU follows, newest first. Nothing here
-// gates a send, and a session switch cancels everything queued.
+// the ones changing. The transcript MRU follows, newest first, then listed
+// sessions this device holds no tail of. Nothing here gates a send, and a
+// session switch cancels everything queued.
 
 import type { Status } from "./protocol.ts";
 
@@ -25,8 +26,22 @@ export function isFreshHydration(
     previous.gap === current.gap;
 }
 
+interface PrefetchSession {
+  readonly id: string;
+  readonly created_at_ms?: number;
+  readonly history_unavailable?: string;
+  readonly status: Status;
+  readonly trashed_at_ms?: number;
+  readonly closing?: boolean;
+  readonly parent_session_id?: string;
+}
+
+/** Idle sessions read per page start. The other cache slots stay free for
+ * sessions that turn busy later. */
+const UNREAD_AHEAD = 12;
+
 export interface PrefetchCandidateInput {
-  readonly sessions: readonly { readonly id: string; readonly status: Status }[];
+  readonly sessions: readonly PrefetchSession[];
   /** The opened session: its bootstrap is P1 and never a prefetch. */
   readonly activeId: string | undefined;
   /** Transcript MRU, oldest first (the store's `transcriptSessionCache`). */
@@ -39,11 +54,19 @@ export interface PrefetchCandidateInput {
    * sessions than slots evict each other on every `sessions` broadcast and
    * refetch full bootstraps forever. Omitted means unbounded. */
   readonly capacity?: number;
+  /** Sessions whose tail this device already stores. When given, listed idle
+   * sessions without one are read last: on a slow line their first open would
+   * otherwise wait for the whole tail. A stored one already opens at once. */
+  readonly stored?: ReadonlySet<string>;
+  /** Also warm already-stored tails from the device, without a network read. */
+  readonly restoreStored?: boolean;
 }
 
 /** Sessions worth fetching now, in priority order, capped at `limit`. */
 export function prefetchCandidates(input: PrefetchCandidateInput): string[] {
-  const listed = new Set(input.sessions.map((session) => session.id));
+  const available = input.sessions.filter(row => row.trashed_at_ms === undefined && !row.closing &&
+    row.history_unavailable === undefined);
+  const listed = new Set(available.map((session) => session.id));
   const cached = new Set(input.recent);
   // The opened session keeps a slot even before its own bootstrap touches it.
   let free = input.capacity === undefined ? Infinity : input.capacity - cached.size -
@@ -64,6 +87,17 @@ export function prefetchCandidates(input: PrefetchCandidateInput): string[] {
   }
   for (let index = input.recent.length - 1; index >= 0; index -= 1) {
     push(input.recent[index]!);
+  }
+  if (input.stored !== undefined) {
+    // The transport can list by id. Take a fixed window before removing
+    // stored tails, or each restart would copy another dozen sessions.
+    const newest = available.filter(row => row.parent_session_id === undefined)
+      .sort((a, b) => (b.created_at_ms ?? 0) - (a.created_at_ms ?? 0))
+      .slice(0, UNREAD_AHEAD);
+    for (const row of newest) {
+      if (cached.size + out.length >= UNREAD_AHEAD) break;
+      if (input.restoreStored || !input.stored.has(row.id)) push(row.id);
+    }
   }
   return out.slice(0, Math.max(0, input.limit));
 }

@@ -9,12 +9,13 @@ export const REPLICA_TAIL_MAX_EVENTS = 200;
 export const REPLICA_TAIL_MAX_BYTES = 128 * 1024;
 
 // Timelines retain immutable envelopes across successive checkpoints.
+const encoder = new TextEncoder();
 const envelopeBytes = new WeakMap<Envelope, number>();
 function estimateBytes(event: Envelope): number {
   try {
     const cached = envelopeBytes.get(event);
     if (cached !== undefined) return cached;
-    const bytes = JSON.stringify(event).length;
+    const bytes = encoder.encode(JSON.stringify(event)).byteLength;
     envelopeBytes.set(event, bytes);
     return bytes;
   } catch {

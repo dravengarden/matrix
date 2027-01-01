@@ -299,6 +299,11 @@ export abstract class Following extends Directory {
     if (start === previous.events.length) return;
     return { ...previous, events: previous.events.slice(start) };
   }
+  // One cursor hint, never a speculative request. The first read stays
+  // small for permission delivery. Once we know the reply consists of
+  // tiny text deltas, amortize the round trip on continued scrollback.
+  #smallText: { session: string; before: number; limit: number } | undefined;
+
   // A metadata-only page must not make earlier rows unreachable.
   protected async window(session: string, before?: number, bootstrap = false, cancel?: AbortSignal, cached = false, admitted?: Page): Promise<{pages:Page[];from:Page["first"];reached:boolean;projection:Projection}> {
     const pages: Page[] = [];
@@ -308,13 +313,16 @@ export abstract class Following extends Directory {
     for (;;) {
       // A running reply can fill the line with hundreds of KB before a
       // permission question gets a turn. Use two chunks for a new opening.
-      // For a device copy, allow a weak-line page to overlap a nearby tail
-      // without waiting for another read. Always reuse an in-flight request.
+      // Keep overlap for a saved conversation, but spend half the phone
+      // budget on a running answer. Idle openings still negotiate screen160.
       const row = this.known(session).shown;
       const sizeFirst = bootstrap && this.service.adaptive && !this.service.expects(session);
       const busy = row?.activity === "busy" && (row.approvals === 0 || Number.isNaN(row.approvals)) && (row.questions === 0 || Number.isNaN(row.questions));
-      const range = before !== undefined ? { before }
-        : sizeFirst && cached ? { limit: 32 }
+      const continued = this.#smallText;
+      const range = before !== undefined && continued?.session === session && continued.before === before
+        ? { before, limit: continued.limit }
+        : before !== undefined ? { before }
+        : sizeFirst && cached ? { limit: busy ? 16 : 32 }
         : sizeFirst && busy ? { limit: 2 } : {};
       const read = admitted ?? await this.service.transcript(session, range, cancel);
       admitted = undefined;
@@ -332,6 +340,13 @@ export abstract class Following extends Directory {
         return result.tag === "envelope" ? [result.envelope] : [];
       });
       if (reached) return { pages, from, reached, projection: new Projection() };
+      if (this.service.adaptive && rows.length >= 16 &&
+          page.events.every(event => event.frame.length <= 512) &&
+          rows.every(row => row.kind === "turn_end" || updateOf(row) === "agent_message_chunk" ||
+            updateOf(row) === "user_message_chunk")) {
+        const long = rows.length >= 64 && rows.every(row => updateOf(row) === "agent_message_chunk");
+        this.#smallText = { session, before: from, limit: this.service.weak && !long ? 64 : 128 };
+      }
       // A tail can start in the middle of the reply. Its first fragment
       // may already fill the phone, so viewport paging cannot be relied on
       // to fetch the rest. Walk back only across that reply, within budget.

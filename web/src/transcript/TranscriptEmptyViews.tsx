@@ -136,6 +136,9 @@ export function TranscriptLoadingFill({
         overflow: "hidden",
         display: "flex",
         flexDirection: "column",
+        // Keep the live region beside the oldest readable row even when
+        // those rows occupy only a small part of the phone viewport.
+        justifyContent: readable ? "flex-end" : "flex-start",
       }}
     >
       <LoadingLine
@@ -243,7 +246,7 @@ export function ScrollbackLoadingSkeleton({
           turns={SCROLLBACK_SKELETON_TURNS}
           compact
           fadeEdge="top"
-          paused={!loading}
+          paused
           sx={{ height: "100%", py: 0.75 }}
         />
       )}

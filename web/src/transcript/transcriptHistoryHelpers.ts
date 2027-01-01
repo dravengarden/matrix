@@ -222,7 +222,10 @@ export async function runScrollbackFillLoop(
       );
       const fromBottom = columnReverseDistanceFromLatest(el.scrollTop);
       const fromTop = el.scrollHeight - el.clientHeight - fromBottom;
-      const continuing = currentPaging && (!nativeScrollActiveRef.current || fromTop <= el.clientHeight) && shouldContinueScrollbackFill({
+      // An opening only fills the viewport. Reader-initiated scrolling
+      // still gets the normal reserve in the direction of travel.
+      if (stick.current && fromTop >= bandHeight) break;
+      const continuing = currentPaging && shouldContinueScrollbackFill({
           remaining,
           loadedRows,
           minimumRows: SCROLLBACK_FILL_MINIMUM_ROWS,
@@ -236,7 +239,8 @@ export async function runScrollbackFillLoop(
           loadingOlder: false,
           beforeSeq: currentPaging.beforeSeq,
         });
-      if (outcome === "completed" && shouldChainSparseScrollbackPage(!!continuing, loadedRows, remaining, page)) continue;
+      if (outcome === "completed" && continuing &&
+        (fromTop < el.clientHeight * 3 || shouldChainSparseScrollbackPage(true, loadedRows, remaining, page))) continue;
       await new Promise<void>((resolve) => {
         globalThis.setTimeout(() => requestAnimationFrame(() => resolve()), SCROLLBACK_FILL_SETTLE_MS);
       });
@@ -386,7 +390,12 @@ export function evaluateViewportBackfillFrame(args: ViewportBackfillFrameArgs): 
     }
     semanticRecoveryCursorRef.current = cursor;
     setBackfillingViewport(true);
-    void loadPreviousQuestionPage(currentSessionId)
+    // An unpainted answer needs its contiguous prefix. A question lookup
+    // can skip a turn or scan the whole conversation to build its index.
+    const first = canonicalTimeline(currentSessionId)?.[0];
+    const read = first?.kind === "update" && first.update.sessionUpdate === "agent_message_chunk"
+      ? loadOlder(currentSessionId) : loadPreviousQuestionPage(currentSessionId);
+    void read
       .then((progressed) => {
         if (!progressed && sessionIdRef.current === currentSessionId) setScrollbackFailed(true);
       })
