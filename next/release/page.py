@@ -40,6 +40,9 @@ def target(keep=KEEP):
 
 
 HOST = target()
+# Hawk is no overlay peer of the host in China and opens the service through the forward of its Machine.
+# The name and the certificate stay the ones of the service.
+FORWARD = {"tencent": "127.0.0.1:17443"}.get(HOST)
 PAGES = "/opt/matrix-next/pages"
 KIT = "/opt/matrix-next/kit"
 STATE = "/opt/matrix-next/released.json"
@@ -321,7 +324,7 @@ def rolling_ready(health):
 
 def healthy(page, before, *, rolling=False):
     """What a person would notice. Returns the faults."""
-    curl = lambda path: subprocess.run(["curl", "-sS", "-m", "20", "--compressed", SITE + path], capture_output=True).stdout
+    curl = lambda path: subprocess.run(["curl", "-sS", "-m", "20", "--compressed", *(["--connect-to", "::" + FORWARD] if FORWARD else []), SITE + path], capture_output=True).stdout
     bad = [f"{path} is another file" for path, file in (("/", "index.html"), ("/sw.js", "sw.js")) if curl(path) != (page / file).read_bytes()]
     health = json.loads(curl("/healthz") or "{}")
     rows = health.get("machine_away_since_ms")
@@ -330,7 +333,7 @@ def healthy(page, before, *, rolling=False):
     if not (rolling_ready(health) if rolling else ready(health)):
         bad.append(f"health {health}")
     bad.extend(lost(before, counts()))
-    if subprocess.run(["node", HERE / "look.mts", SITE]).returncode:
+    if subprocess.run(["node", HERE / "look.mts", SITE, *([FORWARD] if FORWARD else [])]).returncode:
         bad.append("the page does not open")
     return bad
 
