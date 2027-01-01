@@ -18,18 +18,20 @@ class Return(unittest.TestCase):
             root = Path(tmp)
             (root/"store/ledger").mkdir(parents=True)
             (root/"witness").mkdir()
-            (root/"witness/generation").write_bytes(b"one")
+            (root/"witness/generation").write_bytes(b"o"*32)
             (root/"ledger").mkdir()
             db = sqlite3.connect(root/"store/ledger/ledger.sqlite")
             self.addCleanup(db.close)
-            db.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t(x); INSERT INTO t VALUES(1)")
+            db.executescript("PRAGMA journal_mode=WAL; CREATE TABLE home(singleton,generation); CREATE TABLE t(x); INSERT INTO t VALUES(1)")
+            db.execute("INSERT INTO home VALUES(1,?)", (b"o"*32,))
+            db.commit()
             with patch.object(reader, "STATE", root):
                 reader.capture(root)
             db.execute("INSERT INTO t VALUES(2)")
             copy = sqlite3.connect(root/"ledger/ledger.sqlite")
             self.addCleanup(copy.close)
             self.assertEqual(copy.execute("SELECT * FROM t").fetchall(), [(1,)])
-            self.assertEqual((root/"generation").read_bytes(), b"one")
+            self.assertEqual((root/"generation").read_bytes(), b"o"*32)
 
     def run_kit(self, path, mode):
         with tempfile.TemporaryDirectory() as tmp:
