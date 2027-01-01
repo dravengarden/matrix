@@ -1,7 +1,59 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part6.generated.ts";
-import { Refusal, array, type T_Folder, decodeFolder, record, refusal, newer, type T_Id, decodeId, brand, type T_Count, decodeCount, type T_PlacedSessions, decodePlacedSessions, type T_RowKeys, decodeRowKeys, type T_Events, decodeEvents, type T_RecordPage, decodeRecordPage, type T_CallFlag, decodeCallFlag, type T_Detail, decodeDetail, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_DraftMark, decodeDraftMark, type T_PinMeta, decodePinMeta, type T_PinRows, decodePinRows, type T_DeliveryPolicy, decodeDeliveryPolicy } from "./contract.part6.generated.ts";
+import { Refusal, record, refusal, newer, type T_SortRowsTag, decodeSortRowsTag, type T_RowKeys, decodeRowKeys, type T_FolderTrash, decodeFolderTrash, type T_FolderRestore, decodeFolderRestore, type T_SidebarDetach, decodeSidebarDetach, type T_FolderDefaults, decodeFolderDefaults, type T_FolderCreate, decodeFolderCreate, type T_FolderRename, decodeFolderRename, type T_FolderMove, decodeFolderMove, type T_FolderSort, decodeFolderSort, type T_FolderBind, decodeFolderBind, type T_FolderFile, decodeFolderFile, type T_FolderRemove, decodeFolderRemove, type T_SortSessions, decodeSortSessions, type T_Id, decodeId, array, type T_Folder, decodeFolder, brand, type T_Count, decodeCount, type T_PlacedSessions, decodePlacedSessions, type T_Events, decodeEvents, type T_RecordPage, decodeRecordPage, type T_CallFlag, decodeCallFlag, type T_Detail, decodeDetail, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_DraftMark, decodeDraftMark, type T_PinMeta, decodePinMeta, type T_PinRows, decodePinRows } from "./contract.part6.generated.ts";
 
+
+export type T_SortRows = { readonly tag: T_SortRowsTag; readonly order: T_RowKeys };
+
+export function decodeSortRows(raw: unknown): T_SortRows | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "order"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeSortRowsTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "order")) return new Refusal("order", "required");
+  const v_order = decodeRowKeys(raw["order"]);
+  if (v_order instanceof Refusal) return v_order.at("order");
+  return { tag: v_tag, order: v_order };
+}
+
+export type T_FolderChange = T_FolderTrash | T_FolderRestore | T_SidebarDetach | T_FolderDefaults | T_FolderCreate | T_FolderRename | T_FolderMove | T_FolderSort | T_FolderBind | T_FolderFile | T_FolderRemove | T_SortSessions | T_SortRows;
+
+export function decodeFolderChange(raw: unknown): T_FolderChange | Refusal {
+  if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
+  switch (raw["tag"]) {
+    case "folder_trash": return decodeFolderTrash(raw);
+    case "folder_restore": return decodeFolderRestore(raw);
+    case "sidebar_detach": return decodeSidebarDetach(raw);
+    case "defaults": return decodeFolderDefaults(raw);
+    case "create": return decodeFolderCreate(raw);
+    case "rename": return decodeFolderRename(raw);
+    case "move": return decodeFolderMove(raw);
+    case "sort": return decodeFolderSort(raw);
+    case "bind": return decodeFolderBind(raw);
+    case "file": return decodeFolderFile(raw);
+    case "remove": return decodeFolderRemove(raw);
+    case "sort_sessions": return decodeSortSessions(raw);
+    case "sort_rows": return decodeSortRows(raw);
+    default: return new Refusal("tag", "known variant", raw["tag"]);
+  }
+}
+
+export type T_FolderAsk = { readonly operation: T_Id; readonly change: T_FolderChange };
+
+export function decodeFolderAsk(raw: unknown): T_FolderAsk | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["operation", "change"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "change")) return new Refusal("change", "required");
+  const v_change = decodeFolderChange(raw["change"]);
+  if (v_change instanceof Refusal) return v_change.at("change");
+  return { operation: v_operation, change: v_change };
+}
 
 export type T_FolderList = readonly T_Folder[];
 
@@ -739,48 +791,4 @@ export function decodePinList(raw: unknown): T_PinList | Refusal {
   const v_docs = decodePinRows(raw["docs"]);
   if (v_docs instanceof Refusal) return v_docs.at("docs");
   return { docs: v_docs };
-}
-
-export type T_PinMessage = { readonly session: T_Id; readonly first: T_Count; readonly last: T_Count };
-
-export function decodePinMessage(raw: unknown): T_PinMessage | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "first", "last"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  if (!Object.hasOwn(raw, "first")) return new Refusal("first", "required");
-  const v_first = decodeCount(raw["first"]);
-  if (v_first instanceof Refusal) return v_first.at("first");
-  if (!Object.hasOwn(raw, "last")) return new Refusal("last", "required");
-  const v_last = decodeCount(raw["last"]);
-  if (v_last instanceof Refusal) return v_last.at("last");
-  return { session: v_session, first: v_first, last: v_last };
-}
-
-export type T_PinRead = { readonly id: T_Id };
-
-export function decodePinRead(raw: unknown): T_PinRead | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["id"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
-  const v_id = decodeId(raw["id"]);
-  if (v_id instanceof Refusal) return v_id.at("id");
-  return { id: v_id };
-}
-
-export type T_PolicyRequest = { readonly session: T_Id; readonly policy?: T_DeliveryPolicy };
-
-export function decodePolicyRequest(raw: unknown): T_PolicyRequest | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "policy"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  const v_policy = Object.hasOwn(raw, "policy") ? decodeDeliveryPolicy(raw["policy"]) : undefined;
-  if (v_policy instanceof Refusal) return v_policy.at("policy");
-  return { session: v_session, ...(v_policy === undefined ? {} : { policy: v_policy }) };
 }

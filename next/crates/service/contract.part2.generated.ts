@@ -1,7 +1,22 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, array, type T_Call, decodeCall, record, refusal, newer, type T_Count, decodeCount, type T_CallDomain, decodeCallDomain, type T_Id, decodeId, type T_Detail, decodeDetail, type T_CallPurpose, decodeCallPurpose, type T_Body, decodeBody, type T_CallState, decodeCallState, brand, type T_UploadDigest, decodeUploadDigest, type T_CallNotice, decodeCallNotice, type T_CallFlag, decodeCallFlag, type T_Accepted, decodeAccepted, type T_PromptText, decodePromptText, type T_AgentRef, decodeAgentRef, type T_Attachments, decodeAttachments } from "./contract.part1.generated.ts";
+import { Refusal, record, refusal, newer, type T_Id, decodeId, array, type T_Call, decodeCall, type T_Count, decodeCount, type T_CallDomain, decodeCallDomain, type T_Detail, decodeDetail, type T_CallPurpose, decodeCallPurpose, type T_Body, decodeBody, type T_CallState, decodeCallState, brand, type T_UploadDigest, decodeUploadDigest, type T_CallNotice, decodeCallNotice, type T_CallFlag, decodeCallFlag, type T_Accepted, decodeAccepted, type T_PromptText, decodePromptText, type T_AgentRef, decodeAgentRef } from "./contract.part1.generated.ts";
 
+
+export type T_CallOrigin = { readonly call: T_Id; readonly child: T_Id };
+
+export function decodeCallOrigin(raw: unknown): T_CallOrigin | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["call", "child"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
+  const v_call = decodeId(raw["call"]);
+  if (v_call instanceof Refusal) return v_call.at("call");
+  if (!Object.hasOwn(raw, "child")) return new Refusal("child", "required");
+  const v_child = decodeId(raw["child"]);
+  if (v_child instanceof Refusal) return v_child.at("child");
+  return { call: v_call, child: v_child };
+}
 
 export type T_Calls = readonly T_Call[];
 
@@ -759,35 +774,4 @@ export function decodeDraftMark(raw: unknown): T_DraftMark | Refusal {
   const v_revision = decodeCount(raw["revision"]);
   if (v_revision instanceof Refusal) return v_revision.at("revision");
   return { id: v_id, revision: v_revision };
-}
-
-export type T_SaveDraft = { readonly tag: T_SaveDraftTag; readonly operation: T_Id; readonly session: T_Id; readonly text: T_PromptText; readonly content?: T_Attachments; readonly draft?: T_DraftMark };
-
-export function decodeSaveDraft(raw: unknown): T_SaveDraft | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "text", "content", "draft"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeSaveDraftTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
-  const v_operation = decodeId(raw["operation"]);
-  if (v_operation instanceof Refusal) return v_operation.at("operation");
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  if (!Object.hasOwn(raw, "text")) return new Refusal("text", "required");
-  const v_text = decodePromptText(raw["text"]);
-  if (v_text instanceof Refusal) return v_text.at("text");
-  const v_content = Object.hasOwn(raw, "content") ? decodeAttachments(raw["content"]) : undefined;
-  if (v_content instanceof Refusal) return v_content.at("content");
-  const v_draft = Object.hasOwn(raw, "draft") ? decodeDraftMark(raw["draft"]) : undefined;
-  if (v_draft instanceof Refusal) return v_draft.at("draft");
-  return { tag: v_tag, operation: v_operation, session: v_session, text: v_text, ...(v_content === undefined ? {} : { content: v_content }), ...(v_draft === undefined ? {} : { draft: v_draft }) };
-}
-
-export type T_DropDraftTag = "drop_draft";
-
-export function decodeDropDraftTag(raw: unknown): T_DropDraftTag | Refusal {
-  return raw === "drop_draft" ? raw : refusal;
 }
