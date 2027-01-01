@@ -70,7 +70,7 @@ impl<'a> ReadView<'a> {
             portolan: store.portolan.clone(),
             library: store.library.clone(),
             agent_use: store.agent_use.clone(),
-            cardea_v4_subject: store.cardea_v4_subject.clone(),
+            cardea_profile: store.cardea_profile.clone(),
             project_environment_floor: store.project_environment_floor.clone(),
             origins: store.origins.clone(),
             reset_timers: store.reset_timers.clone(),

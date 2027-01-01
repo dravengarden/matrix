@@ -250,7 +250,7 @@ impl DeployApprovalGate {
             request,
             || now_ms,
             None,
-            |_| Ok(()),
+            |_, _| Ok(()),
             |c, _| persist_consumed(c),
         )
     }
@@ -261,7 +261,10 @@ impl DeployApprovalGate {
         request: &'a DeployAuthorizationRequest,
         now: impl Fn() -> i64,
         store: &mut FileDeployApprovalStore,
-        preflight: impl FnOnce(DeployAuthorizationOutcome) -> Result<(), DeployApprovalError>,
+        preflight: impl FnOnce(
+            DeployAuthorizationOutcome,
+            Option<ConsumeStep>,
+        ) -> Result<(), DeployApprovalError>,
         consume: impl FnOnce(
             &Consumption,
             ConsumeStep,
@@ -275,7 +278,10 @@ impl DeployApprovalGate {
         request: &'a DeployAuthorizationRequest,
         now: impl Fn() -> i64,
         mut journal: Option<&mut FileDeployApprovalStore>,
-        preflight: impl FnOnce(DeployAuthorizationOutcome) -> Result<(), DeployApprovalError>,
+        preflight: impl FnOnce(
+            DeployAuthorizationOutcome,
+            Option<ConsumeStep>,
+        ) -> Result<(), DeployApprovalError>,
         consume: impl FnOnce(
             &Consumption,
             ConsumeStep,
@@ -324,9 +330,16 @@ impl DeployApprovalGate {
         } else {
             return Err(Error::MissingApproval);
         };
-        preflight(outcome)?;
+        preflight(outcome, approval.as_ref().map(|_| step))?;
         if let Some(consumption) = approval {
-            // Fence before I/O. Neither an ambiguous write nor a failed trial
+            // A remote preflight can outlive the signed approval.
+            if step == ConsumeStep::Consume
+                && self.profile.public_key.alg() == cardea_core::kernel_v4::machine::SUITE
+                && now() / 1000 >= consumption.expires_at
+            {
+                return Err(Error::ReceiptExpired);
+            }
+            // Fence before consume I/O. Neither an ambiguous write nor a failed trial
             // can turn a consumed approval back into fresh authority.
             self.consumed.insert(consumption.receipt_id.clone());
             if let Some(store) = journal.as_mut()

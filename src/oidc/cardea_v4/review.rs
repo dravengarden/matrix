@@ -1,5 +1,4 @@
-//! Cardea v4 Phase 2 Operation Catalog (`ActionV2`) and `ReceiptV5` admission,
-//! polling, consumption, and reconciliation against `/v4/actions*`.
+//! Shared Operation Catalog and approval journal for both Cardea interfaces.
 use super::*;
 use cardea_core::{
     kernel_v4::catalog::{Value as CatalogValue, Values as CatalogValues},
@@ -9,11 +8,20 @@ use cardea_core::{
 };
 use cardea_oidc_client::actions::{
     ActionConsumeRequest, ActionConsumeResponse, ActionOutcome, ActionPhase,
-    ActionReconcileRequest, ActionReconcileResponse, ActionStatusResponse, VerifiedActionReceipt,
-    action_consume_path, action_reconcile_path, action_status_path, build_action_create_body,
-    parse_action_consume_response, parse_action_create_response, parse_action_reconcile_response,
-    parse_action_status_response, verify_action_status_receipt,
+    ActionReconcileRequest, ActionReconcileResponse, ActionStatusResponse, Decision,
+    VerifiedActionReceipt, build_action_create_body, verify_action_status_receipt,
 };
+
+pub(super) type PollSlot = std::sync::Arc<tokio::sync::Mutex<tokio::time::Instant>>;
+
+// Keep the lock through proof journaling, signing and the entire HTTP call.
+// Even an error or cancellation starts a fresh cooldown before unlocking.
+struct PollGuard(tokio::sync::OwnedMutexGuard<tokio::time::Instant>);
+impl Drop for PollGuard {
+    fn drop(&mut self) {
+        *self.0 = tokio::time::Instant::now() + Duration::from_secs(3);
+    }
+}
 
 pub const OP_DEPLOY_ACTIVATE: &str = "deploy.activate";
 pub const OP_PLUGIN_INSTALL: &str = "plugin.install";
@@ -48,6 +56,7 @@ pub struct Action {
     action: ActionV2,
     body: Vec<u8>,
     action_digest: String,
+    journal_binding: String,
     approved_digest: String,
 }
 
@@ -67,7 +76,7 @@ pub struct Admission {
 
 impl Action {
     pub fn binding(&self) -> &str {
-        &self.action_digest
+        &self.journal_binding
     }
 
     pub fn approved_digest(&self) -> &str {
@@ -125,7 +134,10 @@ impl Profile {
             capability_generation: c.capability_generation,
             account_epoch: c.account_epoch,
             // Pin::parse always places the active key first in the nonempty set.
-            public_key: &self.receipt_jwks.keys()[0],
+            public_key: match &self.sets {
+                Sets::Hybrid(h) => &h.receipt_jwks.keys()[0],
+                Sets::Standard { pin, .. } => pin,
+            },
         }
     }
 
@@ -187,6 +199,12 @@ impl Profile {
         Ok(Action {
             action,
             body,
+            journal_binding: match self.key.interface() {
+                Interface::V4 => action_digest.clone(),
+                Interface::V1 => {
+                    digest_v4(format!("v1:{}:{action_digest}", self.config.kid).as_bytes())
+                }
+            },
             action_digest,
             approved_digest,
         })
@@ -271,6 +289,8 @@ impl Profile {
     }
 
     /// The page on which the owner decides.
+    // Cardea's owner-facing browser page is shared. Only the machine API
+    // uses the Principal's versioned action paths.
     pub fn review_url(request_id: &str) -> String {
         format!("{}/v4/review/{request_id}", super::ORIGIN)
     }
@@ -282,9 +302,20 @@ impl Profile {
             return Ok(request);
         }
         let raw_reply = self
-            .post_raw(store, "/v4/actions", action.body.clone())
+            .post_raw(
+                store,
+                &self.key.interface().path("/actions"),
+                action.body.clone(),
+            )
             .await?;
-        let created = parse_action_create_response(&raw_reply).map_err(invalid)?;
+        let Decision::Known(created) = self
+            .key
+            .interface()
+            .action_create(&raw_reply)
+            .map_err(invalid)?
+        else {
+            anyhow::bail!(INVALID)
+        };
         ensure!(
             matches!(created.phase, ActionPhase::Pending | ActionPhase::Approved),
             INVALID
@@ -303,13 +334,18 @@ impl Profile {
         now: i64,
     ) -> Result<VerifiedActionReceipt> {
         let c = &self.config;
-        let verified = verify_action_status_receipt(
-            status,
-            &self.receipt_jwks,
-            &c.action_audience,
-            request_id,
-            now,
-        )
+        let verified = match &self.sets {
+            Sets::Hybrid(h) => verify_action_status_receipt(
+                status,
+                &h.receipt_jwks,
+                &c.action_audience,
+                request_id,
+                now,
+            ),
+            Sets::Standard { receipt, .. } => {
+                verify_action_status_receipt(status, receipt, &c.action_audience, request_id, now)
+            }
+        }
         .map_err(invalid)?;
         let r = &verified.receipt;
         ensure!(
@@ -324,7 +360,7 @@ impl Profile {
                 && r.environment == self.environment
                 && verified.operation == action.operation()
                 && verified.resource == action.action.resource
-                && r.action_digest == action.binding()
+                && r.action_digest == action.action_digest
                 && r.approved_digest == action.approved_digest()
                 && verified.approved == action.action.as_approved()
                 && r.ui_digest == digest_v4(b"null")
@@ -340,10 +376,48 @@ impl Profile {
         Ok(verified)
     }
 
+    async fn pace_status(&self, request_id: &str) -> Result<PollGuard> {
+        let slot = {
+            let mut polls = self.polls.lock();
+            let now = tokio::time::Instant::now();
+            // A waiter owns a reference even before acquiring the per-ID lock.
+            polls.retain(|_, slot| {
+                std::sync::Arc::strong_count(slot) > 1
+                    || slot.try_lock().map_or(true, |next| *next > now)
+            });
+            if polls.len() >= MAX_TRANSACTIONS && !polls.contains_key(request_id) {
+                return Err(anyhow::anyhow!("poll pending").context(Unavailable));
+            }
+            polls
+                .entry(request_id.to_owned())
+                .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(now)))
+                .clone()
+        };
+        let next = slot.lock_owned().await;
+        tokio::time::sleep_until(*next).await;
+        Ok(PollGuard(next))
+    }
+
     async fn poll_status(&self, store: &Store, request_id: &str) -> Result<ActionStatusResponse> {
-        let path = action_status_path(request_id).map_err(invalid)?;
+        let path = self
+            .key
+            .interface()
+            .action_status_path(request_id)
+            .map_err(invalid)?;
+        let _poll = match self.key.interface() {
+            Interface::V1 => Some(self.pace_status(request_id).await?),
+            Interface::V4 => None,
+        };
         let raw_reply = self.post_raw(store, &path, b"{}".to_vec()).await?;
-        parse_action_status_response(&raw_reply).map_err(invalid)
+        let Decision::Known(status) = self
+            .key
+            .interface()
+            .action_status(&raw_reply)
+            .map_err(invalid)?
+        else {
+            anyhow::bail!(INVALID)
+        };
+        Ok(status)
     }
 
     async fn send_consume(
@@ -353,13 +427,20 @@ impl Profile {
         verified: &VerifiedActionReceipt,
         intent_bytes: [u8; 16],
     ) -> Result<ActionConsumeResponse> {
-        let path = action_consume_path(request_id).map_err(invalid)?;
+        let path = self
+            .key
+            .interface()
+            .action_consume_path(request_id)
+            .map_err(invalid)?;
         let body = verified
             .consume_request(intent_bytes)
             .to_canonical_bytes()
             .map_err(invalid)?;
         let raw_reply = self.post_raw(store, &path, body).await?;
-        parse_action_consume_response(&raw_reply).map_err(invalid)
+        self.key
+            .interface()
+            .action_consume(&raw_reply)
+            .map_err(invalid)
     }
 
     async fn send_reconcile(
@@ -369,14 +450,21 @@ impl Profile {
         intent_id: &str,
         receipt_jti: &str,
     ) -> Result<ActionReconcileResponse> {
-        let path = action_reconcile_path(request_id).map_err(invalid)?;
+        let path = self
+            .key
+            .interface()
+            .action_reconcile_path(request_id)
+            .map_err(invalid)?;
         let req = ActionReconcileRequest {
             intent_id: intent_id.to_owned(),
             receipt_jti: receipt_jti.to_owned(),
         };
         let body = req.to_canonical_bytes().map_err(invalid)?;
         let raw_reply = self.post_raw(store, &path, body).await?;
-        parse_action_reconcile_response(&raw_reply).map_err(invalid)
+        self.key
+            .interface()
+            .action_reconcile(&raw_reply)
+            .map_err(invalid)
     }
 
     async fn obtain_verified_receipt(
@@ -389,6 +477,7 @@ impl Profile {
         // The signature does not cover the revision, so only Cardea's answer
         // may be journaled, also when the caller supplies a receipt.
         let status = self.poll_status(store, &approval.request_id).await?;
+        let now = now.max(i64::try_from(now_seconds()?)?);
         let live = self.verify_status_receipt(action, &approval.request_id, &status, now)?;
         self.check_supplied(
             action,
@@ -679,13 +768,26 @@ impl Profile {
 }
 
 impl Profile {
+    /// Before the deployment gate fences a fresh consume, check the pinned
+    /// receipt key against the live v1 sets. Reconciliation needs no refresh.
+    pub async fn preflight_deploy(&self) -> Result<()> {
+        if self.key.interface() == Interface::V1 {
+            self.check_machine_sets().await?;
+        }
+        Ok(())
+    }
+
     pub async fn consume_deploy(
         &self,
         store: &Store,
         c: &DeployConsumption<'_>,
     ) -> cardea_authorization::Result<ActionConsumeResponse> {
         c.check_deadline()?;
-        let path = action_consume_path(c.request_id).map_err(invalid_deploy_request)?;
+        let path = self
+            .key
+            .interface()
+            .action_consume_path(c.request_id)
+            .map_err(invalid_deploy_request)?;
         let body = ActionConsumeRequest {
             intent_id: c.intent_id.into(),
             receipt_jti: c.receipt_jti.into(),
@@ -698,7 +800,12 @@ impl Profile {
             .post_raw(store, &path, body)
             .await
             .map_err(deploy_error)?;
-        c.verify(parse_action_consume_response(&raw).map_err(invalid_deploy_reply)?)
+        c.verify(
+            self.key
+                .interface()
+                .action_consume(&raw)
+                .map_err(invalid_deploy_reply)?,
+        )
     }
 
     pub async fn reconcile_deploy(

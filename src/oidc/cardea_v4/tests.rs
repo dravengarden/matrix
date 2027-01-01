@@ -1,6 +1,7 @@
 //! Independent request verifier and closed response fixtures modelled on
 //! Cardea v4 Phase 2 (`bb74850ac54ff0b2ee7fb2108ecdcf7fac655302`).
 use super::*;
+mod standard;
 use cardea_core::{
     kernel_v4::{
         assertion_v5::{AccessTokenV5, ConfirmationV5},
@@ -200,10 +201,11 @@ fn identity_claims(nonce: &str, time: u64) -> Value {
     })
 }
 
-fn receipt_v5(action: &Action, time: u64, r_tag: u8) -> (String, ReceiptV5) {
+fn receipt_facts(action: &Action, time: u64) -> (DecisionV2, ReceiptGrant<'static>, ReceiptBody) {
     let approved = action.action_v2().as_approved();
     let approved_digest = approved.digest().unwrap();
-    let action_digest: [u8; 32] = raw::<32>(action.binding()).unwrap();
+    let (_, canonical) = ActionV2::parse(&serde_json::to_vec(action.action_v2()).unwrap()).unwrap();
+    let action_digest = Sha256::digest(canonical).into();
     let decision = DecisionV2 {
         purpose: PurposeV2::ActionAuthorize,
         account_epoch: 1,
@@ -246,6 +248,11 @@ fn receipt_v5(action: &Action, time: u64, r_tag: u8) -> (String, ReceiptV5) {
         resource: action.action_v2().resource.clone(),
         approved,
     };
+    (decision, grant, body)
+}
+
+fn receipt_v5(action: &Action, time: u64, r_tag: u8) -> (String, ReceiptV5) {
+    let (decision, grant, body) = receipt_facts(action, time);
     let receipt = ReceiptV5::issue(&decision, &grant, body).unwrap();
     let canonical = receipt.canonical().unwrap();
     let token = sign_jws(
@@ -1060,6 +1067,9 @@ async fn cardea_v4_cancelled_request_uri_cannot_be_reused() -> Result<()> {
 fn cardea_v4_duplicate_claims_and_remote_header_keys_fail_closed() {
     let provider = fixture();
     let p = provider.v4().unwrap();
+    let Sets::Hybrid(h) = &p.sets else {
+        unreachable!()
+    };
     let body = identity_claims("nonce", 100).to_string();
     let header = format!(
         r#"{{"alg":"{JOSE_ALG}","kid":"{}","typ":"id+jwt"}}"#,
@@ -1077,7 +1087,7 @@ fn cardea_v4_duplicate_claims_and_remote_header_keys_fail_closed() {
         assert!(
             cardea_oidc_client::v4::verify_v4_id_token(
                 &jwt,
-                &p.id_jwks,
+                &h.id_jwks,
                 ISSUER,
                 &principal(),
                 "nonce",
@@ -1238,11 +1248,14 @@ async fn cardea_v4_rotating_pins_require_live_disjoint_keys() -> Result<()> {
     write_json(&path, &c);
     let provider = OidcProvider::load(&path)?;
     let p = provider.v4().unwrap();
+    let Sets::Hybrid(h) = &p.sets else {
+        unreachable!()
+    };
     *p.fixture.lock() = Some(Worker::default());
     assert!(p.check_sets().await.is_err());
     p.fixture.lock().as_mut().unwrap().rotating = true;
     p.check_sets().await?;
-    for (set, tag) in [(&p.id_jwks, 2), (&p.access_jwks, 3), (&p.receipt_jwks, 4)] {
+    for (set, tag) in [(&h.id_jwks, 2), (&h.access_jwks, 3), (&h.receipt_jwks, 4)] {
         for signer in [tag, tag + 10] {
             let jwt = sign_hybrid(signer, "id+jwt", &json!({}));
             assert!(verify_jws(&jwt, "id+jwt", set.keys()).is_ok());

@@ -212,6 +212,22 @@ impl Pair<'_> {
     }
 }
 
+fn read_input() -> Result<Input> {
+    let input: Input = serde_json::from_slice(&std::fs::read(std::env::var(
+        "MATRIX_TEST_CODE_CONNECTED_INPUT",
+    )?)?)?;
+    ensure!(input.schema == 1, "unsupported Code conformance input");
+    Ok(input)
+}
+
+#[test]
+#[ignore = "requires a supplied immutable Controller and Machine pair"]
+fn supplied_code_release_provenance() -> Result<()> {
+    let input = read_input()?;
+    manifest::supplied_pair(input.controller, input.machine)?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "just code-buffer-connected-conformance; immutable inputs and isolated PID/network namespaces"]
 async fn immutable_connected_code_buffers() -> Result<()> {
@@ -241,10 +257,7 @@ async fn immutable_connected_code_buffers() -> Result<()> {
     // Cargo is namespace init but does not reap native grandchildren. Adopt
     // them here and explicitly reap after their tracked parents have stopped.
     rustix::process::set_child_subreaper(rustix::process::Pid::from_raw(1))?;
-    let input: Input = serde_json::from_slice(&std::fs::read(std::env::var(
-        "MATRIX_TEST_CODE_CONNECTED_INPUT",
-    )?)?)?;
-    ensure!(input.schema == 1, "unsupported Code conformance input");
+    let input = read_input()?;
     let path = PathBuf::from(std::env::var("MATRIX_TEST_CODE_CONNECTED_RECEIPT")?);
     ensure!(
         path.is_absolute() && path.symlink_metadata().is_err(),
@@ -287,7 +300,15 @@ async fn immutable_connected_code_buffers() -> Result<()> {
             "physical_power_loss_general_graph_state_leases_and_refactor_completion",
         ],
     };
+    let started = std::time::Instant::now();
     let result = run(&mut receipt).await;
+    if let Err(error) = &result {
+        eprintln!(
+            "stage={} error={error:?} elapsed_ms={}",
+            receipt.stage,
+            started.elapsed().as_millis()
+        );
+    }
     receipt.failure = result.err();
     // The relay admits an older negotiation so a pre-fix Controller reaches
     // the product checks. Acceptance still requires the exact protocol that
@@ -295,7 +316,9 @@ async fn immutable_connected_code_buffers() -> Result<()> {
     receipt.accepted = result.is_ok()
         && receipt.cleanup
         && receipt.checks.len() == 38
+        && receipt.wire.discarded_replies == 7
         && receipt.wire.background_reconcile_requests == receipt.wire.background_reconcile_replies
+        && receipt.wire.worktree_inspections == receipt.wire.worktree_inspection_replies
         && !receipt.wire.protocols.is_empty()
         && receipt
             .wire

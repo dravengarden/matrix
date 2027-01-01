@@ -62,8 +62,8 @@ pub(super) fn run(command: Command) -> Result<()> {
             let provider = crate::oidc::OidcProvider::load(&config)?;
             println!(
                 "Cardea profile validated ({})",
-                if provider.v4().is_some() {
-                    "v4"
+                if let Some(profile) = provider.v4() {
+                    profile.protocol()
                 } else {
                     "legacy"
                 }

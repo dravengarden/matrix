@@ -80,6 +80,23 @@ async fn rejects_invalid_config_before_creating_state() {
     }
 }
 
+#[test]
+fn cardea_v1_admission_rejects_netmap_reuse_of_either_ed25519_key() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let provider = crate::cardea_fixture::v1_provider(tmp.path(), 1);
+    let profile = provider.v4().unwrap();
+    let keys = profile.all_public_key_bytes();
+    assert_eq!(keys.len(), 2);
+    check_cardea_pins(&[decode_pin(&netmap_fixture::pin())?], profile)?;
+    for key in keys {
+        let mut shared = *second_key().public_key();
+        shared[ML_PUBLIC_KEY_LEN..].copy_from_slice(key);
+        let pin = decode_pin(&URL_SAFE_NO_PAD.encode(shared))?;
+        assert!(check_cardea_pins(&[pin], profile).is_err());
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn rejects_cardea_principal_and_receipt_pins_without_pack_runtime() -> Result<()> {

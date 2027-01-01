@@ -10,14 +10,15 @@ pub fn admin_identities(hub: &Hub) -> crate::admin::AdminIdentities {
     );
     let active = hub.admin_cardea_issuer();
     let v4 = crate::oidc::cardea_v4::ISSUER;
+    let protected = [v4, crate::oidc::cardea_v4::V1_ISSUER];
     identities.sessions.retain(|session| match &session.auth {
-        None => active != Some(v4),
+        None => active.is_none_or(|issuer| !protected.contains(&issuer)),
         Some(AdminSessionAuth::Password) => true,
         Some(AdminSessionAuth::Federated {
             provider_id,
             issuer,
         }) if provider_id == "cardea" => active == Some(issuer.as_str()),
-        Some(AdminSessionAuth::Federated { issuer, .. }) => issuer != v4,
+        Some(AdminSessionAuth::Federated { issuer, .. }) => !protected.contains(&issuer.as_str()),
     });
     identities
 }
@@ -1010,7 +1011,9 @@ fn cardea_v4_admin_sessions_are_scoped_to_the_minting_profile() {
     old.sessions[0].auth = None;
     assert!(accepted(&old, &password, legacy));
     assert!(!accepted(&old, &password, v4));
-    for (issuer, other) in [(legacy, v4), (v4, legacy)] {
+    let v1 = crate::oidc::cardea_v4::V1_ISSUER;
+    assert!(!accepted(&old, &password, v1));
+    for (issuer, other) in [(legacy, v4), (v4, legacy), (v1, v4), (v4, v1)] {
         let token = identities
             .login_federated("owner", "cardea", issuer, now)
             .unwrap();
