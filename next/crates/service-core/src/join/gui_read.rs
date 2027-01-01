@@ -1293,3 +1293,33 @@ async fn reply_boundary_complete_small_opening_only_by_agreement() -> Result<()>
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn reply_boundary_phone_takes_thirteen_short_exchanges_in_one_read() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    history(&s, 1, 660, |i| {
+        if i % 11 == 1 {
+            chunk("user_message_chunk", "q", "Ping")
+        } else {
+            chunk("agent_message_chunk", &format!("m{}", (i - 1) / 11), "a")
+        }
+    })
+    .await?;
+    let req = HttpRequest::post("/v1/transcript")
+        .header("matrix-reads", "text_runs,complete64,screen160")
+        .body(Body::from(json!({"session":"n-0","limit":32}).to_string()))?;
+    let res = s
+        .clone()
+        .read_routes()
+        .layer(Extension(Caller::Person {
+            subject: "reader".into(),
+        }))
+        .oneshot(req)
+        .await?;
+    let bytes = to_bytes(res.into_body(), 1 << 20).await?;
+    let packed: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(packed["screen"][0]["pieces"][0]["position"], 518);
+    assert_eq!(packed["screen"].as_array().unwrap().len(), 2);
+    assert!(bytes.len() <= 12 * 1024);
+    Ok(())
+}
