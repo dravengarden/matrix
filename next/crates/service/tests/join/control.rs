@@ -1,6 +1,8 @@
 // Messages between sessions through control.apply, against the real service.
 use super::*;
 
+#[path = "control_apart.rs"]
+mod apart;
 #[path = "control_create.rs"]
 mod created;
 #[path = "control_more.rs"]

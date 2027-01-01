@@ -136,12 +136,13 @@ impl Joined {
                 .collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         for s in expired {
-            if self.db.write_with(|tx| {
+            let over = self.db.write_with(|tx| {
                 Ok(tx.execute(
                     "DELETE FROM queue_leases WHERE session=? AND expires<=?",
                     (&s, now),
                 )? == 1)
-            })? {
+            });
+            if self.apart(&s, "edits", over) == Some(true) {
                 self.changed(&s);
             }
         }
@@ -151,7 +152,7 @@ impl Joined {
             Ok(stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         for (s, person) in pending {
-            if self.owns(&s)? && matches!((self.gate)(&s), StartGate::Open) {
+            if self.mine(&s, "edits") && matches!((self.gate)(&s), StartGate::Open) {
                 // A busy session can be checked again. Only a committed Resume
                 // removes the marker, in the same write as the next effect.
                 let _ = self.release_edit(&s, person).await;
