@@ -574,11 +574,18 @@ impl<L: Ledger> Inner<L> {
             router.worker(&self.line(), &bound)?;
         }
         if bound.exited || !wire::live(&worker) {
+            self.ledger
+                .background(&bound.binding, &worker.worker_epoch, None);
             self.retire(&id);
             self.ledger.observe(&bound, worker.last_runtime_seq)?;
             return self.replay(&id, worker.worker_epoch, bound.cursor());
         }
         if worker.last_runtime_seq >= bound.position {
+            self.ledger.background(
+                &bound.binding,
+                &worker.worker_epoch,
+                worker.background_tasks,
+            );
             self.ledger.worker_activity(
                 &bound,
                 worker.current_turn_id.is_some()
@@ -1021,12 +1028,17 @@ impl<L: Ledger> Inner<L> {
         } else {
             // A worker reports one change of its options twice. The second
             // report must not refuse a prompt that waited for the first.
+            let mut background = None;
             let mut repeated = false;
             if let Some(worker) = worker {
                 if let Some(e) = event
                     && runtime_seq >= worker.last_runtime_seq
                 {
+                    let before = worker.background_tasks;
                     snapshot::observe(worker, e);
+                    if before != worker.background_tasks {
+                        background = Some(worker.background_tasks);
+                    }
                 }
                 if let Some(o) = options {
                     repeated = worker.config_options.replace(o.clone()).as_ref() == Some(o);
@@ -1036,6 +1048,10 @@ impl<L: Ledger> Inner<L> {
                 self.invalidate(&session_id);
             }
             self.append(&stream, source)?;
+            if let Some(count) = background {
+                self.ledger
+                    .background(&stream.binding, &worker_epoch, count);
+            }
         }
         self.send(wire::runtime(Frame::Ack {
             session_id,
@@ -1124,6 +1140,28 @@ mod activity;
 // that advertised this reserved control can be selected. It has no replay,
 // no question payload, no turn, and no fallback to another worker.
 impl<L: Ledger> Link<L> {
+    /// How many workers of this account live here now, of those that `counts`.
+    pub fn live_workers(
+        &self,
+        scope: &str,
+        counts: impl Fn(&crate::Session) -> bool,
+    ) -> Result<usize, Error> {
+        self.with(|i| {
+            let mut live = 0;
+            for (id, w) in &i.workers {
+                if !matches!(
+                    w.state,
+                    machine_wire::WorkerState::Running | machine_wire::WorkerState::Busy
+                ) {
+                    continue;
+                }
+                live += usize::from(i.ledger.view(id)?.is_some_and(|v| {
+                    v.binding.account == scope && !v.exited && counts(&v.binding)
+                }));
+            }
+            Ok(live)
+        })
+    }
     pub fn read_windows(
         &self,
         scope: &str,

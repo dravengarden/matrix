@@ -1,6 +1,6 @@
 import type { SidebarView } from "./sidebar/sidebarViews";
 import { pinnedDocKey } from "../pinnedDocs/model";
-import { UI_RADIUS, UI_WEIGHT } from "../ui/tokens/designTokens";
+import { UI_RADIUS, UI_WEIGHT, uiSize } from "../ui/tokens/designTokens";
 import {
   uiFocusControlChromeSx,
   uiFocusItemSx,
@@ -262,7 +262,7 @@ function renderRailGroupSections({
           <Box
             component="span"
             sx={{
-              width: 12,
+              width: uiSize(12),
               display: "inline-flex",
               justifyContent: "center",
               flexShrink: 0,

@@ -1,3 +1,4 @@
+import { uiSize } from "./ui/tokens/designTokens";
 import { desktopSize, glyphSize } from "./surface/desktopSize";
 import { Box, CircularProgress, Typography, useTheme } from "@mui/material";
 import OpenInFullRounded from "@mui/icons-material/OpenInFullRounded";
@@ -282,8 +283,8 @@ export function MermaidDiagram({
               right: 8,
               display: "grid",
               placeItems: "center",
-              width: 32,
-              height: 32,
+              width: uiSize(32),
+              height: uiSize(32),
               borderRadius: 1.5,
               color: "text.secondary",
               opacity: 0.2,

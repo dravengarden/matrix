@@ -448,6 +448,12 @@ fn a_hold_never_comes_between_the_look_and_the_line() {
     holding.join().unwrap();
     let sent = world.accounts.unheld(ACCOUNT, || unreachable!("held"));
     assert_eq!(sent.unwrap(), None);
+    // Only the named one passes, and not another beside it.
+    let named = |hold: &account_authority::Hold| hold.reason == "test";
+    let past = || world.accounts.observe_past(ACCOUNT, named, |_| ()).unwrap();
+    assert_eq!(past(), Some(()));
+    world.accounts.hold(ACCOUNT, "other").unwrap();
+    assert_eq!(past(), None);
 }
 
 /// One account, two Machines, each with a scope of its own.

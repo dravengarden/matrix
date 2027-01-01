@@ -331,12 +331,12 @@ export function ShellCommandView({ command }: { command: string }): React.JSX.El
                       top: 0,
                       display: "grid",
                       placeItems: "center",
-                      minWidth: 18,
-                      height: 16,
+                      minWidth: uiSize(18),
+                      height: uiSize(16),
                       px: 0.25,
                       borderRadius: "50%",
                       bgcolor: "var(--cb-editor-background)",
-                      fontSize: desktopSize(8),
+                      fontSize: uiSize(8),
                       lineHeight: 1,
                     }}
                   >
@@ -513,7 +513,7 @@ export function FileChip({ path }: { path: string }): React.JSX.Element {
         size="small"
         label={name}
         sx={{
-          height: 20,
+          height: uiSize(20),
           fontSize: "0.6875rem",
           fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
           "& .MuiChip-label": { px: 0.75 },

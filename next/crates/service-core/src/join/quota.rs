@@ -28,24 +28,29 @@ pub(crate) fn latest(tx: &Transaction<'_>, scope: &str, generation: u64) -> Resu
     Ok(text.map(|s| serde_json::from_str(&s)).transpose()?)
 }
 
-fn save(tx: &Transaction<'_>, scope: &str, generation: u64, id: &str, q: &Quota) -> Result<()> {
+fn save(
+    tx: &Transaction<'_>,
+    scope: &str,
+    generation: u64,
+    id: &str,
+    q: &Quota,
+    legacy: Option<u64>,
+) -> Result<bool> {
     let present = q.short.is_some() || q.week.is_some() || q.limits.is_some();
-    if present {
-        tx.execute("INSERT INTO settings_quota(scope,generation,at,reading) VALUES(?,?,?,?)
+    let stored = present && tx.execute("INSERT INTO settings_quota(scope,generation,at,reading) VALUES(?,?,?,?)
           ON CONFLICT(scope) DO UPDATE SET generation=excluded.generation,at=excluded.at,reading=excluded.reading
-          WHERE generation IS NULL OR generation<excluded.generation OR (generation=excluded.generation AND at<=excluded.at)",
-          (scope,generation,q.read_ms,serde_json::to_string(q)?))?;
-    }
+          WHERE generation IS NULL OR generation<excluded.generation OR ((generation=excluded.generation OR generation=?) AND at<=excluded.at)",
+          (scope,generation,q.read_ms,serde_json::to_string(q)?,legacy))? == 1;
     if let Some(at) = id
         .strip_prefix("windows:")
         .and_then(|s| s.parse::<u64>().ok())
     {
         tx.execute(
             "UPDATE settings_quota SET reply=? WHERE scope=? AND attempted=?",
-            (present, scope, at),
+            (stored, scope, at),
         )?;
     }
-    Ok(())
+    Ok(stored)
 }
 
 /// The interval of the old service, for automatic and manual readings alike.
@@ -61,8 +66,30 @@ const REFUSED: i64 = 6;
 fn failures(reply: Option<i64>) -> i64 {
     reply.map_or(0, |n| n.min(0).saturating_neg())
 }
-fn wait(failures: i64) -> u64 {
-    if failures <= QUICK {
+/// How the next question of an account is found.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Due {
+    /// A later sign-in ends the wait of a refused one, not the interval.
+    pub renewed: bool,
+    /// The first two failures are tried again early: one minute after the
+    /// answer, then two. The old service counts an answer that comes from a
+    /// Machine as 45 seconds after the question, the longest it waits.
+    pub early: bool,
+}
+impl From<bool> for Due {
+    fn from(renewed: bool) -> Self {
+        Self {
+            renewed,
+            early: false,
+        }
+    }
+}
+/// The longest wait for the reader of Codex.
+pub(crate) const ANSWER: u64 = 45_000;
+fn wait(failures: i64, early: bool) -> u64 {
+    if early && (1..=QUICK).contains(&failures) {
+        ANSWER + 60_000 * failures.unsigned_abs()
+    } else if failures <= QUICK {
         INTERVAL
     } else {
         (INTERVAL << (failures - QUICK).min(10)).min(LONGEST)
@@ -84,8 +111,8 @@ pub(crate) struct Pace {
     pub next: u64,
     pub failures: i64,
 }
-/// `renewed`: a later sign-in ends the wait of a refused one, not the interval.
-pub(crate) fn pace(tx: &Transaction<'_>, scope: &str, renewed: bool) -> Result<Option<Pace>> {
+pub(crate) fn pace(tx: &Transaction<'_>, scope: &str, due: impl Into<Due>) -> Result<Option<Pace>> {
+    let due = due.into();
     Ok(tx
         .query_row(
             "SELECT attempted,reply FROM settings_quota WHERE scope=? AND attempted IS NOT NULL",
@@ -94,10 +121,10 @@ pub(crate) fn pace(tx: &Transaction<'_>, scope: &str, renewed: bool) -> Result<O
         )
         .optional()?
         .map(|(last, reply)| {
-            let failures = if renewed { 0 } else { failures(reply) };
+            let failures = if due.renewed { 0 } else { failures(reply) };
             Pace {
                 last,
-                next: last.saturating_add(wait(failures)),
+                next: last.saturating_add(wait(failures, due.early)),
                 failures,
             }
         }))
@@ -105,8 +132,8 @@ pub(crate) fn pace(tx: &Transaction<'_>, scope: &str, renewed: bool) -> Result<O
 
 /// Taken before anything leaves, so a restart keeps the interval. A new
 /// sign-in hides old figures, but must not reset it.
-fn reserve(tx: &Transaction<'_>, scope: &str, at: u64, renewed: bool) -> Result<bool> {
-    if pace(tx, scope, renewed)?.is_some_and(|p| at < p.next) {
+fn reserve(tx: &Transaction<'_>, scope: &str, at: u64, due: impl Into<Due>) -> Result<bool> {
+    if pace(tx, scope, due)?.is_some_and(|p| at < p.next) {
         return Ok(false);
     }
     tx.execute(
@@ -151,14 +178,20 @@ pub(crate) fn answered(db: &ledger::Journal, scope: &str, at: u64) -> Result<Opt
 }
 
 impl Joined {
+    /// A session that is not in the trash. One that cannot be read is not kept.
+    pub(crate) fn kept(&self, session: &str) -> bool {
+        let trashed = self.db.read_with(|tx| super::manage::trashed(tx, session));
+        matches!(trashed, Ok(None))
+    }
     pub(crate) fn record_windows(
         &self,
         b: &Session,
+        (scope, login, legacy): (&str, u64, Option<u64>),
         id: &str,
         report: &str,
         now: u64,
     ) -> Result<()> {
-        let (Some(epoch), Some(generation)) = (&b.worker, b.launch.provider_auth_generation) else {
+        let Some(epoch) = &b.worker else {
             return Ok(());
         };
         if !self.offers.quota
@@ -177,7 +210,7 @@ impl Joined {
                 "INSERT OR REPLACE INTO settings_quota_worker VALUES(?,?)",
                 (&b.launch.session_id, epoch),
             )?;
-            save(tx, &b.account, generation, id, &q)
+            save(tx, scope, login, id, &q, legacy).map(|_| ())
         })
     }
 
@@ -211,15 +244,15 @@ impl Joined {
     }
 }
 
-/// The reader of a Google account runs on the Machine and needs no worker.
+/// The reader of an account runs on the Machine and needs no worker.
 /// Both providers share the interval per account and the stored reading.
 pub(crate) fn reserve_limits(
     db: &ledger::Journal,
     scope: &str,
     at: u64,
-    renewed: bool,
+    due: impl Into<Due>,
 ) -> Result<bool> {
-    db.write_with(|tx| reserve(tx, scope, at, renewed))
+    db.write_with(|tx| reserve(tx, scope, at, due))
 }
 
 /// The interval counts from the question to Google, which leaves after the one
@@ -238,13 +271,36 @@ pub(crate) fn dispatch_limits(
     })
 }
 
+// Read before checking the current shared sign-in. Only this exact
+// pre-existing generation may be a place number written by service 37.
+// A different generation that races the check must not be overwritten.
+pub(crate) fn previous_generation(db: &ledger::Journal, scope: &str) -> Result<Option<u64>> {
+    db.read_with(|tx| {
+        Ok(tx
+            .query_row(
+                "SELECT generation FROM settings_quota WHERE scope=?",
+                [scope],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    })
+}
+
 pub(crate) fn record_limits(
     db: &ledger::Journal,
     scope: &str,
     generation: u64,
     q: &Quota,
+    legacy: Option<u64>,
 ) -> Result<()> {
-    db.write_with(|tx| save(tx, scope, generation, "limits", q))
+    db.write_with(|tx| {
+        anyhow::ensure!(
+            save(tx, scope, generation, "limits", q, legacy)?,
+            "quota reading not stored"
+        );
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -260,7 +316,7 @@ mod tests {
             let tx = c.transaction()?;
             install(&tx)?;
             let q = serde_json::from_str(r#"{"read_ms":50,"week":{"used":10}}"#)?;
-            save(&tx, "one", 3, "passive", &q)?;
+            save(&tx, "one", 3, "passive", &q, None)?;
             assert!(reserve(&tx, "one", 1000, false)?);
             tx.commit()?;
         }
@@ -274,6 +330,7 @@ mod tests {
             3,
             "windows:1000",
             &serde_json::from_str(r#"{"read_ms":1001}"#)?,
+            None,
         )?;
         save(
             &tx,
@@ -281,6 +338,7 @@ mod tests {
             3,
             "passive",
             &serde_json::from_str(r#"{"read_ms":49,"short":{"used":2}}"#)?,
+            None,
         )?;
         let q = latest(&tx, "one", 3)?.unwrap();
         assert!(q.short.is_none() && q.week.unwrap().reset.is_none());

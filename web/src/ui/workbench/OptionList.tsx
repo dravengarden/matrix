@@ -1,3 +1,4 @@
+import { glyphSize } from "../../surface/desktopSize";
 import {
   CheckBoxOutlineBlankRounded,
   CheckBoxRounded,
@@ -30,7 +31,8 @@ import { WidgetEvidence } from "./WidgetFrame";
 import type { WidgetDensity } from "./WidgetField";
 
 type DataAttributes = { [key: `data-${string}`]: string | boolean | undefined };
-const TOUCH_MARK_SIZE = "18px";
+/** 1.3 times the text beside it. */
+const TOUCH_MARK_SIZE = glyphSize(18);
 const TOUCH_PREVIEW_MAX_HEIGHT = "220px";
 
 export interface WidgetOption {
@@ -148,7 +150,7 @@ function Preview({ preview, density }: { preview: string; density: WidgetDensity
     <Box
       data-elicitation-preview={open ? "open" : "closed"}
       sx={{
-        pl: touch ? "calc(12px + 18px + 10px)" : uiSize(6 + 13.5 + 8),
+        pl: touch ? `calc(12px + ${TOUCH_MARK_SIZE} + 10px)` : uiSize(6 + 13.5 + 8),
         minWidth: 0,
       }}
     >

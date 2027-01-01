@@ -251,6 +251,9 @@ tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY
                     }
                     reads::advance(tx,session,worker,&event,now)
                 })?;
+                if matches!(body, Body::Resolved(_)) && active.is_some() {
+                    self.notify_watchers(session);
+                }
                 continue;
             }
             let Some(id) = active else {

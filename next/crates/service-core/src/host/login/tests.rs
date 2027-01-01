@@ -720,7 +720,7 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
     );
     feed(reply)?;
     assert_eq!(frames.borrow().len(), count);
-    crate::join::quota::record_limits(&db, "scope", 1, &quota)?;
+    crate::join::quota::record_limits(&db, "scope", 1, &quota, None)?;
     let kept = |g| db.read_with(|tx| crate::join::quota::latest(tx, "scope", g));
     assert_eq!(kept(1)?.unwrap().limits.unwrap().len(), 2);
     assert!(kept(2)?.is_none());
@@ -813,7 +813,7 @@ async fn limits_are_read_at_start_and_again_after_a_lost_answer() -> Result<()> 
     let quota: Quota = serde_json::from_value(
         json!({"read_ms":5,"limits":[{"id":"a","name":"Gemini Models","used":37,"minutes":10080}]}),
     )?;
-    crate::join::quota::record_limits(&db, "scope", 1, &quota)?;
+    crate::join::quota::record_limits(&db, "scope", 1, &quota, None)?;
 
     let quotas = start();
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -2071,5 +2071,14 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
         hand(json!({"step":"given_back"})).unwrap();
         assert!(!confirmed());
     }
+    Ok(())
+}
+
+#[test]
+fn sidebar_disconnect_clears_reports_and_announces_each_row_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (route, db) = fixture(dir.path())?;
+    Joined::install_events(&db)?;
+    route.service.check_sidebar_disconnect(route.journal());
     Ok(())
 }

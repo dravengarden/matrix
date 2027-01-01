@@ -5,7 +5,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { splashLoadingCss } from "../components/app-shell/loading";
 import { EDITOR_PLUGIN_SANDBOX_BOOT, EDITOR_PLUGIN_SANDBOX_BOOT_ID } from "./src/editorPlugins/sandboxBoot";
-import { checkedBootAssets, commonLanguages, looseStylesheets, readingAssetPaths, repeatedReads } from "./bootAssets";
+import { checkedBootAssets, commonLanguages, looseStylesheets, readingAssetPaths, repeatedReads, startAssetPaths } from "./bootAssets";
 import { productName } from "./productName";
 
 const webRoot = dirname(fileURLToPath(import.meta.url));
@@ -444,11 +444,11 @@ export default defineConfig({
         handler(html, ctx): string {
           if (!ctx.bundle || !ctx.filename.endsWith("index.html")) return html;
           const chunks = Object.values(ctx.bundle).filter((output) => output.type === "chunk");
-          const list = (id: string, assets: readonly string[]): string =>
+          const list = (id: string, assets: readonly string[] | string[][]): string =>
             `<script type="application/json" id="${id}">${JSON.stringify(assets)}</script>`;
           return html.replace(
             "</head>",
-            `${list("cowboy-boot-assets", checkedBootAssets(chunks))}${list("cowboy-reading-assets", readingAssetPaths(chunks))}</head>`,
+            `${list("start-files", startAssetPaths(chunks))}${list("cowboy-boot-assets", checkedBootAssets(chunks))}${list("cowboy-reading-assets", readingAssetPaths(chunks))}</head>`,
           );
         },
       },

@@ -1,3 +1,4 @@
+import { uiSize } from "../ui/tokens/designTokens";
 import { Box, LinearProgress, Stack, Tooltip, Typography } from "@mui/material";
 import { percentLabel } from "../activityUsage";
 import { InfoRow } from "../components/InfoRow";
@@ -487,7 +488,7 @@ function AgentLaneCard({
                           <LinearProgress
                             variant="determinate"
                             value={cache.hitRate ?? 0}
-                            sx={{ height: 7, borderRadius: 99 }}
+                            sx={{ height: uiSize(7), borderRadius: 99 }}
                           />
                           <Typography variant="caption" color="text.secondary">
                             {formatTokens(cache.hitTokens)} hit ·{" "}

@@ -1,3 +1,4 @@
+import { uiSize } from "../../ui/tokens/designTokens";
 import { cssTint, tokenVar } from "../../ui/themes/variables";
 import {
   AccountTreeOutlined,
@@ -93,8 +94,8 @@ function SymbolCategoryIcon({
       <Box
         aria-hidden
         sx={{
-          width: 10,
-          height: 10,
+          width: uiSize(10),
+          height: uiSize(10),
           borderRadius: "2px",
           border: "1.75px solid currentColor",
         }}
@@ -392,8 +393,8 @@ export function ReviewOutline({
                       <Box
                         aria-hidden
                         sx={{
-                          width: 26,
-                          height: 26,
+                          width: uiSize(26),
+                          height: uiSize(26),
                           mr: 1,
                           flexShrink: 0,
                           display: "grid",

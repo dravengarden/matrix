@@ -1,3 +1,4 @@
+import { uiSize } from "./ui/tokens/designTokens";
 import { useCallback, useEffect, useState } from "react";
 import { Alert, Box, Button, ButtonBase, Chip, Stack, Typography } from "@mui/material";
 import { Refresh as RefreshIcon } from "@mui/icons-material";
@@ -56,7 +57,7 @@ function ExperimentListRow({
         )}
       </Stack>
       {item.spec && item.spec.arms.length > 0 && (
-        <Box sx={{ mt: 0.75, display: "flex", height: 4, borderRadius: 1, overflow: "hidden", bgcolor: "action.hover" }}>
+        <Box sx={{ mt: 0.75, display: "flex", height: uiSize(4), borderRadius: 1, overflow: "hidden", bgcolor: "action.hover" }}>
           {item.spec.arms.map((arm, idx) => (
             <Box
               key={arm.id}

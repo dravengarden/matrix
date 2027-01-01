@@ -98,15 +98,15 @@ pub(super) fn schedule(state: &QuotaRefresh) -> Value {
 
 fn observation(r: &Reader, id: &str, section: &str) -> Result<(Value, Value, Value), String> {
     let a = r.door.sources.accounts.get(id).ok_or("not_found")?;
-    let generation = a
-        .login
-        .as_ref()
-        .and_then(std::sync::Weak::upgrade)
-        .and_then(|l| l.usage_login())
-        .filter(|_| a.enabled);
+    let login = a.login.as_ref().and_then(std::sync::Weak::upgrade);
+    let login = login.filter(|_| a.enabled);
+    let numbers = (
+        login.as_ref().and_then(|l| l.usage_login()),
+        login.as_ref().and_then(|l| l.activity_login()),
+    );
     let (mut header, quota, activity) =
-        observed(r.tx, id, r.label(id), &a.provider, generation, section)?;
-    if generation.is_some()
+        observed(r.tx, id, r.label(id), &a.provider, numbers, section)?;
+    if (numbers.0.is_some() || numbers.1.is_some())
         && let Some(state) = r.refresh.get(id)
     {
         header["refresh"] = schedule(state);
@@ -121,13 +121,15 @@ fn observed(
     id: &str,
     label: &str,
     provider: &str,
-    generation: Option<u64>,
+    (quota_login, activity_login): (Option<u64>, Option<u64>),
     section: &str,
 ) -> Result<(Value, Value, Value), String> {
     let mut quota = Value::Null;
     let mut activity = Value::Null;
-    if let Some(g) = generation {
+    if let Some(g) = quota_login {
         quota = json!(crate::join::quota::latest(tx, id, g).map_err(|_| "unavailable")?);
+    }
+    if let Some(g) = activity_login {
         let text: Option<String> = tx
             .query_row(
                 "SELECT reading FROM settings_turn WHERE scope=? AND generation=?",
@@ -357,7 +359,7 @@ fn a_new_turn_cannot_make_old_quota_look_fresh() -> anyhow::Result<()> {
         for (scope, generation) in [("a", 3), ("a", 2), ("b", 3)] {
             tx.execute("INSERT INTO settings_observed VALUES(?,?,?,10,2,4)", (scope, generation, crate::host::now()))?;
         }
-        let report = |g, section| observed(tx, "a", "Personal", "codex", g, section).unwrap();
+        let report = |g, section| observed(tx, "a", "Personal", "codex", (g, g), section).unwrap();
         let (header, _, latest) = report(Some(3), "list");
         assert_eq!(header["observed_at_ms"], 10);
         assert!(latest.get("windows").is_none());
@@ -379,6 +381,11 @@ fn a_new_turn_cannot_make_old_quota_look_fresh() -> anyhow::Result<()> {
         assert_eq!(list["observed_at_ms"],at);
         assert!(brief.get("windows").is_none());
         assert!(report(Some(4),"quota").0["observed_at_ms"].is_null());
+        // A shared Codex sign-in was refreshed: its quota keeps the number of
+        // the sign-in, its turns have that of the session.
+        let (header,quota,_)=observed(tx,"a","Personal","codex",(Some(3),Some(4)),"quota").unwrap();
+        assert_eq!(header["observed_at_ms"],10);
+        assert_eq!(quota["rateLimits"]["secondary"]["usedPercent"],15);
         Ok(())
     })
 }

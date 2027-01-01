@@ -1,3 +1,4 @@
+import { uiSize } from "./ui/tokens/designTokens";
 import { Box, Stack, Typography } from "@mui/material";
 import type { ReactNode } from "react";
 import type { ProviderUiManifest } from "@cowboy/provider-ui";
@@ -24,7 +25,7 @@ export function ProviderAccountIdentity({ manifests, title, summary, actions, ch
     spacing={0.75} sx={{ minWidth: 0 }}>
     <Stack direction="row" alignItems="center" spacing={1} sx={{ minWidth: 0 }}>
       {manifests.length === 1 && <Box data-provider-management-mark sx={{
-        display: "flex", alignItems: "center", justifyContent: "center", minWidth: 32, minHeight: 32, flexShrink: 0, color: "text.primary",
+        display: "flex", alignItems: "center", justifyContent: "center", minWidth: uiSize(32), minHeight: uiSize(32), flexShrink: 0, color: "text.primary",
       }}>
         <ProviderMarkStack manifests={manifests} size={26} monochromeColor="inherit" />
       </Box>}
@@ -32,7 +33,7 @@ export function ProviderAccountIdentity({ manifests, title, summary, actions, ch
       <Box data-provider-management-actions sx={{
         ml: "auto", flex: "0 0 auto", display: "flex", justifyContent: "flex-end", minWidth: 0,
         "& > .MuiStack-root": { alignItems: "center", justifyContent: "flex-end", flexDirection: "row", flexWrap: "wrap", gap: 0.75, width: "auto" },
-        "& .MuiButton-root": { minHeight: 32, px: 1.25, flex: "0 0 auto", fontWeight: 650, letterSpacing: 0, textTransform: "none", boxShadow: "none" },
+        "& .MuiButton-root": { minHeight: uiSize(32), "@media (pointer: coarse)": { minHeight: 32 }, px: 1.25, flex: "0 0 auto", fontWeight: 650, letterSpacing: 0, textTransform: "none", boxShadow: "none" },
         "& .MuiButton-contained": { bgcolor: "transparent", color: "primary.main", border: "1px solid", borderColor: "divider", "&:hover": { bgcolor: "action.hover" } },
       }}>{actions}</Box>
     </Stack>

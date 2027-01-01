@@ -278,10 +278,31 @@ test("Desktop MUI glyph slots use the icon scale without changing Mobile IconBut
   const touchButton = touch.MuiIconButton?.styleOverrides?.root as Record<string, unknown>;
   assertEquals(desktopButton["& .MuiSvgIcon-root"], { fontSize: UI_ICON.lg });
   assertEquals(touchButton["& .MuiSvgIcon-root"], { fontSize: "1.5rem" });
-  assertEquals(desktopButton.width, touchButton.width);
-  assertEquals(desktopButton.height, touchButton.height);
+  assertEquals(desktopButton.width, uiSize(32));
+  assertEquals(desktopButton.height, uiSize(32));
+  assertEquals(touchButton.width, touchButton.height);
+  assert(String(touchButton.width).startsWith("max(32px"));
   assertEquals(touch.MuiSvgIcon, undefined);
   assertEquals(touch.MuiIconButton?.defaultProps?.disableFocusRipple, true);
+});
+
+test("MUI controls with a fixed size follow the interface scale", () => {
+  const root = (coarse: boolean, size: string, edge?: string) => {
+    const style = themeForPointer(coarse).components!.MuiSwitch?.styleOverrides?.root;
+    assert(typeof style === "function");
+    return style({ ownerState: { size, edge } } as never) as Record<string, unknown>;
+  };
+  for (const size of ["medium", "small"]) {
+    const sizes = (style: unknown) => JSON.stringify(style).replaceAll(", 1px)", ")");
+    assert(!/\dpx/.test(sizes(root(false, size, "end"))), `desktop ${size}`);
+    // Only the distance to the text and the 44px target stay on a phone.
+    const { width, height, padding, "& .MuiSwitch-thumb": thumb } = root(true, size);
+    assert(!/\dpx/.test(sizes([width, height, padding, thumb])), `phone ${size}`);
+    assert(JSON.stringify(root(true, size)).includes("44px"));
+  }
+  const desktop = themeForPointer(false).components!;
+  assertEquals(desktop.MuiCheckbox?.styleOverrides?.root, { padding: uiSize(9) });
+  assertEquals(themeForPointer(true).components!.MuiCheckbox, undefined);
 });
 
 function render(element: ReactElement, mode: UiMode = "dark", coarse = false): string {

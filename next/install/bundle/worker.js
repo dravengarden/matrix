@@ -36,7 +36,7 @@ globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
     let size = 0;
     for (;;) {
       const { value, done } = await reader.read();
-      heard?.();
+      heard?.(size + (value?.byteLength ?? 0));
       if (done) break;
       size += value.byteLength;
       if (size > 25 * 1024 * 1024) {
@@ -56,7 +56,7 @@ globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
       return false;
     }
   }
-  async function remote(path, cache, signal) {
+  async function remote(path, cache, signal, progress) {
     const response = await fetch(origin + path, {
       cache, signal, credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", mode: "cors",
     });
@@ -65,7 +65,7 @@ globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
     if (headers.get("access-control-allow-origin") !== self.location.origin ||
         headers.get("cross-origin-resource-policy") !== "cross-origin" ||
         headers.get("x-content-type-options") !== "nosniff") throw new TypeError("Invalid bundle headers");
-    const bytes = await checked(path, response, () => { heardAt = Date.now(); }, signal);
+    const bytes = await checked(path, response, (size) => { heardAt = Date.now(); progress?.(size); }, signal);
     if (!bytes) throw new TypeError("Invalid bundle file");
     // Rebuild from bytes. Neither foreign headers nor the final URL can
     // affect script execution, relative imports or the local cache key.
@@ -88,7 +88,8 @@ globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
     if (!await matches(path, response)) throw new TypeError("Invalid local file");
     return response;
   }
-  async function download(url, cache, local, signal) {
+  async function download(url, cache, read, signal, progress) {
+    const local = (file, mode, stop) => read(file, mode, stop, progress);
     const path = pathOf(url);
     await restore();
     if (plainBoot && !has(path)) return local(path, cache);
@@ -99,7 +100,7 @@ globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
       if (signal?.aborted) end();
       signal?.addEventListener("abort", end, { once: true });
       try {
-        const far = remote(path, cache, stop.signal);
+        const far = remote(path, cache, stop.signal, progress);
         const first = await Promise.race([
           far.then((response) => ({ response }), () => ({})),
           silence(stop.signal),

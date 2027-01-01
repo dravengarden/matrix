@@ -1464,10 +1464,23 @@ impl std::fmt::Display for OtherIdentity {
 }
 impl std::error::Error for OtherIdentity {}
 
-pub(in crate::host) fn google_ready(route: &Route) -> bool {
+fn admitted(route: &Route) -> bool {
     route.account.as_ref().is_some_and(|a| a.admitted)
         && authority_state(route)
             .is_ok_and(|s| s.owner == ac::Owner::New && s.admitted == Some(true))
+}
+/// Whether the shared sign-in of this account may be asked for its limits.
+pub(in crate::host) fn usage_ready(route: &Route) -> bool {
+    route.login().is_some_and(|login| {
+        if login.google() {
+            google_ready(route)
+        } else {
+            admitted(route)
+        }
+    })
+}
+pub(in crate::host) fn google_ready(route: &Route) -> bool {
+    admitted(route)
         && route
             .service
             .floor
@@ -1591,19 +1604,59 @@ fn offer(raw: &str, portable: &str) -> Result<Offer> {
 }
 
 impl Login {
+    /// A Codex account whose credential is the one of the vault. Before the
+    /// first shared sign-in it still is the native one of a Machine.
+    pub(in crate::host) fn shared_codex(&self) -> Option<account_vault::Status> {
+        (self.binding.provider == "codex")
+            .then(|| self.shared()?.status())
+            .flatten()
+    }
     /// Quota belongs to the sign-in, independent of which replica answered.
+    /// A refresh of its credential keeps it.
     pub(in crate::host) fn usage_login(&self) -> Option<u64> {
-        if !self.google() {
-            return self.current();
-        }
-        let Some(shared) = self.shared() else {
-            return self.current();
+        let status = match (self.shared_codex(), self.shared()) {
+            (Some(status), _) => status,
+            (None, Some(shared)) if self.google() => shared.status()?,
+            _ => return self.current(),
         };
-        let status = shared.status()?;
-        (shared.fits() && status.state == State::Ready).then_some(status.sign_in)
+        (self.shared()?.fits() && status.state == State::Ready).then_some(status.sign_in)
+    }
+    /// The turns of Codex are kept by the number that its sessions carry.
+    pub(in crate::host) fn activity_login(&self) -> Option<u64> {
+        if self.google() {
+            self.usage_login()
+        } else {
+            self.current()
+        }
+    }
+    /// Where a worker's own observation belongs: its account and sign-in.
+    /// Nothing for one that still runs on a sign-in from before the vault.
+    pub(in crate::host) fn observed_for(&self, scope: &str, pin: u64) -> Option<(String, u64)> {
+        if self.shared_codex().is_none() {
+            return Some((scope.to_owned(), pin));
+        }
+        let begins = self.shared()?.begins(&self.binding.machine)?;
+        (pin >= begins)
+            .then(|| Some((self.stands_for()?.to_owned(), self.usage_login()?)))
+            .flatten()
     }
     pub(super) fn usage_replica(&self) -> Option<u64> {
-        self.google().then(|| self.delivered_replica()).flatten()
+        (self.google() || self.binding.provider == "codex")
+            .then(|| self.delivered_replica())
+            .flatten()
+    }
+    /// A limit that is used up is what a person wants to read. It does not
+    /// stop a question about Codex. Every other hold does, and for Google all.
+    pub(super) fn passes(&self, hold: &ac::Hold) -> bool {
+        self.binding.provider == "codex"
+            && matches!(
+                hold.reason.as_str(),
+                "usageLimitExceeded"
+                    | "usage_limit"
+                    | "quota"
+                    | "rate_limited"
+                    | "serverOverloaded"
+            )
     }
     pub(in crate::host) fn confirmed_credential(
         &self,
@@ -1646,7 +1699,7 @@ impl Login {
         shared
             .vault()
             .ok()?
-            .with_ready("antigravity", generation, send)
+            .with_ready(&self.binding.provider, generation, send)
             .ok()
     }
 }

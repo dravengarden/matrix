@@ -1,3 +1,4 @@
+import { uiSize } from "../ui/tokens/designTokens";
 import { getTranscriptVimStatus } from "./reader/transcriptVimSelectStore";
 import { useDesktopStage } from "./tiling/stageContext";
 import { DesktopStagePrompt } from "./tiling/DesktopStagePrompt";
@@ -107,8 +108,8 @@ function PaneHeader({
           data-desktop-pane-dot
           aria-hidden
           sx={{
-            width: 6,
-            height: 6,
+            width: uiSize(6),
+            height: uiSize(6),
             borderRadius: "50%",
             bgcolor: "primary.main",
             opacity: 0,
