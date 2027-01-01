@@ -331,7 +331,7 @@ test("visits that cannot report keep their openings, and what has no room is cou
   last.offer(true);
   last.lineOpens();
   last.lineOpened();
-  await until(() => { ahead += 60_000; return rows(reports).some((row) => row["name"] === "line_open" && reports.length > 1) && JSON.parse(store.get("matrix:timings") ?? "{}").kept?.length === 0; });
+  await until(() => { ahead += 60_000; return rows(reports).filter((row) => row["name"] === "line_open").length > visits; });
   const arrived = rows(reports);
   const opened = new Set(arrived.filter((row) => row["name"] === "session_switch").map((row) => row["session"]));
   expect(opened.size).toBe(visits);
