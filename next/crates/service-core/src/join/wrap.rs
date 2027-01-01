@@ -5,6 +5,9 @@ use super::*;
 use machine_link::View;
 use rusqlite::{OptionalExtension, Transaction};
 
+pub(super) const CHANGED: &str =
+    "not accepted: The active turn changed. Review this message before sending.";
+
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS service_wrap_live(session TEXT PRIMARY KEY,scope TEXT NOT NULL,worker TEXT NOT NULL,turn TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS service_wrap_pending(effect TEXT PRIMARY KEY,session TEXT NOT NULL,revision INTEGER NOT NULL) STRICT;
@@ -50,6 +53,17 @@ fn current(tx: &Transaction<'_>, s: &str) -> Result<Option<(DeliveryTarget, u64)
     Ok(tx.query_row("SELECT w.worker,w.turn,r.epoch FROM service_wrap_live w JOIN service_runs r USING(session,worker) JOIN service_cursor c USING(session)
     WHERE w.session=? AND r.exited=0 AND c.active=w.turn AND NOT EXISTS (SELECT 1 FROM service_ends e WHERE e.session=r.session AND e.epoch=r.epoch)",[s],
     |r|Ok((DeliveryTarget{worker_epoch:r.get(0)?,turn_id:r.get(1)?},r.get(2)?))).optional()?)
+}
+
+/// The check before this command waited for its place. A Stop and the end of its
+/// turn can come in between, so the same is asked once more inside the write:
+/// the text stays where it is and never starts a turn after that Stop.
+pub(super) fn still_runs(tx: &Transaction<'_>, s: &str, target: &DeliveryTarget) -> Result<()> {
+    ensure!(
+        current(tx, s)?.is_some_and(|(now, _)| now == *target),
+        CHANGED
+    );
+    Ok(())
 }
 
 fn author(tx: &Transaction<'_>, s: &str, prompt: &str) -> Result<Option<Principal>> {

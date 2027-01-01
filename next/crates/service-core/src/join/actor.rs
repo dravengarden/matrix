@@ -394,6 +394,9 @@ impl Ledger for Host {
                 pause_mark::check(tx, session, i.pause_mark.as_deref())?;
                 i.order
                     .check(tx, session, pausing::mark(tx, session)?.as_ref(), None)?;
+                if let Some(target) = &i.wrap {
+                    wrap::still_runs(tx, session, target)?;
+                }
             }
             ensure!(pausing::mark(tx, session)? == *mark, CHANGED);
             decision.commit(

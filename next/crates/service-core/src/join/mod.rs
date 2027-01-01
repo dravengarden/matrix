@@ -281,6 +281,8 @@ struct Intake {
     order: pausing::Order,
     fingerprint: Option<String>,
     retry_fence: Option<String>,
+    /// A waiting text that goes first only while this turn runs.
+    wrap: Option<DeliveryTarget>,
     creation_title: Option<Title>,
     sources: LinkedSources,
     profile: Option<AgentRef>,
@@ -771,7 +773,7 @@ impl Joined {
                             && c.front == Some(true)
                             && c.after_stop.is_none()
                             && self.wrap_target(session, reg)? == c.wrap,
-                        "not accepted: wrap up unavailable"
+                        wrap::CHANGED
                     );
                     if c.draft.is_some() {
                         self.wraps_waiting(session, None)?;
@@ -891,10 +893,7 @@ impl Joined {
             }
             Request::SendNow(c) => {
                 if c.wrap.is_some() && !repeated {
-                    ensure!(
-                        self.wrap_target(session, reg)? == c.wrap,
-                        "not accepted: wrap up unavailable"
-                    );
+                    ensure!(self.wrap_target(session, reg)? == c.wrap, wrap::CHANGED);
                     self.wraps_waiting(session, Some(&c.prompt))?;
                 }
                 let (body, cold) = self.send_now(reg, c)?;
@@ -952,6 +951,11 @@ impl Joined {
                 None => delivery::fingerprint(request)?,
             }),
             retry_fence: crate::http::RETRY.try_with(Clone::clone).ok().flatten(),
+            wrap: match request {
+                Request::SendNow(c) => c.wrap.clone(),
+                Request::Prompt(c) if c.draft.is_some() => c.wrap.clone(),
+                _ => None,
+            },
             creation_title: match request {
                 Request::Create(c) => {
                     if let Some(title) = &c.title {
