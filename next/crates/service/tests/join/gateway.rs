@@ -2473,7 +2473,7 @@ async fn wait_for_running_child(stopping: bool) -> Result<()> {
     let frame = json!({"type":"event","event":{"event":"managed_call","request_id":"wait","grant":grant,"action":action}});
     ws.send(Message::Text(frame.to_string().into())).await?;
     let (limit, claim) = if stopping {
-        (8, "the stop answers, not the end of the wait")
+        (6, "the stop answers, not the end of the wait after 7 s")
     } else {
         (
             10,
