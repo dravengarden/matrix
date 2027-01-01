@@ -5,6 +5,7 @@ leave another. Lines are cut in both directions and every part is killed once.
 """
 import contextlib
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -112,6 +113,7 @@ class Heads(World):
             machines={name: sha((name + "-token").encode()) for name in self.lines},
             projects=[dict(name="alpha", machine=ONE, source_path=str(root / "source/alpha")),
                       dict(name="beta", machine=TWO, source_path=str(root / "source/beta"))],
+            trash=True, delete_permanently=True,
             heads={HEAD: dict(providers=[PROVIDER], hands={ONE: executor, TWO: executor})},
             floors={HEAD: dict(path="/etc/guest-floor", digest=sha(Path("/etc/guest-floor").read_bytes()))},
             accounts=dict(far=self.account_on(HEAD, FAR)))
@@ -369,6 +371,98 @@ def slept(w):
     done("a resumed session works in its old worktree")
 
 
+def away(w):
+    """The head is gone. What it asked for still obeys a person."""
+    prompt = w.do("prompt", "n-beta", text="slow away")
+    until(lambda: marks(TWO, "away") == ["begin\n"], 30, lambda: w.raw("n-beta")[-2000:])
+    w.kill_machine(HEAD)
+    time.sleep(1)
+    w.do("stop", "n-beta", prompt=prompt)
+    until(lambda: "were stopped" in (w.issue("n-beta").get("reason") or ""), 7, lambda: w.view("n-beta"))
+    w.do("prompt", "n-alpha", text="append proof-waited")
+    time.sleep(9)
+    assert marks(TWO, "away") == ["begin\n"], ("the command went on", marks(TWO, "away"))
+    print("waiting without the head:", [r["state"] for r in w.items("n-alpha")][-1], w.issue("n-alpha"), flush=True)
+    w.machine(HEAD)
+    w.connected()
+    w.heard("n-alpha", "proof-waited=x", 90)
+    w.answer("n-beta", "slow away", 60)
+    settle(w, "n-beta")
+    still_works(w, "n-beta", "after-away", TWO)
+    assert marks(TWO, "away") == ["begin\n"] and marks(ONE, "proof-waited") == ["x"]
+    done("Stop ends the command on the Machine with the files while the worker Machine is away")
+
+
+def settle(w, session):
+    """A person looks at each command whose end nobody knows."""
+    for _ in range(4):
+        time.sleep(3)
+        issue = w.issue(session)
+        if not issue:
+            return
+        print("issue:", issue, flush=True)
+        if issue["input_id"].startswith("uncertain:"):
+            leave(w, session)
+            w.ask("/v1/commands", w.command("resume", session))
+        else:
+            w.ask("/v1/commands", w.command("dismiss", session, input_id=issue["input_id"]))
+
+
+def removed(w):
+    """A project that is taken out holds its own sessions, and no other ones."""
+    w.stop()
+    kept = json.loads(json.dumps(w.config))
+    w.config["projects"] = [p for p in w.config["projects"] if p["name"] != "alpha"]
+    w.save()
+    w.start()
+    w.connected()
+    still_works(w, "n-beta", "proof-without-alpha", TWO)
+    print("held:", w.issue("n-alpha"), flush=True)
+    assert w.issue("n-alpha")["state"] == "held"
+    w.stop()
+    w.config = kept
+    w.save()
+    w.start()
+    w.connected()
+    until(lambda: not w.issue("n-alpha"), 60, lambda: w.view("n-alpha"))
+    still_works(w, "n-alpha", "proof-alpha-back", ONE)
+    done("a removed project holds only its own sessions, and they go on once it is back")
+
+
+def keepers():
+    return user("systemctl", "--user", "list-units", "--plain", "--no-legend", "cowboy-execution-*").split("\n")
+
+
+def erased(w):
+    """Deleted for good: nothing of it goes on at the files."""
+    before = len(keepers())
+    w.begin("n-gone", "beta", "append proof-gone")
+    w.heard("n-gone", "proof-gone=x")
+    assert len(keepers()) == before + 1
+    leave(w, "n-gone")
+    w.request("/v1/commands", w.command("trash", "n-gone"))
+    for turn in range(10):
+        # Only a page that says it reads them gets the numbers of a deletion.
+        line = http.client.HTTPConnection("127.0.0.1", 8081, timeout=15)
+        line.request("POST", "/v1/commands", json.dumps(dict(tag="list")), {
+            "Host": NAME, "Content-Type": "application/json", "Origin": "https://" + NAME,
+            "Cookie": "__Host-session=synthetic", "matrix-reads": "trash_kept"})
+        row, = [r for r in json.loads(line.getresponse().read())["sessions"] if r["session"] == "n-gone"]
+        assert "trash_kept" not in row, row
+        answer = w.request("/v1/trash", dict(tag="erase", operation=f"erase-{turn}", sessions=[
+            dict(session="n-gone", version=row["trash_version"], content=row["trash_content"])]))
+        print("erase", turn, answer, flush=True)
+        # The end of its worker may still be written down. A person looks again.
+        if answer["done"] or "changed since" not in answer["kept"][0]["reason"]:
+            break
+        time.sleep(1)
+    assert answer["done"], answer
+    assert len(keepers()) == before, keepers()
+    assert w.view("n-gone") is None
+    still_works(w, "n-beta", "after-erase", TWO)
+    done("a session deleted for good leaves no process on the Machine with the files")
+
+
 def back(w):
     """The release before this one never runs such a session somewhere else."""
     w.stop()
@@ -463,6 +557,9 @@ def main():
         if not GOOGLE:
             # The network rule of this guest names one Machine, the head.
             both(w)
+        away(w)
+        removed(w)
+        erased(w)
         measure(w)
         lost(w)
         back(w)
