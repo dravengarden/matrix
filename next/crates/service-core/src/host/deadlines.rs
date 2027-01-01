@@ -10,6 +10,7 @@ async fn partial(request: &[u8], seconds: u64, body: bool) -> String {
     let (mut client, server) = tokio::io::duplex(1024);
     let (_shutdown, closing) = watch::channel(false);
     let app = requests(
+        || false,
         Router::new().fallback(|| async { "unexpected" }),
         false,
         |h| h["host"] == "example.test",
@@ -68,6 +69,7 @@ async fn shutdown_drops_a_page_that_stopped_reading() {
     let (mut client, server) = tokio::io::duplex(128);
     let (shutdown, closing) = watch::channel(false);
     let app = requests(
+        || false,
         Router::new().fallback(|| async { vec![1_u8; 4096] }),
         false,
         |_| true,
@@ -105,7 +107,13 @@ async fn shutdown_waits_for_the_admitted_write_only() {
             vec![1_u8; 4096]
         }
     };
-    let app = requests(Router::new().fallback(handler), false, |_| true, |_| Ok(()));
+    let app = requests(
+        || false,
+        Router::new().fallback(handler),
+        false,
+        |_| true,
+        |_| Ok(()),
+    );
     let task = tokio::spawn(connection(server, app, closing));
     client
         .write_all(b"POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1\r\n\r\nx")
@@ -118,4 +126,181 @@ async fn shutdown_waits_for_the_admitted_write_only() {
         .unwrap()
         .unwrap();
     timeout(Duration::ZERO, recorded.notified()).await.unwrap();
+}
+
+const POST: &[u8] = b"POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1\r\n\r\nx";
+
+#[tokio::test]
+async fn disconnected_write_still_holds_the_drain_until_commit() {
+    let (mut client, server) = tokio::io::duplex(128);
+    let (shutdown, closing) = watch::channel(false);
+    let (entered, mut admission) = tokio::sync::mpsc::channel(1);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("effects");
+    let file = path.clone();
+    let commit = std::sync::Arc::new(tokio::sync::Notify::new());
+    let released = commit.clone();
+    let handler = move || async move {
+        entered.send(()).await.unwrap();
+        released.notified().await;
+        tokio::task::spawn_blocking(move || {
+            let db = rusqlite::Connection::open(file).unwrap();
+            db.execute_batch(
+                "BEGIN; CREATE TABLE IF NOT EXISTS effects(n); INSERT INTO effects VALUES(1); COMMIT;"
+            ).unwrap();
+        })
+        .await
+        .unwrap();
+        "receipt"
+    };
+    let app = requests(
+        || false,
+        Router::new().fallback(handler),
+        false,
+        |_| true,
+        |_| Ok(()),
+    );
+    let task = tokio::spawn(connection(server, app, closing));
+    client.write_all(POST).await.unwrap();
+    assert_eq!(admission.recv().await, Some(()));
+    drop(client);
+    // The connection must still own the admitted request after EOF.
+    let drain = tokio::spawn(super::drain(shutdown));
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert!(!drain.is_finished());
+    commit.notify_one();
+    drain.await.unwrap();
+    let count = tokio::task::spawn_blocking(move || {
+        assert!(path.is_file(), "drain returned before commit");
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .query_row("SELECT count(*) FROM effects", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+    task.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_flushes_a_committed_receipt() {
+    let (mut client, server) = tokio::io::duplex(128);
+    let (shutdown, closing) = watch::channel(false);
+    let app = requests(
+        || false,
+        Router::new().fallback(|| async { "receipt".repeat(512) }),
+        false,
+        |_| true,
+        |_| Ok(()),
+    );
+    let task = tokio::spawn(connection(server, app, closing));
+    client.write_all(POST).await.unwrap();
+    client.read_exact(&mut [0; 1]).await.unwrap();
+    shutdown.send_replace(true);
+    let mut rest = Vec::new();
+    loop {
+        // Slow but progressing for much longer than the nonreader allowance.
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        if client.read_buf(&mut rest).await.unwrap() == 0 {
+            break;
+        }
+    }
+    assert!(rest.ends_with("receipt".repeat(512).as_bytes()));
+    task.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn nonreader_cannot_cut_another_reply_or_hold_shutdown() {
+    let (shutdown, closing) = watch::channel(false);
+    let app = requests(
+        || false,
+        Router::new().fallback(|| async { "receipt".repeat(512) }),
+        false,
+        |_| true,
+        |_| Ok(()),
+    );
+    let mut clients = Vec::new();
+    for _ in 0..2 {
+        let (mut client, server) = tokio::io::duplex(128);
+        tokio::spawn(connection(server, app.clone(), closing.clone()));
+        client.write_all(POST).await.unwrap();
+        client.read_exact(&mut [0; 1]).await.unwrap();
+        clients.push(client);
+    }
+    drop(closing);
+    let start = Instant::now();
+    let drain = tokio::spawn(super::drain(shutdown));
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let mut rest = String::new();
+    clients[1].read_to_string(&mut rest).await.unwrap();
+    assert!(rest.ends_with(&"receipt".repeat(512)));
+    drain.await.unwrap();
+    assert!(start.elapsed() <= Duration::from_millis(100));
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_ends_streams_with_the_terminal_chunk() {
+    for path in ["/v1/watch", "/v1/transcript/follow"] {
+        let (mut client, server) = tokio::io::duplex(32);
+        let (shutdown, closing) = watch::channel(false);
+        let stop = closing.clone();
+        let handler = move || async move {
+            use futures_util::{StreamExt, stream};
+            let mut end = stop;
+            axum::body::Body::from_stream(
+                stream::once(async { Ok::<_, std::convert::Infallible>("{}\n") })
+                    .chain(stream::pending())
+                    .take_until(async move {
+                        let _ = end.changed().await;
+                    }),
+            )
+        };
+        let app = requests(
+            || false,
+            Router::new().fallback(handler),
+            false,
+            |_| true,
+            |_| Ok(()),
+        );
+        let task = tokio::spawn(connection(server, app, closing));
+        client
+            .write_all(format!("POST {path} HTTP/1.1\r\nHost: example.test\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        client.read_exact(&mut [0; 1]).await.unwrap();
+        shutdown.send_replace(true);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let mut rest = String::new();
+        client.read_to_string(&mut rest).await.unwrap();
+        assert!(rest.ends_with("0\r\n\r\n"), "{path}: {rest:?}");
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn gateway_drain_refuses_a_body_that_arrives_late() {
+    let (mut client, server) = tokio::io::duplex(512);
+    let (_shutdown, closing) = watch::channel(false);
+    let (gate, draining) = watch::channel(false);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let app = requests(
+        move || *draining.borrow(),
+        Router::new().fallback(move || async move {
+            tx.send(()).await.unwrap();
+        }),
+        false,
+        |_| true,
+        |_| Ok(()),
+    );
+    let task = tokio::spawn(connection(server, app, closing));
+    client.write_all(b"POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").await.unwrap();
+    client.read_exact(&mut [0; 25]).await.unwrap();
+    gate.send_replace(true);
+    client.write_all(b"x").await.unwrap();
+    let mut reply = String::new();
+    client.read_to_string(&mut reply).await.unwrap();
+    task.await.unwrap();
+    assert_eq!(rx.recv().await, None);
+    assert!(reply.starts_with("HTTP/1.1 503"));
 }
