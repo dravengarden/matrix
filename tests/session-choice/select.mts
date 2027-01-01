@@ -8947,24 +8947,26 @@ async function callRows(context: BrowserContext, url: string, phone: boolean, an
   called.set("n-open", "open");
   tell("n-open");
   tell("n-first");
+  // The list is virtual: its order in the page is not the order on the screen.
+  const one = (id: string) => page.locator(`[data-call-row="${id}"]`).filter({ visible: true });
   const both = async (when: string, last: RegExp): Promise<void> => {
     await rows.nth(1).waitFor({ timeout: 8000 });
     await pause(300);
-    assert.deepEqual(await rows.evaluateAll((all) => all.map((row) => row.getAttribute("data-call-row"))), [firstRound, callNumber("n-open")], when);
-    assert.match(await rows.first().innerText(), /Done/, when);
-    assert.match(await rows.nth(1).innerText(), last, when);
-    const tops = await Promise.all([page.getByText(/review\.start/), rows.first(), page.getByText(/not finished yet/), page.getByText(/calls\.continue/), rows.nth(1)]
+    assert.equal(await rows.count(), 2, when);
+    assert.match(await one(firstRound).innerText(), /Done/, when);
+    assert.match(await one(callNumber("n-open")).innerText(), last, when);
+    const tops = await Promise.all([page.getByText(/review\.start/), one(firstRound), page.getByText(/not finished yet/), page.getByText(/calls\.continue/), one(callNumber("n-open"))]
       .map(async (found) => (await found.filter({ visible: true }).first().boundingBox())?.y ?? Number.NaN));
     assert(tops.every((top, n) => n === 0 || top > tops[n - 1]!), `${when}: ${tops.join(" ")}`);
   };
-  await both("continued", /Running/i);
+  await both("continued", /Working/);
   await page.reload();
-  await both("continued and reload", /Running/i);
+  await both("continued and reload", /Working/);
   if (results !== undefined) await page.screenshot({ path: join(results, `callRounds-${phone ? "phone" : "desktop"}-${anchored ? "anchor" : "old"}.png`) });
   called.set("n-open", "finished");
   tell("n-open");
   tell("n-first");
-  await until("both ended", async () => /Done/.test(await rows.nth(1).innerText()));
+  await until("both ended", async () => /Done/.test(await one(callNumber("n-open")).innerText()));
   await both("both ended", /Done/);
 }
 async function opened(
