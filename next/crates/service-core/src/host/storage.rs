@@ -19,6 +19,7 @@ use anyhow::{Result, ensure};
 use ledger::Journal;
 use machine_link::{Action, Admission, Error, Gate, Request, Session};
 use machine_wire::StartSession;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -311,6 +312,7 @@ mod placed;
 pub(super) type Adapter = placed::Placed;
 #[derive(Clone)]
 pub(super) struct Route {
+    announced: Arc<AtomicU32>,
     pub(super) machine: String,
     scope: String,
     service: Joined,
@@ -342,6 +344,9 @@ impl Route {
     pub fn journal(&self) -> MachineJournal<Route> {
         MachineJournal::new(self.service.clone(), self.clone(), self.authority.clone())
     }
+    pub(super) fn announce(&self, maximum: u32) {
+        self.announced.store(maximum, Ordering::Release);
+    }
     pub(super) fn workspaces(&self, roots: &[machine_wire::MachineWorkspace]) {
         if let Some(a) = &self.account {
             self.service.advertise(&a.cwd, roots);
@@ -366,6 +371,11 @@ impl MachineRoute for Route {
     }
     fn policy(&self) -> Option<(ac::Policy, ac::Now)> {
         Some((self.account.as_ref()?.current(), self.time.now()))
+    }
+    fn start_policy(&self, state: &ac::State, policy: &mut ac::Policy) {
+        if let Some(a) = &self.account {
+            localize(a, state, &self.announced, policy);
+        }
     }
     fn guard(&self, r: &Request) -> Result<Guard, Error> {
         let a = self.account.as_ref().ok_or(Error::Account)?;
@@ -1056,6 +1066,8 @@ pub(super) fn connect(
         let notices_auth = authority.clone();
         let notices_key = scope.clone();
         let notices_time = time.clone();
+        let announced = Arc::<AtomicU32>::default();
+        let capacity = announced.clone();
         let preview = move |session: &str| {
             let a = notices_account.clone()?;
             let state = notices_auth.state(&notices_key).ok()?;
@@ -1070,7 +1082,9 @@ pub(super) fn connect(
                 by: ac::By::Unasked,
                 kind: ac::Kind::Turn,
             };
-            Some((a, state, notices_time.now(), turn))
+            let mut policy = a.current();
+            localize(&a, &state, &capacity, &mut policy);
+            Some((policy, state, notices_time.now(), turn))
         };
         let places = preview.clone();
         let clock = time.clone();
@@ -1102,13 +1116,12 @@ pub(super) fn connect(
             .with_clock(now)
             .hosted(&cfg.scope)
             .with_notice_gate(move |session| {
-                preview(session).is_some_and(|(a, state, now, turn)| {
-                    state.notice_fits(&a.current(), &now, &turn)
-                })
+                preview(session)
+                    .is_some_and(|(a, state, now, turn)| state.notice_fits(&a, &now, &turn))
             })
             .with_notice_places(move |session| {
                 let (a, state, now, turn) = places(session).ok_or(ac::Reason::NotOpen)?;
-                state.notice_waits_for(&a.current(), &now, &turn)
+                state.notice_waits_for(&a, &now, &turn)
             })
             .with_admission(move |session| {
                 let Some(a) = &configured else {
@@ -1213,6 +1226,7 @@ pub(super) fn connect(
         routes.insert(
             scope.clone(),
             Route {
+                announced,
                 machine,
                 service,
                 scope,
@@ -1701,6 +1715,7 @@ fn person_release_reopens_the_same_route_without_sending() -> Result<()> {
         .unwrap();
     let (_tx, stop) = watch::channel(false);
     let mut route = Route {
+        announced: Arc::default(),
         machine: "node".into(),
         scope: scope.into(),
         service: Joined::new(db.clone(), Arc::default(), scope.into()),
@@ -1914,4 +1929,41 @@ impl Route {
         self.service.memory.as_ref()?;
         Some(&self.service)
     }
+}
+
+// For the read-only preview only. The authority retains the global limit.
+fn start_limit(global: u32, local: Option<u32>, remote: usize) -> u32 {
+    local.map_or(global, |n| {
+        global.min(n.saturating_add(u32::try_from(remote).unwrap_or(u32::MAX)))
+    })
+}
+
+// The authority counts starts across all placements, even if the outcome
+// is unknown. Subtract remote occupants from both sides of its comparison:
+// total < min(global, remote + announced) iff both budgets have room.
+// Each Machine serializes writes through one link. The authority checks
+// the unchanged global policy again across links when granting the lease.
+fn localize(a: &Account, state: &ac::State, announced: &AtomicU32, policy: &mut ac::Policy) {
+    if a.provider != "antigravity" {
+        return;
+    }
+    let remote = state
+        .sessions
+        .values()
+        .filter_map(|s| s.start.as_ref())
+        .filter(|entry| entry.attempt.place.machine != a.place.machine)
+        .count();
+    let n = &mut policy.limits.sessions_at_once;
+    *n = start_limit(*n, Some(announced.load(Ordering::Acquire)), remote);
+}
+
+#[test]
+fn google_places_cannot_be_borrowed_across_machines() {
+    assert_eq!(start_limit(8, Some(2), 0), 2);
+    assert_eq!(start_limit(8, Some(2), 3), 5);
+    assert_eq!(start_limit(8, Some(6), 2), 8);
+    assert_eq!(start_limit(8, Some(6), 0), 6);
+    assert_eq!(start_limit(8, Some(0), 0), 0);
+    assert_eq!(start_limit(2, Some(6), 0), 2);
+    assert_eq!(start_limit(256, None, 0), 256);
 }

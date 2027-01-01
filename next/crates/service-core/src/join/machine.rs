@@ -74,6 +74,7 @@ pub trait MachineRoute: Send {
     fn machine(&self) -> &str;
     fn admission(&self, request: &Request) -> Result<Admission, Error>;
     fn policy(&self) -> Option<(ac::Policy, ac::Now)>;
+    fn start_policy(&self, _state: &ac::State, _policy: &mut ac::Policy) {}
     fn guard(&self, request: &Request) -> Result<Self::Guard, Error>;
     /// Request a stop for workers on this account without re-entering the link.
     fn stop_workers(&self, account: &str);
@@ -907,7 +908,10 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     }
     fn preflight(&self, account: &str, attempt: &ac::Attempt) -> Result<(), Error> {
         let mut state = self.authority.state(account).map_err(|_| Error::Account)?;
-        let (policy, now) = self.route.policy().ok_or(Error::Account)?;
+        let (mut policy, now) = self.route.policy().ok_or(Error::Account)?;
+        if attempt.kind == ac::Kind::Start {
+            self.route.start_policy(&state, &mut policy);
+        }
         let answer = ac::apply(
             &mut state,
             &policy,
