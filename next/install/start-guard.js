@@ -48,7 +48,6 @@
   let up = false;
   let begun = false;
   let busy = false;
-  let read = 0;
   const pause = (ms) => new Promise((done) => setTimeout(done, ms));
   const mine = (event) =>
     event.target instanceof HTMLScriptElement && event.target.src.startsWith(location.origin + "/assets/");
@@ -82,7 +81,6 @@
     const answer = new Promise((done) => {
       port1.onmessage = ({ data }) => {
         if (data?.type === "progress") {
-          read = Math.max(read, data.done ?? 0);
           line.heard();
         } else done(data?.ok === true);
       };
@@ -127,7 +125,6 @@
         await cache?.put(url.pathname, new Response(new Blob(parts), { headers: { "content-type": type } }));
       }
       have.add(url.pathname);
-      read++;
     };
     return Promise.race([Promise.all(files.map(one)), line.silence]).then(() => files.length > 0).finally(line.end);
   };
@@ -175,13 +172,74 @@
     sessionStorage.removeItem(KEY);
     location.replace(target);
   };
+  // Count decoded bytes, including cache hits. A preload and its
+  // import can have separate entries. Never count both, or speculative reads.
+  let expected;
+  let total = 0;
+  let loaded = 0;
+  let changed = started;
+  // Retry or simultaneous sources count once. Keep the last byte pending
+  // until the browser has the file (including the bundle integrity check).
+  const completed = new Set();
+  const received = new Map();
+  const credit = (path, bytes, complete) => {
+    const size = expected.get(path);
+    if (!size) return;
+    const previous = received.get(path) ?? 0;
+    const now = complete ? size : Math.min(size - 1, bytes);
+    if (now <= previous) return;
+    loaded += now - previous;
+    changed = Date.now();
+    received.set(path, now);
+    if (complete) expected.delete(path);
+  };
+  const measure = () => {
+    if (!expected) {
+      const graph = document.getElementById("start-bytes");
+      if (!graph) return;
+      expected = new Map();
+      // Match SurfaceProvider, including an iPad with a trackpad.
+      const touch = navigator.maxTouchPoints > 0 || matchMedia("(any-pointer: coarse)").matches;
+      const host = globalThis.__TAURI_INTERNALS__ !== undefined ||
+        (/Mac|Win|Linux/i.test(navigator.platform) && !(/Mac/i.test(navigator.platform) && navigator.maxTouchPoints > 1));
+      const desktop = matchMedia("(pointer: fine) and (hover: hover)").matches && (host || !touch);
+      for (const [path, [size, surfaces]] of Object.entries(JSON.parse(graph.textContent))) {
+        if (surfaces & (desktop ? 1 : 2)) {
+          expected.set(path, size);
+          total += size;
+        }
+      }
+    }
+    for (const path of completed) credit(path, 0, true);
+    completed.clear();
+    for (const row of performance.getEntriesByType("resource")) {
+      const url = new URL(row.name);
+      if (url.origin !== location.origin || !expected.has(url.pathname)) continue;
+      if (row.decodedBodySize === expected.get(url.pathname) || row.responseStatus === 200)
+        credit(url.pathname, 0, true);
+    }
+    for (const path of have) credit(path, 0, true);
+    const worker = navigator.serviceWorker?.controller;
+    if (!expected.size || !worker) return;
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => {
+      for (const [path, bytes] of data) credit(path, bytes, false);
+      port1.close();
+    };
+    setTimeout(() => port1.close(), 2000);
+    try {
+      worker.postMessage({ type: "matrix.start-bytes" }, [port2]);
+    } catch {
+      port1.close();
+    }
+  };
   let note;
+  let observer;
   const say = () => {
-    // Before the app has painted there is the skeleton of the page or nothing.
     const root = document.getElementById("root");
     const waiting = root && (root.childElementCount === 0 || document.getElementById("app-splash"));
-    // The app has its own words once it runs.
     if (!waiting || document.querySelector("#app-splash .boot-note")) {
+      observer?.disconnect();
       note?.remove();
       note = undefined;
       return;
@@ -190,16 +248,48 @@
     if (time < SAY_MS) return;
     if (!note) {
       note = document.createElement("div");
-      note.className = "boot-note";
       note.id = "start-note";
-      note.setAttribute("role", "status");
-      note.style.cssText = "z-index:10000;font-family:system-ui,sans-serif;color:var(--boot-ink)";
-      note.append(document.createElement("span"));
+      note.innerHTML = `<style>
+        #start-note{position:fixed;inset:0;z-index:10001;display:grid;place-items:center;
+          background:var(--boot-bg);color:var(--boot-ink);font:500 15px/1.5 system-ui,sans-serif}
+        #start-note section{width:min(300px,calc(100vw - 64px));position:relative}
+        #start-note header{display:flex;align-items:baseline;justify-content:space-between}
+        #start-note span{font:400 14px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+        #start-note [role=progressbar]{margin-top:12px;height:4px;background:var(--boot-line);border-radius:4px}
+        #start-note i{display:block;height:100%;background:currentColor;border-radius:inherit}
+        #start-note button{position:absolute;top:calc(100% + 28px);left:50%;transform:translateX(-50%);white-space:nowrap}
+        @media(prefers-reduced-motion:no-preference){#start-note i{transition:width .18s ease-out}}
+      </style><section><header><div role="status"></div><span></span></header>
+        <div role="progressbar" aria-label="Loading Matrix" aria-valuemin="0" aria-valuemax="100"><i></i></div></section>`;
       document.body.append(note);
+      // Give the window back in the same frame as the real screen.
+      observer = new MutationObserver(() => {
+        if (root.childElementCount && !document.getElementById("app-splash")) {
+          observer.disconnect();
+          note?.remove();
+          note = undefined;
+        }
+      });
+      observer.observe(root, { childList: true });
     }
-    const parts = Math.max(arrived(), read);
-    const text = parts > 0 ? `Still loading… ${parts} parts are here` : "Still loading…";
-    if (note.firstChild.textContent !== text) note.firstChild.textContent = text;
+    measure();
+    const done = total > 0 && loaded === total;
+    const quiet = Date.now() - Math.max(changed, moved) >= SAY_MS;
+    const label = note.querySelector("[role=status]");
+    const text = done ? "Starting Matrix" : quiet ? "Waiting for files" : "Loading Matrix";
+    if (label.textContent !== text) label.textContent = text;
+    const bar = note.querySelector("[role=progressbar]");
+    bar.hidden = done;
+    const value = note.querySelector("span");
+    if (done) value.textContent = "";
+    else if (total) {
+      const percent = String(Math.min(99, Math.floor(100 * loaded / total)));
+      if (bar.getAttribute("aria-valuenow") !== percent) {
+        bar.setAttribute("aria-valuenow", percent);
+        value.textContent = percent + "%";
+        bar.firstChild.style.width = value.textContent;
+      }
+    } else bar.firstChild.style.width = "0";
     if (time >= OFFER_MS && !note.querySelector("button")) {
       const button = document.createElement("button");
       button.type = "button";
@@ -207,14 +297,16 @@
       button.style.cssText =
         "min-height:44px;padding:0 20px;border:1px solid;border-radius:10px;background:none;color:inherit;font:600 14px/1 system-ui,sans-serif";
       button.addEventListener("click", () => void openAgain(button));
-      note.append(button);
+      note.querySelector("section").append(button);
     }
   };
   // A download that still moves is left alone.
   let count = 0;
   let moved = started;
   setInterval(() => {
-    say();
+    try { say(); } catch {
+      // Optional timing and worker reports must never interrupt rescue.
+    }
     if (up || busy) return;
     const now = arrived();
     if (now !== count) [count, moved] = [now, Date.now()];
@@ -225,6 +317,16 @@
   document.addEventListener(
     "load",
     (event) => {
+      // Some WebKit cache hits have no Resource Timing size.
+      const target = event.target;
+      if (!up || document.getElementById("app-splash")) {
+        const file = target instanceof HTMLLinkElement ? target.href : mine(event) && target.src;
+        if (file && file.startsWith(location.origin + "/assets/")) {
+          const path = new URL(file).pathname;
+          if (expected) credit(path, 0, true);
+          else completed.add(path);
+        }
+      }
       if (!mine(event)) return;
       if (event.target.type === "module") {
         up = true;
