@@ -1,0 +1,440 @@
+"""A worker Machine without files serves projects on two other Machines.
+
+Truth is what the files hold: every command leaves a mark, and a repeat would
+leave another. Lines are cut in both directions and every part is killed once.
+"""
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import queue
+import socket
+import sys
+import threading
+import time
+
+sys.path.insert(0, "/etc")
+sys.argv = sys.argv[:1]
+from driver import (NAME, SERVICE, Line, USER, World, directory, done, install, paths, root, sha,  # noqa: E402
+                    until, user, write)
+
+FAR, NEAR = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+content, pack = Path(paths["content"]), Path(paths["session"])
+HEAD, ONE, TWO = "head", "one", "two"
+
+
+def tree(path):
+    """The digest of a plugin directory, as digests.py prints it."""
+    digest = hashlib.sha256()
+    for file in sorted(path.iterdir()):
+        for data in (file.name.encode(), file.read_bytes()):
+            digest.update(len(data).to_bytes(8, "big") + data)
+    return digest.hexdigest()
+
+
+class Wire(Line):
+    """A line with a distance. Bytes keep their order."""
+    delay = 0
+
+    def pump(self, source, target):
+        waiting = queue.Queue()
+
+        def late():
+            with contextlib.suppress(OSError):
+                while (row := waiting.get()) is not None:
+                    time.sleep(max(0, row[0] - time.monotonic()))
+                    target.sendall(row[1])
+            for one in (source, target):
+                with contextlib.suppress(OSError):
+                    one.shutdown(socket.SHUT_RDWR)
+
+        threading.Thread(target=late, daemon=True).start()
+        with contextlib.suppress(OSError):
+            while data := source.recv(65536):
+                waiting.put((time.monotonic() + self.delay, data))
+        waiting.put(None)
+
+
+class Heads(World):
+    def __init__(self):
+        super().__init__()
+        self.lines = {name: Wire() for name in (HEAD, ONE, TWO)}
+        self.enrolled = set()
+
+    def configure(self):
+        directory(root)
+        for name in ("workspace", "auth", "auth/persons", "backups", "provider", "page", "manifest", *self.lines):
+            directory(root / name)
+        for name in ("alpha", "beta"):
+            source = root / "source" / name
+            user("git", "init", "-q", source)
+            user("git", "-C", source, "-c", "user.name=fixture", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "initial", "--allow-empty")
+        for name in ("index.html", "app.js", "app.css"):
+            write(root / "page" / name, name.encode())
+        self.release = release = json.loads((content / "plugin-release.json").read_text())
+        self.contract = json.loads((content / "package.cowboy-provider").read_text())["manifest"]
+        manifest = Path("/etc/manifest.json").read_bytes()
+        write(root / "manifest/manifest.json", manifest)
+        import base64
+        encoded = lambda name: base64.b64encode((content / name).read_bytes()).decode()
+        key = " ".join((content / "publisher.pub").read_text().split()[:2])
+        files = {"manifest.json": manifest, "program.json": Path("/etc/program.json").read_bytes(),
+                 "release.json": json.dumps(dict(
+                     release=release, publisher_public_key=key, package_base64=encoded("package.cowboy-plugin"),
+                     host_bundle_base64=encoded("plugin-hostbundle.json"))).encode()}
+        grant = dict(id="codex", publisher=release["publisher"], public_key=key, rights=["start_worker", "login"])
+        for name, data in files.items():
+            write(root / "provider" / name, data)
+            grant[name.replace(".json", "_sha256")] = "sha256:" + sha(data)
+        write(root / "grant", grant)
+        write(root / "client", Path("/etc/client.json").read_bytes())
+        executor = "sha256:" + json.loads(Path("/etc/execution.json").read_text())["executor"]["sha256"]
+        digests = tree(pack), tree(root / "manifest")
+        self.config = dict(
+            listen="127.0.0.1:8081", public_name=NAME, service_id=SERVICE, scope="main",
+            signin=dict(issuer="https://issuer.test/oauth2/v4", client_id="AQEBAQEBAQEBAQEBAQEBAQ",
+                        owner="person", account_epoch=5, key_generation=3, capability_generation=2,
+                        public_origin="https://" + NAME, client_secret_file=str(root / "client"),
+                        session_seconds=43200, state_dir=str(root / "auth")),
+            ledger=str(root / "ledger"), witness=str(root / "witness"), page=str(root / "page"),
+            backup=str(root / "backups"),
+            plugins=[
+                dict(directory=str(pack), digest=digests[0], replay="/etc/replay.jsonl",
+                     effects=dict(start_worker="lookup", write_prompt="lookup", stop="never_repeat",
+                                  answer_permission="never_repeat", notify="never_repeat")),
+                dict(directory=str(root / "manifest"), digest=digests[1],
+                     effects=dict(start_worker="lookup", login="never_repeat"))],
+            provider_kinds={digests[1]: "codex"},
+            machines={name: sha((name + "-token").encode()) for name in self.lines},
+            projects=[dict(name="alpha", machine=ONE, source_path=str(root / "source/alpha")),
+                      dict(name="beta", machine=TWO, source_path=str(root / "source/beta"))],
+            heads={HEAD: dict(providers=["codex"], hands={ONE: executor, TWO: executor})},
+            accounts=dict(far=self.account_on(HEAD, FAR)))
+        self.save()
+
+    def account_on(self, machine, account):
+        place = dict(machine=machine, exit="192.0.2.10", network="ipv4_only_v1")
+        policy = json.loads(Path("/etc/codex.json").read_text())
+        policy.update(places=[place], own_login_allowed=True)
+        policy["limits"].update(sessions_at_once=4, turns_at_once=4)
+        return dict(
+            policy=policy, plugin=json.loads(Path("/etc/account.json").read_text()) | dict(limits=policy["limits"]),
+            place=place, admitted=True, provider="codex",
+            provider_account_id=account, provider_version=self.release["plugin_version"],
+            provider_generation_digest=self.release["artifact_digest"], generation="fixture",
+            cwd=str(root / "workspace"), provider_directory=str(root / "provider"),
+            provider_policy=str(root / "grant"),
+            auth_contract_fingerprint=self.contract["compatibility"]["auth_contract_fingerprint"])
+
+    def installed(self, machine, account):
+        """The approved package and one synthetic sign-in on a worker Machine."""
+        state = root / machine / "state"
+        if not state.exists():
+            directory(state)
+        digest = self.release["artifact_digest"]
+        package = state / "plugins/codex"
+        generation = "generations/" + digest.removeprefix("sha256:")
+        user("mkdir", "-p", package / generation)
+        user("ln", "-s", content, package / generation / "content")
+        user("ln", "-s", generation, package / "active")
+        native = state / "provider-auth/accounts" / account / "providers/codex/native"
+        home = native / "generations/1"
+        user("mkdir", "-p", "-m", "700", home / "home")
+        for credential in self.contract["authentication"]["credential_files"]:
+            user("mkdir", "-p", (home / "home" / credential["relative_path"]).parent)
+            write(home / "home" / credential["relative_path"], b"{}")
+        identity = dict(authority="fixture", subject=account, tenant=None)
+        write(native / "identity.json", identity)
+        write(home / "profile.json", dict(
+            schema=1, account=account, provider="codex", generation=1, request="login-1", identity=identity,
+            contract=self.contract["compatibility"]["auth_contract_fingerprint"], version=self.release["plugin_version"],
+            digest=digest, method="chatgpt-subscription", leader_exited=True, process_tree_exited=True,
+            login_succeeded=True))
+        user("chmod", "-R", "go-rwx", state / "provider-auth")
+
+    def machine(self, name):
+        state = root / name
+        if not (state / "state").exists():
+            directory(state / "state")
+        for left in ("broker", "usage"):
+            (state / left).unlink(missing_ok=True)
+        args = [paths["machine"], "--no-browser", "--machine-id", name, "--service-id", SERVICE,
+                "--socket", state / "broker", "--provider-usage-socket", state / "usage",
+                "--state-dir", state / "state", "--spawn-mode", "systemd-user", "--desired-generation", "fixture",
+                "--worker-command", paths["worker"], "--max-sessions", 4,
+                "--controller-url", f"http://127.0.0.1:{self.lines[name].port}"]
+        if name == HEAD:
+            args += ["--workspace", f"fixture={root}/workspace"]
+        else:
+            # Files for the head and workers of its own, in one program.
+            source = str(root / "source" / ("alpha" if name == ONE else "beta"))
+            args += ["--workspace", f"root-{sha(source.encode())[:24]}={source}", "--execution-config", "/etc/execution.json"]
+            args += ["--workspace", f"fixture={root}/workspace"]
+        if name not in self.enrolled:
+            args += ["--enrollment-token", name + "-token"]
+        self.machines[name] = self.spawn("machine-" + name, [*USER, *args])
+        if name not in self.enrolled:
+            self.connected(name)
+            self.enrolled.add(name)
+
+    def explain(self):
+        for name in ("service", *("machine-" + n for n in self.lines)):
+            log = root / (name + ".log")
+            if log.exists():
+                print("---", name, "\n", log.read_text()[-5000:])
+        with contextlib.suppress(Exception):
+            print(json.dumps(self.request("/v1/commands", dict(tag="list")))[:6000])
+        print(*(str(p) for p in root.rglob("proof*")), self.units())
+
+    # What one person does.
+    def signed_in(self, scope, account):
+        """Take over the synthetic sign-in of the Machine and lift the first hold."""
+        ask = lambda **body: self.request(f"/v1/account/{scope}", body)
+        user(install / "bin/service", "account", root / "settings.json", "--scope", scope, "open", 1, "guest")
+        until(lambda: self.ask(f"/v1/account/{scope}", dict(tag="adopt", account_id=account, generation=1, request_id="login-1"))[0] == 200,
+              15, lambda: (ask(tag="status"), ask(tag="login_status")))
+        until(lambda: ask(tag="login_status")["login_confirmed"], 20, lambda: ask(tag="login_status"))
+        for hold in ask(tag="status")["holds"]:
+            ask(tag="release", id=hold["id"], reason=hold["reason"])
+        assert not ask(tag="status")["holds"], ask(tag="status")
+
+    def begin(self, session, project, text, scope="far"):
+        body = self.command("create", session, provider="codex", project=project, first=text)
+        status, data = self.ask(f"/accounts/{scope}/v1/commands", body)
+        assert status == 200 and json.loads(data)["tag"] == "accepted", (status, data)
+
+    def answer(self, session, prompt, seconds=60):
+        """The state of a prompt and what it was answered."""
+        def over():
+            row, = [r for r in self.items(session) if r["text"] == prompt] or [None]
+            return row and row["state"]["tag"] in ("delivered", "ended", "unknown", "failed") and row
+        return until(over, seconds, lambda: (self.view(session), self.items(session)[-2:]))
+
+    def heard(self, session, text, seconds=60):
+        until(lambda: text in self.raw(session), seconds, lambda: self.raw(session)[-1500:])
+
+    def raw(self, session):
+        return json.dumps(self.page(session))
+
+    def turns(self):
+        return (root / "turns").read_text().splitlines()
+
+
+def marks(machine, name):
+    """Every copy of a file below one Machine."""
+    return [p.read_text() for p in (root / machine).rglob(name)]
+
+
+def places(w):
+    offer = w.request("/v1/projects")
+    row, = [a for a in offer["accounts"] if a["scope"] == "far"]
+    assert row["machine"] == HEAD and row["hands"] == [ONE, TWO], row
+    w.begin("n-alpha", "alpha", "append proof-a")
+    w.begin("n-beta", "beta", "append proof-b")
+    for session, name in (("n-alpha", "proof-a"), ("n-beta", "proof-b")):
+        w.heard(session, name + "=x")
+    assert marks(ONE, "proof-a") == ["x"] and marks(TWO, "proof-b") == ["x"]
+    assert not marks(HEAD, "proof-*") and not marks(ONE, "proof-b") and not marks(TWO, "proof-a")
+    assert not list((root / "source").rglob("proof-*")), "the source of a project changed"
+    done("one head, two Machines with files: each command ran once, in the worktree of its own project")
+    # No sign-in of the provider on the side of the files.
+    for machine in (ONE, TWO):
+        assert not list((root / machine).rglob("auth.json")) and not list((root / machine).rglob("provider-auth/accounts/*"))
+    done("no credential of the account on a Machine with files")
+
+
+def cut(w, what, name, action):
+    """A command runs while a part goes away. It may be unknown, never repeated."""
+    session, machine = "n-alpha", ONE
+    w.do("prompt", session, text="slow " + name)
+    until(lambda: marks(machine, name) == ["begin\n"], 30, lambda: (w.raw(session)[-3000:], marks(machine, name)))
+    action()
+    until(lambda: marks(machine, name) == ["begin\nend\n"], 40, lambda: marks(machine, name))
+    w.connected()
+    row = w.answer(session, "slow " + name, 120)
+    time.sleep(3)
+    assert marks(machine, name) == ["begin\nend\n"], ("repeated", marks(machine, name))
+    assert w.turns().count("slow " + name) == 1, w.turns()
+    print("PASS", what, "| command ran once | prompt", row["state"]["tag"], "| issue", w.issue(session).get("state"),
+          w.issue(session).get("reason"), "| said", "exit 0" in w.raw(session), flush=True)
+
+
+def still_works(w, session, name, machine):
+    w.do("prompt", session, text="append " + name)
+    w.heard(session, name + "=x")
+    assert marks(machine, name) == ["x"]
+
+
+def held(w):
+    """One Machine with files is gone. Its session says so, the other works."""
+    w.kill_machine(ONE)
+    until(lambda: "offline" in (w.issue("n-alpha").get("reason") or "").lower(), 60, lambda: w.view("n-alpha"))
+    print("held:", w.issue("n-alpha"), flush=True)
+    still_works(w, "n-beta", "proof-alone", TWO)
+    w.machine(ONE)
+    w.connected()
+    until(lambda: not w.issue("n-alpha"), 60, lambda: w.view("n-alpha"))
+    still_works(w, "n-alpha", "proof-again", ONE)
+    done("without its Machine a session is held and says why, others go on, and it goes on afterwards")
+
+
+def stop(w):
+    prompt = w.do("prompt", "n-beta", text="slow stopped")
+    until(lambda: marks(TWO, "stopped") == ["begin\n"], 30, "no command to stop")
+    w.do("stop", "n-beta", prompt=prompt)
+    w.answer("n-beta", "slow stopped", 30)
+    time.sleep(9)
+    assert marks(TWO, "stopped") == ["begin\n"], ("the command went on", marks(TWO, "stopped"))
+    still_works(w, "n-beta", "after-stop", TWO)
+    done("Stop ends the command on the Machine with the files")
+
+
+def lost(w):
+    """The process that keeps the workspace dies with a command inside, as in a
+    power cut. What it did stays unknown until a person looks."""
+    prompt = w.do("prompt", "n-alpha", text="slow lost")
+    until(lambda: marks(ONE, "lost") == ["begin\n"], 30, lambda: (w.raw("n-alpha")[-2000:]))
+    rows = user("systemctl", "--user", "list-units", "--plain", "--no-legend", "cowboy-execution-*").splitlines()
+    for unit in [row.split()[0] for row in rows if str(root / ONE) in
+                 user("systemctl", "--user", "show", "-p", "ExecStart", "-p", "Description", row.split()[0])] or [
+                     row.split()[0] for row in rows]:
+        user("systemctl", "--user", "kill", "-s", "KILL", unit)
+    until(lambda: w.issue("n-alpha").get("state") == "held", 90, lambda: w.raw("n-alpha")[-2000:])
+    print("held:", w.issue("n-alpha"), flush=True)
+    time.sleep(10)
+    assert marks(ONE, "lost") == ["begin\n"], ("repeated", marks(ONE, "lost"))
+    assert w.turns().count("slow lost") == 1
+    done("a lost command is held as unknown and never repeated")
+    for _ in range(8):
+        issue = until(lambda: w.issue("n-alpha") or dict(none=1), 5, "")
+        if "none" in issue:
+            break
+        print("issue:", issue, flush=True)
+        if issue["input_id"].startswith("recover:"):
+            if prompt:
+                w.do("stop", "n-alpha", prompt=prompt)
+                prompt = None
+            leave(w, "n-alpha")
+            w.do("reevaluate", "n-alpha", input_id=issue["input_id"])
+        else:
+            w.ask("/v1/commands", w.command("dismiss", "n-alpha", input_id=issue["input_id"]))
+        time.sleep(4)
+    w.ask("/v1/commands", w.command("resume", "n-alpha"))
+    still_works(w, "n-alpha", "after-loss", ONE)
+    assert marks(ONE, "lost") == ["begin\n"] and marks(ONE, "proof-a") == ["x"]
+    done("after a person looked, the session goes on in the same worktree")
+
+
+def leave(w, session):
+    worker = lambda: w.page(session)["summary"].get("worker") or {}
+    if worker().get("state") == "available":
+        w.do("end_worker", session, attempt_id=worker()["attempt_id"])
+        until(lambda: worker().get("state", "ended") == "ended", 60, lambda: w.raw(session)[-3000:])
+
+
+def slept(w):
+    """A new worker on the head finds the same worktree and conversation."""
+    leave(w, "n-beta")
+    w.restart()
+    w.do("resume", "n-beta")
+    still_works(w, "n-beta", "after-sleep", TWO)
+    assert marks(TWO, "proof-b") == ["x"]
+    done("a resumed session works in its old worktree")
+
+
+def back(w):
+    """The release before this one never runs such a session somewhere else."""
+    w.stop()
+    settings = json.loads(json.dumps(w.config))
+    for head in w.config.pop("heads"):
+        for scope in [s for s, a in w.config["accounts"].items() if a["place"]["machine"] == head]:
+            w.config["accounts"].pop(scope)
+    w.save()
+    w.start(Path(paths["previous"]) / "bin/service")
+    w.connected()
+    assert "proof-a=x" in w.raw("n-alpha")
+    status, data = w.ask("/v1/commands", w.command("prompt", "n-alpha", text="append proof-old"))
+    print("previous release:", status, data[:300], flush=True)
+    time.sleep(8)
+    assert not any(marks(machine, "proof-old") for machine in w.lines), "ran somewhere else"
+    still_works(w, "n-near", "proof-previous", TWO)
+    w.stop()
+    w.config = settings
+    w.save()
+    w.start()
+    w.connected()
+    w.ask("/v1/commands", w.command("resume", "n-beta"))
+    still_works(w, "n-beta", "proof-forward", TWO)
+    done("the previous release opens the ledger, keeps such sessions readable and runs nothing for them")
+
+
+def both(w):
+    """The same Machine serves files for the head and runs workers of its own."""
+    w.stop()
+    w.kill_machine(TWO)
+    w.installed(TWO, NEAR)
+    w.config["accounts"]["near"] = w.account_on(TWO, NEAR)
+    w.save()
+    w.start()
+    w.machine(TWO)
+    w.connected()
+    w.signed_in("near", NEAR)
+    w.begin("n-near", "beta", "append proof-near", scope="near")
+    w.heard("n-near", "proof-near=x")
+    still_works(w, "n-beta", "proof-far", TWO)
+    assert marks(TWO, "proof-near") == ["x"]
+    done("one Machine ran its own worker and the commands of the head side by side")
+
+
+def measure(w):
+    for ms in (0, 30):
+        # A whole round trip between the service and a Machine with files. The
+        # head stands beside the service.
+        for name in (ONE, TWO):
+            w.lines[name].delay = ms / 2000
+            w.lines[name].cut()
+        w.connected()
+        until(lambda: not w.issue("n-alpha"), 60, lambda: w.view("n-alpha"))
+        w.do("prompt", "n-alpha", text=f"bench far-{ms}.json")
+        until(lambda: (root / f"far-{ms}.json").exists(), 120, lambda: w.raw("n-alpha")[-1500:])
+        print("MEASURE round trip", ms, "ms:", (root / f"far-{ms}.json").read_text(), flush=True)
+    w.do("prompt", "n-near", text="bench near.json")
+    until(lambda: (root / "near.json").exists(), 60, lambda: w.raw("n-near")[-1500:])
+    print("MEASURE without a relay:", (root / "near.json").read_text(), flush=True)
+
+
+def main():
+    w = Heads()
+    w.configure()
+    w.installed(HEAD, FAR)
+    user(install / "bin/service", "--init", root / "settings.json")
+    w.start()
+    try:
+        for name in w.lines:
+            w.machine(name)
+        w.connected()
+        w.signed_in("far", FAR)
+        places(w)
+        cut(w, "line of the files cut", "cut-hands", lambda: w.lines[ONE].cut())
+        still_works(w, "n-alpha", "after-hands", ONE)
+        cut(w, "line of the head cut", "cut-head", lambda: w.lines[HEAD].cut())
+        still_works(w, "n-alpha", "after-head", ONE)
+        cut(w, "service killed", "cut-service", lambda: w.restart(hard=True))
+        still_works(w, "n-alpha", "after-service", ONE)
+        held(w)
+        stop(w)
+        slept(w)
+        both(w)
+        measure(w)
+        lost(w)
+        back(w)
+        print("PASS heads", flush=True)
+    except BaseException:
+        w.explain()
+        raise
+
+
+if __name__ == "__main__":
+    main()
