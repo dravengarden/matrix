@@ -38,6 +38,11 @@ pub(super) async fn lost_reply(
         // correlated reply and wait the production 40-second command timeout.
         gate.discard();
         let reply = call.await?;
+        eprintln!(
+            "stage=lost_reply frame={command} status={} elapsed_ms={}",
+            reply.status.as_u16(),
+            started.elapsed().as_millis()
+        );
         check(started.elapsed() >= Duration::from_secs(39))?;
         check(
             reply.status == StatusCode::UNAUTHORIZED

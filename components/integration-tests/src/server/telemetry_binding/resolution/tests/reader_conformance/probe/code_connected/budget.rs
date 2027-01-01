@@ -83,9 +83,14 @@ pub(super) async fn exercise(
     let gate = pair.proxy.hold("codeSyncApply")?;
     exercise::cancel(pair, &gate, Method::PUT, &endpoint, json!({})).await?;
     synchronization::fenced(pair, resource).await?;
+    let started = std::time::Instant::now();
     gate.discard();
     *stage = "budget_lost_apply_reply";
     let unknown = synchronization::settled(pair, operation, Method::PUT).await?;
+    eprintln!(
+        "stage=budget_lost_apply_reply elapsed_ms={}",
+        started.elapsed().as_millis()
+    );
     check(unknown["state"] == json!({"kind":"unknown"}))?;
     synchronization::fenced(pair, resource).await?;
     check(

@@ -87,12 +87,10 @@ struct Receipt {
     not_checked: [&'static str; 7],
 }
 
-#[track_caller]
 fn check(value: bool) -> Result<(), Failure> {
     if value {
         Ok(())
     } else {
-        eprintln!("Code check failed at {}", std::panic::Location::caller());
         Err(Failure::WrongObservation)
     }
 }
@@ -302,7 +300,15 @@ async fn immutable_connected_code_buffers() -> Result<()> {
             "physical_power_loss_general_graph_state_leases_and_refactor_completion",
         ],
     };
+    let started = std::time::Instant::now();
     let result = run(&mut receipt).await;
+    if let Err(error) = &result {
+        eprintln!(
+            "stage={} error={error:?} elapsed_ms={}",
+            receipt.stage,
+            started.elapsed().as_millis()
+        );
+    }
     receipt.failure = result.err();
     // The relay admits an older negotiation so a pre-fix Controller reaches
     // the product checks. Acceptance still requires the exact protocol that
@@ -310,6 +316,7 @@ async fn immutable_connected_code_buffers() -> Result<()> {
     receipt.accepted = result.is_ok()
         && receipt.cleanup
         && receipt.checks.len() == 38
+        && receipt.wire.discarded_replies == 7
         && receipt.wire.background_reconcile_requests == receipt.wire.background_reconcile_replies
         && receipt.wire.worktree_inspections == receipt.wire.worktree_inspection_replies
         && !receipt.wire.protocols.is_empty()

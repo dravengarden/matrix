@@ -206,7 +206,14 @@ impl Proxy {
                     let decision = inspect(&message, from_machine, &mut observed.lock());
                     match decision {
                         Err(error) => {
-                            observed.lock().failure = Some(error);
+                            let mut record = observed.lock();
+                            if record.failure.is_none() {
+                                eprintln!(
+                                    "stage=relay frame={} error={error:?}",
+                                    rejected_kind(&message)
+                                );
+                                record.failure = Some(error);
+                            }
                             break;
                         }
                         Ok(Some(gate)) => {
@@ -313,6 +320,37 @@ impl Proxy {
             Err(error) if error.is_cancelled() => Ok(()),
             _ => Err(Failure::Cleanup),
         }
+    }
+}
+
+// Classify rejected messages with closed labels only. Never render input
+// strings or Serde errors, which can include a peer-supplied value.
+fn rejected_kind(message: &Message) -> &'static str {
+    let Message::Text(text) = message else {
+        return "control_or_binary";
+    };
+    match serde_json::from_str::<MachineFrame>(text) {
+        Ok(MachineFrame::Command {
+            command: MachineCommand::Execution { .. },
+        }) => "execution",
+        Ok(MachineFrame::Command { .. }) => "command",
+        Ok(MachineFrame::Event {
+            event: MachineEvent::ExecutionResponse { .. },
+        }) => "execution_response",
+        Ok(MachineFrame::Event { .. }) => "event",
+        Ok(MachineFrame::Runtime { .. }) => "runtime",
+        Ok(_) => "handshake_or_heartbeat",
+        Err(_) => "undecoded_text",
+    }
+}
+
+#[test]
+fn relay_diagnostic_never_reflects_unknown_or_malformed_input() {
+    for raw in [
+        r#"{"type":"arbitrary"}"#,
+        r#"{"type":"event","event":false}"#,
+    ] {
+        assert_eq!(rejected_kind(&Message::text(raw)), "undecoded_text");
     }
 }
 
