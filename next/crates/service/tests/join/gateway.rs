@@ -273,6 +273,22 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             "control.describe",
             "control.read",
             "control.apply",
+            "accounts.update",
+            "accounts.revoke",
+            "accounts.login_start",
+            "accounts.promote_native_login",
+            "accounts.login_cancel",
+            "accounts.login_cancel_request",
+            "accounts.reconcile",
+            "accounts.transition_plan",
+            "accounts.transition_reconcile",
+            "accounts.login_options",
+            "accounts.logins",
+            "accounts.login_status",
+            "accounts.revocation_status",
+            "accounts.transition_status",
+            "accounts.browser",
+            "browsers.list",
             "session.info",
             "session.usage",
             "session.queue",
@@ -2208,7 +2224,7 @@ async fn g3_accounts() -> Result<()> {
     );
     assert_eq!(
         observation(&mut ws, &g, "accounts.logins", json!({})).await?["error"]["code"],
-        "capability_disabled"
+        "invalid_argument"
     );
     Ok(())
 }
