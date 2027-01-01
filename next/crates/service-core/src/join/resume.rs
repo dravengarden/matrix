@@ -89,6 +89,14 @@ impl Joined {
             "not accepted: the previous provider conversation cannot be resumed"
         );
         ensure!(
+            self.db
+                .read_with(|tx| Ok(match machine::view(tx, session)? {
+                    Some(v) => anyway::late_worker(tx, &v)?.is_none(),
+                    None => true,
+                }))?,
+            "not accepted: a worker started after all. End it first"
+        );
+        ensure!(
             matches!((self.gate)(session), StartGate::Open),
             "not accepted: start waiting for admission"
         );

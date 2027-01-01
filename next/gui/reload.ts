@@ -84,6 +84,7 @@ declare global {
 type Summary = T_RecordPage["summary"];
 const FORCE = "worker:force:";
 const RETURNED = "worker:returned:";
+const LATE = "worker:late:";
 
 /** Reload is only the entry point. Each action requires a separate decision. */
 export function launchAction(row: Summary): "End" | "End again" | "End anyway" | "Resume" | "新建工作目录" | "重试准备" | undefined {
@@ -100,11 +101,37 @@ export function launchAction(row: Summary): "End" | "End again" | "End anyway" |
   const effect = "end:" + row.session + ":";
   if (key.startsWith(RETURNED + effect) &&
       (row.worker.state === "available" || row.worker.state === "unknown")) return "End again";
+  // A worker that attached after its start was settled as failed.
+  if (key === LATE + row.worker.attempt_id && row.worker.state === "available") return "End";
   if (row.start.tag !== "unknown" || row.worker.state !== "unknown" ||
       row.worker.attempt_id !== row.start.attempt_id) return;
   if (key === row.start.attempt_id) return "End";
   if (key.startsWith(FORCE + effect)) return "End anyway";
   return undefined;
+}
+
+/** A start without a worker. Only a worker gets prompts, so none was sent.
+ * "checking": nobody knows yet whether it runs. The service settles that when
+ * the Machine is there. Reload still leads to End for a case it cannot settle.
+ * Only for the providers whose lost starts the service settles. */
+export function startGap(row: Summary): "failed" | "checking" | undefined {
+  if (row.trashed_ms !== undefined || isTruthy(row.holds?.length) ||
+      (row.provider !== "codex" && row.provider !== "antigravity")) return;
+  if (row.start.tag === "refused")
+    return row.issue?.input_id.startsWith(LATE) === true || row.worker?.state === "ending" ? undefined : "failed";
+  const action = launchAction(row);
+  if (action === "Resume") return "failed";
+  return action === "End" || action === "End anyway" ? "checking" : undefined;
+}
+
+/** What a person reads. A missing worker program or an unanswered start says nothing more to them. */
+export function startGapText(row: Summary, gap: "failed" | "checking"): string {
+  const waits = row.queued > 0;
+  if (gap === "checking")
+    return (waits ? "Not sent yet. " : "") + "Checking whether the session started. If this takes more than a minute, reload the session runtime";
+  const why = row.start.tag === "refused" ? row.start.reason.replace(/\.$/, "") : "";
+  const plain = why === "" || why === "No worker started" || why.startsWith("no worker executable registered for generation ");
+  return (waits ? "Not sent. " : "") + "The session did not start" + (plain ? "" : ": " + why);
 }
 
 export async function recoverLaunch(
@@ -137,10 +164,15 @@ export async function recoverLaunch(
       result.response.session === session && result.response.operation === operation
       ? new Response(null, { status: 202 }) : new Response("尚未确认，请先查看会话。", { status: 503 });
   }
+  // Nothing was sent and no worker is left. The Reload dialog was the question.
+  if (action === "Resume") {
+    const { summary: now } = await history();
+    return signal.aborted || now.session !== session || launchAction(now) !== action ||
+      start.tag !== "unknown" || now.start.tag !== "unknown" || now.start.attempt_id !== start.attempt_id
+      ? conflict("The session changed. Check the conversation before continuing.") : resume();
+  }
   const text = action === "End anyway"
     ? "Check that the original process has stopped. Its exit is unconfirmed and it may still be running. End anyway releases its place. The saved message needs a separate Resume."
-    : action === "Resume"
-    ? "Start a new worker and continue the saved queue. Do not send the message again."
     : "Ask this worker to end. Your saved message will wait for a separate Resume.";
   if (await globalThis.matrixLaunchAsk?.({
     session, title: action + " · " + (nonEmpty(row.title) ?? session), text, confirm: action, cancel: "Cancel", signal,
@@ -150,7 +182,6 @@ export async function recoverLaunch(
       now.issue?.input_id !== issue?.input_id || now.worker?.attempt_id !== worker?.attempt_id ||
       (start.tag === "unknown" && (now.start.tag !== "unknown" || now.start.attempt_id !== start.attempt_id)))
     return conflict("The worker changed. Check the conversation before continuing.");
-  if (action === "Resume") return resume();
   if (worker == null || issue == null) return conflict("Check the worker.");
   const operation = "c-" + crypto.randomUUID();
   const result = await service.command(action === "End anyway"

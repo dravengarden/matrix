@@ -2,6 +2,7 @@ import { UploadProgress } from "./uploadProgress.ts";
 import { isTruthy } from "./truth.ts";
 import { NEVER_READ, pressed, pressedAt } from "./pressed.ts";
 import { submitKey } from "./reviewSubmit.ts";
+import { startGap } from "./reload.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { pageEdit } from "./pageQueue.ts";
 import { editQueue } from "./queue.ts";
@@ -550,7 +551,20 @@ export class Matrix extends Controls {
       return;
     }
     confirmedReview?.();
-    return confirmPrompt;
+    if (already || confirmedReview != null) return confirmPrompt;
+    return async () => {
+      await confirmPrompt();
+      await this.#startWith(session);
+    };
+  }
+  /** A message only joins the queue of a session whose start failed. The
+   *  person who sends one wants it to run, so it starts the session as Reload
+   *  does. Nothing of that queue was ever sent. */
+  async #startWith(session: string): Promise<void> {
+    const row = this.actions.row(session);
+    if (row === undefined || !this.reloadEnabled || row.paused === true || startGap(row) !== "failed") return;
+    const result = await this.manage(session, { kind: "resume" });
+    if (result.state !== "done") this.error(session, result.reason ?? "The session did not start. Reload it.");
   }
   async submitReview(message: Json): Promise<boolean> {
     const session = message["session_id"];

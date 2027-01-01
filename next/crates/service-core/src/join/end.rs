@@ -76,6 +76,7 @@ fn target(
                     && v.binding.worker.is_none()
                     && r.request.action == Action::Start
                     && matches!(r.outcome, a::Outcome::Unknown(_)))
+                || super::anyway::late_worker(tx, &v)?.as_deref() == Some(id)
                 || (active && v.turn.as_deref() == Some(id))
                 || (!v.exited
                     && !v.worker_fault
