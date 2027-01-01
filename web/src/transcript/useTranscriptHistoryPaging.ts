@@ -1,3 +1,4 @@
+import { idleHistoryReserve } from "../store/readAhead";
 import { createIncrementalRowObserver } from "./incrementalRowObserver";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type React from "react";
@@ -36,7 +37,6 @@ function useSessionPaging(sessionId: string): SessionPaging {
 }
 
 function useVisibleScrollbackBoundary(args: {
-  desktopNavigation: boolean;
   sessionId: string;
   itemsLength: number;
   mountedRowKeys: string;
@@ -99,10 +99,6 @@ function useVisibleScrollbackBoundary(args: {
         if (stick.current && el.querySelector("[data-transcript-recycled-spacer]")) return;
         const viewportRect = el.getBoundingClientRect();
         const boundaryRect = boundary.getBoundingClientRect();
-        // A full phone page of short exchanges already has a reading
-        // reserve. Let the first upward gesture start the next read.
-        if (!args.desktopNavigation && stick.current && itemsLength >= 10 &&
-            boundaryRect.bottom <= viewportRect.top - el.clientHeight / 2) return;
         if (
           shouldPrefetchVisibleScrollbackBoundary({
             managed: managesScrollHistoryRef.current,
@@ -114,9 +110,9 @@ function useVisibleScrollbackBoundary(args: {
               currentPaging.loadingOlder,
             reachedStart: currentPaging.reachedStart,
             beforeSeq: currentPaging.beforeSeq,
-            // Start before the quiet boundary enters the viewport. Use the
-            // measured band on mount as well as after each prefix arrives.
-            viewportTop: viewportRect.top - (refs.workingRef.current ? 0 : 3 * el.clientHeight),
+            // Fill visible space first. Only an upward reader needs the
+            // larger lead immediately. A stationary reader can wait for idle.
+            viewportTop: viewportRect.top - (stick.current || refs.workingRef.current ? 0 : 3 * el.clientHeight),
             viewportBottom: viewportRect.bottom,
             boundaryTop: boundaryRect.top,
             boundaryBottom: boundaryRect.bottom,
@@ -153,6 +149,24 @@ function useVisibleScrollbackBoundary(args: {
     scrollbackLoading,
     sessionId,
   ]);
+  useEffect(() => {
+    if (!itemsLength || !paging || paging.loadingOlder || paging.reachedStart || scrollbackLoading) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const reserve = () => {
+      const el = parentRef.current;
+      if (!el || !stick.current || !managesScrollHistoryRef.current || refs.workingRef.current ||
+          viewportRestoreActiveRef.current || el.querySelector("[data-transcript-recycled-spacer]")) return;
+      const band = el.querySelector<HTMLElement>("[data-transcript-scrollback-fill]");
+      if (!band) return;
+      const gap = el.getBoundingClientRect().top - band.getBoundingClientRect().bottom;
+      if (gap < 0 || gap >= 3 * el.clientHeight) return;
+      const screens = idleHistoryReserve(sessionId);
+      if (!screens) timer = setTimeout(reserve, 1500);
+      else if (gap < screens * el.clientHeight) void loadOlder(sessionId);
+    };
+    timer = setTimeout(reserve, 2000);
+    return () => clearTimeout(timer);
+  }, [sessionId, paging, itemsLength, scrollbackLoading, parentRef, stick, refs, viewportRestoreActiveRef, managesScrollHistoryRef]);
   useEffect(() => {
     return () => {
       if (visibleScrollbackBoundaryRafRef.current !== 0) {
@@ -498,7 +512,6 @@ export function useTranscriptHistoryPaging(input: UseTranscriptHistoryPagingInpu
     refs,
   });
   useVisibleScrollbackBoundary({
-    desktopNavigation,
     sessionId,
     itemsLength: items.length,
     mountedRowKeys: input.mountedRowKeys,

@@ -55,6 +55,7 @@ function clearReconnectWork(): void {
 export function abandonProductSocket(reason: AbandonReason): Promise<void> {
   rt.productSessionAbandoned = true;
   syncDatabase.stopAdmission();
+  prefetch.cancel();
   rt.productSessionPausedForAuth = false;
   if (reason === "dataset_changed") rt.datasetFenced = true;
   replicaTails.clear();

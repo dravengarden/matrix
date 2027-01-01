@@ -43,3 +43,10 @@ test("replicaTailConflicts detects a restarted transcript epoch", () => {
   // The fresh run ends before the cached one: seqs restarted.
   assert(replicaTailConflicts(cached, [chunk(1), chunk(2)]));
 });
+
+test("the device tail byte budget counts multibyte text", () => {
+  const event = chunk(1, "猫".repeat(100));
+  const bytes = new TextEncoder().encode(JSON.stringify(event)).length;
+  assertEquals(trimReplicaTail([event], { maxBytes: bytes - 1 }), []);
+  assertEquals(trimReplicaTail([event], { maxBytes: bytes }), [event]);
+});

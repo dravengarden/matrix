@@ -197,3 +197,15 @@ test("authoritative hydration freshness is bounded by generation, epoch, gap and
   }
   assertEquals(isFreshHydration(undefined, stamp), false);
 });
+
+test("idle read-ahead follows creation time and never walks beyond its window on restart", () => {
+  const sessions = Array.from({ length: 30 }, (_, i) => ({ ...session(String(i)), created_at_ms: i }));
+  const base = { activeId: "29", sessions, recent: ["29"], hydrated: new Set(["29"]), limit: 15, capacity: 16 };
+  const first = prefetchCandidates({ ...base, stored: new Set() });
+  assertEquals(first, Array.from({ length: 11 }, (_, i) => String(28 - i)));
+  assertEquals(prefetchCandidates({ ...base, stored: new Set(first) }), []);
+  assertEquals(prefetchCandidates({ ...base, stored: new Set(), recent: ["closed"],
+    sessions: [{ ...session("closed", "busy"), closing: true },
+      { ...session("trash", "busy"), trashed_at_ms: 1 },
+      { ...session("missing"), history_unavailable: "unavailable" }] }), []);
+});

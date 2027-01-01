@@ -118,9 +118,9 @@ export abstract class Conversation extends Following {
     return questionPages(request, typeof end === "number" ? end : undefined,
       (before) => this.#projected(source, before), signal);
   }
-  older(session: string, before: number): Promise<Json> {
+  older(session: string, before: number, cancel?: AbortSignal): Promise<Json> {
     const known = this.known(session);
-    const answer = this.#olderOnce(session, before).then((page) =>
+    const answer = this.#olderOnce(session, before, cancel).then((page) =>
       // Asked for, or even kept here, before the conversation was cleared.
       before <= known.cleared ? { events: [], next_before_seq: null, reached_start: true } : page);
     const goal = this.goal;
@@ -163,10 +163,10 @@ export abstract class Conversation extends Following {
     }
     return { events: parts.flat(), next_before_seq: reached ? null : from, reached_start: reached };
   }
-  #olderOnce(session: string, before: number): Promise<Json> {
+  #olderOnce(session: string, before: number, cancel?: AbortSignal): Promise<Json> {
     if (this.back?.session === session && this.back.before === before) return this.back.answer;
     const goal = this.goal?.session === session && this.goal.position < before ? this.goal : undefined;
-    const answer = goal != null ? this.#backTo(session, before, goal.position, goal.signal) : this.#older(session, before);
+    const answer = goal != null ? this.#backTo(session, before, goal.position, goal.signal) : this.#older(session, before, cancel);
     this.back = { session, before, answer };
     answer.catch(() => {
       if (this.back?.answer === answer) this.back = undefined;
@@ -176,26 +176,26 @@ export abstract class Conversation extends Following {
   /** Whoever scrolls back mostly goes on: each answer in a row holds twice as
    *  much as the one before, and its pages are asked for together. Each ends
    *  where the frames of the next one begin, so all are known at once. */
-  async #older(session: string, before: number): Promise<Json> {
+  async #older(session: string, before: number, cancel?: AbortSignal): Promise<Json> {
     const last = this.backwards;
     const goesOn = last?.session === session && last.before === before;
     const count = goesOn && !this.service.adaptive ? Math.min(last.pages * 2, 8) : 1;
     const start = performance.now();
-    this.ahead(session, before, count + 1);
+    this.ahead(session, before, count + 1, cancel);
     const events: Json[] = [];
     let from = before;
     let size = 0;
     for (let n = 0; ; ) {
-      const page = await this.#projected(session, from);
+      const page = await this.#projected(session, from, cancel);
       events.unshift(...page.rows);
       from = page.from;
       size += page.size;
       if (page.reached) return { events, next_before_seq: null, reached_start: true };
-      // The page waits six seconds for an answer.
+      // Bound batching even when the page allows more time on a weak line.
       if (++n >= count || size > 4 * 1024 * 1024 || performance.now() - start > 2500) break;
     }
     this.backwards = { session, before: from, pages: count };
-    this.ahead(session, from, Math.min(count * 2, 8));
+    this.ahead(session, from, Math.min(count * 2, 8), cancel);
     return { events, next_before_seq: from, reached_start: false };
   }
   // Only automatic lookups have a budget. A press or scroll can always continue.
@@ -209,8 +209,8 @@ export abstract class Conversation extends Following {
     left.pages -= pages.length;
     for (const page of pages) for (const event of page.events) left.bytes -= event.frame.length;
   }
-  async #projected(session: string, before?: number) {
-    const { pages, from, reached, projection } = await this.window(session, before);
+  async #projected(session: string, before?: number, cancel?: AbortSignal) {
+    const { pages, from, reached, projection } = await this.window(session, before, false, cancel);
     this.charge(session, pages);
     await this.noticeHistory(session, pages);
     const reviewer = this.known(session).record?.summary.review_model;

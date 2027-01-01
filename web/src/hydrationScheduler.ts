@@ -28,6 +28,8 @@ export function isFreshHydration(
 
 interface PrefetchSession {
   readonly id: string;
+  readonly created_at_ms?: number;
+  readonly history_unavailable?: string;
   readonly status: Status;
   readonly trashed_at_ms?: number;
   readonly closing?: boolean;
@@ -56,11 +58,15 @@ export interface PrefetchCandidateInput {
    * sessions without one are read last: on a slow line their first open would
    * otherwise wait for the whole tail. A stored one already opens at once. */
   readonly stored?: ReadonlySet<string>;
+  /** Also warm already-stored tails from the device, without a network read. */
+  readonly restoreStored?: boolean;
 }
 
 /** Sessions worth fetching now, in priority order, capped at `limit`. */
 export function prefetchCandidates(input: PrefetchCandidateInput): string[] {
-  const listed = new Set(input.sessions.map((session) => session.id));
+  const available = input.sessions.filter(row => row.trashed_at_ms === undefined && !row.closing &&
+    row.history_unavailable === undefined);
+  const listed = new Set(available.map((session) => session.id));
   const cached = new Set(input.recent);
   // The opened session keeps a slot even before its own bootstrap touches it.
   let free = input.capacity === undefined ? Infinity : input.capacity - cached.size -
@@ -83,16 +89,14 @@ export function prefetchCandidates(input: PrefetchCandidateInput): string[] {
     push(input.recent[index]!);
   }
   if (input.stored !== undefined) {
-    // Rows read earlier in this page are in `recent` or stored, so the count
-    // of cached ones bounds all rounds together.
-    let unread = UNREAD_AHEAD - cached.size;
-    for (const session of input.sessions) {
-      if (unread <= 0) break;
-      if (session.trashed_at_ms !== undefined || session.closing === true ||
-        session.parent_session_id !== undefined || input.stored.has(session.id)) continue;
-      const before = out.length;
-      push(session.id);
-      if (out.length > before) unread -= 1;
+    // The transport can list by id. Take a fixed window before removing
+    // stored tails, or each restart would copy another dozen sessions.
+    const newest = available.filter(row => row.parent_session_id === undefined)
+      .sort((a, b) => (b.created_at_ms ?? 0) - (a.created_at_ms ?? 0))
+      .slice(0, UNREAD_AHEAD);
+    for (const row of newest) {
+      if (cached.size + out.length >= UNREAD_AHEAD) break;
+      if (input.restoreStored || !input.stored.has(row.id)) push(row.id);
     }
   }
   return out.slice(0, Math.max(0, input.limit));

@@ -1,4 +1,4 @@
-import type { SyncHandle } from "./types";
+import type { SyncHandle, TranscriptSource } from "./types";
 import type { Inbound } from "../protocol";
 import { ForegroundProbe } from "../connectionRecovery.ts";
 import { createCurrentTurnRegistry } from "../currentTurnDelivery";
@@ -148,6 +148,10 @@ export const seededCreatedLineage = new Map<
   string,
   { continued_from?: string | undefined; forked_from?: string | undefined; seededAt: number }
 >();
+
+// A speculative snapshot has no active session follow. Keep its provenance
+// until the reader opens it, without retaining anything after eviction.
+export const readAheadSources = new WeakSet<TranscriptSource>();
 
 export const recentHydrations = new Map<string, HydrationStamp>();
 
@@ -475,7 +479,7 @@ export const closingDeletes = new Set<string>();
 
 export const snapshotGapFills = new Map<string, number>();
 
-export const inFlightLoadOlder = new Map<string, { epoch: number; promise: Promise<boolean> }>();
+export const inFlightLoadOlder = new Map<string, { epoch: number; controller: AbortController; promise: Promise<boolean> }>();
 
 export const completeQuestionPages = new Map<string, Set<string>>();
 
