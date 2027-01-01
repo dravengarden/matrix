@@ -37,6 +37,10 @@ struct Durable {
     paused: bool,
     enrolled: bool,
     used: BTreeSet<String>,
+    /// Given at the first ask only, as when another task holds it later.
+    carrier: Option<machine_wire::TraceCarrier>,
+    /// Every question of a worker is over. Counts how often that was asked.
+    over: Option<usize>,
 }
 
 #[derive(Clone)]

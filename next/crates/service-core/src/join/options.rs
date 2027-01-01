@@ -528,6 +528,15 @@ fn unlisted(provider: &str, option: &Value, value: &Value) -> bool {
         && !modes::offers(option, value)
 }
 pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<OptionWait>> {
+    unconfirmed(tx, v, true)
+}
+/// For a prompt that was claimed with confirmed options. The link proves that
+/// the worker reported no other ones since, so events which are not applied
+/// yet do not matter. What a person changed since does.
+pub(super) fn changed(tx: &Transaction<'_>, v: &View) -> Result<Option<OptionWait>> {
+    unconfirmed(tx, v, false)
+}
+fn unconfirmed(tx: &Transaction<'_>, v: &View, applied: bool) -> Result<Option<OptionWait>> {
     let s = &v.binding.launch.session_id;
     let mut options = desired(tx, s, false, ALL)?;
     // ImageV1 enforces read-only at launch and rejects mode changes. Its
@@ -554,7 +563,8 @@ pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<OptionWai
     }
     let worker = v.binding.worker.as_deref().context("no worker")?;
     let position = transcript::Stream::new(s, worker)?.position(tx)?;
-    let caught_up = position.through == position.observed && position.through == v.position;
+    let caught_up =
+        !applied || (position.through == position.observed && position.through == v.position);
     let latest = tx
         .query_row(LATEST, (s, worker), |r| {
             Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?))

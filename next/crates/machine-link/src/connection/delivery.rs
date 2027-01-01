@@ -21,8 +21,15 @@ struct Write<L: Ledger> {
     admission: account_authority::Attempt,
     timeout: Duration,
     frame: String,
-    options: Option<serde_json::Value>,
+    first: First,
     conn: Connection,
+}
+
+/// What a prompt was prepared with. Each later look compares with it.
+struct First {
+    worker: Option<u64>,
+    options: Option<serde_json::Value>,
+    found: wire::Found,
 }
 
 struct Writer<'a, L: Ledger> {
@@ -60,7 +67,7 @@ impl<L: Ledger> Stream for Writer<'_, L> {
         if !self.started && !disconnected && i.floor(self.floor).is_err() {
             i.changed = true;
         }
-        if !self.started && (disconnected || i.changed) {
+        if !self.started && (disconnected || i.changed || i.moved) {
             drop(waiter);
             cx.waker().wake_by_ref();
             return Poll::Pending;
@@ -158,14 +165,13 @@ impl<L: Ledger> Link<L> {
             admission,
             timeout,
             frame,
-            options,
+            first,
             conn,
         } = match pending {
             Ok(Ok(write)) => *write,
             Ok(Err(done)) => return done,
             Err(_) => return unknown(),
         };
-        let worker = admission.worker;
         let mut writer = Writer {
             execution,
             link: self,
@@ -192,7 +198,7 @@ impl<L: Ledger> Link<L> {
                         timeout,
                         lease.send(&mut writer, frame.as_bytes(), || {
                             if self.0.inner.try_lock().is_ok_and(|mut i| {
-                                i.look_again(&req, &frame, worker, options.as_ref());
+                                i.look_again(&req, &frame, &first);
                                 i.connection != conn
                                     || i.pending.is_none()
                                     || i.phase != Phase::Online
@@ -274,30 +280,21 @@ impl<L: Ledger> Inner<L> {
         Ok(())
     }
     /// A frame of the worker came between the claim of a prompt and its first
-    /// byte. It refuses the prompt only if the prompt would not be prepared as
-    /// the same frame now: same worker, still idle, same options. An attempt
-    /// is admitted once, so a refusal hands the text back to a person.
-    fn look_again(
-        &mut self,
-        req: &Request,
-        frame: &str,
-        ready: Option<u64>,
-        options: Option<&serde_json::Value>,
-    ) {
-        if std::mem::take(&mut self.moved) && matches!(req.action, Action::Prompt(_)) {
-            let same = self.same(req, frame, ready, options);
-            self.changed = !same.unwrap_or(false);
+    /// byte. It refuses the prompt only if the prompt would not be claimed and
+    /// prepared as the same frame now. An attempt is admitted once, so a
+    /// refusal hands the text back to a person. There is at most one look for
+    /// each frame that arrived, and none after the write limit.
+    fn look_again(&mut self, req: &Request, frame: &str, first: &First) {
+        if std::mem::take(&mut self.moved)
+            && !(matches!(req.action, Action::Prompt(_))
+                && self.same(req, frame, first).unwrap_or(false))
+        {
+            self.changed = true;
         }
     }
-    fn same(
-        &self,
-        req: &Request,
-        frame: &str,
-        ready: Option<u64>,
-        options: Option<&serde_json::Value>,
-    ) -> Result<bool, Error> {
+    fn same(&self, req: &Request, frame: &str, first: &First) -> Result<bool, Error> {
         let session = &req.attempt.session;
-        let Some(v) = self.ledger.view(session)? else {
+        let Some(v) = self.ledger.unsent(req)? else {
             return Ok(false);
         };
         let worker = self.workers.get(session);
@@ -306,9 +303,9 @@ impl<L: Ledger> Inner<L> {
             && !v.held
             && !v.worker_fault
             && !v.unreachable
-            && v.ready == ready
-            && worker.and_then(|w| w.config_options.as_ref()) == options
-            && wire::command(&self.ledger, req, &v, worker).as_deref() == Ok(frame))
+            && v.ready == first.worker
+            && worker.and_then(|w| w.config_options.as_ref()) == first.options.as_ref()
+            && wire::command(&self.ledger, req, &v, worker, &first.found).as_deref() == Ok(frame))
     }
     fn refused(&mut self, a: &Attempt, why: &account_authority::Refusal) -> Result<Outcome, Error> {
         let outcome = not_written(&a.attempt_id);
@@ -333,6 +330,7 @@ impl<L: Ledger> Inner<L> {
                             &req,
                             &v,
                             self.workers.get(&req.attempt.session),
+                            &wire::Found::default(),
                         )
                         .as_ref()
                             == Ok(&expected)
@@ -441,8 +439,12 @@ impl<L: Ledger> Inner<L> {
         } else {
             &stream
         };
-        let Ok(frame) = wire::command(&self.ledger, req, wire_view, self.workers.get(session))
-        else {
+        let worker = self.workers.get(session);
+        let mut found = wire::Found::default();
+        if kind == Some(Kind::Turn) {
+            found.trace = self.ledger.prompt_trace(&stream.binding, id);
+        }
+        let Ok(frame) = wire::command(&self.ledger, req, wire_view, worker, &found) else {
             return Ok(Err(not_written("waiting-worker")));
         };
         if self.pending.is_some() {
@@ -546,6 +548,13 @@ impl<L: Ledger> Inner<L> {
             }
             return Ok(Err(unknown()));
         };
+        let worker = self.workers.get(session);
+        found.ended = worker.map(|w| w.pending_permissions.clone());
+        let first = First {
+            worker: attempt.worker,
+            options: worker.and_then(|w| w.config_options.clone()),
+            found,
+        };
         self.pending = Some(session.clone());
         self.changed = false;
         self.moved = false;
@@ -558,7 +567,7 @@ impl<L: Ledger> Inner<L> {
             admission: attempt,
             timeout: Duration::from_millis(write_ms),
             frame,
-            options: (self.workers.get(session)).and_then(|w| w.config_options.clone()),
+            first,
             conn: self.connection,
         })))
     }

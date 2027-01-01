@@ -131,7 +131,7 @@ impl Lab {
             .unwrap()
             .map_or(0, |t| t.expected_rev + 1);
         let turn:a::Turn=serde_json::from_value(json!({"actor":ACTOR,"expected_rev":revision,"source_pos":revision+1,"input_id":input_id,
- "proposal":{"state":"v","log":[],"messages":[],"timers":[],"effects":[{"effect_id":id,"kind":kind,"class":class,"payload":payload.to_string()}]}})).unwrap();
+ "proposal":{"state":"{}","log":[],"messages":[],"timers":[],"effects":[{"effect_id":id,"kind":kind,"class":class,"payload":payload.to_string()}]}})).unwrap();
         db.accept(
             ACTOR,
             &input_id,
@@ -325,6 +325,157 @@ fn t1_reopen_reports_committed_end() {
     let b = lab.effect("b", Action::Prompt("u".into()));
     unknown(run(next.write(&b, "u")));
     assert_eq!(peer.commands().len(), 2);
+}
+/// What arrives between the claim and the first byte decides whether the
+/// prompt leaves. Never is it refused and sent, or sent after an outcome.
+#[test]
+#[ignore = "staged Pack"]
+fn what_arrives_before_the_first_byte_decides() {
+    let status = |s: &str| json!({"event":"status","state":s});
+    let update = |u: Value| json!({"event":"update","update":u});
+    let snapshot = |change: &dyn Fn(&mut Value)| {
+        let mut w = worker(0);
+        change(&mut w);
+        frame(json!({"type":"snapshot","worker":w}))
+    };
+    let options = json!([{"id":"model","currentValue":"m"}]);
+    let question = json!({"event":"permission_request","request_id":"q","tool_call":{"title":"x"},
+        "options":[{"optionId":"yes","name":"yes","kind":"allow_once"}]});
+    let unhanded = frame(
+        json!({"type":"command_ack","session_id":SESSION,"command_id":"a","accepted":false,
+        "reason":"unhanded: Machine is busy; retry shortly"}),
+    );
+    let usage = json!({"event":"context_usage","used":1,"size":2});
+    for (name, sent, raws) in [
+        // It only reports its state.
+        ("status", true, vec![event(1, status("running"))]),
+        (
+            "thread",
+            true,
+            vec![event(
+                1,
+                json!({"event":"agent_session_id","agent_session_id":"t"}),
+            )],
+        ),
+        ("usage", true, vec![event(1, usage.clone())]),
+        (
+            "error",
+            true,
+            vec![event(1, json!({"event":"error","message":"boom"}))],
+        ),
+        ("equal snapshot", true, vec![snap("w", 1, "running")]),
+        (
+            "background",
+            true,
+            vec![event(
+                1,
+                update(json!({"sessionUpdate":"cowboy_background_tasks","count":1})),
+            )],
+        ),
+        (
+            "cycle",
+            true,
+            vec![event(
+                1,
+                update(json!({"sessionUpdate":"cowboy_native_cycle","cycleId":"c"})),
+            )],
+        ),
+        (
+            "answered question",
+            true,
+            vec![
+                event(1, question.clone()),
+                event(2, json!({"event":"permission_resolved","request_id":"q"})),
+            ],
+        ),
+        ("late end", true, vec![ended(1, "old")]),
+        // It is not ready for a prompt any more.
+        ("busy", false, vec![event(1, status("busy"))]),
+        ("draining", false, vec![event(1, status("draining"))]),
+        ("exited", false, vec![event(1, status("exited"))]),
+        ("question", false, vec![event(1, question)]),
+        (
+            "options",
+            false,
+            vec![event(
+                1,
+                json!({"event":"config_options","options":options.clone()}),
+            )],
+        ),
+        (
+            "options in a snapshot",
+            false,
+            vec![snapshot(&|w| w["config_options"] = options.clone())],
+        ),
+        (
+            "another worker",
+            false,
+            vec![snapshot(&|w| w["worker_epoch"] = json!("w2"))],
+        ),
+        // The session waits for a review.
+        (
+            "foreign refusal",
+            false,
+            vec![event(
+                1,
+                json!({"event":"command_rejected","command_id":"nobody","message":"x"}),
+            )],
+        ),
+        (
+            "own turn that ended",
+            false,
+            vec![started(1, "own"), ended(2, "own")],
+        ),
+        // This very attempt has an outcome.
+        (
+            "undelivered",
+            false,
+            vec![event(
+                1,
+                json!({"event":"undelivered_prompt","command_id":"a","content":[],"error":"e"}),
+            )],
+        ),
+        ("its own turn", false, vec![started(1, "a"), ended(2, "a")]),
+        (
+            "refused before it was sent",
+            false,
+            vec![unhanded, event(1, usage.clone())],
+        ),
+        // Something is missing. It may be any of the above.
+        ("gap", false, vec![event(3, usage)]),
+    ] {
+        let (lab, link) = setup(true);
+        let peer = lab.peer();
+        let c = open(&link, &peer, "first", vec![worker(0)]);
+        let a = lab.effect("a", Action::Prompt("t".into()));
+        peer.stall_after(0);
+        let out = run(async {
+            let mut write = std::pin::pin!(link.write(&a, "t"));
+            std::future::poll_fn(|cx| {
+                assert!(write.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            for raw in &raws {
+                // Some of these end the line of this session.
+                let _ = peer.deliver(&link, c, raw, 3);
+            }
+            peer.resume();
+            write.await
+        });
+        let prompts = peer.commands();
+        let prompts = prompts.iter().filter(|c| c["command"] == "prompt").count();
+        assert_eq!(prompts, usize::from(sent), "{name}: {out:?}");
+        match lab.receipt("a") {
+            None => assert!(sent, "{name}: {out:?}"),
+            // The worker told of this turn itself, and that stays.
+            Some(Outcome::Written(_)) => assert_eq!(name, "its own turn"),
+            found => assert!(
+                !sent && matches!(found, Some(Outcome::NotWritten(_))),
+                "{name}: {found:?}"
+            ),
+        }
+    }
 }
 #[test]
 #[ignore = "staged Pack"]
