@@ -16,6 +16,11 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The End that a Resume writes for a dead worker.
+pub(super) fn end_of_dead(epoch: u64) -> String {
+    format!("dead:{epoch}")
+}
+
 /// Neither a missing worker nor one whose identity is in doubt.
 pub(super) fn dead(v: &View) -> bool {
     v.crashed && !v.exited && !v.unreachable && !v.worker_fault && v.binding.worker.is_some()
@@ -290,7 +295,7 @@ impl Joined {
         else {
             return Ok(false);
         };
-        let operation = format!("dead:{}", v.binding.epoch);
+        let operation = end_of_dead(v.binding.epoch);
         let q = EndWorker {
             tag: EndWorkerTag::EndWorker,
             operation: operation.clone(),

@@ -213,6 +213,9 @@ async fn application(
     } else {
         Router::new()
     };
+    if cfg.cache_renewal && !db.needs_review() {
+        tokio::spawn(service.clone().read_conversations(stop.clone()));
+    }
     let hosts = auth.clone();
     let mut browser_end = Router::new();
     if cfg.settings_sign_out_all && !db.needs_review() {

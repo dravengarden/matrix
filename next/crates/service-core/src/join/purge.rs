@@ -171,6 +171,8 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_cache_boundaries", SESSION),
     ("service_cache_choices", SESSION),
     ("service_cache_decisions", SESSION),
+    ("service_cache_facts", SESSION),
+    ("service_cache_turns", SESSION),
     ("service_closed_questions", SESSION),
     ("service_colocated", SESSION),
     ("service_creation_titles", SESSION),

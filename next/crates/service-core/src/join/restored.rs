@@ -172,6 +172,8 @@ const QUIET: &[(&str, &[&str])] = &[
             // Only the write of a start adds a boundary.
             "service_cache_boundaries",
             "service_cache_decisions",
+            "service_cache_facts",
+            "service_cache_turns",
             "service_retired",
             "service_trash",
             "service_trash_children",

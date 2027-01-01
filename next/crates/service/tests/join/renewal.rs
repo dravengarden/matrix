@@ -21,7 +21,9 @@ fn usage(used: u64) -> Value {
 /// One finished turn with an answer: worker "w", sequence 6, thread "thread".
 async fn rested(provider: &str, used: u64) -> Result<Lab> {
     let mut l = lab_of(provider, 3_600_000, false, true, false, |cfg| {
-        cfg["cache_renewal"] = json!(true);
+        for flag in ["cache_renewal", "steer", "delivery_steer"] {
+            cfg[flag] = json!(true);
+        }
         cfg["agent_calls"] = json!({"mode":"tasks"});
     })
     .await?;
@@ -50,8 +52,10 @@ async fn until(l: &Lab, sql: &str) -> Result<()> {
 }
 /// Everything so far happened that much earlier. The service is down.
 fn earlier(l: &Lab, ms: u64) -> Result<()> {
-    rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?
-        .execute("UPDATE service_frames SET changed=changed-?", [ms])?;
+    let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
+    db.execute("UPDATE service_frames SET changed=changed-?", [ms])?;
+    // What was kept of the old times is read again.
+    db.execute_batch("DELETE FROM service_cache_facts; DELETE FROM service_cache_turns;")?;
     Ok(())
 }
 async fn later(l: &mut Lab, ms: u64, workers: Vec<Value>) -> Result<()> {
@@ -222,16 +226,21 @@ async fn an_expired_cache_starts_a_fresh_conversation() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn a_renewal_survives_a_kill_at_each_step() -> Result<()> {
-    for kill in 0..3 {
-        renews("codex", 4, kill)
-            .await
-            .context(format!("kill {kill}"))?;
+    for (provider, hours) in [("codex", 4), ("antigravity", 1)] {
+        for kill in 0..3 {
+            renews(provider, hours, kill)
+                .await
+                .context(format!("{provider} kill {kill}"))?;
+        }
     }
     Ok(())
 }
 
 /// One prompt after a long rest. Returns what the worker got.
 async fn after_rest(l: &mut Lab, ms: u64, ask: &Value) -> Result<(Value, String)> {
+    after_rest_at(l, 6, ms, ask).await
+}
+async fn after_rest_at(l: &mut Lab, seq: u64, ms: u64, ask: &Value) -> Result<(Value, String)> {
     l.host.child.kill().await?;
     earlier(l, ms)?;
     // The worker ended by itself, for lack of use.
@@ -239,8 +248,8 @@ async fn after_rest(l: &mut Lab, ms: u64, ask: &Value) -> Result<(Value, String)
     settings["idle_hibernate_ms"] = json!(50);
     fs::write(&l.cfg, settings.to_string())?;
     l.host = Process::start(&l.cfg).await?;
-    l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 6)]).await?;
-    sleeps(l, 6).await?;
+    l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, seq)]).await?;
+    sleeps(l, seq).await?;
     soon(&l.host, ask).await?;
     let start = workers::next(&mut l.ws, "ensure_session").await?;
     let prompt = workers::ready(&mut l.ws, &start, "w2").await?;
@@ -521,5 +530,277 @@ async fn a_prompt_in_doubt_is_not_sent_again() -> Result<()> {
     quiet(&mut l.ws).await?;
     assert_eq!(markers(&page(&l).await?), 1);
     assert_eq!(decisions(&l)?, ["renewed"]);
+    l.host.stop().await
+}
+
+/// What a person added to a running turn is often the last thing they wanted.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn the_digest_quotes_what_was_added_to_a_turn() -> Result<()> {
+    let mut l = rested("codex", 90_000).await?;
+    soon(&l.host, &more("second")).await?;
+    let prompt = workers::next(&mut l.ws, "prompt").await?;
+    begins(&mut l.ws, "w", 7, &prompt).await?;
+    pausing::running(&l, "second").await?;
+    soon(&l.host, &json!({"tag":"steer","operation":"add","session":"n-a","prompt":"second","text":"only the small one"})).await?;
+    let steer = workers::next(&mut l.ws, "steer").await?;
+    say(&mut l.ws, "w", 8, json!({"event":"update","update":{"sessionUpdate":"cowboy_steering_result","cmid":steer["cmid"],"outcome":"injected"}})).await?;
+    say(&mut l.ws, "w", 9, usage(91_000)).await?;
+    ends(&mut l.ws, "w", 10, &prompt).await?;
+    until(&l, "SELECT count(*)=2 FROM service_end WHERE session='n-a'").await?;
+    until(
+        &l,
+        "SELECT state='taken' FROM service_steers WHERE operation='add'",
+    )
+    .await?;
+    let (thread, sent) = after_rest_at(&mut l, 10, 9 * HOUR, &more("third")).await?;
+    assert_eq!(thread, Value::Null);
+    let (asked, added) = (sent.find("second"), sent.find("only the small one"));
+    assert!(asked.is_some() && asked < added, "{sent}");
+    l.host.stop().await
+}
+
+/// The worker is gone without being asked, and the person presses Resume
+/// after a long rest. Only a clean end is followed by a fresh conversation.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn resuming_after_the_end_of_the_worker() -> Result<()> {
+    for (state, renewed) in [("exited", true), ("crashed", false)] {
+        let mut l = rested("codex", 90_000).await?;
+        let status = json!({"event":"status","state":state,"detail":"gone"});
+        say(&mut l.ws, "w", 7, status).await?;
+        let mut gone = worker(&l.start, 7);
+        gone["state"] = json!(state);
+        send(&mut l.ws, json!({"type":"snapshot","worker":gone.clone()})).await?;
+        until(
+            &l,
+            "SELECT count(*)=7 FROM service_frames WHERE session='n-a'",
+        )
+        .await?;
+        later(&mut l, 9 * HOUR, vec![gone.clone()]).await?;
+        soon(&l.host, &more("second")).await?;
+        quiet(&mut l.ws).await?;
+        let resume = json!({"tag":"resume","session":"n-a","operation":"again"});
+        soon(&l.host, &resume).await.context(state)?;
+        if !renewed {
+            workers::next(&mut l.ws, "drain_crashed_worker").await?;
+            let drained = slept(&l.start, 7);
+            send(&mut l.ws, json!({"type":"snapshot","worker":drained})).await?;
+        }
+        let start = workers::next(&mut l.ws, "ensure_session")
+            .await
+            .context(state)?;
+        let thread = &start["session"]["agent_session_id"];
+        let sent = text(&workers::ready(&mut l.ws, &start, "w2").await?);
+        let (kept, outcome) = if renewed {
+            assert!(sent.contains("Context renewed") && sent.ends_with("\n\nsecond"));
+            (Value::Null, "renewed")
+        } else {
+            assert_eq!(sent, "second");
+            (json!("thread"), "interrupted")
+        };
+        assert_eq!((thread, decisions(&l)?), (&kept, vec![outcome.to_owned()]));
+        quiet(&mut l.ws).await?;
+        l.host.stop().await?;
+    }
+    Ok(())
+}
+
+/// The start of the fresh conversation never arrived. The prompt is held,
+/// and the next start carries the same words once.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_held_start_resumes_in_the_fresh_conversation() -> Result<()> {
+    for (provider, hours) in [("codex", 4), ("antigravity", 1)] {
+        let mut l = rested(provider, 90_000).await?;
+        // The line stays up for more than a minute.
+        let mut settings: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+        settings["account"]["policy"]["write_ms"] = json!(15_000);
+        settings["account"]["policy"]["lease_ms"] = json!(10_000);
+        fs::write(&l.cfg, settings.to_string())?;
+        let alive = vec![worker(&l.start, 6)];
+        later(&mut l, hours * HOUR, alive).await?;
+        sleeps(&mut l, 6).await?;
+        soon(&l.host, &more("second")).await?;
+        let lost = workers::next(&mut l.ws, "ensure_session").await?;
+        assert_eq!(lost["session"]["agent_session_id"], Value::Null);
+        let gone = vec![slept(&l.start, 6)];
+        again(&mut l, true, gone).await?;
+        quiet(&mut l.ws).await?;
+        let items = history(&l.host, "n-a").await?;
+        assert_eq!(items["items"][1]["state"]["tag"], "held", "{items}");
+        assert_eq!(markers(&page(&l).await?), 1);
+        // After a quiet minute without that worker the start is settled.
+        timeout(Duration::from_secs(100), async {
+            while history(&l.host, "n-a").await?["summary"]["start"]["tag"] == "unknown" {
+                let beat = json!({"type":"heartbeat","sent_at_ms":1}).to_string();
+                l.ws.send(Message::Text(beat.into())).await?;
+                quiet(&mut l.ws).await?;
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+        soon(
+            &l.host,
+            &json!({"tag":"resume","session":"n-a","operation":"again"}),
+        )
+        .await?;
+        let start = match workers::next(&mut l.ws, "ensure_session").await {
+            Ok(start) => start,
+            Err(e) => anyhow::bail!("{e:#} {items} {}", history(&l.host, "n-a").await?),
+        };
+        assert_eq!(start["session"]["agent_session_id"], Value::Null);
+        let sent = text(&workers::ready(&mut l.ws, &start, "w3").await?);
+        assert_eq!(sent.matches("Context renewed").count(), 1, "{sent}");
+        assert!(sent.contains("the first answer") && sent.ends_with("\n\nsecond"));
+        quiet(&mut l.ws).await?;
+        assert_eq!(markers(&page(&l).await?), 1);
+        l.host.stop().await?;
+    }
+    Ok(())
+}
+
+/// Reading a long conversation is never one long read, and no write waits
+/// for it. What was not read in yet decides nothing.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_long_conversation_holds_up_no_write() -> Result<()> {
+    const TURNS: u64 = 2_000;
+    const FRAMES: u64 = 150;
+    let mut l = rested("codex", 90_000).await?;
+    l.host.child.kill().await?;
+    {
+        let mut db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
+        // Old turns of an earlier worker stand before the one that there is.
+        db.execute_batch("PRAGMA foreign_keys=OFF;")?;
+        let tx = db.transaction()?;
+        let all = TURNS * FRAMES;
+        tx.execute(
+            "UPDATE service_frames SET position=position+? WHERE session='n-a'",
+            [all * 2],
+        )?;
+        tx.execute(
+            "UPDATE service_frames SET position=position-? WHERE session='n-a'",
+            [all],
+        )?;
+        tx.execute_batch("INSERT INTO transcript_heads SELECT session,'old',0,0,0,0 FROM transcript_heads WHERE session='n-a' LIMIT 1;")?;
+        {
+            let who: Vec<u8> = tx.query_row(
+                "SELECT principal FROM service_ops WHERE session='n-a' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )?;
+            let mut event = tx.prepare("INSERT INTO transcript_events VALUES('n-a','old',?,?)")?;
+            let mut row =
+                tx.prepare("INSERT INTO service_frames VALUES('n-a',?1,'old',?1,?2,?3)")?;
+            for n in 0..TURNS {
+                let id = format!("old-{n}");
+                for k in 1..=FRAMES {
+                    let at = n * FRAMES + k;
+                    let (body, kind) = match k {
+                        1 => (json!({"event":"turn_started","turn_id":id}), None),
+                        FRAMES => (
+                            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn",
+                            "usage":{"input_tokens":100,"output_tokens":10,"cached_input_tokens":90}}),
+                            None,
+                        ),
+                        2 => (usage(90_000), Some("context_usage")),
+                        _ => (words(&"word ".repeat(60)), None),
+                    };
+                    let frame = json!({"type":"runtime","frame":{"type":"worker_event","session_id":"n-a","worker_epoch":"old","runtime_seq":at,"event":body}});
+                    event.execute((at, frame.to_string()))?;
+                    row.execute((at, 1_700_000_000_000 + at, kind))?;
+                }
+                tx.execute(
+                    "INSERT INTO service_begin VALUES(?,'n-a','old',?)",
+                    (&id, n * FRAMES + 1),
+                )?;
+                tx.execute(
+                    "INSERT INTO service_end VALUES(?,'n-a','old',?)",
+                    (&id, (n + 1) * FRAMES),
+                )?;
+                tx.execute(
+                    "INSERT INTO service_ops VALUES('n-a',?,?,?)",
+                    (format!("command:{id}"), &who, &id),
+                )?;
+            }
+        }
+        tx.execute_batch("DELETE FROM service_cache_facts; DELETE FROM service_cache_turns;")?;
+        tx.commit()?;
+    }
+    l.host = Process::start(&l.cfg).await?;
+    l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 6)]).await?;
+    let first = cache(&l).await?;
+    assert_eq!(
+        first["metrics"]["coverage"]["backfill_complete"], false,
+        "{}",
+        first["metrics"]["coverage"]
+    );
+    // One write after the other, alone and while the page is asked for
+    // without a pause. Until it is read in, each look takes in a part.
+    let write = async |n: u64| {
+        let edit = json!({"operation":format!("e{n}"),"expected_revision":n,"changes":{"enabled":n % 2 == 1}});
+        let at = std::time::Instant::now();
+        let (status, saved) = put(&l, "/v1/settings/cache", edit).await?;
+        ensure!(status == 200, "{status} {saved}");
+        anyhow::Ok(at.elapsed().as_millis())
+    };
+    let done = std::cell::Cell::new(false);
+    let complete = std::cell::Cell::new(false);
+    let look = async || {
+        let mut shown = Vec::new();
+        while !done.get() {
+            let at = std::time::Instant::now();
+            let seen = cache(&l).await?;
+            shown.push(at.elapsed().as_millis());
+            if seen["metrics"]["coverage"]["backfill_complete"] == true {
+                complete.set(true);
+            }
+        }
+        anyhow::Ok(shown)
+    };
+    let writes = async {
+        let mut beside = Vec::new();
+        while !complete.get() || beside.len() < 100 {
+            beside.push(write(beside.len() as u64).await?);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            ensure!(beside.len() < 5_000, "never read in");
+        }
+        done.set(true);
+        anyhow::Ok(beside)
+    };
+    let (beside, one, two) = tokio::join!(writes, look(), look());
+    let (mut beside, mut shown) = (beside?, one?);
+    shown.extend(two?);
+    let n = beside.len() as u64;
+    let mut alone = Vec::new();
+    for k in n..n + 100 {
+        alone.push(write(k).await?);
+    }
+    for times in [&mut beside, &mut shown, &mut alone] {
+        times.sort_unstable();
+    }
+    let mid = |t: &[u128]| t[t.len() / 2];
+    println!(
+        "ms, middle/longest: write alone {}/{}, beside {}/{}, view {}/{} ({} looks)",
+        mid(&alone),
+        alone[alone.len() - 1],
+        mid(&beside),
+        beside[beside.len() - 1],
+        mid(&shown),
+        shown[shown.len() - 1],
+        shown.len()
+    );
+    let seen = cache(&l).await?;
+    assert_eq!(seen["metrics"]["totals"]["total_turns"], 1000, "{seen}");
+    assert_eq!(seen["metrics"]["totals"]["renewed_turns"], 0);
+    let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
+    let kept: (u64, u64) = db.query_row(
+        "SELECT (SELECT count(*) FROM service_cache_turns),through FROM service_cache_facts",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!(kept, (TURNS + 1, TURNS * FRAMES + 6));
+    assert!(mid(&beside) < mid(&alone) * 4 + 15, "{beside:?} {alone:?}");
     l.host.stop().await
 }

@@ -5,7 +5,7 @@ const json = { "content-type": "application/json" };
 const SETTINGS = "/v1/settings/cache";
 
 /** How warm the cache of a conversation is, and its switch. */
-export const cachePath = /^\/api\/sessions\/(n-[A-Za-z0-9_.:-]+)\/(cache-metrics|context-rollover)$/;
+export const cachePath: RegExp = /^\/api\/sessions\/(n-[A-Za-z0-9_.:-]+)\/(cache-metrics|context-rollover)$/;
 
 export async function sessionCache(req: Request, session: string, what: string, call: Call): Promise<Response> {
   const metrics = what === "cache-metrics";

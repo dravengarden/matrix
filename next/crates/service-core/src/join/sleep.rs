@@ -84,11 +84,16 @@ impl Joined {
             return;
         }
         let candidates = link.idle_workers();
-        self.runtime
-            .lock()
-            .unwrap()
-            .idle
-            .retain(|s, (w, _, _)| candidates.iter().any(|(id, worker)| id == s && w == worker));
+        {
+            let mut rt = self.runtime.lock().unwrap();
+            rt.idle.retain(|s, (w, _, _)| {
+                candidates.iter().any(|(id, worker)| id == s && w == worker)
+            });
+            rt.cache_look
+                .retain(|s, _| candidates.iter().any(|(id, _)| id == s));
+            rt.cache_due
+                .retain(|s| candidates.iter().any(|(id, _)| id == s));
+        }
         let owners = self.yielding(owners).unwrap_or_default();
         let mut pressure = !owners.is_empty();
         // The dispatcher ends no crashed worker as an idle one.
