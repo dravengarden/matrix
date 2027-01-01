@@ -203,7 +203,7 @@ class World:
         self.save()
 
     def save(self):
-        write(root / "config", self.config)
+        write(root / "service.json", self.config)
 
     def installed(self):
         """Machine state after the approved package and one old native login."""
@@ -283,7 +283,7 @@ class World:
         binary = binary or install / "bin/service"
         self.service = self.spawn("service", [
             "unshare", "--time", f"--boottime={self.ahead}", "--fork", "--kill-child", *USER,
-            binary, "--config", root / "config"])
+            binary, "--config", root / "service.json"])
         if wait:
             until(lambda: self.healthy(), 40, lambda: (root / "service.log").read_text()[-2000:])
 
@@ -348,7 +348,7 @@ class World:
         return [hold for hold in self.account()["holds"] if not hold["id"].startswith("earlier-")]
 
     def local(self, *args):
-        result = subprocess.run([*USER, str(install / "bin/service"), "account", str(root / "config"), *map(str, args)],
+        result = subprocess.run([*USER, str(install / "bin/service"), "account", str(root / "service.json"), *map(str, args)],
                                 env=ENV, capture_output=True, text=True)
         return result.returncode, result.stdout + result.stderr
 
@@ -580,7 +580,7 @@ def first(world):
     issue = until(lambda: world.issue("n-first"), 20, lambda: world.view("n-first"))
     assert issue["input_id"].startswith("unsent:"), issue
     done("T5 a waiting send stays unsent after a restart, although the hour has passed")
-    token = user(install / "bin/service", "credentials", root / "config", "issue", "session", "n-agent").strip()
+    token = user(install / "bin/service", "credentials", root / "service.json", "issue", "session", "n-agent").strip()
     world.refused("/v1/commands", world.command("reevaluate", "n-first", input_id=issue["input_id"]), token)
     world.refused("/v1/commands", world.command("create", "n-child", **NEW, first="x"), token)
     world.quiet(0, 2)
@@ -898,7 +898,7 @@ def back(world, count):
     world.quiet(count, 3)
     world.stop()
     previous = Path(paths["previous"]) / "bin/service"
-    result = subprocess.run([*USER, str(previous), "--config", str(root / "config")], env=ENV,
+    result = subprocess.run([*USER, str(previous), "--config", str(root / "service.json")], env=ENV,
                             capture_output=True, text=True, timeout=20)
     assert result.returncode and "configuration field" in result.stderr, result.stderr
     config = json.loads(json.dumps(world.config))
@@ -910,7 +910,7 @@ def back(world, count):
                   if line.split()[1] == "provider")
     config["provider_kinds"] = {digest: "codex"}
     config["plugins"][1].update(directory=str(share / "provider"), digest=digest)
-    write(root / "config", config)
+    write(root / "service.json", config)
     world.start(previous)
     assert world.items("n-first"), "history lost"
     world.quiet(count, 3)
@@ -948,12 +948,12 @@ def main():
     world.mode("normal")
     world.spawn("endpoint", [*USER, "/etc/guest-python", "/etc/local.py"])
     # A closed release refuses the very same configuration.
-    previous = subprocess.run([*USER, str(Path(paths["previous"]) / "bin/service"), "--config", str(root / "config")],
+    previous = subprocess.run([*USER, str(Path(paths["previous"]) / "bin/service"), "--config", str(root / "service.json")],
                               env=environment, capture_output=True, text=True, timeout=20)
     assert previous.returncode and "configuration field" in previous.stderr, previous.stderr
     done("an ordinary release refuses the configuration")
     placements(world)
-    user(install / "bin/service", "--init", root / "config")
+    user(install / "bin/service", "--init", root / "service.json")
     world.start()
     try:
         for name in ("worker", "code"):
