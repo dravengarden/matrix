@@ -12,6 +12,7 @@ import {
 } from "../crates/service/account/contract.generated.ts";
 import { accountActionForPerson } from "./settings.ts";
 import { limits, refreshWindows, emptyUsage, unread } from "./quota.ts";
+import { agentUse } from "./accountRights.ts";
 import { accounts } from "./accounts.ts";
 import { accountName, machineName } from "./names.ts";
 import { homes } from "./placements.ts";
@@ -362,7 +363,8 @@ async function providerDashboard(req:Request,path:string,raw:Json,dataset:Json,c
   }
   if (path === "/api/supply/overview" && req.method === "GET" && raw["settings_providers"] === true) {
     const filter = new URL(req.url).searchParams.get("provider_id");
-    return answer(supply((await providers()).filter(r => (r.provider === "codex" || r.provider === "antigravity") && ((filter == null || filter === "") || r.provider === filter)), (scope) => accountName(raw, scope)));
+    const choices = await agentUse(raw, call);
+    return answer(supply((await providers()).filter(r => (r.provider === "codex" || r.provider === "antigravity") && ((filter == null || filter === "") || r.provider === filter)), (scope) => accountName(raw, scope), (scope) => choices?.accounts.get(scope)?.use === "allow"));
   }
   if (raw["settings_usage"] !== true) return undefined;
   const match = /^\/api\/provider-accounts\/bound-([\w-]{1,48})\/(cache-metrics|identity-usage)$/.exec(path);

@@ -1,6 +1,6 @@
 //! Named sources for query cards. Only the service opens a transaction.
 use super::{Door, sessions};
-use crate::join::{profiles, skills};
+use crate::join::{agent_use, profiles, skills};
 type Result<T> = std::result::Result<T, &'static str>;
 pub const UNAVAILABLE: &str = "source_unavailable";
 pub struct Reader<'a> {
@@ -83,6 +83,9 @@ impl<'a> Reader<'a> {
     }
     pub fn profiles(&self) -> Result<Vec<profiles::Profile>> {
         self.read(|tx| profiles::list(tx, &self.owner))
+    }
+    pub fn agent_use(&self) -> Result<agent_use::Choices> {
+        self.read(|tx| agent_use::read(tx, &self.owner))
     }
     pub fn skill_revision(&self) -> Result<u64> {
         self.read(|tx| Ok(skills::read(tx, &self.owner)?.0))

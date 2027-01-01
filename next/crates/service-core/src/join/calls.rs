@@ -843,6 +843,9 @@ async fn invoke_as(
         .map_or_else(|| root.clone(), |scope| root.selected(scope))
         .select_account(&request)?;
     ensure!(account.is_none_or(|a| a == target.scope), "wrong account");
+    if matches!(request, Request::Create(_)) {
+        target.may_start(&Principal::Agent(parent.clone()))?;
+    }
     let fence = if cancel.is_none() {
         Some(
             root.db

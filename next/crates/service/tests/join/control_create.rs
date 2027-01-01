@@ -493,3 +493,108 @@ async fn blocked_delegate_reports_before_peer_and_follows_parent_to_trash() -> R
     ensure!(r.hist(&child).await?["summary"]["trashed_ms"].is_null());
     r.host.stop().await
 }
+
+const AGENT_USE: &str = "/v1/settings/agent-use";
+
+async fn agent_use(r: &Rig, edit: Option<Value>, headers: &str) -> Result<(u16, Value)> {
+    let method = if edit.is_some() { "PUT" } else { "GET" };
+    let body = edit.map(|v| v.to_string());
+    let (status, text) = r
+        .host
+        .request_method(method, NAME, AGENT_USE, body.as_deref(), headers)
+        .await?;
+    Ok((status, serde_json::from_str(&text).unwrap_or_default()))
+}
+
+/// The owner closes an account for agents. No session of an agent starts there
+/// any more, also after a restart, while the owner still starts one.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn an_account_can_be_closed_for_sessions_of_agents() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        open(v);
+        for flag in ["settings_agents", "settings_providers"] {
+            v[flag] = json!(true);
+        }
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(6);
+    })
+    .await?;
+    r.finish(TARGET, "EndTurn").await?;
+    let me = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (status, first) = agent_use(&r, None, &me).await?;
+    assert_eq!((status, &first["revision"]), (200, &json!(0)), "{first}");
+    let account = first["accounts"]
+        .as_object()
+        .and_then(|all| all.keys().next())
+        .context("no account")?
+        .clone();
+    assert_eq!(
+        first["accounts"][&account],
+        json!({"use":"allow","closed":false})
+    );
+    let edit = |operation: &str, revision: u64, value: &str| json!({"operation":operation,"expected_revision":revision,"account":account,"value":value});
+
+    // Only a person in a browser chooses, and only for an account that exists.
+    let token = admin(&r.cfg, "issue", "host", "fixture").await?;
+    let bearer = format!("Authorization: Bearer {token}\r\n");
+    for headers in [bearer.as_str(), ""] {
+        let (status, _) = agent_use(&r, Some(edit("close", 0, "deny")), headers).await?;
+        assert!(matches!(status, 401 | 403), "{status}");
+    }
+    let mut unknown = edit("close", 0, "deny");
+    unknown["account"] = json!("nobody");
+    assert_eq!(agent_use(&r, Some(unknown), &me).await?.0, 422);
+    for _ in 0..2 {
+        let (status, now) = agent_use(&r, Some(edit("close", 0, "deny")), &me).await?;
+        assert_eq!((status, &now["revision"]), (200, &json!(1)), "{now}");
+        assert_eq!(now["accounts"][&account]["use"], "deny");
+    }
+    let (status, late) = agent_use(&r, Some(edit("other", 0, "allow")), &me).await?;
+    assert_eq!(status, 409);
+    assert_eq!(late["error"]["code"], "revision_conflict");
+
+    let refused = "agent_initiated_use_denied";
+    for round in ["now", "later"] {
+        let no = r
+            .apply(&format!("make-{round}"), make(job("no"), json!({})))
+            .await?;
+        assert_eq!(no["error"]["code"], refused, "{no}");
+        let call = json!({"provider":"codex","title":"t","purpose":"task","text":"no"});
+        let no = r
+            .ask("n-a", &format!("call-{round}"), "calls.start", call)
+            .await?;
+        assert_eq!(no["error"]["code"], refused, "{no}");
+        r.pump(300).await?;
+        ensure!(r.launched().len() == 2 && !r.prompts.iter().any(|p| p.1 == "no"));
+        if round == "now" {
+            r.restart_closed().await?;
+        }
+    }
+    // The choice is not about the owner.
+    r.person(create("n-mine")).await?;
+    r.until("the owner could not start one", |r| {
+        !r.texts("n-mine").is_empty()
+    })
+    .await?;
+    r.finish("n-mine", "EndTurn").await?;
+
+    assert_eq!(
+        agent_use(&r, Some(edit("open", 1, "allow")), &me).await?.0,
+        200
+    );
+    let sent = r.apply("make-3", make(job("do it"), json!({}))).await?;
+    let child = born(&sent)?;
+    r.until("the session did not start", |r| !r.texts(&child).is_empty())
+        .await?;
+    r.host.stop().await
+}
+
+impl Rig {
+    async fn restart_closed(&mut self) -> Result<()> {
+        self.host.child.kill().await?;
+        self.host = Process::start_with(&self.cfg, Path::new(BIN)).await?;
+        self.join(&["n-a", TARGET]).await?;
+        self.granted().await
+    }
+}

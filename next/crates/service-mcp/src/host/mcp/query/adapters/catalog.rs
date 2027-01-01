@@ -70,6 +70,7 @@ fn collect_with(
         if profiles.len() > 300 {
             return Err(EXPENSIVE);
         }
+        let choices = h.agent_use()?;
         for p in profiles {
             let p = json!(p);
             let id = p["id"].as_str().ok_or(UNAVAILABLE)?;
@@ -77,6 +78,7 @@ fn collect_with(
             let runtime = p["runtime"].as_str().ok_or(UNAVAILABLE)?;
             let usable = p["archived"] == false
                 && !h.door.root.person_only_account(runtime)
+                && !choices.denies(account)
                 && ready(account, runtime);
             if !safe(runtime) || !safe(id) {
                 continue;

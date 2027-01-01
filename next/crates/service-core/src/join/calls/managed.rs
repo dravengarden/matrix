@@ -1,6 +1,6 @@
 //! Agent API calls use the same account checks, child and receipt transaction
 //! as the installed gateway. The wire request cannot supply a parent.
-use super::*;
+use super::{super::agent_use, *};
 
 #[derive(Debug)]
 pub struct Start {
@@ -215,14 +215,14 @@ pub(super) fn capabilities(
         let mut settings = agent_defaults::effective(tx, owner, &reg.provider, limits.open.min(3))?;
         session_tools::narrow(tx, parent, &reg.provider, &mut settings["calls"])?;
         let mut policy = settings["calls"].take();
+        let choices = agent_use::read(tx, owner)?;
         policy["targets"]
             .as_array_mut()
             .context("missing targets")?
             .retain(|v| {
-                v["agent"].as_str().is_some_and(|p| {
-                    !root.person_only_account(p)
-                        && root.members.values().any(|(provider, _)| provider == p)
-                })
+                v["agent"]
+                    .as_str()
+                    .is_some_and(|p| root.callable(&choices, p))
             });
         Ok(policy)
     })

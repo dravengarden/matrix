@@ -100,6 +100,7 @@ pub(super) fn routes(
         stop,
     });
     let person = Router::new()
+        .route("/v1/machine-browser/index", get(index))
         .route("/v1/machine-browser/left", get(left))
         .route("/v1/machine-browser/left/reset", post(reset_left))
         .route("/v1/machine-browser/{account}", get(read))
@@ -205,6 +206,43 @@ impl Door {
 
     fn result(&self, place: &Place, shown: &str, event: &StateEvent) -> Value {
         json!({"machine_id":place.machine,"state":present(event, shown),"browser_identity":"own"})
+    }
+
+    /// The name of a browser in the addresses of the page, which knows only
+    /// the form of a UUID there. It is no name of the Machine.
+    fn shown_id(&self, scope: &str) -> String {
+        let text = format!("browser-index:{}:{scope}", self.owner);
+        let hex = format!("{:x}", Sha256::digest(text));
+        let (a, b, c, d, e) = (
+            &hex[..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..32],
+        );
+        format!("{a}-{b}-{c}-{d}-{e}")
+    }
+
+    /// Every account with a browser, as last heard. No Machine is asked. One
+    /// that never opened has no Machine yet, as in the old list.
+    fn index(&self) -> Value {
+        let rows: Vec<_> = self
+            .places
+            .iter()
+            .map(|(scope, place)| {
+                let (machine, account) = (place.machine.as_str(), place.account.as_str());
+                let seen = self.machines.browser_seen(machine, account);
+                let used = seen.is_some() || self.kept.has(machine, account);
+                let machines = if used {
+                    json!([{"machine_id": machine, "guarded": place.guarded}])
+                } else {
+                    json!([])
+                };
+                json!({"id": self.shown_id(scope), "account": format!("bound-{scope}"),
+                    "machines": machines, "state": seen.map(|s| s.state)})
+            })
+            .collect();
+        json!({ "browsers": rows })
     }
 
     async fn read(&self, place: &Place, shown: &str) -> Value {
@@ -459,6 +497,9 @@ fn own(expected: Option<&String>) -> Result<(), Refused> {
     }
 }
 
+async fn index(Shared(door): Shared<Arc<Door>>, Extension(caller): Extension<Caller>) -> Response {
+    respond(door.person(&caller).map(|()| door.index()))
+}
 async fn left(Shared(door): Shared<Arc<Door>>, Extension(caller): Extension<Caller>) -> Response {
     let list = door.person(&caller);
     respond(list.map(|()| json!({"profiles":door.left()})))

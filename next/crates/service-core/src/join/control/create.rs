@@ -459,6 +459,7 @@ impl Joined {
                 "this account does not run the project on this Machine",
             );
         };
+        service.may_start(&Principal::Agent(caller.to_owned()))?;
         let title = w.title.as_deref().map(str::trim);
         if title == Some("") {
             return no("invalid_argument", "title must not be empty");

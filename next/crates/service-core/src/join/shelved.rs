@@ -401,6 +401,7 @@ mod tests {
         (Adds, "/v1/handoff", "join/handoff.rs"),
         (Reads, "/v1/linked", "join/linked.rs"),
         // The browser of an account, which no session holds.
+        (Else, "/v1/machine-browser/index", "host/browser.rs"),
         (Else, "/v1/machine-browser/left", "host/browser.rs"),
         (Else, "/v1/machine-browser/left/reset", "host/browser.rs"),
         (Else, "/v1/machine-browser/{account}", "host/browser.rs"),
@@ -441,6 +442,7 @@ mod tests {
             "host/storage/agents.rs",
         ),
         (Else, "/v1/settings/agents", "host/storage/agents.rs"),
+        (Else, "/v1/settings/agent-use", "host/storage/agent_use.rs"),
         (Else, "/v1/settings/capacity", "host/storage/dashboard.rs"),
         (Else, "/v1/settings/evals", "host/storage/fleet.rs"),
         (Else, "/v1/settings/experiments", "host/storage/fleet.rs"),

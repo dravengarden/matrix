@@ -70,12 +70,13 @@ export function cacheMetrics(label: string, name: string, data: Windows, window:
 }
 
 // Native subscriptions are not custom endpoints or priced gateway offerings.
-export function supply(rows: readonly Provider[], name: (scope: string) => string): Record<string, unknown> {
+export function supply(rows: readonly Provider[], name: (scope: string) => string,
+  agents: (scope: string) => boolean = () => false): Record<string, unknown> {
   return {
     accounts: rows.map(r => ({
       account_id: "bound-" + r.label, label: name(r.label), provider_id: r.provider,
       provider_key: r.provider, billing_mode: "subscription", entitlement_id: null,
-      credential_generation: r.generation, agent_initiated_allowed: false,
+      credential_generation: r.generation, agent_initiated_allowed: agents(r.label),
       ready: r.signed_in && !r.pending && !r.uncertain && r.holds.length === 0,
     })),
     providers: [], models: [], offerings: [], offerings_page: { limit: 100, has_more: false, next_cursor: null },
