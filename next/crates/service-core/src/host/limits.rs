@@ -168,6 +168,19 @@ impl Room {
             || self.used().is_none_or(|n| n >= self.most)
     }
 
+    /// Of the ledger and its journal, and what is free beside them.
+    pub(super) fn sizes(&self) -> [(&'static str, u64); 3] {
+        let size = |path: &std::path::Path| std::fs::metadata(path).map_or(0, |m| m.len());
+        [
+            ("ledger_bytes", size(&self.ledger)),
+            (
+                "journal_bytes",
+                size(&self.ledger.with_extension("sqlite-wal")),
+            ),
+            ("disk_free_bytes", self.free_bytes().unwrap_or(0)),
+        ]
+    }
+
     /// Sampled target for the copy, encryption and running turns.
     /// upload.py tries to make this much room. No space is reserved.
     pub(super) fn for_a_copy(&self) -> Option<u64> {

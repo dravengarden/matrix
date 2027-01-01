@@ -41,6 +41,9 @@ test("projects use Machine and stable project IDs, independent of slash labels a
   assertEquals(choices[0].help, "/unrelated real path");
   assertEquals(choices[0].hierarchyPath, ["Hawk", "columbus", "cowboy"]);
   assertEquals(choices.map((p) => p.hidden), [true, false]);
+  // The laptop is no exception: nothing tells sleep from a crash or no network.
+  const away = projectChoices([{ ...machine("portable", "Mac"), connected: false }], policies);
+  assertEquals(away.map((p) => p.help), ["/unrelated real path · Offline"]);
   const tree = workspaceTree(choices);
   assertEquals([...tree.children.keys()], ["Hawk", "Falcon/Remote"]);
   assertEquals(

@@ -56,7 +56,34 @@ const FRAME: Duration = Duration::from_secs(10);
 const HEARTBEAT: Duration = Duration::from_secs(25);
 const CLOSE: Duration = Duration::from_secs(2);
 
+fn instance_id(owner: &str, machine: &str, account: &ProviderAccountId) -> String {
+    let text = format!("{}:{}:{}", owner, account.as_str(), machine);
+    format!("b-{:x}", Sha256::digest(text))[..26].to_owned()
+}
+
+pub(super) fn verify_instance(
+    machines: &Machines,
+    owner: &str,
+    machine: &str,
+    account: &ProviderAccountId,
+    event: &StateEvent,
+) -> Result<(), Refused> {
+    if &event.instance.account_id != account
+        || event.instance.instance_id != instance_id(owner, machine, account)
+    {
+        return Err("browser_instance_changed");
+    }
+    if machines.browser_ready(machine)?.network != Some(BrowserNetwork::Ipv4OnlyV1)
+        && event.network != Some(BrowserNetwork::Ipv4OnlyV1)
+    {
+        return Err("browser_host_requirements");
+    }
+    Ok(())
+}
+
 struct Place {
+    scope: String,
+    subscription: bool,
     machine: String,
     account: ProviderAccountId,
     /// The sites of the vendor with a Machine floor stay closed there.
@@ -84,7 +111,14 @@ pub(super) fn routes(
         .browser_accounts()
         .filter(|(_, _, account)| !account.is_default())
         .map(|(scope, machine, account)| {
+            let configured = if scope == cfg.scope {
+                cfg.account.as_ref()
+            } else {
+                cfg.accounts.get(scope)
+            };
             let place = Place {
+                scope: scope.into(),
+                subscription: configured.is_some_and(|a| a.fresh()),
                 machine: machine.to_owned(),
                 account: account.clone(),
                 guarded: !cfg.floors.get(machine).is_some_and(|f| f.anthropic),
@@ -166,16 +200,17 @@ impl Door {
     }
 
     fn instance_id(&self, place: &Place) -> String {
-        let text = format!(
-            "{}:{}:{}",
-            self.owner,
-            place.account.as_str(),
-            place.machine
-        );
-        format!("b-{:x}", Sha256::digest(text))[..26].to_owned()
+        instance_id(&self.owner, &place.machine, &place.account)
     }
 
     fn variant(&self, place: &Place) -> Result<Option<PolicyVariant>, Refused> {
+        if place.subscription {
+            self.machines
+                .browser_login(&place.machine, &place.account)
+                .ok_or("account_unavailable")?;
+            self.machines.link(&place.machine).floor_reader()(machine_link::Vendor::Anthropic)
+                .map_err(|_| "browser_host_requirements")?;
+        }
         let capability = self.machines.browser_ready(&place.machine)?;
         match (place.guarded, capability.guarded_policy) {
             (false, _) => Ok(None),
@@ -189,14 +224,13 @@ impl Door {
         if !event.state.running() {
             return Ok(());
         }
-        let whole = self.machines.browser_ready(&place.machine)?.network
-            == Some(BrowserNetwork::Ipv4OnlyV1);
-        if event.instance.instance_id != self.instance_id(place) {
-            return Err("browser_instance_changed");
-        }
-        if !whole && event.network != Some(BrowserNetwork::Ipv4OnlyV1) {
-            return Err("browser_host_requirements");
-        }
+        verify_instance(
+            &self.machines,
+            &self.owner,
+            &place.machine,
+            &place.account,
+            event,
+        )?;
         let variant = self.variant(place)?;
         if variant.is_some() && event.policy_variant != variant {
             return Err("browser_destination_guard_unavailable");
@@ -285,7 +319,7 @@ impl Door {
         json!({"machine_id":seen.as_ref().map(|_| &place.machine),
             "state":seen.as_ref().map(|s| present(s, shown)),
             "placements":placements,"admission":admission,"choose_machine":false,
-            "capable_machines":capable,"pinned":false,"pinned_machine":null,
+            "capable_machines":capable,"pinned":place.subscription,"pinned_machine":place.subscription.then_some(&place.machine),
             "guarded_machines":if place.guarded {vec![&place.machine]} else {vec![]},
             "share":null,"browser_identity":"own","restricted_placements":[],
             "navigate_identity_fenced":true})
@@ -323,13 +357,10 @@ impl Door {
 
     fn remember(&self, place: &Place) -> Result<(), Refused> {
         let account = place.account.as_str();
-        let (scope, _) = (self.places.iter())
-            .find(|(_, p)| p.account == place.account)
-            .ok_or("account_unavailable")?;
         self.kept.add(Profile {
             machine_id: place.machine.clone(),
             account_id: account.to_owned(),
-            scope: scope.clone(),
+            scope: place.scope.clone(),
         })
     }
 
@@ -517,6 +548,14 @@ async fn act(
     Path((account, action)): Path<(String, String)>,
     text: String,
 ) -> Response {
+    if action == "reset" {
+        // A lost HTTP client must not abandon the reset or its receipt.
+        return respond(
+            tokio::spawn(async move { door.act(&caller, &account, &action, &text).await })
+                .await
+                .unwrap_or(Err("browser_command_failed")),
+        );
+    }
     respond(door.act(&caller, &account, &action, &text).await)
 }
 impl Door {
@@ -550,6 +589,17 @@ impl Door {
                 let q: Emptied = body(text)?;
                 here(&q.machine_id)?;
                 own(q.expected_browser.as_ref())?;
+                let _reset = if place.subscription {
+                    Some(
+                        self.machines
+                            .browser_login(&place.machine, &place.account)
+                            .ok_or("account_unavailable")?
+                            .resetting()
+                            .map_err(|_| "browser_busy")?,
+                    )
+                } else {
+                    None
+                };
                 let command = Command::Reset {
                     account_id: place.account.clone(),
                     expected_profile_revision: q.expected_profile_revision,
@@ -559,7 +609,20 @@ impl Door {
                     .browser_command(&place.machine, None, command, RESET)
                     .await
                     .ok_or("browser_command_failed")?;
-                self.emptied(&place.machine, &event)?;
+                if event.instance.account_id != place.account {
+                    return Err("browser_instance_changed");
+                }
+                let done = self.emptied(&place.machine, &event)?;
+                if place.subscription {
+                    if !done {
+                        return Err("browser_command_failed");
+                    }
+                    self.machines
+                        .browser_login(&place.machine, &place.account)
+                        .ok_or("account_unavailable")?
+                        .reset_confirmed()
+                        .map_err(|_| "browser_busy")?;
+                }
                 Ok(self.result(place, account, &event))
             }
             "navigate" | "snapshot" | "hibernate" => {

@@ -10,7 +10,7 @@ import type { Call } from "./service.ts";
 import type { Json } from "./wire.ts";
 
 interface Placement {
-  provider: "codex" | "antigravity" | "grok";
+  provider: "codex" | "antigravity" | "grok" | "claude-code";
   scope: string;
   parent: string;
   machine: string;
@@ -25,7 +25,9 @@ function placements(raw: unknown, all = false): Placement[] {
     if (!record(item)) return [];
     if (!all && item["account"] !== undefined && item["account"] !== item["scope"]) continue;
     const { provider, scope, machine, version, digest } = item;
-    if (provider !== "codex" && provider !== "antigravity" && provider !== "grok") continue;
+    if (provider !== "codex" && provider !== "antigravity" && provider !== "grok" &&
+      !(provider === "claude-code" && item["fresh_subscription"] === true &&
+        item["machine_browser"] === true && item["account"] === undefined)) continue;
     if (typeof scope !== "string" || !/^[A-Za-z0-9_-]{1,48}$/.test(scope) ||
       result.some(p => p.scope === scope) || typeof machine !== "string" ||
       typeof version !== "string" || typeof digest !== "string") return [];
@@ -40,6 +42,7 @@ const method = (p: Placement) => ({
   codex: "chatgpt-subscription",
   antigravity: "google-subscription",
   grok: "xai-subscription",
+  "claude-code": "claude-subscription",
 })[p.provider];
 
 type Receipt = T_LoginView & { machine: string; confirmed?: string[] };
@@ -106,7 +109,7 @@ export async function sessionLogin(req: Request, raw: unknown, dataset: Json, ca
       accounts:rows.map(p => ({ id:account(p), label:accountName(raw, p.scope), provider_id:p.provider, enabled:true })) } });
   const route = /^\/api\/provider-accounts\/(bound-[\w-]+)\/(login|logins)(?:\/([\w-]+))?$/.exec(path);
   const operation = /^\/api\/provider-accounts\/login-operations\/([\w-]+)$/.exec(path);
-  const event = /^\/api\/providers\/(codex|antigravity|grok)\/auth\/([\w-]+)$/.exec(path);
+  const event = /^\/api\/providers\/(codex|antigravity|grok|claude-code)\/auth\/([\w-]+)$/.exec(path);
   if (route == null && operation == null && event == null) return undefined;
   try {
     const key = (id:string) => "matrix:login-scope:" + JSON.stringify([dataset["user_id"],dataset["dataset_id"],id]);
@@ -177,7 +180,7 @@ export async function sessionLogin(req: Request, raw: unknown, dataset: Json, ca
     if ((id == null || id === "")) return refusal();
     if (event != null && req.method === "POST") {
       const data:unknown = await req.json();
-      if (!record(data) || p.provider !== "antigravity") return refusal();
+      if (!record(data) || (p.provider !== "antigravity" && p.provider !== "claude-code")) return refusal();
       const login = await send(call,p,{ tag:"submit_login_code", request_id:id, code:data["code"] });
       return login?.request_id === id ? new Response(null,{status:202}) : refusal();
     }
@@ -186,7 +189,7 @@ export async function sessionLogin(req: Request, raw: unknown, dataset: Json, ca
     if (login?.request_id !== id) return refusal();
     bind(id);
     if (event == null) return json(observation(p,login,req.method === "DELETE"));
-    const c = challenge(p.provider,login,Date.now());
+    const c = challenge(p.provider,login,Date.now(),p.browser);
     // SubscriptionAuthorization renders user_code as text in the scoped
     // challenge. Let the page own its lifetime, including unmount and expiry.
     // Keep the device code on its own line. Never put the URL in recovery data.

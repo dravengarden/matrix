@@ -35,7 +35,8 @@ async fn acting_on_sessions_is_closed_without_its_setting() -> Result<()> {
     let no = r.apply("trash", trash(&[TARGET])).await?;
     assert_eq!(no["error"]["code"], "capability_disabled", "{no}");
     let list = r.ask("n-a", "", "control.list", json!({})).await?;
-    ensure!(list["value"]["domains"]["sessions"].is_null(), "{list}");
+    // Only the read of the placements.
+    assert_eq!(list["value"]["domains"]["sessions"], 1, "{list}");
     ensure!(r.other.is_empty() && !r.trashed(TARGET).await?);
     r.host.stop().await
 }

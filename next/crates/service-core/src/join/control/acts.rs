@@ -57,18 +57,101 @@ impl Joined {
         Ok(())
     }
 
-    pub fn sleep_now(&self, session: &str, id: &str, order: &Order) -> Result<()> {
+    /// `reload`: a new worker of the same release follows.
+    pub fn sleep_now(&self, session: &str, id: &str, order: &Order, reload: bool) -> Result<()> {
         let service = self.lane(session)?;
         let wish = Hibernate {
             tag: HibernateTag::Hibernate,
             automatic: None,
             update: None,
-            reload: None,
+            reload: reload.then_some(true),
             operation: id.into(),
             session: session.into(),
         };
         let owner = service.registration(session)?.owner;
         service.hibernate_with(&owner, &wish, Some(order))?;
+        Ok(())
+    }
+
+    /// Takes a waiting message out of the queue.
+    pub async fn withdraw_now(
+        &self,
+        session: &str,
+        id: &str,
+        order: &Order,
+        prompt: &str,
+        to_draft: bool,
+    ) -> Result<()> {
+        let service = self.lane(session)?;
+        let request = Request::Withdraw(Withdraw {
+            tag: WithdrawTag::Withdraw,
+            operation: id.into(),
+            session: session.into(),
+            prompt: prompt.into(),
+            to_draft: to_draft.then_some(true),
+        });
+        service.act(session, &request, order).await
+    }
+
+    /// Holds the queue until a person resumes it. A pause that stands stays
+    /// the one of whoever made it.
+    pub fn pause_now(&self, session: &str, id: &str, order: &Order) -> Result<()> {
+        ensure!(!self.db.needs_review(), "review required");
+        let service = self.lane(session)?;
+        ensure!(
+            service.offers.queue_control,
+            "not accepted: queue control is not available"
+        );
+        let now = (self.now)();
+        let (by, operation, target) = (order.by(), id.to_owned(), session.to_owned());
+        self.db.write_with(|tx| {
+            order.check(tx, &service, session)?;
+            if pausing::mark(tx, session)?.is_none() {
+                let wish = pausing::hold(session, id);
+                Self::once_in(tx, &by, ("pause", &operation, &target), &wish, |tx| {
+                    pausing::set(tx, session, now)
+                })?;
+            }
+            order.receipt(tx, now)
+        })?;
+        self.changed(session);
+        self.wake_dispatch();
+        Ok(())
+    }
+
+    pub fn rename_now(&self, session: &str, id: &str, order: &Order, title: &str) -> Result<()> {
+        let service = self.lane(session)?;
+        let wish = Rename {
+            tag: RenameTag::Rename,
+            operation: id.into(),
+            session: session.into(),
+            title: title.into(),
+        };
+        ensure!(Request::Rename(wish.clone()).validate().is_ok(), INVALID);
+        let owner = service.registration(session)?.owner;
+        service.rename_with(&owner, &wish, Some(order))?;
+        Ok(())
+    }
+
+    /// The model or the effort from the next message on.
+    pub fn choose_now(
+        &self,
+        session: &str,
+        id: &str,
+        order: &Order,
+        (option, value): (&str, &Value),
+    ) -> Result<()> {
+        let service = self.lane(session)?;
+        let wish = SetOption {
+            tag: SetOptionTag::SetOption,
+            operation: id.into(),
+            session: session.into(),
+            option: option.into(),
+            value: value.clone(),
+        };
+        ensure!(Request::SetOption(wish.clone()).validate().is_ok(), INVALID);
+        let owner = service.registration(session)?.owner;
+        service.store_option_with(&owner, &wish, Some(order))?;
         Ok(())
     }
 
@@ -115,13 +198,7 @@ impl Joined {
         order: &Order,
     ) -> Result<()> {
         ensure!(!self.db.needs_review(), "review required");
-        let owner = self.registration(&order.caller)?.owner;
-        let Principal::Person(subject) = &owner else {
-            bail!("person required")
-        };
-        let person = Caller::Person {
-            subject: subject.clone(),
-        };
+        let (owner, person) = self.person_of(order)?;
         let mut moves = Vec::new();
         for session in sessions {
             let service = self.lane(session)?;
@@ -135,13 +212,7 @@ impl Joined {
             };
             moves.push((service, q, revision, state));
         }
-        let gone = |tx: &Transaction<'_>| -> Result<BTreeSet<String>> {
-            Ok(tx
-                .prepare("SELECT session FROM service_trash")?
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?)
-        };
-        let by = Principal::Agent(order.caller.clone());
+        let by = order.by();
         let change = |tx: &Transaction<'_>| {
             order.sender(tx, self)?;
             let before = gone(tx)?;
@@ -161,11 +232,7 @@ impl Joined {
                 {
                     continue;
                 }
-                let revision = tx.query_row(
-                    "SELECT coalesce(max(revision),0) FROM service_folder_ops",
-                    [],
-                    |r| r.get(0),
-                )?;
+                let revision = folders_now(tx)?;
                 let ask = FolderAsk {
                     operation: format!("{id}-{n}"),
                     change: FolderChange::FolderTrash(FolderTrash {
@@ -177,25 +244,9 @@ impl Joined {
                 };
                 self.arrange_in(tx, &person, &ask)?;
             }
-            let own = placed(tx, &order.caller)?;
-            for session in gone(tx)?.difference(&before) {
-                ensure!(*session != order.caller, INTERRUPTS);
-                let reg = Self::registration_in(tx, session)?.context("unknown session")?;
-                // Children of calls and runs of the same person go along.
-                ensure!(works_for(tx, &reg, &owner)?, "not accepted: not the owner");
-                ensure!(
-                    !self.person_only(&reg.provider, Some(&reg.digest)),
-                    PERSON_ONLY
-                );
-                ensure!(
-                    reaches(
-                        &self.offers.reach,
-                        own.as_deref(),
-                        placed(tx, session)?.as_deref()
-                    ),
-                    ELSEWHERE
-                );
-            }
+            let after = gone(tx)?;
+            ensure!(!after.contains(&order.caller), INTERRUPTS);
+            self.may_move(tx, order, &owner, after.difference(&before))?;
             order.receipt(tx, (self.now)())
         };
         if folders.is_empty() {
@@ -211,4 +262,118 @@ impl Joined {
         }
         Ok(())
     }
+
+    /// Takes all of them out of the Trash in one write, or none. A session
+    /// brings back what went along with it. No worker starts.
+    pub fn restore_all(
+        &self,
+        sessions: &[String],
+        folders: &[String],
+        id: &str,
+        order: &Order,
+    ) -> Result<()> {
+        ensure!(!self.db.needs_review(), "review required");
+        let (owner, person) = self.person_of(order)?;
+        ensure!(self.offers.trash, "not accepted: Trash is not available");
+        let by = order.by();
+        let change = |tx: &Transaction<'_>| {
+            order.sender(tx, self)?;
+            let before = gone(tx)?;
+            for session in sessions {
+                order.check(tx, self, session)?;
+                let plain = Restore {
+                    tag: RestoreTag::Restore,
+                    operation: id.into(),
+                    session: session.clone(),
+                    version: None,
+                };
+                Self::once_in(
+                    tx,
+                    &by,
+                    ("restore", &plain.operation, session),
+                    &plain,
+                    |tx| self.back_in(tx, &owner, &by, &plain, None),
+                )?;
+            }
+            for (n, folder) in folders.iter().enumerate() {
+                let ask = FolderAsk {
+                    operation: format!("{id}-{n}"),
+                    change: FolderChange::FolderRestore(FolderRestore {
+                        tag: FolderRestoreTag::FolderRestore,
+                        id: folder.clone(),
+                        revision: folders_now(tx)?,
+                        receipt: None,
+                    }),
+                };
+                self.arrange_in(tx, &person, &ask)?;
+            }
+            let after = gone(tx)?;
+            self.may_move(tx, order, &owner, before.difference(&after))?;
+            order.receipt(tx, (self.now)())
+        };
+        if folders.is_empty() {
+            self.db.write_with(change)?;
+        } else {
+            self.db.secure_write_with(change)?;
+        }
+        self.changed("");
+        self.wake_dispatch();
+        Ok(())
+    }
+
+    /// The person for whom the caller acts.
+    fn person_of(&self, order: &Order) -> Result<(Principal, Caller)> {
+        let owner = self.registration(&order.caller)?.owner;
+        let Principal::Person(subject) = &owner else {
+            bail!("person required")
+        };
+        let person = Caller::Person {
+            subject: subject.clone(),
+        };
+        Ok((owner, person))
+    }
+
+    /// Everything that a move took along is within reach of the caller.
+    fn may_move<'a>(
+        &self,
+        tx: &Transaction<'_>,
+        order: &Order,
+        owner: &Principal,
+        moved: impl Iterator<Item = &'a String>,
+    ) -> Result<()> {
+        let own = placed(tx, &order.caller)?;
+        for session in moved {
+            let reg = Self::registration_in(tx, session)?.context("unknown session")?;
+            // Children of calls and runs of the same person go along.
+            ensure!(works_for(tx, &reg, owner)?, "not accepted: not the owner");
+            ensure!(
+                !self.person_only(&reg.provider, Some(&reg.digest)),
+                PERSON_ONLY
+            );
+            ensure!(
+                reaches(
+                    &self.offers.reach,
+                    own.as_deref(),
+                    placed(tx, session)?.as_deref()
+                ),
+                ELSEWHERE
+            );
+        }
+        Ok(())
+    }
+}
+
+fn gone(tx: &Transaction<'_>) -> Result<BTreeSet<String>> {
+    Ok(tx
+        .prepare("SELECT session FROM service_trash")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn folders_now(tx: &Transaction<'_>) -> Result<u64> {
+    Ok(tx.query_row(
+        "SELECT coalesce(max(revision),0) FROM service_folder_ops",
+        [],
+        |r| r.get(0),
+    )?)
 }
