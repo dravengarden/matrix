@@ -1,16 +1,13 @@
-//! The only connection to the translator. One fixed address, no redirect, no
-//! proxy, no repetition and no queue: a request that finds no room is refused.
+//! The only connection to the translator beside this service. One socket, no
+//! redirect, no proxy, no repetition and no queue: a request that finds no room
+//! is refused.
 use super::{Settings, answer::Events};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use axum::{
     body::{Body, Bytes},
-    http::{HeaderValue, Method, StatusCode as Code, header},
+    http::{Method, StatusCode as Code, header},
 };
 use std::{
-    io::Read,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
-    os::unix::fs::MetadataExt,
-    path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -42,81 +39,26 @@ const PAUSE: Duration = Duration::from_secs(60);
 /// The page reads this as final and stops asking until the person does.
 const REFUSED: Code = Code::CONFLICT;
 
-/// The addresses of the private network. Anything else, such as the public
-/// record of the same name, must never see the text or the token.
-pub(super) fn overlay(ip: IpAddr) -> bool {
-    matches!(ip, IpAddr::V4(ip) if ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64)
-}
+/// The host in every request. The socket decides where they go.
+const NAME: &str = "http://translator";
 
-struct Private;
-impl reqwest::dns::Resolve for Private {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        Box::pin(async move {
-            let found: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0))
-                .await?
-                .filter(|address| overlay(address.ip()))
-                .collect();
-            if found.is_empty() {
-                return Err("the translator has no private address".into());
-            }
-            Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
-        })
-    }
-}
-
-/// `http://name:port` and nothing more.
+/// A socket by its full path, and a host such as `api.openai.com`.
 pub(super) fn check(cfg: &Settings) -> Result<()> {
-    let url = reqwest::Url::parse(&cfg.address).context("invalid translator address")?;
-    let host = url.host_str().unwrap_or_default();
+    // The system takes no longer path for a socket.
     ensure!(
-        url.port()
-            .is_some_and(|port| cfg.address == format!("http://{host}:{port}")),
-        "invalid translator address"
+        cfg.socket.is_absolute() && cfg.socket.as_os_str().len() <= 107,
+        "invalid translator socket"
     );
-    let numeric = host.trim_matches(['[', ']']).parse::<IpAddr>().ok();
-    let own = numeric == Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-:".contains(&b);
     ensure!(
-        own || numeric.is_none_or(overlay),
-        "the translator needs a private address"
-    );
-    // Without the private network the default route would carry plain HTTP.
-    let bound = (cfg.interface.as_deref()).is_some_and(|name| crate::id("interface", name).is_ok());
-    ensure!(
-        own != bound,
-        "the translator needs the interface of the private network"
-    );
-    ensure!(
-        cfg.token_file.is_absolute(),
-        "invalid translator token file"
+        (1..=128).contains(&cfg.destination.len())
+            && cfg
+                .destination
+                .starts_with(|c: char| c.is_ascii_alphanumeric())
+            && cfg.destination.bytes().all(plain),
+        "invalid translator destination"
     );
     Ok(())
-}
-
-/// The reason names the file's fault, never its content.
-fn token(path: &Path) -> Result<HeaderValue, &'static str> {
-    let file = std::fs::File::open(path).map_err(|_| "the token file cannot be opened")?;
-    let private = file
-        .metadata()
-        .is_ok_and(|about| about.is_file() && about.mode() & 0o037 == 0);
-    if !private {
-        return Err("the token file is not a private regular file");
-    }
-    let mut text = String::new();
-    file.take(256)
-        .read_to_string(&mut text)
-        .map_err(|_| "the token file cannot be read")?;
-    let token = text.strip_suffix('\n').unwrap_or(&text);
-    let valid = (43..=128).contains(&token.len())
-        && token
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
-    match HeaderValue::from_str(&format!("Bearer {token}")) {
-        Ok(mut value) if valid => {
-            value.set_sensitive(true);
-            Ok(value)
-        }
-        _ => Err("the token file holds no token"),
-    }
 }
 
 #[derive(Default)]
@@ -163,8 +105,7 @@ impl Health {
 
 struct Inner {
     http: reqwest::Client,
-    address: String,
-    token: HeaderValue,
+    destination: String,
     documents: Arc<Semaphore>,
     streams: Arc<Semaphore>,
     small: Arc<Semaphore>,
@@ -176,8 +117,8 @@ pub(super) struct Client(Arc<Inner>);
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Work {
-    /// The only one whose answer the page needs.
     Document,
+    Usage,
     Small,
     /// Ends work there, so it also goes out during a pause.
     Leave,
@@ -185,24 +126,20 @@ pub(super) enum Work {
 
 impl Client {
     pub(super) fn open(cfg: &Settings, stop: watch::Receiver<bool>) -> Result<Self> {
-        let token = token(&cfg.token_file).map_err(anyhow::Error::msg)?;
-        let mut http = reqwest::Client::builder()
+        let http = reqwest::Client::builder()
             .no_proxy()
             .http1_only()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .referer(false)
-            .dns_resolver(Arc::new(Private))
+            .unix_socket(cfg.socket.as_path())
             .connect_timeout(CONNECT)
             // Requests are rare. A kept connection would only be a stale one.
-            .pool_max_idle_per_host(0);
-        if let Some(name) = &cfg.interface {
-            http = http.interface(name);
-        }
+            .pool_max_idle_per_host(0)
+            .build()?;
         Ok(Self(Arc::new(Inner {
-            http: http.build()?,
-            address: cfg.address.clone(),
-            token,
+            http,
+            destination: cfg.destination.clone(),
             documents: Arc::new(Semaphore::new(DOCUMENTS)),
             streams: Arc::new(Semaphore::new(STREAMS)),
             small: Arc::new(Semaphore::new(SMALL)),
@@ -233,12 +170,10 @@ impl Client {
     }
 
     fn request(&self, method: Method, path: &str, owner: &str) -> reqwest::RequestBuilder {
-        (self
-            .0
-            .http
-            .request(method, format!("{}{path}", self.0.address)))
-        .header(header::AUTHORIZATION, self.0.token.clone())
-        .header("x-torres-owner", owner)
+        (self.0.http.request(method, format!("{NAME}{path}")))
+            .header("x-torres-owner", owner)
+            // It refuses a text that it would send anywhere else.
+            .header("x-destination", &self.0.destination)
     }
 
     /// True once everything of this library is gone there. Only a 204 says so.
@@ -255,7 +190,6 @@ impl Client {
     }
 
     /// The head of an answer. Every refusal is one that the page understands.
-    /// A 401 is none: the page would take it for the end of its own sign-in.
     async fn head(
         &self,
         method: Method,
@@ -263,13 +197,12 @@ impl Client {
         owner: &str,
         body: Option<Vec<u8>>,
     ) -> Result<reqwest::Response, Code> {
-        let mut request = self.request(method, &format!("/v1/translations{path}"), owner);
+        let mut request = self.request(method, path, owner);
         if let Some(body) = body {
             request = request
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(body);
         }
-        // The error can hold the address. Its kind is enough.
         let reply = request.send().await.map_err(|error| {
             let what = if error.is_connect() {
                 "no connection to the translator"
@@ -280,11 +213,14 @@ impl Client {
         })?;
         match reply.status() {
             code if code.is_success() => Ok(reply),
-            Code::UNAUTHORIZED | Code::FORBIDDEN => {
-                Err(self.fault("the translator refused the token", REFUSED))
+            Code::FORBIDDEN => {
+                Err(self.fault("the translator sends text to another destination", REFUSED))
             }
             Code::NOT_FOUND => Err(self.fault("the translator forgot a document", Code::NOT_FOUND)),
-            Code::REQUEST_TIMEOUT | Code::TOO_MANY_REQUESTS => {
+            // Both are about one document. Translation goes on for the others.
+            Code::TOO_MANY_REQUESTS => Err(Code::TOO_MANY_REQUESTS),
+            Code::PAYLOAD_TOO_LARGE => Err(Code::PAYLOAD_TOO_LARGE),
+            Code::REQUEST_TIMEOUT => {
                 Err(self.fault("the translator is busy", Code::TOO_MANY_REQUESTS))
             }
             code if code.is_client_error() => Err(Code::UNPROCESSABLE_ENTITY),
@@ -326,7 +262,7 @@ impl Client {
         self.limited(async {
             let mut reply = self.head(method, path, owner, body).await?;
             let mut bytes = Vec::new();
-            if work != Work::Document {
+            if !matches!(work, Work::Document | Work::Usage) {
                 return Ok(bytes);
             }
             while let Some(chunk) = (reply.chunk().await)

@@ -83,6 +83,8 @@ def main(new, old, *configurations):
         credentials = {}
         for label, source in zip((new, old), configurations):
             config = json.loads(Path(source).read_text())
+            # A copy must not ask the translator that runs here.
+            config.pop("settings_translation", None)
             config.update(ledger=str(work / "ledger"), witness=str(work / "witness/generation"), backup=str(work / "copies"))
             credentials[label] = prepare_signin(config["signin"], work, unit)
             (work / label).write_text(json.dumps(config))
@@ -92,7 +94,7 @@ def main(new, old, *configurations):
         def closed(label, *command):
             name = credentials[label]
             done = subprocess.run(["systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--unit", unit, "-p", "User=matrix-next",
-                                   "-p", f"LoadCredential={name}:/etc/matrix-next/{name}", "-p", "SetCredential=torres-token:missing",
+                                   "-p", f"LoadCredential={name}:/etc/matrix-next/{name}",
                                    "-p", "PrivateNetwork=yes", "-p", "PrivateTmp=yes", "-p", "ProtectSystem=strict", "-p", "ProtectHome=yes",
                                    "-p", "NoNewPrivileges=yes", "-p", "MemoryMax=1G", "-p", "RuntimeMaxSec=300", "-p", f"ReadWritePaths={work}",
                                    *map(str, command)], capture_output=True, text=True, timeout=320)
