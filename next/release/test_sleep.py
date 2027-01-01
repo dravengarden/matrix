@@ -35,7 +35,8 @@ class Portable(unittest.TestCase):
                     (Path(tmp) / name).write_bytes(b"page")
                 def run(cmd, **kwargs):
                     return Mock(returncode=0, stdout=json.dumps(h).encode() if cmd[-1].endswith("healthz") else b"page")
-                with patch.object(page.subprocess, "run", run), patch.object(page, "counts", return_value={}):
+                with patch.object(page.subprocess, "run", run), patch.object(page, "counts", return_value={}), \
+                        patch.object(page, "log", return_value=[]), patch.object(page.time, "sleep"):
                     self.assertEqual(page.healthy(Path(tmp), {}) == [], ok, h)
 
     def test_worker_check_never_needs_the_laptop(self):
