@@ -93,8 +93,8 @@ async fn one_session(write: &Write) -> Result<Value, Value> {
     Ok(page::change(write, post("/v1/activity/stop", body)).await)
 }
 
-/// A folder holds sessions of every Machine.
-fn everywhere(write: &Write) -> Result<(), Value> {
+/// A folder holds sessions of every Machine, and so does an account.
+pub(super) fn everywhere(write: &Write) -> Result<(), Value> {
     match write.door.root.reaches_all(write.caller()) {
         Ok(true) => Ok(()),
         Ok(false) => Err(write.refused("machine_scope_denied".into())),

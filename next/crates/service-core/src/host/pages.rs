@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result, bail};
 use axum::{
     Extension, Router,
     body::{Body, to_bytes},
-    http::{Method, Request, StatusCode, header},
+    http::{HeaderMap, Method, Request, StatusCode, header},
 };
 use serde_json::Value;
 use std::sync::{Arc, Weak};
@@ -61,6 +61,12 @@ impl Machines {
     /// What the page would answer `owner`. Only an error says nothing about
     /// what became of a change.
     pub async fn page(&self, owner: &str, ask: Ask) -> Result<(StatusCode, Value)> {
+        let (status, _, value) = self.page_with(owner, ask).await?;
+        Ok((status, value))
+    }
+
+    /// The same with what the page says beside its answer.
+    pub async fn page_with(&self, owner: &str, ask: Ask) -> Result<(StatusCode, HeaderMap, Value)> {
         let Some(pages) = self.pages.get().and_then(Weak::upgrade) else {
             bail!("the pages are not open")
         };
@@ -88,7 +94,7 @@ impl Machines {
         };
         let routes = pages.0.clone().layer(Extension(person));
         let response = routes.oneshot(request.body(body)?).await?;
-        let status = response.status();
+        let (status, headers) = (response.status(), response.headers().clone());
         let bytes = to_bytes(response.into_body(), MOST).await?;
         let value = if bytes.is_empty() {
             Value::Null
@@ -96,6 +102,6 @@ impl Machines {
             serde_json::from_slice(&bytes)
                 .unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into_owned().into())
         };
-        Ok((status, value))
+        Ok((status, headers, value))
     }
 }

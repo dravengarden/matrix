@@ -126,7 +126,15 @@ fn said_of(answer: anyhow::Result<(u16, Value)>) -> Value {
     };
     let mut one = json!({"http_status":status,"status":match status {
         200..=299 => "accepted",
-        // No route changes anything before it says one of these.
+        // The Machine was asked and did not confirm it.
+        409 if matches!(
+            value["error"]["code"].as_str(),
+            Some("browser_command_failed" | "browser_open_failed")
+        ) =>
+        {
+            "unknown"
+        }
+        // No route changes anything before it says another one of these.
         400..=499 => "rejected",
         _ => "unknown",
     }});

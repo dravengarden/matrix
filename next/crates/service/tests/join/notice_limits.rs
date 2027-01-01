@@ -144,6 +144,32 @@ impl Rig {
                         c["response"].clone(),
                     );
                 }
+                Some("browser") => {
+                    let (id, asked) = (c["request_id"].clone(), c["browser"].clone());
+                    let event = if asked["kind"] == "navigate" {
+                        json!({"event":"command_result","request_id":id,"accepted":false,"detail":"no"})
+                    } else {
+                        let of = &asked["instance"];
+                        let account = (asked.get("account_id")).unwrap_or(&of["account_id"]);
+                        let name = (asked.get("instance_id")).unwrap_or(&of["instance_id"]);
+                        let name = name.as_str().unwrap_or_default();
+                        let state = match asked["kind"].as_str() {
+                            Some("query" | "hibernate") => "hibernated",
+                            _ => "detached",
+                        };
+                        json!({"event":"browser","browser":{"kind":"state","request_id":id,"state":state,
+                            "instance":{"account_id":account,"instance_id":name,"incarnation":u64::from(!name.is_empty())},
+                            "network":"ipv4_only_v1","policy_variant":"guarded","profile_revision":3,"observed_at_ms":5}})
+                    };
+                    self.other.push(format!("browser {asked}"));
+                    let event = json!({"type":"event","event":event});
+                    self.ws
+                        .send(Message::Text(event.to_string().into()))
+                        .await?;
+                }
+                Some(k @ ("begin_native_login" | "cancel_login_request")) => {
+                    self.other.push(format!("{k} {c}"));
+                }
                 _ => {}
             }
             if v["frame"]["type"] == "replay" {

@@ -1,5 +1,6 @@
 //! control.apply {name, input}: the old catalogue of control operations.
 //! Each group of names is one part with its own file.
+mod accounts;
 mod copies;
 mod create;
 mod delegate;
@@ -8,6 +9,7 @@ mod edits;
 mod errors;
 mod evals;
 mod inline;
+mod logins;
 mod looks;
 mod more;
 mod page;
@@ -25,6 +27,7 @@ use super::{
 use crate::join::control::{Order, busy, domain_operation};
 use errors::Error;
 pub(super) use inline::{LIMIT_MS as WAIT_LIMIT_MS, handed_over};
+pub(super) use logins::{ACCOUNTS, LOGINS, PROMOTIONS, TOPIC as ACCOUNT_TOPIC};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -57,6 +60,7 @@ const PARTS: &[Part] = &[
     copies::PART,
     create::PART,
     delegate::PART,
+    accounts::PART,
 ];
 
 pub(super) const FAMILY: Family = Family {

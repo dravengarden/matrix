@@ -244,7 +244,7 @@ const TOPICS: &[Topic] = &[
     super::reads::usage::OFFERED,
     super::reads::models::TOPIC,
     super::reads::skills::TOPIC,
-    super::reads::accounts::TOPIC,
+    control::ACCOUNT_TOPIC,
     super::resources::AUTOMATION_TOPIC,
     super::reads::machines::TOPIC,
     calls::TOPIC,
@@ -435,6 +435,7 @@ fn single(door: &Door, name: &str, revision: &str) -> Result<Value, Value> {
                 Some(found) if (found.open)(door) => (found.value)(door),
                 _ if known_before(topic) => return Err(missing(name)),
                 _ => return Err(no("invalid_help")),
+            "browsers" => "accounts",
             },
         }
     };
