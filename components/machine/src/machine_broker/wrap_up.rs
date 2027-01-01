@@ -184,41 +184,7 @@ pub(super) async fn run_worker_writer<W>(
     run_worker_writer_with_headroom(&mut writer, reliable_rx, hint_rx, |_, _| true).await;
 }
 
-pub(super) fn spawn_core_command_loop(
-    broker: Arc<super::Broker>,
-) -> (
-    mpsc::Sender<(
-        u64,
-        crate::runtime_wire::CoreCommand,
-        PendingCoreCommandGuard,
-    )>,
-    tokio::task::JoinHandle<()>,
-) {
-    let (tx, mut rx) = mpsc::channel::<(
-        u64,
-        crate::runtime_wire::CoreCommand,
-        PendingCoreCommandGuard,
-    )>(super::CORE_COMMAND_QUEUE_CAPACITY);
-    let task = tokio::spawn(async move {
-        while let Some((lease, command, guard)) = rx.recv().await {
-            if broker.controller_for(lease).is_none() {
-                tracing::warn!(lease, "discarding queued command from replaced controller");
-                drop(guard);
-                continue;
-            }
-            let broker = Arc::clone(&broker);
-            let _ = tokio::spawn(super::COMMAND_LEASE.scope(lease, async move {
-                let ensure_seq = guard.ensure_seq;
-                let _guard = guard;
-                super::ENSURE_INGRESS_SEQ
-                    .scope(ensure_seq, super::handle_core_command(&broker, command))
-                    .await
-            }))
-            .await;
-        }
-    });
-    (tx, task)
-}
+pub(super) use super::core_queue::spawn_core_command_loop;
 
 /// Atomically validate `lease`, normalize v8 prompt ingress, track prompt
 /// admission, and enqueue onto `command_tx` under a single controller-lease
