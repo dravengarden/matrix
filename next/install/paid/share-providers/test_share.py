@@ -83,6 +83,22 @@ class Share(unittest.TestCase):
             with self.assertRaises(ValueError):
                 share.close(after, scope)
 
+    def test_an_update_keeps_the_account_and_its_sessions(self):
+        after = switched(config(), "matrix-pi-deepseek")
+        newer = FACTS | dict(digest="e" * 64, version="0.1.1044", artifact="sha256:b")
+        result = share.update(after, "matrix-pi-deepseek", "extra", "/newer", newer)
+        for scope in ("extra", "extra-far"):
+            old, new = after["accounts"][scope], result["accounts"][scope]
+            changed = {k for k in old if old[k] != new[k]}
+            self.assertEqual(changed, {"provider_version", "provider_generation_digest", "provider_directory", "provider_policy"})
+        self.assertEqual(result["provider_kinds"], after["provider_kinds"] | {"e" * 64: "deepseek"})
+        self.assertEqual([p["digest"] for p in result["plugins"]], ["c" * 64, "e" * 64])
+        for bad in (newer | dict(fingerprint="sha256:other"), FACTS):
+            with self.assertRaises(ValueError):
+                share.update(after, "matrix-pi-deepseek", "extra", "/newer", bad)
+        with self.assertRaises(ValueError):
+            share.update(after, "codex-deepseek", "extra", "/newer", newer)
+
     def refused(self, provider="matrix-pi-openai", cfg=None, **more):
         args = dict(scope="extra", second="extra-far", machines=MACHINES, account=ACCOUNT, target="/staged", facts=FACTS) | more
         with self.assertRaises((ValueError, KeyError)):

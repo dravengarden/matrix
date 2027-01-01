@@ -6,10 +6,12 @@ The result is a candidate. The operator checks it with kit/check_places.py and
 
     share.py stage PROVIDER CONFIG CONTENT TARGET --scope S --second T
                    --machines A B [--name N] [--accept-title-request]
+    share.py update PROVIDER CONFIG CONTENT TARGET --scope S
     share.py close CONFIG CANDIDATE --scope S
     share.py back CONFIG BEFORE CANDIDATE --scope S
 
-`close` is the way back once a session exists: no start and no prompt, while
+`update` moves the account to a newer signed version and keeps its key and its
+sessions. `close` is the way back once a session exists: no start and no prompt, while
 every session stays readable and the key can still be removed. `back` restores
 the settings from before and refuses when anything else changed since.
 """
@@ -159,6 +161,29 @@ def rows(cfg, scope):
     return {k: a for k, a in cfg.get("accounts", {}).items() if a.get("one_sign_in") == scope and a["provider"] in KINDS}
 
 
+def update(cfg, provider, scope, target, facts):
+    """Pure. The same account on a newer version. Only the kind of the old pack
+    stays, so that its sessions are still known as sessions of this provider."""
+    result = copy.deepcopy(cfg)
+    found, target = rows(result, scope), Path(target)
+    need(len(found) == 2 and scope in found and found[scope]["provider"] == provider, "no such shared account")
+    need(target.is_absolute() and facts["digest"] not in result["provider_kinds"], "not a new version")
+    need(all(a["auth_contract_fingerprint"] == facts["fingerprint"] for a in found.values()),
+         "another sign-in contract needs a new key")
+    old = pack_of(result, found[scope])
+    old.update(directory=str(target / "pack"), digest=facts["digest"])
+    result["provider_kinds"][facts["digest"]] = KINDS[provider]
+    for row in found.values():
+        row.update(provider_version=facts["version"], provider_generation_digest=facts["artifact"],
+                   provider_directory=str(target / "wrapper"), provider_policy=str(target / "grant.json"))
+    return result
+
+
+def pack_of(cfg, row):
+    pack, = [p for p in cfg["plugins"] if Path(p["directory"]) == Path(row["provider_policy"]).parent / "pack"]
+    return pack
+
+
 def close(cfg, scope):
     """Pure. Both places refuse starts and prompts, everything stays readable."""
     result = copy.deepcopy(cfg)
@@ -174,8 +199,7 @@ def back(actual, before, scope):
     found = rows(actual, scope)
     need(len(found) == 2 and scope in found and not found.keys() & before.get("accounts", {}).keys(),
          "no such shared account")
-    row = found[scope]
-    digest, = [p["digest"] for p in actual["plugins"] if Path(p["directory"]) == Path(row["provider_policy"]).parent / "pack"]
+    digest = pack_of(actual, found[scope])["digest"]
     rest = copy.deepcopy(actual)
     for label in found:
         del rest["accounts"][label]
@@ -206,6 +230,10 @@ def main():
     stage.add_argument("--machines", nargs=2, required=True)
     stage.add_argument("--name")
     stage.add_argument("--accept-title-request", action="store_true")
+    newer = command.add_parser("update")
+    newer.add_argument("provider", choices=sorted(KINDS))
+    for name in ("config", "content", "target"):
+        newer.add_argument(name, type=Path)
     for action, names in (("close", ("config", "candidate")), ("back", ("config", "before", "candidate"))):
         sub = command.add_parser(action)
         for name in names:
@@ -220,6 +248,9 @@ def main():
         result = switch(cfg, args.provider, args.scope, args.second, args.machines, str(uuid.uuid4()),
                         args.target, facts, name=args.name, title_request=args.accept_title_request)
         candidate = args.target / "candidate.json"
+    elif args.action == "update":
+        facts = prepare(args.provider, args.content, args.target)
+        result, candidate = update(cfg, args.provider, args.scope, args.target, facts), args.target / "candidate.json"
     elif args.action == "close":
         result, candidate = close(cfg, args.scope), args.candidate
     else:
