@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
+use tempfile::TempPath;
 
 /// SQLite still has to grow the file after the witness names both sides.
 const FLOOR: u64 = 64 << 20;
@@ -27,6 +28,7 @@ pub(crate) struct Database {
     pub(crate) db: Connection,
     pub(crate) access: crate::attached::Access,
     _dir: Held,
+    pub(crate) ahead: crate::ahead::Ahead,
     witness: Witness,
     owners: crate::snapshots::Owners,
     pub(crate) blocked: bool,
@@ -142,14 +144,14 @@ impl Witness {
     }
 
     // Everything that needs space or a new descriptor. The witness is as before.
-    fn stage(&self, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
+    fn stage(&self, bytes: &[u8]) -> Result<TempPath> {
         let mut f = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
         f.write_all(bytes)?;
         f.as_file().sync_all()?;
-        Ok(f)
+        Ok(f.into_temp_path())
     }
 
-    fn replace(&self, staged: tempfile::NamedTempFile) -> Result<()> {
+    fn replace(&self, staged: TempPath) -> Result<()> {
         staged.persist(&self.path)?;
         self.parent.sync_all()?;
         Ok(())
@@ -171,6 +173,13 @@ impl Witness {
             return Ok(true);
         }
         Ok(false)
+    }
+}
+
+impl Drop for Witness {
+    fn drop(&mut self) {
+        // The name of the last commit alone, as an earlier release leaves it.
+        let _ = self.parent.sync_all();
     }
 }
 
@@ -293,6 +302,7 @@ impl Journal {
         let owners = crate::snapshots::Owners::default();
         let marks = Arc::<RwLock<crate::watch::Marks>>::default();
         let review = Arc::new(AtomicBool::new(blocked));
+        let line = Arc::<crate::line::Line>::default();
         let mut inner = Database {
             marks: marks.clone(),
             touched: crate::watch::touched(&mut db)?,
@@ -303,6 +313,7 @@ impl Journal {
             access: crate::attached::Access::install(&mut db)?,
             db,
             _dir: dir,
+            ahead: crate::ahead::Ahead::start(witness.path.clone(), line.clone())?,
             witness,
             blocked,
             watched: Default::default(),
@@ -322,8 +333,8 @@ impl Journal {
             tx.commit()?;
         } else {
             inner.write(crate::attempts::recover)?;
+            inner.prepare(generation(&inner.db)?);
         }
-        let line = Arc::<crate::line::Line>::default();
         Ok(Self(
             Arc::new(Shared {
                 upkeep: crate::upkeep::Upkeep::start(&file, line.clone())?,
@@ -507,6 +518,14 @@ impl Database {
         Ok(owner)
     }
 
+    /// What the commit after this generation needs on the disk.
+    fn prepare(&self, old: Vec<u8>) {
+        let new = self.db.query_row("SELECT randomblob(32)", [], |r| r.get(0));
+        if let Ok(new) = new {
+            self.ahead.wish(crate::ahead::Stamps { old, new });
+        }
+    }
+
     pub(crate) fn write<T>(
         &mut self,
         change: impl FnOnce(&Transaction<'_>) -> Result<T>,
@@ -546,12 +565,18 @@ impl Database {
         let value = change(&tx)?;
         let watched = self.watched.follow(&tx)?;
         if force || tx.total_changes() != before {
-            tx.execute("UPDATE home SET generation=randomblob(32)", [])?;
-            let new = generation(&tx)?;
             // A lack of space or descriptors has to refuse this change here. Once
             // the pair is published, only a restart can tell which side survived.
-            let pair = self.witness.stage(&[old, new.clone()].concat())?;
-            let next = self.witness.stage(&new)?;
+            let (new, pair, next) = if let Some(ready) = self.ahead.take(&old) {
+                tx.execute("UPDATE home SET generation=?", [&ready.stamps.new])?;
+                (ready.stamps.new, ready.pair, ready.next)
+            } else {
+                tx.execute("UPDATE home SET generation=randomblob(32)", [])?;
+                let new = generation(&tx)?;
+                let pair = self.witness.stage(&[old, new.clone()].concat())?;
+                let next = self.witness.stage(&new)?;
+                (new, pair, next)
+            };
             ensure!(room(&self.witness.parent)? >= FLOOR, "storage full");
             self.blocked = true;
             #[cfg(test)]
@@ -562,10 +587,13 @@ impl Database {
             tx.commit()?;
             #[cfg(test)]
             crate::tests::cut("committed");
-            self.witness.replace(next)?;
+            // The pair names this commit, too. If a power cut brings it back, the
+            // ledger says which one it is. So this needs no wait for the disk.
+            next.persist(&self.witness.path)?;
             #[cfg(test)]
             crate::tests::cut("after");
             self.blocked = false;
+            self.prepare(new);
             let anew = watched.is_some();
             if let Some(watched) = watched {
                 self.watched = watched;

@@ -135,7 +135,7 @@ async fn work(host: &Process, kind: &str, lane: u64, count: &AtomicU64) -> Resul
             Ok(()) => count.fetch_add(1, Relaxed),
             Err(e) => {
                 let text = e.to_string();
-                println!("WORK {kind} {}", text.chars().take(160).collect::<String>());
+                println!("WORK {kind} {}", text.chars().take(600).collect::<String>());
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 0
             }
@@ -151,7 +151,7 @@ fn outside(ledger: PathBuf, stop: Arc<AtomicBool>, count: Arc<AtomicU64>) {
             let read = || -> rusqlite::Result<()> {
                 let db = rusqlite::Connection::open_with_flags(&ledger, flags)?;
                 let until = Instant::now() + Duration::from_secs(1);
-                let mut rows = db.prepare("SELECT frame FROM service_frames")?;
+                let mut rows = db.prepare("SELECT * FROM transcript_events")?;
                 let mut rows = rows.query([])?;
                 while Instant::now() < until && rows.next()?.is_some() {}
                 Ok(())

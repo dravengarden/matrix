@@ -372,6 +372,10 @@ pub fn cut(point: &str) {
     }
 }
 
+fn prepared_ahead(db: &Journal) -> bool {
+    db.lock().unwrap().ahead.settled()
+}
+
 #[test]
 fn child() {
     let Ok(dir) = std::env::var("TEST_JOURNAL") else {
@@ -384,6 +388,9 @@ fn child() {
         return;
     }
     let mut db = Journal::open(Path::new(&dir), &witness(Path::new(&dir))).unwrap();
+    while std::env::var("TEST_AHEAD").is_ok() && !prepared_ahead(&db) {
+        std::thread::yield_now();
+    }
     match std::env::var("TEST_OP").unwrap().as_str() {
         "accept" => {
             db.accept("a", "i", &input()).unwrap();
@@ -412,6 +419,15 @@ fn child() {
 
 #[test]
 fn stop_at_each_boundary() {
+    stop_each(false);
+}
+
+#[test]
+fn stop_at_each_boundary_with_the_witness_prepared() {
+    stop_each(true);
+}
+
+fn stop_each(ahead: bool) {
     for op in [
         "accept", "commit", "claim", "recover", "settle", "save", "erase",
     ] {
@@ -434,7 +450,12 @@ fn stop_at_each_boundary() {
                 db.settle("s", &claim(&db), &unknown()).unwrap();
             }
             drop(db);
-            let status = Command::new(std::env::current_exe().unwrap())
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            // The writer finds its files for the witness ready, or it does not.
+            if ahead {
+                child.env("TEST_AHEAD", "1");
+            }
+            let status = child
                 .args(["--exact", "tests::child"])
                 .env("TEST_JOURNAL", &path)
                 .env("TEST_OP", op)

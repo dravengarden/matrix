@@ -97,7 +97,7 @@ fn writers_go_in_the_order_they_came() {
         for n in 0..8 {
             let other = db.clone();
             all.push(std::thread::spawn(move || add(&other, &[n])));
-            while db.0.line.waiting() <= usize::from(n) {
+            while db.0.line.waiting() <= u64::from(n) {
                 std::thread::yield_now();
             }
         }
@@ -265,4 +265,33 @@ fn a_restored_file_is_not_joined_with_the_log_of_another_ledger() {
             .unwrap()
             .needs_review()
     );
+}
+
+#[test]
+fn a_commit_makes_no_file_while_it_has_the_turn() {
+    use std::os::unix::fs::MetadataExt;
+    let (_dir, path, db) = fixture();
+    notes(&db);
+    let stamp = witness(&path);
+    let mut next = stamp.clone().into_os_string();
+    next.push(".next");
+    for n in 0..3 {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !db.lock().unwrap().ahead.settled() {
+            assert!(Instant::now() < end, "nothing was prepared");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let ready = fs::metadata(&next).unwrap().ino();
+        add(&db, &[n]);
+        assert_eq!(fs::metadata(&stamp).unwrap().ino(), ready);
+        assert_eq!(fs::read(&stamp).unwrap().len(), 32);
+    }
+    drop(db);
+    // A clean end leaves nothing that an earlier release does not know.
+    let mut left: Vec<_> = fs::read_dir(stamp.parent().unwrap())
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .filter(|f| f.ends_with(".next") || f.ends_with(".pair"))
+        .collect();
+    assert_eq!(left.pop(), None);
 }

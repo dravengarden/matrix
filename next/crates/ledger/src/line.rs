@@ -38,11 +38,10 @@ impl Drop for Turn<'_> {
     }
 }
 
-#[cfg(test)]
 impl Line {
-    /// Numbers given out and not done, the one inside included.
-    pub(crate) fn waiting(&self) -> usize {
-        let numbers = self.numbers.lock().unwrap();
-        usize::try_from(numbers.0 - numbers.1 - 1).unwrap()
+    /// How many wait for the one inside.
+    pub(crate) fn waiting(&self) -> u64 {
+        let numbers = self.numbers.lock().unwrap_or_else(PoisonError::into_inner);
+        (numbers.0 - numbers.1).saturating_sub(1)
     }
 }
