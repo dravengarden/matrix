@@ -656,7 +656,7 @@ async fn an_exit_in_a_turn_is_told_from_rest() -> Result<()> {
         let exit = json!({"event":"status","state":"exited","detail":"killed"});
         event(&mut l.ws, seq, exit).await?;
         send(&mut l.ws, json!({"type":"snapshot","worker":gone})).await?;
-        let row = timeout(Duration::from_secs(5), async {
+        let row = awaited(async {
             loop {
                 let row = states(&l).await?;
                 if row["again"] == "offered" {
@@ -665,7 +665,7 @@ async fn an_exit_in_a_turn_is_told_from_rest() -> Result<()> {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
-        .await??;
+        .await?;
         let want = if finished {
             Value::Null
         } else {

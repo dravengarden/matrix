@@ -2,6 +2,7 @@
 //! is synthetic.
 use super::accounts::*;
 use super::*;
+use awaited::NEVER;
 use waits::trash::soon;
 
 const PIN: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -349,12 +350,12 @@ async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result
 
     // The lid closes. The message waits; everything else goes on.
     drop(laptop);
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         while host.health().await.unwrap()["machine_away_since_ms"]["second"].is_null() {
             tokio::time::sleep(Duration::from_millis(10)).await
         }
     })
-    .await?;
+    .await;
     let ask = json!({"tag":"prompt","session":"n-far","operation":"late","text":"late"});
     soon(&host, &ask).await?;
     sign_in(&host, &mut near, "more", "two").await?;
@@ -374,7 +375,7 @@ async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result
     installed(&mut laptop).await?;
     send(&mut laptop, json!({"type":"snapshot","worker":worker})).await?;
     let (mut delivered, mut renewed) = (Vec::new(), None);
-    let until = tokio::time::Instant::now() + Duration::from_secs(8);
+    let mut until = tokio::time::Instant::now() + NEVER;
     while let Ok(Ok(frame)) = tokio::time::timeout_at(until, read_any(&mut laptop)).await {
         if frame["command"]["command"] == "apply_provider_auth" {
             let generation = &frame["command"]["envelope"]["auth_generation"];
@@ -404,6 +405,8 @@ async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result
                 let began = json!({"event":"turn_started","turn_id":command["turn_id"],
                     "command_id":command["command_id"]});
                 turn(&mut laptop, "n-far", 2, began).await?;
+                // No second one may follow in this time.
+                until = tokio::time::Instant::now() + Duration::from_secs(8);
             }
         }
     }
