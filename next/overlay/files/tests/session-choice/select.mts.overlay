@@ -873,9 +873,19 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     const name = path.slice("/v1/settings/".length);
     return json({ [name]: settings[name] });
   }
+  if (offers.has("picker") && path === "/v1/settings/machines")
+    return json({machines:["fixture","remote","east-browser-01","other"].map(machine=>({machine,connected:!(machine==="fixture" && (offers.has("primaryOffline") || offers.has("fallback"))),since_ms:at,used:0}))});
+  if (offers.has("picker") && path === "/v1/settings/providers") {
+    const row = {provider:signIn.provider,primary:true,...(offers.has("google")?{}:{sign_out:{}}),signed_in:true,generation:1,holds:[],pending:false,can_login:true,can_logout:false,uncertain:false};
+    return json({providers:[{...row,label:"fixture"},...(reply.req.headers["x-matrix-login-places"]==="1" && offers.has("multi") ? [{...row,label:"second"}]:[])]});
+  }
   if (offers.has("session_login") && path === "/v1/settings/providers")
     return json({providers:[{label:"fixture",provider:signIn.provider,primary:true,...(offers.has("sharedCodex") ? {sign_out:{}} : {}),signed_in:signIn.state==="completed",generation:signIn.state==="completed"?1:0,holds:[],pending:signIn.state==="sent",can_login:true,can_logout:false,uncertain:false}]});
-  if (offers.has("session_login") && path === "/v1/account/fixture") {
+  if (offers.has("session_login") && (path === "/v1/account/fixture" || (offers.has("multi") && path === "/v1/account/second"))) {
+    if(offers.has("multi") && (signIn.id || path === "/v1/account/second")) {
+      reply.setHeader("x-matrix-login-machine","remote");
+      if(signIn.state==="completed") reply.setHeader("x-matrix-login-confirmed","fixture,remote");
+    }
     const cmd:unknown = JSON.parse(body);
     assert(record(cmd));
     commands.push(cmd);
@@ -935,10 +945,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           provider: offers.has("google") ? "antigravity" : gapProvider(),
           scope: "fixture",
           ...(offers.has("session_login") ? { version:"1",digest:"release" } : {}),
-          ...(offers.has("sharedCodex") ? { machine_browser:true } : {}),
+          ...(offers.has("sharedCodex") || offers.has("picker") ? { machine_browser:true } : {}),
           ...(offers.has("mode") ? { access_modes: modes } : {}),
           ...later(),
         },
+        ...(offers.has("picker") ? [{machine:"remote",provider:signIn.provider,account:"fixture",scope:"second",version:"1",digest:"release"}] : []),
         ...(moved.size > 0 || unsent.size > 0 ? [{ machine: "fixture", provider: "claude-code", scope: "moved" }] : []),
       ],
       ...(offers.has("session_tools") ? {session_tiers:offers.has("session_tiers"),session_memory:offers.has("session_memory"),session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0,memory_tools:offers.has("session_memory"),
@@ -947,6 +958,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("automatic_updates") ? {automatic_updates:true,session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_login") ? { session_login:true } : {}),
+      ...(offers.has("picker") ? { settings_providers:true,settings_machines:true } : {}),
       ...(offers.has("sharedCodex") ? { settings_providers:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
@@ -1465,9 +1477,12 @@ async function beginSignIn(page: Page, phone: boolean): Promise<void> {
   const button = (name: RegExp) => page.getByRole("button", { name }).filter({ visible: true }).last();
   await button(/^Manage account sign-ins$/).click();
   await button(/^Sign in…$/).click();
-  await page.getByRole("combobox", { name: "Machine" }).click();
-  await page.getByRole("option", { name: "fixture" }).click();
-  await button(/^Start sign-in$/).click();
+  if (offers.has("sharedCodex")) await page.getByText("Runs on fixture").or(page.getByText(/在 fixture/)).first().waitFor();
+  else {
+    await page.getByRole("combobox", { name: "Machine" }).click();
+    await page.getByRole("option", { name: "fixture" }).click();
+  }
+  await button(/^(Start sign-in|开始登录)$/).click();
   await page.locator("[data-subscription-authorization] code").waitFor({ state: "attached" });
   await pause(300);
 }
@@ -4104,6 +4119,63 @@ const cases: Readonly<
     await pictures(page, phone, "google-failed");
     assert.equal(codes().length, 1);
     assert(await page.getByRole("button", { name: "Start again" }).isEnabled());
+  },
+  async loginPicker(context,url,phone) {
+    for(const mode of ["single","primaryOffline","multi","google","zh","fallback"]) {
+      const zh=mode==="zh";
+      const page=await opened(context,url,phone,["session_login","picker",mode,...(zh || mode==="fallback"?["multi"]:[])]);
+      await page.evaluate(chinese => {
+        Object.defineProperty(navigator,"language",{ configurable:true,value:chinese?"zh-CN":"en-US" });
+      },zh);
+      await settings(page,phone);
+      await page.getByRole("button",{name:"Manage account sign-ins",exact:true}).last().click();
+      await page.getByRole("button",{name:"Sign in…",exact:true}).last().click();
+      await until("Machine report",()=>requests.includes("/v1/settings/machines"));
+      const dialog=page.getByRole("dialog").last();
+      if(mode!=="google") {
+        await dialog.getByText(zh ? /登录一次/ : "Sign in once. All your Machines use this sign-in.").waitFor({timeout:6000});
+        await dialog.getByText(zh ? /尚未共享登录/ : /Shared sign-in is still missing/).waitFor();
+        assert.equal(await dialog.getByText(/No further action|on this Machine/).count(),0);
+      }
+      if(mode==="single" || mode==="primaryOffline"){
+        await dialog.getByText(mode==="single" ? "Runs on fixture" : /fixture is offline/).waitFor();
+        if(mode==="single")await until("ready",()=>dialog.getByRole("button",{name:"Start sign-in"}).isEnabled());
+        assert.equal(await dialog.getByRole("combobox").count(),0);
+        assert.equal(await dialog.getByRole("button",{name:"Start sign-in"}).isEnabled(),mode==="single");
+        await pictures(page,phone,mode);
+      } else {
+        const picker=dialog.getByRole("combobox",{name:mode==="google"?"Machine":zh?"用哪台 Machine 完成登录":"Run the sign-in on"});
+        await picker.waitFor();
+        if(mode!=="google")assert.equal(await picker.innerText(),mode==="fallback"?"remote":"fixture");
+        await picker.click();
+        const home=page.getByRole("option",{name:mode==="fallback"?"fixture · offline":"fixture",exact:true});
+        await home.waitFor();
+        if(mode==="fallback") assert(await home.isDisabled());
+        await pictures(page,phone,mode+"-picker");
+        assert.equal(await page.getByRole("option",{name:/browser|other/iu}).count(),0);
+        const remote=page.getByRole("option",{name:"remote",exact:true});
+        assert.equal(await remote.count(),mode==="google"?0:1);
+        if(mode!=="google"){
+          await remote.click();
+          assert.equal(await picker.innerText(),"remote");
+          await pictures(page,phone,mode+"-selected");
+          if(mode==="multi") {
+            await dialog.getByRole("button",{name:"Start sign-in"}).click();
+            await dialog.getByText("TEST-ONLY").waitFor({timeout:6000});
+            assert(requests.includes("/v1/account/second"));
+            signIn.state="completed";
+            await dialog.getByText("Confirmed by fixture, remote").waitFor({timeout:10000});
+            await dialog.getByRole("button",{name:"Refresh confirmations"}).click();
+            await dialog.getByText("Confirmed by fixture, remote").waitFor();
+            assert.equal(commands.filter(c=>c["tag"]==="begin_login").length,1);
+            await pictures(page,phone,"confirmed");
+            await dialog.getByRole("button",{name:"Done",exact:true}).click();
+          }
+        }
+      }
+      if(mode!=="multi")assert.equal(signIn.id,"");
+      await page.goto("about:blank");
+    }
   },
   async sharedCodex(context, url, phone) {
     for (const zh of [false, true]) {

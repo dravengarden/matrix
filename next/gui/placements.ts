@@ -1,6 +1,6 @@
 import { isTruthy } from "./truth.ts";
 import { decodeSettingsSnapshot, Refusal as SnapshotError } from "../crates/service/account/contract.generated.ts";
-import { extensionInventory } from "./extensionManagement.ts";
+import { extensionInventory, extensionTarget } from "./extensionManagement.ts";
 // The creation form of the present GUI asks its server for agents, projects and
 // a placement. These answers come from the choices of the service. An agent
 // here is one account of one provider.
@@ -204,8 +204,10 @@ export const homes = (raw: unknown): ReadonlyMap<string, string> =>
 
 /** The project names double as paths: the service tells no path of a Machine. */
 export function machines(raw: unknown): Json[] {
-  const { accounts, projects } = offer(raw);
-  const names = new Set([...accounts, ...projects].map((row) => row.machine));
+  const { projects } = offer(raw);
+  const runtimes = new Set(homes(raw).values());
+  const namesWithWork = new Set([...runtimes, ...projects.map(p => p.machine)]);
+  const names = new Set(namesWithWork);
   const snapshot = decodeSettingsSnapshot({ machines: record(raw) && raw["settings_machines"] === true ? raw["machine_rows"] : [] });
   const rows = snapshot instanceof SnapshotError ? [] : (snapshot.machines ?? []);
   for (const row of rows) names.add(row.machine);
@@ -220,7 +222,9 @@ export function machines(raw: unknown): Json[] {
     status: connected ? "online" : "offline",
     local: false,
     connected,
-    schedulable: connected,
+    schedulable: connected && runtimes.has(name),
+    runtime_target: runtimes.has(name),
+    extension_target: namesWithWork.has(name) || extensionTarget(raw, name),
     workspaces: projects
       .filter((p) => p.machine === name)
       .map((p) => ({ id: p.name, display_name: p.name, canonical_path: p.name })),

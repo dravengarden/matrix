@@ -7,6 +7,12 @@ import type { Call } from "./service.ts";
 const root = "/v1/extension-management";
 const denied = () => new Response("Refresh the extension catalog before trying again.", { status: 409 });
 
+export function extensionTarget(raw: unknown, id: string): boolean {
+  if (!record(raw) || !record(raw["extensionMachines"])) return false;
+  const machine = raw["extensionMachines"][id];
+  return record(machine) && record(machine["targets"]) && Object.keys(machine["targets"]).length > 0;
+}
+
 export function extensionInventory(raw: unknown, id: string): Record<string, unknown> {
   if (!record(raw) || !record(raw["extensionMachines"])) return {};
   const machine = raw["extensionMachines"][id];

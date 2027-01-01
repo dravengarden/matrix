@@ -130,3 +130,38 @@ test("only Grok device login is interactive among the added accounts", async () 
   }
   expect(commands).toEqual(["begin_login"]);
 });
+
+test("only confirmed places of this account can start, with a safe primary-only fallback", async () => {
+  for (const provider of ["codex","antigravity"]) {
+    const source={...projects,accounts:[{...placement,provider},{...placement,provider,scope:"second",machine:"two",account:"chosen"},
+      {...placement,provider,scope:"different",machine:"other"}]};
+    const sent:string[]=[];
+    const map=new Map<string,string>();
+    let secondary=false, main=true;
+    const read=make(async (url,init)=>{
+      if(url==="/v1/settings/providers") expect(new Headers(init.headers).get("x-matrix-login-places")).toBe("1");
+      if(url==="/v1/settings/providers")return Response.json({providers:[
+        {...row,provider,...(provider==="codex"?{sign_out:{}}:{}),can_login:main},
+        ...(secondary ? [{...row,provider,label:"second",sign_out:{}}] : []),
+        {...row,provider,label:"different"}]});
+      sent.push(url);
+      return Response.json({owner:"new",login_confirmed:false,brake_unseen:false,holds:[],
+        login:{request_id:"request",state:"sent",generation:1,expires_at_ms:0}},
+        {headers:{"x-matrix-login-machine":"two"}});
+    },map);
+    const get=async (id:string): Promise<unknown> => { const value:unknown = await (await read(path+"?machine_id="+id,undefined,source))?.json(); return value; };
+    expect(await get("browser")).toMatchObject({available:false,methods:[],release:null});
+    expect((await read(path,{...start,method:provider==="codex"?start.method:"google-subscription",machine_id:"browser"},source))?.status).toBe(409);
+    expect(sent).toEqual([]);
+    expect(map.size).toBe(0);
+    expect(await get("")).toMatchObject({machines:["one"]});
+    secondary=true;
+    expect(await get("")).toMatchObject({machines:provider==="codex"?["one","two"]:["one"]});
+    main=false;
+    expect(await get("")).toMatchObject({machines:provider==="codex"?["one","two"]:[],available:provider==="codex"?["two"]:[]});
+    if(provider==="codex"){
+      expect(await (await read(path,{...start,machine_id:"two"},source))?.json()).toMatchObject({machine_id:"two",account_id:"bound-chosen"});
+      expect(sent).toEqual(["/v1/account/second"]);
+    }
+  }
+});
