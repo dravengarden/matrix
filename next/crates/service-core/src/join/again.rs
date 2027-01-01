@@ -248,7 +248,10 @@ impl Joined {
             return Ok(false);
         }
         let gate = (self.gate)(s);
-        if matches!(gate, StartGate::AccountHold | StartGate::LoginPending) {
+        if matches!(
+            gate,
+            StartGate::AccountHold | StartGate::LoginPending | StartGate::LoginLost
+        ) {
             return Ok(false);
         }
         if !v.exited {
@@ -415,7 +418,10 @@ impl Joined {
             Some(Again::Going)
         } else if !asks {
             None
-        } else if matches!(gate, Some(StartGate::AccountHold | StartGate::LoginPending)) {
+        } else if matches!(
+            gate,
+            Some(StartGate::AccountHold | StartGate::LoginPending | StartGate::LoginLost)
+        ) {
             Some(Again::Held)
         } else {
             Some(Again::Offered)

@@ -271,7 +271,15 @@ async fn a_child_takes_the_place_of_the_longest_idle() -> Result<()> {
     r.finish(&child, "EndTurn").await?;
     r.until("the caller was not told", |r| r.notices() == 1)
         .await?;
-    ensure!(r.slept == ["n-b"] && r.launched() == ["n-b", "n-a", &child]);
+    // The child ends with its call, maybe before its caller is told.
+    ensure!(
+        r.slept[0] == "n-b"
+            && r.slept[1..].iter().all(|s| *s == child)
+            && r.launched() == ["n-b", "n-a", &child],
+        "{:?} {:?}",
+        r.slept,
+        r.launched()
+    );
     r.host.stop().await
 }
 

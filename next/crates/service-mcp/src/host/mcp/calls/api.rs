@@ -170,7 +170,10 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
                 if value["state"] == "delivery_pending" {
                     return images::deliver(&door, value, operation.as_deref()).await;
                 }
-                if matches!(value["state"].as_str(), Some("running" | "waiting_input")) {
+                if matches!(
+                    value["state"].as_str(),
+                    Some("queued" | "running" | "waiting_input")
+                ) {
                     return json!({"schema":1,"state":"error","call_id":value["call_id"],"error":{"code":"not_ready","admission":"accepted","message":"the call is still running or queued; use calls.inspect or calls.wait, then calls.result when terminal"}});
                 }
                 if let Some(total) = value

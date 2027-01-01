@@ -254,7 +254,7 @@ function summary(id: string): Json {
     ...(offers.has("inspectorResult") && id === "n-done" ? {parent:"n-first",call:{
       id:"c-n-done",purpose:"review",state:"finished",notice:"none",
       selection:{task:"desktop-review-fixture",captured:{path:"src/main.rs",blob:"a".repeat(40),base:"b".repeat(40),commit:"c".repeat(40)}}
-    }} : called.has(id) ? { parent: "n-first", call: { id: callNumber(id), ...(reviewerRead && id === "n-done" ? {purpose:"review",preset:"astra-6-3-low"} : {purpose:"task"}), state: called.get(id), notice: "none" } } : {}),
+    }} : called.has(id) ? { parent: "n-first", call: { id: callNumber(id), ...(reviewerRead && id === "n-done" ? {purpose:"review",preset:"astra-6-3-low"} : {purpose:"task"}), state: called.get(id), notice: "none", ...(called.get(id) === "failed" ? { error: "launch_timeout" } : {}) } } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id==="n-second" && recovering==="ended" && offers.has("queuedEnd") ? "stopping" : id === running ? "busy" : offers.has("preparing") ? "starting" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id), trash_content: 1 + (contents.get(id) ?? 0) } : {}),
@@ -7163,6 +7163,34 @@ const cases: Readonly<
   },
   callRows: (c, u, p) => callRows(c, u, p, false),
   callRowsAnchor: (c, u, p) => callRows(c, u, p, true),
+  // A call whose start waits for a place: nothing of it works yet.
+  async callWaits(context, url, phone) {
+    const page = await opened(context, url, phone, ["calls", "callAnchor"]);
+    titles.set("n-second", "Build index");
+    failedStart = { id: "n-open", start: { tag: "waiting", reason: "Waiting for a free start place. Occupied by n-second" } };
+    offers.add("callRows");
+    const tell = (): void => {
+      for (const id of ["n-second", "n-open", "n-first"])
+        for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    };
+    tell();
+    const row = page.locator("[data-call-row]").filter({ visible: true }).first();
+    const waits = async (when: string): Promise<void> => {
+      await row.getByText(/Queued since .+ Occupied by Build index/).waitFor({ timeout: 8000 });
+      assert.doesNotMatch(await page.locator("body").innerText(), /\bWorking\b/, when);
+    };
+    await waits("live");
+    await shot(page, "callWaits", phone);
+    await page.reload();
+    await waits("reload");
+    failedStart = undefined;
+    tell();
+    await row.getByText(/Working/).waitFor({ timeout: 25_000 });
+    // A call that never started says why.
+    called.set("n-open", "failed");
+    tell();
+    await row.getByText(/Failed: launch timeout/).waitFor({ timeout: 25_000 });
+  },
   reviewPostEdited: (c, u, p) => reviewPost(c, u, p, "after", true, "edited"),
   reviewPostDeleted: (c, u, p) => reviewPost(c, u, p, "after", true, "deleted"),
   reviewPostBefore: (c, u, p) => reviewPost(c, u, p, "before", false),
