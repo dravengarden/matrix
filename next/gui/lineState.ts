@@ -382,6 +382,15 @@ export abstract class LineState {
       : name;
     return { id: machine, name: label };
   }
+  /** One sentence. The same fact has other words in the issue, the start and each prompt. */
+  #startGap(summary: T_Summary, reasons: Set<string>): "failed" | "checking" | undefined {
+    const gap = this.reloadEnabled ? startGap(summary) : undefined;
+    if (gap !== undefined) {
+      reasons.clear();
+      reasons.add(startGapText(summary, gap));
+    }
+    return gap;
+  }
   protected meta(summary: T_Summary, listing?: ReadonlyMap<string, T_Summary>): Json {
     const prior = this.actions.row(summary.session)?.worker;
     if (prior?.state !== summary.worker?.state || prior?.attempt_id !== summary.worker?.attempt_id) {
@@ -451,12 +460,7 @@ export abstract class LineState {
     // A start under way is progress. The page says so itself, beside a spinner.
     else if (start.tag !== "ready" && start.tag !== "starting") reasons.add(start.reason ?? "Start unconfirmed.");
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
-    // One sentence. The same fact has other words in the issue, the start and each prompt.
-    const gap = this.reloadEnabled ? startGap(summary) : undefined;
-    if (gap !== undefined) {
-      reasons.clear();
-      reasons.add(startGapText(summary, gap));
-    }
+    const gap = this.#startGap(summary, reasons);
     // Only alone is it no warning about the account.
     const network = NETWORK_WAIT.get(floor ?? "");
     const waits = network !== undefined && reasons.delete(floor ?? "");
@@ -516,8 +520,7 @@ export abstract class LineState {
           : { attention: { approvals, questions } }),
       ...(queuedEnd(summary) || summary.issue?.input_id?.startsWith("worker:check:") === true ? { next_delivery_check: true }
         : (reload || gap !== undefined || isTruthy(recovery) || isTruthy(deliveryAttempt(summary))) && !isTruthy(summary.holds?.length) ? { resource_wait_action: "reload" } : {}),
-      ...(gap === undefined ? {} : { next_start: gap }),
-      ...((step != null && step !== "") ? { next_wait_step: step } : {}),
+      ...(gap !== undefined ? { next_start: gap } : (step != null && step !== "") ? { next_wait_step: step } : {}),
       ...(transient || ((step != null && step !== "") && reasons.size > 0) ? { resource_wait_kind: "transient" } : {}),
       ...(reasons.size === 0 ? {} : { resource_wait: [...new Set([...reasons].map(reason => this.#wait(reason)))].join(isTruthy(deliveryAttempt(summary)) ? " · " : "\n") }),
       ...(usage === undefined

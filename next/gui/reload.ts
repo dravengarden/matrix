@@ -113,12 +113,9 @@ export function launchAction(row: Summary): "End" | "End again" | "End anyway" |
 export function startGap(row: Summary): "failed" | "checking" | undefined {
   if (row.trashed_ms !== undefined || isTruthy(row.holds?.length)) return;
   if (row.start.tag === "refused") return "failed";
-  switch (launchAction(row)) {
-    case "Resume": return "failed";
-    case "End":
-    case "End anyway": return "checking";
-    default: return undefined;
-  }
+  const action = launchAction(row);
+  if (action === "Resume") return "failed";
+  return action === "End" || action === "End anyway" ? "checking" : undefined;
 }
 
 /** What a person reads. A missing worker program or an unanswered start says nothing more to them. */
