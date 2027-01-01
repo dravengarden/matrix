@@ -222,7 +222,8 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
     {
         return no("provider_refused");
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(direct.unwrap_or(0));
+    let started = tokio::time::Instant::now();
+    let deadline = started + Duration::from_millis(direct.unwrap_or(0));
     loop {
         let result = calls::invoke(
             root,
@@ -289,14 +290,75 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
             _ => "waiting_input",
         };
         if state != "running"
-            || tokio::time::Instant::now() >= deadline
-            || door.peers.upgrade().is_some_and(|p| p.stopping())
+            || !poll_again(
+                started,
+                deadline,
+                door.peers.upgrade().is_some_and(|p| p.stopping()),
+            )
+            .await
         {
             return json!({"schema":1,"state":state,"call_id":value["call"],"value":value});
         }
-        tokio::time::sleep_until(
-            deadline.min(tokio::time::Instant::now() + Duration::from_millis(500)),
-        )
-        .await;
     }
+}
+
+async fn poll_again(
+    started: tokio::time::Instant,
+    deadline: tokio::time::Instant,
+    stopping: bool,
+) -> bool {
+    let now = tokio::time::Instant::now();
+    if now >= deadline {
+        return false;
+    }
+    if stopping {
+        // The fence can close before the socket does. A new wait must not
+        // drive its caller into a tight loop. Existing polls have usually
+        // spent this budget already. Never extend a short or zero wait.
+        let until = deadline.min(started + Duration::from_millis(250));
+        if now < until {
+            machine_link::pause_wait_reply(until).await;
+        }
+        return false;
+    }
+    tokio::time::sleep_until(deadline.min(now + Duration::from_millis(500))).await;
+    true
+}
+
+#[tokio::test]
+async fn stop_poll_does_not_spin_on_a_running_call() {
+    let start = tokio::time::Instant::now();
+    for _ in 0..3 {
+        let end = tokio::time::Instant::now() + Duration::from_secs(7);
+        assert!(!poll_again(tokio::time::Instant::now(), end, true).await);
+    }
+    assert!(
+        start.elapsed() >= Duration::from_millis(600),
+        "three running replies in {:?}",
+        start.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn stop_poll_respects_short_and_already_spent_budgets() {
+    use tokio::time::{Instant, timeout};
+    let now = Instant::now();
+    for (start, end) in [
+        (now, now),
+        (now - Duration::from_secs(1), now + Duration::from_secs(5)),
+    ] {
+        assert!(
+            !timeout(Duration::ZERO, poll_again(start, end, true))
+                .await
+                .unwrap()
+        );
+    }
+    let start = Instant::now();
+    let end = start + Duration::from_millis(20);
+    assert!(
+        !timeout(Duration::from_millis(175), poll_again(start, end, true))
+            .await
+            .unwrap()
+    );
+    assert!(Instant::now() >= end);
 }
