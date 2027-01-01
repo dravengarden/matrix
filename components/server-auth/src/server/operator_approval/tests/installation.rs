@@ -337,7 +337,8 @@ async fn cardea_v4_install_requires_consumption_current_membership_and_exact_tar
     let (headers, verified) = h.cookie_for(Some(crate::oidc::cardea_v4::ISSUER)).await;
     let hash = &verified.cookie_session.as_ref().unwrap().token_hash;
     assert!(h.store.user_session_by_token_hash(hash).await?.is_none());
-    h.store.select_cardea_profile(Some("owner"));
+    h.store
+        .select_cardea_profile(Some((crate::oidc::cardea_v4::ISSUER, "owner")));
     assert!(h.store.user_session_by_token_hash(hash).await?.is_some());
     let desired = desired();
     let id = "AAAAAAAAAAAAAAAAAAAAAA";
@@ -408,5 +409,27 @@ async fn cardea_v4_install_requires_consumption_current_membership_and_exact_tar
     assert!(!bound.check(h.context(), service, machine, &desired).await);
     h.role(AdminRole::Operator);
     assert!(!bound.matches_live_step(&bound.intent().machine_step()?));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cardea_sessions_require_the_selected_issuer_and_subject() -> Result<()> {
+    use crate::oidc::cardea_v4::{ISSUER, V1_ISSUER};
+    for (issuer, other) in [(ISSUER, V1_ISSUER), (V1_ISSUER, ISSUER)] {
+        let mut h = Harness::new().await;
+        let (_, verified) = h.cookie_for(Some(issuer)).await;
+        let hash = &verified.cookie_session.as_ref().unwrap().token_hash;
+        for (selected, subject, valid) in [
+            (issuer, "owner", true),
+            (other, "owner", false),
+            (issuer, "someone", false),
+        ] {
+            h.store.select_cardea_profile(Some((selected, subject)));
+            assert_eq!(
+                h.store.user_session_by_token_hash(hash).await?.is_some(),
+                valid
+            );
+        }
+    }
     Ok(())
 }

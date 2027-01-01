@@ -8,7 +8,7 @@ use ::cardea_authorization::{
     Journal as JournalContract, Recovery, Requester, Transport as TransportContract, adapter,
 };
 use axum::http::header::CONTENT_TYPE;
-use cardea_core::authorization::{self as wire, Catalog, Command, Plan, Receipt, Status};
+use cardea_legacy::authorization::{self as wire, Catalog, Command, Plan, Receipt, Status};
 use tokio::runtime::Handle;
 
 pub use matrix_server_auth::server::cardea_grant::{
@@ -314,18 +314,18 @@ fn build_install_plan(
                 &serde_json::to_value(&selected.target).map_err(|_| Error::InvalidContract)?,
             ),
         }],
-        review: cardea_core::ApprovalDisplay {
+        review: cardea_legacy::ApprovalDisplay {
             title: "Install Cowboy Plugin".into(),
             summary: format!(
                 "Install {} {} on {}; preserve sessions bound to existing generations.",
                 selected.plugin, selected.version, selected.machine
             ),
             facts: vec![
-                cardea_core::DisplayFact {
+                cardea_legacy::DisplayFact {
                     label: "Artifact digest".into(),
                     value: selected.digest.clone(),
                 },
-                cardea_core::DisplayFact {
+                cardea_legacy::DisplayFact {
                     label: "Provider authentication".into(),
                     value: "Agent Providers synchronize current Service authentication on the selected Machine.".into(),
                 },

@@ -85,6 +85,9 @@ deny = [
 # Remove this exact compatibility entry when PNG adopts 0.9. Both keep their
 # advisory/license/source checks; do not downgrade the existing HTTP codec.
 skip = [
+  # The legacy authorization API was removed from the v1 SDK. Both Git
+  # revisions still publish 0.1.0. Remove when the legacy adapter retires.
+  { name = "cardea-core", version = "=0.1.0" },
   # SQLx 0.9 no longer pulls Matrix's rand 0.8 into its skipped subtree.
   # WebAuthn, tungstenite and OpenTelemetry still need the 0.9 family.
   { name = "rand", version = "=0.8.8" },

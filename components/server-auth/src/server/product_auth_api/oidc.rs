@@ -505,6 +505,30 @@ pub async fn api_auth_oidc_callback_inner(
     }
 }
 
+fn callback_issuer_valid(expected: &str, returned: Option<&str>) -> bool {
+    match returned {
+        Some(issuer) => issuer == expected,
+        None => expected != crate::oidc::cardea_v4::V1_ISSUER,
+    }
+}
+
+#[test]
+fn cardea_v1_requires_exactly_one_issuer() {
+    let issuer = crate::oidc::cardea_v4::V1_ISSUER;
+    for (raw, valid) in [
+        ("state=s".to_string(), false),
+        ("iss=wrong".into(), false),
+        (format!("iss={issuer}"), true),
+        (format!("iss={issuer}&iss={issuer}"), false),
+    ] {
+        assert_eq!(
+            parse_oidc_callback_pairs(raw.as_bytes())
+                .is_ok_and(|q| callback_issuer_valid(issuer, q.iss.as_deref())),
+            valid
+        );
+    }
+}
+
 /// Finish a callback whose transaction has already been consumed.
 async fn complete_oidc_callback(
     state: ProductAuthState,
@@ -520,9 +544,7 @@ async fn complete_oidc_callback(
     let callback_path = provider.callback_path();
     let cross_site_post = provider.requires_cross_site_post_cookie();
     let target = transaction.target().clone();
-    if let Some(returned_issuer) = query.iss.as_deref()
-        && !provider.matches_issuer(returned_issuer)
-    {
+    if !callback_issuer_valid(provider.issuer(), query.iss.as_deref()) {
         tracing::info!(provider_id, "oidc_callback_issuer_mismatch");
         return oidc_callback_target_error(
             &state,

@@ -678,7 +678,7 @@ fn confirmed_deadline_is_durable_before_start_and_expiry_blocks_dispatch() {
         &req,
         || clock.get(),
         &mut store,
-        |_| Ok(()),
+        |_, _| Ok(()),
         |c, step| {
             assert_eq!(step, ConsumeStep::Consume);
             clock.set(NOW + 120_000);
@@ -699,10 +699,41 @@ fn confirmed_deadline_is_durable_before_start_and_expiry_blocks_dispatch() {
             &req,
             || clock.get(),
             &mut store,
-            |_| Ok(()),
+            |_, _| Ok(()),
             |_, _| panic!("expired reconciliation")
         )
         .err(),
         Some(Error::ReceiptExpired)
     );
+}
+
+#[test]
+fn cardea_v1_gate_checks_the_pinned_key_and_once_only_deployment() {
+    use cardea_core::kernel_v4::{hybrid::SigningSet, machine};
+    let key = machine::SigningKey::from_seed(&[8; 32]);
+    let mut pins = profile();
+    pins.public_key = key.public_key();
+    pins.kid = pins.public_key.key_id();
+    let mut v1 = DeployApprovalGate::new(pins).unwrap();
+    let mut req = signed();
+    assert_eq!(check(&mut v1, &req), Err(Error::ReceiptVerificationFailed));
+    let proof = req.approval_proof.as_mut().unwrap();
+    let mut claims: serde_json::Value = serde_json::from_slice(
+        &B64.decode(proof.receipt.split('.').nth(1).unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    claims["version"] = json!(1);
+    claims["iss"] = json!(machine::ISSUER);
+    let parsed = machine::Receipt::parse(&serde_json::to_vec(&claims).unwrap()).unwrap();
+    proof.receipt = key.sign_jws(SigningSet::Receipt.typ(), &parsed.canonical().unwrap());
+    assert_eq!(
+        check(&mut gate(), &req),
+        Err(Error::ReceiptVerificationFailed)
+    );
+    assert_eq!(
+        v1.authorize(&req, NOW, consume).and_then(commit),
+        Ok(Outcome::CardeaApproved)
+    );
+    assert_eq!(check(&mut v1, &req), Err(Error::ReceiptReplayed));
 }

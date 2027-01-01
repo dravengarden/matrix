@@ -143,12 +143,12 @@ impl OidcProvider {
         while let Some(chunk) = response.chunk().await? {
             anyhow::ensure!(
                 chunk.len()
-                    <= cardea_core::authorization::MAX_DOCUMENT_BYTES.saturating_sub(bytes.len()),
+                    <= cardea_legacy::authorization::MAX_DOCUMENT_BYTES.saturating_sub(bytes.len()),
                 "authorization response too large"
             );
             bytes.extend_from_slice(&chunk);
         }
-        cardea_core::authorization::decode(&bytes)
+        cardea_legacy::authorization::decode(&bytes)
             .map_err(|error| anyhow::anyhow!("invalid authorization response: {error:?}"))
     }
 
@@ -176,7 +176,7 @@ impl OidcProvider {
         }
         let selected: Selection =
             crate::credentials::decode_private_json(&bytes, "Cardea protocol")?;
-        if selected.protocol == "v4" {
+        if matches!(selected.protocol.as_str(), "v4" | "v1") {
             return cardea_v4::load(&bytes);
         }
         let document: ProviderDocument =

@@ -7,10 +7,7 @@ use matrix_server_auth::deploy_approval::{
 
 pub(super) struct Offline;
 impl DeployConsumeClient for Offline {
-    fn consume(
-        &mut self,
-        _: &Consumption,
-    ) -> cardea_authorization::Result<ConsumptionConfirmation> {
+    fn consume(&self, _: &Consumption) -> cardea_authorization::Result<ConsumptionConfirmation> {
         panic!("unexpected consume")
     }
     fn reconcile(&self, _: &Consumption) -> cardea_authorization::Result<ConsumptionConfirmation> {

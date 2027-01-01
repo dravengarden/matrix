@@ -1,4 +1,4 @@
-//! Phase 2 deploy actions and pinned hybrid approval receipts.
+//! Deployment actions and approval receipts pinned to the selected Cardea suite.
 use super::{DeployApprovalError as Error, DeployAuthorizationRequest, parse_digest};
 use crate::oidc::cardea_v4;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -7,9 +7,10 @@ use cardea_core::{
         audience::ReviewEnvironment,
         catalog::{Value::Text, Values},
         hybrid::{JOSE_ALG, MAX_JWS_LEN, PublicKey, SigningSet, verify_jws},
+        machine,
     },
     review_v4::{
-        ActionKindV2, ActionV2, FulfillmentRequest, PresentationMode, ReceiptBody, ReceiptV5,
+        ActionKindV2, ActionV2, FulfillmentRequest, PresentationMode, ReceiptBody, ReceiptClaims,
         VerdictV4, digest_v4,
     },
 };
@@ -110,7 +111,7 @@ impl ReceiptProfile {
                 self.account_epoch,
             ]
             .contains(&0)
-            || self.public_key.alg().jose() != JOSE_ALG
+            || (self.public_key.alg().jose() != JOSE_ALG && self.public_key.alg() != machine::SUITE)
             || self.kid != self.public_key.key_id()
         {
             return Err(Error::InvalidRequest);
@@ -192,13 +193,33 @@ impl ReceiptProfile {
         {
             return Err(invalid);
         }
-        let payload = verify_jws(
-            &proof.receipt,
-            SigningSet::Receipt.typ(),
-            std::slice::from_ref(&self.public_key),
-        )
-        .map_err(verification_failure)?;
-        let r = ReceiptV5::parse(&payload).map_err(verification_failure)?;
+        let keys = std::slice::from_ref(&self.public_key);
+        let typ = SigningSet::Receipt.typ();
+        // The configured public key selects the decoder before reading the JWS.
+        if self.public_key.alg() == machine::SUITE {
+            let payload =
+                machine::verify_jws(&proof.receipt, typ, keys).map_err(verification_failure)?;
+            self.verify_claims::<true>(request, proof, now_ms, &payload)
+        } else {
+            let payload = verify_jws(&proof.receipt, typ, keys).map_err(verification_failure)?;
+            self.verify_claims::<false>(request, proof, now_ms, &payload)
+        }
+    }
+
+    fn verify_claims<const V1: bool>(
+        &self,
+        request: &DeployAuthorizationRequest,
+        proof: &CardeaApprovalProof,
+        now_ms: i64,
+        payload: &[u8],
+    ) -> Result<Consumption, Error> {
+        let invalid = Error::ReceiptVerificationFailed;
+        let issuer = if V1 {
+            machine::ISSUER
+        } else {
+            cardea_v4::ISSUER
+        };
+        let r = ReceiptClaims::<V1>::parse(payload).map_err(verification_failure)?;
         let ReceiptBody::ActionAuthorize {
             consumer,
             operation,
@@ -208,7 +229,7 @@ impl ReceiptProfile {
         else {
             return Err(invalid);
         };
-        if r.iss != cardea_v4::ISSUER
+        if r.iss != issuer
             || r.sub != self.subject
             || r.aud != self.audience
             || r.requester.id != self.application_id

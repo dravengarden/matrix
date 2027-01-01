@@ -31,7 +31,9 @@ pub fn select_cardea_profile(
     let provider = authentication.provider("cardea");
     hub.select_admin_cardea_issuer(provider.map(|p| p.issuer()));
     if let Some(store) = store {
-        store.select_cardea_profile(provider.and_then(|p| p.v4()).map(|p| p.subject()));
+        store.select_cardea_profile(
+            provider.and_then(|p| p.v4().map(|profile| (p.issuer(), profile.subject()))),
+        );
     }
 }
 

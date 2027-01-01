@@ -93,7 +93,27 @@ impl Profile {
             .collect::<Vec<_>>()
             .join("&");
         let now = i64::try_from(now_seconds()?)?;
-        let signed = self.assertion(url, prefix.as_bytes(), now, random_jti()?)?;
+        let jti = random_jti()?;
+        let signed = match &self.key {
+            PrincipalKey::Ed25519(key) => {
+                cardea_oidc_client::oidc::client_assertion(key, &self.config.client_id, jti, now)
+            }
+            PrincipalKey::Hybrid(key) => {
+                let mut rnd = [0; 32];
+                rand::rngs::OsRng.try_fill_bytes(&mut rnd)?;
+                sign_cardea_assertion(
+                    key,
+                    Some(self.binding()),
+                    "POST",
+                    url,
+                    prefix.as_bytes(),
+                    jti,
+                    now,
+                    &rnd,
+                )
+            }
+        }
+        .map_err(invalid)?;
         self.send(
             self.http
                 .post(url)
@@ -108,8 +128,22 @@ impl Profile {
         provider: &OidcProvider,
         fields: Vec<(String, String)>,
     ) -> Result<String> {
-        let response: PushedAuthorizationResponse =
-            self.form(&format!("{ISSUER}/par"), fields).await?;
+        let url = format!("{}/par", self.config.issuer);
+        let response: PushedAuthorizationResponse = if self.key.interface() == Interface::V1 {
+            #[derive(Deserialize)]
+            struct Par {
+                request_uri: String,
+                expires_in: u64,
+            }
+            let Object(par): Object<Par> = self.form(&url, fields).await?;
+            ensure!(par.expires_in == 300, INVALID);
+            PushedAuthorizationResponse {
+                request_uri: par.request_uri,
+                expires_in: par.expires_in,
+            }
+        } else {
+            self.form(&url, fields).await?
+        };
         raw::<32>(response.request_uri.strip_prefix(PREFIX).context(INVALID)?)?;
         let location = provider.pushed_authorization_location(response)?;
         let id = par_id(&location)?;
@@ -136,6 +170,9 @@ impl Profile {
         now: u64,
     ) -> Result<(VerifiedV4IdToken, AccessTokenV5)> {
         let c = &self.config;
+        let (Mode::V4(cfg), Sets::Hybrid(h)) = (&c.mode, &self.sets) else {
+            anyhow::bail!(INVALID)
+        };
         let now_i64 = i64::try_from(now)?;
         ensure!(
             tokens.token_type == "PoP" && tokens.expires_in == 300,
@@ -143,7 +180,7 @@ impl Profile {
         );
         let id = verify_v4_id_token(
             &tokens.id_token,
-            &self.id_jwks,
+            &h.id_jwks,
             ISSUER,
             &c.client_id,
             &tx.nonce,
@@ -162,9 +199,9 @@ impl Profile {
         );
         let at = verify_v4_access_token(
             &tokens.access_token,
-            &self.access_jwks,
+            &h.access_jwks,
             ISSUER,
-            &c.identity_audience,
+            &cfg.identity_audience,
             "openid",
             now_i64,
         )
@@ -197,18 +234,60 @@ impl Profile {
                 && tx.v4_request.is_some(),
             INVALID
         );
-        let tokens: Tokens = self
-            .form(
-                &format!("{ISSUER}/token"),
-                vec![
-                    ("grant_type".into(), "authorization_code".into()),
-                    ("client_id".into(), c.client_id.clone()),
-                    ("redirect_uri".into(), c.redirect_uri.clone()),
-                    ("code".into(), code.into()),
-                    ("code_verifier".into(), tx.pkce_verifier.clone()),
-                ],
+        let url = format!("{}/token", c.issuer);
+        let fields = vec![
+            ("grant_type".into(), "authorization_code".into()),
+            ("client_id".into(), c.client_id.clone()),
+            ("redirect_uri".into(), c.redirect_uri.clone()),
+            ("code".into(), code.into()),
+            ("code_verifier".into(), tx.pkce_verifier.clone()),
+        ];
+        if self.key.interface() == Interface::V1 {
+            #[derive(Deserialize)]
+            struct Response {
+                access_token: String,
+                id_token: String,
+                token_type: String,
+                scope: String,
+                expires_in: u64,
+            }
+            let Object(t): Object<Response> = self.form(&url, fields).await?;
+            ensure!(
+                t.token_type == "Bearer"
+                    && t.scope == "openid"
+                    && t.expires_in == 300
+                    && !t.access_token.is_empty(),
+                INVALID
+            );
+            let url = Interface::V1.jwks_url(SigningSet::Id);
+            let bytes = self.send_raw(self.http.get(&url)).await?;
+            let id = cardea_oidc_client::oidc::verify_id_token(
+                &t.id_token,
+                &url,
+                &bytes,
+                &c.client_id,
+                Some(&tx.nonce),
+                i64::try_from(now_seconds()?)?,
             )
-            .await?;
+            .map_err(invalid)?;
+            ensure!(
+                id.sub == c.subject
+                    && id.auth_time
+                        >= i64::try_from(tx.started_at_unix_secs)?
+                            .saturating_sub(cardea_oidc_client::v4::V4_CLOCK_SKEW_SECS),
+                INVALID
+            );
+            return Ok(VerifiedIdentity {
+                issuer: id.iss,
+                subject: id.sub,
+                issued_at: id.iat.try_into()?,
+                authenticated_at: Some(id.auth_time.try_into()?),
+                session_id: None,
+                authentication_methods: vec![],
+                authentication_context: None,
+            });
+        }
+        let tokens: Tokens = self.form(&url, fields).await?;
         self.check_sets().await?;
         let (id, access) = self.validate_pair(&tokens, tx, now_seconds()?)?;
         let Object(live): Object<Introspection> = self
