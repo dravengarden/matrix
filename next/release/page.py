@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from kit import faults
 from kit.availability import ready
-from kit.counts import BROKEN
+from kit.counts import BROKEN, NAMED
 
 INSTALL = HERE.parent / "install"
 KEEP = Path.home() / ".local/state/matrix-next-pages"
@@ -287,30 +287,52 @@ def counts():
 
 
 def told():
-    return subprocess.run(["curl", "-sS", "-m", "20", "--compressed", SITE + "/healthz"], capture_output=True).stdout
+    """The answer of /healthz, or None."""
+    out = subprocess.run(["curl", "-sS", "-m", "20", "--compressed", SITE + "/healthz"], capture_output=True).stdout
+    try:
+        answer = json.loads(out)
+    except ValueError:
+        return None
+    return answer if isinstance(answer, dict) and answer else None
+
+
+# Of the service that runs now, since this second of the host. Not to be able to read it is not the same as nothing in it.
+LOG = """id=$(systemctl show -p InvocationID --value matrix-next) && [ -n "$id" ] || exit 5
+lines=$(sudo journalctl -q -o cat --no-pager --since @%d _SYSTEMD_INVOCATION_ID=$id) || exit 6
+grep -aE '^(Dispatch|Machine recovery) ' <<< "$lines" || [ $? = 1 ]"""
+
+
+def log(since):
+    code, text = remote(f"bash -c {shlex.quote(LOG % since)}")
+    return text.splitlines() if code == 0 else None
+
+
+class Before(dict):
+    """The counts before the change, and everything that is broken already. The copy, the service and its log each know some."""
+    def __init__(self, rows):
+        super().__init__(rows)
+        self.again()
+
+    def again(self):
+        """Once more right before the switch, which may have waited for hours."""
+        now = int(asked("date +%s"))
+        self.since, health, lines = now, told(), log(now - 60)
+        if health is None or lines is None:
+            no("/healthz or the log cannot be read, nothing was switched")
+        self.faults = faults.Before(health, broken_in(self), lines)
+
+
+def broken_in(rows):
+    return [name for name, row in rows.items() if row and BROKEN in row]
 
 
 def before_change():
-    """The counts, and with them every session that is left out already. Only the service itself knows some of those."""
-    rows = counts()
-    try:
-        marks = (json.loads(told() or "{}").get("dispatch_faults") or {}).get("marks", [])
-    except ValueError:
-        marks = []
-    for session, row in rows.items():
-        if row is not None and faults.mark(session) in marks:
-            row[BROKEN] = 1
-    return rows
-
-
-def known(before):
-    """The marks of those."""
-    return {faults.mark(session) for session, row in before.items() if row and BROKEN in row}
+    return Before(counts())
 
 
 def lost(before, after):
     for session, prior in before.items():
-        if session.startswith("automation:"):       # only named as broken
+        if prior and prior.get(BROKEN) == NAMED:
             continue
         if session in after and after[session] is None:
             continue
@@ -333,23 +355,16 @@ def rolling_ready(health):
             and any(since is None and name != "portable" for name, since in rows.items()))
 
 
-# Of the service that runs now, and not what it said long ago: a page goes live without a restart.
-LOG = ("sudo journalctl -q -o cat --no-pager --since -3min _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value matrix-next)"
-       " | { grep -aE '^(Dispatch|Machine recovery) ' || true; }")
+UNKNOWN = "unknown: "
 
 
-def left_out(health, known):
-    """New faults of the dispatcher. One that the next passes do not meet again was none."""
-    for _ in range(3):
-        if not faults.judge(health, known)[0]:
-            break
-        time.sleep(5)
-        health = json.loads(told() or "{}")
-    new, old = faults.judge(health, known)
-    fresh, seen = faults.read(asked(LOG).splitlines(), known)
-    for line in old + seen:
+def left_out(before):
+    """New faults of the dispatcher, and what could not be seen."""
+    was = getattr(before, "faults", None) or faults.Before(sessions=broken_in(before))
+    new, unknown, told_only = faults.settled(told, lambda: log(getattr(before, "since", 0)), was, time.sleep)
+    for line in told_only:
         step("WARNING " + line)
-    return new + fresh
+    return new + [UNKNOWN + text for text in unknown]
 
 
 def healthy(page, before, *, rolling=False):
@@ -362,7 +377,7 @@ def healthy(page, before, *, rolling=False):
         health["machine_away_since_ms"] = {name: since for name, since in rows.items() if name not in SPARE}
     if not (rolling_ready(health) if rolling else ready(health)):
         bad.append(f"health {health}")
-    bad.extend(left_out(health, known(before)))
+    bad.extend(left_out(before))
     bad.extend(lost(before, counts()))
     if subprocess.run(["node", HERE / "look.mts", SITE]).returncode:
         bad.append("the page does not open")
@@ -395,10 +410,15 @@ def live(name, minutes, hot=False):
     asked(f"cd {there} && sudo sha256sum -c --quiet -", sums)
     before = before_change()
     if hot:
+        before.again()
         alone(f"{there}/page", was)
     else:
         step("page is on the host, waiting for a moment without a running turn")
-        when_quiet(lambda: switch(f"{there}/page", f"page-{name}-{time.strftime('%H%M%S')}"), minutes)
+
+        def change():
+            before.again()
+            return switch(f"{there}/page", f"page-{name}-{time.strftime('%H%M%S')}")
+        when_quiet(change, minutes)
     remember({"commit": (out / "commit").read_text().strip(), "kind": "page", "before": base, "under": under, "alone": hot,
               **({"switches": state["switches"]} if not under and state.get("switches") else {})})
     check_or_back(out / "page", before)
@@ -420,11 +440,18 @@ def when_quiet(change, minutes):
         time.sleep(15)
 
 
+def unproven(bad):
+    """Nothing is known to be wrong, and something could not be seen. That is no reason to go back, and not healthy either."""
+    if bad and all(text.startswith(UNKNOWN) for text in bad):
+        no("LIVE, and not known to be healthy: " + "; ".join(bad) + ". Look at it, then keep it or go back")
+
+
 def check_or_back(page, before, *, rolling=False):
     try:
         bad = healthy(page, before, rolling=rolling)
     except (Exception, SystemExit) as error:      # a check that cannot be made is red too
         bad = [f"check failed: {error!r}"]
+    unproven(bad)
     if bad:
         print("FAULTS", *bad, sep="\n  ")
         if rolling:

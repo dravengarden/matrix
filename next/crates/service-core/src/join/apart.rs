@@ -11,6 +11,8 @@ pub(super) struct Apart {
     sessions: BTreeMap<String, BTreeMap<&'static str, u64>>,
     steps: BTreeMap<&'static str, u64>,
     pass: u64,
+    /// Every record was read once.
+    checked: bool,
 }
 
 pub(super) type Faults = Arc<std::sync::Mutex<Apart>>;
@@ -166,23 +168,88 @@ impl Joined {
         self.faults.lock().unwrap().sessions.contains_key(session)
     }
 
-    /// For the health answer: the sessions that were left out, the steps that
-    /// failed, and those of them that failed for all. Nothing while all is well.
+    /// A new version may not read the record of a session at rest, and no pass
+    /// has anything to do with that one. So all are read once after the start,
+    /// and then a few at a time. This belongs to the service of all accounts.
+    pub(crate) async fn look_at_records(self, mut stop: tokio::sync::watch::Receiver<bool>) {
+        let mut after = String::new();
+        loop {
+            let (service, from) = (self.clone(), after.clone());
+            let look = move || {
+                if service.db.needs_review() {
+                    return Ok(None);
+                }
+                service.begin_pass();
+                let next = service.look_at_some(&from);
+                service.end_pass();
+                next.map(Some)
+            };
+            let mut soon = false;
+            // After an error the same ones are tried again.
+            if let Ok(Ok(Some(next))) = tokio::task::spawn_blocking(look).await {
+                let mut faults = self.faults.lock().unwrap();
+                faults.checked |= next.is_empty();
+                soon = !faults.checked;
+                after = next;
+            }
+            let pause = std::time::Duration::from_millis(if soon { 20 } else { 1000 });
+            tokio::select! {
+                _ = stop.changed() => return,
+                _ = tokio::time::sleep(pause) => {},
+            }
+        }
+    }
+
+    /// The next few after this one, in the order of their names. The answer is
+    /// the last of them, or nothing after the end.
+    fn look_at_some(&self, after: &str) -> Result<String> {
+        const SOME: usize = 32;
+        const LATER: usize = 4;
+        let checked = self.faults.lock().unwrap().checked;
+        let most = if checked { LATER } else { SOME };
+        let names: Vec<String> = self.db.read_with(|tx| {
+            let mut rows = tx.prepare_cached(
+                "SELECT session FROM service_sessions WHERE session>? ORDER BY session LIMIT ?",
+            )?;
+            let names = rows.query_map((after, most), |r| r.get(0))?;
+            Ok(names.collect::<Result<_, _>>()?)
+        })?;
+        for session in &names {
+            self.apart(session, LINE, self.record(session));
+        }
+        let full = names.len() == most;
+        Ok(names
+            .into_iter()
+            .last()
+            .filter(|_| full)
+            .unwrap_or_default())
+    }
+
+    /// Whether every record was read once since the start.
+    pub(crate) fn records_checked(&self) -> bool {
+        self.faults.lock().unwrap().checked
+    }
+
+    /// For the health answer, so only from memory: the sessions that were left
+    /// out, the steps that failed, and those of them that failed for a whole
+    /// account, with a mark for each account. Nothing while all is well.
     pub(crate) fn dispatch_faults(&self) -> Option<Value> {
         let (mut sessions, mut steps) = (BTreeSet::new(), BTreeSet::new());
-        let mut whole = BTreeSet::new();
+        let (mut whole, mut stopped) = (BTreeSet::new(), BTreeSet::new());
         for service in self.members.values().map(|(_, s)| s).chain([self]) {
-            service.look_at_lines();
             let faults = service.faults.lock().unwrap();
             whole.extend(faults.steps.keys().copied());
+            let account = mark(&service.scope);
+            stopped.extend(faults.steps.keys().map(|step| format!("{account}:{step}")));
             for (session, of) in &faults.sessions {
                 sessions.insert(mark(session));
                 steps.extend(of.keys().copied());
             }
         }
         steps.extend(&whole);
-        (!steps.is_empty()).then(
-            || json!({"sessions":sessions.len(),"steps":steps,"marks":sessions,"whole":whole}),
-        )
+        (!steps.is_empty()).then(|| {
+            json!({"sessions":sessions.len(),"steps":steps,"marks":sessions,
+                "whole":whole,"stopped":stopped})
+        })
     }
 }
