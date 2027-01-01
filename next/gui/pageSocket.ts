@@ -12,9 +12,11 @@ import { screen } from "../install/prompt-guard.ts";
 import { untilOffered } from "./offers.ts";
 import { offered } from "./manage.ts";
 import { deviceRows } from "./off.ts";
+import { Alone } from "./alone.ts";
 import { saveLists } from "./listCopies.ts";
 import type { PageContext } from "./pageContext.ts";
 /** The ends of a line on which an answer was missing, not refused or cut. */
+const alone = new Alone();
 const SILENT = new Set(["no_answer", "slept", "silent_return", "silent", "probe_failed"]);
 
 export class Line extends EventTarget {
@@ -355,6 +357,8 @@ export class Line extends EventTarget {
         this.#app.migrating ? undefined : watched,
       );
       this.#matrix.broken = () => this.#lost("new");
+      if (!this.#app.migrating)
+        this.#matrix.streamEnded = () => alone.ended(this.#end.signal, () => this.#finish(1012, false, "stream_ended"));
       this.#matrix.looking = screen;
       this.#matrix.grows = !this.#app.migrating && record(this.#app.choice) && this.#app.choice["transcript_follow"] === true;
       this.#connected();
@@ -371,6 +375,7 @@ export class Line extends EventTarget {
       if (this.#matrix.behind) this.#following.take("");
       for await (const session of watch) {
         this.#heard = Date.now();
+        alone.said();
         if (session === null || session === "beat") this.#both.receive("new", { type: "ping" });
         if (session === "library") {
           if (!this.#app.migrating) void draftsChanged().catch(error => globalThis.reportError(error));
