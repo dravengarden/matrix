@@ -66,7 +66,9 @@ impl Joined {
             // but changing the binding number is refused as adoption.
             if let Some(kept) = self.kept_login(tx, s, &reg)? {
                 launch.provider_auth_generation = Some(kept);
-            } else if let Some(home) = self.google_home(&reg.digest, launch.provider_auth_generation) {
+            } else if let Some(home) =
+                self.google_home(&reg.digest, launch.provider_auth_generation)
+            {
                 launch.provider_auth_generation = Some(home);
             }
             launch.delegation_launch = reg.delegation.and_then(|d| d.launch);
@@ -194,4 +196,54 @@ impl Joined {
         }
         Ok(None)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn native_google_wake_keeps_the_machine_binding_after_two_logins_and_sharing() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    let launch = machine_wire::StartSession {
+        session_id: "n-old".into(),
+        provider: "antigravity".into(),
+        provider_version: "1".into(),
+        provider_generation_digest: "digest".into(),
+        generation: "worker".into(),
+        provider_auth_generation: Some(1),
+        agent_session_id: Some("old-thread".into()),
+        ..Default::default()
+    };
+    let mut view = machine_link::View::new(machine_link::Session {
+        account: "fixture".into(),
+        epoch: 1,
+        worker: Some("previous".into()),
+        launch: launch.clone(),
+    })
+    .unwrap();
+    view.exited = true;
+    db.write_with(|tx| {
+        tx.execute_batch(include_str!("../host/login/schema.sql"))?;
+        let reg = serde_json::json!({"owner":{"Person":"reader"},"provider":"antigravity","digest":"digest","creation":"one"});
+        tx.execute("INSERT INTO service_sessions VALUES('n-old',?)", [serde_json::to_vec(&reg)?])?;
+        tx.execute("INSERT INTO link_views VALUES('n-old',?)", [serde_json::to_vec(&view)?])?;
+        for number in [1, 2] {
+            tx.execute(
+                "INSERT INTO native_logins VALUES('fixture',?,?,'{}','owner',0,'completed',?)",
+                (format!("native-{number}"), number, "a".repeat(64)),
+            )?;
+        }
+        Ok(())
+    })?;
+    let service = Joined::new(db, Arc::default(), "fixture".into())
+        .with_provider_kinds([("digest".into(), ProviderKind::Antigravity)])
+        .with_vault(true)?
+        .with_first_login(|| Some(2))
+        .with_login_generation(|| Some(3));
+    let mut wake = launch;
+    wake.provider_auth_generation = Some(3);
+    service.launch_settings("n-old", &mut wake)?;
+    assert_eq!(wake.provider_auth_generation, Some(1));
+    assert_eq!(wake.agent_session_id.as_deref(), Some("old-thread"));
+    Ok(())
 }
