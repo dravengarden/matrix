@@ -839,7 +839,7 @@ impl Joined {
         {
             return stop(true, "an outcome is unknown, review it first");
         }
-        if crate::execution::reserved_in(tx, s)? && self.execution.is_none() {
+        if crate::execution::reserved_in(tx, s)? && self.closer().is_none() {
             return stop(
                 true,
                 "its commands ran on another Machine, and no such Machine is set now",
@@ -1504,7 +1504,7 @@ impl Joined {
     /// Closes the workspaces on other Machines once nothing else keeps any of
     /// these sessions. Says whether their Machines can answer soon.
     fn close_kept(&self, kept: &[KeptItem]) -> Result<bool> {
-        let Some(router) = &self.execution else {
+        let Some(router) = self.closer() else {
             return Ok(false);
         };
         if kept.is_empty() || kept.iter().any(|k| k.reason != CLOSES) {

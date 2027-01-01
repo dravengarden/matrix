@@ -825,6 +825,25 @@ impl Joined {
         self.dispatch.notify_one();
     }
 
+    /// A stop can be on its way just when the worker Machine goes. Nobody knows
+    /// then whether it arrived, and it is not sent again.
+    fn stop_left(&self) {
+        let Some(router) = &self.execution else {
+            return;
+        };
+        for s in router.unstopped() {
+            if self.mine(&s, "stop") {
+                let done = self.latest(&s).and_then(|(_, state)| {
+                    if state["cursor"]["stop_id"].is_string() {
+                        router.stop(&s)?;
+                    }
+                    Ok(())
+                });
+                self.apart(&s, "stop", done);
+            }
+        }
+    }
+
     async fn next_wake(&self) {
         tokio::select! {
             _ = self.dispatch.notified() => {},
@@ -987,6 +1006,7 @@ impl Joined {
                 self.whole("refresh", &self.after_refresh());
                 self.whole("again", &self.start_again().await);
                 self.whole("reload", &self.reload_ready().await);
+                self.stop_left();
                 let sessions = self.pending_sessions();
                 self.whole("sessions", &sessions);
                 let sessions = sessions?;

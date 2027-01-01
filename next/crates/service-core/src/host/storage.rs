@@ -1317,6 +1317,9 @@ pub(super) fn connect(
         .with_modes(cfg.access_modes)
         .with_offers(cfg.offers())
         .directory(members);
+    if let Some(network) = &execution {
+        service = service.with_relay(network);
+    }
     service.memory_defaults = memory_defaults;
     if !db.needs_review()
         && !db.read_with(|tx| {

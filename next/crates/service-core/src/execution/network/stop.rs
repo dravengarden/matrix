@@ -62,6 +62,14 @@ impl Network {
         }
     }
 
+    /// Sessions whose worker Machine is away while commands of theirs may run.
+    pub(crate) fn unstopped(&self) -> Vec<String> {
+        self.table.lock().map_or(vec![], |t| {
+            let open = t.left.iter().filter(|(_, l)| !l.started.is_empty());
+            open.map(|(s, _)| s.clone()).collect()
+        })
+    }
+
     /// A person stopped the turn and its worker cannot hear it. Its commands
     /// end on the Machine with the files. Ending one twice changes nothing, so
     /// this is asked again until it is confirmed.

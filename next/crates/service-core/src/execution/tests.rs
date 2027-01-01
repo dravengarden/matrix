@@ -1699,6 +1699,7 @@ fn stop_reaches_the_files_while_the_worker_machine_is_away() {
     assert_eq!(n.stop("n-one").unwrap(), None, "its worker hears it");
     n.offline(&line("worker"));
     assert_eq!(n.stopped("n-one"), None);
+    assert_eq!(n.unstopped(), ["n-one"]);
     assert_eq!(n.stop("n-one").unwrap(), Some(Stopped::Asked));
     assert_eq!(n.stop("n-one").unwrap(), Some(Stopped::Asked));
     let done = result(p::Outcome::Completed {
@@ -1716,6 +1717,7 @@ fn stop_reaches_the_files_while_the_worker_machine_is_away() {
     assert_eq!(invocation.method, "process/terminate");
     assert_eq!(invocation.params, start("long"));
     assert_eq!(n.stopped("n-one"), Some(Stopped::Ended));
+    assert!(n.unstopped().is_empty());
     assert!(asked(&n, "code").is_empty(), "the tool server goes on");
     up(&n, "worker", 2);
     let line = Line {

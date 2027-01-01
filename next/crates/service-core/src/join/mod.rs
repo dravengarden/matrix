@@ -208,6 +208,8 @@ pub struct Joined {
     erased: purge::Fresh,
     observed: purge::Observed,
     pub(crate) execution: Option<Arc<crate::execution::Network>>,
+    /// The same for the service as a whole, which deletes for every account.
+    relay: Option<Arc<crate::execution::Network>>,
     /// The Machine of the workers, where the files are on another one.
     head: Option<Arc<str>>,
 }
@@ -366,6 +368,7 @@ impl Joined {
             erased: Default::default(),
             observed: Default::default(),
             execution: None,
+            relay: None,
             head: None,
             db,
             catalog,
@@ -422,6 +425,14 @@ impl Joined {
         network.register(&self.scope, self.dispatch.clone())?;
         self.execution = Some(Arc::new(network));
         Ok(self)
+    }
+    pub(crate) fn with_relay(mut self, network: &Arc<crate::execution::Network>) -> Self {
+        self.relay = Some(network.clone());
+        self
+    }
+    /// What closes the workspace of any session on another Machine.
+    fn closer(&self) -> Option<&Arc<crate::execution::Network>> {
+        self.relay.as_ref().or(self.execution.as_ref())
     }
     /// Workers of this account run on `machine`, their files and commands are
     /// where the project is. Before the projects are given.
