@@ -424,3 +424,61 @@ impl Joined {
         Ok(())
     }
 }
+
+#[test]
+fn an_account_beside_the_files_comes_before_one_that_is_away() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("ledger"), &dir.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let projects = ["one", "two"].map(|machine| Project {
+        name: format!("on-{machine}"),
+        machine: machine.into(),
+        source_path: format!("/{machine}"),
+    });
+    let targets = projects.iter().map(|p| crate::execution::Target {
+        service: "service".into(),
+        worker: "head".into(),
+        code: p.machine.clone(),
+        workspace: "root".into(),
+        source_path: p.source_path.clone(),
+        executor_digest: format!("sha256:{}", "a".repeat(64)),
+        worker_service: None,
+    });
+    let network = Arc::new(crate::execution::Network::heads(
+        db.clone(),
+        targets.collect(),
+        "near".into(),
+    )?);
+    let account = |scope: &str| Joined::new(db.clone(), Arc::default(), scope.into());
+    let near = |gate: fn() -> StartGate| {
+        account("near")
+            .with_projects(&projects, "one")
+            .with_admission(move |_| gate())
+    };
+    let far = |gate: fn() -> StartGate| -> Result<Joined> {
+        Ok(account("far")
+            .with_head(&network, "head")?
+            .with_projects(&projects, "head")
+            .with_admission(move |_| gate()))
+    };
+    let away = far(|| StartGate::Open)?;
+    // Each account has the projects it can work in, the head those of its hands.
+    let open = near(|| StartGate::Open);
+    assert!(open.has_project("on-one") && !open.has_project("on-two"));
+    assert!(away.has_project("on-one") && away.has_project("on-two"));
+    let first = |all: Vec<&Joined>| {
+        let found = Joined::nearest(all);
+        assert_eq!(found.len(), 1);
+        found[0].scope.clone()
+    };
+    assert_eq!(first(vec![&away, &open]), "near");
+    assert_eq!(first(vec![&away]), "far");
+    let signed_out = near(|| StartGate::LoginPending);
+    assert_eq!(first(vec![&signed_out, &away]), "far");
+    // Nothing is won by going away to an account that is not ready either.
+    let held = near(|| StartGate::Held);
+    let mut both_held = away.clone();
+    both_held.gate = Arc::new(|_| StartGate::Held);
+    assert_eq!(first(vec![&held, &both_held]), "near");
+    Ok(())
+}
