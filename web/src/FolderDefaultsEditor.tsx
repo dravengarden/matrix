@@ -192,7 +192,7 @@ export function FolderDefaultsEditor({
     review_directory: [],
     language_servers: LANGUAGE_SERVER_CHOICES,
     project: projects,
-    machine: machines.map((machine) => ({
+    machine: machines.filter(m => m.workspaces.length > 0).map((machine) => ({
       value: machine.id,
       label: machine.display_name,
       detail: [
@@ -205,7 +205,7 @@ export function FolderDefaultsEditor({
         .filter(Boolean)
         .join(" · "),
     })),
-    runtime_machine: machines.map((machine) => ({
+    runtime_machine: machines.filter(m => m.runtime_target !== false).map((machine) => ({
       value: machine.id,
       label: machine.display_name,
       detail: machine.connected ? "Online" : "Offline",

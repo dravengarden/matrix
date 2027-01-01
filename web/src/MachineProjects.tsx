@@ -212,7 +212,7 @@ export function MachineProjects(
                           : event.target.value,
                       })}
                   >
-                    {machines.filter((m) => m.id !== machine.id).map((m) => (
+                    {machines.filter((m) => m.id !== machine.id && m.workspaces.length > 0).map((m) => (
                       <MenuItem value={m.id} key={m.id}>
                         {m.display_name}
                       </MenuItem>

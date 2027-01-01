@@ -638,3 +638,21 @@ test("product sign-in redirects restore a reference once without overriding anot
   restoreSubscriptionSignIn(current, navigation, { getItem: () => { throw new Error("denied"); }, removeItem: () => {} });
   assertEquals(destination, undefined);
 });
+
+test("a definite Machine refusal clears a fresh start, never an earlier uncertain one", async () => {
+  for (const lost of [false, true]) {
+    const f = fixture();
+    const owner = subscriptionLogin(scope, f.ports);
+    owner.restore();
+    f.setFetch(async () => Response.json({error:{code:"login_place_unavailable"}},{status:409}));
+    if (lost) {
+      f.setFetch(async () => { throw new Error("lost"); });
+      await owner.start(options,"native");
+      f.setFetch(async () => Response.json({error:{code:"login_place_unavailable"}},{status:409}));
+      await owner.retry();
+    } else await owner.start(options,"native");
+    assertEquals(Boolean(owner.snapshot.pending),lost);
+    assertEquals(f.values.size,lost?1:0);
+    if (!lost) assert(owner.snapshot.error.includes("Choose another Machine"));
+  }
+});
