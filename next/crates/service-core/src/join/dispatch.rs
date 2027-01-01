@@ -954,8 +954,11 @@ impl Joined {
                 let pending = pending?;
                 self.recovered();
                 // A timeout can finish More without another incoming frame.
-                link.flush_reports()
-                    .map_err(|_| anyhow::anyhow!("account reports pending"))?;
+                let reports = link
+                    .flush_reports()
+                    .map_err(|_| anyhow::anyhow!("account reports pending"));
+                self.whole("reports", &reports);
+                reports?;
                 self.whole("edits", &self.expire_edits().await);
                 self.whole("wake", &self.wake_queues().await);
                 if self.offers.automations {

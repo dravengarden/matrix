@@ -182,7 +182,7 @@ class Test(unittest.TestCase):
             (out / "tried").touch()
             (out / "commit").write_text("b")
             (out / "was").write_text("/opt/a/page")
-            with patch.multiple(page, KEEP=Path(home), publish=Mock(), run=Mock(), counts=Mock(), released=lambda: {"commit": "a"}, remember=Mock(), live_page=lambda: "/opt/a/page",
+            with patch.multiple(page, KEEP=Path(home), publish=Mock(), run=Mock(), counts=Mock(return_value={}), released=lambda: {"commit": "a"}, remember=Mock(), live_page=lambda: "/opt/a/page",
                                 remote=lambda *_: (0, "next timer in 3000 s"), switch=lambda *_: 0,
                                 healthy=Mock(side_effect=ValueError), back=Mock()), patch("shutil.which", return_value="there"), self.assertRaises(SystemExit):
                 try:

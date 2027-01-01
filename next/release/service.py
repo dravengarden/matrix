@@ -251,7 +251,7 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False, ove
         step(f"{path}: {was} -> {values[path]}")
     candidate = wanted()
     put(candidate, f"service.to-{label}.json")
-    before = page.counts()
+    before = page.before_change()
     proof = evidence(live_config(), candidate)
     print(asked(f"sudo python3 -IB {KIT}/rehearse.py {label} {old} /etc/matrix-next/service.to-{label}.json /etc/matrix-next/service.json", proof))
     step("rehearsed forward and back" if rolling else "rehearsed forward and back, waiting for a moment without a running turn")
@@ -354,7 +354,7 @@ def note(state, names):
 
 def turn_on(values, minutes):
     state = page.released()
-    before, old = page.counts(), under().get("added", [])
+    before, old = page.before_change(), under().get("added", [])
     stamp = time.strftime("%m%d%H%M%S")
     setting(f"on-{stamp}", lambda config: opened(config, values), minutes)
     note(state, {*old, *values})
