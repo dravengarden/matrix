@@ -48,7 +48,10 @@ function usable(choice: unknown, blocked: readonly T_BlockedAccount[]): Json[] {
     .map((agent) => ({
       agentId: agent["id"], name: String(agent["name"]), providerId: agent["runtime"], accountId: agent["account_label"],
     }))
-    .sort((a, b) => a.name.localeCompare(b.name) || String(a.agentId).localeCompare(String(b.agentId)))
+    .sort((a, b) => {
+      const named = a.name.localeCompare(b.name);
+      return named === 0 ? String(a.agentId).localeCompare(String(b.agentId)) : named;
+    })
     .slice(0, MOST);
 }
 

@@ -417,13 +417,13 @@ impl Joined {
             if self.db.read_with(|tx| known(tx, &hold, now))? {
                 continue;
             }
-            told |= self.tell(session, &hold, now)?;
+            told |= self.tell_limit(session, &hold, now)?;
         }
         Ok(told)
     }
 
     /// The same limit is told once, whatever number of sessions wait for it.
-    fn tell(&self, session: &str, hold: &SupervisorHold, now: u64) -> Result<bool> {
+    fn tell_limit(&self, session: &str, hold: &SupervisorHold, now: u64) -> Result<bool> {
         let Some(push) = &self.push else {
             return Ok(false);
         };
