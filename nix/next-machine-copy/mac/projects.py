@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -302,13 +303,28 @@ class Laptop:
             session_workers=len(self.workers()), others=self.neighbours())
 
 
+def version(release):
+    """What a Codex release calls itself, or None for an incomplete one."""
+    try:
+        return json.loads((release / "content/plugin-release.json").read_bytes())["plugin_version"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def codex_release(plugins):
     """Digest and version of the Codex that new sessions get, or None."""
     active = plugins / "codex/active"
-    if not active.exists():
+    if not active.is_symlink() and not active.exists():
         return None
-    release = json.loads((active / "content/plugin-release.json").read_bytes())
-    return dict(digest=active.resolve().name, version=release["plugin_version"])
+    active = active.resolve()
+    return dict(digest=active.name, version=version(active))
+
+
+def discard(tree):
+    """Releases hold read-only directories, which rmtree alone cannot empty."""
+    for folder, _, _ in os.walk(tree):
+        os.chmod(folder, 0o700)
+    shutil.rmtree(tree, ignore_errors=True)
 
 
 def copy_codex(source, plugins):
@@ -317,12 +333,23 @@ def copy_codex(source, plugins):
     active = (source / "codex/active").resolve(strict=True)
     kept = plugins / "codex/generations"
     kept.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if not (kept / active.name).exists():
-        part = kept / (active.name + ".part")
-        shutil.rmtree(part, ignore_errors=True)
+    for left in kept.glob("*.part"):
+        discard(left)
+    target = kept / active.name
+    if not version(target):
+        # A name of its own: cp would copy into a directory that is there.
+        part = kept / ("%s.%s.part" % (active.name, secrets.token_hex(4)))
         run("cp", "-cRp", str(active), str(part))
-        part.replace(kept / active.name)
-    shutil.copytree(source / "trust", plugins / "trust", dirs_exist_ok=True)
+        if not version(part):
+            raise SystemExit("the Codex copy is incomplete")
+        if target.exists():  # the remains of an earlier interrupted copy
+            target.replace(kept / ("%s.%s.part" % (active.name, secrets.token_hex(4))))
+        part.replace(target)
+    for path in (source / "trust").rglob("*"):
+        if path.is_file():  # write replaces; copying into a read-only file would fail
+            name = plugins / "trust" / path.relative_to(source / "trust")
+            name.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write(name, path.read_bytes(), path.stat().st_mode & 0o777)
     return "generations/" + active.name
 
 
@@ -428,10 +455,12 @@ def install(laptop, args, extra):
     projects = listed(args.project, laptop.home)
     plugins = root / "state/plugins"
     now = codex_release(args.codex_from or plugins)
-    if args.codex_from and not now:
-        raise SystemExit("there is no Codex release in " + str(args.codex_from))
+    if args.codex_from and not (now and now["version"]):
+        raise SystemExit("there is no complete Codex release in " + str(args.codex_from))
     if (now or {}).get("digest", "none") != args.codex:
         raise SystemExit("Codex here is %s, the service expects %s" % (now, args.codex))
+    if now and not now["version"]:
+        raise SystemExit("the Codex here is damaged. Add --codex-from")
     token = None
     if not (root / "state/machine-id").exists():
         token = sys.stdin.readline().strip()

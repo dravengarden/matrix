@@ -340,6 +340,33 @@ class Commands(unittest.TestCase):
             self.assertEqual(self.command(word, "--codex", "none"), 0, word)
         self.assertFalse(self.state()["running"])
 
+    def read_only(self, release):
+        for folder in (release / "content/runtime", release / "content"):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "part").write_text("x")
+            folder.chmod(0o500)
+            self.addCleanup(lambda f=folder: f.exists() and f.chmod(0o700))
+
+    def test_an_interrupted_codex_copy_is_made_again(self):
+        digest, later = "a" * 64, "b" * 64
+        self.ready()
+        source = self.codex(digest, "1.0")
+        kept = self.root / "state/plugins/codex/generations"
+        active = self.root / "state/plugins/codex/active"
+        # Cut off in the middle, by this version and by the one before.
+        self.read_only(source / "codex/generations" / digest)
+        self.read_only(kept / (digest + ".part"))
+        for folder in (kept / digest / "content", kept / digest / "content/runtime"):
+            self.addCleanup(lambda f=folder: f.exists() and f.chmod(0o700))
+        self.assertEqual(self.install(self.second, "--codex-from", source, codex=digest), 0)
+        self.assertTrue((active / "content/plugin-release.json").is_file(), "the wrong tree became the release")
+        self.assertEqual([p.name for p in kept.iterdir()], [digest])
+        # Damage that is already in place is repaired too.
+        source = self.codex(later, "2.0")
+        self.read_only(kept / later)
+        self.assertEqual(self.install(self.first, "--codex-from", source, codex=later), 0)
+        self.assertEqual(self.report["codex"], dict(digest=later, version="2.0"))
+
 
 if __name__ == "__main__":
     unittest.main()
