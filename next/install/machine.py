@@ -1,6 +1,7 @@
 """Run from the dedicated private Machine directory under the user manager."""
 import json
 import os
+import shlex
 import shutil
 import sys
 import tomllib
@@ -42,6 +43,40 @@ def capacity(state):
     return table if isinstance(table, dict) else {}
 
 
+def storage_args(registered):
+    # Same SOURCE=STORAGE pairs as the Machine CLI. Do not infer a path from
+    # a project name or forward arbitrary flags from the workspace list.
+    raw = os.environ.get("NEXT_WORKSPACE_STORAGE_ROOTS")
+    if raw is None:
+        return []
+    if not registered:
+        refuse("workspace storage needs a worker Machine")
+    sources = {line.partition("=")[2] for line in registered}
+    result = []
+    try:
+        for pair in shlex.split(raw):
+            name, _, destination = pair.partition("=")
+            source, folder = Path(name), Path(destination)
+            if (name not in sources or str(source.resolve(strict=True)) != name
+                    or str(folder.resolve(strict=True)) != destination
+                    or not (source / ".git").is_dir() or (source / ".git").is_symlink()
+                    or not folder.is_dir() or folder == Path("/")
+                    or folder.is_relative_to(source) or folder.stat().st_uid != os.getuid()):
+                refuse("invalid local workspace storage path or owner")
+            marker = folder / ".cowboy-storage"
+            if marker.is_symlink() or not marker.is_file() or marker.stat().st_uid != os.getuid():
+                refuse("missing local workspace storage marker")
+            # The resident opens the marker without following links, validates
+            # its version and pins the mounted directory before connecting.
+            sources.remove(name)
+            result.append("--workspace-storage-root=" + pair)
+    except (OSError, ValueError, RuntimeError):
+        refuse("invalid local workspace storage mapping")
+    if not result:
+        refuse("empty workspace storage mapping")
+    return result
+
+
 # NixOS, or Ubuntu on ovh.
 PROGRAMS = "/run/current-system/sw/bin:/usr/bin:/bin"
 home, user, runtime = sys.argv[1:]
@@ -71,7 +106,8 @@ if not os.access(resident, os.X_OK) or not os.access(worker, os.X_OK):
     refuse("missing Machine or worker executable")
 if not state.is_absolute() or state.resolve() != state or not state.is_dir() or not (root / "worktrees").is_dir():
     refuse("missing dedicated Machine directories")
-if bool(json.loads(workspaces.read_bytes())["workspaces"]) == only:
+registered = json.loads(workspaces.read_bytes())["workspaces"]
+if bool(registered) == only:
     refuse("empty Machine workspace list" if not only else "a browser Machine has no project directory")
 env = dict(HOME=home, USER=user, LOGNAME=user, LANG="C.UTF-8", PATH=PROGRAMS,
            XDG_RUNTIME_DIR=runtime, DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/bus",
@@ -105,6 +141,7 @@ args = [str(resident), *(["--plugin-operation-admission"] if browser != "0" else
         f"--state-dir={state}", f"--worktree-root={root}/worktrees",
         f"--workspace-config={workspaces}", f"--socket={sockets}/broker.sock",
         f"--provider-usage-socket={sockets}/usage.sock"]
+args.extend(storage_args(registered))
 # A flag wins over the Device file, so only what the file leaves out is passed.
 written = capacity(state)
 if "max_sessions" not in written:

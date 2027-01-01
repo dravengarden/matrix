@@ -8,6 +8,8 @@ let
     set -eu
     test -z "''${NEXT_MACHINE_ID-}"
     test "$XDG_RUNTIME_DIR" = /run/user/1100
+    test -z "''${NEXT_WORKSPACE_STORAGE_ROOTS-}"
+    [[ " $* " == *" --workspace-storage-root=/source=/storage "* ]]
     test "$TMPDIR" = /tmp
     test "$XDG_CACHE_HOME" = /var/tmp
     test "$CARGO_BUILD_JOBS" = 3
@@ -54,6 +56,10 @@ in pkgs.testers.runNixOSTest {
       echo '{{"machines":{{"fixture":""}},"projects":[{{"machine":"fixture","source_path":"/source"}}]}}' >/tmp/fixture.json
       ${units}/bin/matrix-next-workspaces /tmp/fixture.json fixture config/workspaces.json
       printf '%s\n' NEXT_MACHINE_ID=fixture NEXT_SERVICE_ID=test NEXT_URL=test NEXT_WORKER=${pkgs.coreutils}/bin/true NEXT_GENERATION=test NEXT_MAX_SESSIONS=4 NEXT_TMPDIR=/tmp NEXT_XDG_CACHE_HOME=/var/tmp NEXT_CARGO_BUILD_JOBS=3 NEXT_FILES=${units}/bin/matrix-next-files >config/resident.env
+      mkdir -p /source/.git /storage
+      echo cowboy-workspace-storage-v1 >/storage/.cowboy-storage
+      chown -R runner:users /source /storage
+      echo NEXT_WORKSPACE_STORAGE_ROOTS=/source=/storage >>config/resident.env
       echo fixture > config/enroll.once
       chown -R runner:users /home/runner/.config
       {ctl} daemon-reload

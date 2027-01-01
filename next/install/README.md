@@ -607,6 +607,30 @@ sets them, from the next start of the Machine ([manual](../../docs/configuration
 The limits of an account stay in the service and hold whatever the file says.
 Regenerate the workspace list whenever project assignments change.
 
+To reuse the old resident's `--workspace-storage-root` routes, set the optional
+`NEXT_WORKSPACE_STORAGE_ROOTS` in the Machine's private `config/resident.env`.
+For example, with two projects on separate volumes use
+
+```sh
+NEXT_WORKSPACE_STORAGE_ROOTS="/vol/a/checkout=/vol/a /vol/b/checkout=/vol/b"
+```
+
+Each pair maps a registered Git source to its own pre-mounted storage directory.
+Use canonical absolute paths, quoting whole pairs inside the value for spaces.
+The Machine user must own the storage root and its regular `.cowboy-storage`
+file containing exactly `cowboy-workspace-storage-v1` with a trailing newline.
+Provision the marker once on the mounted volume. Never create it at startup.
+The resident derives `worktrees/sessions/<session>`, per-project `cache/go`,
+`cache/bun` and `tmp` there. Cargo intermediates stay in the checkout's
+`target`. Shared caches survive checkout removal. The existing deletion writer
+and matching reader floor remain prerequisites for automatic removal.
+
+Install the launcher and verify the resident arguments before offering a routed
+project. An older launcher ignores the mapping. Existing worktrees retain their
+locations. Check for previous sessions on the default disk before enabling a
+project, and retain the routes on rollback while sessions still use them.
+The service, workspace export and client protocols are unchanged.
+
 Copy the old Machine's tool settings into that file with a `NEXT_` prefix.
 The launcher passes only the following tool variables without the prefix.
 Use existing absolute directories for TMPDIR, XDG_CACHE_HOME, SCCACHE_DIR,

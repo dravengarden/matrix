@@ -182,3 +182,58 @@ with tempfile.TemporaryDirectory() as tmp:
             assert error.code == 78
         else:
             raise AssertionError(invalid)
+
+    # Only the host's path wiring can select local storage. In particular an
+    # extra member of the exported workspace list is not an instruction.
+    from shlex import join
+    storage = root / "project disk"
+    checkout = storage / "checkout"
+    checkout.mkdir(parents=True)
+    marker = storage / ".cowboy-storage"
+    marker.write_text("cowboy-workspace-storage-v1\n")
+    route = f"{checkout}={storage}"
+    roots = dict(version=1, revision="test", workspaces=[f"local={checkout}"],
+                 workspace_storage_roots=[route])
+    Path("config/workspaces.json").write_text(json.dumps(roots))
+    launch()
+    assert not any("storage-root" in s for s in launched[-1])
+    (checkout / ".git").mkdir()
+    _, clean = launch(NEXT_WORKSPACE_STORAGE_ROOTS=join([route]))
+    assert "--workspace-storage-root=" + route in launched[-1]
+    assert "NEXT_WORKSPACE_STORAGE_ROOTS" not in clean
+
+    def reject(*entries):
+        try:
+            launch(NEXT_WORKSPACE_STORAGE_ROOTS=join(entries))
+        except SystemExit as error:
+            assert error.code == 78
+        else:
+            raise AssertionError(entries)
+
+    other = root / "other"
+    (other / "checkout/.git").mkdir(parents=True)
+    (other / ".cowboy-storage").write_bytes(marker.read_bytes())
+    second = f"{other}/checkout={other}"
+    roots["workspaces"].append(f"second={other}/checkout")
+    Path("config/workspaces.json").write_text(json.dumps(roots))
+    launch(NEXT_WORKSPACE_STORAGE_ROOTS=join([route, second]))
+    assert [s for s in launched[-1] if s.startswith("--workspace-storage-root=")] == [
+        "--workspace-storage-root=" + pair for pair in (route, second)]
+    (checkout / ".git").rmdir()
+    reject(route)
+    (checkout / ".git").mkdir()
+    reject(route, route)
+    reject(f"{root}={storage}")
+    reject(f"{checkout}=project")
+    reject(f"{checkout}={storage}/../other")
+    reject(f"{checkout}={checkout}")
+    link = root / "link"
+    link.symlink_to(storage)
+    reject(f"{checkout}={link}")
+    reject(f"{checkout}={link}/checkout")
+    with patch.object(os, "getuid", return_value=os.getuid()+1):
+        reject(route)
+    marker.unlink()
+    reject(route)
+    marker.symlink_to(root / "state/machine-id")
+    reject(route)
