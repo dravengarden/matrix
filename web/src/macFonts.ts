@@ -12,9 +12,8 @@
 // installed, it is used. Every rule takes a name that our stacks already hold
 // and that a Mac does not have, so no stack changes and the Latin text stays
 // in the system font. The monospace font (Roboto Mono, the nearest of fourteen
-// by its picture) is part of this module: it is there before the first label,
-// so no text moves.
-import robotoMono from "./assets/roboto-mono-latin.woff2?inline";
+// by its picture) is a separate file so only a Mac that needs it downloads it.
+import robotoMono from "./assets/roboto-mono-latin.woff2?url";
 
 const HAN = "U+2E80-9FFF,U+F900-FAFF,U+FE30-FE4F,U+FF00-FFEF,U+20000-3FFFF";
 const NOT_HAN = "U+0-2E7F";
@@ -43,7 +42,7 @@ export function macFontRules(sfMono: boolean, mono: string): string {
     ...MONO.flatMap((family) => sfMono
       ? [face(family, weight, `local("SFMono-${own}")`, `unicode-range:${NOT_HAN}`)]
       : [face(family, weight, `url("${mono}") format("woff2")`,
-          "size-adjust:103%;ascent-override:93.9%;descent-override:20.5%;line-gap-override:0%;unicode-range:U+20-7E,U+A0-FF,U+2013-2026"),
+          "font-display:swap;size-adjust:103%;ascent-override:93.9%;descent-override:20.5%;line-gap-override:0%;unicode-range:U+20-7E,U+A0-FF,U+2013-2026"),
         // It has no arrows. The regular ones of Menlo are as light as those of SF Mono.
         face(family, weight, `local("Menlo-Regular")`, "size-adjust:102.7%;unicode-range:U+2190-21FF")]),
   ]).join("\n");

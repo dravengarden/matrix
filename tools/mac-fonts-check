@@ -9,8 +9,8 @@ scratch=$(mktemp -d -p "${TMPDIR:?}")
 trap 'rm -rf "$scratch"' EXIT
 page=$scratch/web/mac-fonts-page
 (cd web && MATRIX_VISUAL_DIST="$page" node_modules/.bin/vite build --config ../tests/visual/vite.config.ts --logLevel error)
-# The sandbox takes 8 MiB. Images and the reading fonts take no part in this.
-find "$page" -type f ! -name index.html ! -path "*/assets/*.js" ! -path "*/assets/*.css" -delete
+# The sandbox takes 8 MiB. Keep only the font being checked.
+find "$page" -type f ! -name index.html ! -path "*/assets/*.js" ! -path "*/assets/*.css" ! -path "*/assets/roboto-mono-latin-*.woff2" -delete
 cp --parents tools/mac-gate/gate.py tools/mac-fonts-acceptance.ts tools/mac-fonts-webkit.swift tools/lib/command.ts "$scratch"
 git -C "$scratch" init --quiet
 git -C "$scratch" remote add origin "$(git remote get-url origin)"
