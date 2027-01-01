@@ -24,6 +24,8 @@ import {
 } from "./observability";
 import { createServiceWorkerUpdateCheck } from "./serviceWorkerUpdates";
 import { conn } from "./clientConnection";
+import { getActiveSessionId } from "./controlPlane";
+import { prepareOpeningTail } from "./store/openingTail";
 import { whenReady } from "./whenReady";
 import { loadSurface } from "./surfaceLoad";
 import { CrashRecoverySettled } from "./CrashRecoverySettled";
@@ -90,6 +92,11 @@ async function loadMobile(): Promise<Phone> {
 }
 
 const MobileApp = whenReady<React.ComponentProps<Phone>>(async () => {
+  try {
+    prepareOpeningTail(getActiveSessionId());
+  } catch {
+    // Storage can be unavailable. The normal reader still opens.
+  }
   const Page = await loadSurface(loadMobile);
   return props => <><Page {...props} /><CrashRecoverySettled /></>;
 }, () => <BootSkeleton />);
