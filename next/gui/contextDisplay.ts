@@ -16,6 +16,11 @@ export function presets(id: string, choice: unknown): readonly unknown[] {
       !array(model["efforts"])) return others;
   const effort = model["efforts"].filter(record).find(e => e["value"] === model["default"]);
   if (effort == null || typeof effort["name"] !== "string") return others;
+  const same = rows.findIndex(p => {
+    const values: unknown = p.values;
+    return record(values) && values["model"] === model["value"] && values["thought_level"] === model["default"];
+  });
+  if (same >= 0) return rows.map((p, n) => ({...p, is_default: n === same}));
   const name = model["name"] + " · " + effort["name"];
   return [...others, {id:model["value"] + "-" + model["default"], name, detail:name, is_default:true,
     values:{model:model["value"],thought_level:model["default"]}}];

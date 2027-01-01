@@ -202,16 +202,17 @@ impl Joined {
                 map.insert(name, value);
             }
         }
+        let saved = match self.find_registration(&c.session)? {
+            Some(_) => Some(self.db.read_with(|tx| desired(tx, &c.session, true, ALL))?),
+            None => None,
+        };
         if self.session_options
             && self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Antigravity)
         {
-            models::complete(&mut map);
+            models::complete(&mut map, saved.as_ref());
         }
-        if self.find_registration(&c.session)?.is_some() {
-            ensure!(
-                self.db.read_with(|tx| desired(tx, &c.session, true, ALL))? == map,
-                "operation conflict"
-            );
+        if let Some(saved) = saved {
+            ensure!(saved == map, "operation conflict");
         }
         Ok(map)
     }
@@ -307,8 +308,12 @@ impl Joined {
                 state: IssueState::Waiting,
                 reason: match change {
                     OptionWait::ImageMismatch => "The picture session does not match its fixed read-only settings.",
-                    OptionWait::Change(change) if change.missing =>
+                    OptionWait::Change(change) if change.missing && change.name == modes::OPTION =>
                         "The worker does not offer the chosen access mode. Choose another one.",
+                    OptionWait::Change(change) if change.missing && change.name == "model" =>
+                        "The worker does not offer the chosen model. Nothing was sent. Choose another model.",
+                    OptionWait::Change(change) if change.missing =>
+                        "The chosen model does not offer this effort. Nothing was sent. Choose another effort.",
                     OptionWait::Change(change) if change.behind =>
                         "The worker has not answered an earlier change yet. If this stays, choose another value, or end and resume the session.",
                     OptionWait::Change(change) if change.name == modes::OPTION =>
@@ -512,6 +517,16 @@ fn option<'a>(event: &'a Value, name: &str) -> Option<&'a Value> {
         .iter()
         .find(|o| o["id"] == name)
 }
+/// Antigravity runs only what it lists, and an update can take a model away.
+/// The prompt then waits for a person instead of running on another model.
+/// Other workers may accept names that they do not list.
+fn unlisted(provider: &str, option: &Value, value: &Value) -> bool {
+    provider == "antigravity"
+        && option["options"]
+            .as_array()
+            .is_some_and(|list| !list.is_empty())
+        && !modes::offers(option, value)
+}
 pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<OptionWait>> {
     let s = &v.binding.launch.session_id;
     let mut options = desired(tx, s, false, ALL)?;
@@ -581,7 +596,13 @@ pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<OptionWai
         {
             continue;
         }
-        let missing = name == modes::OPTION && found.is_some_and(|o| !modes::offers(o, &value));
+        let missing = found.is_some_and(|o| {
+            if name == modes::OPTION {
+                !modes::offers(o, &value)
+            } else {
+                unlisted(&v.binding.launch.provider, o, &value)
+            }
+        });
         return Ok(Some(OptionWait::Change(Change {
             name,
             value,
@@ -691,6 +712,68 @@ fn image_fixed_mode_needs_the_matching_signed_launch() -> Result<()> {
         view.binding.account = "one".into();
         tx.execute("UPDATE service_modes SET desired=?",[json!("agent-full-access").to_string()])?;
         assert!(matches!(pending(tx,&view)?, Some(OptionWait::ImageMismatch)));
+        Ok(())
+    })
+}
+
+#[test]
+fn a_model_that_the_worker_lost_holds_the_prompt_with_a_reason() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx| {
+        let report = |models: &[&str], efforts: &[&str]| -> Result<()> {
+            let list = |v: &[&str]| v.iter().map(|v| json!({"value":v})).collect::<Vec<_>>();
+            let event = json!({"options":[
+                {"id":"model","currentValue":models[0],"options":list(models)},
+                {"id":"thought_level","currentValue":"low","options":list(efforts)}]});
+            tx.execute(
+                "INSERT OR REPLACE INTO transcript_events VALUES('n-a','w',1,?)",
+                [json!({"frame":{"event":event}}).to_string()],
+            )?;
+            Ok(())
+        };
+        tx.execute_batch(
+            "INSERT INTO transcript_heads VALUES('n-a','w',1,1,1,0);
+             INSERT INTO service_frames VALUES('n-a',1,'w',1,0,'config_options');",
+        )?;
+        let mut map = Map::new();
+        models::complete(&mut map, None);
+        create(tx, "n-a", &map)?;
+        let view = |provider: &str| {
+            let mut view = View::new(machine_link::Session {
+                account: "one".into(),
+                epoch: 1,
+                worker: Some("w".into()),
+                launch: machine_wire::StartSession {
+                    provider: provider.into(),
+                    provider_generation_digest: "digest".into(),
+                    provider_version: "version".into(),
+                    generation: "worker-build".into(),
+                    cwd: "/".into(),
+                    session_id: "n-a".into(),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+            view.position = 1;
+            view
+        };
+        let state = |provider: &str| -> Result<(String, bool, bool)> {
+            match pending(tx, &view(provider))? {
+                Some(OptionWait::Change(c)) => Ok((c.name, c.missing, c.send)),
+                _ => bail!("no wait"),
+            }
+        };
+        report(&["gemini-helium", "gemini-4-neon"], &["low", "high"])?;
+        assert_eq!(state("antigravity")?, ("model".into(), false, true));
+        report(&["gemini-helium"], &["low", "high"])?;
+        assert_eq!(state("antigravity")?, ("model".into(), true, false));
+        assert_eq!(state("codex")?, ("model".into(), false, true));
+        report(&["gemini-4-neon"], &["low"])?;
+        assert_eq!(state("antigravity")?, ("thought_level".into(), true, false));
+        report(&["gemini-4-neon"], &["low", "high"])?;
+        assert_eq!(state("antigravity")?, ("thought_level".into(), false, true));
         Ok(())
     })
 }

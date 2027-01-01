@@ -131,8 +131,7 @@ impl Policy {
         );
         let chosen = pin.or(self.review).or(match target {
             "codex" if self.options => Some(MEDIUM),
-            // Never inherit the personal Claude default for an agent.
-            "antigravity" if self.options => Some(NEON_LOW),
+            "antigravity" if self.options => Some(NEON),
             _ => None,
         });
         if request.is_some() && request != chosen.map(|p| p.id) {
@@ -236,9 +235,9 @@ pub(super) fn validate(
 mod tests {
     use super::*;
     #[test]
-    fn a_call_never_inherits_the_personal_claude_default() -> Result<()> {
+    fn a_call_runs_the_default_preset_or_the_chosen_one() -> Result<()> {
         let mut initial = serde_json::Map::new();
-        models::complete(&mut initial);
+        models::complete(&mut initial, None);
         let worker = Some(ProviderKind::Antigravity);
         let policy = Policy {
             review: None,
@@ -252,7 +251,7 @@ mod tests {
             &mut initial,
         )?;
         assert_eq!(initial["model"], "gemini-4-neon");
-        assert_eq!(initial["thought_level"], "low");
+        assert_eq!(initial["thought_level"], "high");
         apply(Some(HELIUM_LOW), true, worker, &mut initial)?;
         assert_eq!(initial["model"], "gemini-helium");
         assert!(apply(Some(LUNA), true, worker, &mut initial).is_err());
