@@ -48,10 +48,16 @@ MANIFESTS = {"Cargo.toml", "package.json", "tsconfig.json", "deno.json", "bunfig
 BUILD_FILES = {"justfile", "makefile", "dockerfile", "build.rs"}
 
 
+def declared(root, folder):
+    """The packages that a file here may import: what its own package names."""
+    while not (folder / "package.json").exists() and folder != root:
+        folder = folder.parent
+    file = folder / "package.json"
+    manifest = json.loads(file.read_text()) if file.exists() else {}
+    return manifest.get("dependencies", {}) | manifest.get("devDependencies", {})
+
+
 def sources(root):
-    package_json = root / "package.json"
-    manifest = json.loads(package_json.read_text()) if package_json.exists() else {}
-    dependencies = manifest.get("dependencies", {}) | manifest.get("devDependencies", {})
     repo = root.parent
     names = subprocess.check_output(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=repo)
@@ -101,7 +107,7 @@ def sources(root):
                     name = "/".join(ref.split("/")[:2 if ref.startswith("@") else 1])
                     if name.startswith(("matrix-", "cowboy")):
                         yield f"reserved import: {path}: {ref}"
-                    elif name not in dependencies:
+                    elif name not in declared(root, path.parent):
                         yield f"undeclared import: {path}: {ref}"
                 continue
             if (path.parent / ref.removeprefix("file:")).resolve().is_relative_to(root) != inside:

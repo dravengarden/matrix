@@ -187,9 +187,9 @@ test("only a definite busy refusal can retry Resume on the same stopped queue", 
   }
 });
 
-test("completed queue withdrawals leave no live wait but preserve drafts and other warnings",async()=>{
-  const removed = "Removed from the queue by a person.";
-  const moved = "Moved to drafts by a person.";
+test.each(["a person", "an agent"])("completed queue withdrawals by %s leave no live wait but preserve drafts and other warnings",async(who)=>{
+  const removed = `Removed from the queue by ${who}.`;
+  const moved = `Moved to drafts by ${who}.`;
   const items = [
     {...kept("a"),state:{tag:"kept",reason:removed}},
     {...kept("b",{moved:true}),state:{tag:"kept",reason:moved}},
@@ -210,8 +210,8 @@ test("completed queue withdrawals leave no live wait but preserve drafts and oth
   }
 });
 
-test("only the cleanup of a withdrawn history copy is stale", async () => {
-  const removed = { ...kept("a"), state: { tag: "kept", reason: "Removed from the queue by a person." } };
+test.each(["a person", "an agent"])("only the cleanup of a history copy withdrawn by %s is stale", async (who) => {
+  const removed = { ...kept("a"), state: { tag: "kept", reason: `Removed from the queue by ${who}.` } };
   const dropped = { ...removed, prompt: "dropped", moved: false };
   const moved = { ...removed, prompt: "moved", moved: true };
   const { line, messages, ready, sent } = open([removed, dropped, moved, kept("b")], { prompts: [] }, accept, { drafts: true });

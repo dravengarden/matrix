@@ -157,7 +157,46 @@ impl Journey {
     }
 }
 
+/// The line of one Machine, from its proof to its end. It reports when dropped,
+/// so also when a stop or an error ends it.
+pub(crate) struct MachineLine {
+    out: Timings,
+    /// Its place in the sorted list of the configuration. Never its name.
+    number: u64,
+    since: Instant,
+    pub(crate) end: &'static str,
+}
+impl Drop for MachineLine {
+    fn drop(&mut self) {
+        let lived = self.since.elapsed().as_millis() as u64;
+        self.out.note(
+            "machine.line",
+            false,
+            &[("state", "down"), ("reason", self.end)],
+            &[("machine", self.number), ("duration_ms", lived)],
+        );
+    }
+}
+
 impl Traces {
+    /// A Machine is connected again, after `away_ms`.
+    pub(crate) fn machine(&self, number: u64, away_ms: u64) -> MachineLine {
+        self.out.note(
+            "machine.line",
+            false,
+            &[("state", "up")],
+            &[("machine", number), ("away_ms", away_ms)],
+        );
+        MachineLine {
+            out: self.out.clone(),
+            number,
+            since: Instant::now(),
+            end: "ended",
+        }
+    }
+    pub(crate) fn timings(&self) -> &Timings {
+        &self.out
+    }
     pub(crate) fn new(out: Timings) -> Self {
         Self {
             out,

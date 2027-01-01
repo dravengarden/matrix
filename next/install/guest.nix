@@ -69,33 +69,24 @@ pkgs.testers.runNixOSTest {
                   "test $r -ge $((3 * n + (1 << 30))) && test $r -lt $((4 * n + (1 << 30) + (40 << 20)))")
     guest.succeed("systemctl restart matrix-next.service")
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
-    # Without the translator's token the service runs and offers none.
-    given = "/run/credentials/matrix-next.service/torres-token"
-    guest.succeed(f'test "$(cat {given})" = missing')
+    # Translation without its translator: the service runs as before.
     guest.succeed("cp -p /etc/matrix-next/service.json /run/without.json")
-    guest.succeed(f"""jq '.settings_translation = {{address: "http://127.0.0.1:9", token_file: "{given}"}}' """
+    guest.succeed("""jq '.settings_translation = {socket: "/run/nobody.sock", destination: "provider.invalid"}' """
                   "/run/without.json >/etc/matrix-next/service.json")
+    checked = "${installation}/bin/service --check-config /etc/matrix-next/service.json"
+    guest.succeed(checked)
     off = "journalctl -b -u matrix-next.service | grep -c 'translation is off'"
     guest.succeed("systemctl restart matrix-next.service")
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
-    assert guest.succeed(off).strip() == "1"
+    guest.fail(off)
     # A fault in its settings costs no more, and the check before a switch names it.
-    checked = "${installation}/bin/service --check-config /etc/matrix-next/service.json"
-    guest.succeed(checked)
-    guest.succeed("cp -p /etc/matrix-next/service.json /run/with.json")
-    guest.succeed("jq 'del(.settings_translation.address)' /run/with.json >/etc/matrix-next/service.json")
+    guest.succeed("jq 'del(.settings_translation.destination)' /etc/matrix-next/service.json >/run/wrong.json && "
+                  "cat /run/wrong.json >/etc/matrix-next/service.json")
     guest.fail(f"{checked} 2>/run/named")
-    guest.succeed("grep -F 'settings_translation.address is missing' /run/named")
+    guest.succeed("grep -F 'settings_translation.destination is missing' /run/named")
     guest.succeed("systemctl restart matrix-next.service")
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
-    assert guest.succeed(off).strip() == "2"
-    guest.succeed("cp -p /run/with.json /etc/matrix-next/service.json")
-    guest.succeed("umask 077; openssl rand -hex 32 >/etc/matrix-next/torres-token")
-    guest.succeed("systemctl restart matrix-next.service")
-    guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
-    guest.succeed(f"cmp {given} /etc/matrix-next/torres-token")
-    assert guest.succeed(off).strip() == "2"
-    guest.fail("journalctl -b | grep -F -f /etc/matrix-next/torres-token")
+    assert guest.succeed(off).strip() == "1"
     guest.succeed("cp -p /run/without.json /etc/matrix-next/service.json && systemctl restart matrix-next.service")
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
     rollback = f"{share}/rollback /run/saved.json ${installation}"
