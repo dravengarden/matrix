@@ -1267,7 +1267,7 @@ async fn sidebar_sender_sees_watched_resolution_and_end() -> Result<()> {
     let end = told();
     for rows in [&resolution, &end] {
         assert!(
-            rows.contains(&"n-1".to_string()) && rows.contains(&"n-0".to_string()),
+            rows.iter().any(|r| r == "n-1") && rows.iter().any(|r| r == "n-0"),
             "resolution={resolution:?}, end={end:?}"
         );
     }
