@@ -7,7 +7,7 @@ import re
 import subprocess
 import time
 
-from kit.worker_guard import need, registration, required, transition, verify
+from kit.worker_guard import PORTABLE, need, registration, required, transition, verify
 
 
 def observe(host, embedded=None):
@@ -19,7 +19,13 @@ def observe(host, embedded=None):
                       input=data))
 
 
+def fixed(routes, candidates):
+    need(PORTABLE not in (candidates or {}), "the laptop is updated separately")
+    return {machine: route for machine, route in routes.items() if machine != PORTABLE}
+
+
 def collect(routes, candidates=None):
+    routes = fixed(routes, candidates)
     proof = {"observed": time.time(), "machines": {}}
     for machine, route in routes.items():
         actual, running = observe(route["host"], route.get("embedded"))
@@ -48,6 +54,7 @@ def record_override(keep, override, label, **details):
 
 def machine_change(routes, requests, candidates, *, override=None, keep=None):
     """Allow one named outage during repair, never a missing replacement slot."""
+    routes = fixed(routes, candidates)
     need(candidates and candidates.keys() <= requests.keys() <= routes.keys(), "missing Machine or request")
     for machine, slots in candidates.items():
         entry = dict(approved=routes[machine]["approved"], candidate=slots)

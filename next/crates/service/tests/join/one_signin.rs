@@ -327,6 +327,92 @@ async fn one_sign_in_serves_two_machines_and_ends_no_session() -> Result<()> {
     host.stop().await
 }
 
+/// The laptop sleeps through a sign-in and a restart. Nobody waits for it, and
+/// the message sent meanwhile reaches its worker once.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    let mut laptop = second_line(&host, root.path()).await?;
+    installed(&mut near).await?;
+    installed(&mut laptop).await?;
+    sign_in(&host, &mut near, "all", "one").await?;
+    let first = applied(&mut near).await?;
+    assert_eq!(applied(&mut laptop).await?, first);
+    let start = create(&host, &mut laptop, "other", "n-far").await?;
+    let worker = snapshot(&start);
+    send(&mut laptop, json!({"type":"snapshot","worker":worker})).await?;
+    turn(&mut laptop, "n-far", 1, json!({"event":"ready"})).await?;
+
+    // The lid closes. The message waits; everything else goes on.
+    drop(laptop);
+    timeout(Duration::from_secs(3), async {
+        while host.health().await.unwrap()["machine_away_since_ms"]["second"].is_null() {
+            tokio::time::sleep(Duration::from_millis(10)).await
+        }
+    })
+    .await?;
+    let ask = json!({"tag":"prompt","session":"n-far","operation":"late","text":"late"});
+    soon(&host, &ask).await?;
+    sign_in(&host, &mut near, "more", "two").await?;
+    let second = applied(&mut near).await?;
+    assert!(second > first);
+    let here = create(&host, &mut near, "fixture", "n-new").await?;
+    assert_eq!(here["session"]["provider_auth_generation"], second);
+    drop(near);
+    host.stop().await?;
+    let host = Process::start(&path).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    installed(&mut near).await?;
+    create(&host, &mut near, "fixture", "n-next").await?;
+
+    // It wakes with the same worker, takes the new credential and answers.
+    let mut laptop = second_again(&host, root.path()).await?;
+    installed(&mut laptop).await?;
+    send(&mut laptop, json!({"type":"snapshot","worker":worker})).await?;
+    let (mut delivered, mut renewed) = (Vec::new(), None);
+    let until = tokio::time::Instant::now() + Duration::from_secs(8);
+    while let Ok(Ok(frame)) = tokio::time::timeout_at(until, read_any(&mut laptop)).await {
+        if frame["command"]["command"] == "apply_provider_auth" {
+            let generation = &frame["command"]["envelope"]["auth_generation"];
+            renewed = generation.as_u64();
+            say(
+                &mut laptop,
+                json!({"event":"provider_auth_receipt","request_id":frame["command"]["request_id"],
+                "provider_id":"codex","account_id":UUID,"auth_generation":generation,
+                "replica_state":"current","materialization_state":"current"}),
+            )
+            .await?;
+        }
+        let command = &frame["frame"]["command"];
+        if command["command"] == "prompt" {
+            assert_eq!(command["content"][0]["text"], "late");
+            delivered.push(command["command_id"].clone());
+            // The line is lost again before the service hears of the turn.
+            if delivered.len() == 1 {
+                drop(laptop);
+                laptop = second_again(&host, root.path()).await?;
+                installed(&mut laptop).await?;
+                let mut busy = worker.clone();
+                busy["state"] = json!("busy");
+                busy["current_turn_id"] = command["turn_id"].clone();
+                busy["last_runtime_seq"] = json!(2);
+                send(&mut laptop, json!({"type":"snapshot","worker":busy})).await?;
+                let began = json!({"event":"turn_started","turn_id":command["turn_id"],
+                    "command_id":command["command_id"]});
+                turn(&mut laptop, "n-far", 2, began).await?;
+            }
+        }
+    }
+    assert_eq!(renewed, Some(second));
+    assert_eq!(delivered.len(), 1, "{delivered:?}");
+    host.stop().await
+}
+
 async fn row(host: &Process) -> Result<Value> {
     let list = page(host, "/v1/settings/providers").await?;
     Ok(list["providers"][0].clone())
