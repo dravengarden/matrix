@@ -6,18 +6,22 @@ use rusqlite::{OptionalExtension, Transaction};
 use std::collections::BTreeSet;
 
 /// The newest task reports looked at for one row. An owner further back is
-/// not seen, and its daemon then counts as work that is waited for.
-const REPORTS: u64 = 32;
+/// not seen, and its daemon then counts as work that is waited for. The limit
+/// comes before the choice of the worker: reports of earlier workers are never
+/// searched, however many a session has collected.
+pub(super) const REPORTS: u64 = 32;
+
+pub(super) const REPORTED: &str = "SELECT e.frame FROM (SELECT session,epoch,seq,position
+   FROM service_frames INDEXED BY service_frame_kind
+   WHERE session=? AND kind='worker_tasks' ORDER BY position DESC LIMIT ?) f
+ CROSS JOIN service_runs r ON r.session=f.session AND r.worker=f.epoch
+ CROSS JOIN transcript_events e ON e.session=f.session AND e.epoch=f.epoch AND e.seq=f.seq
+ ORDER BY f.position DESC";
 
 /// How many of the reported tasks are long-lived daemons. A report replaces
 /// all tasks of its owner.
 pub(super) fn daemons(tx: &Transaction<'_>, session: &str, all: u32) -> Result<Option<Count>> {
-    let mut q = tx.prepare_cached(
-        "SELECT e.frame FROM service_frames f INDEXED BY service_frame_kind
-         JOIN service_runs r ON r.session=f.session AND r.worker=f.epoch
-         JOIN transcript_events e ON e.session=f.session AND e.epoch=f.epoch AND e.seq=f.seq
-         WHERE f.session=? AND f.kind='worker_tasks' ORDER BY f.position DESC LIMIT ?",
-    )?;
+    let mut q = tx.prepare_cached(REPORTED)?;
     let mut rows = q.query((session, REPORTS))?;
     let mut owners = BTreeSet::new();
     let mut found = 0u32;
