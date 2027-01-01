@@ -37,16 +37,18 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
            session TEXT NOT NULL,ended INTEGER NOT NULL,began INTEGER NOT NULL,ended_ms INTEGER NOT NULL,
            gap_ms INTEGER,person INTEGER NOT NULL,new_worker INTEGER NOT NULL,renewed INTEGER NOT NULL,
            compacted INTEGER NOT NULL,reason TEXT NOT NULL,input INTEGER,cached INTEGER,output INTEGER,
-           thought INTEGER,PRIMARY KEY(session,ended)) STRICT, WITHOUT ROWID;",
+           thought INTEGER,PRIMARY KEY(session,ended)) STRICT;",
     )?;
     Ok(())
 }
 
-/// A prompt that began a turn.
+/// A turn in which a person asked for something.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Asked {
     at: u64,
     pub id: String,
+    /// Its prompt is theirs too, not only what they added while it ran.
+    pub prompt: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +58,7 @@ struct Open {
     begun_ms: u64,
     epoch: String,
     person: bool,
+    id: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,7 +101,7 @@ impl Facts {
         self.open.is_some() || (self.ended > 0 && !self.whole) || self.crashed > self.ended
     }
 
-    /// The first prompt of a person and the last ones, oldest first.
+    /// The first turn with words of a person and the last ones, oldest first.
     pub fn asked(&self, start: u64) -> Vec<Asked> {
         let first = self.first.iter().filter(|a| a.at > start);
         let last = self
@@ -106,6 +109,19 @@ impl Facts {
             .iter()
             .filter(|a| a.at > start && self.first.as_ref().is_none_or(|f| f.at != a.at));
         first.chain(last).cloned().collect()
+    }
+
+    fn remember(&mut self, asked: Asked, start: u64) {
+        if asked.at <= start {
+            return;
+        }
+        if self.first.as_ref().is_none_or(|f| f.at <= start) {
+            self.first = Some(asked.clone());
+        }
+        if self.last.len() == LAST {
+            self.last.remove(0);
+        }
+        self.last.push(asked);
     }
 }
 
@@ -219,36 +235,38 @@ pub(super) fn step(
                 epoch: r.get(2)?,
                 attempt: r.get(3)?,
                 person: false,
+                id: r.get(4)?,
             };
-            Ok((open, r.get(4)?, r.get(5)?))
+            Ok((open, r.get(5)?))
         })?
-        .collect::<rusqlite::Result<Vec<(Open, Option<String>, Option<Vec<u8>>)>>>()?;
-    for (mut open, id, by) in begun {
-        turns.extend(finish(tx, session, &mut facts)?);
-        if let (Some(id), Some(by)) = (id, by)
-            && !notice(&id)
+        .collect::<rusqlite::Result<Vec<(Open, Option<Vec<u8>>)>>>()?;
+    for (mut open, by) in begun {
+        turns.extend(finish(tx, session, &mut facts, start)?);
+        if let (Some(id), Some(by)) = (&open.id, by)
+            && !notice(id)
             && serde_json::from_slice::<Principal>(&by)?.signed_in()
         {
+            let asked = Asked {
+                at: open.began,
+                id: id.clone(),
+                prompt: true,
+            };
             open.person = true;
-            if open.began > start {
-                let asked = Asked { at: open.began, id };
-                if facts.first.as_ref().is_none_or(|f| f.at <= start) {
-                    facts.first = Some(asked.clone());
-                }
-                if facts.last.len() == LAST {
-                    facts.last.remove(0);
-                }
-                facts.last.push(asked);
-            }
+            facts.remember(asked, start);
         }
         facts.open = Some(open);
     }
-    turns.extend(finish(tx, session, &mut facts)?);
+    turns.extend(finish(tx, session, &mut facts, start)?);
     Ok(Step { facts, turns, all })
 }
 
 /// The open turn, when its end is among the frames that were taken in.
-fn finish(tx: &Transaction<'_>, session: &str, facts: &mut Facts) -> Result<Option<Turn>> {
+fn finish(
+    tx: &Transaction<'_>,
+    session: &str,
+    facts: &mut Facts,
+    start: u64,
+) -> Result<Option<Turn>> {
     let Some(open) = facts.open.take() else {
         return Ok(None);
     };
@@ -300,10 +318,37 @@ fn finish(tx: &Transaction<'_>, session: &str, facts: &mut Facts) -> Result<Opti
         output: count("output_tokens"),
         thought: count("reasoning_tokens"),
     };
+    if let Some(id) = open.id.filter(|_| !open.person)
+        && added(tx, session, &id)?
+    {
+        let asked = Asked {
+            at: open.began,
+            id,
+            prompt: false,
+        };
+        facts.remember(asked, start);
+    }
     facts.whole = event["event"] == "turn_ended";
     (facts.began, facts.ended, facts.ended_ms) = (open.began, ended, ended_ms);
     facts.epoch = open.epoch;
     Ok(Some(turn))
+}
+
+/// Whether a person added words to this turn. Their way may still be open.
+fn added(tx: &Transaction<'_>, session: &str, id: &str) -> Result<bool> {
+    let by = tx
+        .prepare(
+            "SELECT person FROM service_steers INDEXED BY steer_history WHERE session=? AND prompt=?
+             AND operation NOT GLOB 'wrap/*' AND state<>'not_delivered' ORDER BY rowid DESC LIMIT ?",
+        )?
+        .query_map((session, prompt_of(id), STEERS), |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<Vec<u8>>>>()?;
+    for by in by {
+        if serde_json::from_slice::<Principal>(&by)?.signed_in() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Another look may have stored the same meanwhile. Then its words stand.
@@ -507,6 +552,8 @@ mod tests {
              CREATE INDEX service_prompt_range ON service_begin(session,worker,position);
              CREATE TABLE service_end(attempt TEXT PRIMARY KEY,session TEXT,worker TEXT,position INTEGER);
              CREATE TABLE service_ops(session TEXT,id TEXT,principal BLOB,attempt TEXT UNIQUE,PRIMARY KEY(session,id));
+             CREATE TABLE service_steers(session TEXT,operation TEXT,person BLOB,prompt TEXT,state TEXT);
+             CREATE INDEX steer_history ON service_steers(session,prompt);
              INSERT INTO service_sessions VALUES('s');",
         )?;
         install(&tx)?;
@@ -625,6 +672,24 @@ mod tests {
         assert_eq!((sums.covered, sums.cached), (2900, (0..29).sum()));
         assert_eq!((turns[0].cached, turns[0].gap_ms), (Some(28), Some(1000)));
         assert!(!turns[0].person || turns[0].ended == 290);
+        Ok(())
+    }
+
+    /// The deletion of a session reads every table by its row numbers.
+    #[test]
+    fn every_table_has_row_numbers() -> Result<()> {
+        let mut c = Connection::open_in_memory()?;
+        let tx = c.transaction()?;
+        super::super::install(&tx)?;
+        let names = tx
+            .prepare("SELECT name FROM sqlite_schema WHERE type='table'")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        assert_eq!(names.len(), 6);
+        for name in names {
+            tx.prepare(&format!("SELECT rowid FROM {name}"))
+                .with_context(|| name)?;
+        }
         Ok(())
     }
 

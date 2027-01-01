@@ -231,6 +231,7 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False, ove
 
     initial = live_config()
     evidence(initial, changed(initial, values or {})[0])
+    can_return(old, initial, values or {})
     if remote(f"test -d {HOME}/releases/{label}")[0]:
         run("rsync", "-r", f"{out}/pack/", f"ovh:{pack}/")
         print(asked(f"sudo nice -n 15 ionice -c3 python3 {pack}/release.py stage {pack} --apply"))
@@ -275,6 +276,23 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False, ove
     remote(f"rm -r {pack}")      # this run's own upload; the release is staged and healthy
 
 
+# Once on, the ledger gets rows that a program without the code refuses to go back to.
+NO_RETURN = {"cache_renewal"}
+
+
+def can_return(label, config, values):
+    """Ask the release that `back` goes to, before a setting goes on that could close the way there. CONFIG is its own."""
+    wanted = {name: True for name in NO_RETURN if values.get(name) is True}
+    if not wanted:
+        return
+    file = f"service.ask-{label}.json"
+    put({**config, **wanted}, file)
+    code, text = remote(f"sudo bash -c '. {KIT}/common.sh; check_config \"$1\" \"$2\"' ask {label} /etc/matrix-next/{file}")
+    remote(f"sudo rm -f /etc/matrix-next/{file}")
+    if code:
+        no(f"{label} does not take {' '.join(wanted)}, so there would be no way back: {text[-300:]}")
+
+
 def page_reader(rev):
     # Rollback can cross the move of the host into service-core.
     new = "next/crates/service-core/src/host/page.rs"
@@ -283,6 +301,14 @@ def page_reader(rev):
     if path not in (new, old):
         no("cannot locate the previous page reader")
     return run("git", "show", f"{rev}:{path}")
+
+
+def returned(state):
+    """The settings for the release before, and the same with its own values."""
+    config = moved(live_config(), manifest(state["new"])["service"], manifest(state["old"])["service"])
+    # Files of sessions that are already deleted are still removed only with this setting on.
+    config = closed(config, sorted(set(state.get("added", [])) - {"delete_permanently"}))
+    return config, changed(config, state.get("values", {}))[0]
 
 
 def back(state):
@@ -298,12 +324,9 @@ def back(state):
         elif page.switch(target, "back-page-" + time.strftime("%m%d%H%M%S"), busy=True):
             no("page return failed")
         page.remember(state)
-    config = moved(live_config(), manifest(new)["service"], manifest(old)["service"])
+    config, candidate = returned(state)
     if not remote(f"sudo test -e {config['page']}/{LIST}")[0] and LIST not in page_reader(state["before"]):
         no("the service before does not start with the page that is live: page.py back first")
-    # Files of sessions that are already deleted are still removed only with this setting on.
-    config = closed(config, sorted(set(state.get("added", [])) - {"delete_permanently"}))
-    candidate = changed(config, state.get("values", {}))[0]
     proof = page.return_proof(config, candidate)
     put(candidate, f"service.of-{old}.json")
     code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/back.sh {old} {new} --busy", proof)
@@ -356,6 +379,8 @@ def note(state, names):
 
 def turn_on(values, minutes):
     state = page.released()
+    if NO_RETURN & set(values):
+        can_return(under()["old"], returned(under())[1], values)
     before, old = page.before_change(), under().get("added", [])
     stamp = time.strftime("%m%d%H%M%S")
     setting(f"on-{stamp}", lambda config: opened(config, values), minutes, near=before.again)

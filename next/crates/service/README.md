@@ -267,13 +267,15 @@ again, so it goes on in a fresh conversation in the same session instead.
   wrote, and one line where the fresh conversation began. Nothing is removed.
 - The marker, the digest and the forgotten conversation are one write with the
   start of the worker. A stop of the service at any point leaves the old
-  conversation or the new one.
+  conversation or the new one. A fault while this is prepared never
+  fails the prompt: it goes to the old conversation, and the outcome is
+  `record_failed`.
 - A person switches it with `PUT /v1/settings/cache` for all sessions, and with
   `PUT /v1/cache/choice` for one (`enabled` null follows the settings).
   `POST /v1/cache` shows how long a session rested, what its next prompt will
   do and what its turns read from the cache.
 - `service_cache_decisions` keeps the outcome of every start after a rest of
-  five minutes or more, as counts and times.
+  five minutes or more, and of every fault, as counts and times.
 - `service_cache_facts` and `service_cache_turns` keep what the rule and the
   page need of a conversation. They follow the transcript in short reads of at
   most 256 frames. After the flag goes on, every conversation is read in once

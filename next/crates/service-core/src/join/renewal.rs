@@ -154,6 +154,8 @@ struct Decision {
 }
 
 const RENEWED: &str = "renewed";
+/// Its name in the previous Matrix. The prompt goes to the old conversation.
+const FAILED: &str = "record_failed";
 
 fn policy(tx: &Transaction<'_>, session: &str, reg: &Registration) -> Result<Policy> {
     let owner = reg.owner.manager().unwrap_or_default();
@@ -227,6 +229,50 @@ pub(super) struct Plan {
     why: &'static str,
 }
 
+/// The same once more, within the write.
+struct Look {
+    from: u64,
+    next: facts::Step,
+    found: Decision,
+    view: Option<machine_link::View>,
+    outcome: &'static str,
+}
+
+fn look_again(
+    tx: &Transaction<'_>,
+    session: &str,
+    reg: &Registration,
+    plan: &Plan,
+    now: u64,
+) -> Result<Look> {
+    // Only what came since the look before this write.
+    let facts = facts::load(tx, session)?;
+    let from = facts.through;
+    let next = facts::step(tx, session, facts, facts::WITHIN)?;
+    let (_, found) = decide(tx, session, reg, &next.facts, now)?;
+    let view = machine::view(tx, session)?;
+    let outcome = match &plan.digest {
+        None => plan.why,
+        Some(_) if found.outcome != RENEWED => found.outcome,
+        // The start itself refuses whatever it cannot continue.
+        Some(_)
+            if !view
+                .as_ref()
+                .is_some_and(|v| v.exited && v.thread_id().is_some()) =>
+        {
+            "no_conversation"
+        }
+        Some(_) => RENEWED,
+    };
+    Ok(Look {
+        from,
+        next,
+        found,
+        view,
+        outcome,
+    })
+}
+
 impl Joined {
     /// Ends an idle worker whose conversation would be renewed, so that the
     /// next prompt starts the fresh one. A worker cannot forget by itself.
@@ -286,16 +332,18 @@ impl Joined {
             return Ok(());
         }
         let Some((position, preamble)) = self.db.read_with(|tx| {
-            Ok(opening(tx, session)?
-                .map(|found| Ok::<_, anyhow::Error>((found, facts::load(tx, session)?.spoke)))
-                .transpose()?
-                .filter(|((position, _), spoke)| spoke <= position)
-                .map(|(found, _)| found))
+            Ok(opening(tx, session)?.filter(|(position, _)| {
+                facts::load(tx, session).map_or(true, |facts| facts.spoke <= *position)
+            }))
         })?
         else {
             return Ok(());
         };
-        if self.cache_facts(session, true)?.0.spoke <= position {
+        // Said twice it only costs a little. Missing, the agent knows nothing.
+        if self
+            .cache_facts(session, true)
+            .map_or(true, |(facts, _)| facts.spoke <= position)
+        {
             text.insert_str(0, &preamble);
         }
         Ok(())
@@ -303,13 +351,32 @@ impl Joined {
 
     /// The prompt of a person, also one that a person wrote for later, and the
     /// report that work of this session ended, as in the previous Matrix.
-    /// Commands, reminders and agents go on where they were.
+    /// Commands, reminders and agents go on where they were. A fault never
+    /// fails the prompt, it goes to the old conversation.
     pub(super) fn plan_renewal(
         &self,
         session: &str,
         i: &Intake,
         start: Option<u64>,
-    ) -> Result<Option<Plan>> {
+    ) -> Option<Plan> {
+        self.planned(session, i, start).unwrap_or_else(|error| {
+            // Only the kind of the fault. Its words may quote a row.
+            let kind = if error.is::<rusqlite::Error>() {
+                "storage"
+            } else if error.is::<serde_json::Error>() {
+                "unreadable"
+            } else {
+                "refused"
+            };
+            eprintln!("Could not prepare a fresh conversation for {session}: {kind}");
+            Some(Plan {
+                digest: None,
+                why: FAILED,
+            })
+        })
+    }
+
+    fn planned(&self, session: &str, i: &Intake, start: Option<u64>) -> Result<Option<Plan>> {
         if !self.offers.renewal || start.is_none() || i.create {
             return Ok(None);
         }
@@ -383,8 +450,9 @@ impl Joined {
         let reply = self.last_reply(session, start, facts.spoke)?;
         let mut texts = Vec::new();
         for asked in facts.asked(start) {
-            if let Some(more) =
-                self.prompt_body(session, &asked.id, &self.message(session, &asked.id)?)?
+            if asked.prompt
+                && let Some(more) =
+                    self.prompt_body(session, &asked.id, &self.message(session, &asked.id)?)?
             {
                 texts.push(more.text);
             }
@@ -412,7 +480,9 @@ impl Joined {
                 .is_none_or(|end| end.input_id != dead))
     }
 
-    /// Part of the write that starts the worker.
+    /// Part of the write that starts the worker. Whatever can be wrong with the
+    /// conversation shows in the look, before anything of the renewal is
+    /// written. Then the start goes on with the old one.
     pub(super) fn renew(
         &self,
         tx: &Transaction<'_>,
@@ -422,34 +492,29 @@ impl Joined {
         plan: &Plan,
     ) -> Result<()> {
         let now = (self.now)();
-        // Only what came since the look before this write.
-        let facts = facts::load(tx, session)?;
-        let from = facts.through;
-        let next = facts::step(tx, session, facts, facts::WITHIN)?;
+        let record = |outcome: &str, idle: u64, used: Option<u64>| {
+            tx.execute(
+                "INSERT OR REPLACE INTO service_cache_decisions VALUES(?,?,?,?,?,?)",
+                (session, epoch, now, outcome, idle, used),
+            )
+        };
+        let Ok(Look {
+            from,
+            next,
+            found,
+            view,
+            outcome,
+        }) = look_again(tx, session, reg, plan, now)
+        else {
+            record(FAILED, 0, None)?;
+            return Ok(());
+        };
         if next.facts.through > from {
             facts::save(tx, session, from, &next)?;
         }
-        let (_, found) = decide(tx, session, reg, &next.facts, now)?;
-        let view = machine::view(tx, session)?;
-        let outcome = match &plan.digest {
-            None => plan.why,
-            Some(_) if found.outcome != RENEWED => found.outcome,
-            // The start itself refuses whatever it cannot continue.
-            Some(_)
-                if !view
-                    .as_ref()
-                    .is_some_and(|v| v.exited && v.thread_id().is_some()) =>
-            {
-                "no_conversation"
-            }
-            Some(_) => RENEWED,
-        };
         let idle = found.idle_ms.unwrap_or_default();
-        if idle >= RECORDED_MS {
-            tx.execute(
-                "INSERT OR REPLACE INTO service_cache_decisions VALUES(?,?,?,?,?,?)",
-                (session, epoch, now, outcome, idle, found.used),
-            )?;
+        if idle >= RECORDED_MS || outcome == FAILED {
+            record(outcome, idle, found.used)?;
         }
         let (Some(digest), Some(mut view), RENEWED) = (&plan.digest, view, outcome) else {
             return Ok(());
@@ -502,14 +567,22 @@ fn reports(id: &str) -> bool {
         .is_some_and(|call| !call.ends_with("-idle"))
 }
 
+/// The name of a prompt without that of its command.
+fn prompt_of(id: &str) -> &str {
+    id.strip_prefix("command:").unwrap_or(id)
+}
+
+/// Additions to one turn that are looked at.
+const STEERS: usize = 16;
+
 /// What a person added while the turn of this prompt ran, oldest first.
 fn steered(tx: &Transaction<'_>, session: &str, id: &str) -> Result<Vec<String>> {
     let mut q = tx.prepare(
         "SELECT text,person FROM service_steers INDEXED BY steer_history WHERE session=? AND prompt=?
-         AND operation NOT GLOB 'wrap/*' AND state IN ('taken','unclear') ORDER BY rowid DESC LIMIT 16",
+         AND operation NOT GLOB 'wrap/*' AND state IN ('taken','unclear') ORDER BY rowid DESC LIMIT ?",
     )?;
     let rows = q
-        .query_map((session, id.strip_prefix("command:").unwrap_or(id)), |r| {
+        .query_map((session, prompt_of(id), STEERS), |r| {
             Ok((r.get(0)?, r.get(1)?))
         })?
         .collect::<rusqlite::Result<Vec<(String, Vec<u8>)>>>()?;

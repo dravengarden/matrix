@@ -241,6 +241,15 @@ async fn after_rest(l: &mut Lab, ms: u64, ask: &Value) -> Result<(Value, String)
     after_rest_at(l, 6, ms, ask).await
 }
 async fn after_rest_at(l: &mut Lab, seq: u64, ms: u64, ask: &Value) -> Result<(Value, String)> {
+    asleep_since(l, seq, ms).await?;
+    soon(&l.host, ask).await?;
+    let start = workers::next(&mut l.ws, "ensure_session").await?;
+    let prompt = workers::ready(&mut l.ws, &start, "w2").await?;
+    l.start["second"] = start.clone();
+    Ok((start["session"]["agent_session_id"].clone(), text(&prompt)))
+}
+/// The worker ended after its last turn, and that is long ago.
+async fn asleep_since(l: &mut Lab, seq: u64, ms: u64) -> Result<()> {
     l.host.child.kill().await?;
     earlier(l, ms)?;
     // The worker ended by itself, for lack of use.
@@ -249,12 +258,7 @@ async fn after_rest_at(l: &mut Lab, seq: u64, ms: u64, ask: &Value) -> Result<(V
     fs::write(&l.cfg, settings.to_string())?;
     l.host = Process::start(&l.cfg).await?;
     l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, seq)]).await?;
-    sleeps(l, seq).await?;
-    soon(&l.host, ask).await?;
-    let start = workers::next(&mut l.ws, "ensure_session").await?;
-    let prompt = workers::ready(&mut l.ws, &start, "w2").await?;
-    l.start["second"] = start.clone();
-    Ok((start["session"]["agent_session_id"].clone(), text(&prompt)))
+    sleeps(l, seq).await
 }
 async fn keeps(mut l: Lab, ms: u64, ask: &Value, outcome: &str) -> Result<()> {
     let (thread, sent) = after_rest(&mut l, ms, ask).await?;
@@ -558,6 +562,37 @@ async fn the_digest_quotes_what_was_added_to_a_turn() -> Result<()> {
     let (asked, added) = (sent.find("second"), sent.find("only the small one"));
     assert!(asked.is_some() && asked < added, "{sent}");
     l.host.stop().await
+}
+
+/// A fault while the fresh conversation is prepared, or after it began, never
+/// keeps the prompt from going out.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_fault_of_the_renewal_never_fails_the_prompt() -> Result<()> {
+    const FACTS: &str = "UPDATE service_cache_facts SET body='broken'";
+    for (before, after) in [(FACTS, ""), ("", FACTS)] {
+        let mut l = rested("codex", 90_000).await?;
+        asleep_since(&mut l, 6, 9 * HOUR).await?;
+        let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.execute_batch(before)?;
+        soon(&l.host, &more("second")).await.context(before)?;
+        let start = workers::next(&mut l.ws, "ensure_session").await?;
+        db.execute_batch(after)?;
+        let sent = text(&workers::ready(&mut l.ws, &start, "w2").await?);
+        let thread = &start["session"]["agent_session_id"];
+        if before.is_empty() {
+            assert!(thread.is_null() && sent.contains("Context renewed"));
+            assert!(sent.ends_with("\n\nsecond"), "{sent}");
+        } else {
+            assert_eq!((thread, sent.as_str()), (&json!("thread"), "second"));
+            assert_eq!(markers(&page(&l).await?), 0);
+            assert_eq!(decisions(&l)?, ["record_failed"]);
+        }
+        quiet(&mut l.ws).await?;
+        l.host.stop().await?;
+    }
+    Ok(())
 }
 
 /// The worker is gone without being asked, and the person presses Resume
