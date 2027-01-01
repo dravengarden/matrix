@@ -1,3 +1,4 @@
+import { uiSize } from "../ui/tokens/designTokens";
 import { tokenVar } from "../ui/themes/variables";
 import { MoreVert, Schedule } from "@mui/icons-material";
 import {
@@ -334,14 +335,14 @@ export function PendingRowReadView({
             sx={{
               mt: 0.5,
               mr: 0.5,
-              height: 20,
-              fontSize: desktopSize(11),
+              height: uiSize(20),
+              fontSize: glyphSize(11),
               fontWeight: 600,
             }}
           />
         )}
         {kind === "draft" && isRecoveryDraftId(message.id) && (
-          <Box sx={{ mt: 0.5, fontSize: desktopSize(12), color: tokenVar("status.warning.fg") }}>
+          <Box sx={{ mt: 0.5, fontSize: glyphSize(12), color: tokenVar("status.warning.fg") }}>
             {recoveryDraftLabel(message)}
           </Box>
         )}
@@ -356,9 +357,9 @@ export function PendingRowReadView({
             }`}
             sx={{
               mt: 0.75,
-              height: 24,
+              height: uiSize(24),
               borderRadius: 999,
-              fontSize: desktopSize(12),
+              fontSize: glyphSize(12),
               fontWeight: 600,
               color: tokenVar("text.secondary"),
               bgcolor: tokenVar("element.hover"),

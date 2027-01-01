@@ -1,3 +1,4 @@
+import { uiSize } from "./ui/tokens/designTokens";
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import { useState } from "react";
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
@@ -36,8 +37,8 @@ function statusIconBadgeSx(theme: Theme, tone: "accent" | "error"): Record<strin
   const dark = theme.palette.mode === "dark";
   const color = tone === "error" ? tokenVar("status.error.solid") : tokenVar("accent.solid");
   return {
-    width: 32,
-    height: 32,
+    width: uiSize(32),
+    height: uiSize(32),
     borderRadius: "10px",
     flexShrink: 0,
     display: "grid",

@@ -1,3 +1,4 @@
+import { uiSize } from "../../ui/tokens/designTokens";
 import {
   ExpandLess,
   ExpandMore,
@@ -303,7 +304,7 @@ export function ReviewRepository({
       variant="outlined"
       sx={{
         alignSelf: "flex-start",
-        height: 22,
+        height: uiSize(22),
         borderRadius: "11px",
         fontSize: "0.6875rem",
         fontWeight: 600,
@@ -434,7 +435,7 @@ export function ReviewRepository({
                               size="small"
                               variant="outlined"
                               sx={{
-                                height: 20,
+                                height: uiSize(20),
                                 maxWidth: 104,
                                 "& .MuiChip-label": {
                                   px: 0.75,

@@ -1,3 +1,4 @@
+import { uiSize } from "./ui/tokens/designTokens";
 import { desktopSize } from "./surface/desktopSize";
 import { ScrollEdges } from "@cowboy/app-shell";
 import {
@@ -234,7 +235,7 @@ function HistoryPeekToolbar({
                 ? "Archived · Read-only"
                 : "Read-only preview"
           }
-          sx={{ height: 22, fontSize: "0.72rem" }}
+          sx={{ height: uiSize(22), fontSize: "0.72rem" }}
         />
         {accountLabel && (
           <Typography variant="caption" color="text.secondary" noWrap>

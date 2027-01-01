@@ -2,6 +2,7 @@
 // Review -> Changes: totals, review progress bar, live Checks status, AI
 // findings count, All-Changes Stream toggle, and "Changed since reviewed" filter.
 
+import { uiSize } from "../../ui/tokens/designTokens";
 import { cssTint, tokenVar } from "../../ui/themes/variables";
 import {
   CheckCircleOutline,
@@ -158,7 +159,7 @@ export function ReviewChangesOverview({
           </ButtonBase>
         </Tooltip>
       </Stack>
-      <Box sx={(_theme) => ({ height: 3, borderRadius: 99, overflow: "hidden", bgcolor: cssTint(tokenVar("text.primary"), 0.08) })}>
+      <Box sx={(_theme) => ({ height: uiSize(3), borderRadius: 99, overflow: "hidden", bgcolor: cssTint(tokenVar("text.primary"), 0.08) })}>
         <Box sx={{ height: "100%", width: `${String(pct)}%`, bgcolor: pct === 100 ? "success.main" : "primary.main", transition: "width 180ms ease" }} />
       </Box>
       <OverviewEvidenceChips

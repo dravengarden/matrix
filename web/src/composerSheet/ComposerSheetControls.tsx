@@ -1,3 +1,4 @@
+import { uiSize } from "../ui/tokens/designTokens";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Check, ExpandMore } from "@mui/icons-material";
 import {
@@ -193,7 +194,7 @@ export function RecommendedRunConfigPresetButton({
               size="small"
               color="primary"
               variant="outlined"
-              sx={{ height: 20, fontSize: "0.625rem" }}
+              sx={{ height: uiSize(20), fontSize: "0.625rem" }}
             />
           )}
         </Stack>
@@ -208,8 +209,8 @@ export function RecommendedRunConfigPresetButton({
       <Box
         aria-hidden
         sx={{
-          width: 18,
-          height: 18,
+          width: uiSize(18),
+          height: uiSize(18),
           display: "grid",
           placeItems: "center",
           flexShrink: 0,
