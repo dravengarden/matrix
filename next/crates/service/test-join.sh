@@ -6,7 +6,7 @@ wasm=$(bash crates/session-core/build-wasm.sh | tail -1)
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 bash packs/session/stage.sh "$wasm" "$stage/session"
-bash translator/check.sh
+translator/build.sh
 export TRANSLATOR_FIXTURE="$PWD/translator/.test"
 SESSION_FIXTURE="$stage/session" cargo test --locked -p service --test joined -- --ignored --skip recovery --nocapture
 SESSION_FIXTURE="$stage/session" cargo test --locked -p service --test host -- --ignored websocket::

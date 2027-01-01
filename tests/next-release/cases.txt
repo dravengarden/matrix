@@ -32,6 +32,7 @@ combinedTasks
 commandAfter
 commandBefore
 commandRefused
+companion
 create
 createAlreadyOpen
 createEarly

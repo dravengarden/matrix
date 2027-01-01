@@ -1,0 +1,11 @@
+{
+  "provider": "https://api.openai.com/v1",
+  "model": "gpt-6-luna",
+  "price": { "input": 0.1, "cachedInput": 0.01, "cacheWrite": 0.125, "output": 0.5 },
+  "limits": { "dailyUsd": 0.5, "monthlyUsd": 3 },
+  "concurrency": 4,
+  "database": "/var/lib/matrix-next-translator/translations.sqlite",
+  "max_database_mb": 512,
+  "api_key_file": "/run/credentials/matrix-next-translator.service/openai.key",
+  "wiki": "@out@/lib/translator/wiki.md"
+}

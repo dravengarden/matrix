@@ -256,60 +256,50 @@ It cannot recover anything already deleted.
 
 ## Translation
 
-Before carrying translation forward, identify the previous translator and
-the store holding its results. The old Matrix `doc_translation` preference
-alone is insufficient. Its block API can use a named account or a provider
-endpoint and cache verified blocks in the Matrix Store or Home. Enabling
-Torres would send the document to a different service in that case. Leave
-`settings_translation` absent. No block cache is imported by this setting.
-
-For an existing Torres installation, retain the original service ID, owner,
-Torres address and client identity. Changing the address does not carry
-over a person's consent. Torres retains the results. The local ledger stores
-the preference, receipts and references used for erasure.
-
 Off unless `service.json` has `settings_translation`. English text of an
-opened document then goes to the [Torres](https://github.com/dravengarden/torres)
-service named there, for each person who turned translation on, and from there
-to its model provider. Nothing is translated here.
+opened document then goes, for each person who turned translation on, to the
+program beside this service and from there to the model provider it is set up
+with. That program, its settings, limits and units are in
+[`next/translator`](../translator/README.md). It is installed apart from a
+release of this service.
 
 ```json
 "settings_translation": {
-  "address": "http://<private-name>:<port>",
-  "interface": "<private-network-interface>",
-  "token_file": "/run/credentials/matrix-next.service/torres-token"
+  "socket": "/run/matrix-next-translator.sock",
+  "destination": "api.openai.com"
 }
 ```
 
-The connection is plain HTTP. The service therefore reaches only addresses in
-100.64.0.0/10 through that interface, follows no redirect and uses no proxy.
-The other side needs an entry with `namesOwners`.
+`destination` is the host of the translator's `provider`. People agree to that
+host. The translator refuses a text when the two differ, and another
+destination asks everybody again. The socket belongs to this service's user, so
+there is no token.
 
-Put the token alone in `/etc/matrix-next/torres-token` (root, 0600). To change
-it, replace the file by a rename and restart the service. Without a usable
-file, or with a fault in these settings, the service runs, writes one journal
-line and offers no translation. So before a switch, let the new installation
-read the new configuration. This names such a fault too, but not one of the
-token file:
+With a fault in these settings the service runs, writes one journal line and
+offers no translation. Let the new installation read a new configuration before
+a switch. This names such a fault:
 
 ```sh
 "$installation/bin/service" --check-config service.json
 ```
 
+Without the translator, translation is offered and every document stays in its
+original.
+
 A pinned document that is deleted, and every document of a session deleted for
-good, is erased there too, with `DELETE /v1/documents?library=` (Torres
-`8a94bd3` or later). Each document is a library of its own there. The deletion
-here does not wait for it. The ledger notes in `reader_sent` which documents of
-which session were sent, by hashes only once they are deleted. An erase goes out after a minute and is
-repeated until it answers 204. A copy of the translator's disk can still have
-the text, so each erase is sent again every day for a week, and at every start:
-**after restoring that disk, restart this service**. Erases need translation
-configured with the same address, so finish them before changing either
-(`SELECT count(*) FROM reader_sent WHERE session IS NULL AND erased IS NULL`).
+good, is erased there too. Each document is a library of its own there. The
+deletion here does not wait for it. The ledger notes in `reader_sent` which
+documents of which session were sent, by hashes only once they are deleted. An
+erase goes out after a minute and is repeated until it answers 204. A copy of
+the translator's disk can still have the text, so each erase is sent again
+every day for a week, and at every start: **after restoring that disk, restart
+this service**. Erases need `settings_translation`, so finish them before you
+remove it (`SELECT count(*) FROM reader_sent WHERE session IS NULL AND erased
+IS NULL`).
 
 To switch it off, remove the setting and restart. Open erases then wait. A
-release from before this one refuses a ledger with notes in `reader_sent`, also
-with those of finished erases, which stay for a week.
+release from before `reader_sent` refuses a ledger with notes in it, also with
+those of finished erases, which stay for a week.
 
 ## Shared memory
 
@@ -555,8 +545,8 @@ service user, with the unit stopped.
    generation of the copy is used again, also not after a second restore, and
    everything that could act by itself is closed in the same step.
    Translation erasures from the copy stay on hold for manual reconciliation
-   with the translation service. In `reader_sent`, a detached library keeps
-   its original destination digest after `held:<row id>:`. Check the current
+   with the translator. In `reader_sent`, such a row has the place
+   `held:<row id>:here`. Check the current
    library before erasing anything. A later deletion has its own record.
 3. Start the unit, sign in and enrol every Machine again.
 4. Each account waits with the hold `older_copy` and belongs to nobody. Take

@@ -163,7 +163,7 @@ export async function translationRequest(
     // Where the text goes is known here, what it cost only at the translator.
     const said = await call("/v1/translation/usage", { signal }).catch(() => undefined);
     const usage = said?.ok === true ? decodeReaderUsage(await said.json().catch(() => undefined)) : undefined;
-    void said?.body?.cancel().catch(() => undefined);
+    if (said?.ok === false) await said.body?.cancel().catch(() => undefined);
     return Response.json({
       enabled: v.values.enabled,
       provider_model,

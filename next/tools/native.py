@@ -205,7 +205,7 @@ def check(mode, base, record, lines):
         expression = " ".join(line for line in Path(__file__).with_name("staged-filter").read_text().splitlines()
                               if not line.startswith("#"))
         # One of them runs the translator beside the service.
-        run(lines, "bash", "translator/check.sh")
+        run(lines, "translator/build.sh")
         os.environ["TRANSLATOR_FIXTURE"] = str(Path("translator/.test").resolve())
         run(lines, *test, "--workspace", "--run-ignored", "only", "-E", expression)
         return
