@@ -195,3 +195,111 @@ test("a service that is gone costs a bounded memory and few tries", async () => 
   expect(reports).toEqual([]);
   timings.clear();
 });
+
+/** As above, with the offer of a service that also takes the later rows. */
+const startMore = (net: ReturnType<typeof service>["net"]): Timings => {
+  const timings = new Timings(net, "abc123");
+  timings.offer(true, true);
+  timings.lineOpens();
+  timings.lineOpened();
+  return timings;
+};
+const unpacked = async (body: unknown): Promise<string> => {
+  if (!(body instanceof ArrayBuffer)) throw new Error("not packed");
+  return new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(body)));
+};
+
+test("faults are counted by name, without a text, and a report is packed", async () => {
+  const bodies: unknown[] = [];
+  const timings = startMore(async (input, init) => {
+    if (input === "/v1/timings") {
+      expect(new Headers(init?.headers).get("content-encoding")).toBe("gzip");
+      bodies.push(init?.body);
+      return new Response(null, { status: 204 });
+    }
+    return new Response("{}");
+  });
+  for (let i = 0; i < 50; i++) timings.fault("network.anomaly.bootstrap_failed", "error");
+  timings.fault("A title of a session", "error");
+  ahead += 40_000;
+  await until(() => bodies.length > 0);
+  const text = await unpacked(bodies[0]);
+  expect(text).not.toContain("title");
+  const faults = rows([text]).filter((row) => row["tag"] === "fault");
+  expect(faults).toMatchObject([{ code: "network.anomaly.bootstrap_failed", count: 50, level: "error" }]);
+  timings.clear();
+});
+
+test("a service of before gets no row that it would refuse, and no packed report", async () => {
+  const net = service(() => new Response("{}"));
+  // Written by a page that a later service had served.
+  const later = startMore(net.net);
+  later.fault("page.error", "error");
+  page.hidden = true;
+  page.dispatchEvent(new Event("visibilitychange"));
+  page.hidden = false;
+  expect(store.get("matrix:timings")).toContain("page.error");
+  const timings = new Timings(net.net, "abc123");
+  timings.offer(true);
+  timings.lineOpens();
+  timings.lineOpened();
+  timings.fault("page.error", "error");
+  timings.moves("scroll");
+  ahead += 40_000;
+  await until(() => net.reports.length > 0);
+  expect(net.reports.join("")).not.toMatch(/fault|smooth|page\.error/);
+  timings.clear();
+  later.clear();
+});
+
+test("a late frame while a person scrolls is told once for the whole time", async () => {
+  let frame: ((at: number) => void) | undefined;
+  stub("requestAnimationFrame", (run: (at: number) => void) => { frame = run; return 1; });
+  const bodies: unknown[] = [];
+  const timings = startMore(async (input, init) => {
+    if (input === "/v1/timings") bodies.push(init?.body);
+    return new Response(null, { status: 204 });
+  });
+  timings.moves("scroll");
+  for (const at of [1000, 1016, 1032, 1212, 1228]) frame?.(at);
+  // A stream does not take over what a person does.
+  timings.moves("stream");
+  frame?.(1744);
+  page.hidden = true;
+  page.dispatchEvent(new Event("visibilitychange"));
+  page.hidden = false;
+  ahead += 40_000;
+  await until(() => bodies.length > 0);
+  const smooth = rows([await unpacked(bodies[0])]).filter((row) => row["tag"] === "smooth");
+  expect(smooth).toMatchObject([{ during: "scroll", frames: 5, late: 2, worst: 516, ms: 744 }]);
+  timings.clear();
+});
+
+test("what a person sent is told although it was quick, and a guess is marked", async () => {
+  const bodies: unknown[] = [];
+  const timings = startMore(async (input, init) => {
+    if (input === "/v1/timings") { bodies.push(init?.body); return new Response(null, { status: 204 }); }
+    return new Response("{}");
+  });
+  const ask = (path: string, body: object, purpose?: string) => download((signal) =>
+    timings.fetch(path, Object.assign({ method: "POST", body: JSON.stringify(body), signal }, purpose === undefined ? {} : { purpose })), 1000, 1000);
+  await ask("/v1/commands", { tag: "prompt", session: "n-1", operation: "op-1", text: "private words" });
+  await ask("/v1/commands", { tag: "history", session: "n-1" });
+  const scroll = timings.monitor.begin("transcript.scrollback", "mobile");
+  await ask("/v1/transcript", { session: "n-1", limit: 128, before: 300 });
+  await ask("/v1/transcript", { session: "n-1", limit: 128, before: 172 }, "ahead");
+  if (scroll === null) throw new Error("not begun");
+  timings.monitor.mark(scroll, "scrollback_page_applied");
+  timings.monitor.end(scroll, "completed");
+  // The last request may end after a single jump, and the quiet time begins there.
+  await until(() => { ahead += 40_000; return bodies.length > 0; });
+  const text = await unpacked(bodies[0]);
+  expect(text).not.toContain("private");
+  const all = rows([text]);
+  const asked = all.filter((row) => row["tag"] === "asked");
+  expect(asked.map((row) => [row["kind"], row["operation"]])).toEqual([["prompt", "op-1"], ["older", undefined]]);
+  const back = all.find((row) => row["name"] === "scrollback");
+  expect(back).toMatchObject({ outcome: "ok", stages: [{ name: "page" }] });
+  expect(asked[1]?.["trace"]).toBe(back?.["trace"]);
+  timings.clear();
+});

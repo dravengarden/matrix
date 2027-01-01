@@ -256,11 +256,14 @@ async fn a_page_reports_ids_and_numbers_but_no_text() {
         json!({"text": "private"}),
         json!({"ms": -1}),
     ] {
-        assert_eq!(timings.report(&report(bad)), 422);
+        assert_eq!(timings.report(&HeaderMap::new(), &report(bad)), 422);
     }
-    assert_eq!(timings.report(&vec![b' '; LIMIT + 1]), 413);
+    assert_eq!(
+        timings.report(&HeaderMap::new(), &vec![b' '; LIMIT + 1]),
+        413
+    );
     let before = now_ms();
-    assert_eq!(timings.report(&report(json!({}))), 204);
+    assert_eq!(timings.report(&HeaderMap::new(), &report(json!({}))), 204);
     let logs = collected(&listener).await;
     assert_eq!(logs.len(), 1);
     let log = &logs[0];
@@ -379,4 +382,101 @@ async fn runtime_rows_join_by_trace_and_exclude_free_text() {
     assert_eq!(number(r, "duration_ms"), 23.0);
     assert_eq!(field(r, "matrix.session.id"), "n-example");
     assert!(!r.to_string().contains("private"));
+}
+
+#[tokio::test]
+async fn faults_and_smoothness_of_a_page_arrive_without_any_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("in.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let timings = Timings::start(socket, clock);
+    let of = |event: Value| {
+        json!({"page":SPAN,"sent":6000,"build":"abc","engine":"webkit","platform":"ios",
+            "dropped":0,"events":[event]})
+        .to_string()
+        .into_bytes()
+    };
+    let fault = |code: &str| json!({"tag":"fault","n":1,"at":1,"trace":TRACE,"code":code,"level":"error","count":2});
+    for bad in ["Cannot read title", "a/file.ts", "Secret"] {
+        assert_eq!(
+            timings.report(&HeaderMap::new(), &of(fault(bad))),
+            422,
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        timings.report(&HeaderMap::new(), &of(fault("asset.script_failed"))),
+        204
+    );
+    let smooth = json!({"tag":"smooth","n":2,"at":1,"trace":TRACE,"during":"scroll","ms":4000,
+        "worst":180,"frames":230,"late":4,"input":90});
+    assert_eq!(timings.report(&HeaderMap::new(), &of(smooth)), 204);
+    let logs = collected(&listener).await;
+    assert_eq!(logs[0]["eventName"], "page.fault");
+    assert_eq!(logs[0]["severityNumber"], 17);
+    assert_eq!(field(&logs[0], "code"), "asset.script_failed");
+    assert_eq!(logs[1]["eventName"], "page.smooth");
+    assert_eq!(number(&logs[1], "late_frames"), 4.0);
+    // The sender reads the answer of the collector first.
+    while timings.status()["arrived"] == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(timings.status()["arrived"], 2);
+    assert_eq!(timings.status()["lost"], 0);
+}
+
+#[tokio::test]
+async fn a_compressed_answer_tells_its_size_before_and_the_time_it_took() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("in.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let answer = || async {
+        let took = Duration::from_millis(3);
+        (axum::Extension(Packed { raw: 900, took }), "packed")
+    };
+    let app = Timings::start(socket, clock).watch(Router::new().route("/v1/x", get(answer)));
+    let reply = app.oneshot(ask("/v1/x")).await.unwrap();
+    axum::body::to_bytes(reply.into_body(), 10).await.unwrap();
+    let logs = collected(&listener).await;
+    assert_eq!(number(&logs[0], "raw_bytes"), 900.0);
+    assert_eq!(number(&logs[0], "bytes"), 6.0);
+    assert_eq!(number(&logs[0], "pack_ms"), 3.0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_service_samples_itself_once_a_minute() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("in.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let timings = Timings::start(socket, clock);
+    timings.sample(|| vec![("ledger_bytes", 42)]);
+    let logs = collected(&listener).await;
+    assert_eq!(logs[0]["eventName"], "service.sample");
+    assert_eq!(number(&logs[0], "ledger_bytes"), 42.0);
+    for name in ["memory_bytes", "cpu_ms", "thread_late_ms"] {
+        assert!(number(&logs[0], name) >= 0.0);
+    }
+}
+
+#[tokio::test]
+async fn a_packed_report_is_read_and_cannot_grow_past_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("in.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let timings = Timings::start(socket, clock);
+    let gzip = |data: &[u8]| {
+        let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        std::io::Write::write_all(&mut out, data).unwrap();
+        out.finish().unwrap()
+    };
+    let of = |name: &'static str| {
+        HeaderMap::from_iter([(header::CONTENT_ENCODING, name.parse().unwrap())])
+    };
+    assert_eq!(timings.report(&of("gzip"), &gzip(&report(json!({})))), 204);
+    let bomb = gzip(&vec![b' '; 50 << 20]);
+    assert!(bomb.len() < 65_536);
+    assert_eq!(timings.report(&of("gzip"), &bomb), 413);
+    assert_eq!(timings.report(&of("gzip"), b"plain"), 400);
+    assert_eq!(timings.report(&of("br"), b"plain"), 415);
+    assert_eq!(collected(&listener).await.len(), 1);
 }

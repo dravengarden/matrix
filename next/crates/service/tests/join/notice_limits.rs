@@ -729,6 +729,9 @@ async fn worker_timings_follow_the_bound_prompt_without_text() -> Result<()> {
         "cowboy.worker.start",
         "cowboy.controller.delivery",
         "cowboy.controller.queue",
+        "machine.line",
+        "service.started",
+        "service.version",
         trace,
     ] {
         ensure!(reports.contains(name), "missing {name}");

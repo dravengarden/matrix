@@ -50,6 +50,7 @@ pub(crate) fn take(out: &ship::Sender, body: &[u8]) -> StatusCode {
                 put(&mut all, "http.response.status_code", e.status);
                 put(&mut all, "outcome", Some(&e.outcome));
                 put(&mut all, "reason", e.reason.as_ref());
+                put(&mut all, "purpose", e.purpose.as_ref());
                 let good = e.outcome.as_str() == "ok";
                 Row {
                     service: "matrix-next-page",
@@ -81,6 +82,7 @@ pub(crate) fn take(out: &ship::Sender, body: &[u8]) -> StatusCode {
                         ActionName::AppOpen => "app.open",
                         ActionName::LineOpen => "line.open",
                         ActionName::SessionSwitch => "session.switch",
+                        ActionName::Scrollback => "transcript.scrollback",
                     },
                     at_ms: when(e.at),
                     trace: trace(&e.trace),
@@ -100,6 +102,40 @@ pub(crate) fn take(out: &ship::Sender, body: &[u8]) -> StatusCode {
                         ChangeName::LineClosed => "network.ws.lifecycle",
                         _ => "network.connectivity",
                     },
+                    at_ms: when(e.at),
+                    trace: trace(&e.trace),
+                    span: None,
+                    bad: false,
+                    attributes: all,
+                }
+            }
+            Event::Fault(e) => {
+                let mut all = base(e.n);
+                put(&mut all, "code", Some(&e.code));
+                put(&mut all, "count", Some(e.count));
+                Row {
+                    service: "matrix-next-page",
+                    event: "page.fault",
+                    at_ms: when(e.at),
+                    trace: trace(&e.trace),
+                    span: None,
+                    bad: matches!(e.level.as_str(), "error" | "critical"),
+                    attributes: all,
+                }
+            }
+            Event::Smooth(e) => {
+                let mut all = base(e.n);
+                put(&mut all, "during", Some(&e.during));
+                put(&mut all, "duration_ms", Some(e.ms));
+                put(&mut all, "tasks", e.tasks);
+                put(&mut all, "blocked_ms", e.blocked);
+                put(&mut all, "worst_ms", Some(e.worst));
+                put(&mut all, "frames", e.frames);
+                put(&mut all, "late_frames", e.late);
+                put(&mut all, "input_ms", e.input);
+                Row {
+                    service: "matrix-next-page",
+                    event: "page.smooth",
                     at_ms: when(e.at),
                     trace: trace(&e.trace),
                     span: None,

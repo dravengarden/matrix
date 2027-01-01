@@ -1,6 +1,7 @@
 //! Timings of requests and of a page, on their way to a local OTLP collector.
 //! Nothing here waits for the collector: a full queue or a dead collector
 //! loses timings, never a request.
+mod host;
 mod page;
 pub mod runtime;
 mod ship;
@@ -19,6 +20,7 @@ use axum::{
 };
 use serde_json::{Map, Value, json};
 use std::{
+    io::Read,
     path::PathBuf,
     pin::Pin,
     sync::{Arc, Mutex, atomic::Ordering},
@@ -26,6 +28,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub use host::Packed;
 pub use work::{carry, carry_call};
 
 /// What the current thread spent since it started: waiting for the database,
@@ -49,6 +52,8 @@ pub struct Timings {
 struct Thread {
     beat: Instant,
     late: (Instant, Duration),
+    /// Since the last sample.
+    worst: Duration,
 }
 const BEAT: Duration = Duration::from_millis(100);
 
@@ -58,6 +63,7 @@ impl Thread {
         let late = now.duration_since(self.beat).saturating_sub(BEAT);
         if late > BEAT / 4 {
             self.late = (now, late);
+            self.worst = self.worst.max(late);
         }
         self.beat = now;
     }
@@ -186,6 +192,7 @@ impl Timings {
         let thread = Arc::new(Mutex::new(Thread {
             beat: now,
             late: (now, Duration::ZERO),
+            worst: Duration::ZERO,
         }));
         let beaten = Arc::downgrade(&thread);
         tokio::spawn(async move {
@@ -203,8 +210,20 @@ impl Timings {
     }
 
     /// Take over a report of a signed-in page.
-    pub fn report(&self, body: &[u8]) -> StatusCode {
-        page::take(&self.out, body)
+    pub fn report(&self, headers: &HeaderMap, body: &[u8]) -> StatusCode {
+        match headers.get(header::CONTENT_ENCODING).map(|v| v.as_bytes()) {
+            None => page::take(&self.out, body),
+            Some(b"gzip") => {
+                // No further than one byte past the limit, whatever it claims.
+                let mut whole = Vec::new();
+                let mut plain = flate2::read::GzDecoder::new(body).take(LIMIT as u64 + 1);
+                match plain.read_to_end(&mut whole) {
+                    Ok(_) => page::take(&self.out, &whole),
+                    Err(_) => StatusCode::BAD_REQUEST,
+                }
+            }
+            Some(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        }
     }
 
     /// Measure every request of `app`, from its headers to its last byte.
@@ -233,6 +252,7 @@ impl Timings {
                     thread_wait: lock(&timings.thread).wait(),
                     first: None,
                     status: None,
+                    packed: None,
                     bytes: 0,
                     work: work.clone(),
                     outcome: "aborted",
@@ -245,6 +265,7 @@ impl Timings {
                     .await;
                 open.first = Some(open.since.elapsed());
                 open.status = Some(response.status());
+                open.packed = response.extensions().get().copied();
                 // A stream behind an announced length ends without being asked again.
                 let announced = response.headers().get(header::CONTENT_LENGTH);
                 let announced = announced.and_then(|v| v.to_str().ok()?.parse().ok());
@@ -282,6 +303,7 @@ struct Open {
     thread_wait: Duration,
     first: Option<Duration>,
     status: Option<StatusCode>,
+    packed: Option<Packed>,
     bytes: u64,
     work: Arc<work::Work>,
     outcome: &'static str,
@@ -306,6 +328,10 @@ impl Drop for Open {
         attributes.insert("db_ms".into(), spent(&self.work.held));
         attributes.insert("busy_ms".into(), spent(&self.work.busy));
         attributes.insert("pool_wait_ms".into(), spent(&self.work.pool));
+        if let Some(packed) = self.packed {
+            attributes.insert("raw_bytes".into(), json!(packed.raw));
+            attributes.insert("pack_ms".into(), ms(packed.took));
+        }
         if let Some(first) = self.first {
             attributes.insert("first_byte_ms".into(), ms(first));
         }
