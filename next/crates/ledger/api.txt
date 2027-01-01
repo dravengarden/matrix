@@ -80,7 +80,6 @@ pub type Rows = BTreeSet<(String, i64)>;
 pub type Watch = fn(&[Table]) -> String;
 pub use attempts::{Item, Status};
 pub use erase::{ERASED, OWN, Table};
-pub use erase::{ERASED, Table};
 pub use follow::{Follow, Rows};
 pub use kept::Kept;
 pub use packed::packed_bound;
@@ -88,5 +87,3 @@ pub use pages::{Cause, Entry, Pending, Unresolved};
 pub use readers::HOLD;
 pub use spent::{LIMIT, LONG_READ, Log, Over, Slowest, Strain, spent};
 pub use watch::{Watch, mark};
-||||||| 11a482dcd1
-||||||| 99693a6010
