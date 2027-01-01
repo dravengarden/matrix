@@ -923,3 +923,15 @@ fn rows_with_logs_keep_metadata_and_validate_shapes() {
     );
     assert_eq!(encode(json!([{"id":0},{}]))["isError"], true);
 }
+
+#[test]
+fn program_cancel_only_tracks_reads_and_existing_peer_waits() {
+    use super::*;
+    for prefix in ["matrix", "cowboy"] {
+        let read = json!({"name":format!("{prefix}_read"),"arguments":{"code":"return 1"}});
+        assert!(peer_wait_call("tools/call", &read));
+        assert!(!peer_wait_call("tools/list", &read));
+        let write = json!({"name":format!("{prefix}_execute"),"arguments":{"action":"preferences.update","operation":"write"}});
+        assert!(!peer_wait_call("tools/call", &write));
+    }
+}

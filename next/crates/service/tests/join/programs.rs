@@ -441,3 +441,33 @@ async fn deep_event_reply_is_a_small_error_and_the_program_continues() -> Result
     assert_eq!(r["value"], 1, "{r}");
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn program_cancel_releases_only_the_matching_run_even_during_start() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g) = setup(root.path()).await?;
+    let cancel = |id: &str| json!({"type":"event","event":{"event":"managed_call","request_id":format!("cancel-program-{id}"),"grant":g,"action":{"kind":"agent_invoke","action":"programs.cancel","arguments":null}}});
+    for id in ["a", "b"] {
+        read(&mut ws, &g, id, json!({"code":"while(true){}"})).await?;
+        let (start, _) = step(&mut ws, "start").await?;
+        said(&mut ws, start, json!({"run":id})).await?;
+        step(&mut ws, "poll").await?;
+    }
+    send(&mut ws, cancel("a")).await?;
+    let (id, c) = timeout(Duration::from_secs(3), step(&mut ws, "cancel")).await??;
+    assert_eq!(c["run"], "a");
+    said(&mut ws, id, json!({})).await?;
+    send(&mut ws, cancel("a")).await?;
+    read(&mut ws, &g, "c", json!({"code":"return 1"})).await?;
+    let (start, _) = step(&mut ws, "start").await?;
+    send(&mut ws, cancel("c")).await?;
+    said(&mut ws, start, json!({"run":"late"})).await?;
+    let (id, c) = timeout(Duration::from_secs(3), step(&mut ws, "cancel")).await??;
+    assert_eq!(c["run"], "late");
+    said(&mut ws, id, json!({})).await?;
+    send(&mut ws, cancel("b")).await?;
+    let (_, c) = step(&mut ws, "cancel").await?;
+    assert_eq!(c["run"], "b");
+    host.stop().await
+}
