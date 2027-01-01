@@ -164,10 +164,16 @@ fn initialize_account(
     Ok(path)
 }
 /// Like the page: a busy session is asked again with the same operation.
+/// Nothing was stored yet: the same operation may come again.
+fn later(error: &anyhow::Error) -> bool {
+    let error = error.to_string();
+    error.contains("not accepted: session busy")
+        || error.contains("previous input still pending, command not sent")
+}
 async fn api(host: &Process, command: &Value) -> Result<Value> {
     let mut last = api_once(host, command).await;
     for () in asking() {
-        if !matches!(&last, Err(e) if e.to_string().contains("not accepted: session busy")) {
+        if !last.as_ref().is_err_and(later) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;

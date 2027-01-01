@@ -577,8 +577,19 @@ async fn an_unknown_outcome_keeps_a_session() -> Result<()> {
     lost["state"] = json!("exited");
     lost["exit_detail"] = json!("worker exited");
     again(&mut l, vec![lost]).await?;
-    let away = soon(&l.host, &change("trash", "away")).await;
-    if away.is_ok() {
+    // Either answer keeps the session, as soon as the loss was processed.
+    let mut away = None;
+    for () in asking() {
+        match api(&l.host, &change("trash", "away")).await {
+            Ok(_) => away = Some(true),
+            Err(e) if e.to_string().contains("unknown") => away = Some(false),
+            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+        if away.is_some() {
+            break;
+        }
+    }
+    if away.context("no answer to the deletion")? {
         for _ in 0..20 {
             let at = version(&l.host, "n-a").await?;
             let answer = erase(&l.host, "n-a", &at).await?;

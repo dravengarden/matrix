@@ -714,6 +714,14 @@ async fn an_answer_can_wait_for_the_result() -> Result<()> {
             r.pump(1000).await?;
         }
         r.finish("n-a", end).await?;
+        let all = |r: &Rig| {
+            r.told()
+                .iter()
+                .filter(|t| t.starts_with("[Matrix]"))
+                .count()
+        };
+        r.until("the caller was not told", |r| all(r) >= told)
+            .await?;
         r.pump(1500).await?;
         let texts = r.told();
         let notices: Vec<_> = texts

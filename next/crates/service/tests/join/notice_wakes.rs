@@ -62,7 +62,7 @@ impl Rig {
         let prompt = json!({"tag":"prompt","session":s,"operation":op,"text":op});
         for () in asking() {
             match api_once(&self.host, &prompt).await {
-                Err(e) if e.to_string().contains("session busy") => self.pump(50).await?,
+                Err(e) if later(&e) => self.pump(50).await?,
                 reply => return reply.map(drop),
             }
         }
@@ -485,12 +485,15 @@ async fn a_start_that_surely_did_not_happen_is_tried_again() -> Result<()> {
         ensure!(shown == why, "{shown} {}", r.hist("n-a").await?);
         ensure!(r.refused.len() == 1, "{:?}", r.gaps());
         if person {
-            // Then the start is his, and nobody waits for the pause.
+            // Then the start is his, and nobody waits for the pause. It is
+            // 10 s after the second try, long enough to tell them apart.
+            r.until("no second try", |r| r.refused.len() == 2).await?;
+            r.pump(1500).await?;
             r.refuse_start = 0;
             r.say("n-a", "person").await?;
             r.until("the person waited", |r| r.launched().len() == 3)
                 .await?;
-            ensure!(r.refused[0].0.elapsed() < Duration::from_secs(5));
+            ensure!(r.refused[1].0.elapsed() < Duration::from_secs(10));
             r.person_first().await?;
         } else {
             r.until("no second try", |r| r.refused.len() == 2).await?;
