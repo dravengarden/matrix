@@ -11,9 +11,16 @@ pub(super) struct Left {
     /// Set once a person wanted it to stop.
     at: Option<Instant>,
     pub(super) asked: HashMap<String, String>,
+    /// What the page was told last.
+    shown: Option<Stopped>,
 }
 
 impl Left {
+    fn news(&self) -> Option<Stopped> {
+        self.at
+            .map(|_| self.told())
+            .filter(|told| self.shown != Some(*told))
+    }
     fn told(&self) -> Stopped {
         if self.started.is_empty() {
             Stopped::Ended
@@ -56,17 +63,33 @@ impl Network {
                         started: std::mem::take(&mut r.started),
                         at: None,
                         asked: HashMap::new(),
+                        shown: None,
                     },
                 );
             }
         }
     }
 
-    /// Sessions whose worker Machine is away while commands of theirs may run.
+    /// Sessions whose worker Machine is away while commands of theirs may run,
+    /// and those whose page does not know yet that they ended.
     pub(crate) fn unstopped(&self) -> Vec<String> {
         self.table.lock().map_or(vec![], |t| {
-            let open = t.left.iter().filter(|(_, l)| !l.started.is_empty());
+            let open = t
+                .left
+                .iter()
+                .filter(|(_, l)| !l.started.is_empty() || l.news().is_some());
             open.map(|(s, _)| s.clone()).collect()
+        })
+    }
+
+    /// Whether the page has to be told. Says so once.
+    pub(crate) fn stop_news(&self, s: &str) -> bool {
+        self.table.lock().is_ok_and(|mut t| {
+            t.left.get_mut(s).is_some_and(|l| {
+                let news = l.news();
+                l.shown = news.or(l.shown);
+                news.is_some()
+            })
         })
     }
 

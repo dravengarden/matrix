@@ -840,6 +840,9 @@ impl Joined {
                     Ok(())
                 });
                 self.apart(&s, "stop", done);
+                if router.stop_news(&s) {
+                    self.changed(&s);
+                }
             }
         }
     }
@@ -1006,7 +1009,6 @@ impl Joined {
                 self.whole("refresh", &self.after_refresh());
                 self.whole("again", &self.start_again().await);
                 self.whole("reload", &self.reload_ready().await);
-                self.stop_left();
                 let sessions = self.pending_sessions();
                 self.whole("sessions", &sessions);
                 let sessions = sessions?;
@@ -1027,6 +1029,7 @@ impl Joined {
                         waiting.push(session);
                     }
                 }
+                self.stop_left();
                 self.sleep_workers(link, &waiting);
                 self.end_pass();
             }
