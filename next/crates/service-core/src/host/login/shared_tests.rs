@@ -288,9 +288,7 @@ fn one_sign_in_opens_every_machine_and_leaves_no_trace_outside_the_vault() -> Re
     let root = tempfile::tempdir()?;
     let world = World::open(root.path())?;
     assert_eq!(world.login(NEAR).current(), None);
-    // Only at the account, never at a further place.
     let begin = json!({"tag":"begin_login","operation":"first"});
-    assert!(op(&world.routes[FAR], begin.clone(), &world.send(FAR)).is_err());
     world.op(begin)?;
     assert_eq!(world.sent[NEAR].borrow()[0]["command"], "begin_login");
     world.receive(
@@ -331,6 +329,15 @@ fn one_sign_in_opens_every_machine_and_leaves_no_trace_outside_the_vault() -> Re
         assert_eq!(world.settle(at)?, None);
         assert_eq!(world.routes[at].first_login(), Some(1));
     }
+    op(
+        &world.routes[FAR],
+        json!({"tag":"begin_login","operation":"further"}),
+        &world.send(FAR),
+    )?;
+    assert_eq!(
+        world.sent[FAR].borrow().last().unwrap()["command"],
+        "begin_login"
+    );
     Ok(())
 }
 
@@ -1795,5 +1802,110 @@ fn release_only_waits_for_an_exchange() -> Result<()> {
     assert!(login.exchanging());
     drop(live);
     assert!(!login.exchanging());
+    Ok(())
+}
+
+#[test]
+fn picker_checks_the_machine_even_with_a_matching_request_number() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let w = World::open(root.path())?;
+    let start = json!({"tag":"begin_login","operation":"there"});
+    op(&w.routes[FAR], start.clone(), &|frame| {
+        w.login(NEAR).shared().unwrap().assert_gate_held();
+        w.send(FAR)(frame)
+    })?;
+    assert!(w.op(start).is_err());
+    assert!(
+        w.op(json!({"tag":"cancel_login","request_id":"there"}))
+            .is_err()
+    );
+    // Isolate the binding check from the independent live request check.
+    w.login(NEAR).live.lock().unwrap().device = Some("there".into());
+    w.receive(NEAR, w.candidate("there", "foreign", "someone"))?;
+    assert!(w.vault.status("codex").is_none());
+    assert!(w.sent[NEAR].borrow().is_empty());
+    let raw = json!({"type":"event","event":w.candidate("there","right","someone")}).to_string();
+    let MachineFrame::Event { event } = machine_wire::decode(&raw).unwrap() else {
+        unreachable!()
+    };
+    w.login(FAR)
+        .receive(&w.routes[FAR], &event, &raw, &|frame| {
+            w.login(NEAR).shared().unwrap().assert_gate_held();
+            w.send(FAR)(frame)
+        })?;
+    assert_eq!(w.generation(), 1);
+    Ok(())
+}
+
+#[test]
+fn picker_removal_survives_return_and_ignores_late_candidates() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let w = World::open(root.path())?;
+    op(
+        &w.routes[FAR],
+        json!({"tag":"begin_login","operation":"lost"}),
+        &w.send(FAR),
+    )?;
+    let late = w.candidate("lost", "late", "someone");
+    drop(w);
+    let single = World::with(root.path(), &TWO[..1])?;
+    assert_eq!(single.state(), "cancelled");
+    drop(single);
+    let w = World::open(root.path())?;
+    w.receive(FAR, late.clone())?;
+    assert!(w.vault.status("codex").is_none());
+    w.sign_in("next", "one")?;
+    let next = w.generation();
+    w.receive(FAR, late)?;
+    assert_eq!(w.generation(), next);
+    Ok(())
+}
+
+#[test]
+fn picker_confirmation_never_credits_a_different_sign_in() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let w = World::open(root.path())?;
+    w.sign_in("first", "one")?;
+    w.settle(NEAR)?;
+    w.settle(FAR)?;
+    w.op(json!({"tag":"begin_login","operation":"next"}))?;
+    w.refresh(FAR, 1, "two")?;
+    w.settle(NEAR)?;
+    w.settle(FAR)?;
+    assert!(!w.login(FAR).confirmed(2));
+    w.sign_in("next", "three")?;
+    assert_eq!(w.generation(), 3);
+    w.settle(FAR)?;
+    assert!(!w.login(FAR).confirmed(1));
+    assert!(w.login(FAR).confirmed(2));
+    assert!(!w.login(FAR).confirmed(4));
+    assert!(!w.login(NEAR).confirmed(2));
+    drop(w);
+    let single = World::with(root.path(), &TWO[..1])?;
+    assert_eq!(single.state(), "completed");
+    Ok(())
+}
+
+#[test]
+fn picker_never_confirms_a_receipt_ahead_of_the_vault() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let w = World::open(root.path())?;
+    w.sign_in("first", "one")?;
+    w.settle(NEAR)?;
+    w.op(json!({"tag":"begin_login","operation":"next"}))?;
+    // Simulate a stop between sign_ins.finish and the vault commit.
+    w.routes[NEAR].service.journal().write_with(|tx| {
+        assert_eq!(
+            tx.execute(
+                "UPDATE native_logins SET state='completed',identity_hash=(
+                SELECT identity_hash FROM native_logins WHERE scope='one:scope' AND generation=1)
+             WHERE scope='one:scope' AND generation=2",
+                []
+            )?,
+            1
+        );
+        Ok(())
+    })?;
+    assert!(!w.login(NEAR).confirmed(2));
     Ok(())
 }

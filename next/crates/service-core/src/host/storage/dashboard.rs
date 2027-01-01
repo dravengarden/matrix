@@ -189,12 +189,20 @@ pub(super) fn routes(
         let accounts = all.clone();
         let primary = cfg.scope.clone();
         let sign_in = cfg.settings_login;
-        api = api.merge(read("/v1/settings/providers", move || {
+        let browser_login = cfg.offers().session_login;
+        api = api.merge(read_with("/v1/settings/providers", move |headers| {
+            // Older pages read one row per account. Only the sign-in picker
+            // requests the separate, configured places of a shared account.
+            let places = browser_login
+                && headers
+                    .get("x-matrix-login-places")
+                    .is_some_and(|h| h == "1");
             let providers = accounts
                 .values()
                 .filter(|r| {
                     r.account.as_ref().is_some_and(|a| {
-                        !a.another_place(&r.scope)
+                        (!a.another_place(&r.scope)
+                            || (places && r.login().is_some_and(|l| l.codex_place())))
                             && matches!(
                                 a.provider.as_str(),
                                 "codex"
@@ -207,7 +215,13 @@ pub(super) fn routes(
                             )
                     })
                 })
-                .map(|r| provider(r, &primary, sign_in))
+                .map(|r| {
+                    let mut row = provider(r, &primary, sign_in)?;
+                    if places && let Some(login) = r.login().filter(|l| l.codex_place()) {
+                        row.can_login &= login.can_run_device_login();
+                    }
+                    Ok(row)
+                })
                 .collect::<Result<Vec<_>>>()?;
             Ok(SettingsSnapshot {
                 about: None,

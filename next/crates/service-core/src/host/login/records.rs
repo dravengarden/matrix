@@ -21,7 +21,7 @@ impl Binding {
         self.machine == b.machine && self.same_provider_account(b)
     }
 
-    fn same_provider_account(&self, b: &Self) -> bool {
+    pub(super) fn same_provider_account(&self, b: &Self) -> bool {
         self.provider == b.provider && self.account_id == b.account_id && self.method == b.method
     }
 
@@ -214,8 +214,11 @@ impl Records {
     pub fn read(&self, id: Option<&str>) -> Result<Option<Row>> {
         self.db.read_with(|tx| self.select(tx, id, false))
     }
+    pub(super) fn latest_completed(&self) -> Result<Option<Row>> {
+        self.db.read_with(|tx| self.select(tx, None, true))
+    }
     fn current(&self, b: &Binding) -> Result<u64> {
-        let row = self.db.read_with(|tx| self.select(tx, None, true))?;
+        let row = self.latest_completed()?;
         Ok(row
             .filter(|r| r.binding.same_shared_account(b) && r.binding.fingerprint == b.fingerprint)
             .map_or(0, |r| r.generation))

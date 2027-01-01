@@ -1133,3 +1133,257 @@ async fn a_refresh_leaves_a_running_turn_its_tools_and_controls() -> Result<()> 
     workers::next(&mut near, "cancel_turn").await?;
     host.stop().await
 }
+
+async fn picker(root: &Path, prior_attempt: bool) -> Result<(Process, Socket, Socket)> {
+    let path = config(root)?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["session_login"] = json!(true);
+    if prior_attempt {
+        // A failed native attempt at home was never a usable authority login.
+        let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
+        db.write_with(|tx| {
+            assert_eq!(tx.execute("INSERT INTO native_logins SELECT scope,'earlier',9,binding,who,created,'failed',NULL FROM native_logins WHERE scope='fixture' LIMIT 1",[])?,1);
+            Ok(())
+        })?;
+    }
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    let mut far = second_line(&host, root).await?;
+    installed(&mut near).await?;
+    installed(&mut far).await?;
+    let headers = format!(
+        "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nx-matrix-login-places: 1\r\n"
+    );
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let (_, body) = host
+                .request("/v1/settings/providers", None, &headers)
+                .await?;
+            let rows: Value = serde_json::from_str(&body)?;
+            if rows["providers"]
+                .as_array()
+                .is_some_and(|r| r.len() == 2 && r.iter().all(|p| p["can_login"] == true))
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .context("two places not offered")??;
+    assert_eq!(
+        page(&host, "/v1/settings/providers").await?["providers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    Ok((host, near, far))
+}
+
+async fn pick(host: &Process, scope: &str, machine: &str, id: &str) -> Result<bool> {
+    let headers = format!(
+        "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nx-matrix-account: {scope}\r\nx-matrix-provider-digest: {}\r\nx-matrix-login-machine: {machine}\r\n",
+        release().1
+    );
+    let begin = json!({"tag":"begin_login","operation":id}).to_string();
+    let (status, _) = host
+        .request(&format!("/v1/account/{scope}"), Some(&begin), &headers)
+        .await?;
+    Ok(status == 200)
+}
+
+async fn candidate(ws: &mut Socket, who: &str, id: &str) -> Result<()> {
+    let frame = asked(ws, "begin_login").await?;
+    assert_eq!(frame["request_id"], id);
+    answer_candidate(ws, who, id).await
+}
+async fn answer_candidate(ws: &mut Socket, who: &str, id: &str) -> Result<()> {
+    let (version, digest) = release();
+    say(ws,json!({"event":"service_auth_candidate","request_id":id,"provider_id":"codex",
+        "account_id":UUID,"auth_method":"chatgpt-subscription","provider_version":version,
+        "generation_digest":digest,"auth_contract_fingerprint":"native","portable_schema":"codex-auth-v1",
+        "native_identity":identity(who),"bundle":credential("synthetic")})).await?;
+    let end = asked(ws, "finalize_provider_auth_candidate").await?;
+    say(
+        ws,
+        json!({"event":"command_result","request_id":end["request_id"],"accepted":true}),
+    )
+    .await
+}
+
+// Read the same response headers the browser uses, including a snapshot
+// taken while the second delivery is still unconfirmed.
+async fn confirmed_places(host: &Process, expected: &str) -> Result<()> {
+    let body = r#"{"tag":"login_status","request_id":"again"}"#;
+    let headers = format!(
+        "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nx-matrix-account: fixture\r\nx-matrix-provider-digest: {}\r\nx-matrix-login-snapshot: 1\r\n",
+        release().1
+    );
+    let request = format!(
+        "POST /v1/account/fixture HTTP/1.1\r\nHost: {NAME}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    timeout(Duration::from_secs(4), async {
+        loop {
+            let mut stream = TcpStream::connect(host.addr).await?;
+            stream.write_all(request.as_bytes()).await?;
+            let mut text = String::new();
+            stream.read_to_string(&mut text).await?;
+            let (head, _) = text.split_once("\r\n\r\n").context("HTTP")?;
+            ensure!(
+                head.contains("x-matrix-login-machine: second"),
+                "wrong sign-in Machine"
+            );
+            if head
+                .lines()
+                .any(|line| line == format!("x-matrix-login-confirmed: {expected}"))
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("confirmation missing")?
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn picker_orders_starts_rejects_other_identity_and_delivers_to_both() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut near, mut far) = picker(root.path(), false).await?;
+    assert!(!pick(&host, "other", "browser", "wrong").await?);
+    assert!(account_request(&host, json!({"tag":"login_status"})).await?["login"].is_null());
+    let (a, b) = tokio::join!(
+        pick(&host, "fixture", "fixture", "here"),
+        pick(&host, "other", "second", "there")
+    );
+    let (a, b) = (a?, b?);
+    assert_ne!(a, b);
+    let (id, ws) = if a {
+        ("here", &mut near)
+    } else {
+        ("there", &mut far)
+    };
+    candidate(ws, "different", id).await?;
+    let read = account_request(&host, json!({"tag":"login_status","request_id":id})).await?;
+    assert_eq!(read["login"]["state"], "failed", "{read}");
+    assert_eq!(
+        read["login"]["detail"],
+        "Another ChatGPT account. Sign in with the one used before."
+    );
+    assert!(pick(&host, "other", "second", "again").await?);
+    candidate(&mut far, "someone", "again").await?;
+    let generation = applied(&mut near).await?;
+    assert_eq!(generation, 3);
+    confirmed_places(&host, "fixture").await?;
+    assert_eq!(applied(&mut far).await?, generation);
+    confirmed_places(&host, "fixture,second").await?;
+    let read = account_request(&host, json!({"tag":"login_status"})).await?;
+    assert_eq!(read["login"]["state"], "completed");
+    assert_eq!(read["login"]["generation"], generation);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn picker_keeps_challenge_and_cancel_bound_to_the_starting_line() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, _near, mut far) = picker(root.path(), true).await?;
+    assert!(pick(&host, "other", "second", "pick").await?);
+    assert_eq!(
+        account_request(&host, json!({"tag":"login_status"})).await?["login"]["generation"],
+        10
+    );
+    let frame = asked(&mut far, "begin_login").await?;
+    assert_eq!(frame["request_id"], "pick");
+    say(&mut far,json!({"event":"login_challenge","request_id":"pick","provider":"codex","verification_url":"https://auth.openai.com/codex/device","user_code":"TEST-ONLY","input_required":false,"secret_input":false,"expires_at_ms":4102444800000_i64})).await?;
+    let check = json!({"tag":"login_status","request_id":"pick"});
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if account_request(&host, check.clone()).await?["login"]["user_code"] == "TEST-ONLY" {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .context("challenge missing at primary")??;
+    drop(far);
+    let _again = second_again(&host, root.path()).await?;
+    let read = account_request(&host, check.clone()).await?;
+    assert!(read["login"]["user_code"].is_null());
+    assert!(!pick(&host, "fixture", "fixture", "duplicate").await?);
+    let cancel = account_request(&host, json!({"tag":"cancel_login","request_id":"pick"})).await?;
+    assert_eq!(cancel["login"]["state"], "cancelled");
+    assert!(pick(&host, "fixture", "fixture", "fresh").await?);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn picker_removal_ends_the_open_request_across_restart() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["session_login"] = json!(true);
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    let mut far = second_line(&host, root.path()).await?;
+    installed(&mut near).await?;
+    installed(&mut far).await?;
+    sign_in(&host, &mut near, "initial", "one").await?;
+    applied(&mut near).await?;
+    applied(&mut far).await?;
+    assert!(pick(&host, "other", "second", "removed").await?);
+    assert_eq!(
+        asked(&mut far, "begin_login").await?["request_id"],
+        "removed"
+    );
+    drop((near, far));
+    host.stop().await?;
+    cfg["accounts"].as_object_mut().unwrap().remove("other");
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    installed(&mut near).await?;
+    let status =
+        account_request(&host, json!({"tag":"login_status","request_id":"removed"})).await?;
+    assert_eq!(status["login"]["state"], "cancelled");
+    assert!(status["login"]["user_code"].is_null());
+    assert!(!pick(&host, "other", "second", "absent").await?);
+    assert_eq!(row(&host).await?["can_logout"], true);
+    sign_in(&host, &mut near, "fresh", "two").await?;
+    assert!(applied(&mut near).await? > 2);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn picker_confirms_the_sign_in_after_an_intervening_refresh() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut near, mut far) = picker(root.path(), false).await?;
+    sign_in(&host, &mut near, "initial", "one").await?;
+    let first = applied(&mut near).await?;
+    assert_eq!(applied(&mut far).await?, first);
+    assert!(pick(&host, "other", "second", "again").await?);
+    assert_eq!(asked(&mut far, "begin_login").await?["request_id"], "again");
+    let (version, digest) = release();
+    say(&mut near,json!({"event":"provider_auth_refresh_candidate","request_id":"r","provider_id":"codex",
+        "account_id":UUID,"expected_generation":first,"provider_version":version,"generation_digest":digest,
+        "auth_contract_fingerprint":"native","portable_schema":"codex-auth-v1","auth_method":"chatgpt",
+        "native_identity":identity("someone"),"bundle":credential("two")})).await?;
+    assert_eq!(applied(&mut near).await?, first + 1);
+    assert_eq!(applied(&mut far).await?, first + 1);
+    answer_candidate(&mut far, "someone", "again").await?;
+    assert_eq!(applied(&mut near).await?, first + 2);
+    confirmed_places(&host, "fixture").await?;
+    assert_eq!(applied(&mut far).await?, first + 2);
+    confirmed_places(&host, "fixture,second").await?;
+    host.stop().await
+}
