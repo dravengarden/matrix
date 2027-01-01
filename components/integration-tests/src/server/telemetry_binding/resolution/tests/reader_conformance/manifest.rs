@@ -207,57 +207,7 @@ fn resolve_roles(lanes: impl IntoIterator<Item = (Lane, Role, PathBuf)>) -> Resu
         );
         let source_bytes = std::fs::read(release.join("etc/cowboy-release/source.json"))?;
         let source: serde_json::Value = serde_json::from_slice(&source_bytes)?;
-        let expected_lane = if lane == Lane::Controller {
-            "controller"
-        } else {
-            "machine"
-        };
-        ensure!(
-            source["schema"] == 1
-                && source["component"] == "cowboy"
-                && source["lane"] == expected_lane
-                && source["dirty"] == false
-                && source["repository"] == "git@github.com:dravengarden/cowboy.git"
-                && source["revision"].as_str().is_some_and(revision_valid),
-            "invalid release provenance"
-        );
-        ensure!(
-            source["bootstrap"].is_null()
-                || (source["bootstrap"] == true && role == Role::Cold && lane == Lane::Machine),
-            "bootstrap is only a cold Machine reader"
-        );
-        // Do not copy arbitrary manifest fields into evidence.
-        let allowed = [
-            "schema",
-            "component",
-            "lane",
-            "dirty",
-            "repository",
-            "revision",
-            "workerGeneration",
-            "bootstrap",
-            "sessionDeletionJournal",
-            "sessionIncarnations",
-        ];
-        ensure!(
-            source
-                .as_object()
-                .is_some_and(|o| o.keys().all(|key| allowed.contains(&key.as_str()))),
-            "unknown provenance field"
-        );
-        validate_session_journals(lane, role, &release, &source)?;
-        ensure!(
-            if lane == Lane::Machine {
-                source["workerGeneration"].as_str().is_some_and(|value| {
-                    value.len() == 27
-                        && value.starts_with("worker-")
-                        && value[7..].bytes().all(|b| b.is_ascii_hexdigit())
-                })
-            } else {
-                source["workerGeneration"].is_null()
-            },
-            "invalid worker provenance"
-        );
+        validate_provenance(lane, role, &release, &source)?;
         let executable = release
             .join("bin")
             .join(if lane == Lane::Controller {
@@ -283,6 +233,90 @@ fn resolve_roles(lanes: impl IntoIterator<Item = (Lane, Role, PathBuf)>) -> Resu
         });
     }
     Ok(artifacts)
+}
+
+const RELEASE_COMPONENT: &str = "cowboy";
+const RELEASE_REPOSITORY: &str = "git@github.com:dravengarden/cowboy.git";
+
+fn validate_provenance(
+    lane: Lane,
+    role: Role,
+    release: &Path,
+    source: &serde_json::Value,
+) -> Result<()> {
+    let expected_lane = if lane == Lane::Controller {
+        "controller"
+    } else {
+        "machine"
+    };
+    ensure!(
+        source["schema"] == 1
+            && source["component"] == RELEASE_COMPONENT
+            && source["lane"] == expected_lane
+            && source["dirty"] == false
+            && source["repository"] == RELEASE_REPOSITORY
+            && source["revision"].as_str().is_some_and(revision_valid),
+        "invalid release provenance"
+    );
+    ensure!(
+        source["bootstrap"].is_null()
+            || (source["bootstrap"] == true && role == Role::Cold && lane == Lane::Machine),
+        "bootstrap is only a cold Machine reader"
+    );
+    // Do not copy arbitrary manifest fields into evidence.
+    let allowed = [
+        "schema",
+        "component",
+        "lane",
+        "dirty",
+        "repository",
+        "revision",
+        "workerGeneration",
+        "bootstrap",
+        "sessionDeletionJournal",
+        "sessionIncarnations",
+        "actorLedger",
+        "projectEnvironments",
+    ];
+    ensure!(
+        source
+            .as_object()
+            .is_some_and(|o| o.keys().all(|key| allowed.contains(&key.as_str()))),
+        "unknown provenance field"
+    );
+    if let Some(ledger) = source.get("actorLedger") {
+        let reader = ledger["readerSchema"].as_u64();
+        let writer = ledger["writerSchema"].as_u64();
+        ensure!(
+            lane == Lane::Controller
+                && ledger.as_object().is_some_and(|fields| fields.len() == 2)
+                && matches!((reader, writer), (Some(r), Some(w))
+                    if r > 0 && r < u64::from(crate::ledger_format::PROVISIONAL) && w <= r),
+            "invalid Controller actor ledger provenance"
+        );
+    }
+    if let Some(projects) = source.get("projectEnvironments") {
+        ensure!(
+            lane == Lane::Controller
+                && projects.as_object().is_some_and(|fields| fields.len() == 1)
+                && matches!(projects["readerSchema"].as_u64(), Some(1 | 2)),
+            "invalid Controller project environment provenance"
+        );
+    }
+    validate_session_journals(lane, role, release, source)?;
+    ensure!(
+        if lane == Lane::Machine {
+            source["workerGeneration"].as_str().is_some_and(|value| {
+                value.len() == 27
+                    && value.starts_with("worker-")
+                    && value[7..].bytes().all(|b| b.is_ascii_hexdigit())
+            })
+        } else {
+            source["workerGeneration"].is_null()
+        },
+        "invalid worker provenance"
+    );
+    Ok(())
 }
 
 // These declarations describe release capabilities, not admission to write
@@ -528,5 +562,86 @@ mod journal_provenance_tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod controller_provenance_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn source(lane: Lane) -> Value {
+        let mut source = json!({
+            "schema": 1, "component": RELEASE_COMPONENT, "lane": lane, "dirty": false,
+            "repository": RELEASE_REPOSITORY,
+            "revision": "0123456789012345678901234567890123456789",
+        });
+        if lane == Lane::Machine {
+            source["workerGeneration"] = json!("worker-0123456789abcdef0123");
+        }
+        source
+    }
+
+    fn valid(lane: Lane, source: &Value) -> bool {
+        validate_provenance(lane, Role::Supplied, Path::new("release"), source).is_ok()
+    }
+
+    #[test]
+    fn controller_declarations_are_optional_and_lane_specific() {
+        let mut controller = source(Lane::Controller);
+        assert!(valid(Lane::Controller, &controller));
+        for (field, declaration) in [
+            (
+                "actorLedger",
+                json!({"readerSchema": crate::ledger_format::READER, "writerSchema": crate::ledger_format::WRITER}),
+            ),
+            ("projectEnvironments", json!({"readerSchema": 2})),
+        ] {
+            let mut machine = source(Lane::Machine);
+            assert!(valid(Lane::Machine, &machine));
+            machine[field] = declaration.clone();
+            assert!(!valid(Lane::Machine, &machine), "{field}");
+            let mut single = source(Lane::Controller);
+            single[field] = declaration.clone();
+            assert!(valid(Lane::Controller, &single));
+            controller[field] = declaration;
+        }
+        assert!(valid(Lane::Controller, &controller));
+        controller["extra"] = json!(true);
+        assert!(!valid(Lane::Controller, &controller));
+    }
+
+    #[test]
+    fn controller_declarations_require_exact_fields_and_integer_schemas() {
+        let mut controller = source(Lane::Controller);
+        for field in ["actorLedger", "projectEnvironments"] {
+            for value in [Value::Null, json!(2), json!({}), json!("2"), json!([])] {
+                controller[field] = value;
+                assert!(!valid(Lane::Controller, &controller));
+            }
+            let mut declaration = json!({"readerSchema": 1});
+            if field == "actorLedger" {
+                declaration["writerSchema"] = json!(0);
+            }
+            controller[field] = declaration.clone();
+            assert!(valid(Lane::Controller, &controller));
+            controller[field]["extra"] = json!(true);
+            assert!(!valid(Lane::Controller, &controller));
+            controller[field] = declaration;
+            for value in [json!(0), json!(-1), json!(true), json!("1"), json!(1.5)] {
+                controller[field]["readerSchema"] = value;
+                assert!(!valid(Lane::Controller, &controller));
+            }
+            controller.as_object_mut().unwrap().remove(field);
+        }
+        for value in [
+            json!({"readerSchema": 1}),
+            json!({"writerSchema": 1}),
+            json!({"readerSchema": 1, "writerSchema": 2}),
+            json!({"readerSchema": 1, "writerSchema": "1"}),
+        ] {
+            controller["actorLedger"] = value;
+            assert!(!valid(Lane::Controller, &controller));
+        }
     }
 }
