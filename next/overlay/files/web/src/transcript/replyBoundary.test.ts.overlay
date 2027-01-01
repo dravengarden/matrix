@@ -14,5 +14,7 @@ test("a page edge never turns a trailing fragment into a new answer", () => {
   const rows = derive(tail);
   assertEquals(readableRows(rows, false).map((item) => item.key), ["6"]);
   assertEquals(readableRows(rows, true), rows);
-  assertEquals(readableRows(derive(tail.slice(0, 1)), false), []);
+  const only = derive(tail.slice(0, 1));
+  assertEquals(readableRows(only, false), [{ ...only[0], partialStart: true }]);
+  assertEquals(readableRows(only, true), only);
 });

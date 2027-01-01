@@ -1,11 +1,12 @@
 import type { RenderItem } from "../derive";
 
-// A backwards cursor does not say whether the first chunk starts a
-// message. Keep it in the canonical timeline (and the device tail), but
-// wait for its predecessor before mounting Markdown and message actions.
+// A backward cursor can split the oldest answer. Hide that fragment if a
+// newer answer is readable. Otherwise show the latest text immediately and
+// mark the uncertain edge without changing the Markdown or the saved text.
 export function readableRows(rows: RenderItem[], complete: boolean): RenderItem[] {
   const first = rows[0];
-  return !complete && first?.kind === "message" && first.role === "assistant"
-    ? rows.slice(1)
-    : rows;
+  if (complete || first?.kind !== "message" || first.role !== "assistant") return rows;
+  if (rows.some((row, i) => i > 0 && row.kind === "message" && row.role === "assistant"))
+    return rows.slice(1);
+  return [{ ...first, partialStart: true }, ...rows.slice(1)];
 }
