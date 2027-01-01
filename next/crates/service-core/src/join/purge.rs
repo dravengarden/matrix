@@ -29,7 +29,7 @@ const TRANSCRIPT: [&str; 6] = [
 /// Content as it came from the Machine, and records without any reference to
 /// an upload. None of them can keep one alive. A document of the library has the
 /// bytes itself, and an Undo writes the upload again from them.
-const NO_UPLOADS: [&str; 8] = [
+const NO_UPLOADS: [&str; 9] = [
     "library_documents",
     "library_history",
     "service_uploads",
@@ -38,6 +38,7 @@ const NO_UPLOADS: [&str; 8] = [
     "link_targets",
     "link_views",
     "work_events",
+    "service_about_layout",
 ];
 
 /// What a table has to do with a session. One that is missing here refuses
@@ -265,7 +266,8 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_agent_routes", Not),
     ("service_agent_seeds", Not),
     ("service_agents", Not),
-    // How a person arranged the list.
+    // How a person arranged the list, and what the provider still keeps of
+    // sessions that are gone, see `remains`.
     ("service_about_layout", Not),
     // The time of each turn of an account counts against its limit.
     ("service_direct_turns", Not),
@@ -1142,6 +1144,7 @@ impl Joined {
     /// The reserved ID and what is still to do for it, before its rows go.
     fn mark(&self, tx: &Transaction<'_>, tables: &[ledger::Table], s: &str) -> Result<()> {
         let reg = Self::registration_in(tx, s)?.context("unknown session")?;
+        self.note_remains(tx, s)?;
         image_cleanup::retire(tx, s)?;
         tx.execute("INSERT OR IGNORE INTO service_tree_names VALUES(?)", [s])?;
         let place: Option<(String, String)> = tx
