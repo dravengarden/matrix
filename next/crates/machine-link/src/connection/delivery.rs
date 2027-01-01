@@ -39,6 +39,8 @@ struct Writer<'a, L: Ledger> {
     execution: Option<std::sync::Arc<dyn crate::Execution>>,
     floor: Option<crate::Vendor>,
     started: bool,
+    /// The socket took nothing at the last try.
+    blocked: bool,
     request: &'a Request,
 }
 
@@ -104,7 +106,8 @@ impl<L: Ledger> Stream for Writer<'_, L> {
                 .ok_or(io::ErrorKind::NotConnected)?
                 .poll_write(cx, bytes)
         };
-        if result.is_pending() {
+        self.blocked = result.is_pending();
+        if self.blocked {
             // A disconnect must wake us even if the socket never wakes again.
             *waiter = Some(cx.waker().clone());
         }
@@ -179,6 +182,7 @@ impl<L: Ledger> Link<L> {
             finished: false,
             floor,
             started: false,
+            blocked: false,
             request: &req,
         };
         // A busy account keeps this one claim. Sleep outside the link
@@ -194,7 +198,7 @@ impl<L: Ledger> Link<L> {
                 Err(why) => break Sent::NotWritten(why),
                 Ok(lease) => {
                     // Timeout drops the send even when the stream never wakes.
-                    break tokio::time::timeout(
+                    let sent = tokio::time::timeout(
                         timeout,
                         lease.send(&mut writer, frame.as_bytes(), || {
                             if self.0.inner.try_lock().is_ok_and(|mut i| {
@@ -211,11 +215,21 @@ impl<L: Ledger> Link<L> {
                             guard.valid().then_some(())
                         }),
                     )
-                    .await
-                    .unwrap_or_else(|_| Sent::Unknown("write deadline".into()));
+                    .await;
+                    break match sent {
+                        Ok(sent) => sent,
+                        // The stream reports a frame as soon as one byte of it
+                        // is out. Without one the worker never got this prompt.
+                        Err(_) if !writer.started && matches!(req.action, Action::Prompt(_)) => {
+                            Sent::NotWritten(Reason::Expired.into())
+                        }
+                        Err(_) => Sent::Unknown("write deadline".into()),
+                    };
                 }
             }
         };
+        // A socket that took nothing until the deadline is as good as gone.
+        let silent = writer.blocked && !writer.started;
         drop(guard);
         if self
             .with(|i| Ok(i.ledger.pending_report()?.is_some()))
@@ -236,7 +250,13 @@ impl<L: Ledger> Link<L> {
             i.retry_reports()?;
             let outcome = match sent {
                 Sent::Written => Ok(unknown()),
-                Sent::NotWritten(why) => i.refused(attempt, &why),
+                Sent::NotWritten(why) => {
+                    let outcome = i.refused(attempt, &why)?;
+                    if silent && why.why == Reason::Expired {
+                        i.close()?;
+                    }
+                    Ok(outcome)
+                }
                 Sent::Unknown(_) => {
                     i.close()?;
                     Ok(unknown())
