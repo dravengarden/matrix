@@ -17,6 +17,8 @@ async fn rig(root: &Path, all: bool) -> Result<Rig> {
             "session_replace",
             "session_options",
             "session_reload",
+            "hibernate",
+            "queue_control",
         ] {
             v[flag] = json!(true);
         }
@@ -195,5 +197,255 @@ async fn a_session_is_deleted_past_the_trash() -> Result<()> {
         assert_eq!(status(&rest), "accepted", "{gone} {rest}");
     }
     ensure!(!r.there(TARGET).await?);
+    r.host.stop().await
+}
+
+/// The link gives up after eight seconds, so the reason has to be there before.
+const HEARD: Duration = Duration::from_millis(7500);
+
+impl Rig {
+    async fn in_time(&mut self, op: &str, args: Value) -> Result<Value> {
+        let begun = std::time::Instant::now();
+        let said = self.while_it_answers(op, args).await?;
+        ensure!(begun.elapsed() < HEARD, "{op} {:?} {said}", begun.elapsed());
+        ensure!(said["state"] == "ok", "{op} {said}");
+        Ok(said)
+    }
+    fn count(&self, sql: &str) -> Result<u64> {
+        let path = self.cfg.parent().context("no root")?;
+        let db = rusqlite::Connection::open(path.join("ledger/ledger.sqlite"))?;
+        Ok(db.query_row(sql, [], |r| r.get(0))?)
+    }
+    async fn at_rest(&mut self) -> Result<()> {
+        self.finish(TARGET, "EndTurn").await?;
+        self.pump(1200).await
+    }
+    async fn changed(&mut self, sql: &str) -> Result<()> {
+        self.host.child.kill().await?;
+        self.ledger(sql)?;
+        self.host = Process::start_with(&self.cfg, Path::new(BIN)).await?;
+        self.join(&["n-a"]).await
+    }
+}
+
+const BIN_ROWS: &str = "SELECT count(*) FROM service_trash";
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_waiting_prompt_keeps_its_session_where_it_is() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path(), false).await?;
+    r.at_rest().await?;
+    r.person(json!({"tag":"pause","session":TARGET,"operation":"p","paused":true}))
+        .await?;
+    r.person(json!({"tag":"prompt","session":TARGET,"operation":"own","text":"precious"}))
+        .await?;
+    r.pump(500).await?;
+    let said = r
+        .in_time("del", of("delete", json!({"session_id":TARGET})))
+        .await?;
+    assert_eq!(said["value"]["status"], "rejected", "{said}");
+    ensure!(said.to_string().contains("queue.clear"), "{said}");
+    assert_eq!(r.count(BIN_ROWS)?, 0);
+    // Already in the Trash, it hears the reason in time too.
+    let moved = r.apply("trash", these("trash", &[TARGET])).await?;
+    assert_eq!(status(&moved), "accepted", "{moved}");
+    for (op, args) in [
+        ("purge", these("purge", &[TARGET])),
+        ("again", of("delete", json!({"session_id":TARGET}))),
+    ] {
+        let said = r.in_time(op, args).await?;
+        assert_eq!(said["value"]["status"], "rejected", "{said}");
+        ensure!(said.to_string().contains("prompts are waiting"), "{said}");
+    }
+    let back = r.apply("back", these("restore", &[TARGET])).await?;
+    assert_eq!(status(&back), "accepted", "{back}");
+    r.person(json!({"tag":"pause","session":TARGET,"operation":"q","paused":false}))
+        .await?;
+    r.until("the prompt is gone", |r| {
+        r.texts(TARGET).contains(&"precious")
+    })
+    .await?;
+    // The way out that the answer names is open to the agent.
+    r.at_rest().await?;
+    r.person(json!({"tag":"pause","session":TARGET,"operation":"r","paused":true}))
+        .await?;
+    r.person(json!({"tag":"prompt","session":TARGET,"operation":"two","text":"two"}))
+        .await?;
+    r.pump(500).await?;
+    let gone = json!({"name":"queue.clear","input":{"session_id":TARGET}});
+    let gone = r.apply("clear", gone).await?;
+    assert_eq!(status(&gone), "accepted", "{gone}");
+    let gone = r
+        .in_time("gone", of("delete", json!({"session_id":TARGET})))
+        .await?;
+    assert_eq!(status(&gone), "accepted", "{gone}");
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_slow_worker_is_told_in_time_and_a_restored_session_is_not_in_the_trash() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path(), false).await?;
+    r.at_rest().await?;
+    r.holds = true;
+    let said = r
+        .in_time("slow", of("delete", json!({"session_id":TARGET})))
+        .await?;
+    assert_eq!(said["value"]["status"], "accepted", "{said}");
+    assert_eq!(said["value"]["result"]["in_trash"], true, "{said}");
+    r.person(json!({"tag":"restore_shown","session":TARGET,"operation":"back"}))
+        .await?;
+    r.asleep(TARGET.into()).await?;
+    r.pump(1000).await?;
+    assert_eq!(r.count(BIN_ROWS)?, 0);
+
+    // A person takes it back while the deletion still waits for the worker.
+    r.person(create("n-c")).await?;
+    r.until("no start", |r| !r.texts("n-c").is_empty()).await?;
+    r.finish("n-c", "EndTurn").await?;
+    r.pump(1200).await?;
+    let grant = r.grants["n-a"].clone();
+    let mut ask = invoke("control.apply", of("delete", json!({"session_id":"n-c"})));
+    ask["operation"] = json!("taken");
+    let frame = json!({"type":"event","event":{"event":"managed_call","request_id":"taken","grant":grant,"action":ask}});
+    r.ws.send(Message::Text(frame.to_string().into())).await?;
+    for _ in 0..30 {
+        r.pump(100).await?;
+        if r.count(BIN_ROWS)? == 1 {
+            break;
+        }
+    }
+    r.person(json!({"tag":"restore_shown","session":"n-c","operation":"mine"}))
+        .await?;
+    for _ in 0..80 {
+        r.pump(100).await?;
+        if r.replies.contains_key("taken") {
+            break;
+        }
+    }
+    let said = r.replies.remove("taken").context("no answer")?;
+    assert_eq!(said["value"]["status"], "rejected", "{said}");
+    ensure!(said.to_string().contains("was restored"), "{said}");
+    ensure!(r.there("n-c").await?);
+    assert_eq!(r.count(BIN_ROWS)?, 0);
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_batch_that_reaches_outside_names_that_reason() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path(), false).await?;
+    r.at_rest().await?;
+    r.person(create("n-c")).await?;
+    r.until("no start", |r| !r.texts("n-c").is_empty()).await?;
+    r.finish("n-c", "EndTurn").await?;
+    r.pump(1000).await?;
+    for session in [TARGET, "n-c"] {
+        r.person(json!({"tag":"trash","session":session,"operation":format!("bin-{session}")}))
+            .await?;
+    }
+    r.pump(1500).await?;
+    r.changed(
+        "UPDATE service_projects SET machine='elsewhere' WHERE session='n-c';
+         INSERT OR REPLACE INTO service_trash_children SELECT 'n-c',
+         (SELECT version FROM service_trash_moves WHERE session='n-c'),
+         (SELECT version FROM service_trash_moves WHERE session='n-b');",
+    )
+    .await?;
+    for (op, args) in [
+        ("purge", these("purge", &[TARGET])),
+        ("delete", of("delete", json!({"session_id":TARGET}))),
+    ] {
+        let said = r.in_time(op, args).await?;
+        assert_eq!(status(&said), "machine_scope_denied", "{op} {said}");
+    }
+    let many: Vec<_> = (0..1001).map(|n| format!("n-{n}")).collect();
+    let many = r
+        .apply("many", of("purge", json!({"session_ids":many})))
+        .await?;
+    assert_eq!(status(&many), "invalid_argument", "{many}");
+    assert_eq!(r.count(BIN_ROWS)?, 2);
+    r.host.stop().await
+}
+
+/// As in the old Matrix, a deletion takes the sessions of its calls along. An
+/// open call does not keep the session out of the Trash, and the answer says
+/// what clears it.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_deleted_session_takes_its_finished_calls_along() -> Result<()> {
+    for (state, rest) in [
+        ("finished", "3,'done','dropped'"),
+        ("open", "NULL,NULL,'none'"),
+    ] {
+        let root = tempfile::tempdir()?;
+        let mut r = rig(root.path(), false).await?;
+        r.at_rest().await?;
+        r.person(create("n-c")).await?;
+        r.until("no start", |r| !r.texts("n-c").is_empty()).await?;
+        r.finish("n-c", "EndTurn").await?;
+        r.pump(1000).await?;
+        for session in [TARGET, "n-c"] {
+            r.person(
+                json!({"tag":"hibernate","session":session,"operation":format!("h-{session}")}),
+            )
+            .await?;
+        }
+        r.pump(1500).await?;
+        r.changed(&format!(
+            "INSERT INTO agent_calls VALUES('k','n-b','n-c','d',NULL,NULL,'task','scope','n-c','n-b','t',1,'{state}',{rest})"
+        ))
+        .await?;
+        let said = r
+            .in_time("delete", of("delete", json!({"session_id":TARGET})))
+            .await?;
+        assert_eq!(status(&said), "accepted", "{state} {said}");
+        if state == "finished" {
+            if said["value"]["result"]["in_trash"] == true {
+                let rest = r.in_time("rest", these("purge", &[TARGET])).await?;
+                assert_eq!(status(&rest), "accepted", "{said} {rest}");
+            }
+            ensure!(!r.there(TARGET).await? && !r.there("n-c").await?);
+        } else {
+            assert_eq!(said["value"]["result"]["in_trash"], true, "{said}");
+            let kept = r.in_time("kept", these("purge", &[TARGET])).await?;
+            assert_eq!(kept["value"]["status"], "rejected", "{kept}");
+            ensure!(kept.to_string().contains("call"), "{kept}");
+            ensure!(kept.to_string().contains("sessions."), "{kept}");
+            assert_eq!(r.count(BIN_ROWS)?, 1);
+        }
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_folder_with_a_draft_says_that_the_draft_keeps_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path(), true).await?;
+    r.at_rest().await?;
+    let person = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let body =
+        json!({"operation":"f","change":{"tag":"create","id":"f-one","name":"One"}}).to_string();
+    let (code, text) = r.host.request("/v1/folders", Some(&body), &person).await?;
+    ensure!(code == 200, "{code} {text}");
+    let doc = json!({"id":"d","kind":"document","title":"t","parent_id":"f-one","body":"b","revision":3,
+        "body_revision":1,"metadata_revision":1,"updated_at_ms":5,"deleted":false});
+    r.changed(&format!(
+        "INSERT INTO library_documents SELECT json_extract(CAST(registration AS TEXT),'$.owner.Person'),
+         'd',CAST('{doc}' AS BLOB),CAST('{doc}' AS BLOB) FROM service_sessions WHERE session='{TARGET}'"
+    ))
+    .await?;
+    let folder = |name: &str| of(name, json!({"folder_ids":["f-one"]}));
+    let moved = r.apply("trash", folder("trash")).await?;
+    assert_eq!(status(&moved), "accepted", "{moved}");
+    let said = r.in_time("purge", folder("purge")).await?;
+    assert_eq!(said["value"]["status"], "rejected", "{said}");
+    ensure!(said.to_string().contains("still holds drafts"), "{said}");
+    assert_eq!(r.count("SELECT count(*) FROM library_documents")?, 1);
     r.host.stop().await
 }

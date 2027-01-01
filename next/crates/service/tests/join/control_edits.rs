@@ -251,9 +251,16 @@ async fn drafts_are_kept_moved_timed_and_sent() -> Result<()> {
 async fn a_session_is_cleared_repeated_and_narrowed() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut r = rig(root.path()).await?;
-    let busy = r
-        .bad("busy", on("sessions.retry", TARGET, json!({})))
-        .await?;
+    // Until the first prompt is settled it may still be of unknown outcome.
+    let mut busy = Value::Null;
+    for n in 0..20 {
+        let retry = on("sessions.retry", TARGET, json!({}));
+        busy = r.bad(&format!("busy{n}"), retry).await?;
+        if busy.to_string().contains("still works") {
+            break;
+        }
+        r.pump(250).await?;
+    }
     ensure!(busy.to_string().contains("still works"), "{busy}");
     for name in ["sessions.reset", "sessions.retry"] {
         let own = r.bad(name, on(name, "n-a", json!({}))).await?;

@@ -237,17 +237,22 @@ pub(super) fn settle(write: &Write, done: anyhow::Result<()>, no: impl Fn(&str) 
             ),
         );
     }
-    let definite = [
-        acts::INTERRUPTS,
-        acts::ELSEWHERE,
-        acts::PERSON_ONLY,
-        NEEDS_PERSON,
-    ];
-    if again(&said) && !definite.contains(&said.as_str()) {
+    if again(&said) && !definite(&said) {
         return write.settled(Some(error));
     }
     // A definite no of the service. Whatever got a receipt meanwhile wins.
     write.rejected(no(said.strip_prefix("not accepted: ").unwrap_or(&said)))
+}
+
+/// A code of the service that says no for good.
+pub(super) fn definite(said: &str) -> bool {
+    [
+        acts::INTERRUPTS,
+        acts::ELSEWHERE,
+        acts::PERSON_ONLY,
+        NEEDS_PERSON,
+    ]
+    .contains(&said)
 }
 
 /// The reasons that the old Matrix gave in its own words.
