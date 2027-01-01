@@ -36,7 +36,6 @@ function useSessionPaging(sessionId: string): SessionPaging {
 }
 
 function useVisibleScrollbackBoundary(args: {
-  desktopNavigation: boolean;
   sessionId: string;
   itemsLength: number;
   mountedRowKeys: string;
@@ -99,10 +98,6 @@ function useVisibleScrollbackBoundary(args: {
         if (stick.current && el.querySelector("[data-transcript-recycled-spacer]")) return;
         const viewportRect = el.getBoundingClientRect();
         const boundaryRect = boundary.getBoundingClientRect();
-        // A full phone page of short exchanges already has a reading
-        // reserve. Let the first upward gesture start the next read.
-        if (!args.desktopNavigation && stick.current && itemsLength >= 10 &&
-            boundaryRect.bottom <= viewportRect.top - el.clientHeight / 2) return;
         if (
           shouldPrefetchVisibleScrollbackBoundary({
             managed: managesScrollHistoryRef.current,
@@ -114,9 +109,7 @@ function useVisibleScrollbackBoundary(args: {
               currentPaging.loadingOlder,
             reachedStart: currentPaging.reachedStart,
             beforeSeq: currentPaging.beforeSeq,
-            // Start before the quiet boundary enters the viewport. Use the
-            // measured band on mount as well as after each prefix arrives.
-            viewportTop: viewportRect.top - (refs.workingRef.current ? 0 : 3 * el.clientHeight),
+            viewportTop: viewportRect.top,
             viewportBottom: viewportRect.bottom,
             boundaryTop: boundaryRect.top,
             boundaryBottom: boundaryRect.bottom,
@@ -498,7 +491,6 @@ export function useTranscriptHistoryPaging(input: UseTranscriptHistoryPagingInpu
     refs,
   });
   useVisibleScrollbackBoundary({
-    desktopNavigation,
     sessionId,
     itemsLength: items.length,
     mountedRowKeys: input.mountedRowKeys,

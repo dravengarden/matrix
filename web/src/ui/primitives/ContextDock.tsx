@@ -197,9 +197,6 @@ function dockBounds(
     right: axis === "vertical" ? viewport.right : left + boundary.clientWidth,
     bottom: top + boundary.clientHeight,
   });
-  const history = anchor.closest<HTMLElement>("[data-desktop-transcript-scroller]");
-  const loading = history?.querySelector("[data-transcript-scrollback-fill]");
-  if (loading) bounds.top = Math.max(bounds.top, loading.getBoundingClientRect().bottom);
   const bottomObstacle = obstacle ? boundary.parentElement?.querySelector(obstacle) : null;
   if (bottomObstacle)
     bounds.bottom = Math.min(

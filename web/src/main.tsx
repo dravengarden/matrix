@@ -1,6 +1,6 @@
 import { AppendOnlyStyles } from "./appendOnlyStyles";
 import { clientCause, recordActionFailure, recordActionCompleted } from "./clientFailure";
-import { lazy, StrictMode, Suspense, useEffect, useSyncExternalStore } from "react";
+import { lazy, StrictMode, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { CssBaseline, ThemeProvider } from "@mui/material";
 import { AppErrorBoundary } from "./AppErrorBoundary";
@@ -24,9 +24,6 @@ import {
 } from "./observability";
 import { createServiceWorkerUpdateCheck } from "./serviceWorkerUpdates";
 import { conn } from "./clientConnection";
-import { getActiveSessionId } from "./controlPlane";
-import { prepareOpeningTail } from "./store/openingTail";
-import { whenReady } from "./whenReady";
 import { loadSurface } from "./surfaceLoad";
 import { CrashRecoverySettled } from "./CrashRecoverySettled";
 import { isBundleRecoveryUrl, settledBundleRecoveryUrl } from "./moduleRecovery";
@@ -63,18 +60,20 @@ import.meta.hot?.dispose(releasePluginHostScope);
 
 initializeAppIcons();
 
-const DesktopApp = whenReady<React.ComponentProps<typeof import("./desktop/DesktopApp").DesktopApp>>(() => loadSurface(async () => {
+const DesktopApp = lazy(() => loadSurface(async () => {
   const module: typeof import("./desktop/DesktopApp") = isBundleRecoveryUrl(globalThis.location.href)
     // @ts-expect-error Vite owns query-qualified module identities at build time.
     ? await import("./desktop/DesktopApp?bundle-recovery")
     : await import("./desktop/DesktopApp");
-  return props => <><module.DesktopApp {...props} /><CrashRecoverySettled /></>;
-}), () => <BootSkeleton />);
+  return { default: module.DesktopApp };
+}));
 const SubscriptionSignInHandoff = lazy(async () => {
   const module = await import("./SubscriptionSignInHandoff");
   return { default: module.SubscriptionSignInHandoff };
 });
 type Phone = typeof import("./mobile/MobileApp").MobileApp;
+let mobile: Promise<Phone> | undefined;
+let loaded: Phone | undefined;
 async function loadMobile(): Promise<Phone> {
   // WebKit can retain a failed module record across same-window navigations.
   // The recovery URL must therefore select a distinct Vite chunk, not merely
@@ -91,15 +90,25 @@ async function loadMobile(): Promise<Phone> {
   return module.MobileApp;
 }
 
-const MobileApp = whenReady<React.ComponentProps<Phone>>(async () => {
-  try {
-    prepareOpeningTail(getActiveSessionId());
-  } catch {
-    // Storage can be unavailable. The normal reader still opens.
-  }
-  const Page = await loadSurface(loadMobile);
-  return props => <><Page {...props} /><CrashRecoverySettled /></>;
-}, () => <BootSkeleton />);
+// A Suspense retry can wait for the boot fallback's 300 ms throttle.
+// Mount on module completion instead, still inside the sign-in and error gates.
+function MobileApp(props: React.ComponentProps<Phone>): React.JSX.Element {
+  const [Page, setPage] = useState(() => loaded);
+  useEffect(() => {
+    if (Page) return;
+    let current = true;
+    mobile ??= loadSurface(loadMobile);
+    void mobile.then(
+      page => {
+        loaded = page;
+        if (current) setPage(() => page);
+      },
+      error => { if (current) setPage(() => { throw error; }); },
+    );
+    return () => { current = false; };
+  }, [Page]);
+  return Page ? <><Page {...props} /><CrashRecoverySettled /></> : <BootSkeleton />;
+}
 
 function Root(): React.JSX.Element {
   const { theme, mode, setMode } = useThemeMode();
@@ -141,7 +150,7 @@ function Root(): React.JSX.Element {
             <FrontendPerformancePilot surface={surface.kind}>
               <Suspense fallback={<BootSkeleton />}>
                 {subscriptionSignIn ? <SubscriptionSignInHandoff key={subscriptionSignIn} hash={subscriptionSignIn} /> : app}
-                {subscriptionSignIn && <CrashRecoverySettled />}
+                {(subscriptionSignIn || desktop) && <CrashRecoverySettled />}
               </Suspense>
             </FrontendPerformancePilot>
             <DocumentNotifications mobile={!desktop} />

@@ -599,7 +599,6 @@ test("transcript's three loading stages retain announcements, wave shapes and re
       );
       assertStringIncludes(readable, 'data-transcript-loading-fill="true"');
       assertStringIncludes(readable, "Loading earlier messages");
-      assertStringIncludes(readable, "justify-content:flex-end;");
       assert(!readable.includes("MuiSkeleton-wave"));
       const paused = render(
         createElement(TranscriptLoadingFill, {
@@ -629,8 +628,7 @@ test("transcript's three loading stages retain announcements, wave shapes and re
       assertStringIncludes(boundary, "height:132px;");
       assertStringIncludes(boundary, 'aria-label="Loading earlier messages"');
       assertStringIncludes(boundary, "mask-image:linear-gradient(to bottom");
-      // Keep the band still while new rows arrive above the reader.
-      assert(!boundary.includes("MuiSkeleton-wave"));
+      assertEquals(boundary.includes("MuiSkeleton-wave"), loading);
     }
     const failed = render(
       createElement(ScrollbackLoadingSkeleton, {

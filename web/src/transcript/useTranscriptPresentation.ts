@@ -1,4 +1,3 @@
-import { readableRows } from "./replyBoundary";
 import { createIncrementalRowObserver } from "./incrementalRowObserver";
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { applySubagentAuthority, useSessionAuthority } from "../backgroundTasks";
@@ -519,12 +518,9 @@ export function useTranscriptPresentation(input: UseTranscriptPresentationInput)
   // Subagent rows show their reconciled snapshot: a terminal state the bounded
   // tail could not deliver still reaches the row (docs/background-tasks.md).
   const subagentAuthority = useSessionAuthority(sessionId);
-  const hasEarlier = useStoreSelector((snapshot) => snapshot.pagination.get(sessionId)?.reachedStart === false);
-  const complete = !managesScrollHistory ||
-    (!hasEarlier && presentedTimeline[0] === timeline[0]);
   const allItems = useMemo(
-    () => readableRows(applySubagentAuthority(derive(presentedTimeline), subagentAuthority), complete),
-    [presentedTimeline, subagentAuthority, complete],
+    () => applySubagentAuthority(derive(presentedTimeline), subagentAuthority),
+    [presentedTimeline, subagentAuthority],
   );
   const background = useBackgroundTasks(sessionId, allItems);
   const taskStops = useStopStates();

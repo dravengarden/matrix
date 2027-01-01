@@ -2,7 +2,7 @@ import { AgentChangeNotice } from "../agents/AgentsNavigation";
 import { MobileDocRefHost } from "../pinnedDocs/MobileDocRefHost";
 import { Box, Stack, type Theme } from "@mui/material";
 import type React from "react";
-import { Suspense } from "react";
+import { lazy, Suspense } from "react";
 import { flushSync } from "react-dom";
 import type { SettingsProductFocus } from "../appSettings";
 import type { DraftFlush } from "../documents/DraftEditor";
@@ -654,3 +654,9 @@ export function AppMainPaneBody(props: AppMainPaneBodyProps): React.JSX.Element 
     </Box>
   );
 }
+
+// Desktop-only lazy seam; the Mobile reader and Composer above are unchanged.
+export const AppCockpitMainPaneBody = lazy(async () => {
+  const module = await import("../desktop/tiling/CockpitMainPane");
+  return { default: module.AppCockpitMainPaneBody };
+});

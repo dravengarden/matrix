@@ -12,8 +12,8 @@ import type {
   useAppSessionEffects,
 } from "../../app/useAppWorkspaceState";
 import type { StoreSessionList } from "../../appSessionChrome";
-import { AppCockpitMainPaneBody } from "./CockpitMainPane";
-import { AppCockpitSidebarChrome } from "./CockpitSidebarChrome";
+import { AppCockpitMainPaneBody } from "../../app/AppMainPaneBody";
+import { AppCockpitSidebarChrome } from "../../app/AppSidebarAndDrawer";
 import { AppCockpitTopBar } from "../../app/AppTopBar";
 import { ChromeAction, uiSize } from "../../ui";
 import { DesktopAttentionBanner, DesktopAttentionProvider } from "../attention";

@@ -1,7 +1,7 @@
 import { isTruthy } from "./truth.ts";
 // A tab-local transport cache. Never paint from these bytes. Even an unchanged
 // page needs a fresh, authenticated read and a match of all reused events.
-import { decodeEvents, decodeTranscript, fromService, record, Refusal, type T_Transcript } from "../crates/service/contract.generated.ts";
+import { record } from "../crates/service/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
 
 const cache = "matrix.tab-tail.";
@@ -20,19 +20,18 @@ export async function savedTail(session: string, scope: string | undefined): Pro
 }> {
   const current = generation;
   const key = cache + session;
-  let saved: readonly unknown[] = [];
+  let saved: unknown[] = [];
   let hint: string | undefined;
   try {
     const raw = isTruthy(scope) ? sessionStorage.getItem(key) : undefined;
     const entry = isTruthy(raw) ? strictJson(raw, bound, 10) : undefined;
-    if (record(entry) && entry["scope"] === scope) {
-      // A previous page may have saved the same fields in wire order.
-      // Decode before hashing so both sides use the contract's event order.
-      const events = decodeEvents(entry["events"]);
-      if (!(events instanceof Refusal) && events.length > 0) {
+    if (record(entry) && entry["scope"] === scope && Array.isArray(entry["events"])) {
+      const events: unknown[] = entry["events"];
+      const first = events[0], last = events.at(-1);
+      if (record(first) && record(last) && Number.isSafeInteger(first["position"]) && Number.isSafeInteger(last["position"])) {
         const bytes = new TextEncoder().encode(JSON.stringify(events));
         const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-        hint = String(events[0]?.position) + "-" + String(events.at(-1)?.position) + ":" +
+        hint = String(first["position"]) + "-" + String(last["position"]) + ":" +
           Array.from(digest, b => b.toString(16).padStart(2,"0")).join("");
         saved = events;
       }
@@ -64,58 +63,4 @@ export async function savedTail(session: string, scope: string | undefined): Pro
       } catch { /* full tab store */ }
     },
   };
-}
-
-// Expand only within the existing page limits. Literal events and rebuilt
-// chunks go through the same contract, position checks and tab-cache digest.
-export function expandPieces(raw: unknown): unknown {
-  if (!record(raw) || !("pieces" in raw)) return raw;
-  const { pieces, worker = "", ...page } = raw;
-  if (typeof worker !== "string" || worker.length > 512 || (worker !== "" && !worker.endsWith('"runtime_seq":')))
-    throw new Error("Invalid transcript worker prefix");
-  if (!Array.isArray(pieces) || pieces.length > 128 || "events" in page || "reuse" in page)
-    throw new Error("Invalid transcript pieces");
-  const events: unknown[] = [];
-  const parts: unknown[] = pieces;
-  for (const part of parts) {
-    if (!record(part) || !("texts" in part)) {
-      if (worker !== "") {
-        if (!record(part) || typeof part["frame"] !== "string" || part["frame"].length + worker.length > 4096)
-          throw new Error("Invalid transcript frame");
-        events.push({ ...part, frame: worker + part["frame"] });
-      } else events.push(part);
-      continue;
-    }
-    const { position, seq, left, middle, right, text_first: reversed, texts } = part;
-    if (typeof position !== "number" || typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0 ||
-        typeof left !== "string" || typeof middle !== "string" || typeof right !== "string" ||
-        typeof reversed !== "boolean" || !Array.isArray(texts) || texts.length < 2 ||
-        events.length + texts.length > 128 || !Number.isSafeInteger(seq + texts.length - 1))
-      throw new Error("Invalid transcript run");
-    const literals: unknown[] = texts;
-    for (const [i, text] of literals.entries()) {
-      const number = String(seq + i);
-      if (typeof text !== "string" || worker.length + left.length + middle.length + right.length + text.length + number.length > 4096)
-        throw new Error("Invalid transcript chunk");
-      const frame = reversed ? left + text + middle + number + right : left + number + middle + text + right;
-      events.push({ position: position + i, frame: worker + frame });
-    }
-  }
-  return { ...page, events };
-}
-
-
-// Decode both halves under the standard event limits. The caller checks
-// every position across the seam before the reader can see the opening.
-export function openingScreen(raw: unknown): T_Transcript | undefined {
-  if (!record(raw) || !("screen" in raw)) return;
-  const parts = raw["screen"];
-  if (!Array.isArray(parts) || parts.length !== 2 || Object.keys(raw).length !== 1)
-    throw new Error("Invalid opening screen");
-  const older = fromService(() => decodeTranscript(expandPieces(parts[0])));
-  const latest = fromService(() => decodeTranscript(expandPieces(parts[1])));
-  if (older instanceof Refusal || latest instanceof Refusal || older.first !== latest.first ||
-      older.last !== latest.last || older.events.length < 1 || older.events.length > 32 ||
-      latest.events.length !== 128) throw new Error("Invalid opening packets");
-  return { ...latest, events: [...older.events, ...latest.events] };
 }

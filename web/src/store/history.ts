@@ -1,4 +1,3 @@
-import { REPLICA_TAIL_MAX_EVENTS } from "../replicaTail";
 import { apiFetch, apiFetchJson } from "../api/httpClient";
 import { isFreshHydration } from "../hydrationScheduler";
 import { networkDiagnostic, networkLoad } from "../networkUiTelemetry";
@@ -16,7 +15,7 @@ import { retainTimelineState, retainedEventCountForRows } from "../timelineReten
 import { transcriptNeedsHydration, transcriptRetryDelay } from "../transcriptHydrationPolicy";
 import { ACTIVE_HISTORY_HIGH_WATER, ACTIVE_HISTORY_RENDER_ROWS, ACTIVE_HISTORY_TAIL, INACTIVE_HISTORY_TAIL, SESSION_HYDRATION_RETRY_DELAYS_MS } from "./types";
 import { completeQuestionPages, configOptionsRevisions, holdStorePresentation, inFlightLoadOlder, notify, peekedSessions, qClients, qFailure, qStatus, recentHydrations, rt, sessionHydrationRetryTimers, sessionHydrations, setInteractiveState, setState, snapshotGapFills, transcriptEpoch, transcriptIsCached } from "./state";
-import { persistHeld, scheduleReplicaTail, setTranscriptSyncState } from "./replica";
+import { persistHeld, setTranscriptSyncState } from "./replica";
 
 // Immutable pages survive Web deploys. Bump only for incompatible history payloads.
 const HISTORY_SCHEMA_VERSION = "history-v1";
@@ -139,10 +138,6 @@ export function commitOlderPage(sessionId: string, data: NonNullable<Awaited<Ret
   const pagination = new Map(rt.state.pagination);
   pagination.set(sessionId, { reachedStart: data.reached_start, loadingOlder: false, beforeSeq: data.next_before_seq });
   setInteractiveState({ ...rt.state, timelines, pagination });
-  // Short service tails can contain only the end of the latest answer.
-  // Save the joined tail within the same event and byte caps.
-  if ((timelines.get(sessionId)?.length ?? 0) - data.events.length < REPLICA_TAIL_MAX_EVENTS)
-    scheduleReplicaTail(sessionId, true);
 }
 
 export function loadOlder(sessionId: string): Promise<boolean> {

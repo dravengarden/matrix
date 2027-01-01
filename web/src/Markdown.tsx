@@ -1,25 +1,15 @@
 // Lazy wrapper around `./MarkdownImpl`. Splits the markdown parser +
 // syntax-highlighter into their own chunks (see vite.config.ts), so the
-// initial page load stays small on mobile. The fallback shows the
+// initial page load stays small on mobile. The Suspense fallback shows the
 // raw markdown text in the reading font, so the conversation can be read
 // while the chunks are on their way.
 
-import { Component, type ErrorInfo, memo, type ReactNode } from "react";
+import { Component, type ErrorInfo, lazy, memo, type ReactNode, Suspense } from "react";
 import { Box } from "@mui/material";
 import { readingParts } from "./readingParts";
-import { whenReady } from "./whenReady";
 
-type Renderer = typeof import("./MarkdownImpl").default;
-const MarkdownImpl = whenReady<React.ComponentProps<Renderer>>(
-  async () => {
-    await readingParts();
-    return (await import("./MarkdownImpl")).default;
-  },
-  ({ text }) => <MarkdownSourceFallback text={text} />,
-);
-// Evaluate the warmed files alongside the history read. The boundary
-// reports import errors when the first reader mounts.
-if (typeof window !== "undefined") void MarkdownImpl.start().catch(() => {});
+const parts = readingParts();
+const MarkdownImpl = lazy(() => parts.then(() => import("./MarkdownImpl")));
 
 class MarkdownBoundary extends Component<
   { children: ReactNode; text: string },
@@ -89,16 +79,18 @@ export const Markdown = memo(function Markdown({
 }): React.JSX.Element {
   return (
     <MarkdownBoundary text={text}>
-      <MarkdownImpl
-        text={text}
-        invert={invert}
-        centerCopy={centerCopy}
-        touchWrap={touchWrap}
-        streaming={streaming}
-        previewLinks={previewLinks}
-        frontmatter={frontmatter}
-        {...(onLinkClick ? { onLinkClick } : {})}
-      />
+      <Suspense fallback={<MarkdownSourceFallback text={text} />}>
+        <MarkdownImpl
+          text={text}
+          invert={invert}
+          centerCopy={centerCopy}
+          touchWrap={touchWrap}
+          streaming={streaming}
+          previewLinks={previewLinks}
+          frontmatter={frontmatter}
+          {...(onLinkClick ? { onLinkClick } : {})}
+        />
+      </Suspense>
     </MarkdownBoundary>
   );
 });
