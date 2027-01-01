@@ -1,4 +1,5 @@
 import { paidReturn } from "./paid.ts";
+import { callLine, isNotice, source } from "./notices.ts";
 import { decisionId } from "./questions.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
@@ -155,7 +156,7 @@ export const unclear = (item: T_Entry): boolean =>
 // Explicit queue decisions have moved=true (a separate draft exists) or
 // moved=false (discarded). Keep recoverable text with no such decision.
 export const kept = (item: T_Entry): boolean =>
-  !paidReturn(item) && item.state.tag === "kept" && item.origin === undefined && item.moved === undefined;
+  !paidReturn(item) && item.state.tag === "kept" && !isNotice(item) && item.moved === undefined;
 // Omit failed previews only. The original service records retain every reference.
 export async function previews(service: Service, session: string, content: T_Draft["content"]):Promise<{content:NonNullable<Awaited<ReturnType<Service["attachment"]>>>[];unavailable:boolean}>{
   const parts = await Promise.all((content ?? []).map(async (part) => {
@@ -169,7 +170,7 @@ export async function previews(service: Service, session: string, content: T_Dra
   return { content: parts.filter((part) => part !== undefined), unavailable: parts.includes(undefined) };
 }
 
-export const row = async (item: T_Entry, service: Service, session: string): Promise<Json> => {
+export const row = async (item: T_Entry, service: Service, session: string, title?: string): Promise<Json> => {
   const kept = item.state.tag === "kept";
   const reason = item.state.tag === "kept" || item.state.tag === "held"
     ? item.state.reason
@@ -178,14 +179,19 @@ export const row = async (item: T_Entry, service: Service, session: string): Pro
       : undefined;
   const { content, unavailable } = await previews(service, session, item.content);
   const detail = unavailable ? [reason, "Attachment unavailable"].filter(Boolean).join(" · ") : reason;
+  const from = isNotice(item) ? source(item.prompt, item.text) ?? "session_notice" : undefined;
   return {
     id: item.prompt,
-    text: item.text,
+    text: from === "managed_call" ? callLine(item.text, title) : item.text,
     content,
     ...(detail === undefined ? {} : kept ? { kept_reason: detail } : { wait_reason: detail }),
-    ...(item.origin === undefined
+    ...(from === undefined
       ? { cmid: item.prompt, origin: item.from_session === undefined ? { kind: "owner" } : { kind: "peer", from_session: item.from_session } }
-      : { origin: { kind: "cowboy", source: "call" } }),
+      : {
+          // The old page reads the one line of a call from this ID and these words.
+          cmid: (from === "managed_call" ? "call-notice:" : "session-notice:") + item.prompt.slice("notice:".length),
+          origin: { kind: "cowboy", source: from },
+        }),
   };
 };
 
@@ -204,18 +210,19 @@ const MOVED = ["Moved to drafts by a person.", "Moved to drafts by an agent."];
 
 // A doubtful send is neither a draft nor a queued prompt. Keep its text
 // beside the warning without making it available to the queue dispatcher.
-export function waitingReason({ state, text, origin }: T_Entry): string[] {
-  if (origin !== undefined && state.tag === "kept")
-    return ["Call notice retained. " + state.reason + " " + text];
+export function waitingReason(item: T_Entry): string[] {
+  const { state, text } = item;
+  // A completed withdrawal is history, not a resource wait. The retained
+  // text and its reason still belong in Drafts. Preserve all other holds.
+  if (state.tag === "kept" && (REMOVED.includes(state.reason) || MOVED.includes(state.reason))) return [];
+  if (isNotice(item) && state.tag === "kept")
+    return [(source(item.prompt, text) === "managed_call" ? "Call notice" : "Session notice") + " retained. " + state.reason + " " + text];
   const evidence = state.tag === "waiting" ? state.reason : state;
   switch (evidence.tag) {
     case "unknown":
       return ["Delivery unconfirmed. Check before sending again. " + text];
     case "kept":
-      // A completed withdrawal is history, not a resource wait. The retained
-      // text and its reason still belong in Drafts. Preserve all other holds.
-      return evidence.reason === "Paid prompt handled by a person." || evidence.reason === "Paid prompt not sent." ||
-        REMOVED.includes(evidence.reason) || MOVED.includes(evidence.reason) ? [] : [evidence.reason];
+      return evidence.reason === "Paid prompt handled by a person." || evidence.reason === "Paid prompt not sent." ? [] : [evidence.reason];
     case "held":
     case "unavailable":
       return [evidence.reason];
