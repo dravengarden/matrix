@@ -454,6 +454,16 @@ async fn program_cancel_releases_only_the_matching_run_even_during_start() -> Re
         said(&mut ws, start, json!({"run":id})).await?;
         step(&mut ws, "poll").await?;
     }
+    let mut stale = cancel("b");
+    stale["event"]["grant"]["grant_id"] = json!("different");
+    send(&mut ws, stale).await?;
+    let mut ordinary = cancel("b");
+    ordinary["event"]["request_id"] = json!("call-ordinary-1");
+    send(&mut ws, ordinary).await?;
+    let Seen::Reply(refusal) = seen(&mut ws).await? else {
+        anyhow::bail!("ordinary call cancelled a program")
+    };
+    assert_eq!(refusal["error"]["code"], "unknown_operation");
     send(&mut ws, cancel("a")).await?;
     let (id, c) = timeout(Duration::from_secs(3), step(&mut ws, "cancel")).await??;
     assert_eq!(c["run"], "a");
