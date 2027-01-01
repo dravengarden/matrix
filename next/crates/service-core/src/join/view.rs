@@ -54,7 +54,136 @@ fn can_read(owner: &Principal, reg: &Registration) -> bool {
     owner == &reg.owner || matches!(owner, Principal::Person(_))
 }
 
+fn blank(session: &str, provider: &str, start: Start) -> Summary {
+    Summary {
+        review_model: None,
+        order: None,
+        trash_root: None,
+        trash_kept: None,
+        trash_kept_reason: None,
+        trash_version: None,
+        trash_waited_ms: None,
+        trash_content: None,
+        automation: None,
+        automation_state: None,
+        login_scope: None,
+        update: None,
+        agent: None,
+        automatic: None,
+        memory_notice: None,
+        parent: None,
+        call: None,
+        calls_open: None,
+        background: None,
+        passive: None,
+        task: None,
+        broken: None,
+        updating: None,
+        watching: None,
+        split_place: None,
+        steer: None,
+        wrap: None,
+        options: None,
+        mode: None,
+        trashed_ms: None,
+        files: None,
+        tree: None,
+        folder: None,
+        changes: None,
+        pulls: None,
+        extensions: None,
+        repository: None,
+        worktree: None,
+        calls: None,
+        commands: None,
+        muted: None,
+        paused: None,
+        drafts: None,
+        policy_revision: None,
+        clear: None,
+        again: None,
+        holds: None,
+        forked: None,
+        fork_account: None,
+        handoff_version: None,
+        continued_from: None,
+        handoff_resumed: None,
+        title: String::new(),
+        created_ms: 0,
+        changed_ms: 0,
+        last: 0,
+        activity: Activity::Idle,
+        approvals: 0,
+        questions: 0,
+        queued: 0,
+        context: None,
+        project: None,
+        worker: None,
+        issue: None,
+        session: session.into(),
+        provider: provider.into(),
+        start,
+    }
+}
+
 impl Joined {
+    /// What can be told of a session whose own record cannot be read: that, and
+    /// its name. It must neither vanish nor take the list with it.
+    fn broken_summary(
+        &self,
+        session: &str,
+        reg: Option<&Registration>,
+        order: u64,
+    ) -> Result<Summary> {
+        let issue = obsolete::broken();
+        let start = Start::Held(Held {
+            tag: HeldTag::Held,
+            reason: issue.reason.clone(),
+        });
+        let provider = reg.map_or("unknown", |r| r.provider.as_str());
+        let mut row = blank(session, provider, start);
+        row.order = Some(order);
+        row.issue = Some(issue);
+        row.project = reg.and_then(|r| r.project()).map(str::to_owned);
+        row.title = session.into();
+        use rusqlite::OptionalExtension;
+        self.db.read_with(|tx| {
+            row.trashed_ms = manage::trashed(tx, session)?;
+            let known = tx
+                .query_row(
+                    "SELECT created,changed,title FROM service_activity WHERE session=?",
+                    [session],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)),
+                )
+                .optional()?;
+            if let Some((created, changed, title)) = known {
+                (row.created_ms, row.changed_ms) = (created, changed);
+                if !title.is_empty() {
+                    row.title = title;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(row)
+    }
+
+    fn broken_page(
+        &self,
+        session: &str,
+        reg: Option<&Registration>,
+        order: u64,
+    ) -> Result<Response> {
+        Ok(Response::RecordPage(RecordPage {
+            tag: RecordTag::Record,
+            summary: self.broken_summary(session, reg, order)?,
+            items: Vec::new(),
+            next: None,
+            stopped_queue: None,
+            queue: None,
+            pause_mark: None,
+        }))
+    }
+
     pub(super) fn summary(&self, session: &str, reg: &Registration) -> Result<Summary> {
         self.read_summary(session, reg, false)
     }
@@ -181,80 +310,23 @@ impl Joined {
                 reason,
             });
         }
+        let issue = issue.or_else(|| {
+            floor.map(|reason| InputIssue {
+                input_id: "floor".into(),
+                state: IssueState::Held,
+                reason,
+            })
+        });
         let mut summary = Summary {
-            review_model: None,
-            order: None,
-            trash_root: None,
-            trash_kept: None,
-            trash_kept_reason: None,
-            trash_version: None,
-            trash_waited_ms: None,
             trash_content: seen,
-            automation: None,
-            automation_state: None,
-            login_scope: None,
-            update: None,
             agent: if self.agent_profiles {
                 self.db.read_with(|tx| profiles::binding(tx, session))?
             } else {
                 None
             },
-            automatic: None,
-            memory_notice: None,
-            parent: None,
-            call: None,
-            calls_open: None,
-            background: None,
-            watching: None,
-            split_place: None,
-            steer: None,
-            wrap: None,
-            options: None,
-            mode: None,
-            trashed_ms: None,
-            files: None,
-            tree: None,
-            folder: None,
-            changes: None,
-            pulls: None,
-            extensions: None,
-            repository: None,
-            worktree: None,
-            calls: None,
-            commands: None,
-            muted: None,
-            paused: None,
-            drafts: None,
-            policy_revision: None,
-            clear: None,
-            again: None,
-            holds: None,
-            forked: None,
-            fork_account: None,
-            handoff_version: None,
-            continued_from: None,
-            handoff_resumed: None,
-            title: String::new(),
-            created_ms: 0,
-            changed_ms: 0,
-            last: 0,
-            activity: Activity::Idle,
-            approvals: 0,
-            questions: 0,
-            queued: 0,
-            context: None,
             project: reg.project().map(str::to_owned),
-            worker: None,
-            issue: issue.or_else(|| {
-                floor.map(|reason| InputIssue {
-                    input_id: "floor".into(),
-                    state: IssueState::Held,
-                    reason,
-                })
-            }),
-            session: session.into(),
-            provider: reg.provider.clone(),
-            start,
+            issue,
+            ..blank(session, &reg.provider, start)
         };
         self.describe(&mut summary, reg, listing)?;
         self.option_issue(&mut summary)?;
@@ -512,6 +584,7 @@ impl Joined {
                     continue;
                 }
                 let moved = self.db.read_with(|tx| drafts::holds(tx, session, op))?;
+                let agent = self.db.read_with(|tx| queue::by_agent(tx, session, &id))?;
                 items.push(Entry {
                     moved: Some(moved),
                     content,
@@ -522,10 +595,11 @@ impl Joined {
                     text,
                     state: Visible::Kept(Kept {
                         tag: KeptTag::Kept,
-                        reason: if moved {
-                            "Moved to drafts by a person."
-                        } else {
-                            "Removed from the queue by a person."
+                        reason: match (moved, agent) {
+                            (true, false) => "Moved to drafts by a person.",
+                            (false, false) => "Removed from the queue by a person.",
+                            (true, true) => "Moved to drafts by an agent.",
+                            (false, true) => "Removed from the queue by an agent.",
                         }
                         .into(),
                     }),
@@ -819,9 +893,12 @@ impl Joined {
             };
             let mut out = Vec::new();
             while let Some(row) = rows.next()? {
-                let reg = serde_json::from_slice(&row.get::<_, Vec<u8>>(2)?)?;
-                if can_read(owner, &reg) && (self.selected.is_none() || self.member(&reg).is_some())
-                {
+                let reg: Option<Registration> =
+                    serde_json::from_slice(&row.get::<_, Vec<u8>>(2)?).ok();
+                // A person may read every session, so also one of nobody.
+                if reg.as_ref().map_or(owner.signed_in(), |reg| {
+                    can_read(owner, reg) && (self.selected.is_none() || self.member(reg).is_some())
+                }) {
                     out.push((row.get::<_, u64>(0)?, row.get::<_, String>(1)?, reg));
                     if out.len() > limit {
                         break;
@@ -845,9 +922,17 @@ impl Joined {
         let sessions = directory
             .into_iter()
             .map(|(_, session, reg)| {
-                let service = self.reader(&reg);
                 let (_one, order) = self.notices.state(&session);
-                let mut summary = service.read_summary(&session, &reg, owner.signed_in())?;
+                let Some(reg) = reg else {
+                    return self.broken_summary(&session, None, order);
+                };
+                let service = self.reader(&reg);
+                let mut summary = match service.read_summary(&session, &reg, owner.signed_in()) {
+                    Err(_) if self.unreadable(&session) => {
+                        return self.broken_summary(&session, Some(&reg), order);
+                    }
+                    other => other?,
+                };
                 summary.order = Some(order);
                 if !reg.owner.managed_by(owner) {
                     summary.worktree = None;
@@ -908,10 +993,16 @@ impl Joined {
             Request::Reasons(h) => &h.session,
             _ => bail!("not a read"),
         };
-        let reg = self
-            .find_registration(session)?
-            .filter(|r| can_read(owner, r))
-            .context("missing session")?;
+        let history = matches!(r, Request::History(_));
+        let reg = match self.find_registration(session) {
+            Err(e) if history && owner.signed_in() && e.is::<serde_json::Error>() => {
+                let (_one, order) = self.notices.state(session);
+                return self.broken_page(session, None, order);
+            }
+            other => other?,
+        }
+        .filter(|r| can_read(owner, r))
+        .context("missing session")?;
         if let Request::ReadReply(q) = r {
             if let Some(reference) = q
                 .reference
@@ -979,7 +1070,12 @@ impl Joined {
             _ => 0,
         };
         let (_one, order) = self.notices.state(session);
-        let mut page = self.page(session, &reg, after, replies)?;
+        let mut page = match self.page(session, &reg, after, replies) {
+            Err(_) if history && self.unreadable(session) => {
+                return self.broken_page(session, Some(&reg), order);
+            }
+            other => other?,
+        };
         page.summary.order = Some(order);
         if !owner.signed_in() || !matches!(r, Request::History(_)) {
             page.pause_mark = None;

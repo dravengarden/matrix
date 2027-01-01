@@ -118,6 +118,8 @@ impl Gateway {
         })
     }
 
+    // Only `host` calls it, and the worker is built without that.
+    #[cfg(feature = "machine-host")]
     pub(super) fn retire(&self) -> io::Result<()> {
         // No new clients. Existing local readers remain bounded by serve().
         std::fs::remove_file(self.directory.join("socket"))?;

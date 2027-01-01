@@ -154,6 +154,7 @@ async fn person_provider_first_prompt() -> Result<()> {
         ("matrix-pi-openai", ProviderKind::PiOpenAi),
         ("codex-deepseek", ProviderKind::DeepSeek),
         ("deepseek-harness", ProviderKind::DeepSeek),
+        ("matrix-pi-deepseek", ProviderKind::DeepSeek),
     ] {
         provider_story(provider, kind, false, None).await?;
     }
@@ -175,6 +176,7 @@ async fn paid_disconnect(exit: bool) -> Result<()> {
     for (name, kind) in [
         ("codex-deepseek", DeepSeek),
         ("deepseek-harness", DeepSeek),
+        ("matrix-pi-deepseek", DeepSeek),
         ("matrix-pi-openai", PiOpenAi),
     ] {
         provider_story(name, kind, false, Some(exit)).await?;

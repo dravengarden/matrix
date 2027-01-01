@@ -54,7 +54,8 @@ pub(super) fn index(
           WHEN 'context_usage' THEN 'context_usage' WHEN 'config_options' THEN 'config_options'
           WHEN 'error' THEN 'error'
           WHEN 'update' THEN CASE json_extract(frame,'$.frame.event.update.sessionUpdate')
-            WHEN 'available_commands_update' THEN 'available_commands' END END END
+            WHEN 'available_commands_update' THEN 'available_commands'
+            WHEN 'cowboy_worker_task_report' THEN 'worker_tasks' END END END
         FROM transcript_events WHERE session=?1 AND epoch=?2 AND seq=?3",
         (session,worker,seq,now))?;
     activity::index(tx, session, worker, seq)?;
@@ -74,7 +75,7 @@ pub(super) fn advance(
 
 // The Machine cmid may be a digest. Only native turn evidence can name
 // the accepted operation. Never label an assistant or tool frame.
-fn prompt(
+pub(super) fn prompt(
     tx: &Transaction<'_>,
     session: &str,
     epoch: &str,
@@ -159,6 +160,8 @@ pub(super) fn transcript_page(
                     super::widgets::frame(tx, &q.session, id, position, r.get(2)?)?,
                     None,
                 )
+            } else if let Some(id) = r.get_ref(1)?.as_str()?.strip_prefix("call:") {
+                (super::calls::anchor(tx, &q.session, id)?, None)
             } else {
                 let meta: Option<String> = tx
                     .query_row(
@@ -786,7 +789,7 @@ impl Joined {
         Router::new()
             .route(
                 "/v1/transcript/search",
-                post(move |id, slot, body| search.search(id, slot, body)),
+                post(move |headers, id, slot, body| search.search(headers, id, slot, body)),
             )
             .route(
                 "/v1/transcript/follow",

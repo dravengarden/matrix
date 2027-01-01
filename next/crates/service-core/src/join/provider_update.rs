@@ -28,6 +28,16 @@ fn newer(current: &str, target: &str) -> bool {
     matches!((parts(current),parts(target)),(Some(a),Some(b)) if a<b)
 }
 
+/// One stored wish for the installed release.
+struct Wanted {
+    epoch: u64,
+    op: String,
+    by: Vec<u8>,
+    source: String,
+    target: String,
+    started: bool,
+}
+
 impl Joined {
     pub(super) fn update_plan(
         &self,
@@ -123,7 +133,7 @@ impl Joined {
                 ),
             )?;
             if immediate {
-                self.begin_update(tx, s, &state, &plan, &q.operation, &by)?;
+                self.begin_update(tx, s, &state, &plan, (&q.operation, &by), false)?;
             }
             Ok(())
         })
@@ -135,8 +145,8 @@ impl Joined {
         s: &str,
         state: &Value,
         plan: &UpdatePlan,
-        op: &str,
-        caller: &[u8],
+        (op, caller): (&str, &[u8]),
+        automatic: bool,
     ) -> Result<()> {
         let cursor = &state["cursor"];
         self.check_rest(tx, s, cursor)?;
@@ -149,6 +159,15 @@ impl Joined {
             (s, plan.epoch, op, caller),
         )?;
         tx.execute("INSERT INTO service_rest VALUES(?,?)", (s, plan.epoch))?;
+        self.runtime.lock().unwrap().updating.insert(
+            s.into(),
+            Updating {
+                source: plan.current.clone(),
+                target: plan.version.clone(),
+                automatic,
+                since: (self.now)(),
+            },
+        );
         Ok(())
     }
 
@@ -162,49 +181,70 @@ impl Joined {
                 .collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         for (s, epoch, op, by, source, target, started) in rows {
-            if !self.owns(&s)? {
-                continue;
-            }
-            let current = self
-                .installed_update
-                .as_ref()
-                .is_some_and(|(_, digest)| digest == &target);
-            if started && current {
-                continue;
-            }
-            let reg = self.registration(&s)?;
-            let (rev, state) = self.latest(&s)?;
-            let open = matches!((self.gate)(&s), StartGate::Open);
-            if current
-                && (state["cursor"]["phase"] == "running" || state["cursor"]["phase"] == "writing")
-            {
-                continue;
-            }
-            let changed=self.db.write_with(|tx|{
-                if !tx.query_row("SELECT EXISTS(SELECT 1 FROM service_provider_updates WHERE session=? AND operation=? AND started=?)",
-                   (&s,&op,started),|r|r.get::<_,bool>(0))? {return Ok(false)}
-                if !started && current && reg.owner==serde_json::from_slice::<Principal>(&by)?
-                    && let Some(plan)=self.update_plan(tx,&s,&reg)?
-                    && plan.scheduled && plan.epoch==epoch && plan.source==source {
-                    if !open || state["cursor"]["phase"]!="ready" || state["cursor"]["queue"]!=json!([])
-                        || Self::check_revision(tx,&s,rev).is_err() || self.check_rest(tx,&s,&state["cursor"]).is_err(){
-                        return Ok(false)
-                    }
-                    self.begin_update(tx,&s,&state,&plan,&op,&by)?;
-                    tx.execute("UPDATE service_provider_updates SET started=1 WHERE session=?",[&s])?;
-                }else{
-                    if started && tx.execute("DELETE FROM service_reloads WHERE session=? AND operation=?",(&s,&op))?==1{
-                        tx.execute("DELETE FROM service_rest WHERE session=? AND epoch=?",(&s,epoch))?;
-                    }
-                    tx.execute("DELETE FROM service_provider_updates WHERE session=?",[&s])?;
-                }
-                Ok(true)
-            })?;
-            if changed {
+            let wish = Wanted {
+                epoch,
+                op,
+                by,
+                source,
+                target,
+                started,
+            };
+            let done = self.update_ready(&s, &wish);
+            if self.apart(&s, "update", done) == Some(true) {
                 self.changed(&s);
             }
         }
         Ok(())
+    }
+
+    fn update_ready(&self, s: &str, wish: &Wanted) -> Result<bool> {
+        let Wanted {
+            epoch,
+            op,
+            by,
+            source,
+            target,
+            started,
+        } = wish;
+        let (epoch, started) = (*epoch, *started);
+        if !self.owns(s)? {
+            return Ok(false);
+        }
+        let current = self
+            .installed_update
+            .as_ref()
+            .is_some_and(|(_, digest)| digest == target);
+        if started && current {
+            return Ok(false);
+        }
+        let reg = self.registration(s)?;
+        let (rev, state) = self.latest(s)?;
+        let open = matches!((self.gate)(s), StartGate::Open);
+        if current
+            && (state["cursor"]["phase"] == "running" || state["cursor"]["phase"] == "writing")
+        {
+            return Ok(false);
+        }
+        self.db.write_with(|tx|{
+                if !tx.query_row("SELECT EXISTS(SELECT 1 FROM service_provider_updates WHERE session=? AND operation=? AND started=?)",
+                   (s,op,started),|r|r.get::<_,bool>(0))? {return Ok(false)}
+                if !started && current && reg.owner==serde_json::from_slice::<Principal>(by)?
+                    && let Some(plan)=self.update_plan(tx,s,&reg)?
+                    && plan.scheduled && plan.epoch==epoch && plan.source==*source {
+                    if !open || state["cursor"]["phase"]!="ready" || state["cursor"]["queue"]!=json!([])
+                        || Self::check_revision(tx,s,rev).is_err() || self.check_rest(tx,s,&state["cursor"]).is_err(){
+                        return Ok(false)
+                    }
+                    self.begin_update(tx,s,&state,&plan,(op,by),true)?;
+                    tx.execute("UPDATE service_provider_updates SET started=1 WHERE session=?",[s])?;
+                }else{
+                    if started && tx.execute("DELETE FROM service_reloads WHERE session=? AND operation=?",(s,op))?==1{
+                        tx.execute("DELETE FROM service_rest WHERE session=? AND epoch=?",(s,epoch))?;
+                    }
+                    tx.execute("DELETE FROM service_provider_updates WHERE session=?",[s])?;
+                }
+                Ok(true)
+            })
     }
 
     pub(super) fn guard_update(&self, tx: &Transaction<'_>, s: &str, id: &str) -> Result<()> {

@@ -258,6 +258,9 @@ export function queuedEnd(summary: T_Summary): boolean {
 }
 
 export function status(summary: T_Summary): string {
+  // The old worker of a release switch ends on purpose.
+  if (summary.updating !== undefined) return "starting";
+  if (summary.broken === "failed_start") return "crashed";
   switch (summary.start.tag) {
     case "refused":
     case "unknown":
@@ -269,6 +272,7 @@ export function status(summary: T_Summary): string {
     case "ready":
       if (summary.activity === "busy" || (summary.activity === "stopping" && !queuedEnd(summary))) return "busy";
       if (summary.activity === "starting") return "starting";
+      if (summary.broken === "interrupted") return "interrupted";
       return summary.worker?.state === "ended" ? "exited" : "running";
   }
 }

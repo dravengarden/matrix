@@ -2,7 +2,10 @@
 import hashlib
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from threading import Event
@@ -46,29 +49,54 @@ class Native(unittest.TestCase):
             self.assertEqual(len(set(kept)), 1)
             self.assertNotIn(kept[0], ["/private", "/other"])
 
-    def test_scratch_ends_with_its_run(self):
+    @contextmanager
+    def ram(self, free=2**40, **change):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, TMPDIR="/disk"), \
-                patch.object(native, "PLAIN", False), \
+                patch.multiple(native, **{"PLAIN": False, **change}), \
                 patch.object(native.shutil, "disk_usage") as usage:
-            usage.return_value.free = 2**40
-            root = Path(tmp) / "ram"
-            (root / "0").mkdir(parents=True)  # no such process
-            (root / str(os.getppid())).mkdir()
+            usage.return_value.free = free
+            yield Path(tmp) / "ram"
+            self.assertEqual(os.environ["TMPDIR"], "/disk")
+
+    def test_scratch_ends_with_its_run(self):
+        with self.ram() as root:
             with self.assertRaises(SystemExit), native.scratch(root) as kind:
                 if kind != "ram":
                     self.skipTest("too little memory")
-                own = Path(os.environ["TMPDIR"])
-                self.assertTrue(own.is_dir())
+                self.assertEqual([str(p) for p in root.iterdir()], [os.environ["TMPDIR"]])
                 raise SystemExit(1)
-            self.assertEqual(os.environ["TMPDIR"], "/disk")
-            self.assertEqual([p.name for p in root.iterdir()], [str(os.getppid())])
-            for change in [dict(PLAIN=True), None]:
-                usage.return_value.free = 2**40 if change else 2**30
-                with patch.multiple(native, **(change or {"PLAIN": False})), native.scratch(root) as kind:
-                    self.assertEqual((kind, os.environ["TMPDIR"]), ("disk", "/disk"))
-            usage.return_value.free = 2**30
-            with self.assertRaisesRegex(OSError, "of the check"), native.scratch(root):
-                raise OSError("of the check")
+            self.assertEqual(list(root.iterdir()), [])
+        with self.ram(free=2**30) as root, self.assertRaisesRegex(OSError, "of the check"), native.scratch(root):
+            raise OSError("of the check")
+
+    def test_scratch_gives_memory_back_first(self):
+        # A killed run keeps its directory. What decides against RAM comes later.
+        for free, plain, kind in [(2**40, True, "disk"), (2**30, False, "disk"), (2**40, False, "ram")]:
+            with self.subTest(free=free, plain=plain), self.ram(free, PLAIN=plain) as root:
+                (root / "killed/ledger").mkdir(parents=True)
+                (root / str(os.getpid())).mkdir()  # a number says nothing
+                with native.scratch(root) as got:
+                    if kind == "ram" and got != kind:
+                        self.skipTest("too little memory")
+                    self.assertEqual(got, kind)
+                    self.assertEqual(len(list(root.iterdir())), got == "ram")
+
+    def test_scratch_of_a_live_run_survives_any_pid_namespace(self):
+        other = ("import sys; sys.path.insert(0, 'tools'); import native; from pathlib import Path\n"
+                 "with native.scratch(Path(sys.argv[1])) as kind: print(kind)")
+        hidden = ["unshare", "--user", "--map-root-user", "--pid", "--fork", "--mount-proc"]
+        if subprocess.run([*hidden, "true"], capture_output=True).returncode:
+            hidden = []  # then at least another process
+        with self.ram() as root, native.scratch(root) as kind:
+            if kind != "ram":
+                self.skipTest("too little memory")
+            own = Path(os.environ["TMPDIR"])
+            (own / "ledger").touch()
+            said = subprocess.run([*hidden, sys.executable, "-B", "-c", other, root], check=True,
+                                  capture_output=True, text=True)
+            self.assertIn(said.stdout, ("ram\n", "disk\n"))
+            self.assertTrue((own / "ledger").exists())
+            self.assertEqual(list(root.iterdir()), [own])
 
     def test_mirror_ignores_checkout_times_but_never_changed_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -115,11 +143,18 @@ class Native(unittest.TestCase):
                 native.shared("HEAD", root)
             self.assertEqual(result.exception.code, 0)
             self.assertTrue((root / "complete").exists())
+            if home := native.account_registry():
+                args = child.call_args.args[0]
+                self.assertEqual(args[args.index("CARGO_HOME") - 1:][:3], ["--setenv", "CARGO_HOME", home])
             import fcntl
             with (root / "lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                with self.assertRaises(BlockingIOError):
-                    native.shared("HEAD", root)
+                # The caller goes on in its own target, so with its own registry.
+                with patch.dict(os.environ, CARGO_HOME="/private"), \
+                        patch.object(native.os, "access", return_value=True):
+                    with self.assertRaises(BlockingIOError):
+                        native.shared("HEAD", root)
+                    self.assertEqual(os.environ["CARGO_HOME"], "/private")
             self.assertTrue((root / "complete").exists())
             (target / "artifact").write_bytes(b"over budget")
             native.trim(target, 0)

@@ -1,43 +1,12 @@
 --- a/plugins/codex-deepseek/provider.json
 +++ b/plugins/codex-deepseek/provider.json
-@@ -57,11 +57,11 @@
-   "configuration_presets": [
-     {
--      "id": "deepseek-flash-max",
--      "name": "Flash · Max",
--      "detail": "DeepSeek-V4.1-Flash · Max reasoning",
-+      "id": "deepseek-flash-low",
-+      "name": "Flash · Low",
-+      "detail": "DeepSeek-V4.1-Flash · Low reasoning",
-       "is_default": true,
-       "values": {
-         "model": "deepseek-flash",
--        "reasoning_effort": "max"
-+        "reasoning_effort": "low"
-       }
-     }
-@@ -122,5 +122,5 @@
-         "deepseek_cache_protection": false,
-         "collaboration_mode": "default",
--        "reasoning_effort": "max"
-+        "reasoning_effort": "low"
-       },
-       "error_rules": []
-@@ -132,5 +132,5 @@
-       "model_provider=\"deepseek-local\"",
-       "-c",
--      "model_reasoning_effort=\"max\"",
-+      "model_reasoning_effort=\"low\"",
-       "-c",
-       {
 @@ -147,7 +147,7 @@
        "web_search=\"disabled\"",
        "-c",
 -      "approval_policy=\"never\"",
--      "-c",
--      "sandbox_mode=\"danger-full-access\"",
 +      "approval_policy=\"on-request\"",
-+      "-c",
+       "-c",
+-      "sandbox_mode=\"danger-full-access\"",
 +      "sandbox_mode=\"read-only\"",
        "-c",
        "model_context_window=680000",

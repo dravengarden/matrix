@@ -673,6 +673,41 @@ fn moved_account_config() -> Result<()> {
         Ok(Config::read(&path).is_ok())
     };
     assert_eq!(accepted(&cfg)?, cfg!(feature = "claude-open"));
+    let mut pair = cfg.clone();
+    pair["account"]["fresh_subscription"] = json!(true);
+    let mut other = pair["account"].clone();
+    other["provider_account_id"] = json!(accounts::SECOND);
+    pair["accounts"] = json!({"other":other});
+    pair["machine_browsers"] = json!({"fixture":"fixture","other":"fixture"});
+    for switch in ["settings_providers", "settings_login", "session_login"] {
+        pair[switch] = json!(true);
+    }
+    assert_eq!(
+        accepted(&pair)?,
+        cfg!(feature = "claude-open"),
+        "two fresh accounts"
+    );
+    for (path, value) in [
+        ("/accounts/other/provider_account_id", json!(UUID)),
+        ("/machine_browsers/other", json!("code")),
+        ("/session_login", json!(false)),
+        ("/account/admitted", json!(true)),
+    ] {
+        let mut bad = pair.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(!accepted(&bad)?, "{path}");
+    }
+    pair["account"]["admitted"] = json!(true);
+    pair["account"]["approved_generation"] = json!(1);
+    assert_eq!(accepted(&pair)?, cfg!(feature = "claude-open"));
+    pair["account"]["claude_handover"] = json!(1);
+    assert!(!accepted(&pair)?, "mixed ownership");
+    pair["account"]
+        .as_object_mut()
+        .unwrap()
+        .remove("claude_handover");
+    pair["execution"]["worker_service"] = json!(format!("svc-{}", "b".repeat(32)));
+    assert!(!accepted(&pair)?, "borrowed worker");
     let mut open = cfg.clone();
     open["account"]["admitted"] = json!(true);
     assert!(!accepted(&open)?, "pre-lock open settings");
