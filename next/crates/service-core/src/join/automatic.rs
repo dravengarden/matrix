@@ -1,8 +1,49 @@
 //! The Reload dialog opts one session into future compatible releases.
 //! Reserve the Machine/release pair before ending a worker. A missing proof
 //! of successful restart blocks another unattended attempt for a full day.
+//! As in the old service, the everyday file may also name every session that
+//! had no event for a while (`plugins.auto_update_idle_sessions`).
 use super::*;
+use matrix_config::schema as keys;
 use rusqlite::{OptionalExtension, Transaction};
+
+/// The quiet times, in milliseconds, in which everyone is moved to a release.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Quiet {
+    after: u64,
+    /// Nobody uses it any more. Its next start takes the release anyway.
+    limit: u64,
+}
+
+impl Quiet {
+    /// What the provider still remembers is worth more than a new release.
+    fn read(config: &matrix_config::Config, provider: &str) -> Option<Self> {
+        let warm = match provider {
+            "codex" => 240,
+            _ => 60,
+        } * 60_000;
+        let ms = |key: &matrix_config::Key<std::time::Duration>| {
+            u64::try_from(config.get(key).as_millis()).unwrap_or(u64::MAX)
+        };
+        config
+            .get(&keys::PLUGIN_AUTO_UPDATE_IDLE_SESSIONS)
+            .then(|| {
+                let after = ms(&keys::PLUGIN_AUTO_UPDATE_IDLE_AFTER).max(warm);
+                let limit = ms(&keys::PLUGIN_AUTO_UPDATE_IDLE_LIMIT).max(after);
+                Self { after, limit }
+            })
+    }
+
+    /// Not a call's own session: it ends after its one answer.
+    fn names(self, tx: &Transaction<'_>, s: &str, now: u64) -> Result<bool> {
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_activity WHERE session=?1 AND changed<=?2 AND changed>?3)
+             AND NOT EXISTS(SELECT 1 FROM agent_calls WHERE child=?1)",
+            (s, now.saturating_sub(self.after), now.saturating_sub(self.limit)),
+            |r| r.get(0),
+        )?)
+    }
+}
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
@@ -71,6 +112,29 @@ impl Joined {
         })
     }
 
+    /// An own choice does not wait. Otherwise the everyday file decides.
+    fn wants_auto(
+        &self,
+        tx: &Transaction<'_>,
+        s: &str,
+        reg: &Registration,
+        now: u64,
+    ) -> Result<Option<AutoPolicy>> {
+        let Some(policy) = self.auto_policy(tx, s, reg)? else {
+            return Ok(None);
+        };
+        let quiet = Quiet::read(&self.everyday.current(), &reg.provider);
+        let wanted = policy.enabled
+            || match quiet {
+                Some(quiet) => {
+                    !machine::view(tx, s)?.is_some_and(|v| v.binding.launch.system)
+                        && quiet.names(tx, s, now)?
+                }
+                None => false,
+            };
+        Ok(wanted.then_some(policy))
+    }
+
     pub(super) fn auto_ready(&self) -> Result<()> {
         let (Some(machine), Some((_, target))) = (&self.auto_machine, &self.installed_update)
         else {
@@ -95,21 +159,25 @@ impl Joined {
             }
             return Ok(());
         }
+        let everyone = self
+            .everyday
+            .current()
+            .get(&keys::PLUGIN_AUTO_UPDATE_IDLE_SESSIONS);
         let sessions=self.db.read_with(|tx|{
-            let mut q=tx.prepare("SELECT p.session FROM service_auto_policy p JOIN service_runs r USING(session)
-              WHERE enabled=1 AND r.exited=0 AND r.worker IS NOT NULL
-              AND NOT EXISTS(SELECT 1 FROM service_provider_updates u WHERE u.session=p.session) ORDER BY p.session")?;
-            Ok(q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
+            let mut q=tx.prepare("SELECT r.session FROM service_runs r LEFT JOIN service_auto_policy p USING(session)
+              WHERE (?1 OR p.enabled=1) AND r.exited=0 AND r.worker IS NOT NULL
+              AND NOT EXISTS(SELECT 1 FROM service_provider_updates u WHERE u.session=r.session) ORDER BY r.session")?;
+            Ok(q.query_map([everyone],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         for s in sessions {
             if !self.owns(&s)? || !matches!((self.gate)(&s), StartGate::Open) || self.blocked(&s)? {
                 continue;
             }
             let reg = self.registration(&s)?;
-            if !self
-                .db
-                .read_with(|tx| Ok(self.update_plan(tx, &s, &reg)?.is_some()))?
-            {
+            if !self.db.read_with(|tx| {
+                Ok(self.wants_auto(tx, &s, &reg, now)?.is_some()
+                    && self.update_plan(tx, &s, &reg)?.is_some())
+            })? {
                 continue;
             }
             let (rev, state) = self.latest(&s)?;
@@ -117,7 +185,7 @@ impl Joined {
                 continue;
             }
             let started=self.db.write_with(|tx|{
-                let Some(policy)=self.auto_policy(tx,&s,&reg)?.filter(|p|p.enabled) else{return Ok(false)};
+                let Some(policy)=self.wants_auto(tx,&s,&reg,now)? else{return Ok(false)};
                 let Some(plan)=self.update_plan(tx,&s,&reg)?.filter(|p|!p.scheduled) else{return Ok(false)};
                 if Self::check_revision(tx,&s,rev).is_err() || self.check_rest(tx,&s,&state["cursor"]).is_err(){return Ok(false)}
                 let op=format!("auto-{}-{}-{now}",plan.epoch,policy.revision);
