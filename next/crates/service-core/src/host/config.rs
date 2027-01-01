@@ -101,6 +101,9 @@ pub struct Config {
     pub(super) memory_home: Option<String>,
     /// Ask the memory backend from this host. It goes before a home Machine.
     pub(super) memory_backend: Option<super::machine::memory::Backend>,
+    /// The owner's memory switches by provider, until the owner chooses.
+    #[serde(default)]
+    memory_defaults: BTreeMap<String, crate::join::memory::Standing>,
     #[serde(default)]
     pub(super) mute: bool,
     /// Folders and the order of the session list.
@@ -408,6 +411,13 @@ fn service_id(text: &str) -> bool {
 }
 
 impl Config {
+    pub(super) fn memory_defaults(&self) -> crate::join::memory::Defaults {
+        crate::join::memory::Defaults {
+            owner: self.signin.owner.clone(),
+            providers: self.memory_defaults.clone(),
+        }
+    }
+
     pub(super) fn offers(&self) -> crate::join::manage::Offers {
         crate::join::manage::Offers {
             info: self.session_info,
@@ -589,6 +599,13 @@ impl Config {
                         (None, None) => false,
                     }),
             "memory needs tools and either a configured home Machine or a backend on this host"
+        );
+        ensure!(
+            cfg.memory_defaults.is_empty()
+                || cfg.session_memory
+                    && (cfg.memory_defaults.keys())
+                        .all(|p| matches!(p.as_str(), "codex" | "antigravity")),
+            "memory defaults need memory and a provider that has it"
         );
         for (id, token) in &cfg.machines {
             ensure!(

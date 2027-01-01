@@ -417,8 +417,10 @@ async fn memory_backend_on_this_host_needs_no_home_machine() -> Result<()> {
         ..
     } = worker(
         root.path(),
-        json!({"memory_tools":true,"memory_recall":true}),
+        // No choice of the person: the operator's values count.
+        json!({}),
         |v| {
+            v["memory_defaults"] = json!({"codex":{"tools":true,"recall":true}});
             // The backend goes before a home Machine, which would answer 503.
             v["memory_home"] = json!("fixture");
             v["memory_backend"] =

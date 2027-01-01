@@ -103,10 +103,10 @@ pub(super) fn narrow(
 }
 
 fn policy(
+    root: &Joined,
     tx: &Transaction<'_>,
     owner: &str,
     q: ToolRead,
-    tiers: bool,
     memory: bool,
     recent: bool,
 ) -> Result<SessionPolicy> {
@@ -121,7 +121,7 @@ fn policy(
             && !manage::resting(tx, session)?,
         "session unavailable"
     );
-    let base = agent_defaults::read(tx, owner, &reg.provider)?;
+    let base = root.agent_defaults(tx, owner, &reg.provider)?;
     let mut row = stored(tx, session)?.unwrap_or_else(|| SessionPolicy {
         session: session.clone(),
         provider: reg.provider.clone(),
@@ -167,7 +167,7 @@ fn policy(
             "unsupported override"
         );
     }
-    call_presets::validate(&row, &next, tiers, recent)?;
+    call_presets::validate(&row, &next, root.session_tiers, recent)?;
     validate_change(&row, &next, &base, memory, recent)?;
     next.revision += 1;
     tx.execute("INSERT INTO service_session_tools VALUES(?,?) ON CONFLICT(session) DO UPDATE SET policy=excluded.policy",
@@ -196,14 +196,13 @@ impl Joined {
                         if q.change.is_some() {
                             auth.browser_edit(&headers, &subject, |recent| {
                                 root.db.write_with(|tx| {
-                                    policy(tx, &subject, q, root.session_tiers, memory, recent())
+                                    policy(&root, tx, &subject, q, memory, recent())
                                 })
                             })
                             .map_err(|_| anyhow::anyhow!("session authentication"))?
                         } else {
-                            root.db.read_with(|tx| {
-                                policy(tx, &subject, q, root.session_tiers, memory, false)
-                            })
+                            root.db
+                                .read_with(|tx| policy(&root, tx, &subject, q, memory, false))
                         }
                     })
                     .await

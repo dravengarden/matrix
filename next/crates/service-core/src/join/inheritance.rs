@@ -47,8 +47,8 @@ impl Joined {
             {
                 // Defaults follow the provider. Keep the source's denials even
                 // if the destination provider has a more permissive default.
-                let base = agent_defaults::read(tx, owner, &source.provider)?;
-                let dest = agent_defaults::read(tx, owner, provider)?;
+                let base = self.agent_defaults(tx, owner, &source.provider)?;
+                let dest = self.agent_defaults(tx, owner, provider)?;
                 if from.memory_tools.or(base.memory_tools) != Some(true)
                     && dest.memory_tools == Some(true)
                 {

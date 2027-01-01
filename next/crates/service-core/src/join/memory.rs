@@ -8,18 +8,58 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+/// What the operator set for the owner's sessions of a provider. It counts
+/// only until the owner chooses in the page, and is never stored as a choice.
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Standing {
+    tools: bool,
+    recall: bool,
+}
+
+/// The backend keeps the memory of this one person. Another person here gets
+/// none until the identity names the person.
+#[derive(Clone, Default)]
+pub(crate) struct Defaults {
+    pub owner: String,
+    pub providers: std::collections::BTreeMap<String, Standing>,
+}
+
+impl Defaults {
+    pub(crate) fn read(
+        &self,
+        tx: &Transaction<'_>,
+        owner: &str,
+        provider: &str,
+    ) -> Result<crate::preferences::AgentPolicy> {
+        Ok(self.fill(owner, agent_defaults::read(tx, owner, provider)?))
+    }
+
+    pub(super) fn fill(
+        &self,
+        owner: &str,
+        mut row: crate::preferences::AgentPolicy,
+    ) -> crate::preferences::AgentPolicy {
+        if owner == self.owner
+            && let Some(standing) = self.providers.get(&row.provider)
+        {
+            row.memory_tools = row.memory_tools.or(Some(standing.tools));
+            row.memory_recall = row.memory_recall.or(Some(standing.recall));
+        }
+        row
+    }
+}
+
 pub(crate) struct Memory {
-    /// The backend keeps the memory of this one person. Another person here
-    /// gets none until the identity names the person.
-    owner: String,
+    defaults: Defaults,
     pub installed: AtomicBool,
     failures: Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl Memory {
-    pub(crate) fn of(owner: String) -> Self {
+    pub(crate) fn of(defaults: Defaults) -> Self {
         Self {
-            owner,
+            defaults,
             installed: AtomicBool::default(),
             failures: Mutex::default(),
         }
@@ -27,6 +67,19 @@ impl Memory {
 }
 
 impl Joined {
+    /// The person's defaults as they count, with the operator's for memory.
+    pub(super) fn agent_defaults(
+        &self,
+        tx: &Transaction<'_>,
+        owner: &str,
+        provider: &str,
+    ) -> Result<crate::preferences::AgentPolicy> {
+        match &self.memory {
+            Some(memory) => memory.defaults.read(tx, owner, provider),
+            None => agent_defaults::read(tx, owner, provider),
+        }
+    }
+
     pub(super) fn switches(
         &self,
         tx: &Transaction<'_>,
@@ -36,7 +89,10 @@ impl Joined {
         let Principal::Person(owner) = &reg.owner else {
             return Ok(None);
         };
-        if self.memory.as_ref().is_none_or(|m| m.owner != *owner)
+        if self
+            .memory
+            .as_ref()
+            .is_none_or(|m| m.defaults.owner != *owner)
             || reg.project().is_none()
             || !matches!(reg.provider.as_str(), "codex" | "antigravity")
             || reg.account().unwrap_or(&self.original) != self.scope
@@ -44,7 +100,7 @@ impl Joined {
         {
             return Ok(None);
         }
-        let base = agent_defaults::read(tx, owner, &reg.provider)?;
+        let base = self.agent_defaults(tx, owner, &reg.provider)?;
         let rules = session_tools::stored(tx, s)?.and_then(|r| r.rules);
         let memory_tools = rules
             .as_ref()
@@ -203,5 +259,53 @@ impl Joined {
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_defaults::{Refused, change, install};
+
+    #[test]
+    fn standing_values_end_with_the_owners_choice() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        install(&tx)?;
+        let on = Standing {
+            tools: true,
+            recall: true,
+        };
+        let all = Defaults {
+            owner: "owner".into(),
+            providers: [("codex".to_owned(), on)].into(),
+        };
+        let both = |row: &crate::preferences::AgentPolicy| (row.memory_tools, row.memory_recall);
+        let save = |row, recent| change(&tx, &all, "owner", row, 2, &["codex"], recent);
+        // Only for the owner and the provider that is named.
+        let row = all.read(&tx, "owner", "codex")?;
+        assert_eq!(both(&row), (Some(true), Some(true)));
+        assert_eq!(both(&all.read(&tx, "other", "codex")?), (None, None));
+        assert_eq!(both(&all.read(&tx, "owner", "antigravity")?), (None, None));
+        // Saving what already counts asks for nothing. Off is kept.
+        let mut row = save(row, false)?.unwrap();
+        row.memory_tools = Some(false);
+        row.memory_recall = Some(false);
+        let row = save(row, false)?.unwrap();
+        assert_eq!(
+            both(&all.read(&tx, "owner", "codex")?),
+            (Some(false), Some(false))
+        );
+        // Back on needs the fresh sign-in, as a switch and as a reset.
+        let mut again = row.clone();
+        again.memory_recall = Some(true);
+        assert!(save(again, false)? == Err(Refused::Recent));
+        let mut reset = row;
+        reset.memory_tools = None;
+        reset.memory_recall = None;
+        assert!(save(reset.clone(), false)? == Err(Refused::Recent));
+        let row = save(reset, true)?.unwrap();
+        assert_eq!(both(&row), (Some(true), Some(true)));
+        Ok(())
     }
 }

@@ -338,8 +338,17 @@ missing or wrong binding, mean no memory there. They never stop the service.
 
 Only sessions of `signin.owner` in a project have memory, including those a
 session delegates. Called reviews and tasks and automations have none. The
-session's Machine also needs the signed `zion` plugin, and the person switches
-on Memory tools and Automatic recall for each agent.
+session's Machine also needs the signed `zion` plugin. Memory tools and Automatic
+recall are off until the person switches them on for an agent, or the operator
+sets what counts until then, for the owner only:
+
+```json
+"memory_defaults": { "codex": { "tools": true, "recall": true } }
+```
+
+A choice in the page goes before it and is kept. Switching on again in the page
+still needs a recent sign-in, also with Reset. Without the setting only the
+person's own choices count.
 
 An unavailable Zion holds a turn for at most five seconds, then later turns
 skip it for thirty. The journal has one `memory:` line for each change of the

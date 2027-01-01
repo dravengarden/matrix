@@ -617,6 +617,7 @@ fn choices(
     let routing = cfg.review_routing;
     let agent_profiles = cfg.agent_profiles && !db.needs_review();
     let agent_settings = agents::settings(cfg, routes);
+    let standing = cfg.memory_defaults();
     let live = cfg.everyday.clone();
     if cfg.tools_enabled() {
         list["session_tools"] = json!(true);
@@ -943,7 +944,7 @@ fn choices(
                     }
                     list["settings_agents"] = json!(true);
                     list["agent_catalog"] = settings
-                        .catalog(&live, &db, &subject)
+                        .catalog(&live, &standing, &db, &subject)
                         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
                 }
                 Ok(Json(list))
@@ -1183,7 +1184,7 @@ pub(super) fn connect(
         }
         if cfg.session_memory {
             service.memory = Some(Arc::new(crate::join::memory::Memory::of(
-                cfg.signin.owner.clone(),
+                cfg.memory_defaults(),
             )));
         }
         if cfg.settings_automations && cfg.access_modes && provider == "codex" {
