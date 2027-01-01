@@ -1,3 +1,4 @@
+import { uiSize } from "../ui/tokens/designTokens";
 import { compactModelDisplayLabel } from "../modelPresentation";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Check, ContentCopy, ExpandLess, ExpandMore, Refresh } from "@mui/icons-material";
@@ -206,8 +207,8 @@ function UsageLogRow({
     >
       <Box
         sx={{
-          width: 8,
-          height: 8,
+          width: uiSize(8),
+          height: uiSize(8),
           mt: 0.65,
           borderRadius: "50%",
           bgcolor: SEVERITY_ACCENT[entry.severity],
@@ -231,7 +232,7 @@ function UsageLogRow({
                 <Typography variant="body2" fontWeight={700} noWrap>
                   {entry.title}
                 </Typography>
-                <Chip label={entry.state} size="small" sx={{ height: 19, fontSize: "0.62rem" }} />
+                <Chip label={entry.state} size="small" sx={{ height: uiSize(19), fontSize: "0.62rem" }} />
               </Stack>
               <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
                 {time(entry.occurred_at_ms)}

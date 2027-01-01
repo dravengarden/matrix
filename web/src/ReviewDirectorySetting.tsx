@@ -1,3 +1,4 @@
+import { uiSize } from "./ui/tokens/designTokens";
 import { useState } from "react";
 import { Alert, Button, ListItemButton, ListItemText, Stack, Typography } from "@mui/material";
 import { ArrowBack, ChevronRight, FolderOpenOutlined } from "@mui/icons-material";
@@ -77,7 +78,7 @@ export function ReviewDirectorySetting({
           <ListItemButton
             data-edit-review-directory
             onClick={() => edit(true)}
-            sx={{ borderRadius: 1.5, px: 1.25, py: 0.5, minHeight: 48, gap: 1 }}
+            sx={{ borderRadius: 1.5, px: 1.25, py: 0.5, minHeight: uiSize(48), "@media (pointer: coarse)": { minHeight: 48 }, gap: 1 }}
           >
             <FolderOpenOutlined fontSize="small" color="primary" />
             <ListItemText

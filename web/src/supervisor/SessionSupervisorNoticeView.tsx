@@ -1,3 +1,4 @@
+import { uiSize } from "../ui/tokens/designTokens";
 import VisibilityRounded from "@mui/icons-material/VisibilityRounded";
 import { Box, Chip, Stack, Typography } from "@mui/material";
 import { mobileComposerPanelHeaderMinHeight } from "../mobileComposerPrimitives";
@@ -76,7 +77,7 @@ export function SessionSupervisorNoticeView({
             size="small"
             variant="outlined"
             label={`${agent.name} (${agent.providerId})`}
-            sx={{ height: 20, "& .MuiChip-label": { px: 0.75, fontSize: "0.7rem" } }}
+            sx={{ height: uiSize(20), "& .MuiChip-label": { px: 0.75, fontSize: "0.7rem" } }}
           />
         ))}
         {agents.length > 4 && (

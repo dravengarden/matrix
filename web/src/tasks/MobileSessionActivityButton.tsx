@@ -3,6 +3,7 @@
 // no divider border, no oversized badge). Vanishes (0px) when a session has
 // neither branches nor background tasks.
 
+import { uiSize } from "../ui/tokens/designTokens";
 import { memo, useEffect, useState, useSyncExternalStore } from "react";
 import { Box, IconButton, Tooltip } from "@mui/material";
 import { LayersOutlined } from "@mui/icons-material";
@@ -83,8 +84,8 @@ export const MobileSessionActivityButton = memo(function MobileSessionActivityBu
                 position: "absolute",
                 top: 9,
                 right: 9,
-                width: 7,
-                height: 7,
+                width: uiSize(7),
+                height: uiSize(7),
                 borderRadius: "50%",
                 bgcolor: state.dotTone === "warning"
                   ? theme.palette.warning.main

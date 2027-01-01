@@ -1,3 +1,4 @@
+import { uiSize } from "../../ui/tokens/designTokens";
 import { KeyboardArrowDown } from "@mui/icons-material";
 import { Box, ButtonBase, Typography } from "@mui/material";
 import type { ReactNode } from "react";
@@ -68,8 +69,8 @@ export function ReviewContextButton({
           <Box
             aria-hidden
             sx={{
-              width: 6,
-              height: 6,
+              width: uiSize(6),
+              height: uiSize(6),
               flex: "0 0 auto",
               borderRadius: "50%",
               bgcolor: statusColor,

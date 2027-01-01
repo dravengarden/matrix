@@ -686,8 +686,8 @@ export const ItemView = memo(function ItemView({
         >
           <Box
             sx={(_theme) => ({
-              width: 22,
-              height: 22,
+              width: uiSize(22),
+              height: uiSize(22),
               borderRadius: "50%",
               display: "inline-flex",
               alignItems: "center",

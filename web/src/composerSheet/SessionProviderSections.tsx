@@ -1,3 +1,4 @@
+import { uiSize } from "../ui/tokens/designTokens";
 import { ExpandMore, Refresh } from "@mui/icons-material";
 import {
   Box,
@@ -368,7 +369,7 @@ export function SessionProviderUsage({
               value={row.remaining}
               aria-label={`${row.label} remaining`}
               sx={{
-                height: 5,
+                height: uiSize(5),
                 mb: 0.75,
                 borderRadius: 99,
                 bgcolor: "action.selected",

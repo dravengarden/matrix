@@ -172,8 +172,8 @@ export function LiveCacheWindowBox({
           <Box
             aria-hidden="true"
             sx={{
-              width: 7,
-              height: 7,
+              width: uiSize(7),
+              height: uiSize(7),
               borderRadius: "50%",
               bgcolor: toneDotColor(windowState.tone),
               flexShrink: 0,
@@ -199,7 +199,7 @@ export function LiveCacheWindowBox({
           value={windowState.progressPercent}
           aria-label="Prompt cache idle expiry window"
           sx={{
-            height: 6,
+            height: uiSize(6),
             borderRadius: 99,
             bgcolor: "action.selected",
             "& .MuiLinearProgress-bar": {

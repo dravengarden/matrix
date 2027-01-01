@@ -1,3 +1,4 @@
+import { uiSize } from "./ui/tokens/designTokens";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { useId, useState } from "react";
 import {
@@ -93,8 +94,8 @@ export function ReviewDirectoryPicker(
             aria-label={`${expanded ? "Collapse" : "Expand"} ${name}`}
             aria-expanded={expanded}
             sx={{
-              width: desktop ? 32 : 44,
-              height: desktop ? 40 : 48,
+              width: desktop ? uiSize(32) : 44,
+              height: desktop ? uiSize(40) : 48,
               flexShrink: 0,
             }}
             onClick={() =>

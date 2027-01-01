@@ -328,7 +328,7 @@ function SessionContextMeter({
             : "primary"}
           aria-label="session context usage"
           sx={{
-            height: 7,
+            height: uiSize(7),
             borderRadius: 99,
             bgcolor: "action.selected",
             "& .MuiLinearProgress-bar": { borderRadius: 99 },

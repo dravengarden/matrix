@@ -1,3 +1,4 @@
+import { uiSize } from "../ui/tokens/designTokens";
 import { toolOnlyTask } from "../backgroundWorkModel";
 // Mobile Background Tasks surface (390x844 iOS PWA):
 // 1-tap content-height Triage Peek -> same-host Reader + 1-tap bottom worker switcher.
@@ -44,7 +45,7 @@ function MobileWorkerSwitcherStrip({ tasks, selectedKey, onSelectSibling, onStep
           const tone = taskTone(task.group);
           return (
             <ButtonBase key={task.key} data-mobile-worker-pill={task.key} aria-current={active ? "true" : undefined} aria-label={`${task.title}: ${task.chip}`} onClick={(): void => onSelectSibling(task.key)} sx={(theme) => ({ flexShrink: 0, maxWidth: 136, height: 40, px: 1.25, gap: 0.6, borderRadius: 999, fontSize: "0.75rem", fontWeight: active ? 700 : 550, bgcolor: active ? cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.24 : 0.15) : "transparent", color: active ? "text.primary" : "text.secondary", border: 1, borderColor: active ? "primary.main" : "transparent" })}>
-              <Box component="span" sx={(theme) => ({ width: 6, height: 6, borderRadius: "50%", flexShrink: 0, bgcolor: taskToneColor(tone, theme) })} />
+              <Box component="span" sx={(theme) => ({ width: uiSize(6), height: uiSize(6), borderRadius: "50%", flexShrink: 0, bgcolor: taskToneColor(tone, theme) })} />
               <Typography variant="caption" noWrap sx={{ fontWeight: "inherit", fontSize: "inherit" }}>{taskPillLabel(task)}</Typography>
             </ButtonBase>
           );
@@ -135,8 +136,8 @@ function MobileActivitySegmentBar({
           <Box
             component="span"
             sx={(theme) => ({
-              width: 6,
-              height: 6,
+              width: uiSize(6),
+              height: uiSize(6),
               borderRadius: "50%",
               flexShrink: 0,
               bgcolor: attention === "warning" ? theme.palette.warning.main : attention === "error" ? theme.palette.error.main : theme.palette.primary.main,
@@ -286,7 +287,7 @@ export function MobileTasksSheet({ sessionId, background, onOpenTool }: { sessio
                   <>
                     {statusPills.length > 0 && (
                       <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
-                        {statusPills.map((pill) => <Chip key={pill} size="small" variant="outlined" label={pill} sx={{ height: 22, fontSize: "0.7rem" }} />)}
+                        {statusPills.map((pill) => <Chip key={pill} size="small" variant="outlined" label={pill} sx={{ height: uiSize(22), fontSize: "0.7rem" }} />)}
                       </Stack>
                     )}
                     <TaskRoster sessionId={sessionId} tasks={tasks} calls={calls} selectedKey={null} desktop={false} hideEnded={hideEnded} onToggleHideEnded={(): void => setHideEnded((value) => !value)} collapsedKeys={collapsedKeys} onToggleFold={(key): void => setCollapsedKeys((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next; })} onSelect={(key): void => {

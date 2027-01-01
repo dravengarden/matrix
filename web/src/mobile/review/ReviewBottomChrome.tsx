@@ -1,3 +1,4 @@
+import { uiSize } from "../../ui/tokens/designTokens";
 import {
   AccountTreeOutlined,
   ArrowBack,
@@ -265,9 +266,9 @@ function ReviewFileControlsToolbar(props: ReviewBottomChromeProps): React.JSX.El
               "& .MuiBadge-badge": {
                 top: 3,
                 right: 2,
-                minWidth: 7,
-                width: 7,
-                height: 7,
+                minWidth: uiSize(7),
+                width: uiSize(7),
+                height: uiSize(7),
               },
             }}
           >

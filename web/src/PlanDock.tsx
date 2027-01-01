@@ -1,3 +1,4 @@
+import { uiSize } from "./ui/tokens/designTokens";
 import { cssTint, tokenVar } from "./ui/themes/variables";
 import {
   COMPOSER_STACK_DISCLOSURE_TIMEOUT,
@@ -193,7 +194,7 @@ export const PlanDock = memo(function PlanDock({
         variant="determinate"
         value={pct}
         color={allDone ? "success" : "primary"}
-        sx={{ height: 4 }}
+        sx={{ height: uiSize(4) }}
       />
       <Collapse
         in={expanded}
