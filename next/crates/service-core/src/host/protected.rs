@@ -38,13 +38,25 @@ pub(super) fn imported<'a>(a: &Account, state: &'a ac::State) -> Option<&'a ac::
     })
 }
 
-/// Two services never use one account. Only the recorded and imported end of
-/// the first one opens the second, with the sign-in that came with it. A
-/// sign-in of its own cannot replace that record.
+pub(super) fn approval(a: &Account) -> String {
+    format!("fresh:{}:{}", a.uuid(), a.place.machine)
+}
+
+/// A new subscription never inherits an imported receipt, even after reconfiguration.
+pub(super) fn independent(a: &Account, state: &ac::State) -> bool {
+    a.fresh()
+        && state.owner == ac::Owner::New
+        && state.import_gate.is_none()
+        && state.imported.is_none()
+        && matches!(state.steps.as_slice(), [ac::Step::OwnLogin { approval: grant }] if grant == &approval(a))
+}
+
+/// Imported accounts still require the full handover and its original profile.
 pub(super) fn moved(a: &Account, state: &ac::State) -> bool {
     use ac::Step::*;
     !covers(&a.provider)
         || a.gateway_account()
+        || independent(a, state)
         || (state.import_gate == Some(ac::ImportGate::Open)
             && a.claude_handover == Some(state.handover)
             && matches!(
