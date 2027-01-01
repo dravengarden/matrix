@@ -20,4 +20,4 @@ sha2 = "0.10"
 getrandom = "0.4"
 machine-wire = { path = "../machine-wire" }
 account-authority = { path = "../account-authority" }
-tokio = { version = "1", features = ["time","rt"] }
+tokio = { version = "1", features = ["time","rt","sync"] }

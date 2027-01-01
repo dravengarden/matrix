@@ -20,6 +20,8 @@ struct Rig {
     lag: u64, // ms between a prompt and turn_started
     starts: Vec<Value>,
     slept: Vec<String>,
+    /// The Machine is slow to end a worker.
+    holds: bool,
     /// How the Machine answers the next notices and the next starts again.
     refuse: Vec<&'static str>,
     refuse_start: usize,
@@ -80,6 +82,7 @@ impl Rig {
             lag: 0,
             starts: vec![],
             slept: vec![],
+            holds: false,
             refuse: vec![],
             refuse_start: 0,
             refused: vec![],
@@ -224,16 +227,21 @@ impl Rig {
                     }
                     "hibernate_session" => {
                         let s = c["session_id"].as_str().unwrap().to_owned();
-                        let mut w = self.worker(&s)?;
-                        w["state"] = json!("exited");
-                        w["exit_detail"] = json!("hibernated");
-                        self.slept.push(s);
-                        send(&mut self.ws, json!({"type":"snapshot","worker":w})).await?;
+                        if !self.holds {
+                            self.asleep(s).await?;
+                        }
                     }
                     k => self.other.push(format!("{k} {c}")),
                 }
             }
         }
+    }
+    async fn asleep(&mut self, s: String) -> Result<()> {
+        let mut w = self.worker(&s)?;
+        w["state"] = json!("exited");
+        w["exit_detail"] = json!("hibernated");
+        self.slept.push(s);
+        send(&mut self.ws, json!({"type":"snapshot","worker":w})).await
     }
     async fn refusal(&mut self, s: &str, id: &str, reason: &str) -> Result<()> {
         send(&mut self.ws, json!({"type":"command_ack","command_id":id,"session_id":s,"accepted":false,"reason":reason})).await
