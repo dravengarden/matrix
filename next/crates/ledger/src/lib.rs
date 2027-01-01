@@ -12,6 +12,7 @@ pub enum BackupReader {
 }
 mod database;
 mod erase;
+mod follow;
 mod growth;
 mod hold;
 mod line;
@@ -32,7 +33,8 @@ use std::sync::{Arc, Mutex, RwLock, atomic::AtomicBool};
 
 pub use attempts::{Item, Status};
 use database::Database;
-pub use erase::{ERASED, Table};
+pub use erase::{ERASED, OWN, Table};
+pub use follow::{Follow, Rows};
 pub use spent::{LIMIT, LONG_READ, Over, Slowest, Strain, spent};
 pub use watch::{Watch, mark};
 

@@ -35,6 +35,7 @@ pub(crate) struct Database {
     pub(crate) watched: crate::watch::Watched,
     marks: Arc<RwLock<crate::watch::Marks>>,
     touched: crate::watch::Touched,
+    pub(crate) followers: crate::follow::Followers,
     review: Arc<AtomicBool>,
     /// Pages in the log file after the last commit.
     pub(crate) log: Arc<AtomicI32>,
@@ -303,9 +304,11 @@ impl Journal {
         let marks = Arc::<RwLock<crate::watch::Marks>>::default();
         let review = Arc::new(AtomicBool::new(blocked));
         let line = Arc::<crate::line::Line>::default();
+        let followers = crate::follow::Followers::default();
         let mut inner = Database {
             marks: marks.clone(),
-            touched: crate::watch::touched(&mut db)?,
+            touched: crate::watch::touched(&mut db, followers.clone())?,
+            followers,
             review: review.clone(),
             log,
             owner: std::process::id(),

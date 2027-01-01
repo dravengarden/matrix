@@ -120,7 +120,7 @@ impl Marks {
     }
 }
 
-pub(crate) fn touched(db: &mut Connection) -> Result<Touched> {
+pub(crate) fn touched(db: &mut Connection, followers: crate::follow::Followers) -> Result<Touched> {
     let touched = Touched::default();
     let rows = touched.clone();
     db.update_hook(Some(
@@ -130,6 +130,8 @@ pub(crate) fn touched(db: &mut Connection) -> Result<Touched> {
                 rows.lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(row);
+            } else if schema == "main" {
+                crate::follow::wrote(&followers, table, row);
             }
         },
     ))?;

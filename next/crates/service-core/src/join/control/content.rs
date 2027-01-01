@@ -143,7 +143,8 @@ impl Joined {
         if stored.is_empty() && bound.is_empty() {
             return Ok(());
         }
-        self.db.erase_with(&[], |tx, tables| {
+        let mentions = self.mentions(stored.iter().cloned().collect())?;
+        self.db.erase_with(&[], |tx, _| {
             // The error may have come after the commit.
             if tx
                 .prepare("SELECT 1 FROM agent_operations WHERE caller=? AND operation=?")?
@@ -157,7 +158,7 @@ impl Joined {
                     (&person, session, id),
                 )?;
             }
-            self.drop_uploads(tx, tables, stored.into_iter().collect(), &[])
+            self.drop_uploads(tx, stored.into_iter().collect(), &[], &mentions)
         })
     }
 }

@@ -79,6 +79,8 @@ async fn commands(host: &Process, s: &str, rounds: usize) -> Result<Took> {
         tokio::time::sleep(Duration::from_millis(300)).await;
         let stop = json!({"tag":"stop","session":s,"operation":name("s"),"prompt":id});
         timed(host, &mut took, "stop", &stop).await?;
+        // A prompt that comes while it still ends is a supplement to it.
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
     Ok(took)
 }
@@ -115,17 +117,21 @@ async fn work(host: &Process, kind: &str, lane: u64, count: &AtomicU64) -> Resul
                 tokio::time::sleep(Duration::from_millis(1500)).await;
                 Ok(())
             }
+            // Only these are neither big nor used by the other work.
+            "erase" if n > 19 => std::future::pending().await,
             "erase" => {
+                tokio::time::sleep(Duration::from_millis(500)).await;
                 let s = format!("n-t{:07}", 60 + n);
                 let trash = json!({"tag":"trash","session":s,"operation":format!("bin-{n}")});
                 let done = super::ask(host, &trash).await;
-                let row = summary(host, &s).await.unwrap_or_default();
+                let ask = json!({"tag":"history","session":s});
+                let row = super::api_reading(host, &ask, "trash_kept").await?;
                 let row = &row["summary"];
                 let erase = json!({"tag":"erase","operation":format!("erase-{n}"),"sessions":[
                     {"session":s,"version":row["trash_version"],"content":row["trash_content"]}]});
                 let gone = api(host, "/v1/trash", Some(erase)).await;
                 match (done, gone) {
-                    (Ok(_), Ok(v)) if v["gone"] == json!([s]) => Ok(()),
+                    (Ok(_), Ok(v)) if v["gone"][0]["session"] == json!(s) => Ok(()),
                     (done, gone) => Err(anyhow::anyhow!("{done:?} {gone:?}")),
                 }
             }

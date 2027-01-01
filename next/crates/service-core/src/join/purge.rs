@@ -29,7 +29,8 @@ const TRANSCRIPT: [&str; 6] = [
 /// Content as it came from the Machine, and records without any reference to
 /// an upload. None of them can keep one alive. A document of the library has the
 /// bytes itself, and an Undo writes the upload again from them.
-const NO_UPLOADS: [&str; 8] = [
+const NO_UPLOADS: [&str; 9] = [
+    "child_positions",
     "library_documents",
     "library_history",
     "service_uploads",
@@ -488,13 +489,32 @@ const ATTACHMENTS: [&str; 3] = [
 /// Which of these uploads a text names, in any way. That is no reference, but it
 /// is a doubt, and in doubt an upload stays.
 fn mentioned(text: &[u8], left: &mut BTreeSet<String>) {
-    for run in text.split(|b| !b.is_ascii_hexdigit()) {
-        if run.len() < 64 {
-            continue;
-        }
-        let run = run.to_ascii_lowercase();
+    for run in runs(text) {
         left.retain(|digest| !run.windows(64).any(|w| w == digest.as_bytes()));
     }
+}
+
+fn runs(text: &[u8]) -> impl Iterator<Item = Vec<u8>> {
+    text.split(|b| !b.is_ascii_hexdigit())
+        .filter(|run| run.len() >= 64)
+        .map(<[u8]>::to_ascii_lowercase)
+}
+
+fn names_one(text: &[u8], uploads: &BTreeSet<String>) -> bool {
+    runs(text).any(|run| {
+        run.windows(64)
+            .any(|w| uploads.iter().any(|digest| w == digest.as_bytes()))
+    })
+}
+
+/// Where these uploads are named, found before the deletion and beside all
+/// other work. The deletion looks at these rows and at newer ones alone.
+pub(super) struct Mentions {
+    uploads: BTreeSet<String>,
+    rows: ledger::Rows,
+    since: Option<ledger::Follow>,
+    /// The links between sessions and uploads are short and have no numbers.
+    linked: bool,
 }
 
 fn each(
@@ -508,8 +528,7 @@ fn each(
     let mut rows = rows.query(values)?;
     while let Some(row) = rows.next()? {
         for column in 0..width {
-            use rusqlite::types::ValueRef;
-            if let ValueRef::Text(bytes) | ValueRef::Blob(bytes) = row.get_ref(column)? {
+            if let Some(bytes) = text(row, column)? {
                 see(bytes);
             }
         }
@@ -517,8 +536,29 @@ fn each(
     Ok(())
 }
 
-fn refers(table: &ledger::Table) -> bool {
-    !NO_UPLOADS.contains(&table.name.as_str()) && !TRANSCRIPT.contains(&table.name.as_str())
+fn text<'a>(row: &'a rusqlite::Row<'_>, column: usize) -> Result<Option<&'a [u8]>> {
+    use rusqlite::types::ValueRef::{Blob, Text};
+    Ok(match row.get_ref(column)? {
+        Text(bytes) | Blob(bytes) => Some(bytes),
+        _ => None,
+    })
+}
+
+fn refers(table: &str) -> bool {
+    ![&NO_UPLOADS[..], &TRANSCRIPT, &ledger::OWN]
+        .concat()
+        .contains(&table)
+}
+
+/// Every table, and whether its rows have numbers.
+fn names(tx: &Transaction<'_>) -> Result<Vec<(String, bool)>> {
+    Ok(tx
+        .prepare(
+            "SELECT name,sql NOT LIKE '%WITHOUT ROWID%' FROM sqlite_schema WHERE type='table'
+             AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Everything in the attached tables that belongs to this session alone.
@@ -997,6 +1037,15 @@ impl Joined {
         }
         let with: BTreeSet<String> = plan.keys().cloned().collect();
         let all: Vec<String> = with.iter().flat_map(|s| actors(s)).collect();
+        let mentions = self.mentions(self.db.read_with(|tx| {
+            let names = names(tx)?;
+            let has = |name: &str| names.iter().any(|(n, _)| n == name);
+            let mut uploads = BTreeSet::new();
+            for s in plan.keys() {
+                self.own_uploads(tx, &has, s, &mut uploads)?;
+            }
+            Ok(uploads)
+        })?)?;
         let result = self.db.erase_with(&all, |tx, tables| {
             known(tables)?;
             if let Some((who, operation)) = who
@@ -1064,8 +1113,9 @@ impl Joined {
             };
             Self::forget_texts(tx, tables, plan)?;
             let mut uploads = BTreeSet::new();
+            let has = |name: &str| tables.iter().any(|t| t.name == name);
             for s in plan.keys() {
-                self.own_uploads(tx, tables, s, &mut uploads)?;
+                self.own_uploads(tx, &has, s, &mut uploads)?;
                 self.mark(tx, tables, s)?;
             }
             for s in plan.keys() {
@@ -1080,7 +1130,7 @@ impl Joined {
                 folder_erase::erase(tx, &self.offers, &operation, items)?;
             }
             settle(tx)?;
-            self.drop_uploads(tx, tables, uploads, &all)?;
+            self.drop_uploads(tx, uploads, &all, &mentions)?;
             let done = Outcome {
                 gone: plan.keys().cloned().collect(),
                 drafts,
@@ -1116,11 +1166,10 @@ impl Joined {
     fn own_uploads(
         &self,
         tx: &Transaction<'_>,
-        tables: &[ledger::Table],
+        has: &dyn Fn(&str) -> bool,
         s: &str,
         found: &mut BTreeSet<String>,
     ) -> Result<()> {
-        let has = |name: &str| tables.iter().any(|t| t.name == name);
         for table in ATTACHMENTS.into_iter().filter(|name| has(name)) {
             let sql = format!("SELECT body FROM {table} WHERE session=? AND body IS NOT NULL");
             each(tx, &sql, &[&s], |body| {
@@ -1242,30 +1291,91 @@ impl Joined {
 
     /// Only uploads that nothing else names. A command that would name one
     /// again checks in its own commit that it is still there.
+    /// Looks at every text that could name them, one table after the other.
+    pub(super) fn mentions(&self, uploads: BTreeSet<String>) -> Result<Mentions> {
+        let mut rows = ledger::Rows::new();
+        if uploads.is_empty() {
+            return Ok(Mentions {
+                uploads,
+                rows,
+                since: None,
+                linked: false,
+            });
+        }
+        let mut linked = false;
+        // Before the first look, so nothing falls between the two.
+        let since = Some(self.db.follow()?);
+        for (table, numbered) in self.db.read_with(names)? {
+            let columns = match table.as_str() {
+                // Prompts, also those that are not a record of their own.
+                "deliveries" => "payload",
+                "service_link_uploads" => {
+                    linked = true;
+                    continue;
+                }
+                name if !refers(name) => continue,
+                _ => "*",
+            };
+            ensure!(numbered, "{table} has no row numbers");
+            self.db.read_with(|tx| {
+                let sql = format!("SELECT rowid,{columns} FROM \"{table}\"");
+                let mut all = tx.prepare(&sql)?;
+                let width = all.column_count();
+                let mut all = all.query([])?;
+                while let Some(row) = all.next()? {
+                    for column in 1..width {
+                        if text(row, column)?.is_some_and(|text| names_one(text, &uploads)) {
+                            rows.insert((table.clone(), row.get(0)?));
+                            break;
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Ok(Mentions {
+            uploads,
+            rows,
+            since,
+            linked,
+        })
+    }
+
+    /// An upload goes with the last text that names it.
     pub(super) fn drop_uploads(
         &self,
         tx: &Transaction<'_>,
-        tables: &[ledger::Table],
         mut uploads: BTreeSet<String>,
         actors: &[String],
+        seen: &Mentions,
     ) -> Result<()> {
-        if uploads.is_empty() {
+        let Some(since) = &seen.since else {
+            ensure!(uploads.is_empty(), CHANGED);
             return Ok(());
+        };
+        ensure!(uploads.is_subset(&seen.uploads), CHANGED);
+        let newer = since.rows().context(CHANGED)?;
+        for (table, row) in seen.rows.union(&newer) {
+            let sql = if table == "deliveries" {
+                "SELECT payload FROM deliveries WHERE rowid=?1 AND recipient NOT IN (SELECT value FROM json_each(?2))".into()
+            } else if refers(table) {
+                format!("SELECT * FROM \"{table}\" WHERE rowid=?1 AND ?2 IS NOT NULL")
+            } else {
+                continue;
+            };
+            let own = serde_json::to_string(actors)?;
+            each(tx, &sql, &[row, &own], |text| mentioned(text, &mut uploads))?;
         }
-        for table in tables.iter().filter(|t| refers(t)) {
-            let sql = format!("SELECT * FROM \"{}\"", table.name);
-            each(tx, &sql, &[], |text| mentioned(text, &mut uploads))?;
-        }
-        // Prompts of the others, also those that are not a record of their own.
-        let own = serde_json::to_string(actors)?;
-        each(
-            tx,
-            "SELECT payload FROM deliveries WHERE recipient NOT IN (SELECT value FROM json_each(?))",
-            &[&own],
-            |text| mentioned(text, &mut uploads),
-        )?;
         for digest in uploads {
-            tx.execute("DELETE FROM service_uploads WHERE digest=?", [digest])?;
+            if !seen.linked
+                || !exists(
+                    tx,
+                    "SELECT 1 FROM service_link_uploads WHERE digest=?",
+                    &digest,
+                )?
+            {
+                tx.execute("DELETE FROM service_uploads WHERE digest=?", [digest])?;
+            }
         }
         Ok(())
     }
@@ -1717,6 +1827,7 @@ fn take_batch(tx: &Transaction<'_>, owner: &str, drafts: &[TrashDraft]) -> Resul
     )?)
 }
 
+const CHANGED: &str = "not accepted: its files changed meanwhile, try again";
 const STAYS: &str = "not accepted: something in the plan stays in Trash";
 
 type PlanRow = (Option<Vec<u8>>, Option<Outcome>);
@@ -3413,6 +3524,52 @@ pub(crate) mod tests {
                 .collect::<rusqlite::Result<Vec<String>>>()?)
         })?;
         assert_eq!(left, ["2", "4", "5", "6", "7"]);
+        Ok(())
+    }
+
+    /// The long look is before the deletion. What is written after it counts.
+    #[test]
+    fn an_upload_named_while_the_deletion_looked_stays() -> Result<()> {
+        let shelf = Shelf::new()?;
+        shelf.add("b", &json!([]), &json!([]))?;
+        let ids: Vec<String> = ["1", "2", "3", "4"].iter().map(|c| c.repeat(64)).collect();
+        for id in &ids {
+            shelf.run(&format!(
+                "INSERT INTO service_uploads VALUES('{id}','text/plain',x'00')"
+            ))?;
+        }
+        let draft = |name: &str, id: &str| {
+            shelf.run(&format!(
+                "INSERT INTO service_drafts VALUES('b','{name}',1,CAST('{{\"text\":\"{id}\"}}' AS BLOB))"
+            ))
+        };
+        draft("old", &ids[0])?;
+        draft("gone", &ids[1])?;
+        let joined = &shelf.joined;
+        let all: BTreeSet<String> = ids.iter().cloned().collect();
+        let seen = joined.mentions(all.clone())?;
+        draft("new", &ids[2])?;
+        shelf.run("DELETE FROM service_drafts WHERE id='gone'")?;
+        let drop = || {
+            joined.db.erase_with(&[], |tx, _| {
+                joined.drop_uploads(tx, all.clone(), &[], &seen)
+            })
+        };
+        drop()?;
+        let left = joined.db.read_with(|tx| {
+            Ok(tx
+                .prepare("SELECT digest FROM service_uploads ORDER BY digest")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?)
+        })?;
+        assert_eq!(left, [ids[0].clone(), ids[2].clone()]);
+        // Too much to look at again: nothing goes, and it can be asked anew.
+        shelf.run(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
+             INSERT INTO service_drafts SELECT 'b','many'||i,1,x'7b7d' FROM n",
+        )?;
+        let error = drop().unwrap_err().to_string();
+        assert_eq!(error, CHANGED);
         Ok(())
     }
 
