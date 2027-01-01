@@ -20,9 +20,10 @@ pub(super) fn same_scope(old: &str, new: &str) -> bool {
 }
 
 pub(super) fn eligible(grant: &Grant, action: &Action) -> bool {
-    if scope(&grant.grant_id).is_none() {
-        return false;
-    }
+    scope(&grant.grant_id).is_some() && pure_read(action)
+}
+
+pub(crate) fn pure_read(action: &Action) -> bool {
     match action {
         Action::AgentStatus {}
         | Action::AgentRead { .. }
@@ -112,6 +113,7 @@ fn bounded(action: &Action, end: Instant) -> Action {
 struct Waiting {
     parent: String,
     original: String,
+    parked: bool,
     _stop: oneshot::Sender<()>,
 }
 
@@ -120,6 +122,24 @@ struct Waiting {
 pub struct ReadStops(Arc<Mutex<HashMap<String, Waiting>>>);
 
 impl ReadStops {
+    #[cfg(test)]
+    pub(super) fn empty(&self) -> bool {
+        self.0.lock().is_empty()
+    }
+    // Track every active read for cancellation and socket retirement, but
+    // charge only reads actually waiting for a replacement line or grant.
+    fn park(&self, id: &str, parent: &str) -> Result<(), ()> {
+        let mut active = self.0.lock();
+        let parked = active.values().filter(|r| r.parked);
+        if parked.clone().count() >= 32 || parked.filter(|r| r.parent == parent).count() >= 16 {
+            return Err(());
+        }
+        if let Some(read) = active.get_mut(id) {
+            read.parked = true;
+        }
+        Ok(())
+    }
+
     pub fn cancel(&self, parent: &str) {
         self.0.lock().retain(|_, read| read.parent != parent);
     }
@@ -151,16 +171,20 @@ impl CallHost {
         id: &str,
         previous: Option<u64>,
         end: Instant,
-    ) -> Option<(u64, oneshot::Receiver<Value>)> {
+    ) -> Result<(u64, oneshot::Receiver<Value>), Value> {
+        let unavailable = || refusal("gateway_unavailable", "not_submitted");
+        let mut parked = false;
         loop {
             {
                 let installed = self.installed.lock();
-                let entry = installed.get(&grant.parent_session_id)?;
+                let entry = installed
+                    .get(&grant.parent_session_id)
+                    .ok_or_else(unavailable)?;
                 if Instant::now() >= end
                     || (entry.grant_id != grant.grant_id
                         && !entry.retired.iter().any(|(id, _)| id == &grant.grant_id))
                 {
-                    return None;
+                    return Err(unavailable());
                 }
                 let line = self.uplink.lock();
                 if let Some(c) = line.as_ref()
@@ -168,6 +192,8 @@ impl CallHost {
                     && !c.events.is_closed()
                     && entry.confirmed_on == Some(c.id)
                 {
+                    let mut active = self.reads.0.lock();
+                    active.get_mut(id).ok_or_else(unavailable)?.parked = false;
                     let mut grant = grant.clone();
                     grant.grant_id.clone_from(&entry.grant_id);
                     let (tx, rx) = oneshot::channel();
@@ -181,10 +207,18 @@ impl CallHost {
                         .is_err()
                     {
                         self.pending.lock().remove(id);
-                        return None;
+                        return Err(unavailable());
                     }
-                    return Some((c.id, rx));
+                    return Ok((c.id, rx));
                 }
+            }
+            if !parked {
+                self.reads.park(id, &grant.parent_session_id).map_err(|()| {
+                    let mut error = refusal("read_resume_limit", if previous.is_some() {"unknown"} else {"not_submitted"});
+                    error["error"]["message"] = json!("The reconnect queue is full (16 reads per session, 32 per Machine). This read will not resume. Ask again when connected.");
+                    error
+                })?;
+                parked = true;
             }
             sleep(Duration::from_millis(50)).await;
         }
@@ -209,20 +243,12 @@ impl CallHost {
                 return unavailable();
             }
             let mut reads = self.reads.0.lock();
-            if reads.len() >= 32
-                || reads
-                    .values()
-                    .filter(|r| r.parent == grant.parent_session_id)
-                    .count()
-                    >= 4
-            {
-                return unavailable();
-            }
             reads.insert(
                 id.clone(),
                 Waiting {
                     parent: grant.parent_session_id.clone(),
                     original: grant.grant_id.clone(),
+                    parked: false,
                     _stop: stop,
                 },
             );
@@ -230,7 +256,11 @@ impl CallHost {
         let _ticket = Ticket(self, &id);
         let read = async {
             let mut previous = None;
-            while let Some((line, rx)) = self.on_line(&grant, &action, &id, previous, end).await {
+            loop {
+                let (line, rx) = match self.on_line(&grant, &action, &id, previous, end).await {
+                    Ok(sent) => sent,
+                    Err(reply) => return reply,
+                };
                 match rx.await {
                     Ok(value) if value["schema"].as_u64() == Some(1) => return value,
                     Err(_) => previous = Some(line),

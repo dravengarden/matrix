@@ -4374,6 +4374,7 @@ mod tests {
     mod deletion_process;
     mod hibernation_stop;
     mod sleep_queue;
+    mod read_stops;
     mod incarnation_process;
     mod portable_launch;
 

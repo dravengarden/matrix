@@ -95,6 +95,7 @@ impl Broker {
         }
         for (session_id, detail) in stale {
             if let Some(worker) = workers.remove(&session_id) {
+                self.read_stops.cancel(&session_id);
                 sweep.isolated.push((session_id, worker, detail));
             }
         }
