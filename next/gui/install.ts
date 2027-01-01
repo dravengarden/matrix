@@ -418,7 +418,8 @@ async function check(signal: AbortSignal): Promise<boolean> {
     timer = setTimeout(expire, Math.min(2147483647, expires - Date.now()));
   }
   publish(next);
-  confirmed = next === "ready" ? Date.now() : 0;
+  // A proof read over an open line never counts for its replacement.
+  confirmed = next === "ready" && active?.connected() === undefined ? Date.now() : 0;
   if (!migrating && next === "ready" && !started) {
     if ((identity != null && identity !== "")) offerApproval(identity);
     routes.recallCreation();
