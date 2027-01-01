@@ -33,7 +33,8 @@ export async function keyEntry(req: Request, raw: unknown, call: Call, wait: () 
   // Until the key leaves, only this page can end the request. It does so also
   // when it closes, and there nothing but a request that outlives it arrives.
   const cancel = (through: Call): void => {
-    void operate(through, scope, { tag: "cancel_login", request_id: operation }, { "x-matrix-account": scope });
+    operate(through, scope, { tag: "cancel_login", request_id: operation }, { "x-matrix-account": scope })
+      .catch(() => undefined); // The service ends what nobody cancels.
   };
   const once = (more: RequestInit): Call => (path, init) => {
     const direct: Observed = { ...init, ...more, direct: true };
