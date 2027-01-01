@@ -47,7 +47,7 @@ impl Machines {
         session: &str,
         id: &str,
     ) -> Result<Option<(String, u64, u64)>> {
-        let machine = root.machine_of(session)?.context("no Machine")?;
+        let machine = root.machine_at(session)?.context("no Machine")?;
         let link = self.active_link(&machine).context("not connected")?;
         let worker = match link.activity_worker(session) {
             Ok(worker) => worker,

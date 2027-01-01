@@ -165,7 +165,7 @@ fn defaults(input: &Value) -> Result<Value, Error> {
 /// Its own Machine, or any for a session that reaches all of them.
 fn within(write: &Write) -> Result<String, Value> {
     let machine = id(&write.input, "machine").map_err(|error| sessions::wrong(write, error))?;
-    let own = write.door.root.machine_of(write.caller());
+    let own = write.door.root.machine_at(write.caller());
     let own = own.map_err(|_| write.refused("unavailable".into()))?;
     if own.as_deref() != Some(machine.as_str()) {
         everywhere(write)?;

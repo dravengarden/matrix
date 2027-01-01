@@ -496,7 +496,7 @@ impl Joined {
         }
     }
 
-    pub fn machine_of(&self, session: &str) -> Result<Option<String>> {
+    pub fn machine_at(&self, session: &str) -> Result<Option<String>> {
         self.db.read_with(|tx| placed(tx, session))
     }
 

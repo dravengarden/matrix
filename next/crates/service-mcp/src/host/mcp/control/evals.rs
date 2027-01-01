@@ -95,7 +95,7 @@ async fn all(door: &Door) -> Result<Vec<Row>, Error> {
         .map(|s| {
             let text = |key: &str| s[key].as_str().unwrap_or_default().to_owned();
             let session = text("session");
-            let machine = door.root.machine_of(&session).ok().flatten();
+            let machine = door.root.machine_at(&session).ok().flatten();
             let start = attention(s).is_some_and(|why| why.starts_with("start_"));
             Row {
                 created: s["created_ms"].as_u64().unwrap_or(0),

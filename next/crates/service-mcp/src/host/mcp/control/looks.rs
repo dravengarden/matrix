@@ -407,7 +407,7 @@ async fn durable(door: &Door, input: &Value) -> Result<Value, Error> {
         .into_iter()
         .filter(|s| {
             let session = s["session"].as_str().unwrap_or_default();
-            door.root.machine_of(session).ok().flatten().as_deref() == Some(id)
+            door.root.machine_at(session).ok().flatten().as_deref() == Some(id)
         })
         .map(|s| {
             json!({"session_id":s["session"],"activity":s["activity"],"start":s["start"],
