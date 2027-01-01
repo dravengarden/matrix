@@ -83,7 +83,7 @@ interface Offer {
 }
 
 import { NAMES as names } from "./accounts.ts";
-const providers = ["codex", "antigravity", "grok", "codex-deepseek", "deepseek-harness", "claude-deepseek", "matrix-pi-openai", "claude-code"];
+const providers = ["codex", "antigravity", "grok", "codex-deepseek", "deepseek-harness", "claude-deepseek", "matrix-pi-openai", "matrix-pi-deepseek", "claude-code"];
 export const supported = (provider: string): boolean => providers.includes(provider);
 const id = (x: unknown): x is string => typeof x === "string" && !(decodeId(x) instanceof Refusal);
 
@@ -120,7 +120,7 @@ function offer(raw: unknown): Offer {
     if (hands !== undefined && !(array(hands) && hands.every(id))) return nothing;
     accounts.set(scope, {
       provider: a["provider"],
-      ready: a["provider"] === "matrix-pi-openai" || a["provider"] === "claude-deepseek" ? a["ready"] === true : a["ready"] !== false,
+      ready: ["matrix-pi-openai", "matrix-pi-deepseek", "claude-deepseek"].includes(a["provider"]) ? a["ready"] === true : a["ready"] !== false,
       models: a["models"],
       scope,
       of,

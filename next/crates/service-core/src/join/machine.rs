@@ -1132,6 +1132,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         self.service.wake_dispatch();
         Ok(())
     }
+    fn unreadable(&self, session: &str) {
+        self.service.refused_by_line(session);
+    }
     fn view(&self, session: &str) -> Result<Option<View>, Error> {
         if self.route.policy().is_none() {
             return Ok(None);

@@ -4,7 +4,7 @@
          // parents receive the context from their target keeper instead, and
          // managed children never receive one: delegation is not recursive.
          if uses_native_workspace(session)
-+            && !matches!(session.provider.as_str(), "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness" | "grok")
++            && !matches!(session.provider.as_str(), "matrix-pi-openai" | "matrix-pi-deepseek" | "codex-deepseek" | "deepseek-harness" | "grok")
              && !session.system
              && let Some(path) = self.args.call_context_root.as_deref().and_then(|root| {
                  crate::managed_calls::host::context_file(root, &session.session_id)

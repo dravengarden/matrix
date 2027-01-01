@@ -639,6 +639,9 @@ async fn a_run_or_a_schedule_that_cannot_be_read_holds_up_no_other_one() -> Resu
         "{states:?}"
     );
     let faults = service.dispatch_faults().context("not shown")?;
-    assert_eq!(faults, json!({"sessions":1,"steps":["automations"]}));
+    // The run that cannot be read, and the schedule with an impossible interval.
+    assert_eq!(faults["sessions"], 2, "{faults}");
+    assert_eq!(faults["steps"], json!(["automations"]));
+    assert_eq!(faults["whole"], json!([]));
     Ok(())
 }

@@ -173,6 +173,7 @@ pub(super) fn profiles(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal)
                         | "grok"
                         | "codex-deepseek"
                         | "deepseek-harness"
+                        | "matrix-pi-deepseek"
                         | "claude-deepseek"
                         | "matrix-pi-openai"
                 ))
