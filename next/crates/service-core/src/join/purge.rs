@@ -737,7 +737,12 @@ fn trim_some(tx: &Transaction<'_>, session: &str, before: u64) -> Result<bool> {
             continue;
         }
         for (epoch, seq) in piece {
-            for table in ["service_frames", "transcript_events"] {
+            for table in [
+                "service_frames",
+                "transcript_numbers",
+                "transcript_opaque",
+                "transcript_events",
+            ] {
                 tx.execute(
                     &format!("DELETE FROM {table} WHERE session=? AND epoch=? AND seq=?"),
                     (session, &epoch, seq),
@@ -3566,6 +3571,8 @@ pub(crate) mod tests {
              INSERT INTO transcript_heads VALUES('a','e',9,9,9,0);
              WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<9)
              INSERT INTO transcript_events(session,epoch,seq,frame) SELECT 'a','e',i,hex(zeroblob({})) FROM n;
+             INSERT INTO transcript_numbers SELECT session,epoch,seq,seq FROM transcript_events;
+             INSERT INTO transcript_opaque SELECT session,epoch,seq FROM transcript_events;
              INSERT INTO service_frames SELECT session,seq,epoch,seq,0,NULL FROM transcript_events WHERE seq<9",
             STEP / 4
         ))?;
