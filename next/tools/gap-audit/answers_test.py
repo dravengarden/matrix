@@ -59,7 +59,22 @@ class Answers(unittest.TestCase):
 
     def test_a_refusal_without_its_decision(self):
         self.list["requests"]["GET /api/watches"] = {"answer": "refused", "decision": "because"}
+        self.expect("names an unknown decision")
+        del self.list["requests"]["GET /api/watches"]["decision"]
         self.expect("refused without a decision")
+
+    def test_a_decision_for_many_things_needs_its_reason_each_time(self):
+        self.list["decisions"]["swarms"]["each"] = True
+        self.expect("refused without its own reason")
+        self.list["requests"]["GET /api/swarm"]["note"] = "A swarm."
+        self.assertEqual(self.faults(), [])
+
+    def test_a_gap_can_be_decided_and_still_says_what_is_missing(self):
+        gap = self.list["requests"]["GET /api/watches"]
+        gap["decision"] = "swarms"
+        self.assertEqual(self.faults(), [])
+        del gap["note"]
+        self.expect("does not say what is missing")
 
     def test_a_closed_gap(self):
         self.seen["requests"]["GET /api/watches"] = OK

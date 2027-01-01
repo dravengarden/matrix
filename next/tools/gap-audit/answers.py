@@ -9,8 +9,10 @@ knows has one answer in answers.json:
            stand has nothing to list), code (the adapter names it, no session
            was in that state), worker (handed on as the worker sends it).
            `instead` names the other way the page gets it.
-  refused  Left out on purpose. `decision` names an entry of `decisions`.
-  gap      Missing. `note` says what a person lacks. Nobody decided it yet.
+  refused  Left out on purpose. `decision` names an entry of `decisions`. One
+           with `each` covers many things, so every use says why in `note`.
+  gap      Missing. `note` says what a person lacks. With a `decision` it is to
+           be built; without one nobody decided it yet.
 
 Without OBSERVED this compares the list with the source of the legacy page.
 OBSERVED is what answers.mts saw in the page of the real new service. Then a
@@ -47,12 +49,19 @@ def listed(answers, names, adapter):
             yield f"{part}: legacy has no {name}"
         for name, row in have.items():
             kind, extra = row["answer"], row.keys() - {"answer"}
+            decision = answers["decisions"].get(row.get("decision"))
+            if "decision" in row:
+                used.add(row["decision"])
+                if decision is None:
+                    yield f"{part}: {name} names an unknown decision"
+                    continue
             if kind == "refused":
-                used.add(row.get("decision"))
-                if extra != {"decision"} or row["decision"] not in answers["decisions"]:
+                if decision is None or extra - {"decision", "note"}:
                     yield f"{part}: {name} is refused without a decision"
+                elif decision.get("each") and not row.get("note", "").strip():
+                    yield f"{part}: {name} is refused without its own reason"
             elif kind == "gap":
-                if extra != {"note"} or not row["note"].strip():
+                if extra - {"decision", "note"} or not row.get("note", "").strip():
                     yield f"{part}: the gap {name} does not say what is missing"
             elif kind != "real" or extra - {"shown", "instead"} or len(extra) > 1:
                 yield f"{part}: {name} has no clear answer"
