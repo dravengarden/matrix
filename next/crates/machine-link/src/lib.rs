@@ -3,6 +3,18 @@
 //! The ledger adapter owns durability and account admission. Successful socket
 //! submission alone says nothing about the outcome of a turn.
 mod connection;
+
+tokio::task_local! {
+    static WAIT_PAUSED: std::sync::Arc<std::sync::atomic::AtomicBool>;
+}
+
+/// A running snapshot may go out if the line remains open. Shutdown must
+/// never wait for this pause. Only direct, read-only waits install the flag.
+pub async fn pause_wait_reply(until: tokio::time::Instant) {
+    let _ = WAIT_PAUSED.try_with(|paused| paused.store(true, std::sync::atomic::Ordering::Release));
+    tokio::time::sleep_until(until).await;
+}
+
 mod view;
 mod wire;
 
