@@ -235,6 +235,14 @@ fn native_google_wake_keeps_the_machine_binding_after_two_logins_and_sharing() -
         }
         Ok(())
     })?;
+    let native = Joined::new(db.clone(), Arc::default(), "fixture".into())
+        .with_provider_kinds([("digest".into(), ProviderKind::Antigravity)])
+        .with_vault(false)?
+        .with_login_generation(|| Some(2));
+    let mut local = launch.clone();
+    local.provider_auth_generation = Some(2);
+    native.launch_settings("n-old", &mut local)?;
+    assert_eq!(local.provider_auth_generation, Some(1));
     let service = Joined::new(db, Arc::default(), "fixture".into())
         .with_provider_kinds([("digest".into(), ProviderKind::Antigravity)])
         .with_vault(true)?
@@ -245,5 +253,52 @@ fn native_google_wake_keeps_the_machine_binding_after_two_logins_and_sharing() -
     service.launch_settings("n-old", &mut wake)?;
     assert_eq!(wake.provider_auth_generation, Some(1));
     assert_eq!(wake.agent_session_id.as_deref(), Some("old-thread"));
+
+    // A rejected replacement already overwrote the current number. Only
+    // the specific previous, exited worker can attest the original one.
+    let mut failed = view.clone();
+    failed.binding.worker = None;
+    failed.binding.epoch = 2;
+    failed.previous_worker = Some("previous".into());
+    failed.binding.launch.provider_auth_generation = Some(2);
+    failed.start_failure = Some((
+        "attempt".into(),
+        "session subscription cannot change through worker adoption".into(),
+    ));
+    native.db.write_with(|tx| {
+        tx.execute(
+            "UPDATE link_views SET body=?",
+            [serde_json::to_vec(&failed)?],
+        )?;
+        tx.execute(
+            "INSERT INTO service_past_workers VALUES('n-old','previous',?)",
+            [serde_json::to_vec(&view)?],
+        )?;
+        Ok(())
+    })?;
+    for route in [&native, &service] {
+        wake.provider_auth_generation = Some(3);
+        route.launch_settings("n-old", &mut wake)?;
+        assert_eq!(wake.provider_auth_generation, Some(1));
+    }
+    for bad in 0..5 {
+        let mut prior = view.clone();
+        match bad {
+            0 => prior.binding.account = "other".into(),
+            1 => prior.exited = false,
+            2 => prior.binding.launch.provider_auth_generation = Some(3),
+            3 => prior.binding.worker = Some("wrong".into()),
+            _ => prior.binding.launch.session_id = "other".into(),
+        }
+        native.db.write_with(|tx| {
+            tx.execute(
+                "UPDATE service_past_workers SET body=?",
+                [serde_json::to_vec(&prior)?],
+            )?;
+            Ok(())
+        })?;
+        native.launch_settings("n-old", &mut wake)?;
+        assert_eq!(wake.provider_auth_generation, Some(2));
+    }
     Ok(())
 }
