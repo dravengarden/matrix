@@ -1,5 +1,6 @@
 import { isTruthy } from "./truth.ts";
 import { MARKS } from "./providerMarks.generated.ts";
+import type { MARKS as GATEWAY } from "./gatewayMark.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 
 // AgentPicker reads display labels from this catalog. Do not set an
@@ -21,6 +22,25 @@ export function presets(id: string, choice: unknown): readonly unknown[] {
     values:{model:model["value"],thought_level:model["default"]}}];
 }
 
+type Activity = (typeof MARKS | typeof GATEWAY)[number]["activity"];
+/** The moving mark and words of the activity line. `asset` is the picture that
+ *  moves. Without one the page's own ring turns. */
+export function loading({ activity }: { readonly activity: Activity }, asset: string | undefined): unknown {
+  const line = { component: "activity", label: activity.label, accessible_label: activity.accessible_label };
+  const given = activity.indicator;
+  switch (given.kind) {
+    case "mark_pulse":
+    case "mark_levitate": {
+      const kind = given.kind === "mark_pulse" ? "asset_pulse" : "asset_levitate";
+      return { ...line, indicator: asset === undefined ? { kind: "progress_ring" }
+        : { kind, asset, interval_ms: given.interval_ms } };
+    }
+    case "glyph_cycle":
+    case "terminal_prompt":
+      return { ...line, indicator: given };
+  }
+}
+
 // The old reader and composer resolve their meter through the public provider
 // catalog. This entry is presentation only, with no installable artifact.
 export function contextProviders(choice: unknown): readonly unknown[] {
@@ -32,6 +52,9 @@ export function contextProviders(choice: unknown): readonly unknown[] {
 }
 function entry(id: string, source: unknown, choice: unknown): readonly unknown[] {
   if (!record(source)) return [];
+  const mark = MARKS.find(p => p.id === id);
+  const assets = array(source["assets"]) ? source["assets"].filter(record) : [];
+  const moving = assets.find(a => a["role"] === "loading")?.["id"];
   const surfaces = Object.fromEntries(
     ["card", "setup", "settings", "information", "empty", "loading", "error", "session"].map(
       slot => [slot, { component: "stack", direction: "column", gap: "sm", children: [] }],
@@ -46,11 +69,17 @@ function entry(id: string, source: unknown, choice: unknown): readonly unknown[]
       id, version: source["version"], publisher: source["publisher"],
       sdk_version: source["sdk_version"], display: source["display"],
       compatibility: source["compatibility"],
-      ui: { schema_version: source["schema"], assets: source["assets"], surfaces },
+      // The service sends no surfaces. This entry replaces the mark's own, so an
+      // empty loading surface would leave a running turn without any motion. A
+      // page of schema 1 draws its own ring.
+      ui: { schema_version: source["schema"], assets: source["assets"],
+        surfaces: mark === undefined || source["schema"] === 1 ? surfaces
+          : { ...surfaces, loading: loading(mark, typeof moving === "string" ? moving : undefined) } },
       logic: { schema_version: 1, state: [], messages: [], reducers: [], effects: [] },
       configuration: { schema_version: 1, presets: presets(id, choice), options: [] },
       authentication: { schema_version: 1, required: false, methods: [] },
-      host: { schema_version: 1, features: [], tool_presentations: [],
+      host: { ...(mark === undefined ? { schema_version: 1 } : { schema_version: 2, transcript: mark.transcript }),
+        features: [], tool_presentations: [],
         conversation_compaction: { aliases: ["compact"], fallback_command: "compact" } },
     },
   }];
