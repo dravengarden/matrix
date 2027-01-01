@@ -311,7 +311,7 @@ impl Process {
                 .success()
         );
         ensure!(
-            timeout(Duration::from_secs(15), self.child.wait())
+            timeout(Duration::from_secs(20), self.child.wait())
                 .await??
                 .success(),
             "unclean exit"

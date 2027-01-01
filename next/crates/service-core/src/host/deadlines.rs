@@ -304,3 +304,154 @@ async fn gateway_drain_refuses_a_body_that_arrives_late() {
     assert_eq!(rx.recv().await, None);
     assert!(reply.starts_with("HTTP/1.1 503"));
 }
+
+/// What a viewer, a slot or a permit is for its handler: given back on drop.
+struct Held(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_write_goes_on_when_its_client_leaves() {
+    use std::sync::{Arc, atomic::Ordering};
+    for (line, write) in [
+        // The display of a browser is taken while the Machine still answers.
+        ("GET /v1/machine-browser/a/stream?takeover=true", false),
+        ("GET /api/machine/connect", false),
+        ("GET /v1/checks/n-a", false),
+        ("POST /v1/tree", false),
+        ("POST /v1/files", false),
+        ("POST /v1/watch", false),
+        ("POST /v1/transcript/follow", false),
+        ("POST /v1/activity", false),
+        ("POST /accounts/other/v1/transcript", false),
+        ("POST /v1/activity/stop", true),
+        ("POST /v1/queue/lease", true),
+        ("POST /v1/machine-browser/a/hibernate", true),
+        ("POST /v1/checks/n-a", true),
+        ("PUT /v1/uploads/a", true),
+        ("DELETE /v1/translation/documents/a", true),
+        // A route that nobody has sorted in.
+        ("POST /v1/something/new", true),
+    ] {
+        let (mut client, server) = tokio::io::duplex(1024);
+        let (_shutdown, closing) = watch::channel(false);
+        let (given, done) = (
+            Arc::<std::sync::atomic::AtomicUsize>::default(),
+            Arc::default(),
+        );
+        let (entered, mut admission) = tokio::sync::mpsc::channel(1);
+        let commit = Arc::new(tokio::sync::Notify::new());
+        let (held, wrote, released) = (given.clone(), Arc::clone(&done), commit.clone());
+        let handler = move || async move {
+            let _held = Held(held);
+            entered.send(()).await.unwrap();
+            released.notified().await;
+            let wrote: Arc<std::sync::atomic::AtomicUsize> = wrote;
+            wrote.fetch_add(1, Ordering::SeqCst);
+        };
+        let app = requests(
+            || false,
+            Router::new().fallback(handler),
+            false,
+            |_| true,
+            |_| Ok(()),
+        );
+        let task = tokio::spawn(connection(server, app, closing));
+        let request =
+            format!("{line} HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1\r\n\r\nx");
+        client.write_all(request.as_bytes()).await.unwrap();
+        admission.recv().await.unwrap();
+        drop(client);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(given.load(Ordering::SeqCst), usize::from(!write), "{line}");
+        commit.notify_one();
+        task.await.unwrap();
+        assert_eq!(done.load(Ordering::SeqCst), usize::from(write), "{line}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_command_that_only_reads_ends_with_its_client() {
+    use crate::generated::{Problem, Request as Command, Response};
+    use crate::http::{Backend, Caller};
+    struct Slow(tokio::sync::mpsc::Sender<()>);
+    impl Backend for Slow {
+        async fn execute(&self, _: Caller, _: Command) -> Result<Response, Problem> {
+            self.0.send(()).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Err(crate::problem("operation", "never accepted", ""))
+        }
+    }
+    for (body, waits) in [
+        (
+            r#"{"tag":"lookup","session":"n-a","operation":"one"}"#,
+            false,
+        ),
+        (
+            r#"{"tag":"prompt","session":"n-a","operation":"two","text":"hello"}"#,
+            true,
+        ),
+    ] {
+        let (mut client, server) = tokio::io::duplex(1024);
+        let (_shutdown, closing) = watch::channel(false);
+        let (entered, mut admission) = tokio::sync::mpsc::channel(1);
+        let person = Caller::Person {
+            subject: "reader".into(),
+        };
+        let app = requests(
+            || false,
+            crate::http::router(Slow(entered)).layer(axum::Extension(person)),
+            false,
+            |_| true,
+            |_| Ok(()),
+        );
+        let task = tokio::spawn(connection(server, app, closing));
+        let request = format!(
+            "POST {} HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            crate::PATH,
+            body.len()
+        );
+        client.write_all(request.as_bytes()).await.unwrap();
+        admission.recv().await.unwrap();
+        drop(client);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(!task.is_finished(), waits, "{body}");
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_waits_for_an_answer_that_is_still_being_packed() {
+    use axum::middleware::{Next, from_fn};
+    let (mut client, server) = tokio::io::duplex(128);
+    let (shutdown, closing) = watch::channel(false);
+    let (packing, mut started) = tokio::sync::mpsc::channel(1);
+    let app = requests(
+        || false,
+        Router::new().fallback(|| async { "whole" }),
+        false,
+        |_| true,
+        |_| Ok(()),
+    )
+    // Where `transfers::limit` packs, outside of the handler.
+    .layer(from_fn(move |req: axum::extract::Request, next: Next| {
+        let packing = packing.clone();
+        async move {
+            let response = next.run(req).await;
+            packing.send(()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            response
+        }
+    }));
+    let task = tokio::spawn(connection(server, app, closing));
+    client.write_all(POST).await.unwrap();
+    started.recv().await.unwrap();
+    shutdown.send_replace(true);
+    let mut reply = String::new();
+    client.read_to_string(&mut reply).await.unwrap();
+    assert!(reply.ends_with("whole"), "{reply:?}");
+    task.await.unwrap();
+}

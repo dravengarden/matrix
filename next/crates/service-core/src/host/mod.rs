@@ -13,6 +13,7 @@ pub(crate) mod extension;
 mod files;
 mod flush;
 mod folders;
+mod leaving;
 mod limits;
 mod link;
 mod reviews;
@@ -467,15 +468,12 @@ fn requests(
             if draining() || HTTP.try_with(|h| *h.stop.borrow()).unwrap_or(false) {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
-            let active = HTTP.try_with(|h| h.running.clone()).ok();
-            if let Some(tx) = &active {
-                tx.send_replace(true);
-            }
-            let response = next.run(Request::from_parts(parts, bytes.into())).await;
-            if let Some(tx) = active {
-                tx.send_replace(false);
-            }
-            response
+            let write = !leaving::ends_with_client(&parts.method, parts.uri.path());
+            let _ = HTTP.try_with(|h| {
+                h.write.set(write);
+                h.running.send_replace(true);
+            });
+            next.run(Request::from_parts(parts, bytes.into())).await
         }
     }))
 }
@@ -610,16 +608,24 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
 }
 
 // Hyper can discard its response future on a peer reset. Keep the one HTTP/1
-// request here so its handler, admission permits and trace survive that cut.
+// request here so a write, its admission permits and trace survive that cut.
 type Reply = Result<axum::response::Response, std::convert::Infallible>;
 struct Http {
     stop: watch::Receiver<bool>,
+    /// From the admission until the whole answer exists, packed if it will be.
     running: watch::Sender<bool>,
+    /// Goes on without its client. Everything else ends with it.
+    write: std::cell::Cell<bool>,
     pending: std::cell::Cell<Option<futures_util::future::BoxFuture<'static, Reply>>>,
 }
 
 tokio::task_local! {
     static HTTP: Http;
+}
+
+/// For a handler that learns only from the body that it changes nothing.
+pub(crate) fn only_reads() {
+    let _ = HTTP.try_with(|h| h.write.set(false));
 }
 
 async fn connection(
@@ -638,6 +644,8 @@ async fn connection(
                 let result = work.as_mut().poll(cx);
                 if result.is_pending() {
                     h.pending.set(Some(work));
+                } else {
+                    h.running.send_replace(false);
                 }
                 result
             })
@@ -654,6 +662,7 @@ async fn connection(
     let http = Http {
         stop: closing.clone(),
         running,
+        write: Default::default(),
         pending: Default::default(),
     };
     HTTP.scope(http, async move {
@@ -670,9 +679,10 @@ async fn connection(
                 }
             }
         }
-        // On disconnect, finish the original future, never recreate the request.
-        let admitted = *active.borrow();
-        if admitted && let Some(request) = HTTP.with(|h| h.pending.take()) {
+        // On disconnect, finish an accepted write, never recreate the request.
+        // Anything else is dropped here with what it holds for its client.
+        let accepted = *active.borrow() && HTTP.with(|h| h.write.get());
+        if accepted && let Some(request) = HTTP.with(|h| h.pending.take()) {
             let _ = request.await;
         }
     })
