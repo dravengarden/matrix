@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 import platform
+import pwd
 import re
+import resource
 import shutil
 import subprocess
 import sys
@@ -154,6 +156,7 @@ def test_and_lint(lines, record, test, flags):
 
         def start_lint():
             nonlocal lint
+            record.setdefault("build_s", round(time.monotonic() - record["start"], 3))
             lint = pool.submit(run, lines, "cargo", "clippy", "--locked", "--timings",
                                *flags, "--all-targets", "--", "-D", "warnings")
 
@@ -201,13 +204,16 @@ def check(mode, base, record, lines):
             "--no-fail-fast", "--retries", "0", "--status-level", "pass", "--failure-output", "final"]
     if mode in ("desk", "related"):
         test += ["--tool-config-file", f"matrix:{Path(__file__).resolve().with_name('priority.toml')}"]
+    def built():
+        record["build_s"] = round(time.monotonic() - record["start"], 3)
+
     if mode == "staged":
         expression = " ".join(line for line in Path(__file__).with_name("staged-filter").read_text().splitlines()
                               if not line.startswith("#"))
-        run(lines, *test, "--workspace", "--run-ignored", "only", "-E", expression)
+        run(lines, *test, "--workspace", "--run-ignored", "only", "-E", expression, on_start=built)
         return
     if mode == "full":
-        run(lines, *test, "--workspace")
+        run(lines, *test, "--workspace", on_start=built)
         return
     if mode == "desk":
         run(lines, "bash", "crates/service/generate-reader.sh", "--check")
@@ -244,6 +250,9 @@ def main(mode, base):
         record["result"] = 0
     finally:
         record["seconds"] = round(time.monotonic() - record.pop("start"), 3)
+        used = resource.getrusage(resource.RUSAGE_CHILDREN)
+        record["cpu_s"] = round(used.ru_utime + used.ru_stime, 1)
+        record["peak_gib"] = round(used.ru_maxrss / 2**20, 2)
         build_log.publish(record, lines)
 
 
@@ -299,6 +308,7 @@ def trim(target, limit=LIMIT):
 def shared(base, directory=POOL):
     import fcntl
     start = time.monotonic()
+    one_registry(KEPT / "land")  # the slot serves every caller too
     directory.mkdir(mode=0o700, exist_ok=True)
     with (directory / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -341,6 +351,19 @@ def shared(base, directory=POOL):
         raise SystemExit(code)
 
 
+# Checkouts that land and release keep warm for every caller.
+KEPT = Path("/srv/storage/fast0/agent/worktrees/matrix")
+
+
+def one_registry(checkout):
+    """Registry paths are part of Cargo's freshness. A session with its own HOME
+    or CARGO_HOME made a kept build stale for itself and for the next caller."""
+    if any(checkout.is_relative_to(KEPT / name) for name in ("land", "release-tests")):
+        account = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cargo"
+        if os.access(account / "registry/src", os.W_OK):
+            os.environ["CARGO_HOME"] = str(account)
+
+
 def use_shared(mode):
     # Keep existing warm checkouts (including the landing checkout) on
     # their own incremental history. A shared run writes timings only in
@@ -354,6 +377,7 @@ if __name__ == "__main__":
     if mode == "inside":
         main("related", base)
         sys.exit(0)
+    one_registry(Path.cwd())
     if use_shared(mode):
         try:
             shared(base)

@@ -34,6 +34,18 @@ class Native(unittest.TestCase):
             os.environ["CARGO_TARGET_DIR"] = "custom"
             self.assertFalse(native.use_shared("related"))
 
+    def test_kept_builds_use_one_registry(self):
+        with patch.dict(os.environ, CARGO_HOME="/private"), patch.object(native.os, "access", return_value=True):
+            native.one_registry(Path("/srv/storage/fast0/worktrees/own/next"))
+            self.assertEqual(os.environ["CARGO_HOME"], "/private")
+            kept = []
+            for home in ["/private", "/other"]:
+                os.environ["CARGO_HOME"] = home
+                native.one_registry(native.KEPT / "land/new/next")
+                kept.append(os.environ["CARGO_HOME"])
+            self.assertEqual(len(set(kept)), 1)
+            self.assertNotIn(kept[0], ["/private", "/other"])
+
     def test_mirror_ignores_checkout_times_but_never_changed_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
             source, dest = Path(tmp) / "source", Path(tmp) / "copy"
@@ -212,7 +224,8 @@ class Native(unittest.TestCase):
                 self.assertIn("FAILED" if failure == "nextest" else "passed", line)
 
             with patch.object(native, "run", fake), patch("builtins.print", report):
-                args = ([], dict(start=time.monotonic()), ["cargo", "nextest"], [])
+                record = dict(start=time.monotonic())
+                args = ([], record, ["cargo", "nextest"], [])
                 if failure:
                     with self.assertRaises(SystemExit) as error:
                         native.test_and_lint(*args)
@@ -220,6 +233,7 @@ class Native(unittest.TestCase):
                 else:
                     native.test_and_lint(*args)
                 self.assertTrue(reported.is_set())
+                self.assertLessEqual(record["build_s"], record["feedback_s"])
 
     def test_service_case_cost_without_names(self):
         values = build_log.totals([
