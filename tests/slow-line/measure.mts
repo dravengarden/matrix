@@ -6,6 +6,7 @@ import { appendFileSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { crc32, deflateSync } from "node:zlib";
 import { chromium, webkit, type BrowserContext, type Locator, type Page, type Request } from "playwright";
 
 /** Round trip and its spread in ms, loss in each direction in %, speed in Mbit/s. */
@@ -332,11 +333,20 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
     await step("picture", async () => {
       await quiet();
       const [picker] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("button", { name: /attach image or file/i }).first().click()]);
-      const noise = Buffer.alloc(900_000);
-      for (let i = 0, seed = count + 1; i < noise.length; i++) noise[i] = (seed = (seed * 48_271) % 2_147_483_647) & 255;
-      const head = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+      // Real pixels, different each time: the page makes a JPEG of what it shows.
+      const rows = Buffer.alloc(600 * 2401);
+      for (let i = 0, seed = count + 1; i < rows.length; i++) rows[i] = i % 2401 === 0 ? 0 : (seed = (seed * 48_271) % 2_147_483_647) & 255;
+      const size = Buffer.alloc(13);
+      size.writeUInt32BE(800, 0); size.writeUInt32BE(600, 4); size.set([8, 2, 0, 0, 0], 8);
+      const part = (name: string, data: Buffer) => {
+        const body = Buffer.concat([Buffer.from(name), data]), ends = Buffer.alloc(8);
+        ends.writeUInt32BE(data.length, 0); ends.writeUInt32BE(crc32(body), 4);
+        return Buffer.concat([ends.subarray(0, 4), body, ends.subarray(4)]);
+      };
+      const photo = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), part("IHDR", size), part("IDAT", deflateSync(rows)), part("IEND", Buffer.alloc(0))]);
+      const sent = bytes().up;
       const picked = Date.now();
-      await picker.setFiles({ name: "photo.png", mimeType: "image/png", buffer: Buffer.concat([head, noise]) });
+      await picker.setFiles({ name: "photo.png", mimeType: "image/png", buffer: photo });
       const turns = () => readFileSync(join(OUT, "service.log"), "utf8").split('"prompt"').length;
       const old = turns();
       const times = await send("look at this");
@@ -345,7 +355,7 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
         if (Date.now() - picked > 120_000) throw new Error("the picture does not arrive");
         await pause(20);
       }
-      report("picture", from, before, { ...times, arrived: Date.now() - picked });
+      report("picture", from, before, { ...times, arrived: Date.now() - picked, sent: bytes().up - sent });
       await pause(4000);
       await quiet();
     });

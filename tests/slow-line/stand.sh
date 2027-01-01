@@ -44,7 +44,7 @@ unshare -Urnm --kill-child bash -c '
   done
   there ip route add default via 10.9.1.1
   lines=10.9.1.1
-  # PLACE=1: a gateway near the phone, two standing lines from it to the edge.
+  # PLACE=CONFIGURATION: a gateway near the phone, two standing lines from it to the edge.
   if test -n "${PLACE:-}"; then
     unshare -n sleep infinity & gate=$!
     until test "$(readlink /proc/$gate/ns/net)" != "$(readlink /proc/$$/ns/net)"; do sleep 0.05; done
@@ -78,7 +78,7 @@ unshare -Urnm --kill-child bash -c '
     PLACE_ADDRESS=https://gz.service.invalid PLACE_BIND=10.9.3.1 PLACE_CERT=$STAND/cert.pem PLACE_KEY=$STAND/key.pem \
       PAGE_ORIGIN=https://service.invalid SERVICE_NAME=service.invalid LINE_A=10.9.4.1:443 LINE_B=10.9.4.3:443 \
       SERVICE_TRUST="tls_trust_pool file $STAND/cert.pem" XDG_DATA_HOME=$STAND XDG_CONFIG_HOME=$STAND \
-      nsenter -t "$gate" -n "$CADDY" run --adapter caddyfile --config "$HERE/../../next/place/Caddyfile" >"$OUT/place.log" 2>&1 & way=$!
+      nsenter -t "$gate" -n "$CADDY" run --adapter caddyfile --config "$PLACE" >"$OUT/place.log" 2>&1 & way=$!
   fi
   export NEAR=$$
   code=0

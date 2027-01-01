@@ -48,7 +48,7 @@ With follow enabled it also requires the new prompt's operation ID in a
 delivered record on the page's own follow stream. A history reread cannot
 satisfy that assertion.
 
-`PLACE=1` puts the gateway of `next/place/Caddyfile` between the browser and the
+`PLACE=$PWD/next/place/Caddyfile` puts that gateway between the browser and the
 edge: a short line to the browser, a long and lossy one to the edge. The page
 uses it once the service names it:
 `SLOW_CONFIG='{"transcript_follow":true,"place_origin":"https://gz.service.invalid"}'`.
