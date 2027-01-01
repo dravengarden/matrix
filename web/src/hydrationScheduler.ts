@@ -4,8 +4,9 @@
 // After the active session's bootstrap settles, the tails of sessions the user
 // is likely to switch to are fetched in the background so a later switch, or a
 // later offline open, paints from cache. Busy sessions come first: they are
-// the ones changing. The transcript MRU follows, newest first. Nothing here
-// gates a send, and a session switch cancels everything queued.
+// the ones changing. The transcript MRU follows, newest first, then listed
+// sessions this device holds no tail of. Nothing here gates a send, and a
+// session switch cancels everything queued.
 
 import type { Status } from "./protocol.ts";
 
@@ -25,8 +26,20 @@ export function isFreshHydration(
     previous.gap === current.gap;
 }
 
+interface PrefetchSession {
+  readonly id: string;
+  readonly status: Status;
+  readonly trashed_at_ms?: number;
+  readonly closing?: boolean;
+  readonly parent_session_id?: string;
+}
+
+/** Idle sessions read per page start. The other cache slots stay free for
+ * sessions that turn busy later. */
+const UNREAD_AHEAD = 8;
+
 export interface PrefetchCandidateInput {
-  readonly sessions: readonly { readonly id: string; readonly status: Status }[];
+  readonly sessions: readonly PrefetchSession[];
   /** The opened session: its bootstrap is P1 and never a prefetch. */
   readonly activeId: string | undefined;
   /** Transcript MRU, oldest first (the store's `transcriptSessionCache`). */
@@ -39,6 +52,10 @@ export interface PrefetchCandidateInput {
    * sessions than slots evict each other on every `sessions` broadcast and
    * refetch full bootstraps forever. Omitted means unbounded. */
   readonly capacity?: number;
+  /** Sessions whose tail this device already stores. When given, listed idle
+   * sessions without one are read last: on a slow line their first open would
+   * otherwise wait for the whole tail. A stored one already opens at once. */
+  readonly stored?: ReadonlySet<string>;
 }
 
 /** Sessions worth fetching now, in priority order, capped at `limit`. */
@@ -64,6 +81,19 @@ export function prefetchCandidates(input: PrefetchCandidateInput): string[] {
   }
   for (let index = input.recent.length - 1; index >= 0; index -= 1) {
     push(input.recent[index]!);
+  }
+  if (input.stored !== undefined) {
+    // Rows read earlier in this page are in `recent` or stored, so the count
+    // of cached ones bounds all rounds together.
+    let unread = UNREAD_AHEAD - cached.size;
+    for (const session of input.sessions) {
+      if (unread <= 0) break;
+      if (session.trashed_at_ms !== undefined || session.closing === true ||
+        session.parent_session_id !== undefined || input.stored.has(session.id)) continue;
+      const before = out.length;
+      push(session.id);
+      if (out.length > before) unread -= 1;
+    }
   }
   return out.slice(0, Math.max(0, input.limit));
 }

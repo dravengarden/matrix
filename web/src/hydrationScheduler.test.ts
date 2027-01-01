@@ -49,6 +49,30 @@ test("candidates are capped and never name a session the Hub no longer lists", (
   );
 });
 
+test("idle sessions without a stored tail are read last, and only a few of them", () => {
+  const base = { activeId: "open", recent: ["open", "seen"], hydrated: new Set(["open"]), limit: 15, capacity: 16 };
+  const sessions = [
+    session("open"), session("stored"), session("new"), session("seen"), session("busy", "busy"),
+    { ...session("trashed"), trashed_at_ms: 1 }, { ...session("closing"), closing: true },
+    { ...session("child"), parent_session_id: "open" }, session("older"),
+  ];
+  assertEquals(prefetchCandidates({ ...base, sessions, stored: new Set(["stored"]) }), ["busy", "seen", "new", "older"]);
+  assertEquals(prefetchCandidates({ ...base, sessions }), ["busy", "seen"]);
+  const many = Array.from({ length: 30 }, (_, n) => session(`idle-${String(n)}`));
+  assertEquals(
+    prefetchCandidates({ ...base, sessions: many, recent: [], stored: new Set() }),
+    many.slice(0, 8).map(({ id }) => id),
+  );
+  // Later rounds of the same page do not walk on through the whole list.
+  assertEquals(
+    prefetchCandidates({
+      ...base, sessions: many, recent: many.slice(0, 8).map(({ id }) => id),
+      hydrated: new Set(many.slice(0, 8).map(({ id }) => id)), stored: new Set(),
+    }),
+    [],
+  );
+});
+
 test("prefetch only fills free cache slots and never evicts a cached transcript", () => {
   // Eight busy sessions, six slots, one opened: the cache is already full of
   // hydrated transcripts, so no busy session may push another one out.

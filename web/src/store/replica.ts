@@ -317,6 +317,7 @@ export function schedulePrefetch(): void {
     activeId: rt.openedSessionId,
     recent: rt.transcriptSessionCache,
     hydrated: rt.state.hydrated,
+    stored: rt.cachedTailSessions,
     // Leave one MRU slot for the opened session; it is also pinned against
     // eviction, because prefetch rounds keep touching new ids over time.
     limit: TRANSCRIPT_SESSION_CACHE_LIMIT - 1,
