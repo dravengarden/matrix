@@ -62,7 +62,7 @@ pub(super) const READS: &[(Operation, Read)] = &[
     (
         page::read(
             "diagnostics.signal_digest",
-            "{query?:{day?:integer,offset?:integer,limit?:integer}}; operator-only daily counts of the faults that the page reported. day is UTC epoch day, default latest completed day; only the last 6 finished days are kept, no baseline and no triage. Missing coverage is not health. limit 1..50, repeat day with next_offset",
+            "{query?:{day?:integer,offset?:integer,limit?:integer}}; operator-only daily counts of the faults that the page reported. day is UTC epoch day, default latest completed day; only the last 6 finished days and the newest 1024 faults are kept, no_digest when newer ones pushed the day out; no baseline and no triage. Missing coverage is not health. limit 1..50, repeat day with next_offset",
         ),
         |door, input| Box::pin(async move { digest(&door, &input).await }),
     ),
@@ -374,11 +374,10 @@ async fn digest(door: &Door, input: &Value) -> Result<Value, Error> {
     let day = number("day", today.saturating_sub(1))?;
     let offset = usize::try_from(number("offset", 0)?).unwrap_or(usize::MAX);
     let most = limit(&q, 40, 50)?;
+    let none = json!({"schema":"matrix.signal-digest/v1","status":"no_digest",
+        "coverage_complete":false,"findings":[]});
     if day >= today || day + 6 < today {
-        return Ok(
-            json!({"schema":"matrix.signal-digest/v1","status":"no_digest",
-            "coverage_complete":false,"findings":[]}),
-        );
+        return Ok(none);
     }
     let time = page::Span {
         from: day * DAY_MS,
@@ -386,6 +385,10 @@ async fn digest(door: &Door, input: &Value) -> Result<Value, Error> {
         window: Value::Null,
     };
     let (rows, coverage) = faults(door, &time).await?;
+    // Newer faults have pushed out that day. Nothing found would be a lie.
+    if rows.is_empty() && coverage["truncated"] == true {
+        return Ok(none);
+    }
     let mut counts = BTreeMap::<&str, (u64, &Value, &Value)>::new();
     for row in &rows {
         // The newest comes first.

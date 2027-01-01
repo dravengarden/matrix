@@ -103,6 +103,19 @@ async fn diagnostics_show_codes_and_states_and_no_text() -> Result<()> {
     let perf = r.page("diagnostics.perf", perf).await?;
     assert_eq!(perf["coverage"]["available"], false, "{perf}");
 
+    // Newer faults push that day out, and then nothing is known of it.
+    for batch in 0..17 {
+        let items: Vec<_> = (0..64)
+            .map(|index| fault(index, "network.http_failed"))
+            .collect();
+        let batch = json!({"digest":format!("{batch:064x}"),"surface":"desktop","build":"v1",
+            "items":items});
+        let (status, text) = r.browser("/v1/settings/ui-history", Some(batch)).await?;
+        ensure!(status == 204, "{status} {text}");
+    }
+    let gone = r.page("diagnostics.signal_digest", json!({})).await?;
+    assert_eq!(gone["status"], "no_digest", "{gone}");
+
     let metrics = r.page("diagnostics.metrics", json!({})).await?;
     assert_eq!(metrics["sessions_live"], 2, "{metrics}");
     assert_eq!(metrics["machines_online"], 1);
