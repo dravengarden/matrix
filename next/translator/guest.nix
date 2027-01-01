@@ -35,6 +35,9 @@ pkgs.testers.runNixOSTest {
     guest.wait_for_open_port(9911)
     guest.succeed(f"install -dm700 {etc} && umask 077 && "
                   f"jq '.provider = \"http://127.0.0.1:9911/v1\"' {share}/settings.example.json >{etc}/settings.json")
+    spent = f"/var/lib/{unit}-spent"
+    guest.succeed(f"install -d -m 0700 -o {unit} -g {unit} {spent}")
+    record = f"install -m 0600 -o {unit} -g {unit} /dev/null {spent}/spending.sqlite"
     owner, library = "a" * 64, "b" * 64
     words = "Keep the unmistakable `old --words` and 42 numbers."
     asked = {"library": library, "path": "c" * 64, "lineage": "reader", "revision": 1, "source": f"# Plan\n\n{words}\n",
@@ -60,8 +63,15 @@ pkgs.testers.runNixOSTest {
     guest.wait_until_succeeds(f"{opened} | jq -e '.degraded == \"authentication\"'", timeout=minute)
     guest.succeed(ask(f"/v1/documents?library={library}", "-X", "DELETE"))
 
-    # With a key, but the provider on this host: the unit lets nothing through.
+    # A key alone is not enough: somebody has to begin the record of spending.
     guest.succeed(f"umask 077; echo a-key-that-is-none-at-all >{etc}/openai.key && systemctl restart {unit}.service")
+    guest.succeed(opened)
+    guest.succeed(f"journalctl -u {unit} | grep -F 'the record of spending is missing'")
+    guest.fail(f"test -e {spent}/spending.sqlite")
+    guest.succeed(record)
+
+    # With a key, but the provider on this host: the unit lets nothing through.
+    guest.succeed(f"systemctl restart {unit}.service")
     guest.succeed(opened)
     guest.wait_until_succeeds(f"{opened} | jq -e '.degraded == \"unavailable\"'", timeout=minute)
     guest.succeed(f"{opened} | jq -e '[.states[] | select(.status == \"verified\")] == []'")
@@ -71,9 +81,9 @@ pkgs.testers.runNixOSTest {
     done = f"{opened} | jq -e '[.states[].status] == [\"verified\", \"verified\"]'"
     guest.wait_until_succeeds(done, timeout=minute)
     assert json.loads(guest.succeed(opened))["states"][1]["translation"] == "译文：" + words
-    spent = json.loads(guest.succeed(usage))["day_micros"]
+    spent_before = json.loads(guest.succeed(usage))["day_micros"]
     # What was lost on the way counts in full: nobody knows whether it was paid.
-    assert spent > 0
+    assert spent_before > 0
     # Another destination than the person agreed to gets nothing.
     guest.fail(opened.replace("x-destination: 127.0.0.1:9911", "x-destination: elsewhere.invalid"))
 
@@ -84,9 +94,14 @@ pkgs.testers.runNixOSTest {
     guest.succeed(f"grep -rqa unmistakable {state}")
     guest.succeed(f"systemctl kill -s KILL {unit}.service")
     guest.wait_until_succeeds(done, timeout=minute)
-    assert json.loads(guest.succeed(usage))["day_micros"] == spent
+    assert json.loads(guest.succeed(usage))["day_micros"] == spent_before
     guest.succeed(ask(f"/v1/documents?library={library}", "-X", "DELETE"))
     guest.fail(f"grep -rqa unmistakable {state}")
+    guest.succeed(f"test $(stat -c %a {spent}/spending.sqlite) = 600")
+
+    # Without the texts the sums are the same.
+    guest.succeed(f"systemctl stop {unit}.service && rm -r {state}")
+    assert json.loads(guest.succeed(usage))["day_micros"] == spent_before
 
     guest.fail("journalctl -b | grep -F -e a-key-that-is-none -e unmistakable")
     peak = int(guest.succeed(f"systemctl show -P MemoryPeak {unit}.service"))

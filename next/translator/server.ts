@@ -1,15 +1,12 @@
 // The Matrix service is the only caller. The socket's owner decides that, so
 // there is no token. Nothing here names a person, a session or a file.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { createTorres, type Torres, TorresError } from "torres";
-import { openaiProvider } from "torres/openai";
-import { type Provider, ProviderError } from "torres/provider";
-import { Store } from "torres/store";
+import { TorresError } from "torres";
 import { decodeReaderAgain, decodeReaderDocument, decodeReaderFocus, Refusal } from "../crates/service/preferences/contract.generated.ts";
-import { type Document, Documents, Full, type Line, type Times, TIMES } from "./documents.ts";
+import { type Document, Full, type Line, type Times, TIMES } from "./documents.ts";
+import { Sdk } from "./sdk.ts";
 import { destination, type Settings } from "./settings.ts";
 
-const TARGET = "zh-CN";
 /** JSON escapes can make a text longer. */
 const BODY = 8 * 1024 * 1024;
 const COLLECT_EVERY_MS = 60 * 60_000;
@@ -22,17 +19,6 @@ class Problem extends Error {
     this.status = status;
   }
 }
-
-/** Without a key nothing can be asked, and what was deleted must still go. */
-const keyless: Provider = {
-  id: "openai",
-  enforcesOutputCap: true,
-  // oxlint-disable-next-line require-yield
-  async *stream() {
-    await Promise.resolve();
-    throw new ProviderError("authentication", "no key", false);
-  },
-};
 
 async function body(request: IncomingMessage): Promise<unknown> {
   const parts: Buffer[] = [];
@@ -75,25 +61,12 @@ export interface Companion {
 
 export function companion(
   settings: Settings, key: string | undefined, wiki: string | undefined,
-  log: (line: string) => void, times: Times = TIMES,
+  log: (line: string) => void, times: Times = TIMES, most?: number,
 ): Companion {
   // The database holds the text of documents.
   process.umask(0o077);
-  const store = new Store(settings.database);
-  const torres: Torres = createTorres({
-    storage: store,
-    provider: key === undefined ? keyless : openaiProvider({ apiKey: key, baseUrl: settings.provider }),
-    model: settings.model,
-    effort: "none",
-    price: settings.price,
-    limits: settings.limits,
-    concurrency: settings.concurrency,
-  });
-  const stream = (owner: string, library: string) =>
-    torres.openStream({ owner, library, target: TARGET, ...(wiki === undefined ? {} : { wiki }) });
-  // A fault in the wiki is one at the start, not at the first document.
-  stream("check", "check");
-  const documents = new Documents(stream, times);
+  const sdk = new Sdk(settings, key, wiki, log, times, most);
+  const { documents } = sdk;
   const host = destination(settings);
 
   function follow(document: Document, response: ServerResponse): void {
@@ -112,7 +85,7 @@ export function companion(
     };
     const what = `${request.method ?? ""} ${pathname}`;
     if (what === "GET /v1/usage") {
-      const { spent, stopped, model } = await torres.usage();
+      const { spent, stopped, model } = await (await sdk.current()).usage();
       const { dailyUsd, monthlyUsd } = settings.limits;
       return answer(200, {
         destination: host, model_name: model, ...(stopped === null ? {} : { stopped }),
@@ -125,13 +98,14 @@ export function companion(
     if (what === "DELETE /v1/documents") {
       const library = searchParams.get("library") ?? "";
       if (!NAME.test(library)) throw new Problem(400);
+      const torres = await sdk.current();
       documents.forget(owner, library);
       return answer((await torres.erase(library, owner)) ? 204 : 503);
     }
     if (what === "POST /v1/translations") {
       // A person agreed to one destination. Settings that differ send nothing.
       if (request.headers["x-destination"] !== host) throw new Problem(403);
-      return answer(200, await documents.open(owner, known(decodeReaderDocument(await body(request)))));
+      return answer(200, await sdk.open(owner, known(decodeReaderDocument(await body(request)))));
     }
     const [, id = "", action = ""] = /^\/v1\/translations\/([0-9a-f]{32})(?:\/(events|focus|retranslate))?$/.exec(pathname) ?? [];
     const document = documents.find(owner, id);
@@ -172,13 +146,14 @@ export function companion(
   server.requestTimeout = 60_000;
   let said: string | null = null;
   const watch = setInterval(() => {
-    torres.usage().then(({ stopped }) => {
+    sdk.current().then((torres) => torres.usage()).then(({ stopped }) => {
       if (stopped !== said) log(stopped === null ? "translation goes on" : `translation pauses: ${stopped}`);
       said = stopped;
+      if (stopped === null) sdk.tidy();
     }, () => undefined);
   }, times.look);
   const collect = (): void => {
-    store.collect(settings.max_database_mb * 1024 * 1024, documents.busy()).then(
+    sdk.store.collect(settings.max_database_mb * 1024 * 1024, documents.busy()).then(
       (fits) => { if (!fits) log("the database is above its limit"); },
       () => { log("old translations could not be removed"); },
     );
@@ -194,9 +169,7 @@ export function companion(
       server.close();
       documents.close();
       server.closeAllConnections();
-      // What was asked of the provider is paid for, so it is stored first.
-      await torres.close();
-      await store.close();
+      await sdk.close();
     },
   };
 }

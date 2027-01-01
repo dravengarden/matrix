@@ -1,7 +1,7 @@
 // node index.js SETTINGS            systemd hands over the socket
 // node index.js SETTINGS --socket PATH
 // node index.js SETTINGS --check    reads everything, asks nobody
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { companion } from "./server.ts";
 import { destination, readKey, readSettings } from "./settings.ts";
 
@@ -19,7 +19,8 @@ try {
   const { dailyUsd, monthlyUsd } = settings.limits;
   const about = `${settings.model} at ${destination(settings)}, at most $${String(dailyUsd)} a day and $${String(monthlyUsd)} a month`;
   if (flag === "--check") {
-    await companion({ ...settings, database: ":memory:" }, undefined, wiki, log).close();
+    await companion({ ...settings, database: ":memory:", spending: ":memory:" }, undefined, wiki, log).close();
+    if (!existsSync(settings.spending)) throw new Error("the record of spending is missing");
     if ("why" in found) throw new Error(found.why);
     log(`the settings are complete: ${about}`);
   } else {

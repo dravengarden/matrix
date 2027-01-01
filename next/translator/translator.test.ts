@@ -7,7 +7,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import type { UnitState } from "torres/api";
+import { decodeReaderDocument, Refusal } from "../crates/service/preferences/contract.generated.ts";
 import { type Fake, fakeOpenai } from "./fake-openai.ts";
+import { weight } from "./documents.ts";
+import { Sdk } from "./sdk.ts";
 import { companion, type Companion } from "./server.ts";
 import { readKey, readSettings, type Settings } from "./settings.ts";
 
@@ -22,8 +25,8 @@ const MARKDOWN = [
 ].join("\n\n");
 
 let dir = "", socket = "", lines: string[] = [], fake: Fake, settings: Settings, running: Companion | undefined;
-async function start(wiki?: string, key: string | undefined = KEY): Promise<void> {
-  const made = companion(settings, key, wiki, (line) => lines.push(line), TIMES);
+async function start(wiki?: string, key: string | undefined = KEY, most?: number): Promise<void> {
+  const made = companion(settings, key, wiki, (line) => lines.push(line), TIMES, most);
   running = made;
   await rm(socket, { force: true });
   await new Promise<void>((ready) => made.server.listen({ path: socket }, ready));
@@ -39,9 +42,10 @@ beforeEach(async () => {
   fake = await fakeOpenai();
   settings = {
     provider: fake.url, model: "stand-in", price: { input: 0.1, cachedInput: 0.01, cacheWrite: 0.125, output: 0.5 },
-    limits: { dailyUsd: 0.5, monthlyUsd: 3 }, concurrency: 2, database: join(dir, "db"), max_database_mb: 64,
+    limits: { dailyUsd: 0.5, monthlyUsd: 3 }, concurrency: 2, database: join(dir, "db"), spending: join(dir, "spent"), max_database_mb: 64,
     api_key_file: join(dir, "key"), wiki: null,
   };
+  await writeFile(settings.spending, "");
 });
 afterEach(async () => {
   await stop();
@@ -295,6 +299,90 @@ test("the budget stops requests before they start, and says so", async () => {
   await until("a line in the journal", () => lines.includes("translation pauses: budget"));
 });
 
+const spent = async () => (JSON.parse((await ask("GET", "/v1/usage")).text) as { day_micros: number }).day_micros;
+
+test("a lost store gives no budget back", async () => {
+  await start();
+  await finished((await open()).id);
+  const before = await spent();
+  assert(before > 0);
+  await stop();
+  for (const end of ["", "-wal", "-shm"]) await rm(settings.database + end, { force: true });
+  settings = { ...settings, limits: { dailyUsd: before / 1e6, monthlyUsd: 3 } };
+  const asked = fake.asked.length;
+  await start();
+  assert.equal(await spent(), before);
+  const reader = new Reader((await open()).id);
+  await until("a pause", () => reader.degraded === "budget");
+  assert.equal(fake.asked.length, asked);
+});
+
+test("without the record of spending nothing is asked, and erasing goes on", async () => {
+  for (const damage of [() => rm(settings.spending), () => writeFile(settings.spending, "this is no database, and long enough")]) {
+    await damage();
+    await start();
+    const reader = new Reader((await open()).id);
+    await until("a pause", () => reader.degraded === "authentication");
+    assert.equal((await ask("DELETE", `/v1/documents?library=${LIBRARY}`)).code, 204);
+    assert.equal(fake.asked.length, 0);
+    assert(lines.some((line) => line.includes("the record of spending")));
+    await stop();
+  }
+});
+
+test("many versions make room, and nothing is lost, asked twice or left behind", async () => {
+  const version = (n: number) => `${MARKDOWN}\n\nVersion ${String(n)} ends here.`;
+  await start(undefined, KEY, weight(version(0)) * 4);
+  const open0 = new Reader((await open(version(0), { path: "kept" })).id);
+  await until("a complete document", () => open0.complete);
+  for (let n = 1; n < 12; n++) {
+    const { id } = await open(version(n), { revision: n });
+    await finished(id);
+    await ask("DELETE", `/v1/translations/${id}?reader=r`);
+  }
+  await until("the end of a document that was open all the time", () => open0.ended);
+  const blocks = fake.asked.flatMap(({ blocks: some }) => some);
+  assert.equal(new Set(blocks).size, blocks.length, "nothing is paid twice");
+  const again = await finished((await open(version(0), { path: "kept" })).id);
+  assert([...again.states.values()].every(({ status }) => status === "verified"));
+  assert.equal(fake.asked.flatMap(({ blocks: some }) => some).length, blocks.length);
+  // What is read now and does not fit is refused. The page keeps the original.
+  assert.equal((await ask("POST", "/v1/translations", sent(version(0).repeat(3)))).code, 429);
+  assert.equal(again.ended, false);
+});
+
+test("a new start waits for the answer under way, and an erase for both", async () => {
+  fake.pace = 20;
+  const text = "An unusual zymurgy block that is on its way. ".repeat(3);
+  const other = "Other words. ".repeat(10);
+  await start(undefined, KEY, weight(text) + weight(other) - 1);
+  const { id } = await open(text, { path: "one" });
+  await until("a request", () => fake.asked.length === 1);
+  await ask("DELETE", `/v1/translations/${id}?reader=r`);
+  const next = open(other, { library: OTHER });
+  await pause(50);
+  const erased = ask("DELETE", `/v1/documents?library=${LIBRARY}`);
+  await next;
+  assert.equal((await erased).code, 204);
+  const held = (await Promise.all(["db", "db-wal"].map((name) => readFile(join(dir, name)).catch(() => Buffer.alloc(0))))).some((bytes) => bytes.includes("zymurgy"));
+  assert.equal(held, false);
+});
+
+test("while nobody reads, room is made early", async () => {
+  const sdk = new Sdk(settings, KEY, undefined, (line) => lines.push(line), TIMES, weight(MARKDOWN) * 2);
+  const first = await sdk.current();
+  const asked = decodeReaderDocument(sent(MARKDOWN, { frontmatter: true }));
+  assert(!(asked instanceof Refusal));
+  await sdk.open(A, asked);
+  sdk.tidy();
+  assert.equal(await sdk.current(), first, "not while it is open");
+  sdk.documents.forget(A, LIBRARY);
+  await pause(300);
+  sdk.tidy();
+  assert.notEqual(await sdk.current(), first);
+  await sdk.close();
+});
+
 test("a refused key pauses, asks no more by itself, and goes on when a person retries", async () => {
   fake.refuse = 401;
   await start();
@@ -366,7 +454,7 @@ test("settings are read strictly, and no message quotes them", async () => {
   await write(good);
   assert.equal(readSettings(file).provider, good.provider);
   for (const wrong of [{ provider: "http://api.openai.com/v1" }, { provider: "https://u:secret@x.test" }, { limits: { dailyUsd: 0, monthlyUsd: 1 } },
-    { price: { input: 1 } }, { more: 1 }, { database: "db" }, { concurrency: 99 }]) {
+    { price: { input: 1 } }, { more: 1 }, { database: "db" }, { spending: undefined }, { concurrency: 99 }]) {
     await write({ ...good, ...wrong });
     assert.throws(() => readSettings(file), (error: Error) => !error.message.includes("secret"));
   }

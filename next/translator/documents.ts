@@ -39,6 +39,14 @@ const shorter = ({ index, kind, from, to, linePrefix, key }: ClientUnit, shift: 
 /** The SDK takes no other field. */
 const seen = ({ visible, nearby }: View): View => ({ visible, nearby });
 
+/** About the bytes that the SDK keeps for a text: its characters, and for each
+ * block some 500 bytes more. A line or a cell of a table has at most one. */
+export function weight(source: string): number {
+  let blocks = 1;
+  for (const character of source) if (character === "\n" || character === "|") blocks++;
+  return source.length + blocks * 512;
+}
+
 export class Full extends Error {}
 
 class Document {
@@ -47,6 +55,8 @@ class Document {
   readonly owner: string;
   readonly library: string;
   readonly path: string;
+  /** See `weight`. */
+  readonly size: number;
   /** The first state, or why there is none. */
   readonly opened: PromiseWithResolvers<void> = Promise.withResolvers<void>();
   readonly #stream: Stream;
@@ -81,6 +91,7 @@ class Document {
     this.owner = owner;
     this.library = asked.library;
     this.path = asked.path;
+    this.size = weight(asked.source);
     this.reader = asked.focus.reader;
     this.#view = seen(asked.focus);
     this.#seq = asked.focus.seq;
@@ -342,6 +353,9 @@ export class Documents {
   /** Their text stays when room is made in the database. */
   busy(): Set<string> {
     return new Set([...this.#open.values()].map(({ library, path }) => `${library}\0${path}`));
+  }
+  get size(): number {
+    return [...this.#open.values()].reduce((sum, document) => sum + document.size, 0);
   }
   close(): void {
     for (const document of [...this.#open.values()]) document.close(new TorresError("closed"));

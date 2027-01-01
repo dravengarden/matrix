@@ -4,7 +4,7 @@ import { record } from "../contract/contract.generated.ts";
 
 const AMOUNTS = { price: ["input", "cachedInput", "cacheWrite", "output"], limits: ["dailyUsd", "monthlyUsd"] } as const;
 const FIELDS = [
-  "provider", "model", "price", "limits", "concurrency", "database", "max_database_mb", "api_key_file", "wiki",
+  "provider", "model", "price", "limits", "concurrency", "database", "spending", "max_database_mb", "api_key_file", "wiki",
 ];
 
 export interface Settings {
@@ -17,6 +17,8 @@ export interface Settings {
   /** Requests to the provider at the same time. */
   readonly concurrency: number;
   readonly database: string;
+  /** What was spent, apart from the texts. Without this file nothing is asked. */
+  readonly spending: string;
   readonly max_database_mb: number;
   readonly api_key_file: string;
   /** Terms and style for every document, or null. */
@@ -90,6 +92,7 @@ export function readSettings(file: string): Settings {
     },
     concurrency: whole(raw["concurrency"], "concurrency", 8),
     database: path(raw["database"], "database"),
+    spending: path(raw["spending"], "spending"),
     max_database_mb: whole(raw["max_database_mb"], "max_database_mb", 4096),
     api_key_file: path(raw["api_key_file"], "api_key_file"),
     wiki: raw["wiki"] === null ? null : path(raw["wiki"], "wiki"),

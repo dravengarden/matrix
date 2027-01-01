@@ -192,10 +192,12 @@ impl Companion {
         let key = root.join("provider-key");
         fs::write(&key, "a-key-that-is-none-at-all")?;
         fs::set_permissions(&key, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+        let spending = root.join("spending");
+        fs::write(&spending, "")?;
         let settings = root.join("translator.json");
         let price = json!({"input":0.1,"cachedInput":0.01,"cacheWrite":0.125,"output":0.5});
         let content = json!({"provider":address,"model":"stand-in","price":price,
-            "limits":{"dailyUsd":1,"monthlyUsd":1},"concurrency":2,"database":root.join("texts.sqlite"),
+            "limits":{"dailyUsd":1,"monthlyUsd":1},"concurrency":2,"database":root.join("texts.sqlite"),"spending":spending,
             "max_database_mb":64,"api_key_file":key,"wiki":null});
         fs::write(&settings, content.to_string())?;
         let socket = root.join("translator.sock");

@@ -11,7 +11,7 @@ in buildNpmPackage {
     root = ../.;
     fileset = fileset.unions [
       ./package.json ./package-lock.json ./tsconfig.json ../tsconfig.json
-      ./documents.ts ./main.ts ./server.ts ./settings.ts ./fake-openai.ts
+      ./documents.ts ./main.ts ./sdk.ts ./server.ts ./settings.ts ./fake-openai.ts
       ./wiki.md ./settings.example.json ./README.md
       ./matrix-next-translator.service ./matrix-next-translator.socket
       (fileset.fileFilter (file: lib.hasSuffix ".generated.ts" file.name) ../contract)

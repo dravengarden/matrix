@@ -31,13 +31,23 @@ page ── HTTPS ──> service (Rust) ── Unix socket ──> this program
   reads. Stored blocks come with the first answer.
 - **Checks.** Torres compares code, links and numbers with the original. A
   block that differs is marked as unchecked.
-- **Storage and erasure.** One SQLite file of this user. A document deleted for
+- **Storage and erasure.** One SQLite file of this user holds the texts. A document deleted for
   good, or its session, is erased here with its text. The service repeats that
   until it gets a 204, for a week also after the first one. Unused
   translations go after 90 to 180 days, and earlier above `max_database_mb`.
 - **Budget.** A request starts only when its worst case fits the daily and the
-  monthly limit. A request with an unknown end counts in full. The settings
+  monthly limit. A request with an unknown end counts in full, and its blocks
+  are asked for again: once by themselves, and after a restart or when the
+  document is opened again. Each time counts, so the limits hold. The settings
   page shows both sums. `price` must be the provider's, or the limits are wrong.
+- **Record of spending.** The sums are in `spending`, a file apart from the
+  texts. So removing or losing the texts gives no budget back. Only a person
+  makes this file. While it is missing or broken nothing is translated, and
+  erasing goes on.
+- **Memory.** The SDK keeps the blocks of each version it was given. At about
+  64 MiB, or 16 while nobody reads, it starts anew inside this program. Pages
+  that are open then connect again, as after a restart. Above half of that, one
+  more document is refused and stays in its original.
 - **Cancel.** A reader who leaves withdraws what has not been asked yet. An
   answer under way is paid for, so it is stored.
 - **Restart.** The page connects again and goes on with what is stored. At a
@@ -59,10 +69,20 @@ rooted on the host. As root there, with `$translator` as its path:
 
 1. Copy `lib/sysusers.d/*.conf` and both units from `lib/systemd/system` to
    their places in `/etc`. Run `systemd-sysusers` and `systemctl daemon-reload`.
-2. Write `/etc/matrix-next-translator/settings.json` (root, 0600) from
+2. Make the record of spending, empty, **once**. Made again, it starts both
+   sums at zero:
+
+   ```sh
+   user=matrix-next-translator
+   install -d -m 0700 -o "$user" -g "$user" /var/lib/$user-spent
+   test -e /var/lib/$user-spent/spending.sqlite ||
+     install -m 0600 -o "$user" -g "$user" /dev/null /var/lib/$user-spent/spending.sqlite
+   ```
+
+3. Write `/etc/matrix-next-translator/settings.json` (root, 0600) from
    `share/matrix-next-translator/settings.example.json`, and the key alone into
    `openai.key` beside it.
-3. Start it with `systemctl enable --now matrix-next-translator.socket`. Check
+4. Start it with `systemctl enable --now matrix-next-translator.socket`. Check
    as the service's user, which starts the program and asks no provider:
 
    ```sh
@@ -71,16 +91,19 @@ rooted on the host. As root there, with `$translator` as its path:
    journalctl -u matrix-next-translator
    ```
 
-4. Add `settings_translation` to `service.json`, see
-   [the service's guide](../install/README.md#translation), and restart the
+5. From a checkout of main, turn on `settings_translation` with
+   `service.py on`, and with nothing else, see
+   [the service's guide](../install/README.md#translation). It restarts the
    service. Then each person turns it on in Settings.
 
 A changed key or file of settings needs `systemctl restart
 matrix-next-translator.service`.
 
-The way back is step 4 and then step 3 in reverse. Let open erases end before
-that. Removing `/var/lib/matrix-next-translator` removes every translation at
-once. Nothing else needs that file, and no backup holds it.
+The way back is `service.py off settings_translation` and then step 4 in
+reverse. Let open erases end before that. Removing
+`/var/lib/matrix-next-translator` removes every translation at once. Nothing
+else needs that file, and no backup holds it. Leave
+`/var/lib/matrix-next-translator-spent`: it has the sums of this month.
 
 ## Work on it
 
