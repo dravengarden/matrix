@@ -4,6 +4,7 @@ import { ContextRolloverPreferencesSection } from "./ContextRolloverPreferencesS
 import { Box, Button, MenuItem, Select, Stack, Switch, Typography } from "@mui/material";
 import {
   type AgentTools,
+  type MemoryConfigured,
   type PolicySource,
   adoptProfile,
   narrowProfile,
@@ -81,11 +82,16 @@ interface AgentToolsEditorProps {
   caller: string;
   value: AgentTools;
   catalog: ToolsCatalog;
+  /** Says so at a memory switch whose value the service configuration sets. */
+  configured?: MemoryConfigured | undefined;
   disabled: boolean;
   onChange: (next: AgentTools) => void;
 }
 
+const CONFIGURED = "Set by the service configuration.";
+
 export function AgentToolsEditor({
+  configured,
   caller,
   value,
   catalog,
@@ -230,7 +236,10 @@ export function AgentToolsEditor({
         </>
       )}
       <Heading>Memory</Heading>
-      <Row label="Memory tools" description="Search and record shared memory">
+      <Row
+        label="Memory tools"
+        description={`Search and record shared memory${configured?.tools ? `. ${CONFIGURED}` : ""}`}
+      >
         <Switch
           checked={value.memory.tools}
           disabled={disabled}
@@ -240,7 +249,10 @@ export function AgentToolsEditor({
           slotProps={{ input: { "aria-label": "Memory tools" } }}
         />
       </Row>
-      <Row label="Automatic recall" description="Relevant memory before each turn">
+      <Row
+        label="Automatic recall"
+        description={`Relevant memory before each turn${configured?.recall ? `. ${CONFIGURED}` : ""}`}
+      >
         <Switch
           checked={value.memory.recall}
           disabled={disabled}
@@ -399,6 +411,7 @@ export function AgentToolsSettings(): React.JSX.Element {
             onNarrow={(profile, n) => save(() => narrowProfile(profile, n))}
             onAdopt={(agent, profile) => save(() => adoptProfile(agent, profile))}
             value={current.settings}
+            configured={current.memory_configured}
             catalog={value.catalog}
             disabled={saving}
             onChange={(next): void => {

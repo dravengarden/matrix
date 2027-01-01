@@ -2,7 +2,7 @@ use super::*;
 use crate::host::everyday::Everyday;
 use crate::{
     http::Caller,
-    join::agent_defaults,
+    join::{agent_defaults, memory::Defaults},
     preferences::{AgentCatalog, AgentPolicy},
 };
 use axum::{Extension, Json, Router, http::StatusCode as Code, routing::put};
@@ -36,6 +36,7 @@ impl Settings {
     pub(super) fn catalog(
         self,
         live: &Everyday,
+        memory: &Defaults,
         db: &Journal,
         owner: &str,
     ) -> Result<serde_json::Value> {
@@ -43,7 +44,7 @@ impl Settings {
             let mut policies = Vec::new();
             for (p, present) in PROVIDERS.into_iter().zip(self.providers) {
                 if present {
-                    policies.push(agent_defaults::read(tx, owner, p)?);
+                    policies.push(memory.read(tx, owner, p)?);
                 }
             }
             Ok(serde_json::to_value(AgentCatalog {
@@ -51,6 +52,25 @@ impl Settings {
                 open: live.open_calls(self.open).into(),
                 enabled: self.open > 0,
             })?)
+        })
+    }
+
+    /// Where the memory switches come from, by provider. It stands beside the
+    /// catalog: a page that is open already refuses an unknown field in it.
+    pub(super) fn memory_origin(
+        self,
+        memory: &Defaults,
+        db: &Journal,
+        owner: &str,
+    ) -> Result<serde_json::Map<String, serde_json::Value>> {
+        db.read_with(|tx| {
+            let mut all = serde_json::Map::new();
+            for (p, present) in PROVIDERS.into_iter().zip(self.providers) {
+                if present && let Some(origin) = memory.origin(tx, owner, p)? {
+                    all.insert(p.into(), origin);
+                }
+            }
+            Ok(all)
         })
     }
 }
@@ -69,6 +89,7 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
         return Router::new();
     };
     let live = cfg.everyday.clone();
+    let standing = cfg.memory_defaults();
     Router::new().route(
         "/v1/settings/agent-defaults",
         put(
@@ -77,6 +98,7 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
                   headers: axum::http::HeaderMap,
                   Json(row): Json<AgentPolicy>| {
                 let open = live.open_calls(s.open);
+                let standing = standing.clone();
                 async move {
                     let Caller::Person { subject } = caller else {
                         return Err((Code::FORBIDDEN, ""));
@@ -108,7 +130,15 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
                             PROVIDERS.into_iter().filter(|p| allowed(p)).collect();
                         auth.browser_edit(&headers, &subject, |recent| {
                             db.write_with(|tx| {
-                                agent_defaults::change(tx, &subject, row, open, &offered, recent())
+                                agent_defaults::change(
+                                    tx,
+                                    &standing,
+                                    &subject,
+                                    row,
+                                    open,
+                                    &offered,
+                                    recent(),
+                                )
                             })
                         })
                     })

@@ -103,10 +103,10 @@ pub(super) fn narrow(
 }
 
 fn policy(
+    root: &Joined,
     tx: &Transaction<'_>,
     owner: &str,
     q: ToolRead,
-    tiers: bool,
     memory: bool,
     recent: bool,
 ) -> Result<SessionPolicy> {
@@ -121,7 +121,7 @@ fn policy(
             && !manage::resting(tx, session)?,
         "session unavailable"
     );
-    let base = agent_defaults::read(tx, owner, &reg.provider)?;
+    let base = root.agent_defaults(tx, owner, &reg.provider)?;
     let mut row = stored(tx, session)?.unwrap_or_else(|| SessionPolicy {
         session: session.clone(),
         provider: reg.provider.clone(),
@@ -167,8 +167,21 @@ fn policy(
             "unsupported override"
         );
     }
-    call_presets::validate(&row, &next, tiers, recent)?;
+    call_presets::validate(&row, &next, root.session_tiers, recent)?;
     validate_change(&row, &next, &base, memory, recent)?;
+    if let Some(rules) = next.rules.as_mut() {
+        let own = agent_defaults::read(tx, owner, &reg.provider)?;
+        let old = row.rules.as_ref();
+        (rules.memory_tools, rules.memory_recall) = root.memory_defaults.chosen(
+            owner,
+            &reg.provider,
+            (
+                old.and_then(|r| r.memory_tools).or(own.memory_tools),
+                old.and_then(|r| r.memory_recall).or(own.memory_recall),
+            ),
+            (rules.memory_tools, rules.memory_recall),
+        );
+    }
     next.revision += 1;
     tx.execute("INSERT INTO service_session_tools VALUES(?,?) ON CONFLICT(session) DO UPDATE SET policy=excluded.policy",
         (session,serde_json::to_string(&next)?))?;
@@ -196,14 +209,13 @@ impl Joined {
                         if q.change.is_some() {
                             auth.browser_edit(&headers, &subject, |recent| {
                                 root.db.write_with(|tx| {
-                                    policy(tx, &subject, q, root.session_tiers, memory, recent())
+                                    policy(&root, tx, &subject, q, memory, recent())
                                 })
                             })
                             .map_err(|_| anyhow::anyhow!("session authentication"))?
                         } else {
-                            root.db.read_with(|tx| {
-                                policy(tx, &subject, q, root.session_tiers, memory, false)
-                            })
+                            root.db
+                                .read_with(|tx| policy(&root, tx, &subject, q, memory, false))
                         }
                     })
                     .await
@@ -286,6 +298,13 @@ mod tests {
         edit(true, true)?;
         let base = serde_json::from_value(json!({"provider":"codex","revision":0}))?;
         let widened = validate_change(&before, &choose, &base, false, false);
+        // Repeating what already counts is no wider, whoever set it.
+        let same = row(json!({"memory_tools":true,"memory_recall":true}));
+        let on = serde_json::from_value(
+            json!({"provider":"codex","revision":0,"memory_tools":true,"memory_recall":true}),
+        )?;
+        validate_change(&row(json!({})), &same, &on, true, false)?;
+        assert!(validate_change(&row(json!({})), &same, &base, true, false).is_err());
         for (error, status, text) in [
             (edit(true, false).unwrap_err(), 428, RECENT),
             (widened.unwrap_err(), 428, RECENT),
