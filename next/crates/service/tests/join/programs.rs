@@ -382,7 +382,7 @@ async fn sandboxed_program_of_an_agent() -> Result<()> {
 async fn deep_event_reply_is_a_small_error_and_the_program_continues() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (host, mut ws, g) = setup(root.path()).await?;
-    let input = (0..54).fold(json!(42), |value, _| json!([value]));
+    let input = (0..57).fold(json!(42), |value, _| json!([value]));
     super::super::event(
         &mut ws,
         2,
