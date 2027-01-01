@@ -83,7 +83,8 @@ and does not prevent publication.
    the page and accept enrollment once configured. For work, also supply the
    private account policy and placement described in the service README.
 3. Provision root-only `/etc/matrix-next` (0700) with `service.json` and the
-   matching issuer export `signin-key.json` (0600). Keep the credential path
+   selected sign-in credential (0600). Use `signin-key.json` for v4 (default)
+   or `signin-v1-seed` for v1. Both may be staged. Keep the credential paths
    inside the JSON as shipped. Never put these files in the package or store.
 4. For a **new installation only**, install the packaged `init.conf` from
    `share/matrix-next` as `/run/systemd/system/matrix-next.service.d/init.conf`.

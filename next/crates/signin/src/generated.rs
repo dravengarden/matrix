@@ -114,6 +114,8 @@ impl<'de> serde::Deserialize<'de> for BrowserSession {
     }
 }
 
+pub type CallbackUri = String;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Contract {
     pub state: BrowserSession,
@@ -132,6 +134,121 @@ impl<'de> serde::Deserialize<'de> for Contract {
 
 pub type Current = bool;
 
+pub type Issuer = String;
+
+pub type KeyId = String;
+
 pub type Milliseconds = u64;
 
+pub type PrincipalId = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum Protocol {
+    #[serde(rename = "v4")]
+    V4,
+    #[serde(rename = "v1")]
+    V1,
+}
+impl TryFrom<String> for Protocol {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "v4" => Ok(Self::V4),
+            "v1" => Ok(Self::V1),
+            _ => Err(format!("expected Protocol, got {:?}", value)),
+        }
+    }
+}
+
 pub type Subject = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct V1Profile {
+    pub issuer: Issuer,
+    pub principal_id: PrincipalId,
+    pub kid: KeyId,
+    pub callback_uri: CallbackUri,
+    pub subject: Subject,
+}
+impl<'de> serde::Deserialize<'de> for V1Profile {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            issuer: Issuer,
+            principal_id: PrincipalId,
+            kid: KeyId,
+            callback_uri: CallbackUri,
+            subject: Subject,
+        }
+        let wire: Wire = object(d)?;
+        if wire.issuer.chars().count() > 256 {
+            return Err(serde::de::Error::custom(format!(
+                "V1Profile.issuer: expected length <= 256, got {:?}",
+                wire.issuer.chars().count()
+            )));
+        }
+        if wire.issuer.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "V1Profile.issuer: expected nonblank text, got {:?}",
+                wire.issuer.chars().count()
+            )));
+        }
+        if wire.principal_id.chars().count() > 22 {
+            return Err(serde::de::Error::custom(format!(
+                "V1Profile.principal_id: expected length <= 22, got {:?}",
+                wire.principal_id.chars().count()
+            )));
+        }
+        if wire.principal_id.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "V1Profile.principal_id: expected nonblank text, got {:?}",
+                wire.principal_id.chars().count()
+            )));
+        }
+        if wire.kid.chars().count() > 43 {
+            return Err(serde::de::Error::custom(format!(
+                "V1Profile.kid: expected length <= 43, got {:?}",
+                wire.kid.chars().count()
+            )));
+        }
+        if wire.kid.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "V1Profile.kid: expected nonblank text, got {:?}",
+                wire.kid.chars().count()
+            )));
+        }
+        if wire.callback_uri.chars().count() > 2048 {
+            return Err(serde::de::Error::custom(format!(
+                "V1Profile.callback_uri: expected length <= 2048, got {:?}",
+                wire.callback_uri.chars().count()
+            )));
+        }
+        if wire.callback_uri.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "V1Profile.callback_uri: expected nonblank text, got {:?}",
+                wire.callback_uri.chars().count()
+            )));
+        }
+        if wire.subject.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "V1Profile.subject: expected length <= 512, got {:?}",
+                wire.subject.chars().count()
+            )));
+        }
+        if wire.subject.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "V1Profile.subject: expected nonblank text, got {:?}",
+                wire.subject.chars().count()
+            )));
+        }
+        Ok(Self {
+            issuer: wire.issuer,
+            principal_id: wire.principal_id,
+            kid: wire.kid,
+            callback_uri: wire.callback_uri,
+            subject: wire.subject,
+        })
+    }
+}

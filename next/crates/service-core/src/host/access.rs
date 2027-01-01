@@ -164,9 +164,11 @@ mod tests {
         let auth = SignIn::open(signin::Config {
             issuer: issuer.into(),
             client_id: "AQEBAQEBAQEBAQEBAQEBAQ".into(),
-            account_epoch: 5,
-            key_generation: 3,
-            capability_generation: 2,
+            registration: signin::Registration::V4 {
+                account_epoch: 5,
+                key_generation: 3,
+                capability_generation: 2,
+            },
             owner: "person".into(),
             public_origin: origin.into(),
             session_seconds: 600,

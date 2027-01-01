@@ -1,18 +1,24 @@
 //! The issuer's side of a sign-in: pushed request, code for ID token, and the
 //! checks of that token. Signatures, keys and token rules are the work of the
 //! issuer's own client library.
-use crate::{CALLBACK, Config, Error, Refusal, store::random};
+use crate::{CALLBACK, Config, Error, Refusal, Registration, store::random};
 use axum::http::{Method, Request, Response, header};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use cardea_core::{
+    installation::STANDARD_ISSUER,
+    kernel_v4::{ids::request_or_digest, machine},
+};
 use cardea_oidc_client::{
-    pkce_challenge,
+    oidc::{client_assertion, verify_id_token},
     v4::{
-        HybridJwksSet, PrincipalBinding, V4_KEY_ALG,
+        HybridJwksSet, PrincipalBinding, V4_CLOCK_SKEW_SECS, V4_KEY_ALG,
         core_hybrid::{SEED_LEN, SigningKey, SigningSet},
         sign_cardea_assertion, validate_v4_jwks_url, verify_v4_id_token,
     },
 };
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{self, Read},
@@ -61,6 +67,7 @@ pub fn https(only: bool) -> Result<Fetch, Error> {
             }
             let mut response = Response::new(body);
             *response.status_mut() = answer.status();
+            *response.headers_mut() = answer.headers().clone();
             Ok(response)
         })
     }))
@@ -77,15 +84,22 @@ pub struct Started {
     at: i64,
 }
 
+enum Key {
+    V1(Box<machine::SigningKey>),
+    V4 {
+        key: Box<SigningKey>,
+        account_epoch: u64,
+        key_generation: u64,
+        capability_generation: u64,
+    },
+}
+
 pub struct Issuer {
     name: String,
+    callback: String,
     owner: String,
     client_id: String,
-    account_epoch: u64,
-    key_generation: u64,
-    capability_generation: u64,
-    /// Large, so not on the stack.
-    key: Box<SigningKey>,
+    key: Key,
     fetch: Fetch,
 }
 
@@ -101,20 +115,51 @@ struct Tokens {
 
 impl Issuer {
     pub fn new(config: &Config, fetch: Fetch) -> Result<Self, Error> {
-        let origin = config
-            .issuer
-            .strip_suffix("/oauth2/v4")
-            .ok_or_else(|| Error::new("issuer", "https://name/oauth2/v4"))?;
-        validate_v4_jwks_url(&format!("{}/jwks", config.issuer), origin, SigningSet::Id)
-            .map_err(|_| Error::new("issuer", "https://name/oauth2/v4"))?;
+        let key = match &config.registration {
+            Registration::V1 { kid, callback_uri } => {
+                if config.issuer != STANDARD_ISSUER
+                    || *callback_uri != format!("{}{CALLBACK}", config.public_origin)
+                {
+                    return Err(Error::new("v1_profile", "registered issuer and callback"));
+                }
+                let text = private_file(&config.client_secret_file)
+                    .map_err(|e| Error::new("v1_seed_file", e))?;
+                let seed = Zeroizing::new(
+                    request_or_digest(text.strip_suffix('\n').unwrap_or(&text)).map_err(|_| {
+                        Error::new("v1_seed_file", "32 bytes in unpadded base64url")
+                    })?,
+                );
+                let key = machine::SigningKey::from_seed(&seed);
+                if *seed == [0; 32] || key.public_key().key_id() != *kid {
+                    return Err(Error::new("v1_seed_file", "a seed matching v1_profile.kid"));
+                }
+                Key::V1(Box::new(key))
+            }
+            Registration::V4 {
+                account_epoch,
+                key_generation,
+                capability_generation,
+            } => {
+                let origin = config
+                    .issuer
+                    .strip_suffix("/oauth2/v4")
+                    .ok_or_else(|| Error::new("issuer", "https://name/oauth2/v4"))?;
+                validate_v4_jwks_url(&format!("{}/jwks", config.issuer), origin, SigningSet::Id)
+                    .map_err(|_| Error::new("issuer", "https://name/oauth2/v4"))?;
+                Key::V4 {
+                    key: client_key(config).map_err(|e| Error::new("client_secret_file", e))?,
+                    account_epoch: *account_epoch,
+                    key_generation: *key_generation,
+                    capability_generation: *capability_generation,
+                }
+            }
+        };
         let this = Self {
             name: config.issuer.clone(),
+            callback: format!("{}{CALLBACK}", config.public_origin),
             owner: config.owner.clone(),
             client_id: config.client_id.clone(),
-            account_epoch: config.account_epoch,
-            key_generation: config.key_generation,
-            capability_generation: config.capability_generation,
-            key: client_key(config).map_err(|e| Error::new("client_secret_file", e))?,
+            key,
             fetch,
         };
         // Signing once here finds a client_id that the issuer cannot know.
@@ -131,11 +176,14 @@ impl Issuer {
         let (state, nonce, verifier) = (state?, nonce?, verifier?);
         let at = i64::try_from(now).map_err(|_| failed())?;
         let callback = format!("{origin}{CALLBACK}");
+        if matches!(self.key, Key::V1(_)) && callback != self.callback {
+            return Err(Refusal::WrongOrigin);
+        }
         let fields = vec![
             ("client_id", self.client_id.as_str()),
             (
                 "code_challenge",
-                &pkce_challenge(&verifier).ok_or_else(failed)?,
+                &URL_SAFE_NO_PAD.encode(Sha256::digest(&verifier)),
             ),
             ("code_challenge_method", "S256"),
             ("nonce", &nonce),
@@ -153,6 +201,9 @@ impl Issuer {
             .strip_prefix(REQUEST_URI)
             .ok_or_else(failed)?
             .to_owned();
+        if matches!(self.key, Key::V1(_)) && request_or_digest(&request).is_err() {
+            return Err(failed());
+        }
         let address = format!(
             "{}/authorize?client_id={}&request_uri={}",
             self.name,
@@ -191,38 +242,56 @@ impl Issuer {
             .await
             .map_err(|_| Refusal::SignIn("code"))?;
         // Always the issuer's present keys.
+        let url = format!("{}/jwks", self.name);
         let request = Request::builder()
-            .uri(format!("{}/jwks", self.name))
+            .uri(&url)
             .body(Vec::new())
             .map_err(|_| Refusal::Unavailable("issuer keys"))?;
-        let keys = self
+        let raw = self
             .send(request)
             .await
-            .ok()
-            .and_then(|body| String::from_utf8(body).ok())
-            .and_then(|body| HybridJwksSet::parse(&body, SigningSet::Id).ok())
-            .ok_or(Refusal::Unavailable("issuer keys"))?;
-        // Type, algorithm, signature, issuer, audience, nonce and times.
-        let claims = verify_v4_id_token(
-            &tokens.id_token,
-            &keys,
-            &self.name,
-            &self.client_id,
-            &started.nonce,
-            now()?,
-        )
-        .map_err(|_| Refusal::SignIn("ID token"))?;
-        // Approved for this very sign-in, and not before it began. The issuer's
-        // clock may be ten seconds behind.
-        if claims.request_id != started.request || claims.auth_time.saturating_add(10) < started.at
-        {
+            .map_err(|_| Refusal::Unavailable("issuer keys"))?;
+        let (subject, auth_time) = match self.key {
+            Key::V1(_) => {
+                let claims = verify_id_token(
+                    &tokens.id_token,
+                    &url,
+                    &raw,
+                    &self.client_id,
+                    Some(&started.nonce),
+                    now()?,
+                )
+                .map_err(|_| Refusal::SignIn("ID token"))?;
+                (claims.sub, claims.auth_time)
+            }
+            Key::V4 { .. } => {
+                let keys = std::str::from_utf8(&raw)
+                    .ok()
+                    .and_then(|body| HybridJwksSet::parse(body, SigningSet::Id).ok())
+                    .ok_or(Refusal::Unavailable("issuer keys"))?;
+                let claims = verify_v4_id_token(
+                    &tokens.id_token,
+                    &keys,
+                    &self.name,
+                    &self.client_id,
+                    &started.nonce,
+                    now()?,
+                )
+                .map_err(|_| Refusal::SignIn("ID token"))?;
+                if claims.request_id != started.request {
+                    return Err(Refusal::SignIn("another sign-in"));
+                }
+                (claims.sub, claims.auth_time)
+            }
+        };
+        if auth_time.saturating_add(V4_CLOCK_SKEW_SECS) < started.at {
             return Err(Refusal::SignIn("another sign-in"));
         }
-        if claims.sub != self.owner {
+        if subject != self.owner {
             return Err(Refusal::SignIn("not the owner"));
         }
-        let approved = u64::try_from(claims.auth_time).map_err(|_| Refusal::SignIn("ID token"))?;
-        Ok((claims.sub, approved))
+        let approved = u64::try_from(auth_time).map_err(|_| Refusal::SignIn("ID token"))?;
+        Ok((subject, approved))
     }
 
     async fn post<T: DeserializeOwned>(
@@ -242,7 +311,16 @@ impl Issuer {
 
     async fn send(&self, request: Request<Vec<u8>>) -> io::Result<Vec<u8>> {
         let response = (self.fetch)(request).await?;
-        if response.status().is_success() {
+        let json = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .is_some_and(|kind| {
+                kind.trim().eq_ignore_ascii_case("application/json")
+                    || kind.trim().eq_ignore_ascii_case("application/jwk-set+json")
+            });
+        if response.status().is_success() && json {
             Ok(response.into_body())
         } else {
             Err(io::Error::other("refused by the issuer"))
@@ -259,26 +337,36 @@ impl Issuer {
             .collect::<Vec<_>>()
             .join("&");
         let mut id = [0; 16];
-        let mut hedge = [0; 32];
         getrandom::fill(&mut id).map_err(io::Error::other)?;
-        getrandom::fill(&mut hedge).map_err(io::Error::other)?;
-        let binding = PrincipalBinding {
-            principal_id: &self.client_id,
-            key_generation: self.key_generation,
-            capability_generation: self.capability_generation,
-            account_epoch: self.account_epoch,
-        };
-        let assertion = sign_cardea_assertion(
-            &self.key,
-            Some(binding),
-            "POST",
-            &format!("{}{path}", self.name),
-            form.as_bytes(),
-            id,
-            now,
-            &hedge,
-        )
-        .map_err(|e| io::Error::other(format!("{e:?}")))?;
+        let assertion = match &self.key {
+            Key::V1(key) => client_assertion(key, &self.client_id, id, now),
+            Key::V4 {
+                key,
+                account_epoch,
+                key_generation,
+                capability_generation,
+            } => {
+                let mut hedge = [0; 32];
+                getrandom::fill(&mut hedge).map_err(io::Error::other)?;
+                let binding = PrincipalBinding {
+                    principal_id: &self.client_id,
+                    key_generation: *key_generation,
+                    capability_generation: *capability_generation,
+                    account_epoch: *account_epoch,
+                };
+                sign_cardea_assertion(
+                    key,
+                    Some(binding),
+                    "POST",
+                    &format!("{}{path}", self.name),
+                    form.as_bytes(),
+                    id,
+                    now,
+                    &hedge,
+                )
+            }
+        }
+        .map_err(|_| io::Error::other("client assertion"))?;
         Ok(format!("{form}&client_assertion={assertion}"))
     }
 }
