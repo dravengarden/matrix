@@ -81,6 +81,55 @@ class Portable(unittest.TestCase):
                 self.assertEqual(out.exception.code, code)
             check(status(12), 0)
             check(status(None), 3)
+            for actor, body, expected in [
+                ("aside:s", "{}", 0), ("aside:s", "[]", 1),
+                ("aside:other", "{}", 1), ("unknown:s", "{}", 1),
+            ]:
+                with self.subTest(actor=actor, state=body):
+                    db.execute("INSERT INTO log VALUES(?,1,?)",
+                               (actor, json.dumps(dict(actor=actor, proposal=dict(state=body)))))
+                    check(status(12), expected)
+                    if expected == 0:
+                        db.execute("INSERT INTO attempts VALUES('s',NULL)")
+                        check(status(12), 4)
+                        db.execute("DELETE FROM attempts")
+                db.execute("DELETE FROM log WHERE actor=?", (actor,))
+            # Permanent deletion empties retained effect receipts. This must
+            # never hide another session or turn damaged input into permission.
+            db.execute("CREATE TABLE service_tree_names(name PRIMARY KEY)")
+            db.execute("INSERT INTO service_tree_names VALUES('gone')")
+            blank = dict(state="", log=[], messages=[], timers=[], effects=[])
+            for kind in ("session", "steer", "end", "aside"):
+                actor = kind + ":gone"
+                db.execute("INSERT INTO log VALUES(?,1,?)",
+                           (actor, json.dumps(dict(actor=actor, proposal=blank))))
+            check(status(12), 0)
+            check(status(None), 3)
+            db.execute("INSERT INTO log VALUES('unknown:gone',1,?)",
+                       (json.dumps(dict(actor="unknown:gone", proposal=blank)),))
+            check(status(12), 1)
+            db.execute("DELETE FROM log WHERE actor='unknown:gone'")
+            for stmt, undo in [
+                ("INSERT INTO service_sessions VALUES('gone','{}')", "DELETE FROM service_sessions WHERE session='gone'"),
+                ("DELETE FROM service_tree_names", "INSERT INTO service_tree_names VALUES('gone')"),
+                ("INSERT INTO attempts VALUES('gone',NULL)", "DELETE FROM attempts"),
+                ("INSERT INTO service_cursor VALUES('gone',1)", "DELETE FROM service_cursor"),
+            ]:
+                db.execute(stmt)
+                check(status(12), 1)
+                db.execute(undo)
+            db.execute("INSERT INTO service_runs VALUES('gone',2,0)")
+            db.execute("INSERT INTO service_ends VALUES('gone',2)")
+            check(status(12), 1)
+            db.execute("UPDATE service_runs SET exited=1")
+            check(status(12), 0)
+            db.execute("UPDATE log SET body=? WHERE actor='session:gone'",
+                       (json.dumps(dict(actor="session:other", proposal=blank)),))
+            check(status(12), 1)
+            db.execute("UPDATE log SET body=? WHERE actor='session:gone'",
+                       (json.dumps(dict(actor="session:gone", proposal=dict(blank, messages=[1]))),))
+            check(status(12), 1)
+            db.execute("DELETE FROM log WHERE actor LIKE '%:gone'")
             # The optional Machine may sleep, but an account challenge must
             # block an ordinary switch regardless of worker availability.
             db.execute("CREATE TABLE native_logins(state TEXT,created INTEGER NOT NULL)")
