@@ -43,5 +43,6 @@ model Smooth {
 }
 union Event { Asked, Action, Change, Fault, Smooth }
 alias Events = List<Event, 64>;
+// `sent` is when the page expects its report at the service, by its own clock.
 model Batch { page: Span; sent: Time; build: Build; engine: Engine; platform: Platform; dropped: Count; events: Events; }
 model Contract { command: Batch; }

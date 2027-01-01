@@ -2,26 +2,74 @@
 use crate::{
     LIMIT, Row,
     generated::{ActionName, Batch, ChangeName, Event},
-    hex, now_ms, ship,
+    hex, ship,
 };
 use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
 
-pub(crate) fn take(out: &ship::Sender, body: &[u8]) -> StatusCode {
+/// The random part of an ID: a UUID, or 32 to 64 hexadecimal digits.
+fn random(text: &str) -> bool {
+    let digits = |b: &u8| b.is_ascii_digit() || (b'a'..=b'f').contains(b);
+    let uuid = || {
+        let sizes = text.split('-').map(str::len);
+        sizes.eq([8, 4, 4, 4, 12]) && text.bytes().all(|b| b == b'-' || digits(&b))
+    };
+    (32..=64).contains(&text.len()) && text.as_bytes().iter().all(digits) || uuid()
+}
+
+/// An ID is made by the page or the service: known short words, then the random
+/// part. An address, a file name, a token or a name is none, whoever sends it.
+/// A page that makes an ID with a new word adds it here, or its rows lack it.
+fn session(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("n-") else {
+        return false;
+    };
+    let kind = ["auto-", "c-", "tree-"];
+    random(
+        kind.iter()
+            .find_map(|k| rest.strip_prefix(k))
+            .unwrap_or(rest),
+    )
+}
+
+fn operation(text: &str) -> bool {
+    const WORDS: [&str; 15] = [
+        "a", "agent", "c", "d", "draft", "e", "end", "f", "p", "paid", "r", "s", "stop", "t", "u",
+    ];
+    let mut rest = text;
+    // `s-c-` stops a turn for the operation `c-`.
+    for _ in 0..2 {
+        match rest.split_once('-') {
+            Some((word, after)) if WORDS.contains(&word) => rest = after,
+            _ => break,
+        }
+    }
+    // A later attempt has its number behind.
+    let count = |n: &str| (1..=6).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit());
+    random(rest) || matches!(rest.rsplit_once('-'), Some((id, n)) if count(n) && random(id))
+}
+
+/// As the page reads it from the name of its own file.
+fn build(text: &str) -> &str {
+    if hex(text, 12) { text } else { "unknown" }
+}
+
+/// `now` is the moment the report reached the service.
+pub(crate) fn take(out: &ship::Sender, now: u64, body: &[u8]) -> StatusCode {
     if body.len() > LIMIT {
         return StatusCode::PAYLOAD_TOO_LARGE;
     }
     let Ok(batch) = serde_json::from_slice::<Batch>(body) else {
         return StatusCode::UNPROCESSABLE_ENTITY;
     };
-    let now = now_ms();
-    // The clock of a device can be wrong. How long ago something was is not.
+    // The clock of a device can be wrong. How long ago something was is not:
+    // `sent` is when the page expects its report here.
     let when = |at: u64| now.saturating_sub(batch.sent.saturating_sub(at));
     let skew = now as i64 - batch.sent as i64;
     let base = |n: u64| {
         let mut all = Map::new();
         all.insert("page".into(), json!(batch.page));
-        all.insert("build".into(), json!(batch.build));
+        all.insert("build".into(), json!(build(batch.build.as_str())));
         all.insert("engine".into(), json!(batch.engine));
         all.insert("platform".into(), json!(batch.platform));
         // A report that is repeated replaces the first one.
@@ -38,8 +86,16 @@ pub(crate) fn take(out: &ship::Sender, body: &[u8]) -> StatusCode {
                 let mut all = base(e.n);
                 put(&mut all, "http.route", Some(format!("/v1/{}", e.route)));
                 put(&mut all, "kind", e.kind.as_ref());
-                put(&mut all, "matrix.session.id", e.session.as_ref());
-                put(&mut all, "matrix.operation.id", e.operation.as_ref());
+                put(
+                    &mut all,
+                    "matrix.session.id",
+                    e.session.as_ref().filter(|id| session(id.as_str())),
+                );
+                put(
+                    &mut all,
+                    "matrix.operation.id",
+                    e.operation.as_ref().filter(|id| operation(id.as_str())),
+                );
                 put(&mut all, "attempt", e.attempt);
                 put(&mut all, "waited_ms", e.waited);
                 put(&mut all, "stalled_ms", e.stalled);
@@ -68,7 +124,11 @@ pub(crate) fn take(out: &ship::Sender, body: &[u8]) -> StatusCode {
             }
             Event::Action(e) => {
                 let mut all = base(e.n);
-                put(&mut all, "matrix.session.id", e.session.as_ref());
+                put(
+                    &mut all,
+                    "matrix.session.id",
+                    e.session.as_ref().filter(|id| session(id.as_str())),
+                );
                 put(&mut all, "duration_ms", Some(e.ms));
                 put(&mut all, "outcome", Some(&e.outcome));
                 put(&mut all, "reason", e.reason.as_ref());

@@ -79,6 +79,11 @@ impl Thread {
     }
 }
 
+/// When the headers of a report were here. Its body takes longer on a slow line,
+/// and the page counts to this moment.
+#[derive(Clone, Copy)]
+pub struct Arrived(u64);
+
 pub(crate) struct Row {
     pub service: &'static str,
     pub event: &'static str,
@@ -209,16 +214,17 @@ impl Timings {
         }
     }
 
-    /// Take over a report of a signed-in page.
-    pub fn report(&self, headers: &HeaderMap, body: &[u8]) -> StatusCode {
+    /// Take over a report of a signed-in page, which began to arrive at `arrived`.
+    pub fn report(&self, arrived: Option<Arrived>, headers: &HeaderMap, body: &[u8]) -> StatusCode {
+        let now = arrived.map_or_else(now_ms, |Arrived(at)| at);
         match headers.get(header::CONTENT_ENCODING).map(|v| v.as_bytes()) {
-            None => page::take(&self.out, body),
+            None => page::take(&self.out, now, body),
             Some(b"gzip") => {
                 // No further than one byte past the limit, whatever it claims.
                 let mut whole = Vec::new();
                 let mut plain = flate2::read::GzDecoder::new(body).take(LIMIT as u64 + 1);
                 match plain.read_to_end(&mut whole) {
-                    Ok(_) => page::take(&self.out, &whole),
+                    Ok(_) => page::take(&self.out, now, &whole),
                     Err(_) => StatusCode::BAD_REQUEST,
                 }
             }
@@ -229,64 +235,69 @@ impl Timings {
     /// Measure every request of `app`, from its headers to its last byte.
     pub fn watch(&self, app: Router) -> Router {
         let timings = self.clone();
-        app.layer(middleware::from_fn(move |request: Request, next: Next| {
-            let route = request.extensions().get::<MatchedPath>();
-            let quiet = route.is_some_and(|r| matches!(r.as_str(), PATH | "/healthz"));
-            let route = recorded(route.map_or("", MatchedPath::as_str));
-            let timings = timings.clone();
-            async move {
+        app.layer(middleware::from_fn(
+            move |mut request: Request, next: Next| {
+                let route = request.extensions().get::<MatchedPath>();
+                let quiet = route.is_some_and(|r| matches!(r.as_str(), PATH | "/healthz"));
+                let route = recorded(route.map_or("", MatchedPath::as_str));
+                let timings = timings.clone();
                 if quiet {
-                    return next.run(request).await;
+                    request.extensions_mut().insert(Arrived(now_ms()));
                 }
-                let work = Arc::new(work::Work::default());
-                let (trace, span) = parent(request.headers());
-                let head = request.method() == Method::HEAD;
-                let mut open = Open {
-                    out: timings.out.clone(),
-                    route,
-                    method: method(request.method()),
-                    trace,
-                    span,
-                    at_ms: now_ms(),
-                    since: Instant::now(),
-                    thread_wait: lock(&timings.thread).wait(),
-                    first: None,
-                    status: None,
-                    packed: None,
-                    bytes: 0,
-                    work: work.clone(),
-                    outcome: "aborted",
-                };
-                let response = runtime::TRACE
-                    .scope(
-                        open.trace.clone(),
-                        work::measured(work, timings.clock, next.run(request)),
-                    )
-                    .await;
-                open.first = Some(open.since.elapsed());
-                open.status = Some(response.status());
-                open.packed = response.extensions().get().copied();
-                // A stream behind an announced length ends without being asked again.
-                let announced = response.headers().get(header::CONTENT_LENGTH);
-                let announced = announced.and_then(|v| v.to_str().ok()?.parse().ok());
-                let empty = head
-                    || matches!(
-                        response.status(),
-                        StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED
-                    );
-                response.map(|body| {
-                    let length = body.size_hint().exact().or(announced);
-                    if empty || body.is_end_stream() || length == Some(0) {
-                        open.outcome = "ok";
+                async move {
+                    if quiet {
+                        return next.run(request).await;
                     }
-                    Body::new(Counted {
-                        inner: body,
-                        length,
-                        open,
+                    let work = Arc::new(work::Work::default());
+                    let (trace, span) = parent(request.headers());
+                    let head = request.method() == Method::HEAD;
+                    let mut open = Open {
+                        out: timings.out.clone(),
+                        route,
+                        method: method(request.method()),
+                        trace,
+                        span,
+                        at_ms: now_ms(),
+                        since: Instant::now(),
+                        thread_wait: lock(&timings.thread).wait(),
+                        first: None,
+                        status: None,
+                        packed: None,
+                        bytes: 0,
+                        work: work.clone(),
+                        outcome: "aborted",
+                    };
+                    let response = runtime::TRACE
+                        .scope(
+                            open.trace.clone(),
+                            work::measured(work, timings.clock, next.run(request)),
+                        )
+                        .await;
+                    open.first = Some(open.since.elapsed());
+                    open.status = Some(response.status());
+                    open.packed = response.extensions().get().copied();
+                    // A stream behind an announced length ends without being asked again.
+                    let announced = response.headers().get(header::CONTENT_LENGTH);
+                    let announced = announced.and_then(|v| v.to_str().ok()?.parse().ok());
+                    let empty = head
+                        || matches!(
+                            response.status(),
+                            StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED
+                        );
+                    response.map(|body| {
+                        let length = body.size_hint().exact().or(announced);
+                        if empty || body.is_end_stream() || length == Some(0) {
+                            open.outcome = "ok";
+                        }
+                        Body::new(Counted {
+                            inner: body,
+                            length,
+                            open,
+                        })
                     })
-                })
-            }
-        }))
+                }
+            },
+        ))
     }
 }
 

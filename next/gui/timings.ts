@@ -41,6 +41,8 @@ interface Report {
   readonly build: string;
   readonly engine: string;
   readonly platform: string;
+  /** Rows of it that are lost. A page of before did not count them. */
+  dropped?: number;
   events: Event[];
 }
 interface Asked {
@@ -71,6 +73,9 @@ const MILESTONES: Readonly<Record<string, string>> = {
 interface Moved { ms: number; frames: number; late: number; worst: number; tasks: number; blocked: number; input: number }
 /** What a service of before does not take. */
 const LATER = new Set<unknown>(["fault", "smooth"]);
+/** What goes first when the device has no more room. The openings stay longest:
+ *  the short visits on a bad line are the ones that wait here. */
+const worth = (row: Event): number => row["tag"] === "action" ? 2 : row["tag"] === "fault" || row["operation"] !== undefined ? 1 : 0;
 /** Elements of the page that the browser could not load. */
 const ASSETS: Readonly<Record<string, string>> = { SCRIPT: "asset.script_failed", LINK: "asset.link_failed", IMG: "asset.image_failed" };
 const CODE = /^[a-z][a-z0-9_.]{0,63}$/;
@@ -157,6 +162,8 @@ export class Timings {
   #pause = PAUSE_MS;
   #next = 0;
   #hour = { from: 0, bytes: 0 };
+  /** The quickest answer on this line: about once there and back. */
+  #trip = Infinity;
   #sending: AbortController | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -183,7 +190,7 @@ export class Timings {
       const known = (row: Event) => more || !LATER.has(row["tag"]) && row["name"] !== "scrollback" && row["purpose"] === undefined;
       this.#rows = this.#rows.filter(known);
       for (const report of this.#kept) report.events = report.events.filter(known);
-      this.#kept = this.#kept.filter((report) => report.events.length > 0);
+      for (const report of this.#kept) if (report.events.length === 0) this.#part(report);
       if (this.#on) this.#save();
     }
     if (on === this.#on) return;
@@ -395,6 +402,7 @@ export class Timings {
     try {
       const reply = await this.#net(path, { ...init, headers });
       row.event["first"] = whole(now() - row.from);
+      this.#trip = Math.min(this.#trip, now() - row.from);
       row.event["status"] = reply.status;
       const stage = reply.ok && action !== undefined && action === this.#line ? ANSWERS[route] : undefined;
       if ((stage != null && stage !== "")) this.#stage(action, stage);
@@ -489,6 +497,7 @@ export class Timings {
   lineOpens(): void {
     this.#ready = false;
     if (!this.#on || this.#line?.name === "app_open") return;
+    this.#trip = Infinity;
     this.#line = this.#begin("line_open");
     this.#line.after = this.#lost;
   }
@@ -605,16 +614,36 @@ export class Timings {
     // What still runs may never end: a phone can drop the page from here on.
     const running = [...this.#open].map((row) => ({ ...row.event, ms: whole(now() - row.from), outcome: "unfinished" }));
     const events = [...this.#rows, ...running];
-    const kept = [...this.#kept, ...(events.length === 0 ? [] : [this.#report(events)])];
+    // Copies: what the store has no room for can still go out from here.
+    const kept = [...this.#kept, ...(events.length === 0 && this.#dropped === 0 ? [] : [{ ...this.#report(events), dropped: this.#dropped }])]
+      .map((report) => ({ ...report, dropped: report.dropped ?? 0 }));
     const head = { on: true, ...(this.#more ? { more: true } : {}) };
     let text = JSON.stringify({ ...head, kept });
-    while (text.length > STORED && kept[0] !== undefined) {
-      kept[0].events = kept[0].events.slice(Math.ceil(kept[0].events.length / 2));
-      if (kept[0].events.length < 2) kept.shift();
+    while (text.length > STORED && kept.some((report) => report.events.length > 0)) {
+      this.#cut(kept, text.length - STORED);
       text = JSON.stringify({ ...head, kept });
     }
     this.#stored = this.#rows.length > 0;
     try { localStorage.setItem(STORE, text); } catch { /* The page's own data needs the room. */ }
+  }
+  /** Takes about so many characters out, the least worth and oldest rows first. */
+  #cut(kept: (Report & { dropped: number })[], over: number): void {
+    const rows = kept.flatMap((report) => report.events.map((row) => ({ report, row }))).sort((a, b) => worth(a.row) - worth(b.row));
+    const gone = new Set<Event>();
+    for (const { report, row } of rows) {
+      if (over <= 0) break;
+      over -= JSON.stringify(row).length + 1;
+      gone.add(row);
+      report.dropped++;
+    }
+    for (const report of kept) report.events = report.events.filter((row) => !gone.has(row));
+    // A report without a row leaves its number to the next one.
+    for (let i = kept.length - 2; i >= 0; i--) {
+      const report = kept[i], next = kept[i + 1];
+      if (report === undefined || next === undefined || report.events.length > 0) continue;
+      next.dropped += report.dropped;
+      kept.splice(i, 1);
+    }
   }
   #report(events: Event[]): Report { return { page: this.#page, build: this.#build, ...browser(), events }; }
 
@@ -632,22 +661,39 @@ export class Timings {
     return this.#on && this.#ready && this.#open.size === 0 && this.#line === undefined && this.#switch === undefined &&
       now() > this.#busyUntil && now() > this.#next && !document.hidden && navigator.onLine;
   }
+  /** A kept report without a row leaves its number to this page. */
+  #part(kept: Report): void {
+    this.#dropped += kept.dropped ?? 0;
+    this.#kept = this.#kept.filter((report) => report !== kept);
+  }
   async #send(): Promise<void> {
     if (!this.#idle()) return;
     if (Date.now() - this.#hour.from > 3_600_000) this.#hour = { from: Date.now(), bytes: 0 };
     const kept = this.#kept[0];
     const source = kept?.events ?? this.#rows;
+    // A row that can never go out is lost too.
+    const skip = (): void => {
+      source.shift();
+      this.#dropped++;
+      if (kept?.events.length === 0) this.#part(kept);
+    };
     let count = Math.min(source.length, 64), body = "";
-    const dropped = kept != null ? 0 : this.#dropped;
+    const dropped = Math.min(1_000_000, Math.max(0, (kept != null ? kept.dropped : this.#dropped) ?? 0));
+    // The clock of this page when the service will have it.
+    const sentAt = Date.now() + (this.#trip < LONGEST_MS ? Math.round(this.#trip / 2) : 0);
     for (; count > 0; count = Math.floor(count / 2)) {
-      const batch = { ...(kept ?? this.#report([])), events: source.slice(0, count), sent: Date.now(), dropped: Math.min(dropped, 1_000_000) };
+      const batch = { ...(kept ?? this.#report([])), events: source.slice(0, count), sent: sentAt, dropped };
       body = JSON.stringify(batch);
       if (body.length > REPORT) continue;
       // A row that the service would refuse must not hold back the others.
       if (!(decodeBatch(batch) instanceof Refusal)) break;
-      if (count === 1) { source.shift(); return; }
+      if (count === 1) return skip();
     }
-    if (count === 0) { if(kept != null) this.#kept.shift(); else source.shift(); return; }
+    if (count === 0) {
+      if (source.length > 0) return skip();
+      if (kept != null) this.#part(kept);
+      return;
+    }
     if (this.#hour.bytes + body.length > HOUR) return;
     const sent = source.slice(0, count);
     const packed = this.#more ? await gzip(body) : undefined;
@@ -664,9 +710,13 @@ export class Timings {
       // A service of before, after a way back.
       if (reply.status === 404) return this.clear();
       if (!reply.ok && ![400, 413, 422].includes(reply.status)) throw new Error("later");
+      // Refused is lost, and the next report says so.
+      if (!reply.ok) this.#dropped += sent.length + (kept != null ? dropped : 0);
       const rest = (kept?.events ?? this.#rows).filter((row) => !sent.includes(row));
-      if (kept == null) { this.#rows = rest; this.#dropped -= dropped; }
-      else if (rest.length > 0) kept.events = rest;
+      if (kept == null) {
+        this.#rows = rest;
+        if (reply.ok) this.#dropped -= dropped;
+      } else if (rest.length > 0) { kept.events = rest; kept.dropped = 0; }
       else this.#kept.shift();
       this.#pause = PAUSE_MS;
       if (kept != null || this.#stored) this.#save();

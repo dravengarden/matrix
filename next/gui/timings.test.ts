@@ -303,3 +303,78 @@ test("what a person sent is told although it was quick, and a guess is marked", 
   expect(asked[1]?.["trace"]).toBe(back?.["trace"]);
   timings.clear();
 });
+
+/** What the service was told is missing, over all reports. */
+const missing = (reports: readonly string[]): number => reports.reduce((sum, text) => {
+  const batch = decodeBatch(JSON.parse(text));
+  return sum + (batch instanceof Refusal ? 0 : batch.dropped);
+}, 0);
+
+test("visits that cannot report keep their openings, and what has no room is counted", async () => {
+  const lost = service(() => Response.json({}));
+  lost.fail(0);
+  const visits = 20, each = 30;
+  // More than the device keeps, and never a report.
+  for (let visit = 0; visit < visits; visit++) {
+    const timings = start(lost.net);
+    timings.monitor.end(required(timings.monitor.begin("session.switch", "mobile", `n-${visit}`)), "completed");
+    for (let i = 0; i < each; i++) timings.lineCloses("lost", i);
+    page.hidden = true;
+    page.dispatchEvent(new Event("visibilitychange"));
+    // The phone ends the page here. It stays hidden and says nothing more.
+    page = Object.assign(new EventTarget(), { hidden: false });
+    stub("document", page);
+    expect(store.get("matrix:timings")?.length).toBeLessThanOrEqual(48 * 1024);
+  }
+  const { net, reports } = service(() => Response.json({}));
+  const last = new Timings(net, "abc123");
+  last.offer(true);
+  last.lineOpens();
+  last.lineOpened();
+  await until(() => { ahead += 60_000; return rows(reports).some((row) => row["name"] === "line_open" && reports.length > 1) && JSON.parse(store.get("matrix:timings") ?? "{}").kept?.length === 0; });
+  const arrived = rows(reports);
+  const opened = new Set(arrived.filter((row) => row["name"] === "session_switch").map((row) => row["session"]));
+  expect(opened.size).toBe(visits);
+  // Each visit: its line, its switch, the closed lines, and that it was hidden.
+  const made = visits * (each + 3) + 1;
+  expect(missing(reports)).toBeGreaterThan(0);
+  expect(arrived.length + missing(reports)).toBe(made);
+  last.clear();
+});
+
+test("rows that the service refuses are counted in the next report", async () => {
+  const { net, reports, fail } = service(() => Response.json({}));
+  fail(422);
+  let tries = 0;
+  const timings = start((input, init) => { if (input === "/v1/timings") tries++; return net(input, init); });
+  timings.lineCloses("lost", 5);
+  timings.lineOpens();
+  timings.lineOpened();
+  await until(() => { ahead += 40_000; return tries > 0; });
+  await Bun.sleep(5);
+  fail(204);
+  timings.lineCloses("lost", 6);
+  timings.lineOpens();
+  timings.lineOpened();
+  await until(() => { ahead += 40_000; return reports.length > 0; });
+  expect(missing(reports)).toBe(3);
+  timings.clear();
+});
+
+test("a report counts to the moment when the service will have it", async () => {
+  const { net, reports } = service(async () => { ahead += 180; return Response.json({}); });
+  const timings = start(net);
+  await timings.fetch("/v1/me", {});
+  timings.lineCloses("lost", 5);
+  timings.lineOpens();
+  await timings.fetch("/v1/me", {});
+  timings.lineOpened();
+  await until(() => { ahead += 40_000; return reports.length > 0; });
+  const batch = decodeBatch(JSON.parse(reports[0] ?? ""));
+  if (batch instanceof Refusal) throw new Error(batch.field);
+  // Half of there and back. The test's own clock for dates does not jump.
+  const early = batch.sent - Date.now();
+  expect(early).toBeGreaterThan(50);
+  expect(early).toBeLessThan(120);
+  timings.clear();
+});

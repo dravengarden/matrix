@@ -378,10 +378,11 @@ fn reports(timings: &timings::Timings) -> Router {
     let told = timings.clone();
     let timings = timings.clone();
     let take = move |axum::Extension(who): axum::Extension<Caller>,
+                     arrived: Option<axum::Extension<timings::Arrived>>,
                      headers: axum::http::HeaderMap,
                      body: axum::body::Bytes| {
         let status = match who {
-            Caller::Person { .. } => timings.report(&headers, &body),
+            Caller::Person { .. } => timings.report(arrived.map(|at| at.0), &headers, &body),
             Caller::AgentSession { .. } => StatusCode::FORBIDDEN,
         };
         std::future::ready(status)
