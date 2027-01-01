@@ -3,6 +3,7 @@ import json
 import os
 import shlex
 import shutil
+import stat
 import sys
 import time
 import tomllib
@@ -45,9 +46,9 @@ def capacity(state):
 
 
 DIRECTORIES = ("TMPDIR", "XDG_CACHE_HOME", "SCCACHE_DIR", "BUN_INSTALL_CACHE_DIR",
-             "NPM_CONFIG_CACHE", "PIP_CACHE_DIR", "GOCACHE", "GOMODCACHE")
+               "NPM_CONFIG_CACHE", "PIP_CACHE_DIR", "GOCACHE", "GOMODCACHE")
 COUNTS = ("CARGO_BUILD_JOBS", "RAYON_NUM_THREADS", "CMAKE_BUILD_PARALLEL_LEVEL",
-             "GOMAXPROCS", "NIX_BUILD_CORES")
+          "GOMAXPROCS", "NIX_BUILD_CORES")
 SETTINGS = {"NEXT_" + name for name in (
     "MACHINE_ID", "SERVICE_ID", "URL", "GENERATION", "WORKER", "STATE", "BROWSER",
     "MAX_SESSIONS", "FLOOR", "FILES", "EXECUTION", "WORKSPACE_STORAGE_ROOTS",
@@ -83,12 +84,23 @@ def validate_storage(source, folder):
         refuse("symlink in local workspace storage")
     try:
         if (source.resolve(strict=True) != source or folder.resolve(strict=True) != folder
-                or not folder.is_dir() or not (source / ".git").is_dir()):
+                or not folder.is_dir()):
             refuse("invalid local workspace storage path")
-        info = marker.stat()
-        if (not marker.is_file() or info.st_uid != os.getuid()
-                or folder.stat().st_uid != os.getuid()):
-            refuse("invalid local workspace storage marker or owner")
+        # The resident checks again while pinning the root. Catch incomplete
+        # mount provisioning here, before enrollment and rapid CLI failures.
+        fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or folder.stat().st_uid != os.getuid()):
+                refuse("invalid local workspace storage marker or owner")
+            ready = os.read(fd, 64) == b"cowboy-workspace-storage-v1\n"
+        finally:
+            os.close(fd)
+        if not ready:
+            retry(folder)
+        if not (source / ".git").is_dir():
+            refuse("local workspace storage needs a Git checkout")
     except OSError:
         retry(folder)
 
@@ -131,6 +143,7 @@ def storage_args(registered):
 
 
 check_names()
+
 # NixOS, or Ubuntu on ovh.
 PROGRAMS = "/run/current-system/sw/bin:/usr/bin:/bin"
 home, user, runtime = sys.argv[1:]
