@@ -1605,13 +1605,15 @@ impl Login {
     pub(super) fn usage_replica(&self) -> Option<u64> {
         self.google().then(|| self.delivered_replica()).flatten()
     }
-    pub(in crate::host) fn confirmed_credential(&self) -> Option<u64> {
+    pub(in crate::host) fn confirmed_credential(
+        &self,
+    ) -> Option<(machine_wire::ProviderAccountId, u64)> {
         let shared = self.shared()?;
         let status = shared.status()?;
         (self.binding.provider == "codex"
             && shared.fits()
             && self.delivered_replica()? == status.generation)
-            .then_some(status.made)
+            .then(|| (self.binding.account_id.clone(), status.made))
     }
     pub(super) fn delivered_replica(&self) -> Option<u64> {
         let shared = self.shared()?;

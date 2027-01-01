@@ -2,171 +2,211 @@
 //! confirms a newer credential, only subsequent work may wake the session.
 use super::*;
 use machine_link::View;
-use machine_wire::{Frame, MachineFrame, RuntimeEvent as Event};
-use rusqlite::Transaction;
+use machine_wire::{ProviderAccountId, RuntimeEvent as Event};
+use rusqlite::{OptionalExtension, Transaction};
+use std::collections::BTreeSet;
 
-#[derive(Default)]
-pub(super) struct Tracking {
-    active: BTreeMap<String, SentPrompt>,
-    refused: BTreeMap<String, SentPrompt>,
-}
+pub(super) type Confirmed = dyn Fn() -> Option<(ProviderAccountId, u64)> + Send + Sync;
+// Only an explicit exception for a later person submission is transient.
+pub(super) type Tracking = BTreeMap<String, (String, BTreeSet<String>)>;
 
-#[derive(Clone)]
 struct SentPrompt {
     worker: String,
     epoch: u64,
-    number: u64,
     attempt: String,
-    turn: Option<String>,
     position: u64,
     warnings: Vec<u64>,
-    manual: std::collections::BTreeSet<String>,
+    manual: BTreeSet<String>,
 }
 
-impl Tracking {
-    // The launch's generation can name a much older conversation home.
-    // Remember the credential at dispatch. Without that evidence (including
-    // after restart) retain the ordinary, person-controlled recovery.
-    pub(super) fn sent(&mut self, v: &View, number: Option<u64>, attempt: &str) {
-        let s = &v.binding.launch.session_id;
-        self.refused.remove(s);
-        self.active.remove(s);
-        if let (Some(worker), Some(number)) = (&v.binding.worker, number) {
-            self.active.insert(
-                s.clone(),
-                SentPrompt {
-                    worker: worker.clone(),
-                    epoch: v.binding.epoch,
-                    number,
-                    attempt: attempt.into(),
-                    turn: None,
-                    position: v.cursor(),
-                    warnings: vec![],
-                    manual: Default::default(),
-                },
-            );
-        }
+// Earlier readers ignore these internal receipts. Bind to the actual
+// attempt, not the launch generation (which names the conversation home).
+pub(super) fn sent(tx: &Transaction<'_>, v: &View, id: &str, number: u64) -> Result<()> {
+    let launch = &v.binding.launch;
+    let account = &launch.provider_account_id;
+    let data = serde_json::to_string(&(account, number))?;
+    // This prompt supersedes any earlier refused attempt on the session.
+    tx.execute(
+        "DELETE FROM service_reviews WHERE session=? AND input_id GLOB 'codex-held:*'",
+        [&launch.session_id],
+    )?;
+    tx.execute(
+        "INSERT INTO service_reviews(session,operation,input_id,principal)
+        SELECT session,?1,?2,principal FROM service_ops WHERE session=?3 AND attempt=?4",
+        (
+            format!("codex-proof/{id}"),
+            format!("codex-sent:{data}"),
+            &launch.session_id,
+            id,
+        ),
+    )?;
+    Ok(())
+}
+
+fn refused(event: &Event) -> bool {
+    let Event::TurnEnded { stop_reason, .. } = event else {
+        return false;
+    };
+    provider_signals::credential_refused("codex", event)
+        || matches!(
+            stop_reason.as_str(),
+            "error: Authentication required"
+                | "error: Provider authentication required - Codex credentials expired or were rejected. Reconnect the same Codex account in Settings > Providers, then retry this session. Matrix will reload its credentials without replacing the established session; switching accounts requires a new session.: \"Authentication required\""
+        )
+}
+
+fn evidence(
+    tx: &Transaction<'_>,
+    s: &str,
+    v: &View,
+    account: &ProviderAccountId,
+    current: u64,
+) -> Result<Option<SentPrompt>> {
+    if tx.query_row(
+        "SELECT count(*) FROM service_reviews WHERE session=? AND input_id GLOB 'codex-held:*'",
+        [s],
+        |r| r.get::<_, u64>(0),
+    )? != 1
+    {
+        return Ok(None);
     }
-    pub(super) fn observe(&mut self, f: &MachineFrame) {
-        let MachineFrame::Runtime {
-            frame:
-                Frame::WorkerEvent {
-                    session_id: s,
-                    worker_epoch,
-                    agent_no: None,
-                    runtime_seq: n,
-                    event,
-                    ..
-                },
-        } = f
-        else {
-            return;
-        };
-        let Some(t) = self.active.get_mut(s).or_else(|| self.refused.get_mut(s)) else {
-            return;
-        };
-        if t.worker != *worker_epoch || *n <= t.position {
-            return;
-        }
-        t.position = *n;
-        if let Event::TurnStarted {
-            turn_id,
-            command_id,
-        } = event
-        {
-            if *command_id == t.attempt {
-                t.turn = Some(turn_id.clone())
-            } else {
-                self.active.remove(s);
-                self.refused.remove(s);
-            }
-            return;
-        }
-        let Some(turn) = &t.turn else { return };
-        let structured = provider_signals::credential_refused("codex", event);
-        if structured && t.warnings.len() < 8 {
-            t.warnings.push(*n);
-        }
-        if let Event::TurnEnded {
-            turn_id,
-            stop_reason,
-            ..
-        } = event
-            && turn_id == turn
-        {
-            let failed = structured
-                || matches!(
-                    stop_reason.as_str(),
-                    "error: Authentication required"
-                        | "error: Provider authentication required - Codex credentials expired or were rejected. Reconnect the same Codex account in Settings > Providers, then retry this session. Matrix will reload its credentials without replacing the established session; switching accounts requires a new session.: \"Authentication required\""
-                );
-            if let Some(t) = self.active.remove(s)
-                && failed
-            {
-                self.refused.insert(s.clone(), t);
-            }
-        }
+    let Some(id) = anyway::latest(tx, s, v)? else {
+        return Ok(None);
+    };
+    let Some(worker) = &v.binding.worker else {
+        return Ok(None);
+    };
+    let row = tx
+        .query_row(
+            "SELECT r.input_id,b.position,e.position FROM service_reviews r
+         JOIN service_begin b ON b.session=r.session AND b.attempt=?3 AND b.worker=?4
+         JOIN service_end e ON e.session=b.session AND e.worker=b.worker AND e.attempt=b.attempt
+         WHERE r.session=?1 AND r.operation=?2 AND b.position<e.position",
+            (s, format!("codex-proof/{id}"), &id, worker),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u64>(1)?,
+                    r.get::<_, u64>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((data, start, position)) = row else {
+        return Ok(None);
+    };
+    let Some((old, number)) = data
+        .strip_prefix("codex-held:")
+        .and_then(|raw| serde_json::from_str::<(ProviderAccountId, u64)>(raw).ok())
+    else {
+        return Ok(None);
+    };
+    if number == 0
+        || number >= current
+        || old != *account
+        || old != v.binding.launch.provider_account_id
+        || position > v.cursor()
+    {
+        return Ok(None);
     }
+    // Only the matched prompt and its immediate crash report. A different
+    // warning or a later, unbound event still needs review.
+    let mut query=tx.prepare("SELECT position FROM service_answer_refusals u
+        WHERE session=? AND worker=? AND position>? AND position<=?
+        AND NOT EXISTS (SELECT 1 FROM service_reviews r WHERE r.session=u.session AND r.input_id='refusal:'||u.id)
+        ORDER BY position LIMIT 8")?;
+    let warnings = query
+        .query_map(
+            (s, worker, start, v.cursor().min(position.saturating_add(1))),
+            |r| r.get(0),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Some(SentPrompt {
+        worker: worker.clone(),
+        epoch: v.binding.epoch,
+        attempt: id,
+        position,
+        warnings,
+        manual: BTreeSet::new(),
+    }))
 }
 
 impl Joined {
     pub(crate) fn with_confirmed_credential(
         mut self,
-        f: impl Fn() -> Option<u64> + Send + Sync + 'static,
+        f: impl Fn() -> Option<(ProviderAccountId, u64)> + Send + Sync + 'static,
     ) -> Self {
         self.confirmed_credential = Arc::new(f);
         self
     }
     // Capture before intake. A submission already in flight when the
     // failure arrives is queued work, not a fresh decision by the owner.
-    pub(super) fn refused_attempt(&self, s: &str) -> Option<String> {
-        self.runtime
-            .lock()
-            .unwrap()
-            .credentials
-            .refused
-            .get(s)
-            .map(|t| t.attempt.clone())
+    pub(super) fn refused_attempt(&self, s: &str) -> Result<Option<String>> {
+        self.db.read_with(|tx| {
+            let mut rows=tx.prepare_cached(
+                "SELECT operation FROM service_reviews WHERE session=? AND input_id GLOB 'codex-held:*' LIMIT 2",
+            )?;
+            let mut held=rows.query([s])?;
+            let Some(row)=held.next()? else{return Ok(None)};
+            let operation:String=row.get(0)?;
+            if held.next()?.is_some(){return Ok(None);}
+            Ok(operation.strip_prefix("codex-proof/").map(str::to_owned))
+        })
     }
 
     pub(super) fn requested_after_failure(&self, s: &str, attempt: &str, op: &str) {
-        if let Some(t) = self.runtime.lock().unwrap().credentials.refused.get_mut(s)
-            && t.attempt == attempt
-        {
-            t.manual.insert(op.into());
+        let mut rt = self.runtime.lock().unwrap();
+        let entry = rt.credentials.entry(s.into()).or_default();
+        if entry.0 != attempt {
+            *entry = (attempt.into(), BTreeSet::new());
         }
+        entry.1.insert(op.into());
+        drop(rt);
         self.wake_dispatch();
     }
 
     pub(super) fn after_refresh(&self) -> Result<()> {
-        if !self.vault
-            || self.db.needs_review()
-            || self.runtime.lock().unwrap().credentials.refused.is_empty()
-        {
+        if !self.vault || self.db.needs_review() {
             return Ok(());
         }
-        let Some(current) = (self.confirmed_credential)() else {
+        let pending = self.db.read_with(|tx| {
+            let mut q = tx.prepare_cached(
+                "SELECT DISTINCT session FROM service_reviews WHERE input_id GLOB 'codex-held:*'",
+            )?;
+            Ok(q.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let Some((account, current)) = (self.confirmed_credential)() else {
             return Ok(());
         };
-        let pending = self.runtime.lock().unwrap().credentials.refused.clone();
-        for (s, t) in pending {
-            if current <= t.number || !matches!((self.gate)(&s), StartGate::Open) {
-                continue;
-            }
+        for s in pending {
             let Some(v) = self.db.read_with(|tx| machine::view(tx, &s))? else {
                 continue;
             };
             if !again::dead(&v)
                 || v.binding.account != self.scope
-                || v.binding.epoch != t.epoch
-                || v.binding.worker.as_ref() != Some(&t.worker)
-                || v.cursor() < t.position
+                || v.binding.launch.provider != "codex"
                 || v.turn.is_some()
                 || v.uncertain_effect
                 || v.uncertain_sequence.is_some()
                 || !v.permissions.is_empty()
+                || !matches!((self.gate)(&s), StartGate::Open)
             {
                 continue;
+            }
+            let Some(mut t) = self
+                .db
+                .read_with(|tx| evidence(tx, &s, &v, &account, current))?
+            else {
+                continue;
+            };
+            if let Some((id, manual)) = self.runtime.lock().unwrap().credentials.get(&s)
+                && id == &t.attempt
+            {
+                t.manual = manual.clone();
             }
             let Some(reg) = self.find_registration(&s)? else {
                 continue;
@@ -200,7 +240,8 @@ impl Joined {
                     )?
                     || pausing::mark(tx, &s)?.is_some()
                     || manage::trashed(tx, &s)?.is_some()
-                    || anyway::latest(tx, &s, &v)?.as_ref() != Some(&t.attempt)
+                    || !evidence(tx, &s, &v, &account, current)?
+                        .is_some_and(|x| x.attempt == t.attempt && x.position == t.position)
                     || again::ending(tx, &s, &v)?
                     || again::wished(tx, &s)?
                 {
@@ -221,7 +262,7 @@ impl Joined {
                     )? != 0;
                 }
                 if !can_release(tx, &s, &state, &t)? {
-                    return Ok(Some((false, changed)));
+                    return Ok(Some(changed));
                 }
                 let op = delivery::digest(&("renewed", &s, t.epoch, &t.attempt, current))?;
                 if tx.execute(
@@ -235,25 +276,14 @@ impl Joined {
                         (&s, t.epoch, &op, &owner),
                     )?;
                 }
-                Ok(Some((true, changed)))
+                tx.execute(
+                    "DELETE FROM service_reviews WHERE session=? AND operation=?",
+                    (&s, format!("codex-proof/{}", t.attempt)),
+                )?;
+                Ok(Some(changed))
             })?;
-            if let Some((starting, changed)) = done {
-                let mut rt = self.runtime.lock().unwrap();
-                let refused = &mut rt.credentials.refused;
-                if let Some(x) = refused.get_mut(&s)
-                    && x.attempt == t.attempt
-                    && x.position == t.position
-                {
-                    if starting {
-                        refused.remove(&s);
-                    } else {
-                        x.warnings.clear();
-                    }
-                }
-                drop(rt);
-                if changed {
-                    self.changed(&s);
-                }
+            if done == Some(true) {
+                self.changed(&s);
             }
         }
         Ok(())
@@ -282,12 +312,31 @@ fn spent(tx: &Transaction<'_>, s: &str) -> Result<bool> {
 }
 
 pub(super) fn completed(tx: &Transaction<'_>, s: &str, pos: &events::Position) -> Result<()> {
-    if pos.payload["tag"] == "finished" && spent(tx, s)? {
+    if pos.payload["tag"] == "finished" {
         let frame: Value = serde_json::from_str(pos.event.raw())?;
+        if let Some(id) = &pos.ended {
+            let key = format!("codex-proof/{id}");
+            let raw = &frame["frame"];
+            if raw["agent_no"].is_null()
+                && raw["event"]["turn_id"].as_str() == Some(id)
+                && serde_json::from_value::<Event>(raw["event"].clone())
+                    .is_ok_and(|event| refused(&event))
+            {
+                // Same transaction as service_end and the held session.
+                tx.execute(
+                    "UPDATE service_reviews SET input_id='codex-held:'||substr(input_id,length('codex-sent:')+1)
+                    WHERE session=? AND operation=? AND input_id GLOB 'codex-sent:*'",
+                    (s, key),
+                )?;
+            } else {
+                tx.execute("DELETE FROM service_reviews WHERE session=? AND operation=? AND input_id GLOB 'codex-sent:*'",(s,key))?;
+            }
+        }
         if frame["frame"]["event"]["stop_reason"]
             .as_str()
             .map(events::Ending::of)
             == Some(events::Ending::Finished)
+            && spent(tx, s)?
         {
             tx.execute("UPDATE service_reviews SET input_id='renewed:finished' WHERE session=? AND input_id='renewed'",[s])?;
         }
@@ -309,9 +358,7 @@ fn unbound_waits_without_writes_and_only_success_restores_release() -> Result<()
     let mut sent = SentPrompt {
         worker: "worker-1".into(),
         epoch: 1,
-        number: 2,
         attempt: "a".into(),
-        turn: Some("a".into()),
         position: 2,
         warnings: vec![],
         manual: Default::default(),

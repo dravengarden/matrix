@@ -182,7 +182,7 @@ pub struct Joined {
     person_window: std::time::Duration,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
-    confirmed_credential: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
+    confirmed_credential: Arc<renewed::Confirmed>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
     first_login: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
     vault: bool,
@@ -1058,6 +1058,7 @@ impl Joined {
                 && intake.draft.is_none()
                 && intake.notice.is_none())
             .then(|| self.refused_attempt(session))
+            .transpose()?
             .flatten();
             if let Some(traces) = &self.traces
                 && matches!(request, Request::Create(_) | Request::Prompt(_))

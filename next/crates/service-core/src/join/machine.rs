@@ -909,28 +909,6 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         frame: &machine_wire::MachineFrame,
     ) -> Result<Vec<(String, ac::Signal)>, Error> {
         let scope = &self.service.scope;
-        if self.service.one_sign_in()
-            && machine == self.route.machine()
-            && matches!(
-                frame,
-                machine_wire::MachineFrame::Runtime {
-                    frame: machine_wire::Frame::WorkerEvent {
-                        event: machine_wire::RuntimeEvent::TurnStarted { .. }
-                            | machine_wire::RuntimeEvent::TurnEnded { .. }
-                            | machine_wire::RuntimeEvent::Status { .. }
-                            | machine_wire::RuntimeEvent::Error { .. },
-                        ..
-                    }
-                }
-            )
-        {
-            self.service
-                .runtime
-                .lock()
-                .unwrap()
-                .credentials
-                .observe(frame);
-        }
         let Some(report) = super::account::classify(
             self,
             scope,
@@ -1163,6 +1141,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         refused = Some(Error::Untrusted);
                         anyhow::bail!("launch provider not admitted");
                     }
+                    if let Some((account, number)) = &credential
+                        && *account == v.binding.launch.provider_account_id
+                    {
+                        super::renewed::sent(tx, v, &a.attempt_id, *number)?;
+                    }
                     super::steer::claim(tx, request, v)?;
                     super::side::claim(tx, request)?;
                     super::linked::claim(tx, request, candidate.by)?;
@@ -1268,7 +1251,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         if matches!(request.action, Action::Prompt(_) | Action::Hibernate) {
             let mut rt = self.service.runtime.lock().unwrap();
             if matches!(request.action, Action::Prompt(_)) {
-                rt.credentials.sent(v, credential, &a.attempt_id);
+                rt.credentials.remove(&a.session);
             }
             let sent = if request.action == Action::Hibernate {
                 &mut rt.ending
