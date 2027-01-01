@@ -36,7 +36,7 @@ class Portable(unittest.TestCase):
                 def run(cmd, **kwargs):
                     return Mock(returncode=0, stdout=json.dumps(h).encode() if cmd[-1].endswith("healthz") else b"page")
                 with patch.object(page.subprocess, "run", run), patch.object(page, "counts", return_value={}), \
-                        patch.object(page, "asked", return_value=""):
+                        patch.object(page, "log", return_value=[]), patch.object(page.time, "sleep"):
                     self.assertEqual(page.healthy(Path(tmp), {}) == [], ok, h)
 
     def test_wait_after_switch(self):

@@ -260,6 +260,7 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False, ove
         candidate = wanted()
         proof = evidence(live_config(), candidate)
         put(candidate, f"service.to-{label}.json")
+        before.again()
         code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/switch.sh {old} {label}" + (" --rolling" if rolling else f" --unit={unit}" if unit else ""), proof)
         print(text)
         return code
@@ -314,7 +315,7 @@ def back(state):
     step("BACK on " + old)
 
 
-def setting(name, change, minutes, busy=False):
+def setting(name, change, minutes, busy=False, near=lambda: None):
     """One changed service.json for the program that runs. The host refuses it when the file changed meanwhile."""
     was = asked("sudo sha256sum /etc/matrix-next/service.json").split()[0]
     current = live_config()
@@ -324,6 +325,7 @@ def setting(name, change, minutes, busy=False):
     put(candidate, f"service.set-{name}.json")
 
     def switch():
+        near()
         code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/setting.sh {name} {was}" + " --busy" * busy, prove(current, candidate))
         print(text)
         return code
@@ -356,12 +358,13 @@ def turn_on(values, minutes):
     state = page.released()
     before, old = page.before_change(), under().get("added", [])
     stamp = time.strftime("%m%d%H%M%S")
-    setting(f"on-{stamp}", lambda config: opened(config, values), minutes)
+    setting(f"on-{stamp}", lambda config: opened(config, values), minutes, near=before.again)
     note(state, {*old, *values})
     try:
         bad = page.healthy(page.local(live_config()["page"]), before)
     except (Exception, SystemExit) as error:      # a check that cannot be made is red too
         bad = [f"check failed: {error!r}"]
+    page.unproven(bad)
     if bad:
         print("FAULTS", *bad, sep="\n  ")
         turn_off(list(values))

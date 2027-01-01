@@ -59,10 +59,19 @@ restart does not help. The limits are constants, so no setting closes a way back
 `dispatch_faults` in the same answer, also with 200, says what the dispatcher
 leaves out: how many `sessions`, a `mark` for each (the first 8 hex digits of the
 SHA-256 of its ID), the failing `steps`, and in `whole` those that fail for every
-session of an account. The log names the session once. `release/page.py` and
-`release/service.py` compare this with the time before the change. A watch after a
-release uses the same rules from `release/kit/faults.py`: `judge` for the answer,
-`read` or the command itself for the log.
+session of an account, in `stopped` with a mark of the account. The log names the
+session once. `records_checked` is false until every stored session record was
+read once after the start, also of sessions at rest. All of this comes from
+memory: `/healthz` needs no sign-in and never waits for the ledger. If nobody
+could read the ledger for 30 seconds, it answers 503.
+
+`release/page.py` and `release/service.py` compare this with the time right
+before the change. What is still broken after a short time and was not broken
+before sends the release back. A log line alone does not: it only makes them look
+for the whole time. If the log or `/healthz` cannot be read, the release stays
+and the tool ends with an error. A watch after a release uses the same rules from
+`release/kit/faults.py`: `settled`, or the command with the answer of `/healthz`
+before and after and the log.
 
 ### Daily ledger growth
 

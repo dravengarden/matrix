@@ -2,8 +2,10 @@
 import contextlib
 import io
 import json
+import os
 import re
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -23,7 +25,8 @@ def ledger(**records):
     db = sqlite3.connect(":memory:")
     db.executescript("""CREATE TABLE service_sessions(session,registration); CREATE TABLE service_tree_names(name);
         CREATE TABLE service_begin(session); CREATE TABLE service_end(session); CREATE TABLE service_ops(session);
-        CREATE TABLE link_views(session,body); CREATE TABLE automations(id,state,every_ms);""")
+        CREATE TABLE link_views(session,body); CREATE TABLE automations(id,state,every_ms);
+        CREATE TABLE automation_runs(session,state,plan);""")
     for name, (registration, view) in records.items():
         db.execute("INSERT INTO service_sessions VALUES(?,?)", (name, registration.encode()))
         db.execute("INSERT INTO link_views VALUES(?,?)", (name, view.encode()))
@@ -31,28 +34,42 @@ def ledger(**records):
 
 
 def health(*names, whole=()):
-    answer = dict(blocked=False, machine_away_since_ms={"first": None})
+    answer = dict(blocked=False, machine_away_since_ms={"first": None}, records_checked=True)
     if names or whole:
-        answer["dispatch_faults"] = dict(sessions=len(names), steps=["line", *whole], marks=[faults.mark(n) for n in names], whole=list(whole))
+        answer["dispatch_faults"] = dict(sessions=len(names), steps=["line", *whole], marks=[faults.mark(n) for n in names],
+                                         whole=sorted({w.split(':')[-1] for w in whole}), stopped=list(whole))
     return answer
 
 
 class Faults(unittest.TestCase):
-    def check(self, before, *answers, log=""):
-        """The faults that the release tool finds, and what it prints."""
-        answers = list(answers)
+    def setUp(self):
+        for name in ("remote", "asked"):
+            self.enterContext(patch.object(page, name, side_effect=AssertionError("unexpected host call")))
+
+    def release(self, rows, was, *answers, log=(), old=()):
+        """What the release tool finds after a change. `old` is the log of the minute before it, `log` the one since, or None."""
+        answers, self.slept = list(answers), 0
+        look = Mock(side_effect=lambda: json.dumps(answers.pop(0) if len(answers) > 1 else answers[0]).encode())
 
         def run(cmd, **_):
-            if not cmd[-1].endswith("healthz"):
-                return Mock(returncode=0, stdout=b"page")
-            return Mock(returncode=0, stdout=json.dumps(answers.pop(0) if len(answers) > 1 else answers[0]).encode())
+            return Mock(returncode=0, stdout=look() if cmd[-1].endswith("healthz") else b"page")
+        counts = lambda: {k: v and dict(v) for k, v in rows.items()}
         out = io.StringIO()
-        with tempfile.TemporaryDirectory() as tmp, patch.object(page.subprocess, "run", run), patch.object(page.time, "sleep"), \
-                patch.object(page, "asked", lambda command: log), \
-                patch.object(page, "counts", lambda: {k: v and dict(v) for k, v in before.items()}), contextlib.redirect_stdout(out):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(page.time, "sleep") as sleep, patch.object(page, "counts", counts), \
+                contextlib.redirect_stdout(out):
+            with patch.object(page, "told", lambda: was), patch.object(page, "asked", lambda _: "5000"), \
+                    patch.object(page, "log", lambda since: list(old) if since == 4940 else self.fail(since)):
+                before = page.before_change()
             for name in ("index.html", "sw.js"):
                 (Path(tmp) / name).write_bytes(b"page")
-            return page.healthy(Path(tmp), before), out.getvalue()
+            with patch.object(page.subprocess, "run", run), \
+                    patch.object(page, "log", lambda since: self.assertEqual(since, 5000) or (log and list(log))):
+                bad = page.healthy(Path(tmp), before)
+            self.slept = sleep.call_count
+        return bad, out.getvalue()
+
+    def check(self, rows, *answers, log=()):
+        return self.release(rows, health(), *answers, log=log)
 
     def test_a_new_broken_session_is_a_fault(self):
         bad, _ = self.check({"n-a": {}, "n-b": {}}, health("n-b"))
@@ -65,40 +82,117 @@ class Faults(unittest.TestCase):
             before = sessions(ledger(**{"n-a": (GOOD, '{"binding":{}}'), "n-b": bad_row}))
             bad, out = self.check(before, health("n-b"))
             self.assertEqual(bad, [])
-            self.assertIn("WARNING left out since before the release", out)
+            self.assertIn("WARNING since before the change: a session is left out", out)
             bad, _ = self.check(before, health("n-a", "n-b"))
             self.assertEqual(len(bad), 1, "another one")
             self.assertEqual(self.check(before, health())[0], [], "and it may heal")
 
     def test_what_only_the_service_knew_before_counts_too(self):
-        with patch.object(page, "counts", lambda: {"n-a": {}, "n-b": {}, "n-gone": None}), \
-                patch.object(page, "told", lambda: json.dumps(health("n-b")).encode()):
-            before = page.before_change()
-        self.assertEqual(self.check(before, health("n-b"))[0], [])
-        self.assertEqual(len(self.check(before, health("n-a"))[0]), 1)
+        rows = {"n-a": {}, "n-b": {}, "n-gone": None}
+        self.assertEqual(self.release(rows, health("n-b"), health("n-b"))[0], [])
+        self.assertEqual(len(self.release(rows, health("n-b"), health("n-a"))[0]), 1)
 
-    def test_a_step_that_fails_for_all_is_always_a_fault(self):
-        bad, _ = self.check({}, health(whole=["recover"]))
+    def test_something_broken_before_without_a_session_is_only_told(self):
+        """A queued run of an automation with an unreadable plan. It has no row among the sessions."""
+        self.assertEqual(self.release({"n-a": {}}, health("n-run"), health("n-run"))[0], [])
+        db = ledger(**{"n-a": (GOOD, '{"binding":{}}')})
+        db.execute("INSERT INTO automation_runs VALUES('n-run','queued','x')")
+        rows = sessions(db)
+        self.assertEqual(self.release(rows, health(), health("n-run"))[0], [], "the service before did not tell it")
+        db.execute("DELETE FROM automation_runs")
+        self.assertEqual(list(page.lost(rows, sessions(db))), [])
+
+    def test_a_step_that_fails_for_all_is_a_fault_if_it_is_new(self):
+        bad, _ = self.check({}, health(whole=["aa:recover"]))
         self.assertIn("recover", bad[0])
+        stood = health(whole=["aa:reports"])
+        bad, out = self.release({}, stood, stood, log=["Machine recovery pending"] * 9)
+        self.assertEqual(bad, [], "it stood still before")
+        self.assertIn("WARNING since before the change", out)
+        self.assertEqual(len(self.release({}, stood, health(whole=["aa:reports", "bb:reports"]))[0]), 1, "another account")
+        older = health(whole=["reports"])
+        del older["dispatch_faults"]["stopped"]
+        self.assertEqual(self.release({}, older, stood)[0], [], "one that does not name the account")
 
-    def test_a_single_moment_is_none(self):
+    def test_a_service_too_old_to_tell_it_says_so_in_its_log(self):
+        silent = dict(blocked=False, machine_away_since_ms={"first": None})
+        now, line = health(whole=["aa:reports"]), ["Machine recovery pending"]
+        self.assertEqual(self.release({}, silent, now, old=line * 50)[0], [])
+        self.assertEqual(len(self.release({}, silent, now, old=line)[0]), 1, "one line can be its start")
+        self.assertEqual(len(self.release({}, health(), now, old=line * 50)[0]), 1, "this one would have told it")
+
+    def test_what_is_over_is_no_fault(self):
+        one = "Dispatch left n-b out at again: unreadable"
+        bad, out = self.check({"n-b": {}}, health(), log=[one])
+        self.assertEqual(bad, [], "it came once and healed")
+        self.assertIn("was in the log and is over: 1 times: " + one, out)
+        self.assertEqual(self.slept, faults.LOOKS - 1, "the line made it look for the whole time")
+        self.assertEqual(self.check({}, health(), log=["Machine recovery pending"] * 9)[0], [], "an account stood still and goes on")
         self.assertEqual(self.check({"n-b": {}}, health("n-b"), health())[0], [])
+        self.check({}, health())
+        self.assertEqual(self.slept, 0, "without a doubt one look is enough")
+
+    def test_what_comes_later_is_seen_after_a_line(self):
+        late = [health()] * 3 + [health("n-b")]
+        self.assertEqual(len(self.check({"n-b": {}}, *late, log=["Dispatch left n-b out at line: unreadable"])[0]), 1)
+
+    def test_it_waits_until_every_record_was_read(self):
+        reading = dict(health(), records_checked=False)
+        self.assertEqual(len(self.check({"n-b": {}}, *[reading] * 9, health("n-b"))[0]), 1)
+        self.assertEqual(self.check({"n-b": {}}, *[reading] * 9, health())[0], [])
+        self.assertEqual(self.check({}, reading)[0], ["unknown: not every record was read"])
+
+    def test_a_log_that_cannot_be_read_is_unknown(self):
+        bad, _ = self.check({}, health(), log=None)
+        self.assertEqual(bad, ["unknown: the log cannot be read"])
+        for found, goes_back in ((bad, 0), ([*bad, "a real one"], 1)):
+            with patch.object(page, "healthy", return_value=found), patch.object(page, "back") as back, \
+                    contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as end:
+                page.check_or_back(None, {})
+            self.assertEqual(back.call_count, goes_back)
+        for answer, lines in (((0, "one\ntwo"), ["one", "two"]), ((0, ""), []), ((6, ""), None)):
+            with patch.object(page, "remote", return_value=answer):
+                self.assertEqual(page.log(0), lines)
+
+    def test_the_command_for_the_log(self):
+        """Run as it is, with stand-ins for the two programs of the host."""
+        for journal, unit, want in (("printf 'Dispatch could not finish wake\\nother\\n'", "abc", (0, "Dispatch could not finish wake\n")),
+                                    ("echo other", "abc", (0, "")), ("exit 1", "abc", (6, "")), ("true", "", (5, ""))):
+            with tempfile.TemporaryDirectory() as tmp:
+                for name, text in (("sudo", journal), ("systemctl", f"echo '{unit}'")):
+                    (Path(tmp) / name).write_text("#!/usr/bin/env bash\n" + text + "\n")
+                    (Path(tmp) / name).chmod(0o755)
+                done = subprocess.run(["bash", "-c", page.LOG % 7], env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"},
+                                      capture_output=True, text=True)
+                self.assertEqual((done.returncode, done.stdout), want, (journal, unit))
+
+    def test_nothing_is_switched_while_the_service_does_not_answer(self):
+        for answer, lines in ((None, []), (health(), None)):
+            with patch.object(page, "counts", dict), patch.object(page, "told", lambda: answer), \
+                    patch.object(page, "log", lambda _: lines), patch.object(page, "asked", lambda _: "5000"), \
+                    self.assertRaisesRegex(SystemExit, "nothing was switched"):
+                page.before_change()
 
     def test_a_schedule_is_named_once_and_never_missed(self):
         db = ledger()
         db.execute("INSERT INTO automations VALUES('odd','active',0)")
-        before = sessions(db)
-        self.assertEqual(page.known(before), {faults.mark("automation:odd")})
-        self.assertEqual(list(page.lost(before, {})), [])
+        rows = sessions(db)
+        self.assertEqual(self.release(rows, health(), health("automation:odd"))[0], [])
+        self.assertEqual(list(page.lost(rows, {})), [])
 
-    def test_the_log(self):
-        lines = ["Dispatch left n-b out at reload: unreadable", "Dispatch could not finish recover", "Machine recovery pending",
-                 "Machine recovery pending", "Machine recovery pending", "Dispatch left n-a out at line: storage", "Credential 3 refreshed by hawk"]
-        new, old = faults.read(lines, {faults.mark("n-b")})
-        self.assertEqual(new, ["3 times: Machine recovery pending", "1 times: Dispatch left n-a out at line: storage"])
-        self.assertEqual(old, ["1 times: Dispatch left n-b out at reload: unreadable", "1 times: Dispatch could not finish recover"])
-        self.assertEqual(len(self.check({}, health(), log="\n".join(lines[2:5]))[0]), 1)
-        self.assertEqual(self.check({}, health(), log=lines[2])[0], [])
+    def test_the_command(self):
+        tool = [sys.executable, "-I", str(Path(faults.__file__))]
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = {}
+            for name, answer in (("good", health()), ("bad", health("n-b"))):
+                paths[name] = str(Path(tmp) / name)
+                Path(paths[name]).write_text(json.dumps(answer))
+            paths["none"] = str(Path(tmp) / "none")
+            line = "Dispatch left n-b out at line: unreadable\n"
+            for was, now, log, want in (("good", "good", "", 0), ("good", "bad", "", 1), ("bad", "bad", line, 0),
+                                        ("good", "good", line, 3), ("good", "none", "", 3), ("none", "good", "", 3)):
+                done = subprocess.run([*tool, paths[was], paths[now]], input=log, capture_output=True, text=True)
+                self.assertEqual(done.returncode, want, (was, now, log, done))
 
     def test_the_service_writes_these_lines(self):
         """The words live in two places. None may look like an error of a program to a watch that only searches for that."""

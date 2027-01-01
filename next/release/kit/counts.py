@@ -6,8 +6,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from faults import broken
 
-# Not a count: this one was broken already, so that a release can tell it from a new one.
-BROKEN = "broken"
+# Not a count: this one was broken already, so that a release can tell it from a new one. NAMED is one without a session.
+BROKEN, NAMED = "broken", 2
 
 
 def sessions(db):
@@ -17,7 +17,7 @@ def sessions(db):
             if session in rows:
                 rows[session][table] = count
     for session in broken(db):
-        rows.setdefault(session, {})[BROKEN] = 1
+        rows.setdefault(session, {BROKEN: NAMED}).setdefault(BROKEN, 1)
     # Same test as join/purge.rs: a reserved name and no registration.
     for name, in db.execute("SELECT name FROM service_tree_names"):
         rows.setdefault(name, None)

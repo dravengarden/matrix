@@ -301,3 +301,40 @@ async fn an_account_that_waits_for_its_reports_is_shown() -> Result<()> {
     ensure!(health["dispatch_faults"].is_null(), "{health}");
     r.host.stop().await
 }
+
+/// A new version may not read the record of a session at rest. No Machine
+/// tells anything of it, and no step of a pass has anything to do with it.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_session_at_rest_that_cannot_be_read_is_shown() -> Result<()> {
+    for (table, column) in [("link_views", "body"), ("service_sessions", "registration")] {
+        let root = tempfile::tempdir()?;
+        let mut r = pair(root.path(), every).await?;
+        r.finish(TARGET, "EndTurn").await?;
+        r.pump(1000).await?;
+        ensure!(r.health().await?["dispatch_faults"].is_null());
+        r.restart(&format!(
+            "CREATE TABLE kept AS SELECT {column} AS b FROM {table} WHERE session='n-b';
+             UPDATE {table} SET {column}=CAST('no record' AS BLOB) WHERE session='n-b';"
+        ))
+        .await?;
+        let mut health = Value::Null;
+        for _ in 0..20 {
+            r.pump(250).await?;
+            health = r.health().await?;
+            if health["records_checked"] == true {
+                break;
+            }
+        }
+        assert_eq!(health["records_checked"], true, "{health}");
+        assert_eq!(health["dispatch_faults"]["sessions"], 1, "{health}");
+        r.run_sql(&format!(
+            "UPDATE {table} SET {column}=(SELECT b FROM kept) WHERE session='n-b'; DROP TABLE kept;"
+        ))?;
+        r.pump(2500).await?;
+        let health = r.health().await?;
+        ensure!(health["dispatch_faults"].is_null(), "{table}: {health}");
+        r.host.stop().await?;
+    }
+    Ok(())
+}

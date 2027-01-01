@@ -970,20 +970,24 @@ impl Joined {
                 self.whole("refresh", &self.after_refresh());
                 self.whole("again", &self.start_again().await);
                 self.whole("reload", &self.reload_ready().await);
-                let sessions = self.pending_sessions()?;
+                let sessions = self.pending_sessions();
+                self.whole("sessions", &sessions);
+                let sessions = sessions?;
                 let mut waiting = Vec::new();
                 for session in sessions {
                     if *stop.borrow() || stop.has_changed().is_err() {
                         return Ok(());
                     }
                     let held = pending.binary_search(&session).is_ok();
-                    match self.dispatch_one(link, &session, held, &bind).await {
-                        Ok(()) if !held => {
-                            self.dispatch_status(&session, false)?;
-                            waiting.push(session);
-                        }
-                        Ok(()) => {}
-                        Err(_) => self.dispatch_status(&session, true)?,
+                    let failed = match self.dispatch_one(link, &session, held, &bind).await {
+                        Ok(()) if held => continue,
+                        done => done.is_err(),
+                    };
+                    let told = self.dispatch_status(&session, failed);
+                    self.whole("status", &told);
+                    told?;
+                    if !failed {
+                        waiting.push(session);
                     }
                 }
                 self.sleep_workers(link, &waiting);
