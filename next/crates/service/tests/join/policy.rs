@@ -46,7 +46,7 @@ pub fn policy() -> Policy {
         unlisted_signal_holds: true,
         longest_hold_ms: 10000,
         own_login_allowed: false,
-        // As in a real service: on a busy host a shorter one cuts a good line.
+        // No test of this fixture proves these. Too short, they cut a good line.
         lease_ms: 10_000,
         write_ms: 15_000,
         cut_ms: 5,
