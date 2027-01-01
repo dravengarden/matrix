@@ -28,6 +28,8 @@ export type ContentChunk =
 export type RenderItem = { key: string } & (
   | {
       kind: "message";
+      /** The oldest visible answer may continue above the loaded window. */
+      partialStart?: boolean;
       role: "assistant" | "user";
       chunks: ContentChunk[];
       origin?: PromptOrigin | undefined;

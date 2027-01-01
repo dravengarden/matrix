@@ -317,6 +317,9 @@ function TranscriptRowFrame({
         desktop,
       ) }, located, grouped)}
     >
+      {item.kind === "message" && item.partialStart && (
+        <Typography variant="caption" color="text.secondary">Answer continues from above</Typography>
+      )}
       {children}
     </Box>
   );
