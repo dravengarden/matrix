@@ -250,9 +250,9 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False, ove
     for path, was in were.items():
         step(f"{path}: {was} -> {values[path]}")
     candidate = wanted()
-    proof = evidence(live_config(), candidate)
     put(candidate, f"service.to-{label}.json")
     before = page.counts()
+    proof = evidence(live_config(), candidate)
     print(asked(f"sudo python3 -IB {KIT}/rehearse.py {label} {old} /etc/matrix-next/service.to-{label}.json /etc/matrix-next/service.json", proof))
     step("rehearsed forward and back" if rolling else "rehearsed forward and back, waiting for a moment without a running turn")
 
@@ -319,11 +319,12 @@ def setting(name, change, minutes, busy=False):
     was = asked("sudo sha256sum /etc/matrix-next/service.json").split()[0]
     current = live_config()
     candidate = change(current)
-    page.worker_proof(current, candidate)
+    prove = page.return_proof if busy and name.startswith("off-") else page.worker_proof
+    prove(current, candidate)
     put(candidate, f"service.set-{name}.json")
 
     def switch():
-        code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/setting.sh {name} {was}" + " --busy" * busy, page.worker_proof(current, candidate))
+        code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/setting.sh {name} {was}" + " --busy" * busy, prove(current, candidate))
         print(text)
         return code
     if not busy:

@@ -260,7 +260,7 @@ warn_places() { (check_places "$1") >&2 || echo "warning: provider placement che
 
 preflight() { # preflight ID CONFIGURATION [UNIT]: the units and the edge are those that run now, but for the one UNIT that was read, and the program accepts the configuration
   local d="$H/releases/$1" file=$2 name
-  if [ "${4:-}" = return-page ]; then
+  if [ "${4:-}" = return ]; then
     warn_workers "$file"
   else
     check_workers "$file"

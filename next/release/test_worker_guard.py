@@ -46,6 +46,9 @@ class ServiceGuard(unittest.TestCase):
             self.assertEqual(resident_probe.registrations(proc, "old", other, records), {"old": other})
             (proc / "exe").unlink()
             (proc / "exe").symlink_to(binary + ".new")
+            with self.assertRaisesRegex(ValueError, "unknown"):
+                resident_probe.registrations(proc, "new", other, records)
+            records[binary + ".new"] = {}
             self.assertEqual(resident_probe.registrations(proc, "new", other, records), {"new": other})
 
     def test_host_return_warns_even_without_evidence(self):
@@ -290,7 +293,9 @@ class ServiceGuard(unittest.TestCase):
             cmd = f"program\0--machine-id=m\0--desired-generation=worker-old\0--worker-command={self.program}\0"
             with patch.object(resident_probe, "state", return_value=state) as read, \
                     patch.object(Path, "read_bytes", return_value=cmd.encode()) as proc, \
-                    patch.object(resident_probe, "check_pin"):
+                    patch.object(resident_probe, "check_pin"), \
+                    patch.object(Path, "readlink", return_value=Path("/nix/store/program")), \
+                    patch.object(resident_probe, "EMBEDDED", {"/nix/store/program": {}}, create=True):
                 self.assertEqual(resident_probe.observe(), ("m", {"worker-old": self.program}))
                 for bad in [cmd + "--desired-generation=other", cmd.replace("worker-old", "other"),
                             cmd.replace(self.program, "/different")]:

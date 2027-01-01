@@ -12,10 +12,16 @@ def one(values, key):
     return found[0]
 
 
+class Stopped(ValueError):
+    pass
+
+
 def state():
     data = subprocess.check_output(["systemctl", "--user", "show", "matrix-next-machine.service",
                                     "-p", "ActiveState,MainPID,InvocationID,NeedDaemonReload,WorkingDirectory"],
                                    text=True).splitlines()
+    if one(data, "ActiveState") in ("inactive", "failed", "activating") and one(data, "MainPID") == "0":
+        raise Stopped("Machine has no running resident")
     if one(data, "ActiveState") != "active" or one(data, "NeedDaemonReload") != "no":
         raise ValueError("Machine not running with the loaded unit")
     return one(data, "MainPID"), one(data, "InvocationID"), Path(one(data, "WorkingDirectory"))
@@ -46,18 +52,19 @@ def check_pin(root, worker):
 
 def registrations(process, name, worker, embedded):
     slots = {}
-    if embedded:
-        # Approved build records are indexed by the immutable wrapped executable.
-        # The Machine registers its command line last, even for a duplicate key.
-        program = str((process / "exe").readlink())
-        slot = embedded.get(program, {})
-        if slot:
-            if not program.startswith("/nix/store/") or len(slot) != 1:
-                raise ValueError("invalid built-in worker record")
-            generation, executable = next(iter(slot.items()))
-            if not os.access(executable, os.X_OK):
-                raise ValueError("missing built-in worker")
-            slots[generation] = executable
+    # An explicit empty map is a reviewed build without a second slot.
+    program = str((process / "exe").readlink())
+    if not isinstance(embedded, dict) or program not in embedded:
+        raise ValueError(f"unknown built-in registrations for {program}")
+    slot = embedded[program]
+    if not program.startswith("/nix/store/") or not isinstance(slot, dict) or len(slot) > 1:
+        raise ValueError("invalid built-in worker record")
+    if slot:
+        generation, executable = next(iter(slot.items()))
+        if not os.access(executable, os.X_OK):
+            raise ValueError("missing built-in worker")
+        slots[generation] = executable
+    # The broker adds the explicit command after its built-in slot.
     slots[name] = worker
     return slots
 
@@ -79,4 +86,7 @@ def observe():
 
 
 if __name__ == "__main__":
-    print(json.dumps(observe()))
+    try:
+        print(json.dumps(observe()))
+    except Stopped:
+        raise SystemExit(75)

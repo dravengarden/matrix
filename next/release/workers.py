@@ -7,7 +7,7 @@ import re
 import subprocess
 import time
 
-from kit.worker_guard import need, required, transition, verify
+from kit.worker_guard import need, registration, required, transition, verify
 
 
 def observe(host, embedded=None):
@@ -37,11 +37,49 @@ def pins(keep):
     return json.loads(path.read_text())
 
 
-def machine_change(routes, requests, candidates):
-    """Before moving a resident, require explicit evidence for its replacement."""
-    proof = collect(routes, candidates)
+def record_override(keep, override, label, **details):
+    record = dict(utc=time.strftime("%FT%TZ", time.gmtime()), override=override, release=label,
+                  pid=os.getpid(), uid=os.getuid(), command=sys.argv[0], **details)
+    with (keep / "worker-overrides.jsonl").open("a") as log:
+        print(json.dumps(record), file=log, flush=True)
+        os.fsync(log.fileno())
+    print("WARNING: logged worker override", override, file=sys.stderr)
+
+
+def machine_change(routes, requests, candidates, *, override=None, keep=None):
+    """Allow one named outage during repair, never a missing replacement slot."""
+    need(candidates and candidates.keys() <= requests.keys() <= routes.keys(), "missing Machine or request")
+    for machine, slots in candidates.items():
+        entry = dict(approved=routes[machine]["approved"], candidate=slots)
+        for generation in requests[machine]:
+            registration(machine, entry, generation, "candidate")
+
+    proof = {"observed": time.time(), "machines": {}}
+    unavailable = None
+    for machine, route in routes.items():
+        try:
+            actual, running = observe(route["host"], route.get("embedded"))
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            # 75 is the explicit stopped-resident result. Unknown builds, bad
+            # pins and identity mismatches are never transport failures.
+            if isinstance(error, subprocess.CalledProcessError) and error.returncode not in (75, 255):
+                raise
+            names = set(requests.get(machine, ()))
+            need(unavailable is None and len(names) == 1 and keep is not None
+                 and override == f"{machine}={next(iter(names))}",
+                 f"{machine} unavailable: explicit matching worker override required")
+            unavailable = machine
+            proof["machines"][machine] = dict(approved=route["approved"], unavailable=True,
+                                               candidate=candidates.get(machine, {}))
+            continue
+        need(actual == machine, f"wrong Machine on {route['host']}")
+        proof["machines"][machine] = dict(approved=route["approved"], running=running,
+                                          candidate=candidates.get(machine, running))
     need(0 <= time.time() - proof["observed"] <= 60, "expired worker observations")
-    transition(requests, requests, proof["machines"])
+    observed = {m: names for m, names in requests.items() if m != unavailable}
+    transition(observed, observed, proof["machines"])
+    if unavailable:
+        record_override(keep, override, "machine-repair", candidates=candidates)
     return proof
 
 
@@ -56,10 +94,5 @@ def check(keep, *configs, override=None, label=None):
     if configs:
         verify(proof, *configs)
     if override:
-        record = dict(utc=time.strftime("%FT%TZ", time.gmtime()), override=override, release=label,
-                      pid=os.getpid(), uid=os.getuid(), command=sys.argv[0])
-        with (keep / "worker-overrides.jsonl").open("a") as log:
-            print(json.dumps(record), file=log, flush=True)
-            os.fsync(log.fileno())
-        print("WARNING: logged worker override", override, file=sys.stderr)
+        record_override(keep, override, label)
     return json.dumps(proof) + "\n"
