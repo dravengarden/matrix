@@ -247,3 +247,19 @@ test("a child before its parent still counts once, a call without an entry or ne
   for (const item of rows.slice(1)) expect(item["execution_binding"]).toBeUndefined();
   it.close();
 });
+
+test("service 37 rows omit unavailable sidebar tags even beside a service 38 row", async () => {
+  const { rows, it } = await line([
+    { ...parent, queued: 4, drafts: 3 },
+    { ...free, background: 2, watching: { count: 3, oldest: 15 }, split_place: { runtime: "m-two", files: "m-one" } },
+  ]);
+  expect(rows).toHaveLength(2);
+  for (const key of ["awaiting", "background_tasks", "machine_name", "attention"])
+    expect(Object.hasOwn(rows[0] ?? {}, key)).toBe(false);
+  expect(rows[1]).toMatchObject({
+    awaiting: { delegations: 3, needs_owner: false },
+    background_tasks: 2,
+    machine_name: "m-two → m-one",
+  });
+  it.close();
+});
