@@ -996,7 +996,7 @@ impl<L: Ledger> Link<L> {
             if i.phase != Phase::Online || i.pending.is_some() {
                 return Err(Error::Busy);
             }
-            i.send(machine_wire::MachineFrame::Command {
+            let mut frame = machine_wire::MachineFrame::Command {
                 command: machine_wire::MachineCommand::AdapterRequest {
                     request_id,
                     adapter: if matches!(
@@ -1011,7 +1011,27 @@ impl<L: Ledger> Link<L> {
                     },
                     payload,
                 },
-            })
+            };
+            // A stored event can fit on the way in but not inside the extra
+            // reply envelope. Substitute only before any write is attempted.
+            match wire::encode(&frame) {
+                Ok(text) => i.write(&text),
+                Err(error) => {
+                    use machine_wire::{AdapterPayload, MachineCommand, MachineFrame, ProgramRequest, ProgramStep};
+                    let MachineFrame::Command {
+                        command: MachineCommand::AdapterRequest {
+                            payload: AdapterPayload::Program(ProgramRequest::Program {
+                                step: ProgramStep::Reply { reply, .. }, ..
+                            }), ..
+                        },
+                    } = &mut frame else { return Err(error) };
+                    *reply = serde_json::json!({"error":{
+                        "code":"reply_too_large",
+                        "message":"This reply is too large or deeply nested. Use describe:true, a deeper path or a smaller limit."
+                    }});
+                    i.send(frame)
+                }
+            }
         })
     }
 
