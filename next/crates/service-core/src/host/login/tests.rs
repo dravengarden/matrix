@@ -70,6 +70,7 @@ fn provider_fixture(root: &Path, provider: &str) -> Result<(Route, Journal)> {
     let (_, stop) = tokio::sync::watch::channel(false);
     Ok((
         Route {
+            announced: Default::default(),
             machine: "node".into(),
             scope: "scope".into(),
             service: Joined::new(db.clone(), Arc::default(), "scope".into()),
@@ -1789,6 +1790,7 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
     a.native = Some(login.clone());
     let (_keep, stop) = tokio::sync::watch::channel(false);
     let route = RefCell::new(Route {
+        announced: Default::default(),
         machine: "node".into(),
         scope: "scope".into(),
         service: Joined::new(db.clone(), Arc::default(), "scope".into()),

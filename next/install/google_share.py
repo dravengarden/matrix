@@ -75,6 +75,23 @@ def prepare(directory, target):
     return hashlib.sha256(b''.join(len(s).to_bytes(8, 'big') + s for s in parts)).hexdigest()
 
 
+def native(before, scope, machine):
+    """Prepare the single native Google placement for the six-place Machine."""
+    c = copy.deepcopy(before)
+    a = c['accounts'][scope]
+    need(a['provider'] == 'antigravity' and not a.get('one_sign_in')
+         and a['place']['machine'] == machine and machine in c['machines']
+         and a['policy']['places'] == [a['place']] and not a['plugin'].get('places'),
+         'unexpected native placement')
+    for layer in ('policy', 'plugin'):
+        limits = a[layer]['limits']
+        need((limits['sessions_at_once'], limits['turns_at_once']) == (2, 2),
+             'unexpected native limits')
+    for layer in ('policy', 'plugin'):
+        a[layer]['limits'].update(sessions_at_once=6, turns_at_once=6)
+    return c
+
+
 def switch(cfg, scope, alias, machines, target, digest, floor):
     """Pure settings transformation. Caller must still run kit/check_places.py
     against the independent operator approval, worker guard and --check-config.
@@ -106,11 +123,10 @@ def switch(cfg, scope, alias, machines, target, digest, floor):
     a.update(one_sign_in=scope, service_signer=first['service_signer'],
              provider_directory=str(target / 'antigravity'),
              provider_policy=str(target / 'antigravity.grant.json'))
-    # Legacy admits concurrent Google work up to the two Machine ceilings
-    # (128 each), with no smaller per-account cap. This ONE shared budget
-    # does not increase either Machine's physical places or start rate.
+    # One account across both places. Service also checks the local
+    # authenticated announcement before each start.
     for layer in ('policy', 'plugin'):
-        a[layer]['limits'].update(sessions_at_once=256, turns_at_once=256)
+        a[layer]['limits'].update(sessions_at_once=8, turns_at_once=8)
     a['policy']['places'] = [a['place'], other['place']]
     c['accounts'][alias] = {**copy.deepcopy(a), 'place': other['place'], 'cwd': other['cwd']}
     c['floors'][far] = {'path': str(floor), 'digest': hashlib.sha256(floor.read_bytes()).hexdigest()}

@@ -9,6 +9,18 @@ import google_share as share
 
 
 class Sharing(unittest.TestCase):
+    def test_native_budget(self):
+        out = share.native(self.cfg, 'main', 'near')
+        for layer in ('policy','plugin'):
+            self.assertEqual(out['accounts']['main'][layer]['limits'],
+                             dict(sessions_at_once=6, turns_at_once=6, starts_per_hour=1000, sessions_kept=200))
+        self.assertEqual(out['account'], self.cfg['account'])
+        self.assertNotIn('one_sign_in', out['accounts']['main'])
+        with self.assertRaises(ValueError):
+            share.native(self.cfg, 'main', 'far')
+        with self.assertRaises(ValueError):
+            share.native(out, 'main', 'near')
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -42,7 +54,7 @@ class Sharing(unittest.TestCase):
         self.assertEqual(a['one_sign_in'], 'main')
         self.assertEqual(b, {**a, 'place': self.cfg['accounts']['other']['place'], 'cwd': 'there'})
         for source in ('policy', 'plugin'):
-            self.assertEqual(a[source]['limits'], dict(sessions_at_once=256, turns_at_once=256,
+            self.assertEqual(a[source]['limits'], dict(sessions_at_once=8, turns_at_once=8,
                                                        starts_per_hour=1000, sessions_kept=200))
 
     def test_settings_only_return_keeps_recognition_without_shared_rights(self):
