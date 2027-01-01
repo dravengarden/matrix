@@ -52,6 +52,19 @@ def assemble(base, adapter, output, generation, guard=None, earlier=(), bundle=N
         blank = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64'/%3E"
         html = html.replace(splash, splash + f'<img alt="" src="{blank}" style="position:absolute;pointer-events:none">')
         preloads = re.findall(r'<link rel="modulepreload"[^>]*>', html)
+        # Old web inputs have no surface graph. Leave their total unknown.
+        graph = re.search(r'<script type="application/json" id="start-files">([^<]+)</script>', html)
+        if graph:
+            desktop, phone = map(set, json.loads(graph[1]))
+            common = {main, *re.findall(r'href="(/assets/[^"]+)"', "".join(preloads))}
+            sizes = {path: (len(data), 3)}
+            for file in sorted(common | desktop | phone):
+                mask = 3 if file in common else int(file in desktop) + 2 * int(file in phone)
+                sizes[file] = ((base / file[1:]).stat().st_size, mask)
+            # After the first paint. bind_entry rewrites the main URL here too.
+            totals = json.dumps(sizes, separators=(",", ":"))
+            html = html.replace(graph[0], "").replace(
+                "</body>", f'<script type="application/json" id="start-bytes">{totals}</script></body>')
         for link in preloads:
             html = html.replace(link, "")
         startup += f'<template id="start-modules">{"".join(preloads)}</template>'
