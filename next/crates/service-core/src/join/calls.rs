@@ -60,7 +60,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 fn digest(input: impl Serialize) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&input)?)))
 }
-fn call_id(caller: &str, op: &str) -> Result<String> {
+pub(super) fn call_id(caller: &str, op: &str) -> Result<String> {
     Ok(format!("c-{}", digest((caller, op))?))
 }
 
@@ -365,9 +365,11 @@ impl Row {
     }
     fn view(&self, service: &Joined) -> Result<Value> {
         let mut approval = false;
+        let mut waits = None;
         if self.state == "open" {
             let reg = service.registration(&self.child)?;
             let target = service.reader(&reg);
+            waits = self.start_reason(service)?;
             if let Some(id) = self.attempt(service)?
                 && let Some(turn) = service.db.read(&key(&self.child), None)?
             {
@@ -380,9 +382,26 @@ impl Row {
                 }
             }
         }
-        let value = json!({"call":self.id,"child":self.child,"purpose":self.purpose,"state":self.state,"approval_waiting":approval});
+        let mut value = json!({"call":self.id,"child":self.child,"purpose":self.purpose,"state":self.state,"approval_waiting":approval});
+        if let Some(reason) = waits {
+            value["reason"] = json!(reason);
+        }
         serde_json::from_value::<Call>(value.clone())?;
         Ok(value)
+    }
+
+    /// Why the worker of the child was not started yet: nothing runs. The
+    /// caller can then stop this call and choose another provider.
+    fn start_reason(&self, service: &Joined) -> Result<Option<String>> {
+        let reg = service.registration(&self.child)?;
+        let target = service.reader(&reg);
+        Ok(
+            match target.summary(&self.child, &reg).map(|row| row.start) {
+                Ok(Start::Pending(start)) => Some(start.reason),
+                Ok(Start::Held(start)) => Some(start.reason),
+                _ => None,
+            },
+        )
     }
 
     fn times(&self, s: &Joined) -> Result<(u64, Option<u64>)> {
@@ -577,9 +596,63 @@ pub(crate) async fn person_stop(
     .await
 }
 
+/// The stop of a call that could not start in time. No agent can use this name:
+/// `calls.cancel` refuses it as an operation.
+pub(super) const LATE: &str = "launch-timeout:";
+
+impl Joined {
+    /// Takes the waiting prompt of a call back, as its owner would. Only the
+    /// account of the child does this, and only before the prompt leaves.
+    pub(super) async fn expire_call(&self, id: &str) -> Result<()> {
+        let (caller, child, prompt, purpose): (String, String, String, String) =
+            self.db.read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT caller,child,prompt,purpose FROM agent_calls WHERE call=?",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?)
+            })?;
+        let by = self.registration(&caller)?.owner;
+        let operation = format!("{LATE}{id}");
+        let request: Request = serde_json::from_value(json!({
+            "tag":"withdraw","operation":call_id(&caller, &operation)?,"session":child,"prompt":prompt
+        }))?;
+        let record = Record {
+            image: None,
+            review: None,
+            policy: call_presets::Policy {
+                review: None,
+                tiers: false,
+                options: false,
+            },
+            requested_preset: None,
+            preset: None,
+            defaults: None,
+            caller,
+            input_digest: digest(&operation)?,
+            operation,
+            purpose,
+            text_digest: digest("")?,
+            title: None,
+            limits: Limits::default(),
+            fence: None,
+            authority: Authority::PersonStop(by.clone()),
+            cancel: Some(id.into()),
+            selected: None,
+            mode: None,
+        };
+        let _guard = self
+            .entering(&by, &request)
+            .map_err(|_| anyhow::anyhow!("operation in progress"))?;
+        self.accept_with(by, &request, Some(record), None, None)
+            .await?;
+        Ok(())
+    }
+}
+
 async fn invoke_as(
     root: &Joined,
-    (by, parent): (Principal, String),
+    (mut by, parent): (Principal, String),
     action: &str,
     args: Value,
     operation: Option<String>,
@@ -667,7 +740,10 @@ async fn invoke_as(
         _ => {}
     }
     let op = operation.context("operation required")?;
-    ensure!(crate::id("operation", &op).is_ok(), "invalid operation");
+    ensure!(
+        crate::id("operation", &op).is_ok() && !op.starts_with(LATE),
+        "invalid operation"
+    );
     let id = call_id(&parent, &op)?;
     let (selected, managed, input_digest) = match plan {
         Plan::Native(Some(p)) => {
@@ -686,8 +762,21 @@ async fn invoke_as(
     let (request, account, title, purpose, text, cancel) = match action {
         "calls.cancel" => {
             let row = get(&serde_json::from_value::<CallCancel>(args)?.call)?;
+            // A prompt that waits for the start of its worker has no turn to
+            // stop. It leaves the queue, and refuses that once it was sent.
+            let waits = row.state == "open"
+                && row.attempt(root)?.is_none()
+                && row.start_reason(root)?.is_some();
+            let tag = if waits {
+                // Only a person may edit a queue. The authority above is still
+                // that of the caller, and the record names this one prompt.
+                by = reg.owner.clone();
+                "withdraw"
+            } else {
+                "stop"
+            };
             let req: Request = serde_json::from_value(
-                json!({"tag":"stop","operation":id.clone(),"session":row.child,"prompt":row.prompt}),
+                json!({"tag":tag,"operation":id.clone(),"session":row.child,"prompt":row.prompt}),
             )?;
             (
                 req,

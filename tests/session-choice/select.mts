@@ -7001,6 +7001,30 @@ const cases: Readonly<
   },
   callRows: (c, u, p) => callRows(c, u, p, false),
   callRowsAnchor: (c, u, p) => callRows(c, u, p, true),
+  // A call whose start waits for a place: nothing of it works yet.
+  async callWaits(context, url, phone) {
+    const page = await opened(context, url, phone, ["calls", "callAnchor"]);
+    titles.set("n-second", "Build index");
+    failedStart = { id: "n-open", start: { tag: "waiting", reason: "Waiting for a free start place. Occupied by n-second" } };
+    offers.add("callRows");
+    const tell = (): void => {
+      for (const id of ["n-second", "n-open", "n-first"])
+        for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    };
+    tell();
+    const row = page.locator("[data-call-row]").filter({ visible: true }).first();
+    const waits = async (when: string): Promise<void> => {
+      await row.getByText(/Queued since .+ Occupied by Build index/).waitFor({ timeout: 8000 });
+      assert.doesNotMatch(await page.locator("body").innerText(), /\bWorking\b/, when);
+    };
+    await waits("live");
+    await shot(page, "callWaits", phone);
+    await page.reload();
+    await waits("reload");
+    failedStart = undefined;
+    tell();
+    await row.getByText(/Working/).waitFor({ timeout: 25_000 });
+  },
   reviewPostEdited: (c, u, p) => reviewPost(c, u, p, "after", true, "edited"),
   reviewPostDeleted: (c, u, p) => reviewPost(c, u, p, "after", true, "deleted"),
   reviewPostBefore: (c, u, p) => reviewPost(c, u, p, "before", false),

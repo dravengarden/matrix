@@ -626,3 +626,27 @@ test("a recovery draft uses only its own Steer refusal, including after reload",
   expect(drafts.map(d=>object(d)["refusedSteer"])).toEqual(["a",undefined,undefined,undefined]);
   line.close();
 });
+
+test("a call that waits for a place is queued and names who holds it", async () => {
+  const reason = "Waiting for a free start place. Occupied by n-done";
+  const call = {id:"c-1",purpose:"review",state:"open",notice:"none"};
+  let start: Json = {tag:"waiting",reason};
+  const line = new Matrix(new Service(async () => Response.json({tag:"listing",sessions:[
+    {...summary,calls:true},{...summary,session:"n-done",title:"First review"},
+    {...summary,session:"n-wait",parent:session,call,created_ms:5,changed_ms:7,start},
+  ]})));
+  const read = async (): Promise<Json> => {
+    await line.connect(() => undefined);
+    const body = object(await (await line.calls({session})).json());
+    const calls: unknown = body["calls"];
+    return object(Array.isArray(calls) ? calls[0] : undefined);
+  };
+  expect(await read()).toMatchObject({state:"queued",waiting:{since_ms:7,reason:"Waiting for a free start place. Occupied by First review"}});
+  start = {tag:"starting",attempt_id:"a",reason:"Starting."};
+  const begun = await read();
+  expect(begun["state"]).toBe("starting");
+  expect(begun["waiting"]).toBeUndefined();
+  start = {tag:"ready"};
+  expect((await read())["state"]).toBe("running");
+  line.close();
+});

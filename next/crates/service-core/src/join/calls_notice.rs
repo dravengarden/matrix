@@ -25,7 +25,23 @@ fn mark(tx: &Transaction<'_>, id: &str, parent: &str, from: &str, to: &str) -> R
 }
 
 fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
+    let late: bool = tx
+        .query_row(
+            "SELECT cancel_operation GLOB ?||'*' FROM agent_calls WHERE call=? AND cancel_operation IS NOT NULL",
+            (calls::LATE, id),
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    let state = if late && state == "stopped" {
+        "failed"
+    } else {
+        state
+    };
     let result = match state {
+        "failed" if late => {
+            "failed, it could not start within 10 minutes and its prompt was not sent"
+        }
         "unclear" => "unclear, a person must look",
         "needs_person" => "a person must look",
         other => other,
@@ -47,6 +63,31 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
         tx.execute(
             "UPDATE agent_calls SET state=? WHERE call=? AND state IN ('unclear','needs_person')",
             (state, id),
+        )?;
+    }
+    // Its result is stored, so the worker of the child gives its place back at
+    // once. The dispatcher ends it once it is idle. A newer prompt takes this
+    // back, and after one that came before the end the usual idle time counts.
+    if changed == 1 && matches!(state, "finished" | "failed" | "stopped") {
+        // The stop of this call is a newer command of the child too.
+        let stop = tx
+            .query_row(
+                "SELECT caller,cancel_operation FROM agent_calls WHERE call=? AND cancel_operation IS NOT NULL",
+                [id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .map(|(caller, op)| calls::call_id(&caller, &op))
+            .transpose()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO service_rest
+             SELECT session,epoch FROM service_runs JOIN agent_calls ON child=session
+             WHERE call=?1 AND worker IS NOT NULL AND exited=0 AND NOT EXISTS(
+                SELECT 1 FROM service_ops o JOIN service_ops own
+                ON own.session=child AND own.id='command:'||prompt
+                WHERE o.session=child AND o.rowid>own.rowid AND o.id GLOB 'command:*'
+                AND o.id IS NOT 'command:'||?2)",
+            (id, stop),
         )?;
     }
     Ok(())
@@ -145,6 +186,10 @@ impl Notice {
         Ok(())
     }
 }
+
+/// As in the old system: a call that cannot start fails instead of waiting for
+/// ever. Counted from its creation, so a restart does not begin anew.
+const LAUNCH_LIMIT_MS: u64 = 10 * 60_000;
 
 /// A write that surely did not happen is tried again after 5 s, then after
 /// twice as long each time, at most after 5 min.
@@ -679,6 +724,47 @@ impl Joined {
         .then_some("needs_person"))
     }
 
+    /// The only prompt of this child was taken back before its worker started.
+    /// The start stays for a later message, and until then takes no place.
+    pub(super) fn call_withdrawn(&self, session: &str) -> Result<bool> {
+        let dropped = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_calls JOIN service_dropped
+                 ON session=child AND id='command:'||prompt WHERE child=?)",
+                [session],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })?;
+        Ok(dropped && {
+            let c = &self.latest(session)?.1["cursor"];
+            c["current"].is_null() && c["queue"] == json!([])
+        })
+    }
+
+    /// Nothing of the call was sent, and it waited too long for its start. The
+    /// end of a crash loop and of a timed hold are waited for.
+    fn launch_late(&self, call: &str, child: &str, prompt: &str, now: u64) -> Result<bool> {
+        let (created, unsent): (u64, bool) = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT created_ms,cancel_operation IS NULL AND EXISTS(SELECT 1 FROM service_ops
+                 WHERE session=?2 AND id=?3 AND attempt IS NULL) FROM agent_calls WHERE call=?1",
+                (call, child, command(prompt)),
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })?;
+        if !unsent
+            || now.saturating_sub(created) < LAUNCH_LIMIT_MS
+            || matches!(
+                (self.gate)(child),
+                StartGate::CrashUntil(_) | StartGate::AccountHold
+            )
+        {
+            return Ok(false);
+        }
+        let start = self.summary(child, &self.registration(child)?)?.start;
+        Ok(matches!(start, Start::Pending(_) | Start::Held(_)))
+    }
+
     pub(super) async fn call_notices(&self, now: u64) -> Result<()> {
         self.settle_watches(now)?;
         // One account sweep handles its own children, then its own parents.
@@ -696,6 +782,9 @@ impl Joined {
                 if let Ok(Some(state)) = self.resting(&id, &child, &prompt, now) {
                     self.db.write_with(|tx| rest(tx, &id, state, now))?;
                     self.changed(&child);
+                } else if self.launch_late(&id, &child, &prompt, now).unwrap_or(false) {
+                    // A refusal leaves it open for the next sweep.
+                    let _ = self.expire_call(&id).await;
                 }
             }
         }

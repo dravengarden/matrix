@@ -238,7 +238,13 @@ export abstract class LineState {
       }, this.sendingMs);
     }
   }
-  #wait(reason: string): string {
+  /** The step, and for a place also who has it. */
+  #step(summary: T_Summary, reasons: Set<string>): string | undefined {
+    const step = waitStep(summary, reasons);
+    return summary.start.tag === "waiting" && step === "Waiting for a free session slot"
+      ? step + this.waitText(summary.start.reason).replace(/^Waiting for a free start place/, "") : step;
+  }
+  protected waitText(reason: string): string {
     const prefix = "Waiting for a free start place. Occupied by ";
     if (!reason.startsWith(prefix)) return reason;
     return prefix + reason.slice(prefix.length).split(", ").map(id => nonEmpty(this.titles.get(id)) ?? id).join(", ");
@@ -469,7 +475,7 @@ export abstract class LineState {
     const waits = network !== undefined && reasons.delete(floor ?? "");
     const transient = waits && reasons.size === 0;
     if (waits) reasons.add(network);
-    const step = waitStep(summary, reasons);
+    const step = this.#step(summary, reasons);
     return {
       ...this.actions.show(summary),
       ...this.service.questions.metadata(summary.session),
@@ -525,7 +531,7 @@ export abstract class LineState {
         : (reload || gap !== undefined || isTruthy(recovery) || isTruthy(deliveryAttempt(summary))) && !isTruthy(summary.holds?.length) ? { resource_wait_action: "reload" } : {}),
       ...(gap !== undefined ? { next_start: gap } : (step != null && step !== "") ? { next_wait_step: step } : {}),
       ...(transient || ((step != null && step !== "") && reasons.size > 0) ? { resource_wait_kind: "transient" } : {}),
-      ...(reasons.size === 0 ? {} : { resource_wait: [...new Set([...reasons].map(reason => this.#wait(reason)))].join(isTruthy(deliveryAttempt(summary)) ? " · " : "\n") }),
+      ...(reasons.size === 0 ? {} : { resource_wait: [...new Set([...reasons].map(reason => this.waitText(reason)))].join(isTruthy(deliveryAttempt(summary)) ? " · " : "\n") }),
       ...(usage === undefined
         ? {}
         : {

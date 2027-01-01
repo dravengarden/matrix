@@ -134,6 +134,7 @@ impl Row {
             })?;
         let state = match self.state.as_str() {
             "open" if view["approval_waiting"] == true => "waiting_input",
+            "open" if view["reason"].is_string() => "queued",
             "open" => "running",
             "finished" => "completed",
             "stopped" => "cancelled",
@@ -142,6 +143,9 @@ impl Row {
         };
         let mut value = json!({"call_id":self.id,"request_id":op,"child_session_id":self.child,"state":state,"purpose":self.managed_purpose(),
       "provider":root.registration(&self.child)?.provider,"created_at_ms":created,"updated_at_ms":ended.unwrap_or(created),"finished_at_ms":ended});
+        if state == "queued" {
+            value["waiting"] = json!({"reason":view["reason"],"since_ms":created});
+        }
         if images::is_image(self.managed_purpose()) {
             images::project(root, &self.id, &mut value)?;
         }

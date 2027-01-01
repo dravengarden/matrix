@@ -283,13 +283,14 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
         }
         let state = match value["state"].as_str() {
             Some("open") if value["approval_waiting"] == true => "waiting_input",
+            Some("open") if value["reason"].is_string() => "queued",
             Some("open") => "running",
             Some("finished") => "completed",
             Some("stopped") => "cancelled",
             Some("failed") => "failed",
             _ => "waiting_input",
         };
-        if state != "running"
+        if !matches!(state, "running" | "queued")
             || !poll_again(
                 started,
                 deadline,

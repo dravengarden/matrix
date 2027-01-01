@@ -445,6 +445,7 @@ export abstract class Directory extends LineState {
       id,
       name: id === undefined ? undefined : machineName(this.choice, id),
       account: account === undefined ? undefined : accountOf(this.choice, account),
+      waits: summary.start.tag === "waiting" || summary.start.tag === "held" ? this.waitText(summary.start.reason) : undefined,
     };
   }
   providers(): Drawn[] {

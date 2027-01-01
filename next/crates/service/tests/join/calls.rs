@@ -1169,7 +1169,8 @@ async fn calls_snapshot_change() -> Result<()> {
     let first = ask(&s, "n-a", "calls.start", task("a"), "one", all).await?;
     let args = json!({"call":first["call"]});
     for (op, action, next, expected, attempts) in [
-        ("read", "calls.get", StartGate::Open, None, 2),
+        // The third look tells why the child has not started.
+        ("read", "calls.get", StartGate::Open, None, 3),
         (
             "write",
             "calls.cancel",

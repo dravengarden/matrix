@@ -574,6 +574,20 @@ impl Joined {
                 return Ok(None);
             }
         }
+        if effect.kind == "start_worker" && self.call_withdrawn(session)? {
+            // It no longer asks anyone for a place.
+            if self
+                .runtime
+                .lock()
+                .unwrap()
+                .waiting
+                .remove(session)
+                .is_some()
+            {
+                self.changed(session);
+            }
+            return Ok(None);
+        }
         if effect.kind == "start_worker" {
             let gate = (self.gate)(session);
             let open = matches!(gate, StartGate::Open);

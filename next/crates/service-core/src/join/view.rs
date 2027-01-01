@@ -121,6 +121,10 @@ impl Joined {
                     Some((_, _, Some(Outcome::Unknown(_)))) => {
                         Start::Unknown(unknown(session, &e.effect_id))
                     }
+                    None if self.call_withdrawn(session)? => Start::Held(Held {
+                        tag: HeldTag::Held,
+                        reason: "Nothing was sent. A new message starts it.".into(),
+                    }),
                     None if floor.is_some() => Start::Held(Held {
                         tag: HeldTag::Held,
                         reason: floor.clone().unwrap_or_default(),
