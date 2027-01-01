@@ -218,10 +218,28 @@ fn lost_line_queries_once_per_reconnect_and_requires_bound_evidence() -> Result<
     let machine = &a.place.machine;
     let mut plugins = [image_plugin(login)];
     assert!(!login.image_ready(machine, &launch, &plugins));
+    assert_eq!(
+        login.image_target(machine, &plugins),
+        Err("unsupported_capability")
+    );
     login.inventory(&plugins);
     assert!(login.image_ready(machine, &launch, &plugins));
     assert!(!login.image_ready("other", &launch, &plugins));
     assert!(!login.image_ready(machine, &launch, &[]));
+    assert_eq!(
+        login.image_target(machine, &plugins),
+        Ok(launch.provider_generation_digest.as_str())
+    );
+    assert!(login.image_target("other", &plugins).is_err());
+    assert!(login.image_target(machine, &[]).is_err());
+    assert!(login.image_account(machine) && !login.image_account("other"));
+    let signed_in = login.generation.swap(0, Ordering::AcqRel);
+    assert!(login.image_account(machine));
+    assert_eq!(
+        login.image_target(machine, &plugins),
+        Err("image_account_signed_out")
+    );
+    login.generation.store(signed_in, Ordering::Release);
     plugins[0].materialization_state = machine_wire::ProviderMaterializationState::Current;
     let mut wrong = launch.clone();
     wrong.provider_account_id = Default::default();

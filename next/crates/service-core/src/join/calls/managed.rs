@@ -86,7 +86,7 @@ pub async fn start(
 }
 
 impl Row {
-    fn managed_purpose(&self) -> &str {
+    pub(super) fn managed_purpose(&self) -> &str {
         self.digest
             .split(':')
             .nth(1)
@@ -105,8 +105,11 @@ impl Row {
                 Self::read,
             )?)
         })?;
+        // A picture can be drawn first and then edited in the same conversation.
         ensure!(
-            row.managed_purpose() == start.purpose && row.digest.contains(':'),
+            (row.managed_purpose() == start.purpose
+                || (start.image.is_some() && images::is_image(row.managed_purpose())))
+                && row.digest.contains(':'),
             "wrong child purpose"
         );
         let provider = root.registration(child)?.provider;
@@ -139,7 +142,7 @@ impl Row {
         };
         let mut value = json!({"call_id":self.id,"request_id":op,"child_session_id":self.child,"state":state,"purpose":self.managed_purpose(),
       "provider":root.registration(&self.child)?.provider,"created_at_ms":created,"updated_at_ms":ended.unwrap_or(created),"finished_at_ms":ended});
-        if self.managed_purpose() == "image_generate" {
+        if images::is_image(self.managed_purpose()) {
             images::project(root, &self.id, &mut value)?;
         }
         if self.digest.starts_with("notify:") {
@@ -180,7 +183,7 @@ pub(super) fn page(
 
 pub(super) fn answer(root: &Joined, row: &Row, offset: u64) -> Result<Value> {
     let mut value = row.summary(root)?;
-    if row.managed_purpose() == "image_generate" {
+    if images::is_image(row.managed_purpose()) {
         return Ok(value);
     }
     if let Some(id) = row.attempt(root)?

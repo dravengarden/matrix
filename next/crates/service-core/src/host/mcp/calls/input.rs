@@ -365,7 +365,7 @@ pub(in crate::host::mcp) fn absolute_root(value: &str) -> bool {
                 .split('/')
                 .all(|part| !matches!(part, "" | "." | "..")))
 }
-pub(in crate::host::mcp) fn relative_file(value: &str) -> bool {
+pub fn relative_file(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 4096
         && !value.starts_with('/')

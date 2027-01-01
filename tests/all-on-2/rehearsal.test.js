@@ -17,6 +17,7 @@ test("every boolean service offer has a deliberate rehearsal setting", () => {
   assert.deepEqual(keys.filter((k) => !choice[k]).sort(), [
     "agent_layout",
     "agent_sessions",
+    "image_own_account",
     "pack_reads",
     "pi_anthropic",
     "schedule_draft",

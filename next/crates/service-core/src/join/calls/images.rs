@@ -1,44 +1,113 @@
-//! Native generation only. Each child has one immutable round, never
-//! a project checkout. Only the Machine can deliver a verified artifact.
+//! Native generation and editing only. A child has one immutable binding and
+//! one round per call, never a project checkout. Only the Machine copies its
+//! input files and delivers a verified artifact.
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use machine_wire::execution::{ImageArtifact, ImageChild, ImageDelivery, ImageProfile, ImageRound};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pin {
     pub binding: ImageChild,
     pub generation: String,
     pub account: String,
 }
+/// The signed-in account on the caller's Machine whose worker draws.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub account: String,
+    pub generation: String,
+}
+
+pub(in crate::join) fn is_image(purpose: &str) -> bool {
+    matches!(purpose, "image_generate" | "image_edit")
+}
+
+/// What one call wants drawn. The files are paths in the caller's checkout.
+pub struct Ask<'a> {
+    pub operation: &'a str,
+    pub child: Option<&'a str>,
+    pub files: &'a [String],
+}
+
+pub enum Preparation {
+    Round(ImageRound),
+    /// The earlier worker of the child still holds its folder. It was asked to rest.
+    Resting,
+    /// This child can take no further round.
+    Closed,
+}
+
+fn caller_root(
+    tx: &Transaction<'_>,
+    worker: &machine_link::Session,
+    machine: &str,
+) -> Result<String> {
+    let parent = &worker.launch.session_id;
+    live(tx, parent, true)?;
+    ensure!(
+        machine::view(tx, parent)?.is_some_and(|v| &v.binding == worker),
+        "wrong worker"
+    );
+    Ok(tx.query_row(
+        "SELECT root FROM service_projects WHERE session=? AND machine=? AND cwd=?",
+        (parent, machine, &worker.launch.cwd),
+        |r| r.get::<_, String>(0),
+    )?)
+}
+
+/// The last round of this child, when it is a picture of this caller.
+fn previous(tx: &Transaction<'_>, parent: &str, child: &str) -> Result<Option<(Row, Pin)>> {
+    let row = tx
+        .query_row(
+            &format!("{SELECT}AND child=? ORDER BY rowid DESC LIMIT 1"),
+            (parent, child),
+            Row::read,
+        )
+        .optional()?
+        .filter(|row| is_image(row.managed_purpose()));
+    let Some(row) = row else { return Ok(None) };
+    Ok(pin(tx, child)?.map(|pin| (row, pin)))
+}
+
+impl Joined {
+    /// Whether this Codex account has the project of the session.
+    pub(crate) fn draws_for(&self, session: &str, account: &str) -> bool {
+        let Ok(reg) = self.registration(session) else {
+            return false;
+        };
+        let Some(project) = reg.project() else {
+            return false;
+        };
+        self.members.values().any(|(provider, s)| {
+            provider == "codex" && s.scope == account && s.has_project(project)
+        })
+    }
+}
+
+/// The call whose pictures must be on the Machine before the next round.
+pub fn last_call(root: &Joined, parent: &str, child: &str) -> Result<Option<String>> {
+    root.db
+        .read_with(|tx| Ok(previous(tx, parent, child)?.map(|(row, _)| row.id)))
+}
+
 pub fn prepare(
     root: &Joined,
     worker: &machine_link::Session,
     machine: &str,
-    op: &str,
-) -> Result<ImageRound> {
+    target: &Target,
+    ask: &Ask<'_>,
+) -> Result<Preparation> {
     let parent = &worker.launch.session_id;
     let reg = root.registration(parent)?;
     let service = route(root, &reg)?;
     ensure!(
-        reg.owner.signed_in()
-            && reg.provider == "codex"
-            && service.execution.is_none()
-            && service.scope == worker.account,
+        reg.owner.signed_in() && service.execution.is_none() && service.scope == worker.account,
         "unsupported placement"
     );
     allowed(service, parent)?;
-    let source = service.db.read_with(|tx| {
-        live(tx, parent, true)?;
-        ensure!(
-            machine::view(tx, parent)?.is_some_and(|v| &v.binding == worker),
-            "wrong worker"
-        );
-        Ok(tx.query_row(
-            "SELECT root FROM service_projects WHERE session=? AND machine=? AND cwd=?",
-            (parent, machine, &worker.launch.cwd),
-            |r| r.get::<_, String>(0),
-        )?)
-    })?;
+    let source = service
+        .db
+        .read_with(|tx| caller_root(tx, worker, machine))?;
     let roots = service.roots.read().unwrap();
     let ids = roots
         .iter()
@@ -48,27 +117,65 @@ pub fn prepare(
     let [workspace] = ids.as_slice() else {
         bail!("ambiguous workspace")
     };
-    let call = call_id(parent, op)?;
+    let call = call_id(parent, ask.operation)?;
     let round = ImageRound {
         parent_session_id: parent.clone(),
-        child_session_id: format!("n-{call}"),
+        child_session_id: ask.child.map_or_else(|| format!("n-{call}"), str::to_owned),
         call_id: call,
         workspace_id: workspace.id.clone(),
         source_cwd: worker.launch.cwd.clone(),
         profile: ImageProfile::ImageV1,
-        files: vec![],
+        files: ask.files.to_vec(),
     };
     drop(roots);
-    service.db.write_with(|tx| {
-        live(tx, parent, true)?;
-        ensure!(
-            machine::view(tx, parent)?.is_some_and(|v| &v.binding == worker),
-            "wrong worker"
-        );
-        image_cleanup::remember(tx, parent, &round.child_session_id, machine)
+    let Some(child) = ask.child else {
+        service.db.write_with(|tx| {
+            caller_root(tx, worker, machine)?;
+            image_cleanup::remember(tx, parent, &round.child_session_id, machine)
+        })?;
+        return Ok(Preparation::Round(round));
+    };
+    let reg = root.registration(child)?;
+    let drawing = route(root, &reg)?;
+    allowed(drawing, child)?;
+    let prepared = root.db.write_with(|tx| {
+        caller_root(tx, worker, machine)?;
+        let Some((row, pin)) = previous(tx, parent, child)? else {
+            return Ok(Preparation::Closed);
+        };
+        // Another Codex release or account cannot continue its conversation.
+        if !matches!(row.state.as_str(), "finished" | "failed" | "stopped")
+            || pin.generation != target.generation
+            || pin.account != target.account
+            || row.account != target.account
+            || pin.binding.machine_id != machine
+            || pin.binding.workspace_id != round.workspace_id
+            || manage::resting(tx, child)?
+        {
+            return Ok(Preparation::Closed);
+        }
+        let Some(view) =
+            machine::view(tx, child)?.filter(|view| !view.exited && view.binding.worker.is_some())
+        else {
+            return Ok(Preparation::Round(round));
+        };
+        if !drawing.host_idle(&reg) {
+            return Ok(Preparation::Closed);
+        }
+        // The Machine replaces the folder of this worker. End it first, the
+        // way a long idle one ends, so the next prompt resumes the conversation.
+        tx.execute(
+            "INSERT OR REPLACE INTO service_rest VALUES(?,?)",
+            (child, view.binding.epoch),
+        )?;
+        Ok(Preparation::Resting)
     })?;
-    Ok(round)
+    if matches!(prepared, Preparation::Resting) {
+        drawing.wake_dispatch();
+    }
+    Ok(prepared)
 }
+
 pub(super) fn save(
     tx: &Transaction<'_>,
     pin: &Pin,
@@ -76,52 +183,82 @@ pub(super) fn save(
     parent: &str,
     child: &str,
     id: &str,
+    create: bool,
 ) -> Result<()> {
     let b = &pin.binding;
     ensure!(
         b.accepts(child, &b.machine_id, &b.cwd)
             && b.parent_session_id == parent
             && scope == pin.account
-            && child == format!("n-{id}"),
+            && (!create || child == format!("n-{id}")),
         "wrong image child"
     );
-    let launch = machine::view(tx, parent)?
+    let caller = machine::view(tx, parent)?
         .context("missing parent")?
-        .binding
-        .launch;
+        .binding;
     ensure!(
-        launch.provider == "codex" && launch.provider_generation_digest == pin.generation,
+        caller.launch.provider != "codex"
+            || (caller.launch.provider_generation_digest == pin.generation
+                && caller.account == pin.account),
         "generation changed"
     );
+    if !create {
+        ensure!(
+            self::pin(tx, child)?.as_ref() == Some(pin),
+            "image child cannot change"
+        );
+    }
     tx.execute(
         "INSERT INTO agent_image_rounds(call,binding) VALUES(?,?)",
         (id, serde_json::to_vec(pin)?),
     )?;
     Ok(())
 }
+
+/// The task and the file names only, in the words of the old system.
+pub fn prompt(purpose: &str, files: &[String], instruction: &str) -> String {
+    format!(
+        "Use native image generation to {} the requested image. Return the generated image through the native tool, with a brief final caption. Do not substitute code, an SVG, a URL or a claim of success. Input image paths relative to this workspace: {}.\n{instruction}",
+        if purpose == "image_edit" {
+            "edit"
+        } else {
+            "generate"
+        },
+        json!(files),
+    )
+}
+
 pub(in crate::join) fn pin(tx: &Transaction<'_>, child: &str) -> Result<Option<Pin>> {
     let bytes = tx
         .query_row(
-            "SELECT binding FROM agent_image_rounds JOIN agent_calls USING(call) WHERE child=?",
+            "SELECT binding FROM agent_image_rounds JOIN agent_calls c USING(call) WHERE child=?
+             ORDER BY c.rowid LIMIT 1",
             [child],
             |r| r.get::<_, Vec<u8>>(0),
         )
         .optional()?;
     bytes.map(|v| Ok(serde_json::from_slice(&v)?)).transpose()
 }
-pub fn operation(args: &Value, notify: bool) -> String {
+pub fn operation(args: &Value, purpose: &str, notify: bool) -> String {
     format!(
-        "{}:image_generate:{}",
+        "{}:{purpose}:{}",
         if notify { "notify" } else { "silent" },
         digest(("calls.start", args)).expect("JSON")
     )
 }
-pub fn replay(root: &Joined, parent: &str, op: &str, hash: &str) -> Result<Option<Value>> {
-    let Some(row) = receipt(root, parent, op)? else {
-        return Ok(None);
-    };
-    ensure!(row.digest == hash, "operation conflict");
-    Ok(Some(row.summary(root)?))
+pub enum Receipt {
+    New,
+    Accepted(Value),
+    /// The operation belongs to another request.
+    Conflict,
+}
+/// An error says nothing about admission.
+pub fn replay(root: &Joined, parent: &str, op: &str, hash: &str) -> Result<Receipt> {
+    Ok(match receipt(root, parent, op)? {
+        None => Receipt::New,
+        Some(row) if row.digest != hash => Receipt::Conflict,
+        Some(row) => Receipt::Accepted(row.summary(root)?),
+    })
 }
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
@@ -235,13 +372,13 @@ pub fn batch(root: &Joined, worker: &machine_link::Session, id: &str) -> Result<
     let parent = &worker.launch.session_id;
     let row = lookup(root, parent, id)?.context("not found")?;
     ensure!(
-        row.state == "finished" && row.account == worker.account,
+        row.state == "finished" && is_image(row.managed_purpose()),
         "not ready"
     );
     let attempt = row.attempt(root)?.context("no attempt")?;
     let (pin,frames)=root.db.read_with(|tx|{
         let pin=pin(tx,&row.child)?.context("not image")?;
-        ensure!(pin.binding.parent_session_id==*parent && pin.binding.session_id==row.child,"wrong parent");
+        ensure!(pin.binding.parent_session_id==*parent && pin.binding.session_id==row.child && pin.account==row.account,"wrong parent");
         live(tx,parent,true)?;
         ensure!(machine::view(tx,parent)?.is_some_and(|v|v.binding==*worker),"worker changed");
         let mut stmt=tx.prepare("SELECT e.frame FROM service_begin b JOIN service_end z USING(attempt,session,worker)
@@ -361,4 +498,127 @@ fn native_image_requires_provenance_complete_png_and_bounded_output() -> Result<
     u["content"][0]["content"]["data"] = json!(STANDARD.encode(bytes));
     assert!(collect(&u, &mut items).is_err());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn worker(provider: &str, generation: &str) -> Result<machine_link::Session> {
+        Ok(serde_json::from_value(json!({
+            "account":"test","epoch":1,"worker":"worker","launch":{
+                "session_id":"n-parent","provider":provider,"provider_account_id":"default",
+                "provider_version":"1","provider_generation_digest":generation,"cwd":"/trees/n-parent",
+                "system":false,"generation":"test","adopt_only":false}
+        }))?)
+    }
+    fn place(tx: &Transaction<'_>, binding: &machine_link::Session) -> Result<()> {
+        let view = machine_link::View::new(binding.clone())
+            .map_err(|_| anyhow::anyhow!("invalid fixture"))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO link_views VALUES(?,?)",
+            (&binding.launch.session_id, serde_json::to_vec(&view)?),
+        )?;
+        Ok(())
+    }
+
+    /// An Antigravity session has no Codex of its own. Another account of the
+    /// same Machine draws, and only this account goes on with the picture.
+    #[test]
+    fn another_agent_draws_with_the_codex_account_of_its_machine() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Journal::create(&dir.path().join("db"), &dir.path().join("stamp"))?;
+        Joined::install_events(&db)?;
+        let caller = worker("antigravity", "google")?;
+        db.write_with(|tx| {
+            tx.execute("INSERT INTO service_sessions VALUES('n-parent',?)",
+                [serde_json::to_vec(&json!({"owner":{"Person":"me"},"provider":"antigravity","creation":"start","digest":"test"}))?])?;
+            tx.execute("INSERT INTO service_projects(session,machine,root,cwd) VALUES('n-parent','here','/source','/trees/n-parent')", [])?;
+            place(tx, &caller)
+        })?;
+        let root = Joined::new(db.clone(), Arc::default(), "test".into())
+            .with_admission(|_| StartGate::Open);
+        root.advertise(
+            "/trees",
+            &serde_json::from_value::<Vec<_>>(
+                json!([{"id":"demo","display_name":"demo","canonical_path":"/source"}]),
+            )?,
+        );
+        let target = Target {
+            account: "drawer".into(),
+            generation: "codex-1".into(),
+        };
+        let files = ["a.png".to_owned()];
+        let ask = Ask {
+            operation: "paint",
+            child: None,
+            files: &files,
+        };
+        let Preparation::Round(round) = prepare(&root, &caller, "here", &target, &ask)? else {
+            bail!("no round")
+        };
+        assert_eq!(round.files, files);
+        assert_eq!(round.workspace_id, "demo");
+        let child = round.child_session_id.clone();
+        let pin = Pin {
+            binding: ImageChild {
+                schema: 1,
+                phase: "managed_child".into(),
+                session_id: child.clone(),
+                parent_session_id: "n-parent".into(),
+                machine_id: "here".into(),
+                workspace_id: "demo".into(),
+                cwd: format!("/state/managed/{child}/workspace"),
+                profile: ImageProfile::ImageV1,
+            },
+            generation: target.generation.clone(),
+            account: target.account.clone(),
+        };
+        let keep = |pin: &Pin, scope: &str, call: &str, create: bool| {
+            db.write_with(|tx| save(tx, pin, scope, "n-parent", &child, call, create))
+        };
+        db.write_with(|tx| {
+            tx.execute("INSERT INTO service_sessions VALUES(?,?)",
+                (&child, serde_json::to_vec(&json!({"owner":{"Agent":"n-parent"},"provider":"codex","creation":"start","digest":"test"}))?))?;
+            tx.execute("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms,state,ended_ms,notice_text,notice)
+                VALUES(?1,'n-parent','paint','silent:image_generate:d','task','drawer',?2,?1,'d',1,'finished',2,'done','dropped')",
+                (&round.call_id, &child))?;
+            Ok(())
+        })?;
+        assert!(keep(&pin, "test", &round.call_id, true).is_err());
+        keep(&pin, "drawer", &round.call_id, true)?;
+        // A Codex caller never draws with another release or account.
+        db.write_with(|tx| place(tx, &worker("codex", "codex-1")?))?;
+        assert!(keep(&pin, "drawer", "c-2", false).is_err());
+        db.write_with(|tx| place(tx, &caller))?;
+
+        let ask = Ask {
+            operation: "edit",
+            child: Some(&child),
+            files: &[],
+        };
+        let again = |target: &Target| prepare(&root, &caller, "here", target, &ask);
+        assert!(matches!(again(&target)?, Preparation::Round(r) if r.child_session_id == child));
+        for other in [
+            Target {
+                account: "second".into(),
+                ..target.clone()
+            },
+            Target {
+                generation: "codex-2".into(),
+                ..target.clone()
+            },
+        ] {
+            assert!(matches!(again(&other)?, Preparation::Closed));
+        }
+        db.write_with(|tx| {
+            tx.execute(
+                "UPDATE agent_calls SET state='open',ended_ms=NULL,notice_text=NULL,notice='none'",
+                [],
+            )?;
+            Ok(())
+        })?;
+        assert!(matches!(again(&target)?, Preparation::Closed));
+        Ok(())
+    }
 }
