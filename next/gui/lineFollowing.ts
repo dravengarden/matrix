@@ -313,8 +313,8 @@ export abstract class Following extends Directory {
     for (;;) {
       // A running reply can fill the line with hundreds of KB before a
       // permission question gets a turn. Use two chunks for a new opening.
-      // For a device copy, allow a weak-line page to overlap a nearby tail
-      // without waiting for another read. Always reuse an in-flight request.
+      // Keep overlap for a saved conversation, but spend half the phone
+      // budget on a running answer. Idle openings still negotiate screen160.
       const row = this.known(session).shown;
       const sizeFirst = bootstrap && this.service.adaptive && !this.service.expects(session);
       const busy = row?.activity === "busy" && (row.approvals === 0 || Number.isNaN(row.approvals)) && (row.questions === 0 || Number.isNaN(row.questions));
@@ -322,7 +322,7 @@ export abstract class Following extends Directory {
       const range = before !== undefined && continued?.session === session && continued.before === before
         ? { before, limit: continued.limit }
         : before !== undefined ? { before }
-        : sizeFirst && cached ? { limit: 32 }
+        : sizeFirst && cached ? { limit: busy ? 16 : 32 }
         : sizeFirst && busy ? { limit: 2 } : {};
       const read = admitted ?? await this.service.transcript(session, range, cancel);
       admitted = undefined;
