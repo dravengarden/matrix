@@ -92,6 +92,12 @@ pub(in crate::host) struct Shared {
     vault: Option<Arc<Vaulted>>,
     contract: Contract,
     signer: portable::SigningKey,
+    // After a place's live lock. Never acquire a second place under it.
+    // Preserve the single writer through reservation, vault commit and logout.
+    sign_in_gate: Mutex<()>,
+    // Highest native attempt at startup, including failed attempts on a
+    // different Machine. Later shared attempts are in sign_ins and sent.
+    native_floor: AtomicU64,
     sign_ins: Records,
     /// The highest number that ever left for a Machine. The vault is in no
     /// backup; after its loss the next sign-in is above this one.
@@ -249,6 +255,8 @@ impl Shared {
                 .into()]),
             },
             signer: portable::SigningKey::open(a.service_signer.clone().context("no signer")?)?,
+            sign_in_gate: Mutex::new(()),
+            native_floor: AtomicU64::new(0),
             sign_ins: Records::install(db.clone(), &format!("one:{scope}"), &b.machine)?,
             sent: Records::install(db, &format!("vault:{scope}"), &b.machine)?,
             places,
@@ -447,6 +455,13 @@ impl Login {
         db: Journal,
         scope: &str,
     ) -> Result<()> {
+        if self.binding.provider == "codex"
+            && let Some(row) = self.records.read(None)?
+        {
+            shared
+                .native_floor
+                .fetch_max(row.generation, Ordering::Relaxed);
+        }
         let first = Records::install(db.clone(), &format!("at:{scope}"), &self.binding.machine)?;
         let mut older = false;
         if let Some(row) = first
@@ -564,8 +579,35 @@ impl Login {
         self.place.is_some() && self.binding.provider == provider && self.binding.account_id == *id
     }
 
-    fn signs_in(&self, place: &Place, route: &Route) -> bool {
-        route.scope == place.shared.scope
+    pub(in crate::host) fn codex_place(&self) -> bool {
+        self.binding.provider == "codex"
+            && self.place.is_some()
+            && self.binding.method == NATIVE
+            && self.package.allows("service_login")
+    }
+
+    pub(in crate::host) fn can_run_device_login(&self) -> bool {
+        let live = self.live.lock().unwrap();
+        live.installed
+            && live.recipient.is_some()
+            && self.shared().is_some_and(|s| s.vault.is_some())
+    }
+
+    pub(in crate::host) fn sign_in_machine(&self, command: &Command) -> Result<Option<String>> {
+        let id = match command {
+            Command::LoginStatus(q) => q.request_id.as_deref(),
+            Command::CancelLogin(q) => Some(q.request_id.as_str()),
+            _ => return Ok(None),
+        };
+        let shared = self.shared().context("no shared account")?;
+        Ok(shared.sign_ins.read(id)?.map(|row| row.binding.machine))
+    }
+
+    pub(in crate::host) fn confirmed(&self, sign_in: u64) -> bool {
+        self.shared()
+            .and_then(|s| s.status())
+            .is_some_and(|s| s.sign_in == sign_in)
+            && self.delivered_replica().is_some()
     }
 
     pub(super) fn one_status(&self, place: &Place) -> Result<(bool, bool, bool)> {
@@ -594,9 +636,18 @@ impl Login {
                     .is_some_and(|s| !s.trim().is_empty()),
             "person required"
         );
-        ensure!(self.signs_in(place, route), "sign in at the account");
+        ensure!(
+            route.scope == place.shared.scope
+                || (self.codex_place()
+                    && matches!(
+                        cmd,
+                        Command::BeginLogin(_) | Command::LoginStatus(_) | Command::CancelLogin(_)
+                    )),
+            "sign in at the account"
+        );
         let records = &place.shared.sign_ins;
         let mut live = self.live.lock().unwrap();
+        let _gate = place.shared.sign_in_gate.lock().unwrap();
         if let Command::Logout(q) = cmd {
             self.one_sign_out(place, route, q.generation)?;
             return Ok(None);
@@ -625,6 +676,10 @@ impl Login {
             return Ok(None);
         }
         ensure!(row.who == who, "different requester");
+        ensure!(
+            row.binding.machine == self.binding.machine,
+            "another sign-in Machine"
+        );
         if let Command::SubmitLoginCode(q) = cmd {
             ensure!(
                 online
@@ -758,7 +813,10 @@ impl Login {
             .chain(self.records.read(None)?.map(|r| r.generation))
             .chain(vault.status(&self.binding.provider).map(|s| s.used))
             .chain(shared.sent.read(None)?.map(|r| r.generation))
-            .fold(state.lost, u64::max);
+            .fold(
+                state.lost.max(shared.native_floor.load(Ordering::Relaxed)),
+                u64::max,
+            );
         let row = shared
             .sign_ins
             .reserve(id, who, &self.binding, floor, None)?;
@@ -865,10 +923,15 @@ impl Login {
             }
             _ => {}
         }
-        if !self.signs_in(place, route) {
+        if route.scope != shared.scope && !self.codex_place() {
             return Ok(());
         }
-        let Some(row) = shared.sign_ins.read(None)?.filter(Row::open) else {
+        let _gate = shared.sign_in_gate.lock().unwrap();
+        let Some(row) = shared
+            .sign_ins
+            .read(None)?
+            .filter(|r| r.open() && r.binding == self.binding)
+        else {
             return Ok(());
         };
         let active = live.device.as_ref() == Some(&row.id);
