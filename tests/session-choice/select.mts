@@ -8951,7 +8951,7 @@ async function callRows(context: BrowserContext, url: string, phone: boolean, an
     await rows.nth(1).waitFor({ timeout: 8000 });
     await pause(300);
     assert.deepEqual(await rows.evaluateAll((all) => all.map((row) => row.getAttribute("data-call-row"))), [firstRound, callNumber("n-open")], when);
-    assert.match(await rows.first().innerText(), /Completed/i, when);
+    assert.match(await rows.first().innerText(), /Done/, when);
     assert.match(await rows.nth(1).innerText(), last, when);
     const tops = await Promise.all([page.getByText(/review\.start/), rows.first(), page.getByText(/not finished yet/), page.getByText(/calls\.continue/), rows.nth(1)]
       .map(async (found) => (await found.filter({ visible: true }).first().boundingBox())?.y ?? Number.NaN));
@@ -8964,8 +8964,8 @@ async function callRows(context: BrowserContext, url: string, phone: boolean, an
   called.set("n-open", "finished");
   tell("n-open");
   tell("n-first");
-  await until("both ended", async () => /Completed/i.test(await rows.nth(1).innerText()));
-  await both("both ended", /Completed/i);
+  await until("both ended", async () => /Done/.test(await rows.nth(1).innerText()));
+  await both("both ended", /Done/);
 }
 async function opened(
   context: BrowserContext,
