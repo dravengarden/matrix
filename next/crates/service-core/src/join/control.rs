@@ -818,13 +818,13 @@ impl Joined {
         let s = &w.child;
         // A person may have put it into the running turn. Then that turn is
         // its own, once the worker took it. Until then nobody knows.
-        let steered = self.db.read_with(|tx| steered_into(tx, s, &w.prompt))?;
-        let id = match steered {
-            Some((state, turn)) if state == "taken" => command(&turn),
-            Some(_) => return Ok(None),
-            None => command(&w.prompt),
-        };
-        let (attempt, dropped, drafted, end) = self.db.read_with(|tx| {
+        // All from one state: it can also be put there just now.
+        let found = self.db.read_with(|tx| {
+            let id = match steered_into(tx, s, &w.prompt)? {
+                Some((state, turn)) if state == "taken" => command(&turn),
+                Some(_) => return Ok(None),
+                None => command(&w.prompt),
+            };
             let attempt: Option<String> = tx.query_row(
                 "SELECT attempt FROM service_ops WHERE session=? AND id=?",
                 (s, &id),
@@ -850,8 +850,11 @@ impl Joined {
                     |r| r.get(0),
                 )
                 .optional()?;
-            Ok((attempt, dropped, drafted, end))
+            Ok(Some((id, attempt, dropped, drafted, end)))
         })?;
+        let Some((id, attempt, dropped, drafted, end)) = found else {
+            return Ok(None);
+        };
         if dropped {
             return Ok(Some(if drafted {
                 Outcome::Drafted

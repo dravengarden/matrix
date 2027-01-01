@@ -69,20 +69,32 @@ impl Reservation {
             }
             _ => bail!("unsupported action"),
         };
-        if !waiting(&result)
-            && let Some((scope, stored, prior)) = self.db.attempt(&attempt.attempt_id)?
-        {
-            ensure!(
-                scope == self.scope && stored == attempt,
-                "different attempt"
-            );
-            if let Some(outcome) = prior {
-                return Ok(outcome);
-            }
-            self.db.settle(&self.scope, &attempt, &result)?;
+        if waiting(&result) {
+            return Ok(result);
         }
-        Ok(result)
+        record(&self.db, &self.scope, &attempt, result)
     }
+}
+
+/// The Machine's own report can settle the attempt at any moment, also
+/// between these calls. What the ledger has is then the result.
+fn record(db: &Journal, scope: &str, attempt: &a::Attempt, result: Outcome) -> Result<Outcome> {
+    let prior = || -> Result<Option<Option<Outcome>>> {
+        let Some((owner, stored, prior)) = db.attempt(&attempt.attempt_id)? else {
+            return Ok(None);
+        };
+        ensure!(owner == scope && stored == *attempt, "different attempt");
+        Ok(Some(prior))
+    };
+    match prior()? {
+        None => return Ok(result),
+        Some(Some(outcome)) => return Ok(outcome),
+        Some(None) => {}
+    }
+    if let Err(error) = db.settle(scope, attempt, &result) {
+        return prior()?.flatten().ok_or(error);
+    }
+    Ok(result)
 }
 
 fn waiting(outcome: &Outcome) -> bool {
@@ -983,6 +995,7 @@ impl Joined {
                         Err(_) => self.dispatch_status(&session, true)?,
                     }
                 }
+                self.whole("heal", &self.heal_dispatch(&pending));
                 self.sleep_workers(link, &waiting);
                 self.end_pass();
             }
@@ -1017,5 +1030,68 @@ async fn words_share_sweeps_but_a_command_wakes_immediately() -> Result<()> {
     assert_eq!(sweeps, 2);
     service.wake_dispatch();
     assert!(wake.now_or_never().is_some());
+    Ok(())
+}
+
+/// The link knows no outcome, and the Machine's report arrives between two
+/// calls of the dispatcher. That is a result, not a failed dispatch.
+#[test]
+fn a_report_of_the_machine_wins_over_an_unknown_outcome() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    let written = Outcome::Written(a::Written {
+        tag: a::WrittenTag::Written,
+    });
+    let unknown: Outcome = serde_json::from_value(json!({"tag":"unknown"}))?;
+    for n in 0..300 {
+        let (actor, id) = (format!("session:s{n}"), format!("e{n}"));
+        let input = serde_json::from_value(json!({"tag":"message","payload":"x"}))?;
+        db.accept(&actor, "one", &input)?;
+        db.commit(serde_json::from_value(json!({
+            "actor":actor,"input_id":"one","source_pos":1,"expected_rev":0,
+            "proposal":{"state":"{}","log":[],"messages":[],"timers":[],"effects":[
+                {"effect_id":id,"kind":"write_prompt","class":"never_repeat","payload":"p"}]}
+        }))?)?;
+        let target = a::AttemptRef {
+            session: format!("s{n}"),
+            epoch: 1,
+            attempt_id: id.clone(),
+        };
+        let attempt = db.claim("scope", &actor, Some("one"), &target)?.0;
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|threads| -> Result<()> {
+            let report = threads.spawn(|| {
+                start.wait();
+                db.settle("scope", &attempt, &written)
+            });
+            start.wait();
+            let found = record(&db, "scope", &attempt, unknown.clone())?;
+            assert!(found == unknown || found == written);
+            report.join().expect("the report")
+        })?;
+        assert!(
+            db.attempt(&id)?
+                .is_some_and(|(_, _, o)| o.as_ref() == Some(&written))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pass_ends_a_mark_whose_failure_is_over() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    let service = Joined::new(db, Arc::default(), "fixture".into());
+    let marked = || Ok::<_, anyhow::Error>(service.dispatch_error("s")?.is_some());
+    service.begin_pass();
+    service.dispatch_status("s", true)?;
+    service.heal_dispatch(&[])?;
+    assert!(marked()?, "it failed in this pass");
+    service.begin_pass();
+    service.heal_dispatch(&["s".into()])?;
+    assert!(marked()?, "it is still held");
+    service.heal_dispatch(&[])?;
+    assert!(!marked()?);
     Ok(())
 }

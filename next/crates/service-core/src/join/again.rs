@@ -252,7 +252,7 @@ impl Joined {
             if !dead(&v) {
                 return Ok(false);
             }
-            self.end_worker(
+            let ended = self.end_worker(
                 &caller,
                 &EndWorker {
                     tag: EndWorkerTag::EndWorker,
@@ -260,7 +260,14 @@ impl Joined {
                     session: s.into(),
                     attempt_id: self.latest_target(s, &v)?,
                 },
-            )?;
+            );
+            // The Machine can report in between. Then the wish stays and the
+            // next pass looks at what is true now.
+            if ended.is_err() && self.db.read_with(|tx| machine::view(tx, s))?.as_ref() != Some(&v)
+            {
+                bail!(CHANGED);
+            }
+            ended?;
             return Ok(true);
         }
         if self.finishing_end(s)? || !matches!(gate, StartGate::Open) {
