@@ -232,7 +232,7 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False, ove
     initial = live_config()
     evidence(initial, changed(initial, values or {})[0])
     if remote(f"test -d {HOME}/releases/{label}")[0]:
-        run("rsync", "-r", f"{out}/pack/", f"ovh:{pack}/")
+        run("rsync", "-r", f"{out}/pack/", f"{page.HOST}:{pack}/")
         print(asked(f"sudo nice -n 15 ionice -c3 python3 {pack}/release.py stage {pack} --apply"))
         step("staged")
     else:

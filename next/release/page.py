@@ -28,6 +28,18 @@ from kit.availability import ready
 
 INSTALL = HERE.parent / "install"
 KEEP = Path.home() / ".local/state/matrix-next-pages"
+
+
+def target(keep=KEEP):
+    """SSH alias of the host that serves the new Matrix. The move to another host writes the file `host`."""
+    path = keep / "host"
+    name = path.read_text().strip() if path.exists() else "ovh"
+    if name not in ("ovh", "tencent"):
+        raise SystemExit(f"{path} names an unknown release host")
+    return name
+
+
+HOST = target()
 PAGES = "/opt/matrix-next/pages"
 KIT = "/opt/matrix-next/kit"
 STATE = "/opt/matrix-next/released.json"
@@ -57,7 +69,7 @@ def run(*args, **more):
 
 def remote(command, stdin=None):
     """One command as root on the host. Returns the exit code and the output."""
-    done = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", "ovh", command], input=stdin, text=True, stdout=subprocess.PIPE)
+    done = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", HOST, command], input=stdin, text=True, stdout=subprocess.PIPE)
     return done.returncode, done.stdout.strip()
 
 
@@ -103,7 +115,7 @@ def locked(what):
         (LOCK / "who").write_text(f"release tool, {what}, since {time.strftime('%FT%TZ', time.gmtime())}\n")
         run("rsync", "-rc", "--delete", "--exclude=release.py", "--exclude=__pycache__", "--chmod=D755,F644", "--chown=root:root",
             "--rsync-path=sudo rsync", f"{HERE}/kit/", INSTALL / "page_switch.py", INSTALL / "check-pages.py",
-            INSTALL / "upload_switch.py", f"ovh:{KIT}/")
+            INSTALL / "upload_switch.py", f"{HOST}:{KIT}/")
         code, left = remote(f"sudo python3 -IB {KIT}/leftovers.py")
         if code or left:
             step(left or f"leftovers.py ended with {code}, look for old copies of the ledger")
@@ -140,7 +152,7 @@ def local(page):
         copy = KEEP / ("effective-" + slot[1])
         if not copy.exists():
             with tempfile.TemporaryDirectory(dir=KEEP) as scratch:
-                run("rsync", "-rc", "--rsync-path=sudo rsync", f"ovh:{page}/", scratch)
+                run("rsync", "-rc", "--rsync-path=sudo rsync", f"{HOST}:{page}/", scratch)
                 run("python3", "-B", INSTALL / "check-pages.py", scratch)
                 Path(scratch).rename(copy)
         return copy
@@ -344,7 +356,7 @@ def live(name, minutes, hot=False):
     asked(f"sudo mkdir -p {there}")
     old = was if was.startswith("/opt/") else asked(f"sudo readlink -f {was}")
     run("rsync", "-rc", "--chmod=D755,F644", "--chown=root:root", "--rsync-path=sudo rsync", f"--copy-dest={Path(old).parent}",
-        out / "page", out / "commit", out / "was", f"ovh:{there}/")
+        out / "page", out / "commit", out / "was", f"{HOST}:{there}/")
     sums = "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.relative_to(out)}\n" for f in (out / "page").rglob("*") if f.is_file())
     asked(f"cd {there} && sudo sha256sum -c --quiet -", sums)
     before = counts()

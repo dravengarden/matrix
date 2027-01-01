@@ -37,7 +37,7 @@ class Test(unittest.TestCase):
             effective = page.local(slot + "/payload")
             self.assertEqual((effective / "index.html").read_text(), "effective")
             self.assertEqual(page.beside(slot + "/payload", "commit"), "original")
-            self.assertIn("ovh:" + slot + "/payload/", calls[0])
+            self.assertIn(page.HOST + ":" + slot + "/payload/", calls[0])
             self.assertEqual(page.local(slot + "/payload"), effective)
             self.assertEqual(len(calls), 2)
 
