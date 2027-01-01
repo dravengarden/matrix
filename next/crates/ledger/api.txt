@@ -60,6 +60,7 @@ pub struct Journal
 pub struct Pending { pub cursor: i64, pub actor: String, pub revision: u64, pub item: String, pub effect: Effect, }
 pub struct Table { pub name: String, pub columns: Vec<String>, }
 pub struct Unresolved { pub cursor: i64, pub scope: String, pub attempt: Attempt, pub outcome: Option<Outcome>, }
+pub trait Kept {
 pub type Watch = fn(&[Table]) -> String;
 pub use attempts::{Item, Status};
 pub use erase::{ERASED, Table};
