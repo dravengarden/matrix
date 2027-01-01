@@ -1140,6 +1140,28 @@ mod activity;
 // that advertised this reserved control can be selected. It has no replay,
 // no question payload, no turn, and no fallback to another worker.
 impl<L: Ledger> Link<L> {
+    /// How many workers of this account live here now, of those that `counts`.
+    pub fn live_workers(
+        &self,
+        scope: &str,
+        counts: impl Fn(&crate::Session) -> bool,
+    ) -> Result<usize, Error> {
+        self.with(|i| {
+            let mut live = 0;
+            for (id, w) in &i.workers {
+                if !matches!(
+                    w.state,
+                    machine_wire::WorkerState::Running | machine_wire::WorkerState::Busy
+                ) {
+                    continue;
+                }
+                live += usize::from(i.ledger.view(id)?.is_some_and(|v| {
+                    v.binding.account == scope && !v.exited && counts(&v.binding)
+                }));
+            }
+            Ok(live)
+        })
+    }
     pub fn read_windows(
         &self,
         scope: &str,
