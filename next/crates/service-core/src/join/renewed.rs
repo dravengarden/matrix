@@ -3,6 +3,7 @@
 use super::*;
 use machine_link::View;
 use machine_wire::{Frame, MachineFrame, RuntimeEvent as Event};
+use rusqlite::Transaction;
 
 #[derive(Default)]
 pub(super) struct Tracking {
@@ -19,6 +20,7 @@ struct SentPrompt {
     turn: Option<String>,
     position: u64,
     warnings: Vec<u64>,
+    manual: std::collections::BTreeSet<String>,
 }
 
 impl Tracking {
@@ -40,6 +42,7 @@ impl Tracking {
                     turn: None,
                     position: v.cursor(),
                     warnings: vec![],
+                    manual: Default::default(),
                 },
             );
         }
@@ -114,6 +117,27 @@ impl Joined {
         self.confirmed_credential = Arc::new(f);
         self
     }
+    // Capture before intake. A submission already in flight when the
+    // failure arrives is queued work, not a fresh decision by the owner.
+    pub(super) fn refused_attempt(&self, s: &str) -> Option<String> {
+        self.runtime
+            .lock()
+            .unwrap()
+            .credentials
+            .refused
+            .get(s)
+            .map(|t| t.attempt.clone())
+    }
+
+    pub(super) fn requested_after_failure(&self, s: &str, attempt: &str, op: &str) {
+        if let Some(t) = self.runtime.lock().unwrap().credentials.refused.get_mut(s)
+            && t.attempt == attempt
+        {
+            t.manual.insert(op.into());
+        }
+        self.wake_dispatch();
+    }
+
     pub(super) fn after_refresh(&self) -> Result<()> {
         if !self.vault
             || self.db.needs_review()
@@ -159,12 +183,11 @@ impl Joined {
             if cursor["stopped"] == true || state["paused_by_stop"] == true {
                 continue;
             }
-            let queued = cursor["queue"].as_array().is_some_and(|q| !q.is_empty());
-            if !queued
-                && t.warnings.is_empty()
-                && !self
-                    .db
-                    .read_with(|tx| Ok(again::unclaimed_prompt(tx, &s, &state)?.is_some()))?
+            // Do the common blocked case under a read transaction. In
+            // particular an unrelated review may remain open indefinitely.
+            if !self
+                .db
+                .read_with(|tx| Ok(!t.warnings.is_empty() || can_release(tx, &s, &state, &t)?))?
             {
                 continue;
             }
@@ -187,19 +210,18 @@ impl Joined {
                 // Keep the original warning keys against replay. Record a
                 // resolution by renewal, never a person's Dismiss command.
                 let owner = serde_json::to_vec(&reg.owner)?;
+                let mut changed = false;
                 for n in &t.warnings {
-                    tx.execute(
+                    changed |= tx.execute(
                         "INSERT OR IGNORE INTO service_reviews
                          SELECT session,'renewed/'||id||'/'||?4,'refusal:'||id,?5
                          FROM service_answer_refusals
                          WHERE session=?1 AND worker=?2 AND position=?3",
                         (&s, &t.worker, n, current, &owner),
-                    )?;
+                    )? != 0;
                 }
-                if (!queued && again::unclaimed_prompt(tx, &s, &state)?.is_none())
-                    || manage::resting(tx, &s)?
-                {
-                    return Ok(Some(false));
+                if !can_release(tx, &s, &state, &t)? {
+                    return Ok(Some((false, changed)));
                 }
                 let op = delivery::digest(&("renewed", &s, t.epoch, &t.attempt, current))?;
                 if tx.execute(
@@ -207,14 +229,15 @@ impl Joined {
                     (&s, &op, &owner),
                 )? != 0
                 {
+                    changed = true;
                     tx.execute(
                         "INSERT INTO service_again VALUES(?,?,?,?)",
                         (&s, t.epoch, &op, &owner),
                     )?;
                 }
-                Ok(Some(true))
+                Ok(Some((true, changed)))
             })?;
-            if let Some(starting) = done {
+            if let Some((starting, changed)) = done {
                 let mut rt = self.runtime.lock().unwrap();
                 let refused = &mut rt.credentials.refused;
                 if let Some(x) = refused.get_mut(&s)
@@ -228,9 +251,110 @@ impl Joined {
                     }
                 }
                 drop(rt);
-                self.changed(&s);
+                if changed {
+                    self.changed(&s);
+                }
             }
         }
         Ok(())
     }
+}
+
+// The existing recovery receipt doubles as a durable limit. A crash,
+// cancellation, another rotation or a manual send cannot reset the limit.
+fn can_release(tx: &Transaction<'_>, s: &str, state: &Value, t: &SentPrompt) -> Result<bool> {
+    if manage::resting(tx, s)? {
+        return Ok(false);
+    }
+    let head = again::unclaimed_prompt(tx, s, state)?
+        .map(|(op, _)| op)
+        .or_else(|| state["cursor"]["queue"][0].as_str());
+    let Some(head) = head else { return Ok(false) };
+    Ok(t.manual.contains(head) || !spent(tx, s)?)
+}
+
+fn spent(tx: &Transaction<'_>, s: &str) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM service_reviews WHERE session=? AND input_id='renewed')",
+        [s],
+        |r| r.get(0),
+    )?)
+}
+
+pub(super) fn completed(tx: &Transaction<'_>, s: &str, pos: &events::Position) -> Result<()> {
+    if pos.payload["tag"] == "finished" && spent(tx, s)? {
+        let frame: Value = serde_json::from_str(pos.event.raw())?;
+        if frame["frame"]["event"]["stop_reason"]
+            .as_str()
+            .map(events::Ending::of)
+            == Some(events::Ending::Finished)
+        {
+            tx.execute("UPDATE service_reviews SET input_id='renewed:finished' WHERE session=? AND input_id='renewed'",[s])?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unbound_waits_without_writes_and_only_success_restores_release() -> Result<()> {
+    let mut conn = rusqlite::Connection::open_in_memory()?;
+    let tx = conn.transaction()?;
+    manage::install(&tx)?;
+    machine::install(&tx)?;
+    tx.execute_batch(
+        "CREATE TABLE service_reviews(session TEXT,operation TEXT,input_id TEXT,principal BLOB);",
+    )?;
+    let s = "n-test";
+    let state = json!({"cursor":{"queue":["next"]}});
+    let mut sent = SentPrompt {
+        worker: "worker-1".into(),
+        epoch: 1,
+        number: 2,
+        attempt: "a".into(),
+        turn: Some("a".into()),
+        position: 2,
+        warnings: vec![],
+        manual: Default::default(),
+    };
+    machine::flag(&tx, s, "worker-1", 1)?;
+    for _ in 0..3 {
+        assert!(!can_release(&tx, s, &state, &sent)?);
+    }
+    tx.execute(
+        "INSERT INTO service_reviews VALUES(?,'dismiss','unbound:1',NULL)",
+        [s],
+    )?;
+    assert!(can_release(&tx, s, &state, &sent)?);
+    tx.execute(
+        "INSERT INTO service_reviews VALUES(?,'used','renewed',NULL)",
+        [s],
+    )?;
+    assert!(!can_release(&tx, s, &state, &sent)?);
+    sent.manual.insert("other".into());
+    assert!(!can_release(&tx, s, &state, &sent)?);
+    sent.manual.insert("next".into());
+    assert!(can_release(&tx, s, &state, &sent)?);
+    sent.manual.clear();
+    for (reason, ready) in [
+        ("Cancelled", false),
+        ("error: Authentication required", false),
+        ("EndTurn", true),
+    ] {
+        let raw = json!({"type":"runtime","frame":{"type":"worker_event","session_id":s,"worker_epoch":"worker-1","runtime_seq":3,"event":{"event":"turn_ended","turn_id":"a","stop_reason":reason}}});
+        let event = transcript::Stream::new(s, "worker-1")?.decode(raw.to_string())?;
+        completed(
+            &tx,
+            s,
+            &events::Position {
+                input_id: "end".into(),
+                worker: "worker-1".into(),
+                event,
+                payload: json!({"tag":"finished"}),
+                sequence: 3,
+                ended: Some("a".into()),
+            },
+        )?;
+        assert_eq!(can_release(&tx, s, &state, &sent)?, ready);
+    }
+    Ok(())
 }

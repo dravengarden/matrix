@@ -1052,6 +1052,13 @@ impl Joined {
             let (reg, id) = (intake.registration.clone(), intake.id.clone());
             self.check_person_send(session, &reg, request)?;
             self.person_sent(session, &reg, request, &id)?;
+            let refused = (self.vault
+                && matches!(request, Request::Prompt(_))
+                && intake.sender().signed_in()
+                && intake.draft.is_none()
+                && intake.notice.is_none())
+            .then(|| self.refused_attempt(session))
+            .flatten();
             if let Some(traces) = &self.traces
                 && matches!(request, Request::Create(_) | Request::Prompt(_))
             {
@@ -1065,6 +1072,9 @@ impl Joined {
             }
             let result = result?;
             ensure!(result != a::Commit::Stale, CHANGED);
+            if let Some(attempt) = refused {
+                self.requested_after_failure(session, &attempt, op);
+            }
             if let Request::Prompt(q) = request
                 && let Some(target) = &q.wrap
             {

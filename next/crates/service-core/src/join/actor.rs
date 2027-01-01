@@ -578,6 +578,9 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 again::requeue(tx, session, op, attempt)?;
             }
             let Some(pos)=&self.event else{return Ok(())};
+            if self.service.vault {
+                renewed::completed(tx, session, pos)?;
+            }
             if let Some(push)=&self.service.push {
                 pos.record_push(tx,session,push)?;
             }

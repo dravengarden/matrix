@@ -1495,8 +1495,8 @@ async fn recover_auth(structured: bool, later: bool) -> Result<()> {
     let prompt = workers::ready(&mut near, &next, "fresh").await?;
     assert_eq!(prompt["content"][0]["text"], "two");
     assert!(waits::frames(&mut near, 350).await?.is_empty());
-    // The replacement still has the original conversation home. A second
-    // failure with the same credential must stay held.
+    // A second failure must leave queued work held, even if this worker
+    // refreshed in the meantime. Only a new person submission can proceed.
     let send_fresh = |seq: u64, body: Value| json!({"type":"worker_event","session_id":"n-a","worker_epoch":"fresh","runtime_seq":seq,"event":body});
     let id = &prompt["command_id"];
     send(
@@ -1507,11 +1507,19 @@ async fn recover_auth(structured: bool, later: bool) -> Result<()> {
         ),
     )
     .await?;
-    soon(
-        &host,
-        &json!({"tag":"prompt","session":"n-a","operation":"three","text":"three"}),
-    )
-    .await?;
+    let three = json!({"tag":"prompt","session":"n-a","operation":"three","text":"three"});
+    if !later {
+        soon(&host, &three).await?;
+    }
+    if structured {
+        // This time the refused worker itself rotates before failing.
+        say(&mut near, json!({"event":"provider_auth_refresh_candidate","request_id":"second","provider_id":"codex",
+            "account_id":UUID,"expected_generation":3,"provider_version":version,"generation_digest":digest,
+            "auth_contract_fingerprint":"native","portable_schema":"codex-auth-v1","auth_method":"chatgpt",
+            "native_identity":identity("someone"),"bundle":credential("three")})).await?;
+        assert_eq!(applied(&mut near).await?, 4);
+        assert_eq!(applied(&mut far).await?, 4);
+    }
     send(&mut near,send_fresh(3,json!({"event":"turn_ended","turn_id":id,"stop_reason":"error: Authentication required"}))).await?;
     send(
         &mut near,
@@ -1522,6 +1530,23 @@ async fn recover_auth(structured: bool, later: bool) -> Result<()> {
     )
     .await?;
     assert!(waits::frames(&mut near, 1250).await?.is_empty());
+    if later {
+        soon(&host, &three).await?;
+        let drain = workers::next(&mut near, "drain_crashed_worker").await?;
+        assert_eq!(drain["worker_epoch"], "fresh");
+        let mut ended = snapshot(&next);
+        ended["worker_epoch"] = json!("fresh");
+        ended["generation"] = next["session"]["generation"].clone();
+        ended["last_runtime_seq"] = json!(4);
+        ended["state"] = json!("exited");
+        ended["exit_detail"] = json!("hibernated");
+        send(&mut near, json!({"type":"snapshot","worker":ended})).await?;
+        let third = workers::next(&mut near, "ensure_session").await?;
+        let prompt = workers::ready(&mut near, &third, "third").await?;
+        assert_eq!(prompt["content"][0]["text"], "three");
+        assert!(waits::frames(&mut near, 350).await?.is_empty());
+        return host.stop().await;
+    }
     let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
     assert_eq!(page["items"][2]["state"]["tag"], "held");
     host.stop().await
