@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Native scroll control</title>
+<style>
+  body { margin: 0; font: 24px/40px system-ui; }
+  .locked, .locked body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+  #inner { width: 80vw; height: 60vh; margin: 12vh auto; overflow: auto; border: 5px solid teal; }
+  main { background: repeating-linear-gradient(white, white 39px, #9ab 39px, #9ab 40px); }
+  output { position: fixed; bottom: 0; right: 0; background: white; font: 16px monospace; }
+</style>
+<div><main></main></div>
+<output></output>
+<script>
+  const query = new URLSearchParams(location.search);
+  const mode = query.get("area") || "outer";
+  const inner = document.querySelector("div");
+  if (mode !== "outer") inner.id = "inner";
+  if (["auto", "contain", "none"].includes(mode)) {
+    document.documentElement.className = "locked";
+    inner.style.overscrollBehavior = mode;
+  }
+  const el = mode === "outer" ? document.scrollingElement : inner;
+  const text = document.querySelector("main");
+  for (let i = 0; i < (query.has("few") ? 3 : 160); i++) {
+    text.append(("Line " + i + "  ").repeat(6), document.createElement("br"));
+  }
+  const range = el.scrollHeight - el.clientHeight;
+  const inset = Math.min(Number(query.get("inset")), range / 2);
+  el.scrollTop = query.has("bottom") ? range - inset : inset;
+  let count = 0;
+  window.addEventListener("wheel", () => count++, { passive: true });
+  setInterval(() => {
+    document.querySelector("output").textContent =
+      mode + " · wheel " + count + " · position " + el.scrollTop + " / " + range;
+  }, 100);
+</script>

@@ -53,3 +53,24 @@ filter is removed in a second capture. No area of the screen is masked.
 Any such pixel, incomplete pair or failed interaction blocks release.
 The plain comparison command above remains useful for collecting evidence
 while the migration is incomplete.
+
+### Native Mac scroll probe
+
+Use a disposable graphical macOS sandbox with screen recording and event
+posting permissions. Open `mac-scroll.html` locally in a clean browser.
+Compile with `xcrun swiftc tests/parity/mac-scroll.swift -o /tmp/gesture`.
+From the automation process, with the test browser in front, run
+`/tmp/gesture Chrome size`, then `/tmp/gesture Chrome top /tmp/control 360 -300`.
+Use Safari for the other engine. X is relative to the left of the window.
+Y is negative relative to the bottom, so browser chrome above the page drops
+out. For Matrix use the hit-tested client coordinates `x, y - innerHeight`.
+Give each run a fresh filename prefix. Only use synthetic content.
+
+Try the document, then `?area=inner`, then `?area=contain`, `?area=auto`
+and `?area=none` with the outer page locked. Add `&bottom` and send
+`bottom` for the other end. Compare `&few` and `&inset=60`. Check the
+wheel count, starting distance and settled position. Compare content motion
+against the frame and border in the numbered images. A whole page can move
+with its inner area, and a compositor can move pixels while scrollTop is
+clamped. For a reversed transcript, use `top prep` in place of `top PREFIX`
+to detach first, wait for older history to settle, then take the recording.
