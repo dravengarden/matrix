@@ -75,7 +75,7 @@ pub(super) fn advance(
 
 // The Machine cmid may be a digest. Only native turn evidence can name
 // the accepted operation. Never label an assistant or tool frame.
-fn prompt(
+pub(super) fn prompt(
     tx: &Transaction<'_>,
     session: &str,
     epoch: &str,
@@ -789,7 +789,7 @@ impl Joined {
         Router::new()
             .route(
                 "/v1/transcript/search",
-                post(move |id, slot, body| search.search(id, slot, body)),
+                post(move |headers, id, slot, body| search.search(headers, id, slot, body)),
             )
             .route(
                 "/v1/transcript/follow",

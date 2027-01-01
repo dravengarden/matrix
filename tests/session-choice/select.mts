@@ -250,7 +250,7 @@ function summary(id: string): Json {
     ...(offers.has("quota") ? { login_scope:"fixture", context:{used:29621,size:258400,observed_at_ms:at} } : {}),
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
-    provider: unsent.has(id) ? "claude-code" : offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : gapProvider(),
+    provider: unsent.has(id) ? "claude-code" : offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : offers.has("apiKey") ? "matrix-pi-deepseek" : gapProvider(),
     ...(offers.has("unplaced") ? {} : { project: "demo" }),
     created_ms: at + (offers.has("replaced:" + id) ? 1000 : 0) + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
@@ -956,6 +956,26 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (offers.has("session_login") && path === "/v1/settings/providers")
     return json({providers:[{label:"fixture",provider:signIn.provider,primary:true,...(offers.has("sharedCodex") ? {sign_out:{}} : {}),signed_in:signIn.state==="completed",generation:signIn.state==="completed"?1:0,holds:[],pending:signIn.state==="sent",can_login:true,can_logout:false,uncertain:false}]});
+  if (offers.has("apiKey") && path === "/v1/settings/providers") {
+    const saved = signIn.state === "completed";
+    return json({providers:[{label:"fixture",provider:signIn.provider,primary:true,signed_in:saved,generation:saved ? 1 : 0,holds:[],pending:false,can_login:true,can_logout:false,uncertain:false}]});
+  }
+  if (offers.has("apiKey") && path === "/v1/account/fixture") {
+    const cmd: unknown = JSON.parse(body);
+    assert(record(cmd));
+    assert.equal(reply.req.headers["x-matrix-account"], "fixture");
+    commands.push(cmd);
+    if (cmd["tag"] === "begin_login") Object.assign(signIn, { id: String(cmd["operation"]), state: "sent", code: "" });
+    if (cmd["tag"] === "submit_login_code") {
+      Object.assign(signIn, { code: String(cmd["code"]), state: signIn.verdict });
+      // The key arrived, its answer does not.
+      if (offers.has("lostKey")) return void reply.destroy();
+    }
+    const open = signIn.state === "sent" && !signIn.code;
+    return json({owner:"new",login_confirmed:false,brake_unseen:false,holds:[],
+      ...(signIn.id ? { login:{request_id:signIn.id,state:signIn.state,generation:1,expires_at_ms:open ? Date.now() + 600_000 : 0,
+        ...(open ? { input_required:true,verification_url:"https://platform.deepseek.com/api_keys" } : {})} } : {})});
+  }
   if (offers.has("session_login") && (path === "/v1/account/fixture" || (offers.has("multi") && path === "/v1/account/second"))) {
     if(offers.has("multi") && (signIn.id || path === "/v1/account/second")) {
       reply.setHeader("x-matrix-login-machine","remote");
@@ -1017,8 +1037,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       accounts: [
         {
           machine: "fixture",
-          provider: offers.has("google") ? "antigravity" : gapProvider(),
+          provider: offers.has("google") ? "antigravity" : offers.has("apiKey") ? "matrix-pi-deepseek" : gapProvider(),
           scope: "fixture",
+          ...(offers.has("apiKey") ? { ready: signIn.state === "completed" } : {}),
           ...(offers.has("session_login") ? { version:"1",digest:"release" } : {}),
           ...(offers.has("sharedCodex") || offers.has("picker") ? { machine_browser:true } : {}),
           ...(offers.has("mode") ? { access_modes: modes } : {}),
@@ -1034,6 +1055,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("picker") ? { settings_providers:true,settings_machines:true } : {}),
+      ...(offers.has("apiKey") ? { settings_providers:true,settings_login:true } : {}),
       ...(offers.has("sharedCodex") ? { settings_providers:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
       ...(offers.has("cache") ? { cache_renewal:true } : {}),
@@ -4376,6 +4398,62 @@ const cases: Readonly<
     });
     await panel.waitFor({ state: "detached" });
     assert.equal(await page.getByText("TEST-ONLY").count(), 0);
+  },
+  /** A person enters the key of an account once, and the page keeps nothing of it. */
+  async apiKey(context, url, phone) {
+    for (const mode of ["saved", "refused", "lost"] as const) {
+      const page = await opened(context, url, phone, ["apiKey", ...(mode === "lost" ? ["lostKey"] : [])]);
+      signIn.verdict = mode === "refused" ? "failed" : "completed";
+      if (phone) {
+        await page.getByRole("button", { name: "Open sessions", exact: true }).first().tap();
+        await page.getByRole("button", { name: "Settings", exact: true }).last().click();
+        await page.locator("[data-mobile-settings-route=providers]").click();
+      } else {
+        await page.locator("[data-desktop-global-action=settings]").click();
+        await page.locator('[data-settings-section="5"]').click();
+      }
+      await page.getByText("No API key", { exact: true }).waitFor();
+      const field = page.getByLabel("DeepSeek API key");
+      if (!(await field.isVisible())) await page.getByRole("button", { name: "Manage", exact: true }).filter({ visible: true }).last().click();
+      assert.equal(await field.getAttribute("type"), "password");
+      await pictures(page, phone, "api-key");
+      await field.fill("synthetic-key");
+      await page.getByRole("button", { name: "Save key", exact: true }).click();
+      if (mode === "refused") await page.getByText("The key was not saved. Try again.").waitFor();
+      else {
+        await page.getByText("API key saved", { exact: true }).waitFor();
+        assert.equal(await page.getByText("synthetic-key").count(), 0);
+      }
+      await pictures(page, phone, "api-key-" + mode);
+      assert.deepEqual(commands.filter((c) => c["tag"] === "submit_login_code").map((c) => c["code"]), ["synthetic-key"]);
+      assert.equal(commands.filter((c) => c["tag"] === "begin_login").length, 1);
+      await unkept(page, "synthetic-key");
+      await page.goto("about:blank");
+    }
+  },
+  /** A session of a key provider: created once, and each prompt leaves once. */
+  async keySession(context, url, phone) {
+    const page = await opened(context, url, phone, ["apiKey"]);
+    const offered = () => page.evaluate(async () => (await fetch("/api/agents")).status);
+    assert.equal(await offered(), 503, "offered without a key");
+    signIn.state = "completed";
+    await page.reload();
+    await until("the account with its key", async () => await offered() === 200);
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    commands = [];
+    const form = await creation(page, phone);
+    await pictures(page, phone, "key-create");
+    await form.getByRole("button", { name: START }).click();
+    await until("creation", () => commands.some((row) => row["tag"] === "create"));
+    assert.deepEqual(commands.filter((row) => row["tag"] === "create").map((row) => row["provider"]), ["matrix-pi-deepseek"]);
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    await type(page, phone, "Question for the key");
+    await send(page, phone, 5000);
+    await until("prompt", () => prompts().length > 0);
+    await pause(1500);
+    assert.deepEqual(prompts().map((row) => [row["session"], row["text"]]), [["n-first", "Question for the key"]]);
+    await pictures(page, phone, "key-session");
   },
   async sessionLogin(context, url, phone) {
     const page = await opened(context,url,phone,["session_login"]);
@@ -9232,7 +9310,7 @@ function start(offered: readonly string[]): void {
   gap = undefined;
   offers = new Set(offered);
   installedExtension = false;
-  Object.assign(signIn, { provider: offers.has("google") ? "antigravity" : "codex", id: "", state: "", code: "", until: 0, slow: 0, polls: 0, verdict: "" });
+  Object.assign(signIn, { provider: offers.has("google") ? "antigravity" : offers.has("apiKey") ? "matrix-pi-deepseek" : "codex", id: "", state: "", code: "", until: 0, slow: 0, polls: 0, verdict: "" });
   chosenModes.clear();
   titles.clear();
   trashed.clear();

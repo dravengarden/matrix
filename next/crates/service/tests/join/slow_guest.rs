@@ -143,6 +143,10 @@ impl Peer {
             return self.say(id, 300, &json!({"event":"permission_request","request_id":ask,"tool_call":{"toolCallId":t,"title":"cargo test","kind":"execute"},
                 "options":[{"optionId":"allow","name":"Allow once","kind":"allow_once"},{"optionId":"deny","name":"Reject","kind":"reject_once"}]}));
         }
+        // It works until a person stops it.
+        if words.contains("keep working") {
+            return self.say(id, 300, &Self::text("Still at it. "));
+        }
         let mut at = 300;
         if words.contains("work on") {
             for n in 0..12 {
@@ -507,19 +511,23 @@ async fn serve() -> Result<()> {
     let mut peer = Peer::default();
     let mut ws = peer.dial(&host, &key, &enc).await?;
     // The person measures in the first session, so its agent runs again.
-    let id = "n-t0000000";
-    println!(
-        "{}",
-        ask(
-            &host,
-            &json!({"tag":"resume","operation":format!("r-{}",millis()),"session":id})
-        )
-        .await?
-    );
-    peer.run(&mut ws, Duration::from_secs(20), |p| {
-        p.workers.contains_key(id)
-    })
-    .await?;
+    // SLOW_RESUME names more sessions, by number.
+    let more = std::env::var("SLOW_RESUME").unwrap_or_default();
+    for n in std::iter::once("0").chain(more.split_whitespace()) {
+        let id = format!("n-t{n:0>7}");
+        println!(
+            "{}",
+            ask(
+                &host,
+                &json!({"tag":"resume","operation":format!("r-{n}-{}",millis()),"session":id})
+            )
+            .await?
+        );
+        peer.run(&mut ws, Duration::from_secs(20), |p| {
+            p.workers.contains_key(&id)
+        })
+        .await?;
+    }
     fs::write(root.join("ready"), "")?;
     let stop = root.join("stop");
     let day = Duration::from_secs(86_400);

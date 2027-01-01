@@ -39,6 +39,7 @@ import { conversationPaint } from "../install/prompt-guard.ts";
 import { LATER } from "./held.ts";
 import { browserRequest, withBrowsers } from "./machineBrowser.ts";
 import { cachePath, sessionCache } from "./cacheRenewal.ts";
+import { keyEntry } from "./keyEntry.ts";
 import type { PageContext } from "./pageContext.ts";
 
 export class PageRoutes {
@@ -246,6 +247,8 @@ export class PageRoutes {
       if (this.app.choice === undefined) await this.readChoice(req.signal).catch(() => false);
       const browser = isTruthy(this.app.descriptor) ? await browserRequest(req, path, this.app.choice, this.app.descriptor, this.app.call) : undefined;
       if (browser != null) return browser;
+      const key = isTruthy(this.app.descriptor) ? await keyEntry(req, this.app.choice, this.app.call) : undefined;
+      if (key != null) return key;
       const login = await sessionLogin(req,this.app.choice,this.app.descriptor,this.app.call,sessionStorage,showLoginSteps);
       if (login != null) return path === "/api/provider-accounts" ? withBrowsers(this.app.choice, login, this.app.call) : login;
     }
