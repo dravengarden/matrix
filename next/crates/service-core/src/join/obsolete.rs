@@ -20,6 +20,14 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+fn broken() -> InputIssue {
+    InputIssue {
+        input_id: "dispatch".into(),
+        state: IssueState::Held,
+        reason: "Cannot dispatch this session. Check its worker and command records.".into(),
+    }
+}
+
 impl Joined {
     pub(super) fn closed(
         &self,
@@ -39,25 +47,29 @@ impl Joined {
     }
 
     pub(super) fn dispatch_error(&self, session: &str) -> Result<Option<InputIssue>> {
+        if self.left_out(session) {
+            return Ok(Some(broken()));
+        }
         self.db.read_with(|tx| {
             Ok(tx
                 .query_row(
                     "SELECT session FROM service_dispatch_errors WHERE session=?",
                     [session],
-                    |_| {
-                        Ok(InputIssue {
-                            input_id: "dispatch".into(),
-                            state: IssueState::Held,
-                            reason: "Cannot dispatch this session. Check its worker and command records.".into(),
-                        })
-                    },
+                    |_| Ok(broken()),
                 )
                 .optional()?)
         })
     }
 
     pub(super) fn dispatch_status(&self, session: &str, failed: bool) -> Result<()> {
-        if self.dispatch_error(session)?.is_some() == failed {
+        let stored = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_dispatch_errors WHERE session=?)",
+                [session],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })?;
+        if stored == failed {
             return Ok(());
         }
         self.db.write_with(|tx| {
@@ -208,7 +220,7 @@ impl Joined {
                 return Ok(());
             };
             cursor = index;
-            if !self.owns(&session)? {
+            if !self.mine(&session, "retire") {
                 continue;
             }
             if self.finish_one(&session, &id, proof).is_err() {
@@ -255,7 +267,7 @@ impl Joined {
                 else {
                     continue;
                 };
-                if !self.owns(session)? {
+                if !self.mine(session, "retire") {
                     continue;
                 }
                 match self.retire(session, &p) {

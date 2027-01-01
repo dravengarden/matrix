@@ -91,7 +91,7 @@ impl Joined {
             let mut lost = Vec::new();
             for s in stmt.query_map([], |r| r.get::<_, String>(0))? {
                 let s = s?;
-                if let Some(v) = machine::view(tx, &s)?
+                if let Some(v) = machine::seen(tx, &s)?
                     && v.binding.account == self.scope
                     && !v.exited
                     && !v.worker_fault
@@ -193,7 +193,7 @@ impl Joined {
                 let mut stmt = tx.prepare("SELECT session FROM service_runs WHERE exited=0")?;
                 for s in stmt.query_map([], |r| r.get::<_, String>(0))? {
                     let s = s?;
-                    if let Some(v) = machine::view(tx, &s)?
+                    if let Some(v) = machine::seen(tx, &s)?
                         && !workers.iter().any(|w| w.session_id == s && !v.outruns(w))
                         && v.binding.account == self.scope
                         && (v.binding.worker.is_some() || missing_start(tx, &v)?)

@@ -160,6 +160,8 @@ pub(super) fn transcript_page(
                     super::widgets::frame(tx, &q.session, id, position, r.get(2)?)?,
                     None,
                 )
+            } else if let Some(id) = r.get_ref(1)?.as_str()?.strip_prefix("call:") {
+                (super::calls::anchor(tx, &q.session, id)?, None)
             } else {
                 let meta: Option<String> = tx
                     .query_row(
