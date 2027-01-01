@@ -277,6 +277,47 @@ impl Machines {
         let Ok(_permit) = self.outgoing.try_read() else {
             return;
         };
+        if account.idle_due() {
+            let mut holders = false;
+            let mut count = 0;
+            let quiet = self
+                .login_places(&account.scope)
+                .filter(|r| account.place(&r.machine))
+                .all(|r| {
+                    count += 1;
+                    let Some(peer) = self.peers.get(&r.machine) else {
+                        return false;
+                    };
+                    let state = peer.presence.lock().unwrap();
+                    state.active.is_some()
+                        && state.away.is_none()
+                        && state.translation.is_none()
+                        && state.preparing.is_empty()
+                        && !*self.stop.borrow()
+                        && !self.db.needs_review()
+                        && r.login().is_some_and(|l| l.idle_ready(r))
+                        && peer.link.rolling_workers().is_ok_and(|rows| {
+                            rows.iter().all(|w| {
+                                w.launch.as_ref().is_some_and(|launch| {
+                                    holders |= launch.provider_account_id == account.account;
+                                    launch.provider_account_id != account.account
+                                        || (w.current_turn_id.is_none()
+                                            && w.pending_permissions.is_empty()
+                                            && w.pending_prompt_count == 0
+                                            && w.state == machine_wire::WorkerState::Running)
+                                })
+                            })
+                        })
+                });
+            let quiet = quiet && account.all_places(count);
+            account.request_sleep(quiet && holders);
+            if quiet && !holders {
+                let _ = account.prepare_idle();
+            }
+        } else {
+            account.request_sleep(false);
+        }
+        account.idle_tick();
         for (machine, peer) in &self.peers {
             let state = peer.presence.lock().unwrap();
             let Some(id) = state.active.filter(|_| {

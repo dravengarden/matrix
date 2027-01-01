@@ -418,6 +418,9 @@ impl MachinePluginStore {
             () = admission.cancelled() => anyhow::bail!("portable_translation_cancelled"),
         };
         admission.remaining()?;
+        if request.plugin_id == "codex" {
+            ensure!(!scoped.idle_locked()?, "portable_usage_busy");
+        }
         let participants: Vec<String> = std::iter::once(request.plugin_id.clone())
             .chain(
                 request

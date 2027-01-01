@@ -431,3 +431,20 @@ test("an approval with the same request ID on two active entries cannot choose a
   });
   expect(calls).toEqual([]);
 });
+
+test("a Codex authentication refusal explains how to recover without resending", async () => {
+  const messages: Json[] = [];
+  const line = client((body) => {
+    if (body["tag"] === "list") return listing;
+    if (body["tag"] === "history") return history;
+    if (body["after"] === undefined) return page([frame(1, update)]);
+    if (body["after"] === 1) return page([frame(2, { event: "error", message: "Authentication required" })], 2);
+    return page([], 2);
+  });
+  await line.connect((m) => messages.push(m));
+  await line.bootstrap(session);
+  await line.changed(session);
+  expect(messages.filter((m) => m["type"] === "error").map(m => m["message"])).toEqual([
+    "Codex refused this sign-in. Check Accounts & sign-in before sending again.",
+  ]);
+});

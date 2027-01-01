@@ -53,6 +53,9 @@ const identityGroup = (account: string, provider: string, handle: string) =>
   } };
 const refusal = () => Response.json({ error: { code: "unavailable" } }, { status: 409 });
 export function hold(row: T_ProviderRow): string | undefined {
+  const [first, ...other] = row.holds;
+  if (first?.startsWith("Codex sign-in expires within a day.") === true && !row.pending && !row.uncertain)
+    return other.length === 0 ? first : first + " · On hold · " + other.join(" · ");
   return row.uncertain
     ? "Outcome unconfirmed"
     : row.pending

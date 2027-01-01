@@ -157,6 +157,14 @@ pub enum MachineCommand {
         request_id: String,
         login_request_id: String,
     },
+    IdleRenewal {
+        request_id: String,
+        account_id: ProviderAccountId,
+        generation: u64,
+        operation: String,
+        phase: String,
+        expires_ms: u64,
+    },
     ApplyProviderAuth {
         request_id: String,
         envelope: Box<SealedProviderAuth>,

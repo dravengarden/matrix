@@ -22,6 +22,14 @@ impl Joined {
             && self.idle_plugins.contains(&reg.digest)
     }
 
+    pub(crate) fn with_renewal_sleep(
+        mut self,
+        flag: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Self {
+        self.renewal_sleep = flag;
+        self
+    }
+
     pub(crate) fn with_idle_delay(mut self, ms: Option<u64>) -> Self {
         self.idle_delay = ms.filter(|v| *v > 0).map(Duration::from_millis);
         self
@@ -34,6 +42,13 @@ impl Joined {
 
     /// The everyday file, or service.json while the file does not name it.
     fn idle_delay(&self) -> Option<Duration> {
+        if self
+            .renewal_sleep
+            .as_ref()
+            .is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return Some(Duration::from_secs(3));
+        }
         let key = matrix_config::schema::SESSIONS_HIBERNATE_AFTER;
         let file = self.everyday.current();
         if file.source(key.path) != Some(matrix_config::Source::File) {

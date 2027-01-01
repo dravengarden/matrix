@@ -113,7 +113,7 @@ impl World {
             })
             .collect();
         let near = Login::open(&accounts[NEAR], db.clone(), "scope")?;
-        let shared = Arc::new(Shared::open(
+        let mut shared = Arc::new(Shared::open(
             &near,
             &accounts[NEAR],
             db.clone(),
@@ -122,6 +122,9 @@ impl World {
             machines.iter().map(|m| (*m).to_owned()).collect(),
             [digest.clone(), OLDER.to_owned()].into(),
         )?);
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .enable_idle(root.join("idle.enabled").exists());
         drop(near);
         let mut logins = Vec::new();
         for (a, scope) in accounts.iter().zip(&scopes) {
@@ -1907,5 +1910,166 @@ fn picker_never_confirms_a_receipt_ahead_of_the_vault() -> Result<()> {
         Ok(())
     })?;
     assert!(!w.login(NEAR).confirmed(2));
+    Ok(())
+}
+
+fn rotating(world: &World, op: &str, days: u64) -> Value {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let payload = URL_SAFE_NO_PAD.encode(json!({"exp":now()/1000+days*86400}).to_string());
+    let mut offer = world.candidate(op, "fixture", "someone");
+    offer["bundle"]["auth_json"]=json!(STANDARD.encode(json!({"tokens":{"access_token":format!("a.{payload}.b"),"refresh_token":format!("synthetic-{days}")}}).to_string()));
+    offer["event"] = json!("provider_auth_refresh_candidate");
+    offer["auth_method"] = json!("chatgpt");
+    offer["expected_generation"] = json!(1);
+    offer
+}
+fn idle_command(w: &World, at: usize) -> Result<Option<Value>> {
+    w.sent[at].borrow_mut().clear();
+    w.login(at).deliver(&w.routes[at], &w.send(at))?;
+    Ok(w.sent[at].borrow_mut().pop())
+}
+fn vote(w: &World, at: usize, phase: &str, accepted: bool) -> Result<()> {
+    let command = idle_command(w, at)?.unwrap();
+    assert_eq!(command["phase"], phase);
+    w.receive(
+        at,
+        json!({"event":"command_result","request_id":command["request_id"],"accepted":accepted}),
+    )
+}
+fn scheduled(root: &Path) -> Result<World> {
+    let w = World::open(root)?;
+    w.sign_in("first", "one")?;
+    w.settle(NEAR)?;
+    w.settle(FAR)?;
+    w.receive(NEAR, rotating(&w, "normal", 1))?;
+    w.settle(NEAR)?;
+    w.settle(FAR)?;
+    assert!(!w.login(NEAR).shared().unwrap().idle_due());
+    drop(w);
+    fs::write(root.join("idle.enabled"), "")?;
+    let w = World::open(root)?;
+    let s = w.login(NEAR).shared().unwrap();
+    assert!(s.idle_due());
+    assert!(s.renewal_message().unwrap().contains("within a day"));
+    s.prepare_idle()?;
+    Ok(w)
+}
+
+#[test]
+fn idle_renewal_cuts_before_launch_after_send_before_store_and_before_ack() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let w = scheduled(root.path())?;
+    vote(&w, NEAR, "prepare", true)?;
+    assert!(idle_command(&w, NEAR)?.is_none());
+    drop(w);
+    let w = World::open(root.path())?;
+    vote(&w, FAR, "prepare", true)?;
+    assert!(idle_command(&w, FAR)?.is_none());
+    vote(&w, NEAR, "prepare", true)?;
+    let launch = idle_command(&w, NEAR)?.unwrap();
+    assert_eq!(launch["phase"], "start");
+    assert!(w.refresh(FAR, 2, "stray").is_err());
+    assert!(w.vault.sign_out("codex").is_err());
+    assert!(
+        w.op(json!({"tag":"begin_login","operation":"collision"}))
+            .is_err()
+    );
+    drop(w);
+    for _ in 0..2 {
+        let w = World::open(root.path())?;
+        assert!(idle_command(&w, FAR)?.is_none());
+        let read = idle_command(&w, NEAR)?.unwrap();
+        assert_eq!(read["phase"], "collect");
+        assert_eq!(read["operation"], launch["operation"]);
+    }
+    let w = World::open(root.path())?;
+    let mut offer = rotating(
+        &w,
+        &format!("idle-{}-result", launch["operation"].as_str().unwrap()),
+        10,
+    );
+    offer["expected_generation"] = json!(2);
+    assert!(w.receive(FAR, offer.clone()).is_err());
+    let mut wrong = offer.clone();
+    wrong["native_identity"]["subject"] = json!("someone-else");
+    assert!(w.receive(NEAR, wrong).is_err());
+    let mut short = offer.clone();
+    short["bundle"] = rotating(&w, "short", 2)["bundle"].clone();
+    assert!(w.receive(NEAR, short).is_err());
+    w.receive(NEAR, offer.clone())?;
+    assert_eq!(w.generation(), 3);
+    drop(w);
+    let w = World::open(root.path())?;
+    w.receive(NEAR, offer)?;
+    assert_eq!(w.settle(FAR)?, Some(3));
+    assert_eq!(w.settle(NEAR)?, Some(3));
+    assert!(!w.login(NEAR).shared().unwrap().idle_due());
+    Ok(())
+}
+
+#[test]
+fn idle_renewal_busy_defers_and_uncertainty_requires_a_person() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let w = scheduled(root.path())?;
+    vote(&w, NEAR, "prepare", true)?;
+    vote(&w, FAR, "prepare", false)?;
+    vote(&w, FAR, "release", true)?;
+    vote(&w, NEAR, "release", true)?;
+    assert!(w.vault.renewal().is_none());
+    drop(w);
+    let w = World::open(root.path())?;
+    w.login(NEAR).shared().unwrap().prepare_idle()?;
+    vote(&w, NEAR, "prepare", true)?;
+    vote(&w, FAR, "prepare", true)?;
+    vote(&w, NEAR, "start", false)?;
+    drop(w);
+    let w = World::open(root.path())?;
+    assert!(idle_command(&w, NEAR)?.is_none() && idle_command(&w, FAR)?.is_none());
+    assert!(
+        w.login(NEAR)
+            .shared()
+            .unwrap()
+            .renewal_message()
+            .unwrap()
+            .contains("Sign in again")
+    );
+    let s = w.login(NEAR).shared().unwrap();
+    assert!(
+        s.recover_test(&json!({"type":"event","event":rotating(&w,"stale",1)}).to_string())
+            .is_err()
+    );
+    w.op(json!({"tag":"begin_login","operation":"recovery"}))?;
+    let mut fresh = w.candidate("recovery", "new", "someone");
+    fresh["bundle"] = rotating(&w, "fresh", 10)["bundle"].clone();
+    w.receive(NEAR, fresh)?;
+    let command = w.sent[NEAR].borrow().last().unwrap().clone();
+    assert_eq!(command["command"], "finalize_provider_auth_candidate");
+    w.receive(
+        NEAR,
+        json!({"event":"command_result","accepted":true,"request_id":command["request_id"]}),
+    )?;
+    assert_eq!(w.settle(NEAR)?, Some(3));
+    assert_eq!(w.settle(FAR)?, Some(3));
+    Ok(())
+}
+
+#[test]
+fn idle_renewal_refusal_holds_starts_until_a_new_sign_in() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::write(root.path().join("idle.enabled"), "")?;
+    let w = World::open(root.path())?;
+    w.sign_in("first", "one")?;
+    w.settle(NEAR)?;
+    w.settle(FAR)?;
+    w.login(NEAR).session_refused();
+    drop(w);
+    let w = World::open(root.path())?;
+    let s = w.login(FAR).shared().unwrap();
+    assert!(s.blocked() && !s.idle_due());
+    assert!(s.renewal_message().unwrap().contains("refused"));
+    w.sign_in("again", "two")?;
+    w.settle(NEAR)?;
+    w.settle(FAR)?;
+    assert!(!s.blocked());
     Ok(())
 }

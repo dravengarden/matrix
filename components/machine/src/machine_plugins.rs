@@ -22,6 +22,7 @@ mod auth_preflight;
 mod auth_refresh;
 mod backend_roots;
 mod bundle;
+mod idle_renewal;
 use bundle::{validate_portable_bundle, verify_replica};
 pub mod auth_watch;
 #[cfg(all(test, target_os = "linux"))]

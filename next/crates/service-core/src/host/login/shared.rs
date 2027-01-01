@@ -9,6 +9,8 @@
 //! through it. The authority keeps the login it began with until that login is
 //! lost, so a refresh or a further sign-in ends no session.
 use super::*;
+#[path = "idle.rs"]
+mod idle;
 use account_vault::{Account as Vaulted, Bundle, Contract, Refresh, State};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use machine_wire::{NativeIdentity, ProviderMaterializationState as Files, ProviderReplicaState};
@@ -95,6 +97,7 @@ pub(in crate::host) struct Shared {
     // After a place's live lock. Never acquire a second place under it.
     // Preserve the single writer through reservation, vault commit and logout.
     sign_in_gate: Mutex<()>,
+    idle: idle::Coordinator,
     // Highest native attempt at startup, including failed attempts on a
     // different Machine. Later shared attempts are in sign_ins and sent.
     native_floor: AtomicU64,
@@ -267,6 +270,7 @@ impl Shared {
             },
             signer: portable::SigningKey::open(a.service_signer.clone().context("no signer")?)?,
             sign_in_gate: Mutex::new(()),
+            idle: Default::default(),
             native_floor: AtomicU64::new(0),
             sign_ins,
             sent: Records::install(db, &format!("vault:{scope}"), &b.machine)?,
@@ -330,7 +334,8 @@ impl Shared {
         Some(since.max(vault.wipe_of(&self.contract.provider, machine) + 1))
     }
     pub fn can_sign_out(&self) -> Result<bool> {
-        Ok(self.status().is_some_and(|s| s.state != State::SignedOut)
+        Ok(!self.frozen()
+            && self.status().is_some_and(|s| s.state != State::SignedOut)
             && !self.sign_ins.read(None)?.is_some_and(|r| r.open()))
     }
     /// Send the wipe to a Machine that has no place for this account any more.
@@ -452,7 +457,8 @@ impl Login {
         let Ok(live) = self.live.try_lock() else {
             return true;
         };
-        matches!(&live.delivering.apply, Some((_, _, at)) if at.elapsed() < ANSWER)
+        place.shared.frozen()
+            || matches!(&live.delivering.apply, Some((_, _, at)) if at.elapsed() < ANSWER)
             || matches!(&live.delivering.cleanup, Some((_, at)) if at.elapsed() < ANSWER)
             || place
                 .order
@@ -666,6 +672,13 @@ impl Login {
         let records = &place.shared.sign_ins;
         let mut live = self.live.lock().unwrap();
         let _gate = place.shared.sign_in_gate.lock().unwrap();
+        if matches!(cmd, Command::Logout(_) | Command::BeginLogin(_)) {
+            ensure!(
+                !place.shared.frozen()
+                    || (matches!(cmd, Command::BeginLogin(_)) && place.shared.needs_person()),
+                "Shared sign-in renewal in progress"
+            );
+        }
         if let Command::Logout(q) = cmd {
             self.one_sign_out(place, route, q.generation)?;
             return Ok(None);
@@ -902,7 +915,14 @@ impl Login {
         let shared = &place.shared;
         let mut live = self.live.lock().unwrap();
         match event {
-            Event::ProviderAuthRefreshCandidate { .. } => {
+            Event::CommandResult {
+                request_id,
+                accepted,
+                ..
+            } if request_id.starts_with("idle-") => {
+                return shared.idle_reply(&self.binding.machine, request_id, *accepted);
+            }
+            Event::ProviderAuthRefreshCandidate { request_id, .. } => {
                 if self.google() {
                     let recipient = live.recipient.context("no recipient")?;
                     let status = shared.status().context("not signed in")?;
@@ -914,9 +934,11 @@ impl Login {
                         "Google refresh unavailable"
                     );
                 }
-                return self.refreshed(shared, raw).inspect_err(|error| {
-                    eprintln!("Refresh of {} not taken: {error}", self.binding.machine);
-                });
+                return self
+                    .refreshed(shared, raw, request_id)
+                    .inspect_err(|error| {
+                        eprintln!("Refresh of {} not taken: {error}", self.binding.machine);
+                    });
             }
             Event::ProviderAuthReceipt { .. } => {
                 return self.delivered(place, route, &mut live, event);
@@ -1153,7 +1175,7 @@ impl Login {
 
     /// What the program of a Machine made of `expected`. The vault decides
     /// alone and at once, so two Machines never both win.
-    fn refreshed(&self, shared: &Shared, raw: &str) -> Result<()> {
+    fn refreshed(&self, shared: &Shared, raw: &str, request_id: &str) -> Result<()> {
         ensure!(self.binding.method != "api-key", "keys require a person");
         let Offer {
             identity,
@@ -1177,6 +1199,9 @@ impl Login {
         );
         let machine = &self.binding.machine;
         let provider = &self.binding.provider;
+        if shared.store_renewal(machine, request_id, expected, &bundle)? {
+            return Ok(());
+        }
         match vault.refresh(
             &shared.contract,
             &bundle,
@@ -1217,6 +1242,12 @@ impl Login {
         let (Some(recipient), Some(status)) = (live.recipient, vault.status(provider)) else {
             return Ok(());
         };
+        if shared.frozen() {
+            if !live.installed {
+                return Ok(());
+            }
+            return shared.idle_send(machine, route, send);
+        }
         let waits = |at: &Instant| at.elapsed() < ANSWER;
         if !live.installed || matches!(&live.delivering.cleanup, Some((_, at)) if waits(at)) {
             return Ok(());
@@ -1428,8 +1459,11 @@ impl Login {
         place.shared.deliver_again(&self.binding.machine);
     }
 
-    /// The provider refused the credential of one session. Counted only.
+    /// Always count session refusals. Idle renewal also holds new work.
     pub(in crate::host) fn session_refused(&self) {
+        if let Some(shared) = self.shared() {
+            shared.refusal();
+        }
         if let Some(vault) = self.shared().and_then(|s| s.vault.as_ref()) {
             let _ = vault.session_refused(&self.binding.provider, &self.binding.machine);
         }
@@ -1593,6 +1627,9 @@ fn offer(raw: &str, portable: &str) -> Result<Offer> {
 impl Login {
     /// Quota belongs to the sign-in, independent of which replica answered.
     pub(in crate::host) fn usage_login(&self) -> Option<u64> {
+        if self.shared().is_some_and(|s| s.blocked()) {
+            return None;
+        }
         if !self.google() {
             return self.current();
         }

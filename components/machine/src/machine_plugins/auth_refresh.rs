@@ -177,7 +177,7 @@ impl MachinePluginStore {
     /// recipe reads a credential file (Codex, Grok). Read from a private
     /// staged copy of the candidate, for the default account too, so the
     /// Service can check a rotation still belongs to the account it lands in.
-    fn refresh_identity(
+    pub(super) fn refresh_identity(
         &self,
         candidate: &ProviderAuthRefreshCandidate,
     ) -> Result<Option<crate::provider_account::NativeIdentity>> {

@@ -255,6 +255,14 @@ pub enum MachineCommand {
         plugin_id: String,
         generation_digest: String,
     },
+    IdleRenewal {
+        request_id: String,
+        account_id: crate::provider_account::ProviderAccountId,
+        generation: u64,
+        operation: String,
+        phase: String,
+        expires_ms: u64,
+    },
     ApplyProviderAuth {
         request_id: String,
         envelope: Box<SealedProviderAuth>,

@@ -536,3 +536,18 @@ test("Status Bar choices match named quota accounts, not additional placements",
   ]);
   expect(objects(fieldAt(await get(false), "choices", "usage_order")).some(item => item["identity_id"] !== undefined)).toBe(false);
 });
+
+test("the account card distinguishes reminders, holds and a new sign-in", async () => {
+  const reminder = "Codex sign-in expires within a day. Leave all Machines connected and finish work to allow renewal.";
+  const uncertain = "Codex refresh unconfirmed. Sign in again.";
+  const check = async (holds: string[], reason: string) => {
+    const call = async () => Response.json({ providers: [{ ...row, holds }] });
+    const result = await dashboard(new Request("https://example.test" + api), api, raw, dataset, call);
+    expect(await result?.json()).toMatchObject({
+      account_controls: { accounts: [{ state: "needs_attention", reason }] },
+    });
+  };
+  await check([reminder], reminder);
+  await check([reminder, "Usage limit"], reminder + " · On hold · Usage limit");
+  await check([uncertain], "On hold · " + uncertain);
+});

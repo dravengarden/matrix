@@ -41,6 +41,7 @@ impl MachineCommand {
             {
                 SESSION_AGENTS_PROTOCOL_VERSION
             }
+            Self::IdleRenewal { .. } => portable_usage::PORTABLE_RENEWAL_PROTOCOL_VERSION,
             Self::ExportNativeLogin { .. } => ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION,
             Self::QueryAccountAdmission { .. } | Self::StopAccountAdmission { .. } => {
                 SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION

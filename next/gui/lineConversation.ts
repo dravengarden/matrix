@@ -268,7 +268,13 @@ export abstract class Conversation extends Following {
           };
           break;
         case "error":
-          if (live) this.error(session, result.message);
+          if (live) {
+            const refused = known.record?.summary.provider === "codex" &&
+              /^authentication required[.]?$/iu.test(result.message.trim());
+            this.error(session, refused
+              ? "Codex refused this sign-in. Check Accounts & sign-in before sending again."
+              : result.message);
+          }
           break;
         case "nothing":
           break;

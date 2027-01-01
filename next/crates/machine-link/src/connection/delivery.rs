@@ -727,6 +727,20 @@ impl<L: Ledger> Link<L> {
                         | ("codex", "chatgpt-subscription")
                 ) && !account_id.is_default()
             }
+            IdleRenewal {
+                account_id,
+                generation,
+                operation,
+                phase,
+                ..
+            } => {
+                vault = Some(("codex".into(), account_id.clone()));
+                !account_id.is_default()
+                    && *generation > 0
+                    && operation.len() == 32
+                    && operation.bytes().all(|b| b.is_ascii_hexdigit())
+                    && matches!(phase.as_str(), "prepare" | "start" | "collect" | "release")
+            }
             ApplyProviderAuth { envelope, .. } => {
                 if matches!(envelope.provider_id.as_str(), "codex" | "antigravity")
                     || (matches!(

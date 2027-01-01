@@ -9,6 +9,8 @@
 mod bundle;
 mod deliveries;
 mod files;
+mod idle;
+pub use idle::{Phase, Renewal};
 mod google;
 mod refusals;
 #[cfg(test)]
@@ -84,6 +86,8 @@ pub enum Refresh {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stored {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    renewal: Option<Renewal>,
     schema: u16,
     provider: String,
     account: ProviderAccountId,
@@ -143,7 +147,7 @@ impl Stored {
     /// turn one account, generation or state into another.
     fn aad(&self) -> String {
         let signed_out = self.state == State::SignedOut;
-        format!(
+        let mut aad = format!(
             "{DOMAIN}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{signed_out}\n",
             self.provider,
             self.account.as_str(),
@@ -155,7 +159,11 @@ impl Stored {
             self.fingerprint,
             self.portable_schema,
             self.projection_schema,
-        )
+        );
+        if let Some(op) = &self.renewal {
+            aad.push_str(&serde_json::to_string(op).expect("renewal"));
+        }
+        aad
     }
 }
 
@@ -306,7 +314,10 @@ impl Account {
     ) -> Result<T> {
         let providers = self.providers.read().unwrap();
         let stored = providers.get(provider).context("account not signed in")?;
-        ensure!(stored.state == State::Ready, "account not ready");
+        ensure!(
+            stored.renewal.is_none() && stored.state == State::Ready,
+            "account not ready"
+        );
         ensure!(
             stored.generation == generation,
             "account generation changed"
@@ -326,6 +337,9 @@ impl Account {
     ) -> Result<Status> {
         contract.check(bundle)?;
         let mut providers = self.providers.write().unwrap();
+        if let Some(row) = providers.get(&contract.provider) {
+            self.check_recovery(row, bundle)?;
+        }
         let current = providers
             .get(&contract.provider)
             .map_or(0, |s| s.generation);
@@ -349,6 +363,7 @@ impl Account {
         let current = providers
             .get(&contract.provider)
             .context("account not signed in")?;
+        ensure!(current.renewal.is_none(), "renewal pending");
         if !(current.made..=current.generation).contains(&generation) {
             return Ok(Refresh::Stale {
                 current: current.generation,
@@ -388,6 +403,7 @@ impl Account {
         let Some(stored) = providers.get(provider) else {
             return Ok(None);
         };
+        ensure!(stored.renewal.is_none(), "renewal pending");
         if stored.generation != generation || stored.state == State::SignedOut {
             return Ok(None);
         }
@@ -407,6 +423,7 @@ impl Account {
     pub fn sign_out(&self, provider: &str) -> Result<Status> {
         let mut providers = self.providers.write().unwrap();
         let current = providers.get(provider).context("account not signed in")?;
+        ensure!(current.renewal.is_none(), "renewal pending");
         if current.state == State::SignedOut {
             return Ok(current.status());
         }
@@ -438,6 +455,7 @@ impl Account {
             .get(provider)
             .cloned()
             .context("account not signed in")?;
+        ensure!(stored.renewal.is_none(), "renewal pending");
         let (action, plain) = if stored.state == State::SignedOut {
             (ProviderAuthAction::Wipe, Zeroizing::default())
         } else {
@@ -508,6 +526,7 @@ impl Account {
         generation: u64,
         used: u64,
     ) -> Result<()> {
+        ensure!(stored.renewal.is_none(), "renewal pending");
         let plain = self.decrypt(stored)?;
         let mut stored = Stored {
             generation,
@@ -564,6 +583,7 @@ impl Account {
         // Files made for another contract serve no session of this one.
         let goes_on = |before: &&Stored| before.state != State::SignedOut && before.fits(contract);
         let mut stored = Stored {
+            renewal: None,
             schema: SCHEMA,
             provider: contract.provider.clone(),
             account: self.id.clone(),

@@ -119,6 +119,9 @@ impl MachinePluginStore {
         Option<super::account_stop::PortableReplicaCarryEvidence>,
     )> {
         let manifest = &package.manifest;
+        if manifest.id == "codex" {
+            anyhow::ensure!(!self.idle_locked()?, "shared sign-in renewal pending");
+        }
         let floor =
             crate::supply::signed_package(&manifest.id, &manifest.authentication.portable_schema)?;
         anyhow::ensure!(

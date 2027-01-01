@@ -401,6 +401,9 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
     if !installed {
         holds.push("Machine or provider unavailable".into());
     }
+    if let Some(message) = login.shared().and_then(|s| s.renewal_message()) {
+        holds.insert(0, message.into());
+    }
     Ok(ProviderRow {
         label: r.scope.clone(),
         provider: a.provider.clone(),

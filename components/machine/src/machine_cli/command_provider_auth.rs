@@ -191,6 +191,21 @@ fn apply_provider_auth(
         };
         match applied {
             Ok(receipt) => {
+                if envelope.provider_id == "codex"
+                    && !envelope.account_id.is_default()
+                    && providers
+                        .for_account(&envelope.account_id)
+                        .and_then(|store| store.idle_applied(receipt.auth_generation))
+                        .is_err()
+                {
+                    let _ = events.send(MachineEvent::CommandResult {
+                        request_id,
+                        accepted: false,
+                        busy: None,
+                        detail: None,
+                    });
+                    return;
+                }
                 // Before the receipt: once the Controller records it,
                 // no retry of this generation comes back.
                 roll_owed_workers(&providers, &runtime_commands, &envelope, &receipt);
@@ -978,4 +993,53 @@ mod protocol_tests {
         envelope.provider_id = "codex".into();
         assert!(named_auth_refusal(&envelope, 67).is_none());
     }
+}
+
+pub(super) fn idle_renewal(command: MachineCommand, context: MachineCommandContext) {
+    let MachineCommand::IdleRenewal {
+        ref account_id,
+        ref request_id,
+        ..
+    } = command
+    else {
+        return;
+    };
+    let MachineCommandContext {
+        events,
+        providers,
+        durable_state,
+        protocol,
+        ..
+    } = context;
+    let request_id = request_id.clone();
+    let store = providers.for_account(account_id);
+    let lease = providers.admissions.reserve_for_protocol(
+        protocol,
+        "codex",
+        account_id,
+        crate::machine_protocol::account_admission::HolderKind::Usage,
+        &request_id,
+    );
+    tokio::spawn(async move {
+        let result = async {
+            let store = store?;
+            crate::account_admission::finite(
+                lease?,
+                &providers,
+                store.idle_operation(&command, &durable_state),
+            )
+            .await
+        }
+        .await;
+        let accepted = result.is_ok();
+        if let Ok(Some(event)) = result {
+            let _ = events.send(event);
+        }
+        let _ = events.send(MachineEvent::CommandResult {
+            request_id,
+            accepted,
+            busy: None,
+            detail: None,
+        });
+    });
 }

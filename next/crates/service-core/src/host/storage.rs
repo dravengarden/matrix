@@ -392,6 +392,14 @@ impl MachineRoute for Route {
         {
             return Err(Error::Busy);
         }
+        if matches!(r.action, Action::Start | Action::Prompt(_))
+            && self
+                .login()
+                .and_then(|l| l.shared())
+                .is_some_and(|s| s.blocked())
+        {
+            return Err(Error::Busy);
+        }
         if matches!(r.action, Action::Prompt(_))
             && self
                 .login()
@@ -1073,6 +1081,11 @@ pub(super) fn connect(
             .with_projects(&cfg.projects, &machine)
             .with_idle_plugins(cfg.provider_kinds().map(|(digest, _)| digest))
             .with_idle_delay(cfg.idle_hibernate_ms)
+            .with_renewal_sleep(
+                account
+                    .as_ref()
+                    .and_then(|a| a.native.as_ref()?.shared()?.sleep_flag()),
+            )
             .with_everyday(cfg.everyday.handle())
             .with_options(cfg.session_options)
             .with_modes(cfg.access_modes)
@@ -1545,7 +1558,10 @@ fn share(
                 .collect();
             let db = db.clone();
             match login::Shared::open(login, a, db, scope, vault.as_ref(), places, packages) {
-                Ok(shared) => found.push(Arc::new(shared)),
+                Ok(mut shared) => {
+                    shared.enable_idle(cfg.idle_renewal.contains(scope));
+                    found.push(Arc::new(shared));
+                }
                 Err(e) if a.provider != "codex" => return Err(e),
                 Err(_) => eprintln!("One sign-in for all Machines unavailable"),
             }

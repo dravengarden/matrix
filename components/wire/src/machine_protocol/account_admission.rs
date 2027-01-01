@@ -117,6 +117,7 @@ impl super::MachineCommand {
                 &request.plugin_id,
                 &request.account_id,
             )),
+            C::IdleRenewal { account_id, .. } => Some(SerializedAccount::new("codex", account_id)),
             C::RenewPortableCredential { request, .. } => Some(SerializedAccount::new(
                 &request.plugin_id,
                 &request.account_id,

@@ -59,6 +59,9 @@ pub struct Config {
     /// directory `account-vault`. A copy of it never holds a `vault.key`
     /// together with the credentials that it opens.
     pub(super) account_vault: Option<PathBuf>,
+    /// Primary account scopes with upgraded Machines and idle renewal.
+    #[serde(default)]
+    pub(super) idle_renewal: BTreeSet<String>,
     /// Exact enrolled Machine IDs allowed to receive additional shared providers.
     #[serde(default)]
     pub(super) shared_provider_machines: BTreeSet<String>,

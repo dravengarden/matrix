@@ -176,6 +176,7 @@ pub struct Joined {
     uploads: bool,
     link_owner: Option<String>,
     pub(crate) automation_account: Option<(String, String)>,
+    renewal_sleep: Option<Arc<std::sync::atomic::AtomicBool>>,
     idle_delay: Option<std::time::Duration>,
     everyday: matrix_config::Handle,
     person_window: std::time::Duration,
@@ -383,6 +384,7 @@ impl Joined {
             uploads: false,
             link_owner: None,
             automation_account: None,
+            renewal_sleep: None,
             idle_delay: None,
             everyday: matrix_config::Handle::new(matrix_config::Config::defaults(
                 matrix_config::Scope::Service,

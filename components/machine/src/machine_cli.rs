@@ -2651,6 +2651,9 @@ fn handle_machine_command(
         | MachineCommand::UpdateNpmComponent { .. }) => {
             command_plugins::handle(command, context, execution)
         }
+        command @ MachineCommand::IdleRenewal { .. } => {
+            command_provider_auth::idle_renewal(command, context);
+        }
         command @ (MachineCommand::ApplyProviderAuth { .. }
         | MachineCommand::FinalizeProviderAuthCandidate { .. }
         | MachineCommand::QueryNativeProfile { .. }

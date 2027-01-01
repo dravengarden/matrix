@@ -65,6 +65,7 @@ fn claimed_site(command: &MachineCommand) -> Option<ClaimedSite<'_>> {
         | MachineCommand::ConsumeNativeReset { .. }
         | MachineCommand::CollectPortableUsage { .. }
         | MachineCommand::ConsumePortableReset { .. }
+        | MachineCommand::IdleRenewal { .. }
         | MachineCommand::RenewPortableCredential { .. }
         | MachineCommand::TranslatePortableBlocks { .. }
         | MachineCommand::NativeLogout { .. }
