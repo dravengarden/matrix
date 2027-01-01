@@ -165,6 +165,7 @@ class Laptop:
         self.home = home.resolve(strict=True)
         # The kernel reports real paths, and ~/.local may be a link.
         self.root = (self.home / ".local/state/matrix-next").resolve()
+        self.legacy = (self.home / ".local/state/cowboy-machine").resolve()
         self.plist = self.home / "Library/LaunchAgents" / (LABEL + ".plist")
         gui = "gui/" + str(os.getuid())
         self.domain = gui if not run("launchctl", "print", gui, check=False).returncode \
@@ -183,6 +184,20 @@ class Laptop:
         rows = (line.split("\t") for line in run("launchctl", "list").stdout.splitlines())
         return {r[2]: r[0] for r in rows
                 if len(r) == 3 and r[2].startswith("xyz.stormbird.") and r[2] != LABEL}
+
+    def standing(self):
+        """{(pid, start time): name} of what must outlive our commands: the earlier
+        Machine with its helpers, found by program file, and launchd's other jobs.
+        Its session workers may end by themselves."""
+        jobs = {pid: label for label, pid in self.neighbours().items()}
+        found = {}
+        for key in table():
+            path = Path(executable(key[0]))
+            if self.legacy in path.parents and "worker" not in path.name:
+                found[key] = str(path.relative_to(self.legacy))
+            elif str(key[0]) in jobs:
+                found[key] = jobs[str(key[0])]
+        return found
 
     def own(self, name):
         """Processes whose program file is ours. Nothing else counts."""
@@ -528,7 +543,7 @@ def main(argv, extra=None):
     if sys.platform != "darwin" or os.getuid() == 0:
         raise SystemExit("run as the laptop's own user")
     laptop = Laptop(Path.home())
-    others = laptop.neighbours()
+    others = laptop.standing()
     if args.command == "install":
         install(laptop, args, extra or {})
     elif args.command == "start":
@@ -550,9 +565,10 @@ def main(argv, extra=None):
     elif args.command == "off":
         laptop.off(args.end_sessions)
     report = laptop.report()
-    # A periodic job may start meanwhile. A running one must keep its process.
-    report["others_changed"] = [k for k, pid in others.items()
-                                if report["others"].get(k) != pid and pid != "-"]
+    # By process ID and start time. New ones may appear, earlier ones must stay.
+    now = table()
+    report["others_changed"] = sorted(name for key, name in others.items() if key not in now)
+    report["legacy"] = {name: list(key) for key, name in others.items() if "/" in name}
     healthy = report["running"] and report["registered"] and not report["token_waiting"]
     if args.command == "off":
         healthy = not laptop.loaded() and not laptop.machines() and not laptop.workers()

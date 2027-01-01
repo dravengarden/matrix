@@ -375,6 +375,27 @@ class Commands(unittest.TestCase):
         self.assertIn("session workers are running", str(self.command("off")))
         self.assertTrue(alive(worker))
 
+    def test_an_earlier_machine_that_ends_is_noticed_without_launchctl(self):
+        """The stand-in's list is empty, as it may be over SSH."""
+        folder = self.home / ".local/state/cowboy-machine/bootstrap"
+        folder.mkdir(parents=True)
+        source = self.top / "s.c"
+        source.write_text("#include <unistd.h>\nint main(void){for(;;)pause();}\n")
+        subprocess.run(["cc", "-o", folder / "cowboy-machine", source], check=True)
+        earlier = subprocess.Popen([folder / "cowboy-machine"])
+        self.addCleanup(earlier.wait)
+        self.addCleanup(earlier.kill)
+        self.assertEqual(self.install(self.first), 0)
+        self.assertEqual(list(self.report.get("legacy", [])), ["bootstrap/cowboy-machine"])
+
+        def start(laptop):
+            earlier.kill()
+            earlier.wait()
+            return real(laptop)
+        real = self.patch(projects.Laptop, "start", start)
+        self.assertEqual(self.install(self.second), 1)
+        self.assertEqual(self.report["others_changed"], ["bootstrap/cowboy-machine"])
+
 
 if __name__ == "__main__":
     unittest.main()
