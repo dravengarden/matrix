@@ -56,6 +56,14 @@ throughout. `matrix-next-backup.service` requests a copy and waits for the resul
 `/healthz` then also holds `"storage_low": true` and still answers 200, because a
 restart does not help. The limits are constants, so no setting closes a way back.
 
+`dispatch_faults` in the same answer, also with 200, says what the dispatcher
+leaves out: how many `sessions`, a `mark` for each (the first 8 hex digits of the
+SHA-256 of its ID), the failing `steps`, and in `whole` those that fail for every
+session of an account. The log names the session once. `release/page.py` and
+`release/service.py` compare this with the time before the change. A watch after a
+release uses the same rules from `release/kit/faults.py`: `judge` for the answer,
+`read` or the command itself for the log.
+
 ### Daily ledger growth
 
 The first verified backup each UTC day samples the blocked snapshot. The

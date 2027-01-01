@@ -254,6 +254,9 @@ pub trait Ledger: Send {
         report: Option<PendingReport>,
     ) -> Result<(), Error>;
     fn view(&self, session: &str) -> Result<Option<View>, Error>;
+    /// Nothing more is taken from the worker of this session, since its own
+    /// record cannot be read. A person must be able to see that.
+    fn unreadable(&self, _session: &str) {}
     fn receipt(&self, id: &str) -> Result<Option<Receipt>, Error>;
     /// The unique latest claimed start in this binding, including a ready worker.
     fn start_for(&self, binding: &Session) -> Result<Option<Receipt>, Error>;

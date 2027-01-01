@@ -1266,9 +1266,13 @@ impl Backend for Joined {
             {
                 bail!(shelved::FULL);
             }
-            let service = self
-                .select_account(&request)
-                .context("not accepted: account unavailable or ambiguous")?;
+            let service = match self.select_account(&request) {
+                // Without its record it has no account, but it can be shown.
+                Err(_) if matches!(&request, Request::History(q) if self.unreadable(&q.session)) => {
+                    self.clone()
+                }
+                other => other.context("not accepted: account unavailable or ambiguous")?,
+            };
             let result = service.execute_here(owner.clone(), &request).await;
             // An internal writer or a simultaneous close can win during admission.
             if result.is_err()

@@ -24,7 +24,9 @@ import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+from kit import faults
 from kit.availability import ready
+from kit.counts import BROKEN
 
 INSTALL = HERE.parent / "install"
 KEEP = Path.home() / ".local/state/matrix-next-pages"
@@ -284,8 +286,32 @@ def counts():
     return json.loads(asked(f"sudo python3 -I {KIT}/counts.py --sessions"))
 
 
+def told():
+    return subprocess.run(["curl", "-sS", "-m", "20", "--compressed", SITE + "/healthz"], capture_output=True).stdout
+
+
+def before_change():
+    """The counts, and with them every session that is left out already. Only the service itself knows some of those."""
+    rows = counts()
+    try:
+        marks = (json.loads(told() or "{}").get("dispatch_faults") or {}).get("marks", [])
+    except ValueError:
+        marks = []
+    for session, row in rows.items():
+        if row is not None and faults.mark(session) in marks:
+            row[BROKEN] = 1
+    return rows
+
+
+def known(before):
+    """The marks of those."""
+    return {faults.mark(session) for session, row in before.items() if row and BROKEN in row}
+
+
 def lost(before, after):
     for session, prior in before.items():
+        if session.startswith("automation:"):       # only named as broken
+            continue
         if session in after and after[session] is None:
             continue
         if prior is None:
@@ -294,7 +320,7 @@ def lost(before, after):
             yield f"{session}: disappeared without deletion"
         else:
             for table, n in prior.items():
-                if after[session].get(table, 0) < n:
+                if table != BROKEN and after[session].get(table, 0) < n:
                     yield f"{session}: fewer rows in {table}"
 
 
@@ -307,6 +333,25 @@ def rolling_ready(health):
             and any(since is None and name != "portable" for name, since in rows.items()))
 
 
+# Of the service that runs now, and not what it said long ago: a page goes live without a restart.
+LOG = ("sudo journalctl -q -o cat --no-pager --since -3min _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value matrix-next)"
+       " | { grep -aE '^(Dispatch|Machine recovery) ' || true; }")
+
+
+def left_out(health, known):
+    """New faults of the dispatcher. One that the next passes do not meet again was none."""
+    for _ in range(3):
+        if not faults.judge(health, known)[0]:
+            break
+        time.sleep(5)
+        health = json.loads(told() or "{}")
+    new, old = faults.judge(health, known)
+    fresh, seen = faults.read(asked(LOG).splitlines(), known)
+    for line in old + seen:
+        step("WARNING " + line)
+    return new + fresh
+
+
 def healthy(page, before, *, rolling=False):
     """What a person would notice. Returns the faults."""
     curl = lambda path: subprocess.run(["curl", "-sS", "-m", "20", "--compressed", SITE + path], capture_output=True).stdout
@@ -317,6 +362,7 @@ def healthy(page, before, *, rolling=False):
         health["machine_away_since_ms"] = {name: since for name, since in rows.items() if name not in SPARE}
     if not (rolling_ready(health) if rolling else ready(health)):
         bad.append(f"health {health}")
+    bad.extend(left_out(health, known(before)))
     bad.extend(lost(before, counts()))
     if subprocess.run(["node", HERE / "look.mts", SITE]).returncode:
         bad.append("the page does not open")
@@ -347,7 +393,7 @@ def live(name, minutes, hot=False):
         out / "page", out / "commit", out / "was", f"ovh:{there}/")
     sums = "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.relative_to(out)}\n" for f in (out / "page").rglob("*") if f.is_file())
     asked(f"cd {there} && sudo sha256sum -c --quiet -", sums)
-    before = counts()
+    before = before_change()
     if hot:
         alone(f"{there}/page", was)
     else:

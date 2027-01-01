@@ -220,9 +220,14 @@ impl Joined {
             let sent = self
                 .fire_one(&session, &mark, operation, &schedule, &body)
                 .await;
-            if self.apart(&session, "timers", sent) == Some(true) {
-                fired = true;
-                continue;
+            match self.apart(&session, "timers", sent) {
+                Some(true) => {
+                    fired = true;
+                    continue;
+                }
+                Some(false) => {}
+                // Nothing was sent or refused. The next pass tries again.
+                None => continue,
             }
             // No repeat after a refusal. Only park the exact revision we read.
             let parked = self.db.write_with(|tx| {
@@ -245,8 +250,14 @@ impl Joined {
         schedule: &[u8],
         body: &[u8],
     ) -> Result<bool> {
-        let plan: DraftSchedule = serde_json::from_slice(schedule)?;
-        let body: uploads::More = serde_json::from_slice(body)?;
+        // An appointment that cannot be read never can be.
+        let (Ok(plan), Ok(body)) = (
+            serde_json::from_slice::<DraftSchedule>(schedule),
+            serde_json::from_slice::<uploads::More>(body),
+        ) else {
+            eprintln!("Dispatch dropped an unreadable appointment of {session}");
+            return Ok(false);
+        };
         let reg = self.registration(session)?;
         let request = Request::Prompt(Prompt {
             wrap: None,
@@ -267,11 +278,13 @@ impl Joined {
             && matches!((self.gate)(session), StartGate::Open)
             && request.validate().is_ok()
             && let Ok(_submission) = self.entering(&reg.owner, &request)
-            && Box::pin(self.execute_here(reg.owner, &request))
-                .await
-                .is_ok()
         {
-            return Ok(true);
+            return match Box::pin(self.execute_here(reg.owner, &request)).await {
+                Ok(_) => Ok(true),
+                // The storage gave no answer. The operation is the same again.
+                Err(e) if e.is::<rusqlite::Error>() => Err(e),
+                Err(_) => Ok(false),
+            };
         }
         Ok(false)
     }
