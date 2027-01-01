@@ -22,6 +22,73 @@ class Native(unittest.TestCase):
     packages = [package("bottom"), package("service", "bottom", "matrix-config"),
                 package("cli", "service"), package("other")]
 
+    def test_share_only_fresh_related(self):
+        with patch.object(native, "THREADS", "24"), patch.object(native.shutil, "which", return_value="bwrap"), \
+                patch.dict(os.environ, CARGO_TARGET_DIR=""), patch.object(Path, "is_dir", return_value=False) as warm:
+            self.assertTrue(native.use_shared("related"))
+            for mode in ("desk", "staged", "full"):
+                self.assertFalse(native.use_shared(mode))
+            warm.return_value = True
+            self.assertFalse(native.use_shared("related"))
+            warm.return_value = False
+            os.environ["CARGO_TARGET_DIR"] = "custom"
+            self.assertFalse(native.use_shared("related"))
+
+    def test_mirror_ignores_checkout_times_but_never_changed_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, dest = Path(tmp) / "source", Path(tmp) / "copy"
+            source.mkdir()
+            path = source / "lib.rs"
+            path.write_bytes(b"pass")
+            self.assertTrue(native.mirror(source, dest, 0))
+            copy = dest / path.name
+            os.utime(copy, (1, 1))
+            self.assertFalse(native.mirror(source, dest, 0))
+            self.assertEqual(copy.stat().st_mtime, 1)
+            path.write_bytes(b"fail")
+            os.utime(path, (1, 1))
+            with self.assertRaises(SystemExit):
+                native.mirror(source, dest, 10**9, verify=True)
+            self.assertFalse(native.mirror(source, dest, 10**9))
+            self.assertEqual(copy.read_bytes(), b"fail")
+            self.assertGreater(copy.stat().st_mtime, 1)
+            path.write_bytes(b"late")
+            self.assertTrue(native.mirror(source, dest, 2**63))
+            path.unlink()
+            self.assertTrue(native.mirror(source, dest, 0))
+            self.assertFalse(copy.exists())
+            path.symlink_to(source)
+            with self.assertRaises(OSError):
+                native.mirror(source, dest, 0)
+
+    def test_slot_busy_interrupted_and_over_budget(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(native, "mirror", return_value=False), \
+                patch.object(native.subprocess, "call", return_value=1) as child:
+            root = Path(tmp)
+            (root / "inputs/next").mkdir(parents=True)
+            target = root / "target"
+            target.mkdir()
+            (target / "stale").touch()
+            with self.assertRaises(SystemExit) as result:
+                native.shared("HEAD", root)
+            self.assertEqual(result.exception.code, 1)
+            self.assertFalse((target / "stale").exists())
+            self.assertFalse((root / "complete").exists())
+            child.return_value = 0
+            with self.assertRaises(SystemExit) as result:
+                native.shared("HEAD", root)
+            self.assertEqual(result.exception.code, 0)
+            self.assertTrue((root / "complete").exists())
+            import fcntl
+            with (root / "lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with self.assertRaises(BlockingIOError):
+                    native.shared("HEAD", root)
+            self.assertTrue((root / "complete").exists())
+            (target / "artifact").write_bytes(b"over budget")
+            native.trim(target, 0)
+            self.assertFalse(target.exists())
+
     def test_reach(self):
         def pick(path, desk=False):
             return native.select(self.packages, [path], desk)[1]

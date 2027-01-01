@@ -41,3 +41,15 @@ The facade keeps the service binary and integration targets. The former
 service library tests retain their Rust names in service-core (including
 transaction owners and source readers) or service-mcp (the gateway).
 Select both libraries together even when only the gateway changes.
+
+On Hawk, fresh worktrees share one private incremental target for related.
+A checkout with local Cargo timings keeps its own warm build. Explicit
+target overrides also keep their local behavior.
+A nonblocking lock gives concurrent callers their normal local build instead.
+A mount namespace gives Cargo a fixed workspace path. Read-only copies of
+next and the shared config crate retain times only for identical files.
+The slot excludes target and node_modules, binding the caller's installed
+modules separately. File additions, removals, manifest changes, backwards
+timestamps on new writes and unfinished checks discard the build before
+reuse. Inputs are checked again on completion. A target over 12 GiB is
+removed after the run. Desk, staged and full keep their local paths.
