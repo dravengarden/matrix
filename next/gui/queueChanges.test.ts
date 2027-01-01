@@ -345,13 +345,21 @@ test("a local refusal identifies the actual problem and never posts", async () =
   expect(sent).toEqual([]);
 });
 
-test("a waiting owner's message can surface delivery recovery, a call stays a call",async()=>{
-  const {messages,ready}=open([waiting("own"),waiting("notice",{origin:{call:"o-1",child:"n-child"}})],
-    {prompts:["own","notice"]},accept);
+test("waiting notices are named as such, can be removed, and never pass as the owner's",async()=>{
+  const {line,sent,messages,ready}=open([waiting("own"),
+    waiting("notice:c-1",{text:'Call c-1 (Look) ended: finished. Read it with calls.result.',origin:{call:"c-1",child:"n-child"}}),
+    waiting("notice:w-1",{text:"[Matrix] Session n-b (Build) finished the turn for your message agent-1: EndTurn."})],
+    {prompts:["own","notice:c-1","notice:w-1"]},accept);
   await ready;
   expect(messages.findLast(m=>m["type"]==="sync_patch")?.["value"]).toMatchObject({
-    queue:[{id:"own",cmid:"own",origin:{kind:"owner"}},{id:"notice",origin:{kind:"cowboy",source:"call"}}],
+    queue:[{id:"own",cmid:"own",origin:{kind:"owner"}},
+      {id:"notice:c-1",cmid:"call-notice:c-1",text:"[Matrix] Managed call c-1 (Look) finished: completed. Read it with calls.result.",origin:{kind:"cowboy",source:"managed_call"}},
+      {id:"notice:w-1",cmid:"session-notice:w-1",origin:{kind:"cowboy",source:"session_notice"}}],
   });
+  await line.receive({type:"edit_queued",session_id:session,cmid:"c-edit",id:"notice:w-1",text:"mine",content:[]});
+  expect(sent).toEqual([]);
+  await line.receive({type:"remove_queued",session_id:session,cmid:"c-drop",id:"notice:w-1"});
+  expect(sent).toMatchObject([{tag:"withdraw",prompt:"notice:w-1"}]);
 });
 
 test("Sending keeps its own ten seconds across delivery lookups", async () => {
