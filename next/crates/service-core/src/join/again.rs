@@ -345,7 +345,8 @@ impl Joined {
     /// What the page offers. A session that wakes with its next prompt needs
     /// no Resume, and neither does one whose start was refused.
     pub(super) fn describe_again(&self, row: &mut Summary, state: &Value) -> Result<()> {
-        let s = &row.session;
+        let session = row.session.clone();
+        let s = &session;
         if row.trashed_ms.is_some() {
             return Ok(());
         }
@@ -362,6 +363,7 @@ impl Joined {
             }
             Ok((view, ends, wished(tx, s)?))
         })?;
+        self.describe_states(row, view.as_ref())?;
         let Some(v) = view else { return Ok(()) };
         let cursor = &state["cursor"];
         let stopped = v.exited

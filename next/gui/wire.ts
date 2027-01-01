@@ -114,7 +114,7 @@ export function shown(session: string, stored: Frame, notice?: Notice, peer = fa
             ? "busy"
             : text(event["state"]);
       const status = state === "draining" ? "running" : state;
-      if (!["starting", "running", "busy", "exited", "crashed"].includes(status)) return nothing;
+      if (!["starting", "running", "busy", "exited", "crashed", "interrupted"].includes(status)) return nothing;
       const detail = event["detail"];
       return {
         tag: "envelope",
@@ -203,6 +203,7 @@ export class Projection {
         if (
           event.status !== "exited" &&
           event.status !== "crashed" &&
+          event.status !== "interrupted" &&
           this.#phase?.status === event.status &&
           this.#phase.detail === event.detail
         )
@@ -251,7 +252,7 @@ export function priorEdges(rows: readonly Envelope[]): Set<string> {
     seen.add(key);
     if (
       row.kind === "permission_resolved" ||
-      (row.kind === "lifecycle" && row.status !== "exited" && row.status !== "crashed")
+      (row.kind === "lifecycle" && row.status !== "exited" && row.status !== "crashed" && row.status !== "interrupted")
     )
       missing.add(key);
   }
