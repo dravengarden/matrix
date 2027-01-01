@@ -287,6 +287,19 @@ impl Process {
         body: Option<&str>,
         headers: &str,
     ) -> Result<(u16, String)> {
+        let text = self.raw(method, host, path, body, headers).await?;
+        let (head, body) = text.split_once("\r\n\r\n").context("HTTP")?;
+        Ok((head[9..12].parse()?, body.to_owned()))
+    }
+    /// The whole answer as it came.
+    async fn raw(
+        &self,
+        method: &str,
+        host: &str,
+        path: &str,
+        body: Option<&str>,
+        headers: &str,
+    ) -> Result<String> {
         let mut stream = TcpStream::connect(self.addr).await?;
         let body = body.unwrap_or_default();
         let request = format!(
@@ -296,8 +309,7 @@ impl Process {
         stream.write_all(request.as_bytes()).await?;
         let mut text = String::new();
         timeout(Duration::from_secs(5), stream.read_to_string(&mut text)).await??;
-        let (head, body) = text.split_once("\r\n\r\n").context("HTTP")?;
-        Ok((head[9..12].parse()?, body.to_owned()))
+        Ok(text)
     }
     async fn health(&self) -> Result<Value> {
         Ok(serde_json::from_str(&self.http("/healthz", None).await?.1)?)
@@ -1401,6 +1413,89 @@ async fn r10_public_names() -> Result<()> {
         assert_eq!(host.request_at(name, "/v1/me", None, "").await?.0, status);
     }
     host.stop().await
+}
+
+#[tokio::test]
+async fn a_place_changes_nothing_until_it_is_named() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let file = setup(temp.path())?;
+    let mut config: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    let near = format!("https://gz.{NAME}");
+    for bad in [
+        "https://gz.other.test".to_owned(),
+        format!("https://{NAME}"),
+        format!("{near}/"),
+    ] {
+        config["place_origin"] = json!(bad);
+        fs::write(&file, config.to_string())?;
+        assert!(Config::read(&file).is_err(), "{bad}");
+    }
+    config.as_object_mut().unwrap().remove("place_origin");
+    fs::write(&file, config.to_string())?;
+    service::host::initialize(&Config::read(&file)?).await?;
+    let person = json!({"issuer":config["signin"]["issuer"],"subject":config["signin"]["owner"],"expires":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()+30});
+    let people = PathBuf::from(config["signin"]["state_dir"].as_str().context("state")?);
+    fs::create_dir_all(people.join("persons"))?;
+    fs::write(
+        people
+            .join("persons")
+            .join(format!("{:x}", Sha256::digest(b"synthetic"))),
+        person.to_string(),
+    )?;
+    let browser = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let head = |text: &str, name: &str| {
+        let found = text.lines().find_map(|l| l.strip_prefix(name));
+        found.map(str::to_owned)
+    };
+    let (mut pages, mut tags) = (vec![], vec![]);
+    for named in [false, true] {
+        if named {
+            config["place_origin"] = json!(near);
+            fs::write(&file, config.to_string())?;
+        }
+        let host = Process::start(&file).await?;
+        let ask = async |method: &str, path: &str, headers: &str| {
+            host.raw(method, NAME, path, None, headers).await
+        };
+        let page = ask("GET", "/", "").await?;
+        let list = ask("GET", "/v1/projects", &browser).await?;
+        assert!(list.starts_with("HTTP/1.1 200"), "{list}");
+        assert_eq!(list.contains("place_v1"), named);
+        assert_eq!(list.contains(&near), named);
+        assert_eq!(page.contains(&near), named);
+        let enter = ask("POST", "/v1/place", &browser).await?;
+        let unknown = ask("POST", "/v1/nothing-like-it", &browser).await?;
+        if named {
+            assert!(enter.starts_with("HTTP/1.1 204"), "{enter}");
+            let cookie = head(&enter, "set-cookie: ").context("no cookie")?;
+            assert!(
+                cookie.starts_with(&format!("__Secure-place=synthetic; Domain={NAME}; ")),
+                "{cookie}"
+            );
+        } else {
+            let plain = |text: &str| {
+                let dated = head(text, "date: ").unwrap_or_default();
+                text.replace(&dated, "")
+            };
+            assert_eq!(plain(&enter), plain(&unknown));
+        }
+        // A page that the browser kept is sent again only when the place came.
+        tags.push(head(&page, "etag: ").context("no mark")?);
+        let held = format!("If-None-Match: {}\r\n", tags[0]);
+        let again = ask("GET", "/", &held).await?;
+        let status = if named {
+            "HTTP/1.1 200"
+        } else {
+            "HTTP/1.1 304"
+        };
+        assert!(again.starts_with(status), "{again}");
+        let (_, body) = page.split_once("\r\n\r\n").context("HTTP")?;
+        pages.push(body.to_owned());
+        host.stop().await?;
+    }
+    assert_eq!(pages[0], pages[1]);
+    assert_ne!(tags[0], tags[1]);
+    Ok(())
 }
 
 #[tokio::test]

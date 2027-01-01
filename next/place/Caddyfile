@@ -1,0 +1,148 @@
+# The place near the person. It ends TLS and passes every call of the page on to
+# the service, over two standing lines that the service's host opened. It keeps
+# nothing, decides nothing and never sends a request a second time.
+{
+	# No certificate authority, no control port, no copy of this file.
+	admin off
+	auto_https off
+	persist_config off
+	# An error names the request, so it stays out. The answer tells it.
+	log default {
+		exclude http.log.error http.handlers.reverse_proxy
+	}
+	servers {
+		# HTTP/3 needs UDP and larger packets than the overlay carries.
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			idle 120s
+		}
+	}
+}
+
+(line) {
+	# The first line that answers. The other one only replaces it.
+	lb_policy first
+	# A line that refused the connection never saw the request. Anything else
+	# is unclear, and the page finds out by the operation ID.
+	lb_retries 1
+	lb_retry_match {
+		method OPTIONS
+	}
+	fail_duration 2s
+	# It also keeps one connection on each line open and warm.
+	health_uri /healthz
+	health_interval 5s
+	health_timeout 4s
+	health_fails 2
+	health_headers {
+		Host {$SERVICE_NAME}
+	}
+	# A browser has one connection for everything. A body that waits for the long
+	# leg would fill it, and every other call behind it would stand still. So a
+	# body is taken whole, and a half one never leaves. The service allows 16 MiB.
+	request_buffers 17MiB
+	flush_interval -1
+	header_up Host {$SERVICE_NAME}
+	header_up -Authorization
+	# The session of the place is the session of the service. No other cookie passes.
+	header_up Cookie "__Host-session={http.request.cookie.__Secure-place}"
+	header_up -X-Forwarded-For
+	header_up -X-Forwarded-Host
+	header_up -X-Forwarded-Proto
+	header_up -Via
+	header_down -Set-Cookie
+	header_down -Alt-Svc
+	header_down -Via
+	header_down -Server
+	transport http {
+		dial_timeout 2s
+		versions 2
+		tls
+		tls_server_name {$SERVICE_NAME}
+		{$SERVICE_TRUST}
+	}
+}
+
+# On every answer, also on our own.
+(answers) {
+	header {
+		defer
+		Access-Control-Allow-Origin {$PAGE_ORIGIN}
+		Access-Control-Allow-Credentials true
+		Access-Control-Expose-Headers "content-encoding, etag, retry-after, server-timing, matrix-place, matrix-ledger, matrix-creation-receipt, matrix-creation-final, matrix-order, matrix-orders, matrix-pause-mark, matrix-provider, matrix-receipt-only, matrix-version, x-matrix-account, x-matrix-login-confirmed, x-matrix-login-machine, x-matrix-revoked, x-matrix-translation-retry, x-matrix-unresolved"
+		Timing-Allow-Origin {$PAGE_ORIGIN}
+		+Vary Origin
+		Matrix-Place gz
+		-Server
+	}
+}
+
+{$PLACE_ADDRESS} {
+	bind {$PLACE_BIND}
+	tls {$PLACE_CERT} {$PLACE_KEY}
+
+	# Route, status, size and time. No address, no header, no person.
+	map {path} {route} {
+		~^/v1/uploads/ /v1/uploads
+		~^(/v1/(?:commands|watch|transcript|transcript/follow|projects|me|timings|files|file|tree|changes|diff))$ ${1}
+		default other
+	}
+	# Before the answer, so that a broken one has its route too.
+	log_append <route {route}
+	log_append line {http.reverse_proxy.upstream.hostport}
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request delete
+				resp_headers delete
+				user_id delete
+				bytes_read delete
+			}
+		}
+	}
+
+	import answers
+
+	@foreign not header Origin {$PAGE_ORIGIN}
+	handle @foreign {
+		respond 403
+	}
+	# The sign-in and its proof stay with the service itself.
+	@own {
+		not path /v1/*
+	}
+	handle @own {
+		respond 404
+	}
+	@signin path /v1/place /v1/link-report
+	handle @signin {
+		respond 404
+	}
+	@ask method OPTIONS
+	handle @ask {
+		header Access-Control-Allow-Methods "GET, HEAD, POST, PUT, PATCH, DELETE"
+		# Only the page comes this far, and it may send what it likes.
+		header Access-Control-Allow-Headers {http.request.header.Access-Control-Request-Headers}
+		header Access-Control-Max-Age 7200
+		respond 204
+	}
+	# What lasts long or is large leaves the calls alone.
+	@long path /v1/watch /v1/transcript/follow /v1/uploads/* /v1/drafts/library/* /v1/machine-browser/* /v1/translation/documents/*/events
+	handle @long {
+		reverse_proxy {$LINE_B} {$LINE_A} {
+			import line
+		}
+	}
+	handle {
+		reverse_proxy {$LINE_A} {$LINE_B} {
+			import line
+		}
+	}
+	handle_errors {
+		import answers
+		respond {err.status_code}
+	}
+}

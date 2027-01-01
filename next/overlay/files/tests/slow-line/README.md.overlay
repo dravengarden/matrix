@@ -47,3 +47,16 @@ first open, reload and after sending one more prompt to the scripted Machine.
 With follow enabled it also requires the new prompt's operation ID in a
 delivered record on the page's own follow stream. A history reread cannot
 satisfy that assertion.
+
+`PLACE=$PWD/next/place/Caddyfile` puts that gateway between the browser and the
+edge: a short line to the browser, a long and lossy one to the edge. The page
+uses it once the service names it:
+`SLOW_CONFIG='{"transcript_follow":true,"place_origin":"https://gz.service.invalid"}'`.
+The lines `quiet` and `busy` are then the two evenings of both ways. The case
+`lost` takes the place away while a message leaves, and checks that the Machine
+got the message once and that the page comes back. `PLACE_CC=bbr` sets how the
+gateway sends. The two lines of the stand are plain TLS. The real SSH lines are
+in `next/place/lines.test.mts` and `next/place/lab`.
+
+Every browser needs about 1 GB. Without that room it is killed, and a case then
+fails with "Target crashed".
