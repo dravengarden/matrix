@@ -161,15 +161,16 @@ async fn a_missing_token_a_restart_and_a_silent_translator_leave_the_service_alo
         let line = format!("GET {DOCUMENTS}/{ID}/events?reader=r HTTP/1.1\r\nHost: {NAME}\r\n");
         (stream.write_all(format!("{line}{}\r\n", signed_in()).as_bytes())).await?;
         let mut text = Vec::new();
-        timeout(Duration::from_secs(5), async {
+        awaited(async {
             while !String::from_utf8_lossy(&text).contains("event: ready") {
                 ensure!(stream.read_buf(&mut text).await? > 0, "no stream");
             }
             Ok(())
         })
-        .await??;
+        .await?;
         // Everything else goes on beside the open stream, also the end.
-        assert!(offered(&host).await?);
+        let claim = "other requests go on beside a silent translator, not after its 15 s";
+        assert!(within(Duration::from_secs(10), claim, offered(&host)).await?);
         let begun = std::time::Instant::now();
         host.stop().await?;
         assert!(begun.elapsed() < Duration::from_secs(5));

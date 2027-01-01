@@ -756,6 +756,9 @@ fn refusal_scope() -> Result<()> {
     Ok(())
 }
 
+#[path = "join/awaited.rs"]
+mod awaited;
+use awaited::{awaited, within};
 #[path = "join/review.rs"]
 mod review;
 

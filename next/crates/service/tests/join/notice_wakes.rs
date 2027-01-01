@@ -23,15 +23,15 @@ impl Rig {
         Ok(a["value"]["child"].as_str().context("no child")?.to_owned())
     }
     pub(super) async fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) -> Result<()> {
-        // A busy host only makes this slower. What never comes still fails.
-        for _ in 0..1200 {
+        for () in asking() {
             if done(self) {
                 return Ok(());
             }
             self.pump(50).await?;
         }
+        let list = api(&self.host, &json!({"tag":"list"})).await;
         anyhow::bail!(
-            "{what}: started {:?}, slept {:?}, told {:?}",
+            "{what}: started {:?}, slept {:?}, told {:?}, {list:?}",
             self.launched(),
             self.slept,
             self.prompts
@@ -49,7 +49,7 @@ impl Rig {
     async fn refused_wake(&mut self) -> Result<()> {
         self.until("no notice attempt", |r| r.refused.len() == 1)
             .await?;
-        for _ in 0..100 {
+        for () in asking() {
             if self.hist("n-a").await?["summary"]["start"]["tag"] == "refused" {
                 return Ok(());
             }
@@ -60,8 +60,8 @@ impl Rig {
     /// Like the page: a busy session is asked again with the same operation.
     pub(super) async fn say(&mut self, s: &str, op: &str) -> Result<()> {
         let prompt = json!({"tag":"prompt","session":s,"operation":op,"text":op});
-        for _ in 0..200 {
-            match self.person(prompt.clone()).await {
+        for () in asking() {
+            match api_once(&self.host, &prompt).await {
                 Err(e) if e.to_string().contains("session busy") => self.pump(50).await?,
                 reply => return reply.map(drop),
             }
@@ -369,7 +369,7 @@ async fn a_notice_that_surely_was_not_sent_is_sent_again() -> Result<()> {
     let why = json!("It could not be sent and is tried again by itself.");
     // The dispatcher publishes its explanation on a later pass.
     let mut shown = r.reason(&child).await?;
-    for _ in 0..40 {
+    for () in asking() {
         if shown == why {
             break;
         }
@@ -637,7 +637,7 @@ async fn agent_child_cannot_spend_a_persons_last_five_starts() -> Result<()> {
     })
     .await?;
     let child = r.child("one", "child work").await?;
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         loop {
             r.pump(50).await?;
             ensure!(r.launched() == ["n-a"], "child spent a reserved start");
@@ -651,6 +651,6 @@ async fn agent_child_cannot_spend_a_persons_last_five_starts() -> Result<()> {
         }
     })
     .await
-    .context("missing hourly wait")??;
+    .context("missing hourly wait")?;
     r.host.stop().await
 }

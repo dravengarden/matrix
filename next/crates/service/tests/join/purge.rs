@@ -42,13 +42,13 @@ async fn kept(host: &Process, s: &str, version: &Value, why: &str) -> Result<()>
 }
 /// The same once the service has heard of all that goes before it.
 async fn at_last(host: &Process, s: &str, why: &str) -> Result<()> {
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while kept(host, s, &version(host, s).await?, why).await.is_err() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
-    .await?
+    .await
 }
 async fn version(host: &Process, s: &str) -> Result<Value> {
     let ask = json!({"tag":"history","session":s});
@@ -58,7 +58,7 @@ async fn version(host: &Process, s: &str) -> Result<Value> {
 }
 /// Gone as soon as its worker has ended.
 async fn erased(host: &Process, s: &str) -> Result<Value> {
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         loop {
             let at = version(host, s).await?;
             let answer = erase(host, s, &at).await?;
@@ -69,7 +69,6 @@ async fn erased(host: &Process, s: &str) -> Result<Value> {
         }
     })
     .await
-    .with_context(|| s.to_owned())?
 }
 async fn put(host: &Process, data: &str) -> Result<String> {
     let digest = format!("{:x}", Sha256::digest(data));
@@ -243,14 +242,13 @@ async fn rest(l: &mut Lab, seq: u64) -> Result<()> {
 }
 
 async fn wait_for(root: &Path, table: &str, count: usize) -> Result<()> {
-    timeout(Duration::from_secs(10), async {
+    awaited(async {
         while rows(root)?.get(table).map_or(0, Vec::len) != count {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .with_context(|| table.to_owned())?
 }
 
 #[tokio::test]
@@ -287,14 +285,14 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
     worker["generation"] = next["session"]["generation"].clone();
     send(&mut l.ws, json!({"type":"snapshot","worker":worker})).await?;
     send(&mut l.ws, json!({"type":"worker_event","session_id":"n-b","worker_epoch":"other","runtime_seq":1,"event":{"event":"status","state":"running"}})).await?;
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while history(&l.host, "n-b").await?["summary"]["last"] != 1 {
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .context("waiting for the second worker's status")??;
+    .context("waiting for the second worker's status")?;
     let at = version(&l.host, "n-a").await?;
     let ask = plan("one", "n-a", &at).to_string();
     for headers in [agent.as_str(), ""] {
@@ -762,7 +760,11 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     let stop = stopped(&mut ws).await?;
     assert_eq!(stop["session_id"], "n-a");
     send(&mut ws, json!({"type":"command_ack","command_id":stop["command_id"],"session_id":"n-a","accepted":true})).await?;
-    assert!(told(&mut ws).await.is_err());
+    assert!(
+        timeout(Duration::from_secs(4), told(&mut ws))
+            .await
+            .is_err()
+    );
     let (status, report) = host.request("/v1/trash/checkouts", None, &person()).await?;
     assert_eq!(status, 200);
     assert!(report.contains("linked copy"), "{report}");
@@ -774,7 +776,11 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     // After a restart it is asked again. A stranger's checkout is not removed.
     let stop = stopped(&mut ws).await?;
     send(&mut ws, json!({"type":"command_ack","command_id":stop["command_id"],"session_id":"n-a","accepted":true})).await?;
-    assert!(told(&mut ws).await.is_err());
+    assert!(
+        timeout(Duration::from_secs(4), told(&mut ws))
+            .await
+            .is_err()
+    );
     assert_eq!(rows(root.path())?["service_deletions"].len(), 1);
     assert!(read_source(&host).await?.contains("shown in the copy"));
 
@@ -814,7 +820,11 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     respond(&mut ws, &ask, json!({"retire":"n-a","outcome":"absent"})).await?;
     if link {
         respond(&mut ws, &again, json!({"retire":"n-b","outcome":"absent"})).await?;
-        assert!(told(&mut ws).await.is_err());
+        assert!(
+            timeout(Duration::from_secs(4), told(&mut ws))
+                .await
+                .is_err()
+        );
         assert_eq!(rows(root.path())?["service_deletions"].len(), 2);
     } else {
         respond(&mut ws, &again, json!({"retire":"n-a","outcome":"absent"})).await?;
@@ -1094,7 +1104,7 @@ async fn steer_survives_another_sessions_late_checkout() -> Result<()> {
     )
     .await?;
     api(&host,&json!({"tag":"create","provider":"codex","session":"n-gone","project":"demo","operation":"create-gone"})).await?;
-    let late = timeout(Duration::from_secs(5), async {
+    let late = awaited(async {
         loop {
             let cmd = read(&mut ws).await?["command"].clone();
             if cmd["adapter"] == "workspace" && cmd["payload"]["session_id"] == "n-gone" {
@@ -1102,7 +1112,7 @@ async fn steer_survives_another_sessions_late_checkout() -> Result<()> {
             }
         }
     })
-    .await??;
+    .await?;
     soon(
         &host,
         &json!({"tag":"trash","session":"n-gone","operation":"away"}),
@@ -1119,7 +1129,7 @@ async fn steer_survives_another_sessions_late_checkout() -> Result<()> {
     // Wait for the preceding inbound frame to be consumed. The control
     // response cannot overtake it on the same WebSocket.
     ws.send(Message::Ping(b"checkout".to_vec().into())).await?;
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         loop {
             match ws.next().await.context("checkout closed the line")?? {
                 Message::Pong(bytes) if bytes.as_ref() == b"checkout" => {
@@ -1129,10 +1139,10 @@ async fn steer_survives_another_sessions_late_checkout() -> Result<()> {
             }
         }
     })
-    .await??;
+    .await?;
     let ask = json!({"tag":"steer","operation":"move","session":"n-a","text":"more","prompt":target["prompt"],"target":target["target"]});
     assert_eq!(api(&host, &ask).await?["tag"], "accepted");
-    let sent = timeout(Duration::from_secs(5), workers::next(&mut ws, "steer")).await??;
+    let sent = awaited(workers::next(&mut ws, "steer")).await?;
     assert_eq!(sent["turn_id"], *id);
     host.stop().await
 }

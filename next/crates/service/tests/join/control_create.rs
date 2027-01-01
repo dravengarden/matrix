@@ -474,7 +474,7 @@ async fn blocked_delegate_reports_before_peer_and_follows_parent_to_trash() -> R
     r.finish("n-a", "EndTurn").await?;
     // Idle is also what it was before the last turn: every event must be read.
     for session in ["n-a", child.as_str()] {
-        timeout(Duration::from_secs(60), async {
+        awaited(async {
             loop {
                 let row = r.hist(session).await?["summary"].take();
                 if row["last"] == r.seq[session] && row["activity"] == "idle" {
@@ -484,7 +484,7 @@ async fn blocked_delegate_reports_before_peer_and_follows_parent_to_trash() -> R
             }
         })
         .await
-        .with_context(|| format!("{session} idle"))??;
+        .with_context(|| format!("{session} idle"))?;
     }
     r.person(trash("away")).await?;
     ensure!(r.hist(&child).await?["summary"]["trashed_ms"].is_u64());

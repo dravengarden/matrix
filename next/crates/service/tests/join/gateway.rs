@@ -3,9 +3,7 @@ use super::*;
 
 pub(super) async fn control(ws: &mut Socket) -> Result<Value> {
     loop {
-        let text = timeout(Duration::from_secs(4), ws.next())
-            .await?
-            .context("closed")??;
+        let text = awaited(ws.next()).await.context("closed")??;
         let v: Value = serde_json::from_str(text.to_text()?)?;
         ensure!(
             v["frame"]["type"] != "core_command",
@@ -626,7 +624,7 @@ async fn sleep_parent(
     )
     .await?;
     let history = json!({"tag":"history","session":"n-a"});
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         // The worker is also available before turn_started reaches the ledger.
         // Wait for the parent prompt to finish before requesting sleep.
         loop {
@@ -639,7 +637,7 @@ async fn sleep_parent(
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
-    .await??;
+    .await?;
     api(
         host,
         &json!({"tag":"end_worker","operation":"end","session":"n-a","attempt_id":id}),
@@ -652,13 +650,13 @@ async fn sleep_parent(
     ended["state"] = json!("exited");
     ended["exit_detail"] = json!("hibernated");
     send(ws, json!({"type":"snapshot","worker":ended})).await?;
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while api(host, &history).await?["summary"]["worker"]["state"] != "ended" {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     Ok(())
 }
 
@@ -765,9 +763,7 @@ async fn stop_child(parent: Parent) -> Result<()> {
     // The preparation can precede the gateway response.
     let mut prepared = None;
     let first = loop {
-        let text = timeout(Duration::from_secs(5), ws.next())
-            .await?
-            .context("closed")??;
+        let text = awaited(ws.next()).await.context("closed")??;
         let v: Value = serde_json::from_str(text.to_text()?)?;
         let cmd = &v["command"];
         match cmd["command"].as_str() {
@@ -793,7 +789,7 @@ async fn stop_child(parent: Parent) -> Result<()> {
         .context("child prompt")?;
     let turn = &ask["command_id"];
     send(&mut ws,json!({"type":"worker_event","session_id":child,"worker_epoch":"child","runtime_seq":2,"event":{"event":"turn_started","command_id":turn,"turn_id":turn}})).await?;
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         loop {
             let h = api(&host, &json!({"tag":"history","session":child}))
                 .await
@@ -804,7 +800,7 @@ async fn stop_child(parent: Parent) -> Result<()> {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
     })
-    .await?;
+    .await;
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
     if matches!(parent, Parent::Asleep | Parent::Trashed) {
         sleep_parent(&host, &mut ws, &original, &prompt).await?;
@@ -815,7 +811,7 @@ async fn stop_child(parent: Parent) -> Result<()> {
             json!({"event":"status","state":"exited","detail":null}),
         )
         .await?;
-        timeout(Duration::from_secs(5), async {
+        awaited(async {
             let db = rusqlite::Connection::open_with_flags(
                 root.path().join("ledger/ledger.sqlite"),
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -829,7 +825,7 @@ async fn stop_child(parent: Parent) -> Result<()> {
             }
             Ok::<_, anyhow::Error>(())
         })
-        .await??;
+        .await?;
     }
     if matches!(parent, Parent::Held | Parent::Direct | Parent::Review) {
         if matches!(parent, Parent::Held) {
@@ -1689,9 +1685,7 @@ async fn call_model_case(
     ws.send(Message::Text(frame.to_string().into())).await?;
     let mut prepared = None;
     let result = loop {
-        let text = timeout(Duration::from_secs(5), ws.next())
-            .await?
-            .context("closed")??;
+        let text = awaited(ws.next()).await.context("closed")??;
         let v: Value = serde_json::from_str(text.to_text()?)?;
         let cmd = &v["command"];
         match cmd["command"].as_str() {
@@ -2373,7 +2367,7 @@ async fn widget_image_from_message_and_later_tool_result() -> Result<()> {
         event(&mut ws, seq, json!({"event":"update","update":update})).await?
     }
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
-    let page = timeout(Duration::from_secs(5), async {
+    let page = awaited(async {
         loop {
             let (_, raw) = host
                 .request("/v1/transcript", Some(r#"{"session":"n-a"}"#), &headers)
@@ -2384,7 +2378,7 @@ async fn widget_image_from_message_and_later_tool_result() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
-    .await??;
+    .await?;
     let pos = |needle: &str| {
         page["events"]
             .as_array()
@@ -2478,22 +2472,23 @@ async fn wait_for_running_child(stopping: bool) -> Result<()> {
     let action = invoke("calls.wait", json!({"call_id":id,"timeout_ms":50000}));
     let frame = json!({"type":"event","event":{"event":"managed_call","request_id":"wait","grant":grant,"action":action}});
     ws.send(Message::Text(frame.to_string().into())).await?;
-    let answer = timeout(
-        if stopping {
-            Duration::from_secs(3)
-        } else {
-            Duration::from_secs(10)
-        },
-        async {
-            loop {
-                let text = ws.next().await.context("closed")??;
-                let frame: Value = serde_json::from_str(text.to_text()?)?;
-                if frame["command"]["request_id"] == "wait" {
-                    return Ok::<_, anyhow::Error>(frame["command"]["response"].clone());
-                }
+    let (limit, claim) = if stopping {
+        (8, "the stop answers, not the end of the wait")
+    } else {
+        (
+            10,
+            "one wait ends after 7 s, not after the 50 s it asked for",
+        )
+    };
+    let answer = within(Duration::from_secs(limit), claim, async {
+        loop {
+            let text = ws.next().await.context("closed")??;
+            let frame: Value = serde_json::from_str(text.to_text()?)?;
+            if frame["command"]["request_id"] == "wait" {
+                return Ok::<_, anyhow::Error>(frame["command"]["response"].clone());
             }
-        },
-    );
+        }
+    });
     let answer = if stopping {
         let shutdown = async {
             tokio::time::sleep(Duration::from_millis(300)).await;
@@ -2501,9 +2496,9 @@ async fn wait_for_running_child(stopping: bool) -> Result<()> {
         };
         let (response, status) = tokio::join!(answer, shutdown);
         status?;
-        response??
+        response?
     } else {
-        let value = answer.await??;
+        let value = answer.await?;
         host.stop().await?;
         value
     };
@@ -2551,7 +2546,8 @@ async fn release_socket_is_private_and_the_caller_holds_the_gate() -> Result<()>
 }
 
 async fn restart_reply(ws: &mut Socket) -> Result<Value> {
-    timeout(Duration::from_secs(10), async {
+    let claim = "a read after a restart is answered by its 8 s deadline";
+    within(Duration::from_secs(10), claim, async {
         loop {
             let text = ws.next().await.context("closed")??;
             let value: Value = serde_json::from_str(text.to_text()?)?;
@@ -2560,7 +2556,7 @@ async fn restart_reply(ws: &mut Socket) -> Result<Value> {
             }
         }
     })
-    .await?
+    .await
 }
 
 #[tokio::test]
@@ -2607,7 +2603,8 @@ async fn restart_poll(ms: u64) -> Result<()> {
     let mut write = invoke("calls.start", task());
     write["operation"] = json!("second");
     ws.send(frame("write", fresh, write)).await?;
-    let refused = control(&mut ws).await?;
+    let claim = "a write is refused at once, not after the 7 s that a read may wait";
+    let refused = within(Duration::from_secs(6), claim, control(&mut ws)).await?;
     assert_eq!(refused["request_id"], "write", "{refused}");
     assert_eq!(refused["response"]["error"]["admission"], "not_submitted");
     if ms != 0 {
