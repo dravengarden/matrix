@@ -294,7 +294,7 @@ def known(config, rev):
     """The settings without the accounts whose provider the service of this commit
     refuses. back.sh takes them only once each of these accounts is signed out."""
     paid = {a["one_sign_in"]: a["provider"] for a in config.get("accounts", {}).values()
-            if a["provider"] in PROVIDERS and a.get("one_sign_in")}
+            if a.get("provider") in PROVIDERS and a.get("one_sign_in")}
     if not paid:
         return config
     source = host_source(rev, "login/shared.rs")
