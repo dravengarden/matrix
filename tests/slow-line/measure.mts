@@ -134,6 +134,12 @@ async function start(kind: Kind, dir: string): Promise<{ context: BrowserContext
     addEventListener("matrix-connected", () => Object.assign(globalThis, { slowLive: true, slowLiveAt: Date.now() }));
     addEventListener("matrix-new-access", () => { if (Reflect.get(globalThis, "matrixNewAccess") !== "ready") Object.assign(globalThis, { slowLive: false }); });
   });
+  // When the page first shows a row of the list, mostly from its own copy.
+  await context.addInitScript(`const look = setInterval(() => {
+    if (!(${rowShown})) return;
+    clearInterval(look);
+    globalThis.slowRowAt = Date.now();
+  }, 20)`);
   const watched = new Watched(context);
   return { context, page: context.pages()[0] ?? await context.newPage(), watched };
 }
@@ -181,7 +187,8 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       await page.goto(url + "?session=" + session(0), { waitUntil: "commit" });
       const text = await seen(page, from, shown("begins", session(0)));
       await seen(page, from, live);
-      report("warm", from, before, { text, live: Number(await page.evaluate("globalThis.slowLiveAt")) - from });
+      const row = Number(await page.evaluate("globalThis.slowRowAt ?? 0"));
+      report("warm", from, before, { text, ...(row ? { list: row - from } : {}), live: Number(await page.evaluate("globalThis.slowLiveAt")) - from });
       await pause(4000);
     });
     const go = async (id: string) => {
