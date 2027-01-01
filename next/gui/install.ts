@@ -17,7 +17,6 @@ import { Timings } from "./timings.ts";
 import { TrashClock } from "./trashClock.ts";
 import { Library } from "./library.ts";
 import { SessionTools } from "./sessionTools.ts";
-import { Reader } from "./blocks.ts";
 import { foregroundRead } from "./occupancy.ts";
 import { accountActionForPerson, settings } from "./settings.ts";
 import { reviews } from "./reviews.ts";
@@ -174,7 +173,6 @@ const earlier = new EarlierText({
   tell: (message) => active?.tell(message),
 });
 const library = new Library(call);
-let docReader = new Reader();
 const checkoutReport = new CheckoutReport(call);
 Object.assign(globalThis, { matrixCheckoutReport: checkoutReport });
 const trashClock = new TrashClock();
@@ -256,7 +254,6 @@ function forgetPage(): void {
 
 function publish(next: Access, finishReply = false): void {
   if (next === "signed-out") {
-    docReader = new Reader();
     trashClock.clear();
     timings.clear();
     if (!migrating) forgetPage();
@@ -571,7 +568,6 @@ const app:PageContext={
   get uiLogs(){return uiLogs;},
   get active(){return active;}, set active(value){active=value;},
   get listProgress(){return listProgress;}, set listProgress(value){listProgress=value;},
-  get docReader(){return docReader;},
   get state(){return state;},
   get expires(){return expires;},
   get signOutGeneration(){return signOutGeneration;},

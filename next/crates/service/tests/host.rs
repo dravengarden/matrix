@@ -122,10 +122,10 @@ async fn fail_closed_start() -> Result<()> {
     fs::write(&config, good.to_string())?;
     Config::check(&config)?;
     for translation in [
-        json!({"token_file":"/run/token"}),
-        json!({"address":"http://127.0.0.1:9","token_file":"token"}),
-        json!({"address":7,"token_file":"/run/token"}),
-        json!({"address":"http://127.0.0.1:9","token_file":"/run/token","more":1}),
+        json!({"socket":"/run/s"}),
+        json!({"socket":"s","destination":"api.example.invalid"}),
+        json!({"socket":7,"destination":"api.example.invalid"}),
+        json!({"socket":"/run/s","destination":"api.example.invalid","more":1}),
         json!("on"),
     ] {
         let mut bad = good.clone();

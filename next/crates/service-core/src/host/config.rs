@@ -240,7 +240,6 @@ pub struct Config {
     pub(super) settings_integration: bool,
     /// Read apart: a fault in here only turns translation off.
     pub(super) settings_translation: Option<serde_json::Value>,
-    pub(super) translation_blocks: Option<serde_json::Value>,
     #[serde(default)]
     pub(super) settings_capacity: bool,
     #[serde(default)]
@@ -499,9 +498,6 @@ impl Config {
     pub fn check(path: &Path) -> Result<()> {
         let cfg = Self::read(path)?;
         super::everyday::Everyday::read(&cfg.ledger)?;
-        if cfg.translation_blocks.is_some() {
-            super::storage::document::selection(&cfg)?;
-        }
         if let Some(raw) = &cfg.settings_translation {
             super::translation::Settings::read(raw)?;
         }

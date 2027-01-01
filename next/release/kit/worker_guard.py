@@ -5,6 +5,10 @@ import sys
 import time
 from pathlib import Path
 
+# The laptop (see availability.py) has its own worker build, is updated on its own and is
+# often asleep. No release waits for it, asks it or needs its worker on another Machine.
+PORTABLE = "portable"
+
 
 def need(condition, why):
     if not condition:
@@ -16,10 +20,14 @@ def required(config):
     for account in [config["account"], *config.get("accounts", {}).values()]:
         generation = account["generation"]
         need(isinstance(generation, str) and generation.strip(), "missing worker generation")
+        if account["place"]["machine"] == PORTABLE:
+            continue
         for place in [account["place"], *account.get("policy", {}).get("places", []),
                       *account.get("plugin", {}).get("places", [])]:
             machine = place["machine"]
             need(isinstance(machine, str) and machine.strip(), "missing Machine")
+            if machine == PORTABLE:
+                continue
             result.setdefault(machine, set()).add(generation)
     return {machine: sorted(names) for machine, names in result.items()}
 

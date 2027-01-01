@@ -464,10 +464,6 @@ mod tests {
         ),
         (Else, "/v1/settings/providers", "host/storage/dashboard.rs"),
         (Else, "/v1/settings/skills", "host/skills.rs"),
-        (Else, "/v1/settings/translation-blocks", "host/blocks.rs"),
-        (Else, "/v1/translation/blocks", "host/blocks.rs"),
-        (Else, "/v1/translation/cached", "host/blocks.rs"),
-        (Else, "/v1/translation/cache/{scope}", "host/blocks.rs"),
         (Else, "/v1/settings/translation", "host/translation.rs"),
         (Else, "/v1/settings/upgrades", "host/storage/fleet.rs"),
         (
@@ -516,6 +512,7 @@ mod tests {
             "/v1/translation/documents/{id}/retranslate",
             "host/translation.rs",
         ),
+        (Else, "/v1/translation/usage", "host/translation.rs"),
         // Restore and the deletion itself.
         (Stays, "/v1/trash", "host/trash.rs"),
         (Reads, "/v1/trash/checkouts", "host/trash.rs"),
@@ -539,7 +536,7 @@ mod tests {
         "/v1/documents?library=",
         "/v1/documents?library={library}",
         "/v1/translations",
-        "/v1/translations{path}",
+        "/v1/usage",
     ];
 
     fn paths(dir: &std::path::Path, found: &mut std::collections::BTreeSet<String>) -> Result<()> {

@@ -93,8 +93,7 @@
     "mode": "reviews"
   },
   "settings_translation": {
-    "socket": "/run/user/1000/translate.sock",
-    "model_name": "fixture",
-    "daily_token_budget": 50000
+    "socket": "/run/fixture/translate.sock",
+    "destination": "provider.invalid"
   }
 }

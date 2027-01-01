@@ -1,0 +1,12 @@
+{
+  "name": "matrix-next-translator",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "torres": "https://codeload.github.com/dravengarden/torres/tar.gz/65049ff3b013595d45b716f08d38327e8125f746"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "7.1.2"
+  }
+}
