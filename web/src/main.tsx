@@ -47,7 +47,9 @@ import { lowPriorityInterval } from "./network/bandwidth";
 import { restoreSubscriptionSignIn, subscribeSignInLocation, subscriptionSignInLocation } from "./subscriptionSignInLink";
 import { installAppMessageRecovery } from "./widgets/apps/appMessages";
 import { installUiContinuity } from "./uiContinuity/install";
+import { installMacFonts } from "./macFonts";
 
+installMacFonts();
 restoreSubscriptionSignIn();
 installBrowserDevice();
 installAppMessageRecovery();

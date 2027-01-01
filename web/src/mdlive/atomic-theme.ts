@@ -145,7 +145,7 @@ export const atomicMarkdownHighlight = HighlightStyle.define([
 
   {
     tag: [t.monospace],
-    fontFamily: 'var(--atomic-editor-font-mono, ui-monospace, monospace)',
+    fontFamily: 'var(--atomic-editor-font-mono, ui-monospace, SFMono-Regular, monospace)',
     color: 'var(--atomic-editor-link, var(--cb-text-link))',
   },
 
