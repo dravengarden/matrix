@@ -233,6 +233,17 @@ impl Machines {
     pub(super) fn link(&self, id: &str) -> &Link<Adapter> {
         &self.peers[id].link
     }
+    /// Only the account's own places. Never fall back to another account on that Machine.
+    pub(super) fn login_places<'a>(&'a self, scope: &'a str) -> impl Iterator<Item = &'a Route> {
+        self.peers
+            .values()
+            .flat_map(|p| &p.routes)
+            .filter(move |r| {
+                r.login()
+                    .is_some_and(|l| l.codex_place() && l.stands_for() == Some(scope))
+            })
+    }
+
     pub(super) fn login(
         &self,
         route: &Route,

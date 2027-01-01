@@ -203,18 +203,20 @@ impl Route {
                 .collect(),
         })
     }
+    fn apply_now(&self, machines: &Machines, who: &str, cmd: Command) -> Result<AccountView, Code> {
+        let stopped = machines.stopped(&self.machine);
+        self.operate(who, cmd, stopped, |cmd| machines.login(self, cmd, who))
+    }
+
     async fn apply(
         self,
         machines: Arc<Machines>,
         who: String,
         cmd: Command,
     ) -> Result<AccountView, Code> {
-        tokio::task::spawn_blocking(move || {
-            let stopped = machines.stopped(&self.machine);
-            self.operate(&who, cmd, stopped, |cmd| machines.login(&self, cmd, &who))
-        })
-        .await
-        .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+        tokio::task::spawn_blocking(move || self.apply_now(&machines, &who, cmd))
+            .await
+            .map_err(|_| Code::SERVICE_UNAVAILABLE)?
     }
 }
 
@@ -245,6 +247,83 @@ async fn local(
         Err(_) => {}
     }
     Ok(())
+}
+
+// Starts name a configured place. Later reads and cancellation still use
+// the account URL, including after reload. Trust only the recorded binding.
+fn login_route(
+    route: Route,
+    machines: &Machines,
+    cmd: &Command,
+    headers: &axum::http::HeaderMap,
+) -> Result<(Route, Option<String>), Code> {
+    if let Some(machine) = headers.get("x-matrix-login-machine")
+        && machine.as_bytes() != route.machine.as_bytes()
+    {
+        return Err(Code::FORBIDDEN);
+    }
+    let Some(login) = route.login().filter(|l| l.codex_place()) else {
+        return Ok((route, None));
+    };
+    if login.stands_for() != Some(&route.scope) {
+        if matches!(
+            cmd,
+            Command::BeginLogin(_) | Command::LoginStatus(_) | Command::CancelLogin(_)
+        ) && !(matches!(cmd, Command::BeginLogin(_))
+            && headers.contains_key("x-matrix-login-machine")
+            && headers.contains_key("x-matrix-provider-digest"))
+        {
+            return Err(Code::FORBIDDEN);
+        }
+        return Ok((route, None));
+    }
+    let Some(machine) = login
+        .sign_in_machine(cmd)
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+    else {
+        return Ok((route, None));
+    };
+    let selected = machines
+        .login_places(&route.scope)
+        .find(|r| r.machine == machine)
+        .cloned();
+    // Only status and cancellation reach this lookup. The account can
+    // show a retired place's receipt, still labelled with its original name.
+    Ok((selected.unwrap_or(route), Some(machine)))
+}
+
+fn login_headers(
+    route: &Route,
+    machines: &Machines,
+    view: &AccountView,
+    recorded: Option<&str>,
+) -> axum::http::HeaderMap {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    if let Some(receipt) = &view.login
+        && let Some(login) = route.login().filter(|l| l.codex_place())
+    {
+        if let Ok(value) = recorded.unwrap_or(&route.machine).parse() {
+            headers.insert("x-matrix-login-machine", value);
+        }
+        if receipt.state == "completed"
+            && let Some(scope) = login.stands_for()
+        {
+            let names = machines
+                .login_places(scope)
+                .filter(|r| r.login().is_some_and(|l| l.confirmed(receipt.generation)))
+                .map(|r| r.machine.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            if let Ok(value) = names.parse() {
+                headers.insert("x-matrix-login-confirmed", value);
+            }
+        }
+    }
+    headers
 }
 
 pub(super) fn routes(
@@ -324,36 +403,36 @@ pub(super) fn routes(
             {
                 return Err(Code::FORBIDDEN);
             }
-            // The legacy list and event reads only inspect the existing receipt.
-            // Only an explicit status check needs an observation from a Machine.
-            if headers.contains_key("x-matrix-login-snapshot") {
-                if !headers.contains_key("x-matrix-provider-digest")
-                    || !matches!(cmd, Command::LoginStatus(_))
-                {
-                    return Err(Code::FORBIDDEN);
-                }
-                let mut view = tokio::task::spawn_blocking(move || {
+            let scoped = target.is_some();
+            // The route lookup and the delivery receipts read durable state too.
+            tokio::task::spawn_blocking(move || {
+                let (route, recorded) = login_route(route, &machines, &cmd, &headers)?;
+                // List and event snapshots never ask a Machine for an observation.
+                let mut view = if headers.contains_key("x-matrix-login-snapshot") {
+                    if !headers.contains_key("x-matrix-provider-digest")
+                        || !matches!(cmd, Command::LoginStatus(_))
+                    {
+                        return Err(Code::FORBIDDEN);
+                    }
                     route.operate(&who, cmd, false, |cmd| {
                         route
                             .login()
                             .ok_or_else(|| anyhow::anyhow!("unavailable"))?
                             .operate(&route, cmd, &who, false, &|_| false)
-                    })
-                })
-                .await
-                .map_err(|_| Code::SERVICE_UNAVAILABLE)??;
-                view.holds.clear();
-                return Ok((
-                    [(axum::http::header::CACHE_CONTROL, "no-store")],
-                    Json(view),
-                ));
-            }
-            route.apply(machines, who, cmd).await.map(|mut v| {
-                if target.is_some() {
-                    v.holds.clear();
+                    })?
+                } else {
+                    route.apply_now(&machines, &who, cmd)?
+                };
+                if scoped {
+                    view.holds.clear();
                 }
-                ([(axum::http::header::CACHE_CONTROL, "no-store")], Json(v))
+                Ok((
+                    login_headers(&route, &machines, &view, recorded.as_deref()),
+                    Json(view),
+                ))
             })
+            .await
+            .map_err(|_| Code::SERVICE_UNAVAILABLE)?
         },
     );
     let mut router = Router::new().route(&named, handler.clone());
