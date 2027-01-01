@@ -269,6 +269,22 @@ fn unpause(session: &str, operation: &str) -> Pause {
     }
 }
 
+/// The wish of a session to hold the queue of another one.
+pub(super) fn hold(session: &str, operation: &str) -> Pause {
+    Pause {
+        paused: true,
+        ..unpause(session, operation)
+    }
+}
+
+pub(super) fn set(tx: &Transaction<'_>, session: &str, now: u64) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO service_paused VALUES(?,?,NULL)",
+        (session, now),
+    )?;
+    Ok(())
+}
+
 const KIND: &str = "pause";
 
 fn receipt(tx: &Transaction<'_>, caller: &Principal, q: &Pause) -> Result<()> {
@@ -327,11 +343,7 @@ impl Joined {
         };
         self.store_once(caller, (KIND, &q.operation, &q.session), &receipt, |tx| {
             if q.paused {
-                tx.execute(
-                    "INSERT OR IGNORE INTO service_paused VALUES(?,?,NULL)",
-                    (&q.session, (self.now)()),
-                )?;
-                return Ok(());
+                return set(tx, &q.session, (self.now)());
             }
             pause_mark::check(tx, &q.session, q.pause_mark.as_deref())?;
             if released(&state) {
