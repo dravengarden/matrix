@@ -22,9 +22,10 @@ impl Progress {
 
     pub(super) async fn finish<F: Future>(&self, mut response: Pin<&mut F>) {
         // A progressing response still shares the original ten-second deadline.
+        // One last write can consume two samples. Keep both below 100 ms.
         loop {
             self.0.store(false, Ordering::Relaxed);
-            if tokio::time::timeout(Duration::from_millis(50), response.as_mut())
+            if tokio::time::timeout(Duration::from_millis(40), response.as_mut())
                 .await
                 .is_ok()
                 || !self.0.load(Ordering::Relaxed)
