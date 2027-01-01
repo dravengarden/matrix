@@ -610,7 +610,7 @@ test("a start without a worker has one sentence and one button", async () => {
     const {it} = service([],()=>row,[...items]);
     const shown: Json[] = [];
     const line = new Matrix(it);
-    await line.connect(m => { if (m["type"] === "sessions") shown.push(...(m["sessions"] as Json[])); },{session_reload:true});
+    await line.connect(m => { if (m["type"] === "sessions") shown.push(...objects(m["sessions"])); },{session_reload:true});
     expect(shown.at(-1)).toMatchObject({next_start,resource_wait,resource_wait_action:"reload"});
     line.close();
   }
