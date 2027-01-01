@@ -9,10 +9,40 @@ from machine_switch import Evidence, Worker, compare
 
 
 class Transfer(unittest.TestCase):
+    def test_repair_empty_machine_and_confirm_replacement(self):
+        wrong = (("other", "/fixture/fallback"),)
+        good = self.before.running_slots
+        slots = dict(running=dict(wrong), approved=dict(good), candidate=dict(good))
+        before = Evidence.from_registration({"fixture": ["old"]}, {"machines": {"fixture": slots}},
+                                            machine="fixture", workers=(), config="config",
+                                            barrier="barrier", link="link")
+        after = replace(before, link="new", running_slots=good)
+        compare(before, after, set())
+        with self.assertRaises(ValueError):
+            compare(before, replace(after, running_slots=wrong), set())
+        with self.assertRaises(ValueError):
+            gate.inventory(replace(before, workers=(self.worker,)), {"old"})
+        with self.assertRaises(ValueError):
+            gate.inventory(replace(before, running_slots=good, candidate_slots=wrong), set())
+
     def setUp(self):
         self.worker = Worker("n-one", "epoch", "old", 123, "unit", 9, ("q",), ("task",), ())
-        self.before = Evidence("fixture", "config", "barrier", "link", (self.worker,))
+        slots = (("old", "/fixture/worker"),)
+        self.before = Evidence("fixture", "config", "barrier", "link", (self.worker,), ("old",), slots, slots)
         self.after = replace(self.before, link="next")
+
+    def test_empty_machine_cannot_drop_requested_generation(self):
+        empty = replace(self.before, workers=(), requested=("new",))
+        with self.assertRaisesRegex(ValueError, "generation"):
+            gate.inventory(empty, {"old"})
+
+    def test_check_both_manifests_before_forward_and_back(self):
+        empty = replace(self.before, workers=())
+        gate.inventory(empty, {"old"})
+        for field in ("running_slots", "candidate_slots"):
+            for bad in ((), (("old", "/other"),), empty.running_slots * 2):
+                with self.assertRaisesRegex(ValueError, "generation"):
+                    gate.inventory(replace(empty, **{field: bad}), {"old"})
 
     def test_advance(self):
         compare(self.before, replace(self.after, workers=(replace(self.worker, sequence=10),)), {"old"})

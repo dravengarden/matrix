@@ -11,6 +11,7 @@ import service
 
 class Owner(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(page, "worker_proof", return_value="fixture"))
         for mod, name in ((page, "remote"), (service, "remote"), (service, "asked")):
             self.enterContext(patch.object(mod, name, side_effect=AssertionError("unexpected host call")))
 
@@ -90,6 +91,6 @@ class Owner(unittest.TestCase):
         config = dict(page="/p",plugins=[],trash=True,agent_create=True,empty_trash=True,delete_permanently=True)
         for added in (["agent_create","delete_permanently","empty_trash"],[]):
             with patch.multiple(service,current=lambda:"n",live_config=lambda:config,manifest=lambda _:{"service":"s"},
-                                remote=lambda _:(1,"") if "test -e" in _ else (0,""),put=Mock()) as _, patch.object(page,"remember"), patch.object(page,"released",return_value={"kind":"service"}):
+                                remote=lambda _, stdin=None:(1,"") if "test -e" in _ else (0,""),put=Mock()) as _, patch.object(page,"remember"), patch.object(page,"released",return_value={"kind":"service"}):
                 service.back(dict(kind="service",old="o",new="n",before="rev",added=added))
                 self.assertEqual(service.put.call_args.args[0],{k:v for k,v in config.items() if k not in added or k=="delete_permanently"})

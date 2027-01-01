@@ -41,3 +41,9 @@ workers running.
 If verification fails, keep starts blocked. Restore the previous Machine
 package and its matching configuration together, then repeat the checks
 in step 4. If any worker has started, repeat steps 1–3 before rolling back.
+
+Before any change and again after reconnect, check the
+[worker registrations](install/machine-switch.md#worker-registrations).
+Introduce a new generation alongside the previous one before selecting it
+in service settings. Keep both available until rollback and existing workers
+no longer need the previous generation.
