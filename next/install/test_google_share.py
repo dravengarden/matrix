@@ -1,0 +1,75 @@
+"""Offline only. The signing package and real Machines are checked separately in a VM."""
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import google_share as share
+
+
+class Sharing(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.floor = self.root / 'floor'
+        self.floor.write_bytes(b'test')
+        x, y = ({'machine': name, 'network': name, 'exit': name} for name in ['near', 'far'])
+        limits = dict(sessions_at_once=2, turns_at_once=2, starts_per_hour=1000, sessions_kept=200)
+        google = dict(provider='antigravity', generation='worker', place=x, provider_account_id='same',
+                      policy=dict(places=[x], limits=limits), plugin=dict(limits=limits), cwd='here')
+        self.cfg = dict(
+            scope='primary', machines={'near': '', 'far': '', 'browser': ''},
+            account_vault='vault', floors={'near': {}},
+            account=dict(provider='codex', one_sign_in='primary', place=x, service_signer='signer'),
+            accounts=dict(main=google, other=dict(provider='codex', one_sign_in='primary',
+                                                   place=y, generation='worker', cwd='there')),
+            plugins=[dict(digest='old', effects=dict(start_worker='lookup', login='never_repeat'))],
+            provider_kinds={'old': 'antigravity'})
+
+    def change(self, alias='second', machines=('near', 'far')):
+        return share.switch(self.cfg, 'main', alias, machines, self.root, 'new', self.floor)
+
+    def test_one_account_and_budget(self):
+        before = copy.deepcopy(self.cfg)
+        cfg = self.change()
+        self.assertEqual(before, self.cfg)
+        self.assertEqual(cfg['shared_provider_machines'], ['near', 'far'])
+        self.assertEqual(cfg['provider_kinds'], {'old': 'antigravity', 'new': 'antigravity'})
+        a, b = (cfg['accounts'][name] for name in ('main', 'second'))
+        self.assertEqual(a['policy']['places'], [a['place'], b['place']])
+        self.assertEqual(a['one_sign_in'], 'main')
+        self.assertEqual(b, {**a, 'place': self.cfg['accounts']['other']['place'], 'cwd': 'there'})
+        self.assertEqual(a['policy']['limits'], before['accounts']['main']['policy']['limits'])
+        self.assertEqual(a['plugin'], before['accounts']['main']['plugin'])
+
+    def test_wrong_scope_or_route(self):
+        for alias in ['first', 'main', 'other', 'primary']:
+            with self.assertRaises(ValueError):
+                self.change(alias)
+        with self.assertRaises(ValueError):
+            self.change(machines=('near', 'browser'))
+        self.cfg['accounts']['main']['plugin']['places'] = [{'machine': 'third'}]
+        with self.assertRaises(ValueError):
+            self.change()
+
+    def test_only_the_signed_portable_method(self):
+        twin = dict(id='google-account', executor='test', required_bundle_keys=['oauth_token'])
+        auth = dict(schema_version=1, portable_schema='antigravity-auth-v1',
+                    projection_schema='antigravity-home-v1', refresh='compare_and_swap',
+                    methods=[twin, dict(twin, id='google-subscription', native_identity='account')])
+        def pin(data):
+            return share.sha(json.dumps(data, separators=(',', ':')).encode())
+        contract = dict(authentication=auth, compatibility=dict(auth_contract_fingerprint=pin(auth)))
+        self.assertEqual(share.portable(contract), pin(dict(auth, methods=[twin])))
+        twin['executor'] = 'other'
+        with self.assertRaisesRegex(ValueError, 'full fingerprint'):
+            share.portable(contract)
+        contract['compatibility']['auth_contract_fingerprint'] = pin(auth)
+        with self.assertRaisesRegex(ValueError, 'Google methods'):
+            share.portable(contract)
+
+
+if __name__ == '__main__':
+    unittest.main()
