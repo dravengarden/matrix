@@ -126,7 +126,7 @@ impl Joined {
                   DO UPDATE SET session=excluded.session,epoch=excluded.epoch,until_ms=excluded.until_ms WHERE until_ms<=?",
                   (machine,target,&s,plan.epoch,now.saturating_add(86400000),now))?==0{return Ok(false)}
                 tx.execute("INSERT INTO service_provider_updates VALUES(?,?,?,?,?,?,1)",(&s,plan.epoch,&op,&by,&plan.source,target))?;
-                self.begin_update(tx,&s,&state,&plan,&op,&by)?;
+                self.begin_update(tx,&s,&state,&plan,(&op,&by),true)?;
                 Ok(true)
             })?;
             if started {

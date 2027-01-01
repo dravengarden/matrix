@@ -362,7 +362,7 @@ mod tests {
             UploadPart { r#type digest name }
             SteerView { operation text state reason from_session }
             CallOrigin { call child }
-            Summary { split_place background watching review_model order automation automation_state
+            Summary { task passive broken updating split_place background watching review_model order automation automation_state
                 trash_root trash_kept trash_kept_reason trash_version trash_content
                 trash_waited_ms policy_revision memory_notice automatic agent update
                 login_scope handoff_version fork_account continued_from handoff_resumed
@@ -385,6 +385,7 @@ mod tests {
             ReviewSelection { task captured }
             CapturedSelection { path blob base commit }
             UpdatePlan { source target epoch current version scheduled }
+            Updating { source target automatic since }
             AgentRef { id revision }
             AutoPolicy { enabled revision }
             Watching { count oldest inputs }

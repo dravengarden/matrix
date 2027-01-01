@@ -671,6 +671,12 @@ export function decodeAutomationResult(raw: unknown): T_AutomationResult | Refus
   return { ...(v_proposed_plan === undefined ? {} : { proposed_plan: v_proposed_plan }), ...(v_proposed_digest === undefined ? {} : { proposed_digest: v_proposed_digest }), rows: v_rows, runs: v_runs, ...(v_plan === undefined ? {} : { plan: v_plan }), ...(v_token === undefined ? {} : { token: v_token }), ...(v_digest === undefined ? {} : { digest: v_digest }), fresh: v_fresh };
 }
 
+export type T_Broken = "interrupted" | "failed_start";
+
+export function decodeBroken(raw: unknown): T_Broken | Refusal {
+  return raw === "interrupted" || raw === "failed_start" ? raw : new Refusal("", "interrupted | failed_start", raw);
+}
+
 export type T_CallPurpose = "task" | "review";
 
 export function decodeCallPurpose(raw: unknown): T_CallPurpose | Refusal {
@@ -773,19 +779,4 @@ export type T_CallNotice = "none" | "owed" | "queued" | "dropped";
 
 export function decodeCallNotice(raw: unknown): T_CallNotice | Refusal {
   return raw === "none" || raw === "owed" || raw === "queued" || raw === "dropped" ? raw : new Refusal("", "none | owed | queued | dropped", raw);
-}
-
-export type T_CallOrigin = { readonly call: T_Id; readonly child: T_Id };
-
-export function decodeCallOrigin(raw: unknown): T_CallOrigin | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["call", "child"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
-  const v_call = decodeId(raw["call"]);
-  if (v_call instanceof Refusal) return v_call.at("call");
-  if (!Object.hasOwn(raw, "child")) return new Refusal("child", "required");
-  const v_child = decodeId(raw["child"]);
-  if (v_child instanceof Refusal) return v_child.at("child");
-  return { call: v_call, child: v_child };
 }

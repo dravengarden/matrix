@@ -60,6 +60,8 @@ impl Joined {
                         session: s.clone(),
                         operation: format!("reload/{op}"),
                     });
+                    // The wish leaves the ledger with this start.
+                    self.mark_update(&s)?;
                     match self.accept_with(caller, &request, None, None, None).await {
                         Ok(_) => continue,
                         Err(e) if matches!(e.to_string().as_str(), BUSY | CHANGED) => continue,

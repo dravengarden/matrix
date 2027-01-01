@@ -123,7 +123,7 @@ impl Joined {
                 ),
             )?;
             if immediate {
-                self.begin_update(tx, s, &state, &plan, &q.operation, &by)?;
+                self.begin_update(tx, s, &state, &plan, (&q.operation, &by), false)?;
             }
             Ok(())
         })
@@ -135,8 +135,8 @@ impl Joined {
         s: &str,
         state: &Value,
         plan: &UpdatePlan,
-        op: &str,
-        caller: &[u8],
+        (op, caller): (&str, &[u8]),
+        automatic: bool,
     ) -> Result<()> {
         let cursor = &state["cursor"];
         self.check_rest(tx, s, cursor)?;
@@ -149,6 +149,15 @@ impl Joined {
             (s, plan.epoch, op, caller),
         )?;
         tx.execute("INSERT INTO service_rest VALUES(?,?)", (s, plan.epoch))?;
+        self.runtime.lock().unwrap().updating.insert(
+            s.into(),
+            Updating {
+                source: plan.current.clone(),
+                target: plan.version.clone(),
+                automatic,
+                since: (self.now)(),
+            },
+        );
         Ok(())
     }
 
@@ -190,7 +199,7 @@ impl Joined {
                         || Self::check_revision(tx,&s,rev).is_err() || self.check_rest(tx,&s,&state["cursor"]).is_err(){
                         return Ok(false)
                     }
-                    self.begin_update(tx,&s,&state,&plan,&op,&by)?;
+                    self.begin_update(tx,&s,&state,&plan,(&op,&by),true)?;
                     tx.execute("UPDATE service_provider_updates SET started=1 WHERE session=?",[&s])?;
                 }else{
                     if started && tx.execute("DELETE FROM service_reloads WHERE session=? AND operation=?",(&s,&op))?==1{
