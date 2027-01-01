@@ -34,6 +34,8 @@ pub use cowboy::{
 
 pub mod actor_runtime;
 pub mod agent_api;
+#[cfg(test)]
+mod cardea_fixture;
 pub mod deploy_activator;
 pub mod home_admission;
 pub mod pack_operations;

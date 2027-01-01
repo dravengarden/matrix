@@ -83,7 +83,7 @@ fn gateway(door: &Door) -> String {
     let session = &door.binding.launch.session_id;
     let mut text = String::from(HELP);
     if images::available(door) {
-        text.push_str("\nNative images: calls.start {capability: image.generate, instruction, provider: codex, notify?}. Only calls.result(call_id) delivers the verified image files. Check the same operation after an uncertain reply.\n");
+        text.push_str(images::HELP);
     }
     if root.settings_agents {
         if let Ok(Some(provider)) = root.preferred_target(session) {

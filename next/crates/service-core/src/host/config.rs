@@ -133,6 +133,10 @@ pub struct Config {
     /// Signed Codex generations verified for the native image profile. Empty disables it.
     #[serde(default)]
     pub(super) image_generations: BTreeSet<String>,
+    /// A Codex session may also draw on its own account. As in the old system
+    /// only other agents may ask Codex for pictures until a person allows it.
+    #[serde(default)]
+    pub(super) image_own_account: bool,
     /// A session may publish widgets in its own conversation.
     #[serde(default)]
     pub(super) agent_widgets: bool,

@@ -1695,7 +1695,7 @@ mod tests {
                 match body["case"].as_str().unwrap() {
                     "ok" => (axum::http::StatusCode::OK, [("content-type", "application/json")], "{\"ok\":true}".to_string()).into_response(),
                     "duplicate" => (axum::http::StatusCode::OK, [("content-type", "application/json")], "{\"ok\":true,\"ok\":false}".to_string()).into_response(),
-                    "large" => (axum::http::StatusCode::OK, [("content-type", "application/json")], "x".repeat(cardea_core::authorization::MAX_DOCUMENT_BYTES+1)).into_response(),
+                    "large" => (axum::http::StatusCode::OK, [("content-type", "application/json")], "x".repeat(cardea_legacy::authorization::MAX_DOCUMENT_BYTES+1)).into_response(),
                     "redirect" => (axum::http::StatusCode::TEMPORARY_REDIRECT, [("location", "/leak")]).into_response(),
                     "unauthorized" => axum::http::StatusCode::UNAUTHORIZED.into_response(),
                     _ => unreachable!(),

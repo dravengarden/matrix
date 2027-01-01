@@ -1,1 +1,8 @@
-null
+{
+  "pin": "95d9ccf1c847142c5616447b022423c16c12ae63",
+  "files": {
+    "Cargo.toml": "3808983b7acf0cca8e025f0821ee2f022a288d0878f90b2366802fd6ef73a8d0",
+    "Cargo.lock": "812c846b7672e766e69ef0e8ae79771294e73c653d3624de33f16a6504a5f989"
+  },
+  "change": "Add the Cardea v1 client crates to the Controller beside the retained v4 SDK (dependencies only, no wire or SDK change)"
+}

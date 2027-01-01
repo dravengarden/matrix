@@ -679,9 +679,25 @@ name = "cardea-authorization"
 version = "0.1.0"
 source = "git+ssh://git@github.com/dravengarden/cardea.git?rev=bb74850ac54ff0b2ee7fb2108ecdcf7fac655302#bb74850ac54ff0b2ee7fb2108ecdcf7fac655302"
 dependencies = [
- "cardea-core",
+ "cardea-core 0.1.0 (git+ssh://git@github.com/dravengarden/cardea.git?rev=bb74850ac54ff0b2ee7fb2108ecdcf7fac655302)",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "cardea-core"
+version = "0.1.0"
+source = "git+ssh://git@github.com/dravengarden/cardea.git?rev=a7547dc9deac562f86356a5810b070441c148367#a7547dc9deac562f86356a5810b070441c148367"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek 3.0.0",
+ "ml-dsa",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "subtle",
+ "unicode-normalization",
+ "url",
 ]
 
 [[package]]
@@ -703,11 +719,11 @@ dependencies = [
 [[package]]
 name = "cardea-oidc-client"
 version = "0.1.0"
-source = "git+ssh://git@github.com/dravengarden/cardea.git?rev=bb74850ac54ff0b2ee7fb2108ecdcf7fac655302#bb74850ac54ff0b2ee7fb2108ecdcf7fac655302"
+source = "git+ssh://git@github.com/dravengarden/cardea.git?rev=a7547dc9deac562f86356a5810b070441c148367#a7547dc9deac562f86356a5810b070441c148367"
 dependencies = [
  "base64 0.22.1",
- "cardea-core",
- "ed25519-dalek 3.0.0",
+ "cardea-core 0.1.0 (git+ssh://git@github.com/dravengarden/cardea.git?rev=a7547dc9deac562f86356a5810b070441c148367)",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -948,7 +964,8 @@ dependencies = [
  "blitz-security",
  "blitz-skills",
  "cardea-authorization",
- "cardea-core",
+ "cardea-core 0.1.0 (git+ssh://git@github.com/dravengarden/cardea.git?rev=a7547dc9deac562f86356a5810b070441c148367)",
+ "cardea-core 0.1.0 (git+ssh://git@github.com/dravengarden/cardea.git?rev=bb74850ac54ff0b2ee7fb2108ecdcf7fac655302)",
  "cardea-oidc-client",
  "chrono",
  "clap",
@@ -2724,7 +2741,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
- "cardea-core",
+ "cardea-core 0.1.0 (git+ssh://git@github.com/dravengarden/cardea.git?rev=bb74850ac54ff0b2ee7fb2108ecdcf7fac655302)",
  "chrono",
  "clap",
  "cowboy",
@@ -2960,7 +2977,8 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "cardea-authorization",
- "cardea-core",
+ "cardea-core 0.1.0 (git+ssh://git@github.com/dravengarden/cardea.git?rev=a7547dc9deac562f86356a5810b070441c148367)",
+ "cardea-core 0.1.0 (git+ssh://git@github.com/dravengarden/cardea.git?rev=bb74850ac54ff0b2ee7fb2108ecdcf7fac655302)",
  "chrono",
  "cowboy",
  "ed25519-dalek 2.2.0",
@@ -3072,7 +3090,8 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "cardea-authorization",
- "cardea-core",
+ "cardea-core 0.1.0 (git+ssh://git@github.com/dravengarden/cardea.git?rev=a7547dc9deac562f86356a5810b070441c148367)",
+ "cardea-core 0.1.0 (git+ssh://git@github.com/dravengarden/cardea.git?rev=bb74850ac54ff0b2ee7fb2108ecdcf7fac655302)",
  "chrono",
  "cowboy",
  "cowboy-plugin-sdk",
@@ -3138,7 +3157,7 @@ dependencies = [
  "argon2",
  "axum",
  "base64 0.22.1",
- "cardea-core",
+ "cardea-core 0.1.0 (git+ssh://git@github.com/dravengarden/cardea.git?rev=bb74850ac54ff0b2ee7fb2108ecdcf7fac655302)",
  "chacha20poly1305",
  "chrono",
  "clap",

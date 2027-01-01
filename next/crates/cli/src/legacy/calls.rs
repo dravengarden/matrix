@@ -204,7 +204,7 @@ fn request(r: &Value, provider: &str, preset: Option<String>, notify: bool) -> O
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         || !matches!(
             r["purpose"].as_str(),
-            Some("analysis" | "review" | "design_review" | "image_generate")
+            Some("analysis" | "review" | "design_review" | "image_generate" | "image_edit")
         )
         || r["instruction"].as_str()?.trim().is_empty()
         || r["access"] != "read-only"
@@ -216,18 +216,17 @@ fn request(r: &Value, provider: &str, preset: Option<String>, notify: bool) -> O
     {
         return None;
     }
-    if r["purpose"] == "image_generate" {
-        if child.is_some()
-            || preset.is_some()
+    if matches!(r["purpose"].as_str(), Some("image_generate" | "image_edit")) {
+        if preset.is_some()
             || !matches!(provider, "auto" | "codex")
-            || !only(c, "scope")
+            || !only(c, "scope files")
             || (!labels.is_null() && !only(labels, "title notify"))
         {
             return None;
         }
         return Some(
-            json!({"provider":provider,"purpose":"image_generate","instruction":r["instruction"],
-            "title":labels["title"],"notify":notify || labels["notify"]=="parent"}),
+            json!({"provider":provider,"purpose":r["purpose"],"instruction":r["instruction"],
+            "files":c["files"],"child_session_id":child,"title":labels["title"],"notify":notify || labels["notify"]=="parent"}),
         );
     }
     Some(
@@ -370,6 +369,13 @@ fn image_request_does_not_drop_context_or_change_profile() {
         request(&r, "codex", None, false).unwrap()["purpose"],
         "image_generate"
     );
+    r["purpose"] = json!("image_edit");
     r["context"]["files"] = json!(["input.png"]);
+    r["conversation"] = json!({"mode":"continue","child_session_id":"child"});
+    let edit = request(&r, "codex", None, false).unwrap();
+    assert_eq!(edit["purpose"], "image_edit");
+    assert_eq!(edit["files"], json!(["input.png"]));
+    assert_eq!(edit["child_session_id"], "child");
+    r["context"]["root"] = json!("/other");
     assert!(request(&r, "codex", None, false).is_none());
 }

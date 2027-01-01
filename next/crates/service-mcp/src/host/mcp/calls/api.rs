@@ -98,7 +98,7 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
     if mode == Mode::List && action != "calls.list" {
         return no("calls_list_only");
     }
-    if action == "calls.capabilities" && args["capability"] == "image.generate" {
+    if action == "calls.capabilities" && images::requested(&args) {
         return images::capability(&door, &args);
     }
     let parent = &door.binding.launch.session_id;

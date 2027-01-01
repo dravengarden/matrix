@@ -17,9 +17,10 @@ use cardea_core::{
     kernel_v4::hybrid::{
         PublicKey, SEED_LEN, SigningKey as HybridSigningKey, SigningSet, sign_jws, verify_jws,
     },
+    kernel_v4::machine,
     review_v4::{
         ConsumerClaims, ConsumerV2, DecisionV2, PresentationMode, PurposeV2, ReceiptBody,
-        ReceiptGrant, ReceiptV5, VerdictV4, digest_v4,
+        ReceiptClaims, ReceiptGrant, VerdictV4, digest_v4,
     },
 };
 use serde_json::{Value, json};
@@ -32,7 +33,11 @@ fn key(tag: u8) -> HybridSigningKey {
     }))
 }
 
-fn issue(profile: &Profile) -> (CardeaApprovalProof, Value) {
+fn ed_key(tag: u8) -> machine::SigningKey {
+    machine::SigningKey::from_seed(&[tag; 32])
+}
+
+fn issue<const V1: bool>(profile: &Profile) -> (CardeaApprovalProof, Value) {
     let pins = profile.receipt_profile("policy-1");
     let intent_id = B64.encode([9; 16]);
     let canonical = pins
@@ -41,7 +46,9 @@ fn issue(profile: &Profile) -> (CardeaApprovalProof, Value) {
     let action = profile
         .deploy_activate_action(canonical.as_bytes())
         .unwrap();
-    assert_eq!(action.binding(), digest_v4(canonical.as_bytes()));
+    if !V1 {
+        assert_eq!(action.binding(), digest_v4(canonical.as_bytes()));
+    }
     let approved = action.action_v2().as_approved();
     let now = chrono::Utc::now().timestamp();
     let decision = DecisionV2 {
@@ -86,13 +93,17 @@ fn issue(profile: &Profile) -> (CardeaApprovalProof, Value) {
         resource: None,
         approved,
     };
-    let receipt = ReceiptV5::issue(&decision, &grant, body).unwrap();
-    let token = sign_jws(
-        &key(4),
-        SigningSet::Receipt.typ(),
-        &receipt.canonical().unwrap(),
-        &[5; 32],
-    );
+    let receipt = ReceiptClaims::<V1>::issue(&decision, &grant, body).unwrap();
+    let token = if V1 {
+        ed_key(4).sign_jws(SigningSet::Receipt.typ(), &receipt.canonical().unwrap())
+    } else {
+        sign_jws(
+            &key(4),
+            SigningSet::Receipt.typ(),
+            &receipt.canonical().unwrap(),
+            &[5; 32],
+        )
+    };
     let reply = json!({
         "phase":"consumed", "consumed":true, "revision":7,
         "intent_id":intent_id, "receipt_jti":receipt.jti,
@@ -120,6 +131,8 @@ enum Reply {
 }
 
 struct Worker {
+    v1: bool,
+    jwks_attempts: usize,
     replies: VecDeque<Reply>,
     committed: Option<Value>,
     proofs: HashSet<String>,
@@ -127,6 +140,23 @@ struct Worker {
 }
 
 impl Worker {
+    fn jwks(&mut self, path: &str) -> (StatusCode, Json<Value>) {
+        let tag = match path {
+            "/v1/jwks/access" => 3,
+            "/v1/jwks/receipt" => {
+                self.jwks_attempts += 1;
+                if self.jwks_attempts == 1 {
+                    return (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null));
+                }
+                4
+            }
+            "/v1/jwks/lease" => 5,
+            _ => panic!("unexpected JWKS path"),
+        };
+        let jwk = machine::PublicJwk::new(&ed_key(tag).public_key()).unwrap();
+        (StatusCode::OK, Json(json!({"keys":[jwk]})))
+    }
+
     fn respond(
         &mut self,
         uri: Uri,
@@ -140,7 +170,11 @@ impl Worker {
         } else {
             "consume"
         };
-        assert_eq!(path, format!("/v4/actions/{}/{step}", B64.encode([3; 32])));
+        let version = if self.v1 { "v1" } else { "v4" };
+        assert_eq!(
+            path,
+            format!("/{version}/actions/{}/{step}", B64.encode([3; 32]))
+        );
         assert_eq!(headers["content-type"], "application/json");
         let mut expected =
             json!({"intent_id":reply["intent_id"], "receipt_jti":reply["receipt_jti"]});
@@ -150,13 +184,15 @@ impl Worker {
         }
         expected.sort_all_objects();
         assert_eq!(&body[..], expected.to_string().as_bytes());
-        let key = key(1);
-        let public = PublicKey::from_bytes(key.alg(), key.public_key()).unwrap();
-        let payload = verify_jws(
-            headers["cardea-assertion"].to_str().unwrap(),
-            "cardea-assertion+jwt",
-            &[public],
-        )
+        let assertion = headers["cardea-assertion"].to_str().unwrap();
+        let typ = "cardea-assertion+jwt";
+        let payload = if self.v1 {
+            machine::verify_jws(assertion, typ, &[ed_key(1).public_key()])
+        } else {
+            let key = key(1);
+            let public = PublicKey::from_bytes(key.alg(), key.public_key()).unwrap();
+            verify_jws(assertion, typ, &[public])
+        }
         .unwrap();
         let claims: Value = serde_json::from_slice(&payload).unwrap();
         let jti = claims["jti"].as_str().unwrap();
@@ -213,29 +249,44 @@ struct Fixture {
 
 impl Fixture {
     async fn new(replies: impl IntoIterator<Item = Reply>) -> Self {
+        Self::with_interface::<false>(replies).await
+    }
+
+    async fn with_interface<const V1: bool>(replies: impl IntoIterator<Item = Reply>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let provider =
-            cardea_v4_loopback_provider(dir.path(), listener.local_addr().unwrap().port());
+        let port = listener.local_addr().unwrap().port();
+        let provider = if V1 {
+            crate::cardea_fixture::v1_provider(dir.path(), port)
+        } else {
+            cardea_v4_loopback_provider(dir.path(), port)
+        };
         let db = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
             .await
             .unwrap();
         db.migrate().await.unwrap();
-        let (proof, reply) = issue(provider.v4().unwrap());
+        let (proof, reply) = issue::<V1>(provider.v4().unwrap());
         let worker = Arc::new(Mutex::new(Worker {
+            v1: V1,
+            jwks_attempts: 0,
             replies: replies.into_iter().collect(),
             committed: None,
             proofs: HashSet::new(),
             calls: vec![],
         }));
         let shared = worker.clone();
+        let keys = worker.clone();
         let app = Router::new().route(
             "/{*path}",
             post(
                 move |uri: Uri, headers: HeaderMap, body: Bytes| async move {
                     shared.lock().unwrap().respond(uri, headers, body, &reply)
                 },
-            ),
+            )
+            .get(move |uri: Uri| async move {
+                assert!(V1);
+                keys.lock().unwrap().jwks(uri.path())
+            }),
         );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self {
@@ -383,4 +434,19 @@ async fn normal_and_recovery_work_with_listener_stopped() {
         pool.shutdown().await.unwrap();
     }
     assert!(f.worker.lock().unwrap().calls.is_empty());
+}
+
+#[tokio::test]
+async fn cardea_v1_jwks_failure_before_fence_allows_one_consume_after_reopen() {
+    let f = Fixture::with_interface::<true>([Reply::Ok]).await;
+    assert_eq!(f.activate().await, Err(Error::PersistenceFailed));
+    assert!(snapshot(&f.path)["consumed"].as_array().unwrap().is_empty());
+    assert!(f.worker.lock().unwrap().calls.is_empty());
+    assert_eq!(f.activate().await, Ok(Outcome::CardeaApproved));
+    assert_eq!(f.activate().await, Err(Error::ReceiptReplayed));
+    assert_eq!(f.worker.lock().unwrap().jwks_attempts, 2);
+    assert_eq!(f.worker.lock().unwrap().calls, ["consume"]);
+    f.pool.shutdown().await.unwrap();
+    f.server.abort();
+    let _ = f.server.await;
 }

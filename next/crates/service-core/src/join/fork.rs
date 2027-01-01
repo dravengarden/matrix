@@ -92,6 +92,19 @@ fn copy_options(tx: &Transaction<'_>, q: &Fork, table: &str) -> Result<()> {
     Ok(())
 }
 
+/// A linked copy runs what its source runs. The creation filled in the default
+/// of the service where the person chose nothing, and that one gives way.
+fn inherit_options(tx: &Transaction<'_>, q: &Fork, t: &ForkTarget) -> Result<()> {
+    if t.model.is_none() {
+        tx.execute(
+            "DELETE FROM service_options WHERE session=?1 AND (name='model' OR (name='thought_level' AND ?3))
+             AND EXISTS(SELECT 1 FROM service_options WHERE session=?2 AND name='model')",
+            (&q.session, &q.source, t.effort.is_none()),
+        )?;
+    }
+    copy_options(tx, q, "service_options")
+}
+
 impl Joined {
     fn intent(caller: &Principal, q: &Fork) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&("fork", caller, q))?)
@@ -302,7 +315,7 @@ impl Joined {
                 && source.provider == reg.provider
                 && profiles::allows_override(tx, &q.session)?
             {
-                copy_options(tx, q, "service_options")?;
+                inherit_options(tx, q, t)?;
             }
             return Ok(());
         }
@@ -464,4 +477,63 @@ fn a_copy_is_marked_once() {
     assert_eq!(marked("Work"), "Work (fork)");
     assert_eq!(marked("Work (fork)"), "Work (fork)");
     assert!(marked(&"x".repeat(160)).chars().count() <= 160);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_linked_copy_keeps_the_model_of_its_source_unless_one_was_chosen() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        options::install(&tx)?;
+        let all = [("model", "helium"), ("thought_level", "low")];
+        for (name, source, asked, expected) in [
+            ("whole", &all[..], json!({}), ["helium", "low"]),
+            (
+                "model",
+                &all,
+                json!({"model":"opus","effort":"high"}),
+                ["opus", "high"],
+            ),
+            ("effort", &all, json!({"effort":"high"}), ["helium", "high"]),
+            // The source reports no effort, so the copy asks for none.
+            ("plain", &all[..1], json!({}), ["helium", ""]),
+            ("old", &[], json!({}), ["gemini-4-neon", "high"]),
+        ] {
+            for (key, value) in source {
+                tx.execute(
+                    "INSERT INTO service_options(session,name,desired,revision) VALUES(?,?,?,1)",
+                    (format!("n-s-{name}"), key, json!(value).to_string()),
+                )?;
+            }
+            let copy = format!("n-{name}");
+            let q: Fork = serde_json::from_value(
+                json!({"tag":"fork","operation":name,"session":copy,"source":format!("n-s-{name}"),"target":asked}),
+            )?;
+            let t = q.target.as_ref().context("target")?;
+            let mut map = serde_json::Map::new();
+            for (key, value) in [("model", &t.model), ("thought_level", &t.effort)] {
+                if let Some(value) = value {
+                    map.insert(key.into(), json!(value));
+                }
+            }
+            models::complete(&mut map, None);
+            options::create(&tx, &copy, &map)?;
+            inherit_options(&tx, &q, t)?;
+            let get = |key: &str| -> Result<String> {
+                let text: Option<String> = tx
+                    .query_row(
+                        "SELECT desired FROM service_options WHERE session=? AND name=?",
+                        (&copy, key),
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                Ok(text.map_or(Ok(String::new()), |t| serde_json::from_str(&t))?)
+            };
+            assert_eq!([get("model")?, get("thought_level")?], expected, "{name}");
+        }
+        Ok(())
+    }
 }

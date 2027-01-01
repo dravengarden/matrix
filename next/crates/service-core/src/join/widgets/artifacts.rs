@@ -125,6 +125,17 @@ fn event_image(tx: &Transaction<'_>, s: &str, seq: u64, index: usize) -> Result<
     }
     Ok(None)
 }
+fn drawn(tx: &Transaction<'_>, caller: &str, name: &str) -> Result<Option<Vec<u8>>> {
+    Ok(tx
+        .query_row(
+            "SELECT body FROM session_images WHERE name=? AND session IN (
+             SELECT child FROM agent_calls JOIN agent_image_rounds USING(call)
+             WHERE caller=? AND artifacts IS NOT NULL) LIMIT 1",
+            (name, caller),
+            |r| r.get(0),
+        )
+        .optional()?)
+}
 fn refusal(path: &str, message: &str) -> Option<Value> {
     Some(
         json!({"schema":1,"state":"error","error":{"code":"invalid_widget","path":path,"message":message}}),
@@ -141,7 +152,18 @@ pub(super) fn resolve(tx: &Transaction<'_>, s: &str, doc: &mut Value) -> Result<
             Some("artifact") => {
                 let name = rules::artifact_name(source["url"].as_str().unwrap_or_default())
                     .unwrap_or_default();
-                if !tx.query_row("SELECT EXISTS(SELECT 1 FROM session_images WHERE session=? AND name=? AND position>?)",(s,name,floor),|r|r.get::<_,bool>(0))?{return Ok(refusal(&format!("{}.url",i.path),"no such artifact"))}
+                if !tx.query_row("SELECT EXISTS(SELECT 1 FROM session_images WHERE session=? AND name=? AND position>?)",(s,name,floor),|r|r.get::<_,bool>(0))? {
+                    // A picture that an image call drew for this session. Keep
+                    // an own copy, so it outlives the session that drew it.
+                    let Some(bytes) = drawn(tx, s, name)? else {
+                        return Ok(refusal(&format!("{}.url", i.path), "no such artifact"));
+                    };
+                    images.entry(name.to_owned()).or_insert(Image {
+                        name: name.to_owned(),
+                        media: "image/png".into(),
+                        bytes,
+                    });
+                }
             }
             Some("event") => {
                 let seq = source["seq"].as_u64().unwrap_or_default();
