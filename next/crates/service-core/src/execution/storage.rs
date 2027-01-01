@@ -15,6 +15,23 @@ CREATE TABLE IF NOT EXISTS execution_operations(
  PRIMARY KEY(session,operation));
 CREATE TABLE IF NOT EXISTS execution_routes(session TEXT PRIMARY KEY, target BLOB NOT NULL, request TEXT NOT NULL, reason BLOB);";
 
+/// Not an operation ID. It stands beside the commands because a release
+/// without it refuses to go back to a file with rows in a table it lacks.
+pub(super) const REVIEWED: &str = "reviewed effect";
+
+/// A person ends this worker knowing its effect `n`. The workers after it
+/// report the same effect, which then holds nothing any more.
+pub(crate) fn review(tx: &rusqlite::Transaction<'_>, s: &str, worker: &str, n: u64) -> Result<()> {
+    if reserved_in(tx, s)? {
+        tx.execute(
+            "INSERT INTO execution_operations(session,epoch,operation,body) VALUES(?,?,?,?)
+             ON CONFLICT(session,operation) DO UPDATE SET epoch=excluded.epoch,body=excluded.body",
+            params![s, worker, REVIEWED, serde_json::to_vec(&n)?],
+        )?;
+    }
+    Ok(())
+}
+
 impl Relay {
     pub(super) fn reserve(&self) -> Result<()> {
         self.db.write_with(|tx| {
@@ -39,6 +56,14 @@ impl Relay {
                 params![self.session, operation],
             )?;
             Ok(())
+        })
+    }
+    /// Whether a command of this session was answered, or reviewed by a person.
+    pub(super) fn settled(&self, operation: &str) -> Result<bool> {
+        self.db.read_with(|tx| {
+            Ok(!tx
+                .prepare("SELECT 1 FROM execution_pending WHERE session=? AND operation=?")?
+                .exists(params![self.session, operation])?)
         })
     }
     pub(super) fn completed(&mut self, operation: &str) -> Result<()> {

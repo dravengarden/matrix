@@ -243,6 +243,7 @@ impl Joined {
                     "End changed"
                 );
                 record(tx)?;
+                crate::execution::review(tx, s, &v.end_epoch(), n)?;
                 let mut granted = v.clone();
                 granted.drain_ack = Some((id, n));
                 machine::save(tx, Some(&v), &granted)
@@ -314,6 +315,7 @@ impl Joined {
                     (s, v.binding.epoch, worker, &q.attempt_id, &id, v.exited),
                 )?==1, "worker not resolved");
                 if personal && let Some(n)=v.uncertain_sequence {
+                    crate::execution::review(tx, s, &v.end_epoch(), n)?;
                     let mut granted=v.clone();
                     granted.drain_ack=Some((id.clone(),n));
                     machine::save(tx,Some(v),&granted)?;

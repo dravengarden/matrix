@@ -128,7 +128,11 @@ pub fn command(
             }
             n
         } else {
-            0
+            // The worker itself still has what was acknowledged before.
+            ledger
+                .execution()
+                .and_then(|r| r.reviewed(&session_id, &worker_epoch))
+                .unwrap_or(0)
         };
         match &req.action {
             Action::Hibernate
@@ -167,7 +171,7 @@ pub fn command(
                     trace: ledger.prompt_trace(&stream.binding, &req.attempt.attempt_id),
                     echo_artifacts: false,
                     observe_subagents: ledger.observe_subagents(&stream.binding),
-                    acknowledged_uncertain_sequence: None,
+                    acknowledged_uncertain_sequence: (acknowledged > 0).then_some(acknowledged),
                 }
             }
             Action::Hibernate

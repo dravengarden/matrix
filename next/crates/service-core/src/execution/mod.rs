@@ -14,7 +14,7 @@ use std::{
 };
 
 mod storage;
-pub(crate) use storage::SCHEMA;
+pub(crate) use storage::{SCHEMA, review};
 #[cfg(test)]
 mod tests;
 
@@ -293,7 +293,11 @@ impl Relay {
             answer(lines, from, reply);
             return Ok(());
         }
-        let refusal = if self.state != State::Running || !self.online(lines) {
+        let refusal = if self.state == State::Held(Reason::Lost) {
+            // It never comes back. The worker would repeat the request for
+            // minutes otherwise, and its turn could not end before that.
+            Refusal::EnvironmentLost
+        } else if self.state != State::Running || !self.online(lines) {
             if self.state == State::Running {
                 self.hold(lines, Reason::CodeOffline)?;
             }
@@ -388,6 +392,21 @@ impl Relay {
             (Kind::Close, _) => self.hold(lines, Reason::UnconfirmedClose)?,
             (Kind::Call(mut reply, expected), response) => {
                 let valid = expected.accepts(&response, &reply.scope);
+                // A repeat can arrive just after its answer left. The code
+                // Machine forgets some finished commands at once and finds
+                // nothing then. That is no new doubt, and a pause here would
+                // give up every other call under way.
+                let settled = matches!(
+                    response,
+                    Response::Call {
+                        response: p::Response::Operation {
+                            outcome: p::Outcome::Missing
+                        }
+                    }
+                ) && match &pending.operation {
+                    Some(op) => self.settled(op)?,
+                    None => false,
+                };
                 if let Some(op) = pending.operation
                     && matches!(
                         response,
@@ -406,7 +425,7 @@ impl Relay {
                 }
                 if lost {
                     self.hold(lines, Reason::Lost)?;
-                } else if !valid {
+                } else if !valid && !settled {
                     self.hold(lines, Reason::UnknownCall)?;
                 }
             }

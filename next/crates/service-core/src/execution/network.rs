@@ -105,7 +105,7 @@ struct Table {
     sessions: HashMap<String, Entry>,
 }
 pub(crate) struct Network {
-    db: Journal,
+    pub(super) db: Journal,
     /// Never empty.
     targets: Vec<Target>,
     /// The only target is a code Machine that runs no worker at all.
@@ -697,6 +697,23 @@ impl Execution for Network {
         }
         write();
         Ok(())
+    }
+    fn reviewed(&self, s: &str, worker: &str) -> Option<u64> {
+        use rusqlite::OptionalExtension;
+        // Unreadable means that nobody looked.
+        self.db
+            .read_with(|tx| {
+                Ok(tx
+                    .query_row(
+                        "SELECT body FROM execution_operations WHERE session=? AND operation=? AND epoch<>?",
+                        [s, storage::REVIEWED, worker],
+                        |r| r.get::<_, Vec<u8>>(0),
+                    )
+                    .optional()?)
+            })
+            .ok()
+            .flatten()
+            .and_then(|n| serde_json::from_slice(&n).ok())
     }
     fn allowed(&self, s: &str, start: bool) -> bool {
         self.lock().is_ok_and(|t| t.allowed(s, start))

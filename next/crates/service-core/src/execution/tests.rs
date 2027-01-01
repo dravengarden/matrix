@@ -364,6 +364,28 @@ fn same_transport_retry_and_missing_result() {
 }
 
 #[test]
+fn a_repeat_after_the_answer_leaves_other_calls_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut r, mut pair) = running(&dir);
+    r.request(&mut pair, &line("worker"), request()).unwrap();
+    let done = result(p::Outcome::Completed { reply: json!({}) });
+    pair.complete(&mut r, done);
+    let mut other = request();
+    other.request_id = "other".into();
+    if let Command::Invoke { invocation, .. } = &mut other.command {
+        invocation.operation_id = "other".into();
+    }
+    r.request(&mut pair, &line("worker"), other).unwrap();
+    // The worker sent this before it had the answer.
+    r.request(&mut pair, &line("worker"), request()).unwrap();
+    pair.complete(&mut r, result(p::Outcome::Missing));
+    assert!(pair.replies[1].response == result(p::Outcome::Unknown));
+    assert_eq!(r.state(), State::Running);
+    assert_eq!(r.pending.len(), 1);
+    assert_eq!(pair.replies.len(), 2);
+}
+
+#[test]
 fn unsupported_request_receives_a_refusal() {
     let text = Frame::Runtime {
         frame: Runtime::ExecutionRequest {
@@ -1041,6 +1063,48 @@ fn lost_workspace_has_a_distinct_person_action() {
     assert!(drain(&n, "code").is_empty());
 }
 
+#[test]
+fn a_lost_workspace_is_a_final_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut r, mut pair) = running(&dir);
+    r.request(&mut pair, &line("worker"), request()).unwrap();
+    pair.complete(
+        &mut r,
+        Response::Refused {
+            reason: Refusal::EnvironmentLost,
+        },
+    );
+    assert_eq!(r.state(), State::Held(Reason::Lost));
+    let mut next = request();
+    next.request_id = "next".into();
+    r.request(&mut pair, &line("worker"), next).unwrap();
+    assert!(matches!(
+        pair.replies.last().unwrap().response,
+        Response::Refused {
+            reason: Refusal::EnvironmentLost
+        }
+    ));
+    assert_eq!(pair.effects, 1);
+}
+
+#[test]
+fn an_acknowledged_effect_holds_only_its_own_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let (n, _, _rx) = online_pair(&dir);
+    assert!(!p::valid_operation_id(storage::REVIEWED));
+    assert_eq!(n.reviewed("n-test", "later"), None);
+    n.db.write_with(|tx| review(tx, "n-test", "first", 4))
+        .unwrap();
+    assert_eq!(n.reviewed("n-test", "first"), None);
+    assert_eq!(n.reviewed("n-test", "later"), Some(4));
+    n.db.write_with(|tx| review(tx, "n-test", "later", u64::MAX))
+        .unwrap();
+    assert_eq!(n.reviewed("n-test", "third"), Some(u64::MAX));
+    n.db.write_with(|tx| review(tx, "n-local", "first", 4))
+        .unwrap();
+    assert_eq!(n.reviewed("n-local", "later"), None);
+}
+
 fn send_tool(n: &Network, command: Command) {
     n.accept(
         &line("worker"),
@@ -1097,7 +1161,7 @@ fn missing_after_review_does_not_trap_the_worker() {
         }
     ));
     assert!(n.ticket("n-test").unwrap().is_none());
-    proof(&n, 1, Scope::from_binding(&binding()));
+    // Nothing new is in doubt, so the binding needs no second check either.
     assert!(n.allowed("n-test", false));
 }
 
