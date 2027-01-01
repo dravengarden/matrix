@@ -1096,23 +1096,11 @@ dependencies:
         raise SystemExit("dependency audit requires a non-empty workspace")
     subprocess.run(["cargo", "machete", "--with-metadata", *paths], check=True)
     PY
-<<<<<<< 340de55b9fdcd749b8f7bb72a018a2eb53950399
     (cd plugins/zed/adapter; audit; cargo machete --with-metadata)
     (cd plugins/claude-code/relay; audit; cargo machete --with-metadata)
     (cd plugins/antigravity/relay; audit; cargo machete --with-metadata)
     (cd components/session-rules; audit; cargo machete --with-metadata)
-||||||| 8b1450834e08341eaef78dc6744030cd0228192b
-    (cd plugins/zed/adapter && cargo deny check && cargo machete --with-metadata)
-    (cd plugins/claude-code/relay && cargo deny check && cargo machete --with-metadata)
-    (cd plugins/antigravity/relay && cargo deny check && cargo machete --with-metadata)
-    (cd components/session-rules && cargo deny check && cargo machete --with-metadata)
-=======
-    (cd plugins/zed/adapter && cargo deny check && cargo machete --with-metadata)
-    (cd plugins/claude-code/relay && cargo deny check && cargo machete --with-metadata)
-    (cd plugins/antigravity/relay && cargo deny check && cargo machete --with-metadata)
-    (cd components/session-rules && cargo deny check && cargo machete --with-metadata)
-    (cd components/config && cargo deny check && cargo machete --with-metadata)
->>>>>>> 1643b45d4769dd1f4c538a08b309cfc631844475
+    (cd components/config; audit; cargo machete --with-metadata)
 
 typecheck:
     cd web && bun run typecheck
