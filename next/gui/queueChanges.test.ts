@@ -1,7 +1,8 @@
 import { kept } from "./queueFixtures.ts";
 import { matcher, readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
-import { record } from "../crates/service/contract.generated.ts";
+import { decodeEntry, record, Refusal } from "../crates/service/contract.generated.ts";
+import { waitingReason } from "./lineShared.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
@@ -543,4 +544,19 @@ test("a late cancellation reports admission without claiming the worker ran", as
   const service = new Service(async () => new Response(reason, { status: 409 }));
   const request = { session, operation: "cancel", draft: { id: "due", revision: 1 } };
   expect(await service.timeDraft(request)).toEqual({ tag: "refused", reason });
+});
+test("a notice that somebody took out of the queue leaves nothing behind",()=>{
+  const call='Call c-1 (Look) ended: finished. Read it with calls.result.';
+  const watch="[Matrix] Session n-b (Build) finished the turn for your message agent-1: EndTurn.";
+  const said=(id:string,text:string,reason:string,more={})=>{
+    const entry=decodeEntry({...waiting(id,{text,...more}),state:{tag:"kept",reason}});
+    if(entry instanceof Refusal)throw new Error(entry.field);
+    return waitingReason(entry);
+  };
+  for(const reason of ["Removed from the queue by a person.","Removed from the queue by an agent.","Moved to drafts by a person.","Moved to drafts by an agent."]){
+    expect(said("notice:c-1",call,reason,{origin:{call:"c-1",child:"n-child"}})).toEqual([]);
+    expect(said("notice:w-1",watch,reason)).toEqual([]);
+  }
+  // One that was lost on its way is still told.
+  expect(said("notice:w-1",watch,"The worker did not send this prompt.")).toEqual(["Session notice retained. The worker did not send this prompt. "+watch]);
 });

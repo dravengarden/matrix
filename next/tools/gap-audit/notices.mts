@@ -27,6 +27,39 @@ for (const engine of (process.env.ENGINES ?? "chromium webkit").split(" "))
       assert.equal(await page.locator("[data-user-bubble]", { hasText: /Matrix\]|Call c-/ }).count(), 0);
       assert.equal(await page.getByText("Call notice").count(), 0);
       await page.screenshot({ path: `${out}/${name}-transcript.png` });
+      // The service passes by these two states within a moment. So only here its own
+      // answer is changed: its notices wait in the queue, then a person took them out.
+      for (const state of ["queued", "removed"]) {
+        await page.route("**/v1/commands", async (route: any) => {
+          const reply = await route.fetch();
+          const text = await reply.text();
+          const body = text.startsWith("{") ? JSON.parse(text) : undefined;
+          if (body?.tag !== "record" || body.summary.session !== session(0)) return route.fulfill({ response: reply, body: text });
+          const notices = body.items.filter((item: any) => item.prompt.startsWith("notice:"));
+          for (const item of notices) item.state = state === "queued" ? { tag: "waiting", reason: { tag: "queued" } }
+            : { tag: "kept", reason: "Removed from the queue by a person." };
+          if (state === "queued") { body.summary.queued = notices.length; body.queue = { prompts: notices.map((item: any) => item.prompt) }; }
+          const headers = { ...reply.headers() };
+          delete headers["content-length"]; delete headers["content-encoding"];
+          return route.fulfill({ status: reply.status(), headers, body: JSON.stringify(body) });
+        });
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await page.getByText("ANSWER-1 begins").first().waitFor({ timeout: 45_000 });
+        await page.waitForTimeout(2_000);
+        if (state === "queued") {
+          const head = page.getByText(/Queued Message/i).first();
+          if (device === "phone") await head.click({ timeout: 10_000 });
+          else await page.keyboard.press("Escape").then(() => page.locator("button", { hasText: /^\s*2\s*•?Q$/ }).first().click({ timeout: 10_000 }));
+          await page.waitForTimeout(600);
+        }
+        await page.screenshot({ path: `${out}/${name}-${state}.png` });
+        const shown = await page.locator("body").innerText();
+        if (state === "queued") assert.match(shown, /Look at the module/);
+        assert.doesNotMatch(shown, /notice retained|Removed from the queue/);
+        await page.unroute("**/v1/commands");
+      }
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await other.waitFor({ timeout: 45_000 });
       if (device === "desktop") {
         const found = await page.evaluate(async (id: string) => (await (await fetch("/v1/transcript/search", { method: "POST",
           headers: { "content-type": "application/json", "matrix-reads": "found_by" }, body: JSON.stringify({ session: id, text: "Look at the module" }) })).json()).found, session(0));
