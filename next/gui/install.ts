@@ -59,7 +59,8 @@ const migrating = document.currentScript?.dataset["old"] !== "off";
 const main = document.currentScript?.dataset["main"];
 const integrity = document.currentScript?.dataset["integrity"];
 let descriptor: Json | undefined;
-let uiLogs = new UiLogs();
+const told = (code: string, level: string): void => timings.fault(code, level);
+let uiLogs = new UiLogs(told);
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
 const timings = new Timings(globalThis.fetch.bind(globalThis),
@@ -225,7 +226,7 @@ function signedOut(): void {
   clearTimeout(timer);
   expires = 0;
   descriptor = undefined;
-  uiLogs = new UiLogs();
+  uiLogs = new UiLogs(told);
   sessionTools = new SessionTools();
   publish("signed-out");
 }
