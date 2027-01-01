@@ -1182,7 +1182,9 @@ pub(super) fn connect(
                 });
         }
         if cfg.session_memory {
-            service.memory = Some(Arc::default());
+            service.memory = Some(Arc::new(crate::join::memory::Memory::of(
+                cfg.signin.owner.clone(),
+            )));
         }
         if cfg.settings_automations && cfg.access_modes && provider == "codex" {
             service.automation_account = account

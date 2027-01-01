@@ -8,10 +8,22 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-#[derive(Default)]
 pub(crate) struct Memory {
+    /// The backend keeps the memory of this one person. Another person here
+    /// gets none until the identity names the person.
+    owner: String,
     pub installed: AtomicBool,
     failures: Mutex<std::collections::BTreeSet<String>>,
+}
+
+impl Memory {
+    pub(crate) fn of(owner: String) -> Self {
+        Self {
+            owner,
+            installed: AtomicBool::default(),
+            failures: Mutex::default(),
+        }
+    }
 }
 
 impl Joined {
@@ -24,7 +36,7 @@ impl Joined {
         let Principal::Person(owner) = &reg.owner else {
             return Ok(None);
         };
-        if self.memory.is_none()
+        if self.memory.as_ref().is_none_or(|m| m.owner != *owner)
             || reg.project().is_none()
             || !matches!(reg.provider.as_str(), "codex" | "antigravity")
             || reg.account().unwrap_or(&self.original) != self.scope

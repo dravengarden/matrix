@@ -311,6 +311,41 @@ To switch it off, remove the setting and restart. Open erases then wait. A
 release from before this one refuses a ledger with notes in `reader_sent`, also
 with those of finished erases, which stay for a week.
 
+## Shared memory
+
+Off unless `service.json` has `session_memory` with one of two backends:
+`memory_home` names a Machine which holds the bindings and relays to Zion, and
+`memory_backend` lets the service ask Zion itself, where both run on one host.
+With both, `memory_backend` is used, so it alone can be switched on and off.
+
+```json
+"session_memory": true,
+"memory_backend": {
+  "bindings": {
+    "codex": "/run/credentials/matrix-next.service/memory-codex.json",
+    "antigravity": "/run/credentials/matrix-next.service/memory-antigravity.json"
+  },
+  "machines": { "<machine-id>": "<name of that host in Zion>" }
+}
+```
+
+A binding file has the format of `docs/matrix-memory.md`: one client credential
+and its projects. Put each in `/etc/matrix-next/memory-<provider>.json` (root,
+0600) and restart the service after a change. The endpoint is HTTPS or this
+host's loopback. Name each Machine as the old Matrix named its host, otherwise
+the host gets a second, separate machine memory. A Machine without a name, and a
+missing or wrong binding, mean no memory there. They never stop the service.
+
+Only sessions of `signin.owner` in a project have memory, including those a
+session delegates. Called reviews and tasks and automations have none. The
+session's Machine also needs the signed `zion` plugin, and the person switches
+on Memory tools and Automatic recall for each agent.
+
+An unavailable Zion holds a turn for at most five seconds, then later turns
+skip it for thirty. The journal has one `memory:` line for each change of the
+kind of answer by agent, Machine and project, never its text. Deleting a
+session deletes no memory, as in the old Matrix.
+
 ## Encrypted off-site copies
 
 Provision two additional root-only files (0600) under `/etc/matrix-next`.

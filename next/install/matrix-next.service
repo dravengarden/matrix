@@ -17,6 +17,11 @@ SetCredential=signin-v1-seed:missing
 # Without the second line a missing file would keep the whole service down.
 LoadCredential=torres-token:/etc/matrix-next/torres-token
 SetCredential=torres-token:missing
+# The same for the memory bindings: without them only memory is off.
+LoadCredential=memory-codex.json:/etc/matrix-next/memory-codex.json
+SetCredential=memory-codex.json:missing
+LoadCredential=memory-antigravity.json:/etc/matrix-next/memory-antigravity.json
+SetCredential=memory-antigravity.json:missing
 StateDirectory=matrix-next/store matrix-next/witness matrix-next/signin matrix-next/vault matrix-next/backups
 StateDirectoryMode=0700
 ExecStart=@package@/bin/service --config %d/service.json

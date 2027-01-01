@@ -16,17 +16,27 @@ struct MemoryWorker {
 }
 
 async fn tools_only(root: &Path) -> Result<MemoryWorker> {
+    worker(root, json!({"memory_tools":true}), |v| {
+        v["memory_home"] = json!("fixture");
+    })
+    .await
+}
+
+async fn worker(root: &Path, on: Value, set: impl FnOnce(&mut Value)) -> Result<MemoryWorker> {
     let cfg = config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     for field in ["settings_agents", "session_tools", "session_memory"] {
         v[field] = json!(true)
     }
-    v["memory_home"] = json!("fixture");
+    set(&mut v);
     v["agent_calls"] = json!({"mode":"tasks"});
     fs::write(&cfg, v.to_string())?;
+    let mut policy = on;
+    policy["provider"] = json!("codex");
+    policy["revision"] = json!(1);
     journal(root)?.write_with(|tx|{
         tx.execute_batch("CREATE TABLE IF NOT EXISTS service_agent_defaults(owner TEXT NOT NULL,provider TEXT NOT NULL,policy BLOB NOT NULL,PRIMARY KEY(owner,provider)) STRICT;")?;
-        tx.execute("INSERT INTO service_agent_defaults VALUES('person','codex',?)",[serde_json::to_vec(&json!({"provider":"codex","revision":1,"memory_tools":true}))?])?;
+        tx.execute("INSERT INTO service_agent_defaults VALUES('person','codex',?)",[serde_json::to_vec(&policy)?])?;
         Ok(())
     })?;
     let host = Process::start(&cfg).await?;
@@ -354,5 +364,114 @@ async fn memory_requires_the_running_workers_grant() -> Result<()> {
     let answer = gateway::control(&mut ws).await?;
     assert_eq!(answer["request_id"], "tools");
     assert_eq!(answer["response"]["body"], "allowed");
+    host.stop().await
+}
+
+/// A memory backend which answers with what it was asked.
+async fn backend() -> Result<(
+    std::net::SocketAddr,
+    tokio::sync::mpsc::UnboundedReceiver<(String, String, Value)>,
+    tokio::task::JoinHandle<()>,
+)> {
+    let (told, asked) = tokio::sync::mpsc::unbounded_channel();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let at = listener.local_addr()?;
+    let app = axum::Router::new().fallback(
+        move |uri: axum::http::Uri, headers: axum::http::HeaderMap, body: String| {
+            let told = told.clone();
+            async move {
+                let given = |name: &str| {
+                    let value = headers.get(name).and_then(|v| v.to_str().ok());
+                    value.unwrap_or_default().to_owned()
+                };
+                let binding = serde_json::from_str(&given("x-zion-binding")).unwrap_or_default();
+                let _ = told.send((uri.path().to_owned(), given("authorization"), binding));
+                body
+            }
+        },
+    );
+    let run = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((at, asked, run))
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn memory_backend_on_this_host_needs_no_home_machine() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (at, mut asked, run) = backend().await?;
+    let file = root.path().join("memory-codex.json");
+    let token = "b".repeat(40);
+    fs::write(
+        &file,
+        json!({"schema":1,"provider":"codex","endpoint":format!("http://{at}"),"token":token,
+            "projects":[{"workspace":"demo","machine":"old-name","project":"shared-demo"}]})
+        .to_string(),
+    )?;
+    fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    let MemoryWorker {
+        host,
+        mut ws,
+        start,
+        ..
+    } = worker(
+        root.path(),
+        json!({"memory_tools":true,"memory_recall":true}),
+        |v| {
+            // The backend goes before a home Machine, which would answer 503.
+            v["memory_home"] = json!("fixture");
+            v["memory_backend"] =
+                json!({"bindings":{"codex":file},"machines":{"fixture":"old-name"}});
+        },
+    )
+    .await?;
+    assert_eq!(start["session"]["extensions"]["memory_tools"], true);
+    assert_eq!(start["session"]["extensions"]["memory_recall"], true);
+    for (id, path) in [
+        ("recall", "/v1/context"),
+        ("learn", "/v1/observe"),
+        ("tool", "/mcp"),
+    ] {
+        let mut ask = json!({"type":"event","event":{"event":"memory_relay_request",
+            "request_id":id,"session_id":"n-a","request":{"path":path}}});
+        ask["event"]["request"]["body"] = json!(r#"{"binding":{"project":"other"},"payload":1}"#);
+        ws.send(Message::Text(ask.to_string().into())).await?;
+        let a = gateway::control(&mut ws).await?;
+        assert_eq!(a["command"], "memory_relay_reply", "{a}");
+        assert_eq!(
+            (&a["request_id"], &a["response"]["status"]),
+            (&json!(id), &json!(200))
+        );
+        let (to, secret, binding) = asked.recv().await.context("no question")?;
+        assert_eq!((to.as_str(), secret), (path, format!("Bearer {token}")));
+        assert_eq!(
+            binding,
+            json!({"project":"shared-demo","machine":"old-name","session":"n-a"})
+        );
+        let body: Value = serde_json::from_str(a["response"]["body"].as_str().context("body")?)?;
+        // The worker cannot choose another project.
+        if path != "/mcp" {
+            assert_eq!(body["binding"], binding);
+        }
+        ensure!(
+            !a.to_string().contains(&token),
+            "credential left the service"
+        );
+    }
+    // Another session never reaches the backend.
+    ws.send(memory_query("x", "n-none", json!(1), "/mcp"))
+        .await?;
+    assert_eq!(gateway::control(&mut ws).await?["response"]["status"], 403);
+    ensure!(asked.try_recv().is_err(), "a refused question was asked");
+    // The backend goes away: an answer at once, and work goes on.
+    run.abort();
+    let _ = run.await;
+    let began = std::time::Instant::now();
+    ws.send(memory_query("gone", "n-a", json!(1), "/v1/context"))
+        .await?;
+    let a = gateway::control(&mut ws).await?;
+    assert_eq!(a["response"]["status"], 503, "{a}");
+    ensure!(began.elapsed() < Duration::from_secs(4), "outage was slow");
     host.stop().await
 }

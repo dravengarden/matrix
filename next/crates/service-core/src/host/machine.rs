@@ -54,7 +54,7 @@ const SILENCE: Duration = Duration::from_secs(30);
 // frame leaves only under the same lease, see wire.rs.
 pub(super) mod browser;
 mod floor;
-mod memory;
+pub(super) mod memory;
 mod rolling;
 mod wire;
 struct Controls<S = Socket> {
@@ -214,7 +214,9 @@ impl Machines {
         Ok(Arc::new(Self {
             traces,
             service_id: cfg.service_id.clone(),
-            memory: Arc::default(),
+            memory: Arc::new(memory::Relay::new(
+                cfg.memory_backend.as_ref().filter(|_| cfg.session_memory),
+            )),
             memory_home: cfg.memory_home.clone().filter(|_| cfg.session_memory),
             peers,
             keys,

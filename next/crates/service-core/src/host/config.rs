@@ -99,6 +99,8 @@ pub struct Config {
     pub(super) session_memory: bool,
     #[serde(default)]
     pub(super) memory_home: Option<String>,
+    /// Ask the memory backend from this host. It goes before a home Machine.
+    pub(super) memory_backend: Option<super::machine::memory::Backend>,
     #[serde(default)]
     pub(super) mute: bool,
     /// Folders and the order of the session list.
@@ -581,11 +583,12 @@ impl Config {
         ensure!(
             !cfg.session_memory
                 || (cfg.tools_enabled()
-                    && cfg
-                        .memory_home
-                        .as_ref()
-                        .is_some_and(|h| cfg.machines.contains_key(h))),
-            "memory needs tools and a configured home Machine"
+                    && match (&cfg.memory_backend, &cfg.memory_home) {
+                        (Some(backend), _) => backend.fits(&cfg.machines),
+                        (None, Some(home)) => cfg.machines.contains_key(home),
+                        (None, None) => false,
+                    }),
+            "memory needs tools and either a configured home Machine or a backend on this host"
         );
         for (id, token) in &cfg.machines {
             ensure!(
