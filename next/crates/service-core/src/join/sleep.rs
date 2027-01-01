@@ -88,14 +88,8 @@ impl Joined {
             .unwrap()
             .idle
             .retain(|s, (w, _, _)| candidates.iter().any(|(id, worker)| id == s && w == worker));
-        // Wait for an End already in progress before asking for another place.
-        // One that the Machine answered with "no live worker" ends nothing.
-        let mut pressure = !owners.is_empty()
-            && !owners.iter().any(|s| {
-                self.db
-                    .read_with(|tx| self.end_under_way(tx, s))
-                    .unwrap_or(true)
-            });
+        let owners = self.yielding(owners).unwrap_or_default();
+        let mut pressure = !owners.is_empty();
         // The dispatcher ends no crashed worker as an idle one.
         for s in &leaving {
             let _ = self.end_dead(s);
@@ -132,6 +126,28 @@ impl Joined {
                 }
             }
         }
+    }
+
+    fn yielding(&self, owners: Vec<String>) -> Result<Vec<String>> {
+        if owners.is_empty() {
+            return Ok(owners);
+        }
+        self.db.read_with(|tx| {
+            let mut local = Vec::new();
+            for s in owners {
+                // A shared account lists holders on every Machine. The
+                // worker binding names the route for this specific place.
+                if machine::view(tx, &s)?.is_none_or(|v| v.binding.account != self.scope) {
+                    continue;
+                }
+                // Wait for an End that can still free a place here.
+                if self.end_under_way(tx, &s)? {
+                    return Ok(Vec::new());
+                }
+                local.push(s);
+            }
+            Ok(local)
+        })
     }
 
     /// Who was idle for longest gives its place first, and a caller with a
@@ -250,4 +266,46 @@ impl Joined {
         })?;
         Ok(true)
     }
+}
+
+#[test]
+fn unanswered_end_only_reserves_a_yield_on_its_own_machine() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("db"), &dir.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx| {
+        for (s, scope) in [("n-near", "first"), ("n-away", "second")] {
+            let view = machine_link::View::new(machine_link::Session {
+                account: scope.into(),
+                epoch: 1,
+                worker: Some("worker".into()),
+                launch: machine_wire::StartSession {
+                    session_id: s.into(),
+                    provider: "antigravity".into(),
+                    provider_version: "1".into(),
+                    provider_generation_digest: "digest".into(),
+                    generation: "worker".into(),
+                    provider_auth_generation: Some(1),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+            tx.execute(
+                "INSERT INTO link_views VALUES(?,?)",
+                (s, serde_json::to_vec(&view)?),
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO service_ends VALUES('n-away',1,'worker','worker','open',0)",
+            [],
+        )?;
+        Ok(())
+    })?;
+    let service =
+        |scope: &str| Joined::new(db.clone(), Arc::default(), scope.into()).hosted("first");
+    let holders = || vec!["n-away".to_owned(), "n-near".to_owned()];
+    assert_eq!(service("first").yielding(holders())?, ["n-near"]);
+    assert!(service("second").yielding(holders())?.is_empty());
+    assert!(service("first").yielding(vec!["n-away".into()])?.is_empty());
+    Ok(())
 }

@@ -29,14 +29,13 @@ import { SubagentStopConfirm, taskChipColor } from "./SubagentCard";
 import { TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_GLYPH_BOX_SX, TRANSCRIPT_LEADING } from "./transcript/transcriptRowChrome";
 import { SUBAGENT_STOP_KEY, type DisplayGroup, type SubagentTone } from "./subagents";
 import { compactTaskChipLabel, taskHeadline } from "./tasks/taskTree";
-import { toolCardIconColor, toolCardStatusSx } from "./toolBreath";
+import { toolCardStatusSx } from "./toolBreath";
 import {
   TOOL_PENDING_DOT_SX,
   TOOL_SPINNER_MOBILE_SX,
   TOOL_STATUS_ICON_SX,
   TOOL_STATUS_SLOT_SX,
   TOOL_TRAILING_SX,
-  ToolStatusSlot,
 } from "./ToolStatusSlot";
 import { STOP_MESSAGE, type StopState } from "./useBackgroundTasks";
 import { useBoundStopConfirm } from "./tasks/useBoundStopConfirm";
@@ -390,22 +389,16 @@ export function PendingCallRow({ desktop }: { desktop: boolean }): React.JSX.Ele
         px: TRANSCRIPT_LEADING.cardInset,
         overflow: "hidden",
         color: "text.secondary",
-        ...toolCardStatusSx("in_progress", theme),
+        ...toolCardStatusSx("unknown", theme),
         borderRadius: desktop ? `${UI_RADIUS.control}px` : 1,
       })}
     >
-      <Box component="span" data-transcript-leading-glyph sx={(theme) => ({
-        ...TRANSCRIPT_GLYPH_BOX_SX, position: "relative", zIndex: 1,
-        color: toolCardIconColor("in_progress", theme),
-      })}>
+      <Box component="span" data-transcript-leading-glyph sx={TRANSCRIPT_GLYPH_BOX_SX}>
         <CallSplitOutlined />
       </Box>
       <Typography variant="body2" sx={{ position: "relative", zIndex: 1, flex: 1, fontWeight: 500 }}>
         Call
       </Typography>
-      <Box component="span" sx={TASK_TRAILING_SX}>
-        <ToolStatusSlot status="in_progress" desktop={desktop} />
-      </Box>
     </Paper>
   );
 }
