@@ -290,6 +290,7 @@ class Life:
         self.sums = hashlib.sha256((binary.parent / "SHA256SUMS").read_bytes()).hexdigest()
         self.wanted = ["install", "--package", str(binary.parent), "--sums", self.sums,
                        "--url", road.url, "--service", SERVICE, "--machine", MACHINE,
+                       *(["--codex", "none"] if hasattr(projects, "codex_release") else []),
                        "--project", str(self.repo)]
 
     def operator(self, *words, token=""):
@@ -297,7 +298,7 @@ class Life:
         sys.stdin = io.StringIO(token)
         try:
             return projects.main(list(words), self.env)
-        except SystemExit as stop:
+        except (OSError, SystemExit) as stop:
             return str(stop)
         finally:
             sys.stdin = sys.__stdin__
@@ -308,6 +309,41 @@ class Life:
         assert info["encryption_public_key"] == self.keys[0] and len(self.keys) == 1
         assert [w["canonical_path"] for w in info["workspaces"]] == [str(self.repo)]
         return info, replies
+
+    def latest(self):
+        """The newest line, after any number of restarts."""
+        self.line()
+        while not guest.connections.empty():
+            self.line()
+
+    def state(self):
+        names = json.loads((self.base / "config/projects.json").read_text())["workspaces"]
+        return dict(current=self.laptop.program(), previous=self.laptop.program("previous"),
+                    projects=[n.partition("=")[2] for n in names], running=bool(self.laptop.pid()))
+
+    def update(self, folder, *more, codex=None, repos=()):
+        args = self.wanted.copy()
+        args[2] = str(folder)
+        args[4] = hashlib.sha256((folder / "SHA256SUMS").read_bytes()).hexdigest()
+        if codex and "--codex" in args:
+            args[args.index("--codex") + 1] = codex
+        for repo in repos:
+            args += ["--project", str(repo)]
+        return self.operator(*args, *more)
+
+    def variant(self, name, program=None):
+        """Another package: the same programs, or one that stops at once."""
+        folder = self.root / name
+        shutil.copytree(self.binary.parent, folder)
+        job = folder / "template.plist"
+        job.write_bytes(job.read_bytes() + b"\n" * (1 + len(list(self.root.glob("v-*")))))
+        if program:
+            (folder / "next-machine-copy").unlink()
+            shutil.copy(program, folder / "next-machine-copy")
+        names = ["matrix-acp-worker", "next-machine-copy", "template.plist", "worker-generation"]
+        (folder / "SHA256SUMS").write_text("".join("%s  %s\n" % (
+            hashlib.sha256((folder / n).read_bytes()).hexdigest(), n) for n in names))
+        return folder
 
     def ask(self, **command):
         self.ws.send(json.dumps(dict(type="command", command=command)))
@@ -352,7 +388,7 @@ def enrolled(life):
     info, replies = life.line()
     assert info.get("browser") is None
     assert not (life.base / "config/enroll.once").exists()
-    assert not life.laptop.workers(), life.laptop.processes()
+    assert not life.laptop.workers()
     life.ask(command="browser", request_id="query",
              browser=dict(kind="query", account_id="11111111-1111-4111-8111-111111111111"))
     answer = replies.get(timeout=10)
@@ -485,52 +521,116 @@ def stopped(life):
 
 
 def updated(life):
-    newer = life.root / "newer"
-    shutil.copytree(life.binary.parent, newer)
-    job = newer / "template.plist"
-    job.write_bytes(job.read_bytes() + b"\n")
-    names = ["matrix-acp-worker", "next-machine-copy", "template.plist", "worker-generation"]
-    sums = "".join("%s  %s\n" % (hashlib.sha256((newer / n).read_bytes()).hexdigest(), n) for n in names)
-    (newer / "SHA256SUMS").write_text(sums)
-    args = life.wanted.copy()
-    args[2], args[4] = str(newer), hashlib.sha256(sums.encode()).hexdigest()
+    life.newer = life.variant("v-newer")
     first = life.laptop.program()
-    assert life.operator(*args) == 0
-    life.line()
-    assert life.laptop.program() == args[4][:20] != first and life.laptop.program("previous") == first
+    assert life.update(life.newer) == 0
+    life.latest()
+    now = life.laptop.program()
+    assert now != first and life.laptop.program("previous") == first
     assert life.operator("previous") == 0
-    life.line()
-    assert life.laptop.program() == first
+    life.latest()
+    assert life.laptop.program() == first and life.laptop.program("previous") == now
     passed("update and return to the earlier program, same registration")
 
 
-def plugin(life):
-    source, copy = life.root / "plugins", life.root / "copied"
-    release = source / "codex/generations/abc/content"
-    release.mkdir(parents=True)
-    (release / "program").write_text("same bytes")
-    (source / "codex/active").symlink_to("generations/abc")
-    (source / "trust").mkdir()
-    (source / "trust/publisher.pub").write_text("key")
-    for _ in range(2):  # again after an interrupted install
-        projects.copy_codex(source, copy)
-    assert (copy / "codex/active/content/program").read_text() == "same bytes"
-    assert [p.name for p in (copy / "trust").iterdir()] == ["publisher.pub"]
-    passed("signed Codex release copied from the connection in use, without its logins")
+def bystander(life):
+    """Somebody's program names a file of ours. Only its own user may end it."""
+    tail = subprocess.Popen(["tail", "-f", str(life.base / "logs/machine.log")], stdout=subprocess.DEVNULL)
+    try:
+        for words in (None, ["previous"], ["off"], ["start"]):
+            code = life.update(life.newer) if words is None else life.operator(*words)
+            assert code == 0 and tail.poll() is None, (words or "update", code, "somebody's program", tail.poll())
+            if words != ["off"]:
+                life.latest()  # each start has its own line; the last one is used below
+        sid = "n-second"
+        (life.root / "ready").unlink(missing_ok=True)
+        life.core(command="ensure_session", session=dict(
+            session_id=sid, provider="codex", cwd=str(life.repo),
+            generation=(life.binary.parent / "worker-generation").read_text().strip()))
+        until(lambda: (life.root / "ready").exists(), "no second session")
+        pair = list(map(int, (life.root / "started").read_text().splitlines()[-1].split()))
+        before = life.state(), life.laptop.pid()
+        for words in (["off"], ["previous"]):
+            assert "session workers are running" in str(life.operator(*words))
+        assert (life.state(), life.laptop.pid()) == before and all(map(alive, pair))
+        assert life.operator("off", "--end-sessions") == 0
+        assert not any(map(alive, pair)), "worker or its program survived"
+        assert tail.poll() is None, "--end-sessions ended somebody's program"
+        assert life.operator("start") == 0
+        life.latest()
+    finally:
+        tail.kill()
+        tail.wait()
+    passed("update, previous, off and --end-sessions end our own programs only")
+
+
+def returned(life):
+    """Both ways a new version can fail to start. Everything earlier returns."""
+    if life.state()["previous"] is None or not life.laptop.pid():
+        raise AssertionError("no earlier state to return to")
+    extra = life.home / "second"
+    subprocess.run(["git", "init", "-q", str(extra)], check=True)
+    source = life.root / "stop.c"
+    source.write_text("int main(void){return 0;}\n")
+    subprocess.run(["cc", "-arch", "arm64", "-o", str(life.root / "stop"), str(source)], check=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", str(life.root / "stop")], check=True)
+    before = life.state()
+    deny = life.root / "deny"
+    wrong = []
+    for name, program in (("v-denied", None), ("v-stops", life.root / "stop")):
+        if not program:
+            deny.write_text(before["current"])
+        code = life.update(life.variant(name, program), repos=[extra])
+        deny.unlink(missing_ok=True)
+        print(name, str(code)[:200], flush=True)
+        if code == 0 or life.state() != before:
+            wrong.append((name, life.state()))
+    code = life.update(life.variant("v-copy"), "--codex-from", str(life.root / "absent"))
+    if code == 0 or life.state() != before:
+        wrong.append(("codex copy", life.state()))
+    assert not wrong, (before, wrong)
+    life.latest()
+    passed("refused start, stopping program and failed copy: program, previous one and projects are back")
+
+
+def renewed(life):
+    """Last: this unsigned stand-in is no release the Machine would run."""
+    source = life.root / "releases"
+    (source / "trust").mkdir(parents=True)
+    for digest, version in (("a" * 64, "1.0"), ("b" * 64, "2.0")):
+        content = source / "codex/generations" / digest / "content"
+        content.mkdir(parents=True)
+        (content / "plugin-release.json").write_text(json.dumps(dict(plugin_version=version)))
+        (source / "codex/active").unlink(missing_ok=True)
+        (source / "codex/active").symlink_to("generations/" + digest)
+        code = life.update(life.newer, "--codex-from", str(source), codex=digest)
+        active = life.base / "state/plugins/codex/active"
+        assert code == 0 and active.resolve().name == digest, ("old Codex kept", code, active.resolve().name)
+    assert life.laptop.report()["codex"] == dict(digest="b" * 64, version="2.0")
+    assert "the service expects" in life.update(life.newer, codex="c" * 64)
+    assert life.operator("off") == 0
+    passed("an update renews Codex, names it and refuses another than the service expects")
+
+
+def leftovers(life):
+    """Anything that names the directory, in this sandbox where nobody else works."""
+    rows = subprocess.check_output(["/bin/ps", "-axww", "-o", "pid=,command="], text=True).splitlines()
+    return [int(row.split(None, 1)[0]) for row in rows if str(life.base) + "/" in row]
 
 
 def gone(life):
     assert life.operator("check") == 0
     assert life.operator("off") == 0
-    assert not life.laptop.loaded() and not life.laptop.plist.exists() and not life.laptop.processes()
+    assert not life.laptop.loaded() and not life.laptop.plist.exists() and not leftovers(life)
     assert (life.base / "state/machine-id").read_text().strip() == MACHINE
     assert life.operator("start") == 0
-    life.line()
-    assert life.operator("off") == 0 and not life.laptop.processes()
+    life.latest()
+    assert life.operator("off") == 0 and not leftovers(life)
     passed("way back leaves no process and keeps the registration; start needs no new code")
 
 
-def check(root, binary):
+def check(root, binary, part=None):
+    """All of it, or only "commands" (no sleep and crash) or "life" (no failed updates)."""
     home = root / "home"
     repo = home / "repo"
     (home / "plain").mkdir(parents=True)
@@ -540,6 +640,14 @@ def check(root, binary):
     for words in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "first"]):
         subprocess.run(git + words, check=True)
     os.environ["HOME"] = str(home)
+    # launchctl as it is, but able to refuse the start of a new version once.
+    shim = root / "bin/launchctl"
+    shim.parent.mkdir()
+    shim.write_text("#!/bin/bash\nif [[ $1 == bootstrap && -f %s/deny && $(readlink %s/current) != programs/$(cat %s/deny) ]];"
+                    " then echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; fi\nexec /bin/launchctl \"$@\"\n"
+                    % (root, home / ".local/state/matrix-next", root))
+    shim.chmod(0o700)
+    os.environ["PATH"] = str(shim.parent) + ":" + os.environ["PATH"]
     guest.connections = queue.Queue()
     road = Road()
     register = HTTPServer(("127.0.0.1", 0), Register)
@@ -558,8 +666,29 @@ def check(root, binary):
         with serve(controller, "127.0.0.1", 0, ping_interval=None, close_timeout=2) as server:
             road.ports = {True: register.server_port, False: server.socket.getsockname()[1]}
             threading.Thread(target=server.serve_forever, daemon=True).start()
-            for step in (refusals, enrolled, sleeping, shared_login, crash, stopped, updated, plugin, gone):
+            night = () if part == "commands" else (sleeping, shared_login, crash, stopped)
+            for step in (refusals, enrolled, *night, updated):
                 step(life)
+            failed = []
+            for step in (gone,) if part == "life" else (bystander, returned, gone, renewed):
+                try:
+                    step(life)
+                except Exception as error:
+                    failed.append(step.__name__)
+                    print("FAIL", step.__name__, str(error)[:600], flush=True)
+                    if step is renewed:
+                        break
+                    # From a known state, whatever the commands left behind.
+                    subprocess.run(["launchctl", "bootout", domain + "/" + projects.LABEL], capture_output=True)
+                    for pid in leftovers(life):
+                        os.kill(pid, signal.SIGKILL)
+                    until(lambda: not life.laptop.loaded(), "still loaded")
+                    while not guest.connections.empty():
+                        guest.connections.get()
+                    for package in (life.newer, life.binary.parent):
+                        assert life.update(package) == 0
+                        life.latest()
+            assert not failed, failed
             server.shutdown()
         peers = [int(p.name[5:]) for p in root.glob("peer-*")]
         until(lambda: not any(map(alive, peers)), "ACP negotiation child survived")
@@ -576,7 +705,7 @@ def check(root, binary):
         for path in root.glob("peer-*"):
             if alive(int(path.name[5:])):
                 os.kill(int(path.name[5:]), signal.SIGKILL)
-        for pid in life.laptop.processes():
+        for pid in leftovers(life):
             os.kill(pid, signal.SIGKILL)
 
 
@@ -585,5 +714,5 @@ if __name__ == "__main__":
         raise SystemExit("requires an arm64 Mac sandbox with assertions")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="mac-") as temp:
-        check(Path(temp).resolve(), Path(sys.argv[1]).resolve(strict=True))
+        check(Path(temp).resolve(), Path(sys.argv[1]).resolve(strict=True), *sys.argv[3:])
     passed("whole life of the laptop's Machine")

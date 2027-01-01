@@ -1,4 +1,3 @@
-import { machineAway } from "./machinePresence";
 import type { MachineSummary } from "./protocol";
 
 export interface DirectoryProject {
@@ -39,7 +38,7 @@ export function directoryProjects(
             ? workspace.display_name.split("/").at(-1)!
             : workspace.display_name,
           detail: `${workspace.display_name} · ${machine.display_name}${
-            machine.connected ? "" : ` · ${machineAway(machine)}`
+            machine.connected ? "" : " · Offline"
           }`,
           name: workspace.display_name,
           parent: parent?.id ?? null,

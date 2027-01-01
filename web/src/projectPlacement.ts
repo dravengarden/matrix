@@ -1,5 +1,4 @@
 import { apiFetch, apiFetchJson, apiFetchText } from "./api/httpClient";
-import { machineAway } from "./machinePresence";
 import type { MachineSummary } from "./protocol";
 
 export interface MachineProjectPolicy {
@@ -43,7 +42,7 @@ export function projectChoices(
     machine.workspaces.map((project) => ({
       value: JSON.stringify([machine.id, project.id]),
       label: `${machine.display_name}/${project.display_name}`,
-      help: `${project.canonical_path}${machine.connected ? "" : ` · ${machineAway(machine)}`}`,
+      help: `${project.canonical_path}${machine.connected ? "" : " · Offline"}`,
       machineId: machine.id,
       projectId: project.id,
       name: project.display_name,

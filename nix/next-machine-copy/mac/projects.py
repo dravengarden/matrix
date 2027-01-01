@@ -4,6 +4,7 @@ Everything lives under one private directory and one launchd label of its own.
 Nothing here reads, stops or edits another program, a login or a keychain.
 """
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -129,6 +130,28 @@ def until(test, seconds):
     return True
 
 
+def executable(pid):
+    """The file the kernel runs for a process. Arguments can name anything."""
+    if sys.platform != "darwin":
+        try:
+            return os.readlink("/proc/%d/exe" % pid)
+        except OSError:
+            return ""
+    found = ctypes.create_string_buffer(4096)
+    size = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(pid, found, len(found))
+    return os.fsdecode(found.value) if size > 0 else ""
+
+
+def table():
+    """{(pid, start time): (parent, group)} of this user. A reused number has another start."""
+    rows = {}
+    for row in run("env", "LC_ALL=C", "ps", "-axww", "-o", "pid=,ppid=,pgid=,uid=,lstart=").stdout.splitlines():
+        pid, parent, group, uid, started = row.split(None, 4)
+        if int(uid) == os.getuid():
+            rows[int(pid), started.strip()] = int(parent), int(group)
+    return rows
+
+
 class Laptop:
     def __init__(self, home):
         self.home = home.resolve(strict=True)
@@ -152,19 +175,28 @@ class Laptop:
         return {r[2]: r[0] for r in rows
                 if len(r) == 3 and r[2].startswith("xyz.stormbird.") and r[2] != LABEL}
 
-    def processes(self):
-        """Everything started from this directory, never this command itself."""
-        found, skip = {}, {os.getpid(), os.getppid()}
-        for row in run("ps", "-axww", "-o", "pid=,uid=,command=").stdout.splitlines():
-            pid, uid, command = row.split(None, 2)
-            if int(uid) == os.getuid() and int(pid) not in skip and str(self.root) + "/" in command:
-                found[int(pid)] = command
-        return found
+    def own(self, name):
+        """Processes whose program file is ours. Nothing else counts."""
+        programs = self.root / "programs"
+        return {key for key in table() if (path := Path(executable(key[0]))).name == name
+                and path.parent.parent == programs}
 
     def workers(self):
-        # The Machine names the worker program among its own arguments.
-        return [p for p, c in self.processes().items()
-                if c.split(" ", 1)[0].endswith("/matrix-acp-worker")]
+        return self.own("matrix-acp-worker")
+
+    def machines(self):
+        return self.own("next-machine-copy")
+
+    def families(self):
+        """The workers with their groups and children, each with its start time."""
+        rows, family = table(), set(self.workers())
+        groups = {pid for pid, _ in family}  # the Machine makes each worker a group leader
+        while True:
+            pids = {pid for pid, _ in family}
+            more = {key for key, (parent, group) in rows.items() if parent in pids or group in groups}
+            if more <= family:
+                return family
+            family |= more
 
     def program(self, link="current"):
         path = self.root / link
@@ -187,24 +219,33 @@ class Laptop:
             run("codesign", "--verify", "--strict", str(folder / name))
         return digest
 
-    def stop(self, end_sessions):
-        busy = self.workers()
-        if busy and not end_sessions:
+    def idle(self):
+        if busy := self.workers():
             raise SystemExit("%d session workers are running. Wait, or add --end-sessions" % len(busy))
+
+    def stop(self, end_sessions):
+        """End the Machine, and with end_sessions its workers. Never anything else."""
+        if not end_sessions:
+            self.idle()
+        family = self.families()
+        if os.getpid() in {pid for pid, _ in family}:
+            raise SystemExit("run this outside a session of this Machine")
         if self.loaded():
             run("launchctl", "bootout", self.domain + "/" + LABEL, check=False)
-        if not until(lambda: not self.loaded(), 30):
-            raise SystemExit("launchd still holds the job")
-        # Only programs started from our own directory, and only after the Machine.
-        for sign, wait in ((None, 15), (signal.SIGTERM, 5), (signal.SIGKILL, 5)):
-            for pid in self.processes() if sign else ():
+        if not until(lambda: not self.loaded() and not self.machines(), 30):
+            raise SystemExit("the Machine did not stop")
+        left = lambda: (family & set(table())) | self.workers()
+        until(lambda: not left(), 15)
+        for sign in (signal.SIGTERM, signal.SIGKILL) if end_sessions else ():
+            family |= self.families()
+            for pid, _ in left():
                 try:
                     os.kill(pid, sign)
                 except ProcessLookupError:
                     pass
-            if until(lambda: not self.processes(), wait):
-                return
-        raise SystemExit("left over: " + str(sorted(self.processes())))
+            until(lambda: not left(), 5)
+        if left():
+            raise SystemExit("left over: " + str(sorted(pid for pid, _ in left())))
 
     def start(self):
         self.plist.parent.mkdir(parents=True, exist_ok=True)
@@ -212,7 +253,10 @@ class Laptop:
         job.update(Label=LABEL, ProgramArguments=[str(self.root / "matrix-next-machine")],
                    ThrottleInterval=15, StandardErrorPath=str(self.root / "logs/machine.log"))
         write(self.plist, plistlib.dumps(job), 0o644)
-        run("launchctl", "bootstrap", self.domain, str(self.plist))
+        # launchd can refuse for a moment after the job went away.
+        if not until(lambda: not run("launchctl", "bootstrap", self.domain, str(self.plist),
+                                     check=False).returncode, 6):
+            return False
         sockets = [self.root / "run" / n for n in ("broker", "usage")]
         ready = lambda: (self.pid() and (self.root / "state/machine-id").exists()
                          and all(s.is_socket() for s in sockets))
@@ -240,8 +284,17 @@ class Laptop:
             package=self.verify(self.root / "current") if self.program() else None,
             projects=[w.partition("=")[2] for w in json.loads(config.read_text())["workspaces"]]
             if config.exists() else [],
-            codex=(self.root / "state/plugins/codex/active").exists(),
+            codex=codex_release(self.root / "state/plugins"),
             session_workers=len(self.workers()), others=self.neighbours())
+
+
+def codex_release(plugins):
+    """Digest and version of the Codex that new sessions get, or None."""
+    active = plugins / "codex/active"
+    if not active.exists():
+        return None
+    release = json.loads((active / "content/plugin-release.json").read_bytes())
+    return dict(digest=active.resolve().name, version=release["plugin_version"])
 
 
 def copy_codex(source, plugins):
@@ -250,25 +303,72 @@ def copy_codex(source, plugins):
     active = (source / "codex/active").resolve(strict=True)
     kept = plugins / "codex/generations"
     kept.mkdir(mode=0o700, parents=True, exist_ok=True)
-    shutil.rmtree(kept / active.name, ignore_errors=True)
-    run("cp", "-cRp", str(active), str(kept))
+    if not (kept / active.name).exists():
+        part = kept / (active.name + ".part")
+        shutil.rmtree(part, ignore_errors=True)
+        run("cp", "-cRp", str(active), str(part))
+        part.replace(kept / active.name)
     shutil.copytree(source / "trust", plugins / "trust", dirs_exist_ok=True)
-    point(plugins / "codex/active", "generations/" + active.name)
+    return "generations/" + active.name
+
+
+class Change:
+    """Everything a change may touch, put back together if the start fails."""
+
+    def __init__(self, laptop):
+        self.laptop, root = laptop, laptop.root
+        self.links = {p: os.readlink(p) if p.is_symlink() else None for p in (
+            root / "current", root / "previous", root / "state/plugins/codex/active")}
+        self.files = {p: (p.read_bytes(), p.stat().st_mode & 0o777) if p.exists() else None for p in (
+            root / "config/projects.json", root / "matrix-next-machine", laptop.plist)}
+        self.ran = laptop.loaded()
+
+    def apply(self, end_sessions, edit):
+        if not end_sessions:
+            self.laptop.idle()  # refused before anything is touched
+        why, tried = "it did not start", False
+        try:
+            self.laptop.stop(end_sessions)
+            tried = True
+            edit()
+            if self.laptop.start():
+                return
+        except (Exception, SystemExit) as error:
+            why = str(error)
+        if tried:  # every worker that runs now belongs to the failed attempt
+            try:
+                self.laptop.stop(True)
+            except SystemExit as error:
+                why += "; " + str(error)
+            for path, target in self.links.items():
+                point(path, target) if target else path.unlink(missing_ok=True)
+            for path, kept in self.files.items():
+                write(path, *kept) if kept else path.unlink(missing_ok=True)
+            (self.laptop.root / "config/enroll.once").unlink(missing_ok=True)
+        state = "Everything earlier is back"
+        if self.ran and not self.laptop.loaded() and not self.laptop.start():
+            state = "The earlier files are back, but the Machine is OFF. Run start"
+        raise SystemExit("not changed (%s). %s. See %s" % (why, state, self.laptop.root / "logs/machine.log"))
 
 
 def install(laptop, args, extra):
     root = laptop.root
     digest = laptop.verify(args.package, args.sums)
     projects = listed(args.project, laptop.home)
+    plugins = root / "state/plugins"
+    now = codex_release(args.codex_from or plugins)
+    if args.codex_from and not now:
+        raise SystemExit("there is no Codex release in " + str(args.codex_from))
+    if (now or {}).get("digest", "none") != args.codex:
+        raise SystemExit("Codex here is %s, the service expects %s" % (now, args.codex))
+    token = None
     if not (root / "state/machine-id").exists():
         token = sys.stdin.readline().strip()
         if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
             raise SystemExit("expected the one-time registration code on standard input")
-    else:
-        token = None
-    before = laptop.program()
-    was_loaded = laptop.loaded()
-    laptop.stop(args.end_sessions)
+    if not args.end_sessions:
+        laptop.idle()
+    # Copies first, while the running Machine goes on undisturbed.
     for name in ("", "programs", "state", "worktrees", "run", "config", "logs"):
         (root / name).mkdir(mode=0o700, parents=True, exist_ok=True)
         (root / name).chmod(0o700)
@@ -280,28 +380,26 @@ def install(laptop, args, extra):
         shutil.copytree(args.package, part, ignore=lambda _, n: set(n) - {*MEMBERS, "SHA256SUMS"})
         part.replace(target)
     laptop.verify(target, args.sums)
-    if args.codex_from and not (root / "state/plugins/codex/active").exists():
-        copy_codex(args.codex_from, root / "state/plugins")
-    write(root / "config/projects.json", json.dumps(projects))
+    codex = copy_codex(args.codex_from, plugins) if args.codex_from else None
     text = LAUNCHER
     for key, value in dict(ROOT=root, HOME=laptop.home, PATH=PATH, URL=args.url,
                            SERVICE=args.service, MACHINE=args.machine).items():
         text = text.replace("@" + key + "@", shlex.quote(str(value)))
-    write(root / "matrix-next-machine",
-          text.replace("@EXTRA@", " ".join(k + "=" + shlex.quote(v) for k, v in extra.items())), 0o700)
-    if token:
-        write(root / "config/enroll.once", token)
-    if before and before != name:
-        point(root / "previous", "programs/" + before)
-    point(root / "current", "programs/" + name)
-    if laptop.start():
-        return
-    laptop.off(True)
-    if before:
-        point(root / "current", "programs/" + before)
-        if was_loaded:
-            laptop.start()
-    raise SystemExit("did not start; the earlier state is back. See " + str(root / "logs/machine.log"))
+    text = text.replace("@EXTRA@", " ".join(k + "=" + shlex.quote(v) for k, v in extra.items()))
+    before = laptop.program()
+
+    def edit():
+        write(root / "config/projects.json", json.dumps(projects))
+        write(root / "matrix-next-machine", text, 0o700)
+        if codex:
+            point(plugins / "codex/active", codex)
+        if token:
+            write(root / "config/enroll.once", token)
+        if before and before != name:
+            point(root / "previous", "programs/" + before)
+        point(root / "current", "programs/" + name)
+
+    Change(laptop).apply(args.end_sessions, edit)
 
 
 def main(argv, extra=None):
@@ -315,8 +413,10 @@ def main(argv, extra=None):
     add.add_argument("--service", required=True)
     add.add_argument("--machine", required=True)
     add.add_argument("--project", action="append", default=[])
-    add.add_argument("--codex-from", type=Path, help="plugins directory holding the signed release")
-    commands.add_parser("check", help="read only")
+    add.add_argument("--codex", required=True, help="digest the service expects, or none")
+    add.add_argument("--codex-from", type=Path, help="plugins directory holding that signed release")
+    check = commands.add_parser("check", help="read only")
+    check.add_argument("--codex", help="digest the service expects")
     commands.add_parser("start", help="start again after off")
     back = commands.add_parser("previous", help="return to the program before the last update")
     off = commands.add_parser("off", help="way back: stop, keep registration and sessions")
@@ -337,21 +437,25 @@ def main(argv, extra=None):
         if not old:
             raise SystemExit("there is no earlier program")
         laptop.verify(laptop.root / "previous")
-        laptop.stop(args.end_sessions)
-        point(laptop.root / "current", "programs/" + old)
-        point(laptop.root / "previous", "programs/" + new)
-        if not laptop.start():
-            raise SystemExit("did not start")
+
+        def swap():
+            point(laptop.root / "current", "programs/" + old)
+            point(laptop.root / "previous", "programs/" + new)
+
+        Change(laptop).apply(args.end_sessions, swap)
     elif args.command == "off":
         laptop.off(args.end_sessions)
     report = laptop.report()
     # A periodic job may start meanwhile. A running one must keep its process.
     report["others_changed"] = [k for k, pid in others.items()
                                 if report["others"].get(k) != pid and pid != "-"]
-    print(json.dumps(report, indent=1, sort_keys=True))
     healthy = report["running"] and report["registered"] and not report["token_waiting"]
     if args.command == "off":
-        healthy = not laptop.loaded() and not laptop.processes()
+        healthy = not laptop.loaded() and not laptop.machines() and not laptop.workers()
+    if args.command == "check" and args.codex:
+        report["codex_matches"] = (report["codex"] or {}).get("digest") == args.codex
+        healthy = healthy and report["codex_matches"]
+    print(json.dumps(report, indent=1, sort_keys=True))
     return 0 if healthy and not report["others_changed"] else 1
 
 

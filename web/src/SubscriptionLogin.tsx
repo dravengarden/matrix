@@ -10,7 +10,6 @@ import {
   Typography,
 } from "@mui/material";
 import { useState } from "react";
-import { machineAway } from "./machinePresence";
 import { ConfirmSheet } from "./Sheet";
 import { useSubscriptionLoginFormController } from "./useSubscriptionLoginFormController";
 import { SubscriptionAuthorization } from "./SubscriptionAuthorization";
@@ -684,7 +683,7 @@ function SubscriptionLoginSetupFields({
               {machines.map((entry) => (
                 <MenuItem key={entry.id} value={entry.id} disabled={!c.ready(entry.id)}>
                   {entry.display_name || entry.id}
-                  {!entry.connected ? (c.zh ? ` · ${machineAway(entry) === "Asleep" ? "休眠中" : "离线"}` : ` · ${machineAway(entry).toLowerCase()}`) :
+                  {!entry.connected ? (c.zh ? " · 离线" : " · offline") :
                     !c.ready(entry.id) ? (c.zh ? " · 暂不可用" : " · unavailable") : ""}
                 </MenuItem>
               ))}
