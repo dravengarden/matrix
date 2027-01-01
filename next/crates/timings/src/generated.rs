@@ -244,6 +244,8 @@ pub struct Asked {
     pub outcome: Word,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<Word>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub way: Option<Word>,
 }
 impl<'de> serde::Deserialize<'de> for Asked {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -280,6 +282,8 @@ impl<'de> serde::Deserialize<'de> for Asked {
             outcome: Word,
             #[serde(default, deserialize_with = "present")]
             reason: Option<Word>,
+            #[serde(default, deserialize_with = "present")]
+            way: Option<Word>,
         }
         let wire: Wire = object(d)?;
 
@@ -475,6 +479,20 @@ impl<'de> serde::Deserialize<'de> for Asked {
                 )));
             }
         }
+        for value in wire.way.as_slice() {
+            if value.len() > 32
+                || !value.starts_with(|c: char| "abcdefghijklmnopqrstuvwxyz".contains(c))
+                || !value
+                    .chars()
+                    .skip(1)
+                    .all(|c| "abcdefghijklmnopqrstuvwxyz_".contains(c))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Asked.way: expected Word token up to 32, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             tag: wire.tag,
             n: wire.n,
@@ -495,6 +513,7 @@ impl<'de> serde::Deserialize<'de> for Asked {
             status: wire.status,
             outcome: wire.outcome,
             reason: wire.reason,
+            way: wire.way,
         })
     }
 }

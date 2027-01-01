@@ -1642,3 +1642,106 @@ fn sign_in_settings_reject_positional_arrays() {
     ]);
     assert!(serde_json::from_value::<Config>(positional).is_err());
 }
+
+fn set(response: &Response) -> Vec<&str> {
+    let all = response.headers().get_all(header::SET_COOKIE).iter();
+    all.map(|v| v.to_str().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn a_place_gets_the_same_session_and_never_outlives_it() {
+    let w = World::new();
+    let token = w.sign_in().await;
+    w.pass(100);
+    let enter = |ask| call(w.signin.place_routes(), Method::POST, PLACE, ask);
+    let done = enter(Ask::default().session(&token).origin(ORIGIN)).await;
+    assert_eq!(done.status(), StatusCode::NO_CONTENT);
+    assert_eq!(done.headers()[header::CACHE_CONTROL], "no-store");
+    let left = DAY - 100;
+    assert_eq!(
+        set(&done),
+        [format!(
+            "__Secure-place={token}; Domain=service.test; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={left}"
+        )]
+    );
+    // One session, not a second one in the list of browsers.
+    assert_eq!(w.sessions(), 1);
+
+    for (ask, status) in [
+        (Ask::default().origin(ORIGIN), StatusCode::UNAUTHORIZED),
+        (
+            Ask::default().session("unknown").origin(ORIGIN),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (Ask::default().session(&token), StatusCode::FORBIDDEN),
+        (
+            Ask::default()
+                .session(&token)
+                .origin("https://gz.service.test"),
+            StatusCode::FORBIDDEN,
+        ),
+        // The cookie of the place is no way in by itself.
+        (
+            Ask::default()
+                .with(header::COOKIE, format!("__Secure-place={token}"))
+                .origin(ORIGIN),
+            StatusCode::UNAUTHORIZED,
+        ),
+    ] {
+        let refused = enter(ask).await;
+        assert_eq!(refused.status(), status);
+        assert!(set(&refused).is_empty());
+    }
+    w.pass(DAY);
+    let late = enter(Ask::default().session(&token).origin(ORIGIN)).await;
+    assert_eq!(late.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_sign_out_ends_the_place_too() {
+    let w = World::new();
+    // The browser signed in again since it last used the place.
+    let (older, token) = (w.sign_in().await, w.sign_in().await);
+    let both = |ask: Ask| {
+        ask.session(&token)
+            .with(header::COOKIE, format!("__Secure-place={older}"))
+            .origin(ORIGIN)
+    };
+    let out = call(
+        w.signin.routes(),
+        Method::POST,
+        SIGN_OUT,
+        both(Ask::default()),
+    )
+    .await;
+    assert_eq!(out.status(), StatusCode::NO_CONTENT);
+    assert_eq!(w.sessions(), 0);
+    assert_eq!(set(&out).len(), 2);
+    assert_eq!(
+        set(&out)[1],
+        "__Secure-place=; Domain=service.test; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"
+    );
+
+    // A browser that never used one gets the answer it always got.
+    w.pass(WINDOW);
+    let token = w.sign_in().await;
+    let ask = Ask::default().session(&token).origin(ORIGIN);
+    let plain = call(w.signin.routes(), Method::POST, SIGN_OUT, ask).await;
+    assert_eq!(set(&plain).len(), 1);
+
+    let token = w.sign_in().await;
+    w.signin.0.record_test_approval(&token);
+    let ask = Ask::default()
+        .session(&token)
+        .with(header::COOKIE, format!("__Secure-place={token}"))
+        .origin(ORIGIN);
+    let all = call(
+        w.signin.all_browsers(|| true),
+        Method::POST,
+        "/auth/sign-out-all",
+        ask,
+    )
+    .await;
+    assert_eq!(all.status(), StatusCode::NO_CONTENT);
+    assert!(set(&all)[1].starts_with("__Secure-place=; "));
+}

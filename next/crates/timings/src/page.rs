@@ -50,6 +50,7 @@ pub(crate) fn take(out: &ship::Sender, body: &[u8]) -> StatusCode {
                 put(&mut all, "http.response.status_code", e.status);
                 put(&mut all, "outcome", Some(&e.outcome));
                 put(&mut all, "reason", e.reason.as_ref());
+                put(&mut all, "way", e.way.as_ref());
                 let good = e.outcome.as_str() == "ok";
                 Row {
                     service: "matrix-next-page",

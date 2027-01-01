@@ -4,6 +4,7 @@ import type { Delivery } from "./dispatch.ts";
 import type { Drawn } from "./providerMarks.ts";
 import type { ReviewState } from "./reviewState.ts";
 import type { ExtensionManagement } from "./extensionManagement.ts";
+import type { Place } from "./place.ts";
 import type { Timings } from "./timings.ts";
 import type { TrashClock } from "./trashClock.ts";
 import type { Library } from "./library.ts";
@@ -80,6 +81,7 @@ export interface PageContext {
   opening: Promise<void> | undefined;
   readonly open: () => Promise<void>;
   readonly timings: Timings;
+  readonly place: Place | undefined;
   readonly Native: typeof WebSocket;
   readonly recover: Matrix["recover"];
   readonly listings: Listings;

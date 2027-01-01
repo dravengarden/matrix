@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# install gateway /nix/store/...-caddy-...   at the place, as root
+# install link                               at the host of the service, as root
+# The files under /etc/matrix-place come first; this names what is missing. It
+# changes no network setting and starts nothing that is not of the place.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+need() { for file; do test -s "$file" || { echo "missing: $file" >&2; exit 1; }; done; }
+user() { getent passwd "$1" >/dev/null || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$1"; }
+case ${1:-} in
+  gateway)
+    caddy=${2:?the store path of Caddy}
+    need /etc/matrix-place/{gateway.env,link.pub,tls/cert.pem,tls/key.pem}
+    nix store verify --recursive --sigs-needed 1 "$caddy"
+    user matrix-place; user matrix-place-link
+    install -d -m 755 /opt/matrix-place
+    # Also keeps the collector of the store away from it.
+    ln -sfn "$caddy" /opt/matrix-place/caddy
+    ln -sfn /opt/matrix-place/caddy /nix/var/nix/gcroots/matrix-place
+    install -m 644 "$here/Caddyfile" /opt/matrix-place/Caddyfile
+    chown root:root /etc/matrix-place/link.pub; chmod 644 /etc/matrix-place/link.pub
+    chmod 600 /etc/matrix-place/tls/*
+    install -m 644 "$here/sshd.conf" /etc/ssh/sshd_config.d/30-matrix-place.conf
+    sshd -t || { rm /etc/ssh/sshd_config.d/30-matrix-place.conf; exit 1; }
+    systemctl reload ssh
+    install -m 644 "$here/matrix-place-gateway.service" /etc/systemd/system/
+    systemctl daemon-reload
+    systemctl enable matrix-place-gateway.service
+    systemctl restart matrix-place-gateway.service
+    ;;
+  link)
+    need /etc/matrix-place/{link.env,link.key,known_hosts}
+    user matrix-place-link
+    chmod 600 /etc/matrix-place/link.key; chmod 644 /etc/matrix-place/{link.env,known_hosts}
+    install -m 644 "$here/matrix-place-link@.service" /etc/systemd/system/
+    systemctl daemon-reload
+    systemctl enable matrix-place-link@7601.service matrix-place-link@7602.service
+    systemctl restart matrix-place-link@7601.service matrix-place-link@7602.service
+    ;;
+  *) sed -n 2,5p "$0" >&2; exit 2 ;;
+esac

@@ -19,12 +19,20 @@ const lines = {
   thin: { trip: 200, spread: 0, loss: 0, speed: 1 },
   // Measured from here at the peak: 40 to 90 KB/s, 340 to 740 ms.
   evening: { trip: 400, spread: 150, loss: 1, speed: 0.6 },
+  // The owner's phone on 1 January 2027: 234 ms, 38 to 44 KB/s in the evening.
+  // A quiet hour has the same way and more room.
+  quiet: { trip: 234, spread: 20, loss: 0.2, speed: 4 },
+  busy: { trip: 234, spread: 60, loss: 1, speed: 0.33 },
 } as const;
 type Line = keyof typeof lines;
-const names = ["cold", "warm", "unread", "read", "send", "stop", "approve", "picture", "stream", "cut3", "cut15", "back", "find"] as const;
+const names = ["cold", "warm", "unread", "read", "send", "stop", "approve", "picture", "stream", "cut3", "cut15", "back", "find", "lost"] as const;
+/** With PLACE=1: the phone to the place (84 to 88 ms, 445 to 597 KB/s in the
+ *  same evening), and the place to the service (275 ms, lossy). */
+const near = { quiet: { trip: 86, spread: 8, loss: 0, speed: 8 }, busy: { trip: 86, spread: 20, loss: 0.3, speed: 4 } };
+const long = { quiet: { trip: 275, spread: 10, loss: 1, speed: 50 }, busy: { trip: 275, spread: 30, loss: 4, speed: 50 } };
 type Name = (typeof names)[number];
 
-const { NEAR = "", OUT = "", SPKI = "" } = process.env;
+const { NEAR = "", GATE = "", OUT = "", SPKI = "" } = process.env;
 const chosen = process.argv.slice(2);
 const rounds = Number(chosen.find((arg) => arg.startsWith("rounds="))?.slice(7) ?? 3);
 const pick = <T extends string>(all: readonly T[], other: readonly T[]): readonly T[] => {
@@ -34,22 +42,31 @@ const pick = <T extends string>(all: readonly T[], other: readonly T[]): readonl
 const url = "https://service.invalid/";
 const session = (n: number) => "n-t" + String(n).padStart(7, "0");
 
-const tc = (side: "near" | "far", dev: string, { trip, spread, loss, speed }: (typeof lines)[Line] | { trip: number; spread: number; loss: number; speed: number }) => {
+const tc = (side: "near" | "far" | "gate", dev: string, { trip, spread, loss, speed }: (typeof lines)[Line] | { trip: number; spread: number; loss: number; speed: number }) => {
   const args = ["tc", "qdisc", "replace", "dev", dev, "root", "netem", "limit", "20000", "delay", `${trip / 2}ms`,
     ...(spread ? [`${spread / 2}ms`] : []), ...(loss ? ["loss", `${loss}%`] : []), "rate", `${speed}mbit`];
   if (side === "far") execFileSync(args[0]!, args.slice(1));
-  else execFileSync("nsenter", ["-t", NEAR, "-n", ...args]);
+  else execFileSync("nsenter", ["-t", side === "gate" ? GATE : NEAR, "-n", ...args]);
 };
 function shape(line: Line): void {
   for (const [side, dev] of [["near", "s1"], ["far", "c1"]] as const) tc(side, dev, lines[line]);
   for (const [side, dev] of [["near", "s2"], ["far", "c2"]] as const) tc(side, dev, { trip: 120, spread: 0, loss: 0, speed: 20 });
+  shapePlace(line);
+}
+/** The two legs of the way through the place. */
+function shapePlace(line: Line, loss?: number): void {
+  if (GATE === "") return;
+  const kind = line === "busy" || line === "evening" ? "busy" : "quiet";
+  for (const [side, dev] of [["gate", "s3"], ["far", "c3"]] as const) tc(side, dev, { ...near[kind], ...(loss === undefined ? {} : { loss }) });
+  for (const [side, dev] of [["near", "s4"], ["gate", "c4"]] as const) tc(side, dev, long[kind]);
 }
 async function cut(line: Line, ms: number): Promise<void> {
   for (const [side, dev] of [["near", "s1"], ["far", "c1"]] as const) tc(side, dev, { ...lines[line], loss: 100 });
+  shapePlace(line, 100);
   await pause(ms);
   shape(line);
 }
-const bytes = () => ({ up: Number(net("c1")[1]), down: Number(net("c1")[0]) });
+const bytes = () => ({ up: net("c1")[1] + net("c3")[1], down: net("c1")[0] + net("c3")[0] });
 /** Received and sent bytes. /sys shows the namespace that mounted it, /proc the own one. */
 function net(dev: string): readonly [number, number] {
   const row = readFileSync("/proc/net/dev", "utf8").split("\n").find((text) => text.trim().startsWith(dev + ":"));
@@ -57,7 +74,7 @@ function net(dev: string): readonly [number, number] {
   return [cells[0] ?? 0, cells[8] ?? 0];
 }
 
-interface Asked { path: string; from: number; to: number }
+interface Asked { place: boolean; path: string; from: number; to: number }
 /** Requests to the service, and the longest chain of them one after the other. */
 class Watched {
   rows = new Map<Request, Asked>();
@@ -68,10 +85,10 @@ class Watched {
     };
     context.on("request", (request) => {
       const { host, pathname } = new URL(request.url());
-      if (host !== "service.invalid" || request.serviceWorker()) return;
+      if (!["service.invalid", "gz.service.invalid"].includes(host) || request.serviceWorker()) return;
       let tag = "";
       try { tag = String((JSON.parse(request.postData() ?? "{}") as { tag?: string }).tag ?? ""); } catch { /* bytes */ }
-      this.rows.set(request, { path: pathname.replace(/[0-9a-f]{40,}/, "…") + (tag && " " + tag), from: Date.now(), to: Infinity });
+      this.rows.set(request, { place: host.startsWith("gz."), path: pathname.replace(/[0-9a-f]{40,}/, "…") + (tag && " " + tag), from: Date.now(), to: Infinity });
     });
     context.on("requestfinished", at);
     context.on("requestfailed", at);
@@ -86,7 +103,7 @@ class Watched {
     let chain = 0;
     let end = -Infinity;
     for (const row of rows) if (row.from >= end && row.to <= to + 50) { chain++; end = row.to; }
-    return { requests: rows.length, chain, paths: rows.sort((a, b) => a.from - b.from).map((row) => `${row.from - from}-${row.to === Infinity ? "" : row.to - from} ${row.path}`) };
+    return { requests: rows.length, place: rows.filter((row) => row.place).length, chain, paths: rows.sort((a, b) => a.from - b.from).map((row) => `${row.from - from}-${row.to === Infinity ? "" : row.to - from} ${row.path}`) };
   }
 }
 
@@ -108,10 +125,19 @@ async function press(page: Page, phone: boolean): Promise<void> {
 }
 /** Milliseconds from `start` until the page says so. Asked in the page, every 20 ms. */
 async function seen(page: Page, start: number, check: string, limit = 45_000): Promise<number> {
-  await page.waitForFunction(check, undefined, { polling: 20, timeout: limit });
+  await holds(page, check, limit);
   return Date.now() - start;
 }
+/** Asks from outside: the policy of the page forbids what waitForFunction does in WebKit. */
+async function holds(page: Page, check: string, limit = 45_000): Promise<void> {
+  const end = Date.now() + limit;
+  while (await page.evaluate(check).catch(() => false) !== true) {
+    if (Date.now() > end) throw new Error(`not within ${limit} ms: ${check.slice(0, 90)}`);
+    await pause(20);
+  }
+}
 const shown = (text: string, id?: string) => `[...document.querySelectorAll(${JSON.stringify(id ? `[data-transcript-session="${id}"]` : "[data-transcript-session]")})].some(node => node.getClientRects().length && node.innerText.includes(${JSON.stringify(text)}))`;
+const placed = `JSON.parse(localStorage.getItem("matrix.place") ?? "{}").up === true`;
 const live = `globalThis.matrixNewAccess === "ready" && globalThis.slowLive === true`;
 const settled = `!/Saving…|Sending…|Delivery unconfirmed/.test(document.body.innerText)`;
 const rowShown = `[...document.querySelectorAll('[data-desktop-item^="n-"], [data-session-id^="n-"], [data-session-row]')].some(node => node.getClientRects().length)`;
@@ -143,8 +169,8 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
   let { context, page, watched } = await start(kind, dir);
   const report = (name: string, from: number, before: { up: number; down: number }, values: Record<string, number>) => {
     const now = bytes();
-    const { requests, chain, paths } = watched.since(from, Date.now());
-    const row = { line, kind, round, name, ...values, chain, requests, up: now.up - before.up, down: now.down - before.down };
+    const { requests, place, chain, paths } = watched.since(from, Date.now());
+    const row = { line, kind, round, name, ...values, chain, requests, place, up: now.up - before.up, down: now.down - before.down };
     console.log(JSON.stringify(row));
     appendFileSync(join(OUT, "rows.jsonl"), JSON.stringify(row) + "\n");
     appendFileSync(join(OUT, "paths.jsonl"), JSON.stringify({ line, kind, round, name, stream: watched.streams(from), paths }) + "\n");
@@ -160,7 +186,7 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       await page.screenshot({ path: join(OUT, `${line}-${kind}-${name}-${round}.png`) }).catch(() => undefined);
     }
   };
-  const says = async (id: string) => page.waitForFunction(shown("begins", id));
+  const says = async (id: string) => holds(page, shown("begins", id));
   try {
     // The first open installs the app, the others need it.
     let from = Date.now();
@@ -169,8 +195,9 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
     const text = await seen(page, from, shown("begins", session(0)));
     const isLive = await seen(page, from, live);
     if (wanted.includes("cold")) report("cold", from, before, { text, live: isLive });
-    await page.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated");
+    await holds(page, `navigator.serviceWorker.controller?.state === "activated"`);
     await pause(6000);
+    if (GATE !== "") await holds(page, placed, 60_000);
     await step("warm", async () => {
       await context.close();
       ({ context, page, watched } = await start(kind, dir));
@@ -214,7 +241,7 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       return { own, taken };
     };
     const quiet = async () => {
-      await page.waitForFunction(`![...document.querySelectorAll("button")].some(b => b.getClientRects().length && !b.disabled && /^(Stop|Stop current.*|cancel)$/i.test(b.ariaLabel || b.innerText))`, undefined, { timeout: 90_000 });
+      await holds(page, `![...document.querySelectorAll("button")].some(b => b.getClientRects().length && !b.disabled && /^(Stop|Stop current.*|cancel)$/i.test(b.ariaLabel || b.innerText))`, 90_000);
       await pause(2000);
     };
     await step("send", async () => {
@@ -222,7 +249,7 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       await pause(6000);
       await quiet();
       const times = await send("say something");
-      const first = await seen(page, from, `document.body.innerText.split("mark${count}").at(-1).includes("begins")`);
+      const first = await seen(page, from, shown(`reply${count} `));
       report("send", from, before, { ...times, first });
       await pause(4000);
       await quiet();
@@ -232,7 +259,7 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
     const stopButton = () => page.getByRole("button", { name: phone ? /^cancel$/i : /^Stop current/i }).and(page.locator(":enabled")).filter({ visible: true }).first();
     await step("stream", async () => {
       await send("talk long");
-      await page.waitForFunction(shown(`flow${count}x5 `));
+      await holds(page, shown(`flow${count}x5 `));
       const lags: number[] = [];
       from = Date.now(); before = bytes();
       // Word n leaves the Machine at n x 50 ms. The earliest arrival is the measure.
@@ -251,7 +278,7 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       await step(name, async () => {
         if (!(await stopButton().isVisible())) {
           await send("talk long");
-          await page.waitForFunction(shown(`flow${count}x5 `));
+          await holds(page, shown(`flow${count}x5 `));
         }
         const old = Number(await page.evaluate(word()));
         const at = Date.now();
@@ -268,7 +295,7 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       // The answer of the cuts lasts a minute and could end under the hand.
       await quiet();
       await send("talk long");
-      await page.waitForFunction(shown(`flow${count}x5 `));
+      await holds(page, shown(`flow${count}x5 `));
       await stopButton().click();
       const yes = page.getByRole("dialog").getByRole("button", { name: /stop/i }).filter({ visible: true }).last();
       await yes.waitFor();
@@ -303,21 +330,50 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       await quiet();
     });
     await step("picture", async () => {
+      await quiet();
       const [picker] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("button", { name: /attach image or file/i }).first().click()]);
       const noise = Buffer.alloc(900_000);
       for (let i = 0, seed = count + 1; i < noise.length; i++) noise[i] = (seed = (seed * 48_271) % 2_147_483_647) & 255;
       const head = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+      const picked = Date.now();
       await picker.setFiles({ name: "photo.png", mimeType: "image/png", buffer: Buffer.concat([head, noise]) });
-      await pause(1500);
+      const turns = () => readFileSync(join(OUT, "service.log"), "utf8").split('"prompt"').length;
+      const old = turns();
       const times = await send("look at this");
-      report("picture", from, before, times);
+      // The Machine has it with the picture. The page can look settled before.
+      while (turns() === old) {
+        if (Date.now() - picked > 120_000) throw new Error("the picture does not arrive");
+        await pause(20);
+      }
+      report("picture", from, before, { ...times, arrived: Date.now() - picked });
       await pause(4000);
       await quiet();
+    });
+    // The place is gone while a message leaves. It is accepted once, straight.
+    await step("lost", async () => {
+      if (GATE === "") return;
+      await quiet();
+      await holds(page, placed);
+      const prompts = () => readFileSync(join(OUT, "service.log"), "utf8").split(`prompt mark${count} `).length - 1;
+      shapePlace(line, 100);
+      const times = await send("say something");
+      const first = await seen(page, from, shown(`reply${count} `));
+      const ran = prompts();
+      const gone = bytes();
+      await quiet();
+      shapePlace(line);
+      const at = Date.now();
+      // The third loss in a short time waits two minutes before it looks again.
+      await holds(page, placed, 200_000);
+      report("lost", from, before, { ...times, first, ran, back: Date.now() - at, spent: gone.down - before.down });
+      assert.equal(ran, 1);
+      await pause(1000);
+      assert.equal(prompts(), 1);
     });
     // Up to the first message of a conversation of 28 turns, as fast as a hand scrolls.
     await step("back", async () => {
       await go(session(4));
-      await page.waitForFunction(shown("begins", session(4)));
+      await holds(page, shown("begins", session(4)));
       await pause(4000);
       await page.locator(`[data-transcript-session="${session(4)}"]`).filter({ visible: true }).first().hover();
       from = Date.now(); before = bytes();
@@ -334,9 +390,9 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
     await step("find", async () => {
       if (phone) return;
       await page.reload({ waitUntil: "commit" });
-      await page.waitForFunction(live);
+      await holds(page, live);
       await go(session(4));
-      await page.waitForFunction(shown("begins", session(4)));
+      await holds(page, shown("begins", session(4)));
       await pause(4000);
       await page.locator("[data-message-jump-trigger]").filter({ visible: true }).first().click();
       const field = page.locator("[data-message-jump-popover] input");
