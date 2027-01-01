@@ -13,6 +13,75 @@ struct Lab {
     grant: Value,
     /// Commands that came while another one was awaited.
     early: Vec<Value>,
+    floor: Option<Floor>,
+}
+/// The network rule of the synthetic Machine. Each connection asks for it
+/// again, and a Google worker starts only after a signed answer.
+struct Floor {
+    key: PathBuf,
+    digest: String,
+    connection: String,
+}
+impl Floor {
+    const ADDRESS: &str = "192.0.2.10";
+    /// The service reads the rule from the Nix store only.
+    fn policy(root: &Path, public: &str) -> Result<(String, String)> {
+        let body = public.split(' ').nth(1).context("key")?;
+        let pin = format!("{:x}", Sha256::digest(STANDARD.decode(body)?));
+        let text = format!(
+            "version = 1\nenrollment_key_sha256 = \"{pin}\"\ndeny_vendors = [\"anthropic\"]\n[vendor.google]\nipv4_egress = \"{}\"\nrequire_network = \"ipv4_only_v1\"\n",
+            Self::ADDRESS
+        );
+        let file = root.join("image-test-floor.toml");
+        fs::write(&file, &text)?;
+        let added = Command::new("nix-store").arg("--add").arg(&file).output()?;
+        ensure!(
+            added.status.success(),
+            "{}",
+            String::from_utf8_lossy(&added.stderr)
+        );
+        Ok((
+            String::from_utf8(added.stdout)?.trim().into(),
+            format!("{:x}", Sha256::digest(&text)),
+        ))
+    }
+    fn answer(&self, ping: &[u8]) -> Result<Option<String>> {
+        let prefix = machine_link::FLOOR_PREFIX;
+        let Some(nonce) = std::str::from_utf8(ping)?.strip_prefix(prefix) else {
+            return Ok(None);
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis();
+        // The signature covers the fields in this order.
+        let facts = format!(
+            r#"{{"authorized":{{"anthropic":false,"google":true}},"ipv4_egress":"{}","global_ipv6_route":false,"floor_file_digest":"{}","confinement_capable":true,"boot_id":"e2c77538-2aa4-46df-9642-540c4782d297","observed_at_ms":{now}}}"#,
+            Self::ADDRESS,
+            self.digest
+        );
+        let proof = format!(r#"["{prefix}","{}","{nonce}",{facts}]"#, self.connection);
+        let signature = json!(sign(&self.key, proof.as_bytes())?);
+        Ok(Some(format!(
+            r#"{prefix}{{"challenge":"{nonce}","facts":{facts},"signature":{signature}}}"#
+        )))
+    }
+}
+/// The next frame, with the floor answered on the way.
+async fn frame_of(ws: &mut Socket, floor: Option<&Floor>) -> Result<Value> {
+    loop {
+        let message = timeout(Duration::from_secs(4), ws.next())
+            .await?
+            .context("closed")??;
+        match message {
+            Message::Ping(bytes) => {
+                if let Some(text) = floor.map(|f| f.answer(&bytes)).transpose()?.flatten() {
+                    ws.send(Message::Text(text.into())).await?;
+                }
+            }
+            Message::Pong(_) => {}
+            message => return Ok(serde_json::from_str(message.to_text()?)?),
+        }
+    }
 }
 impl Lab {
     async fn open(own_account: bool) -> Result<Self> {
@@ -54,14 +123,154 @@ impl Lab {
             ws,
             grant,
             early: vec![],
+            floor: None,
         })
+    }
+    /// An Antigravity session beside the one signed-in Codex account of its
+    /// Machine. `spare` adds a second Codex account that never signed in.
+    async fn google(spare: bool) -> Result<Self> {
+        let root = tempfile::tempdir()?;
+        let path = config(root.path())?;
+        let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        accounts::add_placement(root.path(), &mut cfg, false, "antigravity")?;
+        let google = cfg["accounts"]["other"].clone();
+        if spare {
+            let mut idle = cfg["account"].clone();
+            idle["provider_account_id"] = json!("33333333-3333-4444-5555-666666666666");
+            cfg["accounts"]["spare"] = idle;
+        }
+        let key = root.path().join("key");
+        let public = keypair(&key)?;
+        let (rule, digest) = Floor::policy(root.path(), &public)?;
+        cfg["floors"] = json!({"fixture":{"path":rule,"digest":digest}});
+        cfg["agent_calls"] = json!({"mode":"tasks"});
+        cfg["image_generations"] = json!([cfg["account"]["provider_generation_digest"]]);
+        fs::write(&path, cfg.to_string())?;
+        sign_in(
+            root.path(),
+            "other",
+            "antigravity",
+            accounts::SECOND,
+            &google,
+        )?;
+
+        let host = Process::start(&path).await?;
+        let encryption = STANDARD.encode([1; 32]);
+        let enrollment = serde_json::to_string(&EnrollmentRequest {
+            token: TOKEN,
+            public_key: &public,
+            encryption_public_key: &encryption,
+        })?;
+        assert_eq!(
+            host.http("/api/machine/enroll", Some(&enrollment)).await?.0,
+            200
+        );
+        let asked = challenge(&host).await?;
+        let floor = Floor {
+            key: key.clone(),
+            digest,
+            connection: asked.1["challenge_id"].as_str().context("id")?.into(),
+        };
+        let roots = ["/", "/source"];
+        let mut ws = prove_to(
+            &host,
+            asked,
+            &key,
+            &encryption,
+            false,
+            "fixture",
+            "test",
+            &roots,
+        )
+        .await?;
+        let welcome = frame_of(&mut ws, Some(&floor)).await?;
+        assert_eq!(welcome["type"], "welcome");
+        frame_of(&mut ws, Some(&floor)).await?;
+        let mut workers = frame("runtime");
+        workers["frame"]["controller_epoch"] = welcome["controller_epoch"].clone();
+        ws.send(Message::Text(workers.to_string().into())).await?;
+        let mut lab = Self {
+            _root: root,
+            host,
+            ws,
+            grant: Value::Null,
+            early: vec![],
+            floor: Some(floor),
+        };
+        lab.installed(&cfg, true).await?;
+
+        api(&lab.host, &json!({"tag":"create","session":"n-a","provider":"antigravity","operation":"one","project":"demo","first":"keep"})).await?;
+        let ask = lab.next(|c| c["command"] == "adapter_request").await?;
+        reply(
+            &mut lab.ws,
+            ask["request_id"].clone(),
+            "/worktrees/n-a",
+            true,
+        )
+        .await?;
+        let ask = lab.worker("attest_existing_colocated").await?;
+        let pending = &ask["pending"];
+        let proof = json!({"schema":1,"phase":"colocated_v1","pending":pending,"worktree_incarnation":"tree-1",
+            "workspace":{"id":pending["workspace_id"],"worktree_id":"n-a","source_path":"/source","cwd":ask["expected_cwd"]}});
+        let attested = json!({"type":"event","event":{"event":"adapter_response","request_id":ask["request_id"],"accepted":true,"payload":proof}});
+        lab.ws
+            .send(Message::Text(attested.to_string().into()))
+            .await?;
+        let (id, action) = lab.round("install_call_gateway").await?;
+        lab.grant = action["grant"].clone();
+        lab.tell(&id, json!({"kind":"call_gateway"})).await?;
+        let start = lab.worker("ensure_session").await?;
+        assert_eq!(start["session"]["provider"], "antigravity");
+        let mut w = snapshot(&start);
+        w["generation"] = start["session"]["generation"].clone();
+        send(&mut lab.ws, json!({"type":"snapshot","worker":w})).await?;
+        event(&mut lab.ws, 1, json!({"event":"status","state":"running"})).await?;
+        let prompt = lab.worker("prompt").await?;
+        let id = &prompt["command_id"];
+        event(
+            &mut lab.ws,
+            2,
+            json!({"event":"turn_started","turn_id":id,"command_id":id}),
+        )
+        .await?;
+        Ok(lab)
+    }
+    /// What the Machine has installed, with or without Codex.
+    async fn installed(&mut self, cfg: &Value, codex: bool) -> Result<()> {
+        let row = |a: &Value| {
+            json!({"plugin_id":a["provider"],"plugin_version":a["provider_version"],
+            "plugin_kind":"agent_provider","generation_digest":a["provider_generation_digest"],
+            "contract_fingerprint":"contract","state":"active","active_session_leases":0,
+            "replica_state":"absent","materialization_state":"not_installed"})
+        };
+        let mut plugins = vec![row(&cfg["accounts"]["other"])];
+        if codex {
+            plugins.push(row(&cfg["account"]));
+        }
+        let text = json!({"type":"event","event":{"event":"plugin_inventory","observed_at_ms":1,"plugins":plugins}});
+        Ok(self.ws.send(Message::Text(text.to_string().into())).await?)
+    }
+    /// One picture from the ask to the end of its turn. The call and its child.
+    async fn paint(&mut self, op: &str, ask: &Value) -> Result<(String, String)> {
+        self.send(op, "calls.start", ask.clone()).await?;
+        let (id, action) = self.round("prepare_managed_round").await?;
+        let child = action["round"]["child_session_id"]
+            .as_str()
+            .context("child")?
+            .to_owned();
+        assert_eq!(action["round"]["source_cwd"], "/worktrees/n-a");
+        self.prepared(&id, &child).await?;
+        let started = self.answer(op).await?;
+        assert_eq!(started["state"], "ok", "{started}");
+        let call = started["value"]["call_id"].as_str().context("call")?;
+        Ok((call.to_owned(), child))
     }
     async fn next(&mut self, wanted: impl Fn(&Value) -> bool) -> Result<Value> {
         if let Some(at) = self.early.iter().position(&wanted) {
             return Ok(self.early.remove(at));
         }
         loop {
-            let v = read(&mut self.ws).await?;
+            let v = frame_of(&mut self.ws, self.floor.as_ref()).await?;
             let command = if v["frame"]["type"] == "core_command" {
                 &v["frame"]["command"]
             } else {
@@ -216,6 +425,87 @@ impl Lab {
         assert!(answer.ends_with(&STANDARD.decode(data)?));
         Ok(())
     }
+}
+
+/// A completed sign-in of one more account, as the service would record it.
+fn sign_in(root: &Path, scope: &str, provider: &str, id: &str, account: &Value) -> Result<()> {
+    let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
+    db.write_with(|tx| {
+        let binding = json!({"machine":"fixture","provider":provider,"account_id":id,"method":"google-subscription",
+            "provider_version":account["provider_version"],"generation_digest":account["provider_generation_digest"],"fingerprint":"native"});
+        tx.execute(
+            "INSERT INTO native_logins VALUES(?,'login-two',1,?,'person:person',0,'completed',?)",
+            (scope, binding.to_string(), format!("{:x}", Sha256::digest(b"subject"))),
+        )?;
+        Ok(())
+    })?;
+    let auth = Authority::new(db, Time);
+    let policy = serde_json::from_value(account["policy"].clone())?;
+    auth.open(scope, policy, &[], None).unwrap();
+    let approval = "test".into();
+    auth.handover(scope, 1, Step::OwnLogin { approval })
+        .unwrap();
+    let login = Login {
+        machine: "fixture".into(),
+        generation: 1,
+    };
+    auth.logged_in(scope, login).unwrap();
+    auth.close().unwrap();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn an_antigravity_session_draws_once_with_the_codex_account() -> Result<()> {
+    let mut lab = Lab::google(false).await?;
+    let paint = json!({"capability":"image.generate","instruction":"a red dot"});
+    let (call, child) = lab.paint("paint", &paint).await?;
+
+    // The answer was lost and Codex has gone meanwhile.
+    let cfg: Value = serde_json::from_slice(&fs::read(lab._root.path().join("settings.json"))?)?;
+    lab.installed(&cfg, false).await?;
+    let mut other = Value::Null;
+    for n in 0..50 {
+        let offer = json!({"capability":"image.generate"});
+        other = lab
+            .ask(&format!("offer-{n}"), "calls.capabilities", offer)
+            .await?;
+        if other["state"] == "error" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(other["error"]["admission"], "not_submitted", "{other}");
+    let again = lab.ask("paint", "calls.start", paint.clone()).await?;
+    assert_eq!(again["value"]["call_id"], call, "{again}");
+    lab.installed(&cfg, true).await?;
+
+    let (start, _) = lab.draw(&child, "one", FIRST).await?;
+    assert_eq!(start["session"]["provider"], "codex");
+    assert_eq!(start["session"]["provider_account_id"], UUID);
+    lab.finished(&call).await?;
+    let drawn = lab.deliver(&call, &child).await?;
+    lab.shown(&drawn, FIRST).await?;
+    assert!(
+        !lab.early
+            .iter()
+            .any(|c| c["request"]["action"]["kind"] == "prepare_managed_round")
+    );
+    lab.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_signed_out_codex_account_is_never_replaced_by_another() -> Result<()> {
+    let mut lab = Lab::google(true).await?;
+    let paint = json!({"capability":"image.generate","instruction":"a red dot"});
+    let answer = lab.ask("paint", "calls.start", paint).await?;
+    assert_eq!(
+        answer["error"]["code"], "image_account_ambiguous",
+        "{answer}"
+    );
+    assert_eq!(answer["error"]["admission"], "not_submitted");
+    lab.host.stop().await
 }
 
 #[tokio::test]

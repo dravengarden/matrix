@@ -246,12 +246,19 @@ pub fn operation(args: &Value, purpose: &str, notify: bool) -> String {
         digest(("calls.start", args)).expect("JSON")
     )
 }
-pub fn replay(root: &Joined, parent: &str, op: &str, hash: &str) -> Result<Option<Value>> {
-    let Some(row) = receipt(root, parent, op)? else {
-        return Ok(None);
-    };
-    ensure!(row.digest == hash, "operation conflict");
-    Ok(Some(row.summary(root)?))
+pub enum Receipt {
+    New,
+    Accepted(Value),
+    /// The operation belongs to another request.
+    Conflict,
+}
+/// An error says nothing about admission.
+pub fn replay(root: &Joined, parent: &str, op: &str, hash: &str) -> Result<Receipt> {
+    Ok(match receipt(root, parent, op)? {
+        None => Receipt::New,
+        Some(row) if row.digest != hash => Receipt::Conflict,
+        Some(row) => Receipt::Accepted(row.summary(root)?),
+    })
 }
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;

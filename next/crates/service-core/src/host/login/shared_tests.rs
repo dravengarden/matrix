@@ -358,7 +358,7 @@ fn image_needs_the_current_shared_delivery_on_the_bound_machine() -> Result<()> 
     };
     let ready = || login.image_ready(&b.machine, &launch, &[image_plugin(login)]);
     let plugins = [image_plugin(login)];
-    let target = || login.image_target(&b.machine, &plugins).is_some();
+    let target = || login.image_target(&b.machine, &plugins).is_ok();
     world.settle(FAR)?;
     assert!(!ready() && !target());
     world.settle(NEAR)?;

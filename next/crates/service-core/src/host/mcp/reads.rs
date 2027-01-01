@@ -294,8 +294,13 @@ fn after_id(args: &Value) -> Result<Option<&str>, String> {
 impl super::Door {
     /// The Codex account that draws for this worker. A Codex session has only
     /// its own one. For Antigravity it is the one Codex account with the same
-    /// project on the same Machine, and there is no choice between two.
-    pub fn image_target(&self, rows: &[machine_wire::PluginInventory]) -> Option<Target> {
+    /// project on the same Machine. Accounts count before their sign-in does:
+    /// another account never takes the place of one that is signed out.
+    pub fn image_target(
+        &self,
+        rows: &[machine_wire::PluginInventory],
+    ) -> Result<Target, &'static str> {
+        const UNSUPPORTED: &str = "unsupported_capability";
         let launch = &self.binding.launch;
         let allowed = |generation: &str| self.sources.image_generations.contains(generation);
         if launch.provider == "codex" {
@@ -303,32 +308,30 @@ impl super::Door {
             return (allowed(&launch.provider_generation_digest)
                 && self
                     .sources
-                    .image_login(account)?
-                    .image_ready(&self.machine, launch, rows))
+                    .image_login(account)
+                    .is_some_and(|login| login.image_ready(&self.machine, launch, rows)))
             .then(|| Target {
                 account: account.clone(),
                 generation: launch.provider_generation_digest.clone(),
-            });
+            })
+            .ok_or(UNSUPPORTED);
         }
-        let mut found = None;
-        for account in self.sources.accounts.keys() {
-            let Some(login) = self.sources.image_login(account) else {
-                continue;
-            };
-            let Some(generation) = login.image_target(&self.machine, rows) else {
-                continue;
-            };
-            if !allowed(generation) || !self.root.draws_for(&launch.session_id, account) {
-                continue;
-            }
-            if found.is_some() {
-                return None;
-            }
-            found = Some(Target {
-                account: account.clone(),
-                generation: generation.into(),
-            });
+        let mut drawers = self.sources.accounts.keys().filter_map(|account| {
+            let login = self.sources.image_login(account)?;
+            (login.image_account(&self.machine) && self.root.draws_for(&launch.session_id, account))
+                .then_some((account, login))
+        });
+        let (account, login) = drawers.next().ok_or(UNSUPPORTED)?;
+        if drawers.next().is_some() {
+            return Err("image_account_ambiguous");
         }
-        found
+        let generation = login.image_target(&self.machine, rows)?;
+        if !allowed(generation) {
+            return Err(UNSUPPORTED);
+        }
+        Ok(Target {
+            account: account.clone(),
+            generation: generation.into(),
+        })
     }
 }

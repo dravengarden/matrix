@@ -1,6 +1,6 @@
 //! Local, pinned image rounds only. Preparation cannot start a worker.
 use super::*;
-use calls::images::{self, Pin, Preparation, Target};
+use calls::images::{self, Pin, Preparation, Receipt, Target};
 use input::relative_file;
 use machine_wire::execution as ex;
 
@@ -29,20 +29,30 @@ fn target(d: &Door) -> Result<Target, &'static str> {
     d.peers
         .upgrade()
         .and_then(|m| m.extension_inventory(&d.machine))
-        .and_then(|(_, rows)| d.image_target(&rows))
         .ok_or("unsupported_capability")
+        .and_then(|(_, rows)| d.image_target(&rows))
 }
 pub(super) fn available(d: &Door) -> bool {
     target(d).is_ok()
 }
 fn unavailable(reason: &str) -> Value {
-    if reason == "same_agent" {
-        return refused(
-            reason,
-            "A Codex session may not draw on its own account until the operator allows it.",
-        );
-    }
-    no(reason)
+    let message = match reason {
+        "same_agent" => {
+            "A Codex session may not draw on its own account until the operator allows it."
+        }
+        "image_account_signed_out" => {
+            "The Codex account that draws for this project is signed out, or its sign-in is not ready on this Machine. No other account is used."
+        }
+        "image_account_ambiguous" => {
+            "Several Codex accounts have this project on this Machine, so none is chosen to draw."
+        }
+        _ => return no(reason),
+    };
+    refused(reason, message)
+}
+/// Whether the operation was accepted before is not known here.
+fn unknown(code: &str) -> Value {
+    json!({"schema":1,"state":"error","error":{"code":code,"admission":"unknown"}})
 }
 fn purpose(args: &Value) -> Option<&'static str> {
     match (args["capability"].as_str(), args["purpose"].as_str()) {
@@ -183,10 +193,6 @@ async fn prepare(d: &Door, target: &Target, ask: images::Ask<'_>) -> Result<ex::
     }
 }
 pub(super) async fn start(d: &Door, args: Value, op: String) -> Value {
-    let target = match target(d) {
-        Ok(target) => target,
-        Err(reason) => return unavailable(reason),
-    };
     let (mut start, files) = match parse(args.clone(), &op) {
         Ok(v) => v,
         Err(e) => return e,
@@ -195,14 +201,21 @@ pub(super) async fn start(d: &Door, args: Value, op: String) -> Value {
     // On this Machine preparation replaces a child's snapshot. Serialize
     // receipt lookup through admission so duplicate starts cannot replace it.
     let Ok(_guard) = d.sources.image_preparation.try_lock() else {
-        return json!({"schema":1,"state":"error","error":{"code":"image_preparation_busy","admission":"unknown"}});
+        return unknown("image_preparation_busy");
     };
     let hash = images::operation(&args, &start.purpose, start.notify);
     match images::replay(&d.root, parent, &op, &hash) {
-        Ok(Some(v)) => return ok(v),
-        Err(_) => return no("operation_conflict"),
-        _ => {}
+        Ok(Receipt::New) => {}
+        Ok(Receipt::Accepted(v)) => return ok(v),
+        Ok(Receipt::Conflict) => return no("operation_conflict"),
+        Err(_) => return unknown("unavailable"),
     }
+    // Only after the receipt: an accepted round stays accepted when the
+    // account has signed out since, or the agent would draw a second time.
+    let target = match target(d) {
+        Ok(target) => target,
+        Err(reason) => return unavailable(reason),
+    };
     if let Some(child) = &start.child
         && let Err(refusal) = collect(d, child, &op).await
     {

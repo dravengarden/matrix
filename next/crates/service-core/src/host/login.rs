@@ -185,17 +185,25 @@ impl Login {
                             == machine_wire::ProviderMaterializationState::Current)
             })
     }
+    /// Whether this is an account that draws on this Machine when it is signed in.
+    pub(in crate::host) fn image_account(&self, machine: &str) -> bool {
+        self.automation_subscription() && machine == self.binding.machine
+    }
     /// The installed generation that could draw on this Machine for a session
     /// of another agent. Its own worker then launches with the newest sign-in.
     pub(in crate::host) fn image_target(
         &self,
         machine: &str,
         plugins: &[PluginInventory],
-    ) -> Option<&str> {
-        (self.image_package(machine, plugins)
-            && self.current().is_some()
-            && (self.shared().is_none() || self.delivered_replica().is_some()))
-        .then_some(&self.binding.generation_digest)
+    ) -> Result<&str, &'static str> {
+        if self.current().is_none()
+            || (self.shared().is_some() && self.delivered_replica().is_none())
+        {
+            return Err("image_account_signed_out");
+        }
+        self.image_package(machine, plugins)
+            .then_some(self.binding.generation_digest.as_str())
+            .ok_or("unsupported_capability")
     }
     pub(in crate::host) fn image_ready(
         &self,
