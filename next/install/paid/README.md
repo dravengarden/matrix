@@ -6,7 +6,8 @@ There are two kits. `share-providers` adds one account that works on both Machin
 
 1. `next/plugins/repack.py` makes the new signed version of the provider. The installed versions repeat a failed request by themselves, and the builder refuses them.
 2. `share-providers/share.py stage` checks that package and writes its wrapper, its pack and `candidate.json` into a new private folder. It reads no key and reaches no host.
-3. `share-providers/share.py close` is the way back once a session exists, `back` the one before.
+3. A new account stays closed until the operator opens it on the service's host: `cli account SIGN_IN_DIRECTORY/account-SCOPE.sock open 1 "reason"`. Before that the service refuses a key for it. Opening the first scope is enough for both Machines.
+4. `share-providers/share.py close` is the way back once a session exists, `back` the one before.
 
 Workers of one Unix user can read what the others of that user can read. An account beside Codex and Antigravity therefore needs its own key with a spending limit at the provider, and the owner's acceptance. Claude DeepSeek is refused: it runs Claude Code, which has its own Machine.
 
