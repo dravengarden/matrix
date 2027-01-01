@@ -386,7 +386,7 @@ pub(super) fn bind(
     // A model chosen with Auto effort has no thought_level. Only a locked
     // profile must match the fallback model and effort as a pair.
     if provider == "antigravity" && !d.allow_session_override && initial.contains_key("model") {
-        models::complete(&mut expected);
+        models::complete(&mut expected, None);
     }
     let model = initial.get("model").and_then(Value::as_str);
     let effort = initial
@@ -432,13 +432,13 @@ mod tests {
         };
         let owner = Principal::Person("owner".into());
         let launch = |session, key, mut options| {
-            models::complete(&mut options);
+            models::complete(&mut options, None);
             bind(&tx, session, &owner, "one", "antigravity", &options, key)
         };
-        let neon = serde_json::from_value::<serde_json::Map<String, Value>>(
-            json!({"model":"gemini-4-neon"}),
+        let other = serde_json::from_value::<serde_json::Map<String, Value>>(
+            json!({"model":"gemini-helium"}),
         )?;
-        launch("selected", &key, neon.clone())?;
+        launch("selected", &key, other.clone())?;
         let mut draft = profile.draft;
         draft.allow_session_override = false;
         let change = Mutation {
@@ -455,7 +455,7 @@ mod tests {
                 .unwrap()
                 .revision,
         };
-        assert!(launch("different", &key, neon).is_err());
+        assert!(launch("different", &key, other).is_err());
         assert!(binding(&tx, "different")?.is_none());
         launch("default", &key, Default::default())?;
         Ok(())

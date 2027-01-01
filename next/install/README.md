@@ -689,6 +689,17 @@ a sandbox: bubblewrap, a seccomp filter and a control group of its own under
 service only after the Machine runs this unit; without it `matrix_read` gives
 help only.
 
+`image_generations` of the service names the Codex generations that may draw
+(`image.generate` and `image.edit` of agents). Without it agents are told that
+images are unavailable. A picture uses the quota of the Codex subscription
+signed in on the Machine; there is no API key. An Antigravity session draws on
+the one Codex account with the same project on its Machine. A Codex session is
+refused unless `image_own_account` is true. Nobody draws when that
+account is signed out or a second Codex account has the same project there.
+Remove both settings before returning to a release without `image_own_account`:
+it refuses that one, and with the other alone Codex sessions draw on their own
+account there.
+
 `NEXT_EXECUTION` names the execution configuration in the store. Set it only on
 the Machine that serves files and commands for a worker on another Machine. The
 service names the digest of its executor in `execution.executor_digest`. Such a

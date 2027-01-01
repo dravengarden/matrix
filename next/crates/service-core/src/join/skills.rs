@@ -76,16 +76,19 @@ pub fn directory() -> Directory {
         })
         .collect()
 }
+/// The tiers of the old system for the two providers that calls may use.
 fn defaults() -> Result<Configs> {
-    let list = ["codex", "antigravity"]
-        .map(|provider| json!({"provider":provider,"family":"default","effort":"default"}));
+    use super::call_presets::{HELIUM, NEON, NEON_XHIGH};
+    let codex = json!({"provider":"codex","family":"default","effort":"default"});
+    let [normal, extra, light] = [NEON, NEON_XHIGH, HELIUM]
+        .map(|p| json!([codex, {"provider":"antigravity","family":p.model,"effort":p.effort}]));
     Ok(serde_json::from_value(json!({
-      "review":{"tiers":{"routine":list,"high":list,"design":list,"analysis":list},
-        "quota_conserve_threshold_percent":20,"quota_conserve_tiers":{"routine":list},
+      "review":{"tiers":{"routine":normal,"high":extra,"design":extra,"analysis":light},
+        "quota_conserve_threshold_percent":20,"quota_conserve_tiers":{"routine":light},
         "avoid_same_family":false,"explicit_only":[],"availability_fallback_order":["antigravity","codex"],
         "rounds":{"high_max":3},"default_skip_categories":["docs","copy_or_minor_ui","test_only","exploratory"],
         "default_high_risk_areas":["networking_routing","deploy_activation_rollback","auth_access_credentials","schema_storage_migrations","destructive_deletion"]},
-      "delegation":{"executors":{"simple":list,"standard":list,"complex":list},"explicit_only":[],
+      "delegation":{"executors":{"simple":[codex],"standard":normal,"complex":extra},"explicit_only":[],
         "keep_in_planner":["visual_ui_ux_design","product_and_scope_decisions","human_in_loop_approvals_or_logins","final_integration_and_acceptance"],
         "quota_min_remaining_percent":1,"default_max_parallel":3,"availability_fallback":"switch_executor_then_planner","post_delivery_review":"off"}
     }))?)
@@ -343,6 +346,28 @@ mod tests {
         install(&tx)?;
         let page = snapshot(&tx, "owner")?;
         assert!(valid(&page.configs));
+        let runs = |tier: &Candidates| -> Vec<&str> {
+            tier.iter()
+                .filter_map(super::super::route_review::choice)
+                .map(|p| p.id)
+                .collect()
+        };
+        let executors = &page.configs.delegation.executors;
+        assert_eq!(runs(&executors.simple), ["astra-6-3-medium"]);
+        assert_eq!(
+            runs(&executors.standard),
+            ["astra-6-3-medium", "gemini-neon-high"]
+        );
+        assert_eq!(
+            runs(&executors.complex),
+            ["astra-6-3-medium", "gemini-neon-xhigh"]
+        );
+        let tiers = &page.configs.review.tiers;
+        assert_eq!(
+            runs(&tiers.routine),
+            ["astra-6-3-medium", "gemini-neon-high"]
+        );
+        assert_eq!(runs(&tiers.high), ["astra-6-3-medium", "gemini-neon-xhigh"]);
         let mut review = page.configs.review;
         review.rounds.high_max = 2;
         let mut q = SkillWrite {

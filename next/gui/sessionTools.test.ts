@@ -85,7 +85,7 @@ test("both call targets offer low effort and preserve the owner's exact choice",
   };
   const url = "https://fixture.invalid/tools";
   const catalog = objects(fieldAt(await (await tools.answer(new Request(url), session, call)).json(),"catalog","call_targets"));
-  expect(fieldAt(objects(fieldAt(catalog,0,"presets")).find(p=>p["is_default"]===true), "id")).toBe("gemini-neon-low");
+  expect(fieldAt(objects(fieldAt(catalog,0,"presets")).find(p=>p["is_default"]===true), "id")).toBe("gemini-neon-high");
   for (const {agent,preset} of targets) {
     const option: unknown = objects(fieldAt(catalog.find(t=>t["agent"]===agent), "presets")).find(p=>p["id"]===preset);
     expect(fieldAt(option, "values")).toEqual(agent==="codex" ? {model:"gpt-6-luna",reasoning_effort:"low"} : {model:"gemini-helium",thought_level:"low"});
