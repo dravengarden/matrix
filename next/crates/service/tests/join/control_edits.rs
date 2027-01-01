@@ -262,15 +262,10 @@ async fn a_session_is_cleared_repeated_and_narrowed() -> Result<()> {
     r.finish(TARGET, "Error").await?;
     r.pump(1000).await?;
     let again = on("sessions.retry", TARGET, json!({}));
-    let sent = r.apply("again", again.clone()).await?;
-    ensure!(
-        sent["value"]["status"] == "accepted",
-        "{sent} {}",
-        r.hist(TARGET).await?
-    );
+    let (id, sent) = r.calm("again", &again).await?;
     r.until("no repeat", |r| r.texts(TARGET).len() == 2).await?;
     assert_eq!(r.texts(TARGET), ["keep", "keep"]);
-    assert_eq!(r.apply("again", again).await?, sent);
+    assert_eq!(r.apply(&id, again).await?, sent);
     r.says(TARGET, "done").await?;
     r.finish(TARGET, "EndTurn").await?;
     r.pump(1000).await?;
@@ -301,8 +296,8 @@ async fn a_session_is_cleared_repeated_and_narrowed() -> Result<()> {
     let all = r.apply("all", all).await?;
     assert_eq!(all["error"]["code"], "tools_widening_denied", "{all}");
     let new = on("sessions.reset", TARGET, json!({}));
-    let done = r.good("new", new.clone()).await?;
-    assert_eq!(r.apply("new", new).await?, done);
+    let (id, done) = r.calm("new", &new).await?;
+    assert_eq!(r.apply(&id, new).await?, done);
     r.host.stop().await
 }
 

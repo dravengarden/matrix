@@ -21,14 +21,15 @@ impl Rig {
     }
     /// Around the start and the end of a turn nobody knows for a moment what
     /// was sent, and the answer then leaves it to a person.
-    async fn goes_on(&mut self, op: &str, ask: &Value) -> Result<()> {
+    pub(super) async fn calm(&mut self, op: &str, ask: &Value) -> Result<(String, Value)> {
         for n in 0..20 {
-            let said = self.apply(&format!("{op}{n}"), ask.clone()).await?;
+            let id = format!("{op}{n}");
+            let said = self.apply(&id, ask.clone()).await?;
             if said["value"]["status"] == "accepted" {
-                return Ok(());
+                return Ok((id, said));
             }
             let why = said["value"]["error"].as_str().unwrap_or_default();
-            ensure!(why.contains("A person must look at it"), "{said}");
+            ensure!(why.contains("A person must look at it"), "{op}: {said}");
             self.pump(250).await?;
         }
         anyhow::bail!("{op} was never accepted")
@@ -131,15 +132,15 @@ async fn a_session_pauses_a_queue_and_lets_it_go_on() -> Result<()> {
     r.pump(1000).await?;
     ensure!(r.texts(TARGET) == ["keep"], "{:?}", r.prompts);
     let on_again = on("sessions.pause", TARGET, json!({"paused":false}));
-    r.goes_on("go", &on_again).await?;
+    r.calm("go", &on_again).await?;
     r.until("the queue did not go on", |r| r.texts(TARGET).len() == 2)
         .await?;
     // Nothing is held any more, and the running turn is left alone.
-    r.goes_on("none", &on_again).await?;
+    r.calm("none", &on_again).await?;
     // A pause of the running turn is lifted before the turn ends.
     for (op, paused) in [("hold2", true), ("go2", false)] {
         let change = on("sessions.pause", TARGET, json!({"paused":paused}));
-        r.goes_on(op, &change).await?;
+        r.calm(op, &change).await?;
         ensure!(r.options(TARGET).await?["paused"] == paused);
     }
     r.restart("").await?;
@@ -567,7 +568,7 @@ async fn a_held_queue_survives_a_return_to_the_release_before() -> Result<()> {
         for (op, paused) in [("hold", true), ("go", false)] {
             if paused || resumed {
                 let ask = on("sessions.pause", TARGET, json!({"paused":paused}));
-                r.goes_on(op, &ask).await?;
+                r.calm(op, &ask).await?;
             }
         }
         r.apply("later", submit(TARGET, "later", json!({}))).await?;
