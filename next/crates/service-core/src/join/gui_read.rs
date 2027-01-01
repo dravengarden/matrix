@@ -1289,3 +1289,50 @@ impl Joined {
         assert!(notices.try_recv().is_err());
     }
 }
+
+#[tokio::test]
+async fn reply_boundary_text_runs_keep_exact_frame_bytes() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    history(&s, 1, 150, |i| {
+        chunk("agent_message_chunk", "a", &format!("猫 \"{i}\"\n"))
+    })
+    .await?;
+    let body = json!({"session":"n-0","before":151,"limit":128});
+    let full = page(&s, body.clone()).await;
+    assert_eq!(full.events.len(), 128);
+    let req = HttpRequest::post("/v1/transcript")
+        .header("matrix-reads", "text_runs")
+        .body(Body::from(body.to_string()))?;
+    let res = s
+        .clone()
+        .read_routes()
+        .layer(Extension(Caller::Person {
+            subject: "reader".into(),
+        }))
+        .oneshot(req)
+        .await?;
+    let bytes = to_bytes(res.into_body(), 1 << 20).await?;
+    let packed: Value = serde_json::from_slice(&bytes)?;
+    let run = &packed["pieces"][0];
+    assert_eq!(run["position"], 23);
+    assert!(bytes.len() * 4 < serde_json::to_vec(&full)?.len());
+    for (i, event) in full.events.iter().enumerate() {
+        let seq = (run["seq"].as_u64().unwrap() + i as u64).to_string();
+        let text = run["texts"][i].as_str().unwrap();
+        let (a, b) = if run["text_first"] == true {
+            (text, seq.as_str())
+        } else {
+            (seq.as_str(), text)
+        };
+        assert_eq!(
+            event.frame,
+            format!(
+                "{}{a}{}{b}{}",
+                run["left"].as_str().unwrap(),
+                run["middle"].as_str().unwrap(),
+                run["right"].as_str().unwrap()
+            )
+        );
+    }
+    Ok(())
+}
