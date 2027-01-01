@@ -13,6 +13,10 @@ pub enum Action {
         turn: String,
     },
     Aside {
+        // Used only by the original writer. A reopened target never
+        // sends a question, nor needs the private panel transcript.
+        #[serde(skip)]
+        history: Vec<machine_wire::SideExchange>,
         worker: String,
         question: String,
     },
@@ -198,7 +202,7 @@ impl View {
     pub(crate) fn observe_controls(&mut self, s: &WorkerSnapshot, ended: bool) {
         self.steer_turn = s.current_turn_id.clone().filter(|_| {
             s.supports_current_turn
-                && !s.drain_requested
+                && crate::wire::takes_more(s)
                 && !s.native_cycle_active
                 && matches!(
                     s.state,
@@ -211,7 +215,7 @@ impl View {
         self.wrap_turn = s.current_turn_id.clone().filter(|_| {
             s.wrap_up_steering
                 && !s.supports_current_turn
-                && !s.drain_requested
+                && crate::wire::takes_more(s)
                 && !s.native_cycle_active
                 && matches!(
                     s.state,
@@ -313,6 +317,10 @@ pub fn question_key(raw: &str) -> String {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Prompt {
+    Goal {
+        text: String,
+        goal: machine_wire::DelegationGoal,
+    },
     Text(String),
     Attached {
         text: String,
@@ -333,7 +341,7 @@ impl std::ops::Deref for Prompt {
     type Target = str;
     fn deref(&self) -> &str {
         match self {
-            Self::Text(t) | Self::Attached { text: t, .. } => t,
+            Self::Text(t) | Self::Goal { text: t, .. } | Self::Attached { text: t, .. } => t,
         }
     }
 }
@@ -353,6 +361,11 @@ impl Prompt {
     // Match the composer: inline images appear between their text
     // segments. Other attachments precede unmarked text.
     pub fn content(&self) -> Vec<serde_json::Value> {
+        if let Self::Goal { text, goal } = self {
+            return vec![
+                serde_json::json!({"type":"text","text":text,"_meta":{"cowboyDelegationGoal":goal}}),
+            ];
+        }
         let Self::Attached { text, blocks } = self else {
             return vec![serde_json::json!({"type":"text","text":&**self})];
         };

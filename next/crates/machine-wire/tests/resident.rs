@@ -188,6 +188,41 @@ fn only_the_workspace_adapter_can_be_requested() {
     assert!(decode_from(FromPeer::Controller, &frame.to_string()).is_err());
 }
 
+// As components/wire/src/machine_protocol/machine_browser.rs writes them.
+fn browsers() -> [Value; 3] {
+    [
+        json!({"event":"browser","browser":{"kind":"state","network":"ipv4_only_v1","policy_variant":"guarded",
+            "request_id":"browser-1","instance":{"account_id":"00000000-0000-0000-0000-000000000001","instance_id":"b-1","incarnation":2},
+            "state":"attached","reason":"grace","geometry":{"width":1280,"height":800},"scale":1,"deadline_ms":9,"attachment_id":"att-1",
+            "snapshot_generation":3,"snapshot_at_ms":4,"profile_revision":5,"unsaved_state_lost":true,"observed_at_ms":6}}),
+        json!({"event":"browser","browser":{"kind":"capability","supports_ipv4_only":true,"guarded_policy":true,
+            "plugin_id":"machine-browser","plugin_version":"1","generation_digest":"d","available":true,"max_instances":2}}),
+        json!({"event":"browser","browser":{"kind":"capability_lost"}}),
+    ]
+}
+#[test]
+fn browser_commands_keep_their_shape() {
+    let one = json!({"account_id":"00000000-0000-0000-0000-000000000001","instance_id":"b-1","incarnation":2});
+    let size = json!({"width":1280,"height":800,"scale":1});
+    for browser in [
+        json!({"kind":"open","account_id":one["account_id"],"instance_id":"b-1","purpose":{"kind":"tab"},"viewport":size,"network":"ipv4_only_v1","policy_variant":"guarded"}),
+        json!({"kind":"attach","instance":one,"attachment_id":"a","stream_token":"t","viewport":size}),
+        json!({"kind":"lease","instance":one,"attachment_id":"a","expires_at_ms":7}),
+        json!({"kind":"detach","instance":one,"attachment_id":"a"}),
+        json!({"kind":"resize","instance":one,"attachment_id":"a","width":720,"height":1280}),
+        json!({"kind":"navigate","instance":one,"url":"https://a.test/","attachment_id":"a"}),
+        json!({"kind":"snapshot","instance":one}),
+        json!({"kind":"hibernate","instance":one}),
+        json!({"kind":"reset","account_id":one["account_id"],"expected_profile_revision":3}),
+        json!({"kind":"query","account_id":one["account_id"]}),
+    ] {
+        round_trip(
+            FromPeer::Controller,
+            &json!({"type":"command","command":{"command":"browser","request_id":"browser-1","browser":browser}}),
+        );
+    }
+}
+
 // Frozen variant inventories from the two release enums. The typed cases
 // use their full payloads in the exchange fixtures and the tests above.
 // Unused kinds need no payload knowledge to keep their exact bytes.
@@ -225,6 +260,7 @@ fn all_release_event_tags_have_a_path() {
         .chain([json!({"event":"plugin_host_response","request_id":"usage-1","accepted":false,"started":false,"detail":"native_usage_busy"})])
         .chain([json!({"event":"native_logout_observed","request_id":"logout-1","observation":null})])
         .chain([json!({"event":"memory_relay_request","request_id":"r","session_id":"n-p","request":{"path":"/v1/context","body":"{}"}}),json!({"event":"memory_relay_response","request_id":"r","response":{"status":503,"body":"{}"}})])
+        .chain(browsers())
         .chain([workspace, json!({"event":"managed_call","request_id":"r","grant":{"grant_id":"g","parent_session_id":"n-p","agent_api":true,"agent_actions":true},"action":{"kind":"agent_status"}})])
     {
         machine_tags.insert(event["event"].as_str().unwrap().to_owned());

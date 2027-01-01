@@ -184,10 +184,23 @@ impl Lab {
             .map(|c| c["command"].as_str().unwrap().to_owned())
             .collect()
     }
+    // Keep the original observation window, then allow a busy host to finish
+    // the same dispatch. Never restart it or replay the person's request.
+    async fn wait_for_commands(&self, minimum_ms: u64, count: usize) {
+        tokio::select! {
+            () = self.work(2000) => {}
+            () = async {
+                tokio::time::sleep(Duration::from_millis(minimum_ms)).await;
+                while self.peer.commands().len() < count {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            } => {}
+        }
+    }
     /// The worker is up and has the first prompt.
     async fn running(&self) -> Result<String> {
         self.person(create()).await.unwrap();
-        self.work(150).await;
+        self.wait_for_commands(150, 1).await;
         assert_eq!(self.sent(), ["ensure_session"]);
         self.link.bind(session(SESSION, Some("w"))).unwrap();
         self.peer
@@ -201,7 +214,7 @@ impl Lab {
                 4,
             )
             .unwrap();
-        self.work(300).await;
+        self.wait_for_commands(300, 2).await;
         assert_eq!(
             self.sent(),
             ["ensure_session", "prompt"],

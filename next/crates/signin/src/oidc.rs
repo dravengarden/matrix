@@ -30,6 +30,9 @@ const PENDING_SECONDS: u64 = 300;
 /// five for this service and locks the service out if we ask for more again and
 /// again, so we stop before that.
 const MAX_STARTS: usize = 4;
+/// The last place is for a browser with a session. A new sign-in is its only
+/// way to "sign out everywhere".
+const SIGNED_IN_STARTS: usize = 1;
 const TOO_MANY: &str = "too many started, wait five minutes";
 /// A little longer than the issuer counts, because clocks differ.
 const START_WINDOW: u64 = 320;
@@ -115,13 +118,14 @@ impl Inner {
         self.starts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn begin(&self, origin: &str) -> Result<Response, Refusal> {
+    async fn begin(&self, origin: &str, signed_in: bool) -> Result<Response, Refusal> {
         let now = (self.clock)();
         {
             let mut starts = self.starts();
             starts.pending.retain(|_, p| p.expires > now);
             starts.recent.retain(|at| now.abs_diff(*at) < START_WINDOW);
-            if starts.recent.len() >= MAX_STARTS {
+            let kept = if signed_in { 0 } else { SIGNED_IN_STARTS };
+            if starts.recent.len() >= MAX_STARTS - kept {
                 return Err(Refusal::Unavailable(TOO_MANY));
             }
             // Counted before the issuer is asked, and also if that fails.
@@ -273,11 +277,28 @@ async fn me(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Response
     Ok(private(axum::Json(view).into_response()))
 }
 
+/// Only a person who opens the address starts a sign-in: no picture, script or
+/// frame of any page, and no page of another site. The issuer is of our site
+/// and links here. A browser without these headers (Safari before 16.4) passes.
+fn opened(headers: &HeaderMap) -> bool {
+    let all = |name: &str, good: fn(&[u8]) -> bool| {
+        headers.get_all(name).iter().all(|v| good(v.as_bytes()))
+    };
+    all("sec-fetch-site", |v| v != b"cross-site")
+        && all("sec-fetch-mode", |v| v == b"navigate")
+        && all("sec-fetch-dest", |v| v == b"document")
+}
+
 async fn begin(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Response, Refusal> {
     signin.origin(&headers)?;
+    if !opened(&headers) {
+        return Ok(page(Refusal::WrongOrigin));
+    }
+    let person = signin.identify(&axum::http::Method::GET, &headers);
+    let signed_in = matches!(person, Ok(crate::Who::Person { .. }));
     Ok(signin
         .0
-        .begin(signin.address(&headers)?)
+        .begin(signin.address(&headers)?, signed_in)
         .await
         .unwrap_or_else(page))
 }
@@ -381,6 +402,12 @@ fn private(mut response: Response) -> Response {
 }
 
 impl SignIn {
+    /// An issuer redirect still needs this process's in-memory challenge.
+    pub fn pending_signin(&self) -> bool {
+        let now = (self.0.clock)();
+        self.0.starts().pending.values().any(|p| p.expires > now)
+    }
+
     /// Recheck an already identified browser after the HTTP response ends.
     /// Keep only the scoped store key, never the cookie or the request.
     pub fn browser_check(

@@ -1,3 +1,4 @@
+import { fieldAt, readObject, textBody } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { delivery } from "./delivery.ts";
 import { handoff } from "./handoff.ts";
@@ -51,7 +52,7 @@ const svc = (answer: Answer, log: unknown[] = []) => {
 };
 test("delivery states", async () => {
   const sent: unknown[] = [];
-  const j = async (r: Response) => await r.json();
+  const j = async (r: Response) : Promise<unknown> => await r.json();
   expect(
     await j(await delivery(svc({ tag: "unknown" }, sent), row, "prompt", undefined, post(body), new Set())),
   ).toEqual({ status: "unknown" });
@@ -67,7 +68,7 @@ test("delivery states", async () => {
     { content: [{ type: "text", text: "y" }] },
   ]) {
     const n = sent.length;
-    const r = await j(
+    const r: unknown = await j(
       await delivery(
         svc({ tag: "unknown" }, sent),
         row,
@@ -77,14 +78,13 @@ test("delivery states", async () => {
         new Set(),
       ),
     );
-    expect(r.status).toBe("not_delivered");
+    expect(fieldAt(r, "status")).toBe("not_delivered");
     expect(sent.length).toBe(n);
   }
   // wrap only: the steer way must not run
   const w = checked(decodeSummary({ ...summary, wrap: target }));
   expect(
-    (await j(await delivery(svc({ tag: "unknown" }, sent), w, "prompt", undefined, post(body), new Set())))
-      .status,
+    fieldAt(await j(await delivery(svc({ tag: "unknown" }, sent), w, "prompt", undefined, post(body), new Set())), "status"),
   ).toBe("not_delivered");
   const look = (state?: T_SteerState) =>
     svc({
@@ -96,7 +96,7 @@ test("delivery states", async () => {
           record: {
             tag: "record",
             summary,
-            items: state
+            items: (state != null)
               ? [
                   {
                     prompt: "p",
@@ -118,12 +118,12 @@ test("delivery states", async () => {
     ["not_delivered", "not_delivered"],
     [undefined, "unknown"],
   ] as const)
-    expect((await j(await delivery(look(s), row, "delivery", "op", post({}), new Set()))).status).toBe(e);
+    expect(fieldAt(await j(await delivery(look(s), row, "delivery", "op", post({}), new Set())), "status")).toBe(e);
 });
 test("handoff refusals send nothing", async () => {
   const seen: unknown[] = [];
   const call: Call = async (_p, i) => {
-    seen.push(JSON.parse(String(i.body)));
+    seen.push(readObject(i.body));
     return new Response("", { status: 503 });
   };
   for (const b of [
@@ -148,13 +148,13 @@ test("reload never stops twice and never reloads over a queue", async () => {
   let n = 0;
   const hist = async (): Promise<T_RecordPage> => ({
     tag: "record",
-    summary: checked(decodeSummary({ ...summary, queued: n++ ? 1 : 0 })),
+    summary: checked(decodeSummary({ ...summary, queued: Boolean(n++) === true ? 1 : 0 })),
     items: [],
   });
   const service = new Service(async (_, init) => {
-    const q: unknown = JSON.parse(String(init.body));
+    const q: unknown = readObject(init.body);
     if (!record(q)) throw new Error("bad request");
-    log.push(q["tag"]);
+    log.push(textBody(q["tag"]));
     return Response.json({ tag: "accepted", session: q["session"], operation: q["operation"] });
   });
   expect((await reload(service, "n-a", true, "p", hist)).status).toBe(409);
@@ -181,7 +181,7 @@ test("active reload requires confirmation and the matching Stop receipt", async 
   const log: unknown[] = [];
   let wrong = true;
   const service = new Service(async (_, init) => {
-    const q: unknown = JSON.parse(String(init.body));
+    const q: unknown = readObject(init.body);
     if (!record(q)) throw new Error("bad request");
     log.push([q["tag"], q["prompt"]]);
     return Response.json({ tag: q["tag"] === "stop" ? "accepted" : "stored",

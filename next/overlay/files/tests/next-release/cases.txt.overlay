@@ -66,6 +66,7 @@ expired
 explain
 extensionManagement
 finishedDialog
+firstVisitSlow
 fleetRelease
 folders
 fork
@@ -141,6 +142,10 @@ lateApproval
 lateFrozen
 lateLedgerFile
 lateSignedOut
+laterComposer
+laterFonts
+laterSession
+laterTap
 legacyCreate
 legacyFolder
 legacyFork
@@ -158,6 +163,7 @@ liveActivity
 liveOccupancy
 livePages
 liveQuota
+loginPicker
 longCreateTitle
 lostProcess
 lostRow
@@ -256,6 +262,8 @@ sessionTools
 sessionToolsOpening
 sessionUpdate
 settings
+sharedCodex
+shorterTrash
 sideQuestion
 signInDevice
 signInSlowPress
@@ -294,6 +302,7 @@ thinStart
 thinUpdate
 tierTools
 trash
+trashAllKept
 trashWrite
 trashedTarget
 typeAfterSend
@@ -312,9 +321,15 @@ updateInstalled
 updateLoads
 updateMissing
 updateNearlyFull
+updateOldFile
+updateReload
+updateReloadSlow
 updateSent
+updateSlow
 updateTabs
+updateTap
 updateTyped
+uploadProgress
 uploadRefusal
 viewRefused
 wayBack

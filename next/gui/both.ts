@@ -32,7 +32,7 @@ export function route(message: Json, up: ReadonlySet<Side>, alone = false): Rout
         ? state.slice(state.indexOf(":") + 1)
         : undefined;
   // The worker assigns this child name. Only the parent is a Matrix address.
-  const refs = message["type"] === "cancel_subagent" && session?.startsWith("n-")
+  const refs = message["type"] === "cancel_subagent" && session?.startsWith("n-") === true
     ? sessionRefs({ ...message, subagent_session_id: undefined })
     : sessionRefs(message);
   const side = session === undefined ? "old" : owner(session);

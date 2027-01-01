@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 // The legacy page uses the same number for the countdown and the move
 // identity. Translate only at its boundary. All plan checks see the real move.
 import { array, record } from "../crates/service/contract.generated.ts";
@@ -14,8 +15,8 @@ export class TrashClock {
   #moves = new Map<string, Stamp>();
   // Reads of either store refresh both clocks, but only a new patch changes
   // what the page holds. Remember times actually issued, including open dialogs.
-  #issued = new Map<string, Map<number, number>>();
-  #inside = new Map<string, string>();
+  readonly #issued = new Map<string, Map<number, number>>();
+  readonly #inside = new Map<string, string>();
   #generation = 0;
 
   clear(): void {
@@ -44,11 +45,11 @@ export class TrashClock {
       if (!record(row)) continue;
       const { folder, draft, revision, at, waited } = row;
       const id = typeof folder === "string" ? "f:"+folder : typeof draft === "string" ? "d:"+draft : undefined;
-      if (!id || typeof at !== "number" || typeof waited !== "number" || waited < 0) continue;
+      if ((id == null || id === "") || typeof at !== "number" || typeof waited !== "number" || waited < 0) continue;
       const before = this.#moves.get(id);
       const shown = now - waited;
       // Small differences are the interval between two service observations.
-      moves.set(id, before && before.at === at && before.revision === revision && Math.abs(before.shown-shown)<65000
+      moves.set(id, before != null && before.at === at && before.revision === revision && Math.abs(before.shown-shown)<65000
         ? before : { at, shown, revision });
     }
     this.#moves = moves;
@@ -58,7 +59,7 @@ export class TrashClock {
     if (!record(row) || typeof row["id"] !== "string") return row;
     const id = row["id"];
     if (!folder) {
-      if (!row["deleted"] && typeof row["parent_id"] === "string") this.#inside.set(id,row["parent_id"]);
+      if (!isTruthy(row["deleted"]) && typeof row["parent_id"] === "string") this.#inside.set(id,row["parent_id"]);
       else this.#inside.delete(id);
     }
     const key = (folder ? "f:" : "d:") + id;
@@ -66,7 +67,7 @@ export class TrashClock {
     if (typeof at !== "number" || !Number.isSafeInteger(at)) return row;
     const stamp = this.#moves.get(key);
     const issued = this.#issued.get(key) ?? new Map<number, number>();
-    let shown = stamp && stamp.at === at && (folder || stamp.revision === row["revision"])
+    let shown = stamp != null && stamp.at === at && (folder || stamp.revision === row["revision"])
       ? stamp.shown : at;
     // Even a clock rollback must not make an old confirmation name a new move.
     while (issued.has(shown) && issued.get(shown) !== at) {

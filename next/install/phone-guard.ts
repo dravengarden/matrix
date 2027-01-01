@@ -1,3 +1,4 @@
+import { isTruthy } from "../gui/truth.ts";
 // Bridge two inputs which the original phone page drops before it sends a request.
 import { screen } from "./prompt-guard.ts";
 
@@ -24,21 +25,21 @@ export function phoneEdit(available: () => boolean): void {
     const button = event.target.closest('button[aria-label="message actions"]');
     const previous = picked;
     picked = undefined;
-    if (button?.closest(queued)) {
+    if (button?.closest(queued) != null) {
       picked = button.closest<HTMLElement>(row) ?? undefined;
       return;
     }
     const item = event.target.closest('[role="menuitem"]');
-    if (!previous || item?.textContent.trim() !== "Edit" ||
-        !item.closest('[role="menu"]')?.textContent.includes("Cancel and keep in Drafts")) return;
+    if (previous == null || item?.textContent.trim() !== "Edit" ||
+        (item.closest('[role="menu"]')?.textContent.includes("Cancel and keep in Drafts")) !== true) return;
     const area = previous.querySelector<HTMLElement>(target);
     const session = screen();
-    if (!area || !session?.startsWith("n-") || !available()) return;
+    if (area == null || session?.startsWith("n-") !== true || !available()) return;
     const original = area.textContent;
     pending = window.setTimeout(() => {
       if (document.hidden || !available() || screen() !== session ||
-          !area.getClientRects().length || area.closest(row) !== previous ||
-          area.textContent !== original || document.querySelector('[data-mobile-pending-editor]')) return;
+          area.getClientRects().length === 0 || area.closest(row) !== previous ||
+          area.textContent !== original || document.querySelector('[data-mobile-pending-editor]') != null) return;
       area.click();
     }, 510);
   }, true);
@@ -51,14 +52,14 @@ type Open = (request: { kind: "pinned_doc"; id: string }) => void;
 export function phonePin(available: () => boolean): void {
   const hash = location.hash;
   const match = /^#pinned-docs\/(n-pin-[a-z0-9]{1,154})$/.exec(hash)?.[1];
-  if (!match) return;
+  if ((match == null || match === "")) return;
   const id = match;
   const stop = new AbortController();
   const signal = stop.signal;
   let open: Open | undefined;
   const observer = new MutationObserver(show);
   function show(): void {
-    if (signal.aborted || !open || !available() || !document.querySelector("[data-mobile-product]")) return;
+    if (signal.aborted || open == null || !available() || document.querySelector("[data-mobile-product]") == null) return;
     stop.abort();
     followSheet(id, hash);
     open({ kind: "pinned_doc", id });
@@ -74,7 +75,7 @@ export function phonePin(available: () => boolean): void {
   for (const event of ["pointerdown", "keydown", "pagehide"])
     globalThis.addEventListener(event, cancel, { capture: true, signal });
   globalThis.addEventListener("hashchange", () => {
-    if (location.hash && location.hash !== hash) cancel();
+    if (location.hash !== "" && location.hash !== hash) cancel();
   }, { signal });
   globalThis.addEventListener("matrix-connected", show, { signal });
   observer.observe(document.documentElement, { childList: true, subtree: true });
@@ -85,16 +86,16 @@ export function phonePin(available: () => boolean): void {
 function followSheet(id: string, hash: string): void {
   let sheet: Element | null = null;
   const observer = new MutationObserver(() => {
-    if (sheet?.isConnected) return;
-    if (sheet) {
+    if (sheet?.isConnected === true) return;
+    if (sheet != null) {
       observer.disconnect();
       if (location.hash === hash) history.replaceState(history.state, "", location.pathname + location.search);
       return;
     }
     sheet = document.querySelector(`[data-mobile-pinned-doc="${id}"]`);
-    if (!sheet) return;
+    if (sheet == null) return;
     clearTimeout(timer);
-    if (!location.hash) history.replaceState(history.state, "", hash);
+    if (location.hash === "") history.replaceState(history.state, "", hash);
   });
   const timer = setTimeout(() => observer.disconnect(), 30000);
   observer.observe(document.body, { childList: true, subtree: true });
@@ -111,14 +112,15 @@ export function guardSheetOpening(): void {
   }, true);
   window.addEventListener("pointercancel", () => { touch = undefined; }, true);
   window.addEventListener("pointerup", event => {
-    if (touch && event.pointerId === touch.id) touch.released = event.timeStamp;
+    if (touch != null && event.pointerId === touch.id) touch.released = event.timeStamp;
   }, true);
   window.addEventListener("click", event => {
     if (event.detail === 0 || touch?.released === undefined) return;
     const press = touch;
+    const released=touch.released;
     touch = undefined;
     const hit = event.target instanceof Element && event.target.closest(scrim);
-    if (!hit || hit === press.start || event.timeStamp - press.released! > 700) return;
+    if (!isTruthy(hit) || hit === press.start || event.timeStamp - released > 700) return;
     event.preventDefault();
     event.stopImmediatePropagation();
   }, true);

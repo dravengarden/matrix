@@ -1,3 +1,5 @@
+import { isTruthy } from "./truth.ts";
+import { savedTail } from "./tail.ts";
 import type { OpenFirst } from "./openFirst.ts";
 import { confirmedTakeBack } from "./dispatch.ts";
 import { type Hold, type Observed, validMark, receipt } from "./holds.ts";
@@ -87,7 +89,7 @@ export const TRASHED = "This session is in Trash. Restore it to continue.";
 const clear = (reason: string): string => (reason === IN_TRASH ? TRASHED : reason);
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes,order,review_model";
+const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes,order,review_model,senders,planner";
 const post = (body: unknown, patience: number | AbortSignal = 15000, reads = READS): RequestInit => ({
   method: "POST",
   signal: typeof patience === "number" ? AbortSignal.timeout(patience) : patience,
@@ -104,6 +106,31 @@ import type { Shelved } from "./trash.ts";
 /** Held by one signed-in page through reconnects. No row is used before
  * the service confirms the same person, contents and page boundaries. */
 export type Listings = Map<string, {version:string; page:T_Listing}>;
+// A conditional list reply has no JSON body. Only its orders are new.
+// Only backwards references to literal menus on this page. Expand before
+// contract validation so early list reads and conditional reads agree.
+function expandChoices(view: unknown, bytes: number): unknown {
+  if (!record(view) || view["tag"] !== "listing" || !Array.isArray(view["sessions"])) return view;
+  const menus = new Map<number, { value: unknown; bytes: number }>();
+  for (const [i, row] of view["sessions"].entries()) {
+    if (!record(row)) throw new Error("Invalid list row");
+    if ("options_ref" in row) {
+      const ref = row["options_ref"];
+      const menu = typeof ref === "number" && menus.get(ref);
+      if (!isTruthy(menu) || "options" in row || (bytes += menu.bytes) > 8_388_608)
+        throw new Error("Invalid list menu reference");
+      const {options_ref: _, ...literal} = row;
+      view["sessions"][i] = {...literal, options: structuredClone(menu.value)};
+    } else if ("options" in row) {
+      const value = row["options"];
+      menus.set(i, { value, bytes: new TextEncoder().encode(JSON.stringify(value)).length });
+    }
+  }
+  return view;
+}
+
+type ReadBody = { reply: Response; text: string; listing?: unknown; tail?: Awaited<ReturnType<typeof savedTail>> | undefined };
+
 export class Service {
   readonly children: Children;
   readonly questions: SideQuestions;
@@ -125,25 +152,28 @@ export class Service {
     this.#link = policy(offers);
   }
 
+  get weak(): boolean { return this.#link?.weak === true; }
   get adaptive(): boolean {
     return this.#link !== undefined;
   }
-  upload(session: string, item: Parameters<typeof put>[1], refused?: (status: number) => void): ReturnType<typeof put> {
-    if (!this.#link) return put(this.#call, item, undefined, undefined, refused);
+  upload(session: string, item: Parameters<typeof put>[1], refused?: (status: number) => void, cancel?: AbortSignal): ReturnType<typeof put> {
+    if (this.#link == null) return put(this.#call, item, undefined, undefined, refused, cancel);
     return this.#cache.run(async () => {
-      const accepted = await put(this.#call, item, session, this.#cache, refused);
+      const accepted = await put(this.#call, item, session, this.#cache, refused, cancel);
       if (accepted) this.#cache.remember(session, item);
       return accepted;
     });
   }
   attachment(session: string, item: Parameters<typeof restore>[1]): ReturnType<typeof restore> {
-    return this.#link
+    return this.#link != null
       ? this.#cache.fetch(session, item.digest, () => restore(this.#call, item, session, this.#cache, this.progress))
       : restore(this.#call, item, session);
   }
   readonly #call: Call;
-  constructor(call: Call, cache: Attachments = new Attachments(), belongs?: (reply: Response) => void, lists: Listings = new Map(), focus?:string, priority?: OpenFirst) {
+  readonly tailScope: (() => string | undefined) | undefined;
+  constructor(call: Call, cache: Attachments = new Attachments(), belongs?: (reply: Response) => void, lists: Listings = new Map(), focus?:string, priority?: OpenFirst, tailScope?: () => string | undefined) {
     this.#priority = priority;
+    this.tailScope = tailScope;
     this.#focus = focus;
     this.#lists = lists;
     this.#belongs = belongs;
@@ -161,13 +191,13 @@ export class Service {
   }
 
   /** Answers asked for before their question is due, each for one use. */
-  #early = new Map<string, Promise<{ reply: Response; text: string }>>();
+  #early = new Map<string, Promise<ReadBody>>();
 
   /** Asks now for a read that is about to follow, so that the two do not wait
    *  for each other. `call` may be the plain network before the sign-in is
    *  known here: the service checks it for every request, and nobody takes the
    *  answer before the page knows it too. */
-  early(path: "/v1/commands" | "/v1/transcript", raw: unknown, brief = false, call: Call = this.#call, cancel?: AbortSignal): Promise<{ reply: Response; text: string }> | undefined {
+  early(path: "/v1/commands" | "/v1/transcript", raw: unknown, brief = false, call: Call = this.#call, cancel?: AbortSignal): Promise<ReadBody> | undefined {
     const request = path === "/v1/transcript" ? decodeTranscriptAsk(raw) : decodeRequest(raw);
     if (request instanceof Refusal) return undefined;
     const key = path + JSON.stringify(request);
@@ -196,7 +226,7 @@ export class Service {
       return await read();
     } finally {
       const next = this.#waiting.shift();
-      if (next) next();
+      if (next != null) next();
       else this.#reading--;
     }
   }
@@ -207,13 +237,13 @@ export class Service {
     this.#walked.add(position);
     const page = listPage(position);
     const key = "/v1/commands" + JSON.stringify(decodeRequest(page));
-    void this.early("/v1/commands", page, false, call)?.then(({ reply, text }) => {
+    void ((this.early("/v1/commands", page, false, call)?.then(({ reply, text, listing }) => {
       // After consumption the regular walk owns the next request.
       if (!this.#early.has(key)) return;
-      const answer: unknown = reply.ok ? strictJson(text, 8_388_608, 64) : undefined;
+      const answer: unknown = reply.ok ? listing ?? strictJson(text, 8_388_608, 64) : undefined;
       const next = record(answer) && record(answer["next"]) ? answer["next"]["position"] : undefined;
       if (typeof next === "number" && next > position) this.earlyList(next, call);
-    }).catch(() => undefined);
+    })) ?? Promise.resolve()).catch(() => undefined);
   }
   /** What another one asked for before this one was there, and still asks. */
   adopt(other: Service): void {
@@ -221,10 +251,19 @@ export class Service {
     this.#early = other.#early;
     this.#walked = other.#walked;
   }
+  #directory(): Promise<void> | undefined {
+    return isTruthy(this.#focus) && newSession(this.#focus) ? this.#priority?.directory() : undefined;
+  }
+
   earlyFolders(call: Call = this.#call): void {
     if (this.#early.has("folders")) return;
-    const { method: _, body: __, ...init } = post({});
-    const answer = call("/v1/folders", init).then(async (reply) => ({ reply, text: await reply.text() }));
+    const read = async () => {
+      const { method: _, body: __, ...init } = post({});
+      const reply = await call("/v1/folders", init);
+      return { reply, text: await reply.text() };
+    };
+    const wait = this.#directory();
+    const answer = wait != null ? wait.then(read) : read();
     answer.catch(() => undefined);
     this.#early.set("folders", answer);
   }
@@ -255,33 +294,41 @@ export class Service {
   readonly noticed: Map<string, number> = new Map();
   /** Throws if an answer is not of the ledger of the line that takes it. */
   readonly #belongs: ((reply: Response) => void) | undefined;
-  async #take(key: string, fresh = false): Promise<{ reply: Response; text: string } | undefined> {
+  async #take(key: string, fresh = false): Promise<ReadBody | undefined> {
     const answer = this.#early.get(key);
     this.#early.delete(key);
     if (fresh) return undefined;
     const found = await answer?.catch(() => undefined);
     // It may have been asked before there was a line, of another ledger even.
-    if (found) this.#belongs?.(found.reply);
-    return found?.reply.ok ? found : undefined;
+    if (found != null) this.#belongs?.(found.reply);
+    return found?.reply.ok === true ? found : undefined;
   }
 
   // Only reads feed the estimator. No command can be retried here.
-  async #readBody(path: string, request: unknown, brief = false, call = this.#call, cancel?: AbortSignal): Promise<{ reply: Response; text: string }> {
+  async #readBody(path: string, request: unknown, brief = false, call = this.#call, cancel?: AbortSignal): Promise<ReadBody> {
     const link = this.#link;
     const list = record(request) && request["tag"] === "list";
-    if (list && this.#priority !== undefined && cancel === undefined)
+    if (list && this.#priority !== undefined && cancel === undefined) {
+      const wait = this.#directory();
+      if (wait != null) await wait;
       return this.#priority.background(signal => this.#readBody(path, request, brief, call, signal));
+    }
     cancel?.throwIfAborted();
-    const reads = brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent" : READS;
+    const reads = brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent,choices_once" : READS;
+    const tail = this.tailScope != null && path === "/v1/transcript" && record(request) &&
+      request["before"] === undefined && request["after"] === undefined && typeof request["session"] === "string"
+      ? await savedTail(request["session"],this.tailScope()) : undefined;
+    cancel?.throwIfAborted();
     const known = list ? this.#lists.get(JSON.stringify(request)) : undefined;
-    const start = link ? performance.now() : 0;
+    const start = link != null ? performance.now() : 0;
     try {
       const { reply, data } = await download(
         (signal) => {
-          const init = post(request, cancel ? AbortSignal.any([signal, cancel]) : signal, reads);
+          const init = post(request, cancel != null ? AbortSignal.any([signal, cancel]) : signal, reads);
           const headers = new Headers(init.headers);
-          if (known) headers.set("matrix-known", known.version);
-          if (list && this.#focus && /^n-[a-zA-Z0-9_.:-]{1,126}$/.test(this.#focus))
+          if ((tail?.hint != null && tail?.hint !== "")) headers.set("matrix-tail",tail.hint);
+          if (known != null) headers.set("matrix-known", known.version);
+          if (list && isTruthy(this.#focus) && /^n-[a-zA-Z0-9_.:-]{1,126}$/.test(this.#focus))
             headers.set("matrix-focus", this.#focus);
           return call(path, { ...init, headers });
         },
@@ -290,24 +337,28 @@ export class Service {
         this.#heard,
         list,
       );
-      if (known && reply.status === 204 && reply.headers.get("matrix-version") === known.version) {
+      if (known != null && reply.status === 204 && reply.headers.get("matrix-version") === known.version) {
         const raw = reply.headers.get("matrix-orders");
-        const orders = raw ? raw.split(",") : [];
+        const orders = (raw != null && raw !== "") ? raw.split(",") : [];
         if (orders.length !== known.page.sessions.length) throw new Error("Missing list orders");
-        const sessions = known.page.sessions.map(({trash_waited_ms: _, ...row}, i) => {
+        const sessions = known.page.sessions.map(({trash_waited_ms: _waited, ...row}, i) => {
           const times = orders[i];
-          if (!times || !/^\d+\/\d+(?:\/\d+)?$/.test(times)) throw new Error("Invalid list orders");
+          if ((times == null || times === "") || !/^\d+\/\d+(?:\/\d+)?$/.test(times)) throw new Error("Invalid list orders");
           const [order, changed_ms, waited] = times.split("/").map(Number);
           return { ...row, order, changed_ms, ...(waited === undefined ? {} : { trash_waited_ms: waited }) };
         });
-        return {reply, text:JSON.stringify({...known.page, sessions})};
+        // Keep the normal contract decoder, including the bounds on every
+        // new order. Avoid writing and parsing all unchanged model menus.
+        return { reply, text: "", listing: { ...known.page, sessions } };
       }
       const text = new TextDecoder().decode(data);
       if (reply.ok) link?.observe(performance.now() - start, data.byteLength);
       else if (reply.status >= 500) link?.failed();
-      return { reply, text };
+      if (list && reply.ok)
+        return { reply, text, listing: expandChoices(strictJson(text, 8_388_608, 64), data.byteLength) };
+      return { reply, text, tail };
     } catch (error) {
-      if (!cancel?.aborted) link?.failed();
+      if (cancel?.aborted !== true) link?.failed();
       throw error;
     }
   }
@@ -328,8 +379,12 @@ export class Service {
     const q = decodeTimeDraft(raw);
     if (q instanceof Refusal) return { tag: "refused", reason: "Invalid draft or time." };
     const response = await this.#call("/v1/drafts/time", post(q));
-    if (response.status === 409)
-      return { tag: "refused", reason: (await response.text()) === IN_TRASH ? TRASHED : "Cannot schedule this draft. Check the session and the draft." };
+    if (response.status === 409) {
+      const reason = await response.text();
+      if (reason === "Matrix already accepted this draft for sending. Check the queue or conversation.")
+        return { tag: "refused", reason };
+      return { tag: "refused", reason: reason === IN_TRASH ? TRASHED : "Cannot schedule this draft. Check the session and the draft." };
+    }
     if (!response.ok) return { tag: "unknown" };
     const receipt = decodeStored(strictJson(await response.text(), 4096, 8));
     return !(receipt instanceof Refusal) && receipt.session === q.session && receipt.operation === q.operation
@@ -384,7 +439,7 @@ export class Service {
     if (request.tag !== "list") return this.#command(request, seen, brief, fresh, cancel);
     const key = JSON.stringify(request);
     const active = this.#listing.get(key);
-    if (active) return active;
+    if (active != null) return active;
     const reading = this.#command(request, seen, brief, fresh).finally(() => this.#listing.delete(key));
     this.#listing.set(key, reading);
     return reading;
@@ -395,13 +450,13 @@ export class Service {
       const reading = request.tag === "history" || request.tag === "list" || request.tag === "drafts" || request.tag === "lookup";
       const measured = !reading ? undefined :
         await this.#take("/v1/commands" + JSON.stringify(request), fresh || (request.tag === "history" && !brief)) ??
-        (this.#link || brief || request.tag === "list" ? await this.#readBody("/v1/commands", request, brief, this.#call, cancel) : undefined);
+        (this.#link != null || brief || request.tag === "list" ? await this.#readBody("/v1/commands", request, brief, this.#call, cancel) : undefined);
       const init:Observed = post(request);
-      const hold = (request.tag==="pause" && request.paused) || (request.tag==="stop" && !request.turn_only);
+      const hold = (request.tag==="pause" && request.paused) || (request.tag==="stop" && request.turn_only !== true);
       if (hold) this.onHold?.(request.session, request.operation);
-      if (hold && seen) init.observedHold = seen;
+      if (hold && (seen != null && seen !== "")) init.observedHold = seen;
       const sending = measured?.reply ?? this.#call("/v1/commands", init);
-      if (hold && seen) {
+      if (hold && (seen != null && seen !== "")) {
         const previous = this.#holds.get(request.session);
         this.#holds.set(request.session, Promise.resolve(sending).then(async response=>{
           const mark=response.headers.get("matrix-pause-mark");
@@ -413,7 +468,7 @@ export class Service {
       if (request.tag === "prompt" && confirmedTakeBack(reply, request.session, request.operation))
         return { tag: "refused", reason: "Taken back. It can never run.", takenBack: true };
       if (reply.status === 401) return { tag: "signed_out" };
-      const rawReply = strictJson(measured?.text ?? await reply.text(), 8_388_608, 64);
+      const rawReply = measured?.listing ?? strictJson(measured?.text ?? await reply.text(), 8_388_608, 64);
       const body = fromService(() => decodeResponse(rawReply));
       if (body instanceof Refusal) {
         const answer = decodeCommandAnswer(rawReply);
@@ -427,7 +482,7 @@ export class Service {
         return { tag: "unknown" };
       }
       const version = reply.headers.get("matrix-version");
-      if (reply.ok && version && /^[a-f0-9]{64}$/.test(version)) {
+      if (reply.ok && (version != null && version !== "") && /^[a-f0-9]{64}$/.test(version)) {
         if (body.tag === "listing" && request.tag === "list") {
           if (this.#lists.size >= 128 && !this.#lists.has(JSON.stringify(request))) {
             const oldest = this.#lists.keys().next().value;
@@ -501,7 +556,7 @@ export class Service {
     }
     return { tag: "refused", status: 503, reason: "The Machine did not answer" };
   }
-  async #folders(init: RequestInit, early?: { reply: Response; text: string }): Promise<Arranged> {
+  async #folders(init: RequestInit, early?: ReadBody): Promise<Arranged> {
     try {
       const reply = early?.reply ?? await this.#call("/v1/folders", init);
       if (reply.status === 401)
@@ -559,10 +614,11 @@ export class Service {
       (ask.after !== undefined && ask.before !== undefined)
     )
       throw new Error("Invalid transcript request.");
-    const { reply, text } = await this.#take("/v1/transcript" + JSON.stringify(ask)) ??
+    const { reply, text, tail } = await this.#take("/v1/transcript" + JSON.stringify(ask)) ??
       await this.#readBody("/v1/transcript", ask, false, this.#call, cancel);
     if (!reply.ok) throw new Error(`transcript ${String(reply.status)}`);
-    const rawPage = strictJson(text, 2 ** 27, 8);
+    const raw = strictJson(text, 2 ** 27, 8);
+    const rawPage = tail != null ? tail.expand(raw) : raw;
     const page = fromService(() => decodeTranscript(rawPage));
     if (
       page instanceof Refusal ||
@@ -590,6 +646,7 @@ export class Service {
         : range.after < page.last && page.events.length === 0
     )
       throw new Error("Incomplete transcript page.");
+    tail?.remember(rawPage);
     return page;
   }
 
@@ -612,7 +669,7 @@ export class Service {
     if (ask instanceof Refusal) throw new Error("Invalid request.");
     const init = post(ask, signal, READS + ",brief,queue_only");
     const headers = new Headers(init.headers);
-    if (version) headers.set("matrix-known", version);
+    if ((version != null && version !== "")) headers.set("matrix-known", version);
     const reply = await this.#call("/v1/transcript/follow", {...init, headers});
     if (!reply.ok || reply.body === null) throw new Error(`follow ${String(reply.status)}`);
     const reader = reply.body.getReader();
@@ -640,12 +697,13 @@ export class Service {
   }
 
   /** Names of sessions, `library`, `beat` for a sign of life, null for the rest. */
-  async *watch(signal: AbortSignal): AsyncGenerator<string | null> {
+  async *watch(signal: AbortSignal): AsyncGenerator<string | null,void> {
     const reply = await this.#call("/v1/watch", post({}, signal, READS + ",beat"));
     if (!reply.ok || reply.body === null) throw new Error(`watch ${String(reply.status)}`);
     const reader = reply.body.getReader();
     const decoder = new TextDecoder("utf-8", { fatal: true });
     let rest = "";
+    let greeting = true;
     try {
       for (;;) {
         // A suspended phone may resume with a half-open stream. A
@@ -672,11 +730,18 @@ export class Service {
             throw new Error("Invalid notice.");
           return row;
         });
+        let previousList = false;
         for (const [index, row] of batch.entries()) {
+          const list = row.session === undefined && row.beat !== true && row.library !== true;
+          if (list && previousList) continue;
+          // The first hint opens the watch. A list prefetched before
+          // that greeting still needs the subsequent refresh.
+          previousList = list && !greeting;
+          greeting = false;
           if (row.session !== undefined && row.order !== undefined)
             this.noticed.set(row.session, Math.max(row.order, this.noticed.get(row.session) ?? 0));
           // Yield the last member so the handler sees the whole group's order.
-          if (this.#link && row.session !== undefined && batch[index + 1]?.session === row.session) continue;
+          if (this.#link != null && row.session !== undefined && batch[index + 1]?.session === row.session) continue;
           if (row.beat === true) {
             yield "beat";
             continue;

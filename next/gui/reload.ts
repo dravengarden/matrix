@@ -1,3 +1,4 @@
+import { isTruthy, nonEmpty } from "./truth.ts";
 import type { T_RecordPage } from "../crates/service/contract.generated.ts";
 import type { Service } from "./service.ts";
 
@@ -10,13 +11,13 @@ export async function reload(
   session: string,
   confirm: boolean,
   current: string | undefined,
-  history: () => Promise<T_RecordPage>,
+  history: () => Promise<Pick<T_RecordPage,"summary">>,
   seen?:string,
 ): Promise<Response> {
   const operation = "c-" + crypto.randomUUID();
-  if (current && !confirm) return conflict("session has an active turn; confirm reload to stop it before retrying");
+  if ((current != null && current !== "") && !confirm) return conflict("session has an active turn; confirm reload to stop it before retrying");
   if (confirm) {
-    if (!current) return conflict("Open the running conversation and check the turn before stopping.");
+    if ((current == null || current === "")) return conflict("Open the running conversation and check the turn before stopping.");
     const stopped = await service.command({ tag: "stop", session, operation: "s-" + operation, prompt: current },seen);
     if (stopped.tag !== "ok" || stopped.response.tag !== "accepted" ||
         stopped.response.session !== session || stopped.response.operation !== "s-" + operation)
@@ -45,7 +46,7 @@ const DELIVERY = "worker:delivery:";
 
 export function deliveryAttempt(row: T_RecordPage["summary"]): string | undefined {
   const key = row.issue?.input_id;
-  return key?.startsWith(DELIVERY) || key?.startsWith("worker:end:") ? key : undefined;
+  return key?.startsWith(DELIVERY) === true || key?.startsWith("worker:end:") === true ? key : undefined;
 }
 
 // An explicit Reload can end only the attempt named by the visible warning.
@@ -54,18 +55,18 @@ export async function endDelivery(
   service: Service,
   session: string,
   issue: string,
-  history: () => Promise<T_RecordPage>,
+  history: () => Promise<Pick<T_RecordPage,"summary">>,
 ): Promise<Response> {
   const { summary } = await history();
   const worker = summary.worker;
   const end = /^worker:end:([^:]+):(0|[1-9][0-9]*)$/.exec(issue);
   const attempt = worker?.attempt_id;
   if (summary.session !== session || deliveryAttempt(summary) !== issue ||
-      summary.holds?.length || summary.trashed_ms !== undefined || !worker || !attempt ||
-      !(end ? end[1] === attempt && (worker.state === "unknown" || worker.state === "ending")
+      isTruthy(summary.holds?.length) || summary.trashed_ms !== undefined || worker == null || (attempt == null || attempt === "") ||
+      !(end != null ? end[1] === attempt && (worker.state === "unknown" || worker.state === "ending")
             : issue === DELIVERY + attempt && worker.state === "available"))
     return conflict("The worker changed. Check the conversation before reloading.");
-  const operation = "end-" + attempt + (end && end[2] !== "0" ? "-" + end[2] : "");
+  const operation = "end-" + attempt + (end != null && end[2] !== "0" ? "-" + end[2] : "");
   const result = await service.command({ tag: "end_worker", session, operation, attempt_id: attempt });
   if (result.tag === "refused") return conflict(result.reason);
   if (result.tag === "ok" && result.response.tag === "accepted" &&
@@ -85,13 +86,17 @@ const FORCE = "worker:force:";
 const RETURNED = "worker:returned:";
 
 /** Reload is only the entry point. Each action requires a separate decision. */
-export function launchAction(row: Summary): "End" | "End again" | "End anyway" | "Resume" | undefined {
-  if (row.trashed_ms !== undefined || row.holds?.length ||
+export function launchAction(row: Summary): "End" | "End again" | "End anyway" | "Resume" | "新建工作目录" | "重试准备" | undefined {
+  if (row.trashed_ms !== undefined || isTruthy(row.holds?.length) ||
       (row.provider !== "codex" && row.provider !== "antigravity")) return;
   const key: string | undefined = row.issue?.input_id;
-  if (row.start.tag === "unknown" && row.again === "offered" && !row.worker && !key)
+  if (row.issue?.state === "held" && key?.startsWith("worktree-") === true && row.worker == null) {
+    if (row.issue.reason.startsWith("The worktree existed already")) return row.provider === "antigravity" ? "重试准备" : "新建工作目录";
+    if (row.issue.reason.startsWith("Worktree preparation failed.") || row.issue.reason.startsWith("Checkout attestation failed.")) return "重试准备";
+  }
+  if (row.start.tag === "unknown" && row.again === "offered" && row.worker == null && (key == null || key === ""))
     return "Resume";
-  if (row.again || !key || !row.worker) return;
+  if ((row.again != null) || (key == null || key === "") || row.worker == null) return;
   const effect = "end:" + row.session + ":";
   if (key.startsWith(RETURNED + effect) &&
       (row.worker.state === "available" || row.worker.state === "unknown")) return "End again";
@@ -105,28 +110,48 @@ export function launchAction(row: Summary): "End" | "End again" | "End anyway" |
 export async function recoverLaunch(
   service: Service,
   row: Summary,
-  history: () => Promise<T_RecordPage>,
+  history: () => Promise<Pick<T_RecordPage,"summary">>,
   resume: () => Promise<Response>,
   signal: AbortSignal,
 ): Promise<Response> {
   const action = launchAction(row);
-  if (!action) return conflict("Check the worker before continuing.");
+  if ((action == null)) return conflict("Check the worker before continuing.");
   const { session, issue, start, worker } = row;
+  if ((action === "新建工作目录" || action === "重试准备") && issue != null) {
+    const fresh = action === "新建工作目录";
+    const ticket = issue.input_id;
+    if (await globalThis.matrixLaunchAsk?.({
+      session, title: action + " · " + (nonEmpty(row.title) ?? session),
+      text: fresh ? "原目录可能不完整。保留原目录，在新目录中继续处理等待的消息。" :
+        issue.reason.startsWith("The worktree existed already") ? "请先在机器上移走并保留原目录。重试会在原位置准备新目录，继续处理等待的消息。"
+          : "修复原因后再试。准备好工作目录后，会继续处理等待的消息。",
+      confirm: action, cancel: "取消", signal,
+    }) !== true) return conflict("已取消，没有改动。");
+    const { summary: now } = await history();
+    if (signal.aborted || now.session !== session || now.issue?.input_id !== ticket || launchAction(now) !== action)
+      return conflict("会话状态已变化，请重新查看。");
+    const operation = "c-" + crypto.randomUUID();
+    const result = await service.command({ tag: "reevaluate", session, operation, input_id: (fresh ? "fresh:" : "retry:") + ticket });
+    if (result.tag === "refused") return conflict(result.reason);
+    return result.tag === "ok" && result.response.tag === "accepted" &&
+      result.response.session === session && result.response.operation === operation
+      ? new Response(null, { status: 202 }) : new Response("尚未确认，请先查看会话。", { status: 503 });
+  }
   const text = action === "End anyway"
     ? "Check that the original process has stopped. Its exit is unconfirmed and it may still be running. End anyway releases its place. The saved message needs a separate Resume."
     : action === "Resume"
     ? "Start a new worker and continue the saved queue. Do not send the message again."
     : "Ask this worker to end. Your saved message will wait for a separate Resume.";
-  if (!await globalThis.matrixLaunchAsk?.({
-    session, title: action + " · " + (row.title || session), text, confirm: action, cancel: "Cancel", signal,
-  })) return conflict("Cancelled. Nothing changed.");
+  if (await globalThis.matrixLaunchAsk?.({
+    session, title: action + " · " + (nonEmpty(row.title) ?? session), text, confirm: action, cancel: "Cancel", signal,
+  }) !== true) return conflict("Cancelled. Nothing changed.");
   const { summary: now } = await history();
   if (signal.aborted || now.session !== session || launchAction(now) !== action ||
       now.issue?.input_id !== issue?.input_id || now.worker?.attempt_id !== worker?.attempt_id ||
       (start.tag === "unknown" && (now.start.tag !== "unknown" || now.start.attempt_id !== start.attempt_id)))
     return conflict("The worker changed. Check the conversation before continuing.");
   if (action === "Resume") return resume();
-  if (!worker || !issue) return conflict("Check the worker.");
+  if (worker == null || issue == null) return conflict("Check the worker.");
   const operation = "c-" + crypto.randomUUID();
   const result = await service.command(action === "End anyway"
     ? { tag: "end_anyway", session, operation, end_id: issue.input_id.slice(FORCE.length) }

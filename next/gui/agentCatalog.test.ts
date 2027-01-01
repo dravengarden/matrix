@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { agentTools, agentRequest } from "./agentCatalog.ts";
 const sample = {
@@ -45,8 +46,8 @@ test("one revision-bound save, no writes for unsupported features", async () => 
       async (url, init) => {
         sent++;
         expect(url).toBe("/v1/settings/agent-defaults");
-        const body = JSON.parse(String(init.body));
-        expect(body.revision).toBe(2);
+        const body = readObject(init.body);
+        expect(body["revision"]).toBe(2);
         return Response.json({ ...body, revision: 3 });
       },
       (next) => {
@@ -79,7 +80,7 @@ test("a fixed Agent rejects edits locally and leaves placement to the form", asy
       path,
       sample,
       send,
-      send,
+      () => { throw Error("unexpected update"); },
     );
   expect((await ask("/api/agents/service%3Acodex%3Aa/archive"))?.status).toBe(409);
   expect(await ask("/api/agents/placement")).toBeUndefined();

@@ -250,11 +250,7 @@ fn memory_answer_waits_for_partial_prompt_on_its_own_line() {
         peer.stall_after(1);
         run(async {
             let mut write = std::pin::pin!(link.write(&a, "hello"));
-            std::future::poll_fn(|cx| {
-                assert!(write.as_mut().poll(cx).is_pending());
-                std::task::Poll::Ready(())
-            })
-            .await;
+            stalled(write.as_mut(), &peer, 1).await;
             assert_eq!(peer.bytes(), 1);
             let grant = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
             let check = grant.clone();
@@ -333,4 +329,43 @@ fn memory_answer_waits_for_partial_prompt_on_its_own_line() {
             );
         }
     }
+}
+
+#[test]
+fn shutdown_ignores_paused_wait_until_reply_is_ready() {
+    let (store, link) = setup(Some("w"));
+    run(async {
+        tokio::time::pause();
+        link.enable_calls("svc".into(), |_, _| async {
+            machine_link::pause_wait_reply(
+                tokio::time::Instant::now() + Duration::from_millis(250),
+            )
+            .await;
+            // Keep the completed snapshot in the handler until we observe the drain decision.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            json!({"state":"running"})
+        })
+        .unwrap();
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "a", vec![worker(0)]).unwrap();
+        let grant = ack(&link, c, &installed(&peer, "n-a"), true);
+        let action = json!({"kind":"agent_invoke","action":"calls.wait","operation":"w1","arguments":{"call_id":"child"}});
+        let frame = json!({"type":"event","event":{"event":"managed_call","grant":grant,"request_id":"wait","action":action}});
+        link.receive(c, &frame.to_string(), 5).unwrap();
+        assert!(link.gateway_pending());
+        tokio::task::yield_now().await;
+        assert!(!link.gateway_pending());
+        assert!(
+            !peer
+                .sent()
+                .iter()
+                .any(|f| f["command"]["request_id"] == "wait")
+        );
+        tokio::time::advance(Duration::from_millis(251)).await;
+        tokio::task::yield_now().await;
+        assert!(link.gateway_pending(), "reply is ready again");
+        tokio::time::advance(Duration::from_millis(101)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(answer(&peer, "wait")["state"], "running");
+    });
 }

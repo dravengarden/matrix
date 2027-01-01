@@ -1,7 +1,12 @@
+import { nonEmpty } from "./truth.ts";
 // Same projection as src/ui_logs/read.rs. The adapter has no Vela store.
-// Keep only catalogued labels for the lifetime of this signed-in dataset.
+// Forward only catalogued anomalies. An older service keeps page-local reports.
+import { decodeUiBatch, decodeUiHistory, Refusal } from "../crates/service/account/contract.generated.ts";
+import type { Call } from "./service.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { descriptions } from "./uiCodes.ts";
+
+const path = "/v1/settings/ui-history";
 
 interface Anomaly {
   ts_ms: number;
@@ -40,9 +45,28 @@ function project(event: unknown, surface: string, build: string, now: number): A
 export class UiLogs {
   readonly #items = new Map<string, Anomaly>();
   #limited = false;
+  #shared = false;
+  async history(call: Call, signal: AbortSignal): Promise<UiLogs> {
+    const answer = await call(path, { signal, cache:"no-store", redirect:"error" });
+    if (!answer.ok) throw new Error("无法读取界面异常记录。");
+    const history = decodeUiHistory(await answer.json());
+    if (history instanceof Refusal) throw new Error("无法读取界面异常记录。");
+    const result = new UiLogs();
+    result.#shared = true;
+    result.#accepted = this.#accepted;
+    result.#limited = history.truncated;
+    for (const { digest, surface, build, item } of history.items) {
+      const code = item.code.replaceAll("_dot_", ".");
+      const row = project({ ...item, code }, surface, build, Date.now());
+      if (row == null) throw new Error("无法识别界面异常记录。");
+      result.#items.set(digest + ":" + item.index, row);
+    }
+    return result;
+  }
+
   #accepted = 0;
 
-  async submit(req: Request, owner: unknown, dataset: unknown): Promise<Response> {
+  async submit(req: Request, owner: unknown, dataset: unknown, save?: Call): Promise<Response> {
     const status = (status: number) => new Response(null, { status });
     const bound = req.headers.get("x-cowboy-dataset");
     if (bound !== null && bound !== dataset) return status(409);
@@ -54,19 +78,31 @@ export class UiLogs {
     if (!record(batch)) return status(400);
     if (typeof owner !== "string" || (batch["principal"] !== undefined && batch["principal"] !== owner)) return status(403);
     const events = batch["events"], id = batch["batch_id"] ?? crypto.randomUUID();
-    if (!array(events) || !events.length || events.length > 64 || typeof id !== "string" ||
+    if (!array(events) || events.length === 0 || events.length > 64 || typeof id !== "string" ||
         !/^[a-zA-Z0-9_.:-]{1,128}$/.test(id)) return status(400);
     const surface = batch["surface"], build = batch["build"];
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", body)).join(".");
-    events.forEach((item, index) => {
-      const row = project(item, surface === "desktop" || surface === "mobile" || surface === "tablet" ? surface : "other",
-        typeof build === "string" && /^[a-zA-Z0-9_.:+-]{1,128}$/.test(build) ? build : "unknown", Date.now());
-      if (row) this.#items.set(id + ":" + digest + ":" + index, row);
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", body)),
+      byte => byte.toString(16).padStart(2, "0")).join("");
+    const screen = surface === "desktop" || surface === "mobile" || surface === "tablet" ? surface : "other";
+    const version = typeof build === "string" && /^[a-zA-Z0-9_.:+-]{1,128}$/.test(build) ? build : "unknown";
+    const items = events.flatMap((item, index) => {
+      const row = project(item, screen, version, Date.now());
+      if (row == null) return [];
+      this.#items.set(digest + ":" + index, row);
+      const {ts_ms, level, code, trace_id} = row;
+      return [{index, ts_ms, level, code:code.replaceAll(".", "_dot_"), ...((trace_id != null && trace_id !== "") ? {trace_id} : {})}];
     });
     for (const key of this.#items.keys()) {
       if (this.#items.size <= 1024) break;
       this.#limited = true;
       this.#items.delete(key);
+    }
+    if (save != null && items.length > 0) {
+      const packet = decodeUiBatch({digest, surface:screen, build:version, items});
+      if (packet instanceof Refusal) return status(400);
+      const written = await save(path, {method:"POST", cache:"no-store", redirect:"error",
+        headers:{"content-type":"application/json"}, body:JSON.stringify(packet), signal:AbortSignal.timeout(5000)});
+      if (written.status !== 204) return status(written.ok ? 503 : written.status);
     }
     this.#accepted++;
     return status(204);
@@ -84,19 +120,19 @@ export class UiLogs {
     for (const {domain,code,level,ts_ms} of rows) {
       const key = code + ":" + level;
       const count = counts.get(key);
-      if (count) count.count++;
+      if (count != null) count.count++;
       else counts.set(key, { domain, code, level, latest_ms:ts_ms, count:1 });
     }
-    const filtered = rows.filter(row => (["domain","level","surface","build","code","trace_id"] as const)
-      .every(k => !query.has(k) || query.get(k)?.split(",").includes(row[k] ?? "")) &&
+    const filtered = rows.filter(row => ((["domain","level","surface","build","code","trace_id"] as const)
+      .every(k => !query.has(k) || query.get(k)?.split(",").includes(row[k] ?? "") === true)) &&
       row.code.startsWith(query.get("code_prefix") ?? ""));
     const limit = Number(query.get("limit") ?? 50);
     return {
       health: { accepted: this.#accepted, refused: 0, errors: 0, dropped: 0 },
       coverage: { oldest_record_ms: all.at(-1)?.ts_ms ?? null, retention_limited: true,
-        truncated: this.#limited, issues: ["仅包括本页本次登录期间记录的界面异常。"] },
+        truncated: this.#limited, issues: [this.#shared ? "最多保留最近七天的 1024 条界面异常。" : "仅包括本页本次登录期间记录的界面异常。"] },
       items: filtered.slice(0, limit), omitted: Math.max(0, filtered.length - limit),
-      rollups: [...counts.values()].sort((a,b) => b.count-a.count || b.latest_ms-a.latest_ms),
+      rollups: [...counts.values()].sort((a,b) => nonEmpty(b.count-a.count) ?? b.latest_ms-a.latest_ms),
     };
   }
 }

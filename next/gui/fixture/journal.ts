@@ -1,10 +1,11 @@
+import { isTruthy } from "../truth.ts";
 import type { Hold } from "../holds.ts";
 import { journalUpdate, takeBackHead, type Entry, type Journal } from "../dispatch.ts";
 export class Memory implements Journal {
   rows: Entry[] = [];
-  #holds = new Map<string,Hold>();
+  readonly #holds = new Map<string,Hold>();
   hold(key:string,value?:Hold):Hold|undefined {
-    if (value) this.#holds.set(key,value);
+    if (value != null) this.#holds.set(key,value);
     return this.#holds.get(key);
   }
   async add(row: Entry): Promise<void> { this.rows.push(row); }
@@ -13,8 +14,8 @@ export class Memory implements Journal {
   async takeBack(row: Entry): Promise<boolean> {
     const index = this.rows.findIndex(x=>x.lane===row.lane);
     const head = this.rows[index];
-    const stopped = head && takeBackHead(head,row);
-    if (!stopped) return false;
+    const stopped = isTruthy(head) ? takeBackHead(head,row) : undefined;
+    if (stopped == null) return false;
     this.rows[index] = stopped;
     return true;
   }
@@ -30,13 +31,13 @@ export class Memory implements Journal {
 export function locks(): LockManager {
   const held = new Set<string>();
   const request = async <T>(name: string, options: LockOptions | LockGrantedCallback<T>, run?: LockGrantedCallback<T>) => {
-    if (held.has(name) && run && typeof options !== "function" && options.ifAvailable) return run(null);
+    if (held.has(name) && run != null && typeof options !== "function" && options.ifAvailable === true) return run(null);
     while (held.has(name)) {
       if (typeof options !== "function") options.signal?.throwIfAborted();
       await Bun.sleep(1);
     }
     held.add(name);
-    try { return await (typeof options === "function" ? options : run)?.({name,mode:"exclusive"}); }
+    try { return await Promise.resolve((typeof options === "function" ? options : run)?.({name,mode:"exclusive"})); }
     finally { held.delete(name); }
   };
   return {request, query: async()=>({})};

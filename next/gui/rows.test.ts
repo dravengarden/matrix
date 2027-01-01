@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { Matrix } from "./line.ts";
@@ -37,7 +38,7 @@ async function line(sessions: Json[] = [parent, free, child], detail: () => Json
     new Service((path, init) => {
       if (path === "/v1/transcript")
         return Promise.resolve(Response.json({ events: [], first: 0, last: 0 }));
-      const asked: unknown = JSON.parse(String(init.body));
+      const asked: unknown = readObject(init.body);
       return Promise.resolve(
         Response.json(
           record(asked) && asked["tag"] === "list"
@@ -175,8 +176,8 @@ test("a deletion lookup cannot put an older busy row over newer idle history", a
       return new Response(null, {status:503});
     }
     if (path === "/v1/transcript") return Response.json({events:[],first:0,last:0});
-    const q = JSON.parse(String(init.body));
-    return Response.json(q.tag === "list" ? {tag:"listing",sessions:first?[busy,free]:[busy]}
+    const q = readObject(init.body);
+    return Response.json(q["tag"] === "list" ? {tag:"listing",sessions:first?[busy,free]:[busy]}
       : {tag:"record",summary:idle,items:[]});
   }));
   const sent: Json[] = [];
@@ -190,4 +191,12 @@ test("a deletion lookup cannot put an older busy row over newer idle history", a
   await refresh;
   expect(sent.find(m=>m["type"]==="sessions")?.["sessions"]).toMatchObject([{id:parent.session,status:"running"}]);
   it.close();
+});
+
+test("a delegated session is filed under its planner without becoming a managed call", async () => {
+  const { rows, it } = await line([parent, { ...free, parent: parent.session }, child]);
+  expect(rows[1]).toMatchObject({ parent_session_id: parent.session, parent_relation: "delegation" });
+  expect(rows[2]).toMatchObject({ parent_session_id: parent.session, parent_relation: "spawned" });
+  const result: unknown = await (await it.calls({ session: parent.session })).json();
+  expect(result).toMatchObject({ calls: [{ call_id: "c-one" }] });
 });

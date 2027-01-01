@@ -17,15 +17,15 @@ function metadata(m: T_PinMeta, ranges?: ReplyRanges) {
     id: m.id,
     session_id: m.session,
     owner_user_id: "",
-    presented_by: file ? "agent" : "human",
-    status: m.unpinned ? "unpinned" : "active",
-    source_kind: file ? "workspace_file" : "session_message",
+    presented_by: file != null ? "agent" : "human",
+    status: m.unpinned === true ? "unpinned" : "active",
+    source_kind: file != null ? "workspace_file" : "session_message",
     title: m.title,
-    title_source: file?.agent_title ? "agent" : "controller",
+    title_source: file?.agent_title === true ? "agent" : "controller",
     summary: file?.summary ?? null,
     change_id: null,
     workspace_path: file?.path ?? null,
-    message_id: file ? null : ranges?.message(m) ?? `reply-${m.first}-${m.last}`,
+    message_id: file != null ? null : ranges?.message(m) ?? `reply-${m.first}-${m.last}`,
     draft_id: null,
     machine_id: null,
     branch: null,
@@ -38,9 +38,9 @@ function metadata(m: T_PinMeta, ranges?: ReplyRanges) {
     promoted_to_sidebar: false,
     sidebar_folder_id: "",
     trashed_at_ms: null,
-    card_id: file ? m.id : null,
-    card_event_seq: file ? m.first : null,
-    ...(file ? { request_feedback: file.feedback } : {}),
+    card_id: file != null ? m.id : null,
+    card_event_seq: file != null ? m.first : null,
+    ...(file != null ? { request_feedback: file.feedback } : {}),
     created_at_ms: m.created,
     updated_at_ms: m.created,
   };
@@ -100,7 +100,7 @@ export class ReplyRanges {
   readonly #messages = new Map<string, string>();
   message(doc: T_PinMeta): string | undefined {
     const id = this.#messages.get(JSON.stringify([doc.session, doc.first]));
-    if (!id) return;
+    if ((id == null || id === "")) return;
     const range = this.find(doc.session, id);
     return range?.last === doc.last ? id : undefined;
   }
@@ -110,7 +110,7 @@ export class ReplyRanges {
     if (
       sessionUpdate !== "agent_message_chunk" ||
       typeof messageId !== "string" ||
-      !messageId ||
+      messageId === "" ||
       !record(content) ||
       content["type"] !== "text"
     )
@@ -118,7 +118,7 @@ export class ReplyRanges {
     const key = JSON.stringify([envelope.session_id, messageId]);
     const seq = envelope.seq;
     const range = this.#ranges.get(key);
-    if (range) {
+    if (range != null) {
       if (seq < range.first) {
         this.#messages.delete(range.key);
         range.key = JSON.stringify([envelope.session_id, seq]);
@@ -132,7 +132,7 @@ export class ReplyRanges {
       this.#messages.set(firstKey, messageId);
       if (this.#ranges.size > 8192) {
         const oldest = this.#ranges.entries().next().value;
-        if (oldest) {
+        if (oldest != null) {
           this.#ranges.delete(oldest[0]);
           this.#messages.delete(oldest[1].key);
         }
@@ -176,18 +176,18 @@ export async function documentRequest(
   if (
     get &&
     url.pathname === "/api/review-recognizers" &&
-    url.searchParams.get("session_id")?.startsWith("n-")
+    url.searchParams.get("session_id")?.startsWith("n-") === true
   )
     return Response.json({ scan_cap_bytes: 0, recognizers: [] });
-  if (!list && !item) return;
+  if (list == null && item == null) return;
   const unavailable = () =>
     Response.json({ error: "This document action is unavailable." }, { status: 409 });
-  if (url.search) return unavailable();
+  if (url.search !== "") return unavailable();
   const enabled = record(offers) && offers["message_pins"] === true;
   const client = pins(call);
   try {
     const session = list?.[1];
-    if (session) {
+    if ((session != null && session !== "")) {
       if (list?.[2] === "delegated-reviews")
         return get ? Response.json({ planner_session_id: session, children: [] }) : unavailable();
       if (get)
@@ -207,16 +207,16 @@ export async function documentRequest(
       )
         return unavailable();
       const range = ranges?.find(session, body["message_id"]);
-      if (!range) return unavailable();
+      if (range == null) return unavailable();
       return Response.json(
         detail(await client.save(session, range.first, range.last, req.signal), ranges),
       );
     }
     const id = item?.[1];
-    if (!enabled || !id) return unavailable();
-    if (item?.[2] ? req.method === "POST" && !req.body : get)
+    if (!enabled || (id == null || id === "")) return unavailable();
+    if ((item?.[2] != null && item?.[2] !== "") ? req.method === "POST" && req.body == null : get)
       return Response.json(detail(await client.get(id, "read", req.signal), ranges));
-    if (item?.[2]) return unavailable();
+    if ((item?.[2] != null && item?.[2] !== "")) return unavailable();
     if (req.method === "PATCH") {
       const body: unknown = await req.json();
       if (!record(body) || Object.keys(body).length !== 1) return unavailable();
@@ -227,7 +227,7 @@ export async function documentRequest(
       if (doc.status !== status) throw new Error("Unexpected pin status");
       return Response.json(doc);
     }
-    if (req.method !== "DELETE" || req.body) return unavailable();
+    if (req.method !== "DELETE" || req.body != null) return unavailable();
     await client.get(id, "remove", req.signal);
     return new Response(null, { status: 204 });
   } catch {

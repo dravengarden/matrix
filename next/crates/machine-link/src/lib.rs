@@ -3,6 +3,20 @@
 //! The ledger adapter owns durability and account admission. Successful socket
 //! submission alone says nothing about the outcome of a turn.
 mod connection;
+
+tokio::task_local! {
+    static WAIT_PAUSED: std::sync::Arc<std::sync::atomic::AtomicBool>;
+}
+
+/// A running snapshot may go out if the line remains open. Shutdown must
+/// never wait for this pause. Only direct, read-only waits install the flag.
+pub async fn pause_wait_reply(until: tokio::time::Instant) {
+    let _ = WAIT_PAUSED.try_with(|paused| paused.store(true, std::sync::atomic::Ordering::Release));
+    tokio::time::sleep_until(until).await;
+    let _ =
+        WAIT_PAUSED.try_with(|paused| paused.store(false, std::sync::atomic::Ordering::Release));
+}
+
 mod view;
 mod wire;
 
@@ -27,6 +41,10 @@ use std::sync::Arc;
 /// Dropping the channel must close its transport and release a blocked reader.
 /// The link drops it on silence, replacement or explicit disconnection.
 pub trait Channel: account_authority::Stream + Send {
+    /// True while control frames are buffered for a socket write.
+    fn queued(&self) -> bool {
+        false
+    }
     fn floor(&self, _vendor: Vendor) -> Result<(), String> {
         Err("Missing Machine floor policy".into())
     }
@@ -58,9 +76,19 @@ pub struct Admission {
     pub provider_account_id: machine_wire::ProviderAccountId,
     pub place: account_authority::Place,
     pub login: u64,
+    /// The generations a session may be pinned to. They differ from `login`
+    /// only where one sign-in serves several Machines: there a new sign-in
+    /// does not end what the one before it started.
+    pub first: u64,
+    pub credential: u64,
     pub by: account_authority::By,
     pub groups: Option<std::collections::BTreeSet<String>>,
     pub write_ms: u64,
+}
+impl Admission {
+    pub(crate) fn accepts(&self, pinned: u64) -> bool {
+        (self.first..=self.credential).contains(&pinned)
+    }
 }
 
 /// Private transcript input. Only the transcript assigns session numbers to
@@ -96,10 +124,35 @@ pub type CheckReady = Arc<dyn Fn(Option<&str>) -> bool + Send + Sync>;
 /// mutation must compare the supplied binding and position in its transaction.
 /// A recorded outcome and its actor inbox entry always commit together.
 pub trait Ledger: Send {
+    fn prompt_trace(
+        &self,
+        _session: &Session,
+        _attempt: &str,
+    ) -> Option<machine_wire::TraceCarrier> {
+        None
+    }
+    /// Exact package, key account and Machine checked again at launch.
+    fn deepseek_gateway(&self, _launch: &machine_wire::StartSession) -> bool {
+        false
+    }
     fn observe_subagents(&self, _session: &Session) -> bool {
         false
     }
     fn windows(&self, _binding: &Session, _id: &str, _report: &str) {}
+    /// The vault of the service holds the credential of this account.
+    fn one_sign_in(&self, _provider: &str, _account: &machine_wire::ProviderAccountId) -> bool {
+        false
+    }
+    /// The vault holds this account, with or without a place on this Machine. A
+    /// Machine without one still gets the wipe of its copy, and nothing else.
+    fn vaulted(&self, _provider: &str, _account: &machine_wire::ProviderAccountId) -> bool {
+        false
+    }
+    /// The Machine replaced the worker of `view` because of the vault. With a
+    /// position its exit follows there. Without one the replacement was seen.
+    fn rolled(&self, _view: &View, _exit: Option<u64>) -> Result<(), Error> {
+        Ok(())
+    }
     fn side_result(
         &self,
         _session: &str,
@@ -303,8 +356,22 @@ impl<L: Ledger> Link<L> {
     pub fn hibernate(&self, attempt: &Attempt) -> Outcome {
         self.perform(attempt, Action::Hibernate)
     }
-    pub async fn aside(&self, a: &Attempt, worker: String, question: String) -> Outcome {
-        self.deliver(a, Action::Aside { worker, question }).await
+    pub async fn aside(
+        &self,
+        a: &Attempt,
+        worker: String,
+        question: String,
+        history: Vec<machine_wire::SideExchange>,
+    ) -> Outcome {
+        self.deliver(
+            a,
+            Action::Aside {
+                worker,
+                question,
+                history,
+            },
+        )
+        .await
     }
     pub async fn wrap_hint(&self, a: &Attempt, worker: String, turn: String) -> Outcome {
         self.deliver(a, Action::Wrap { worker, turn }).await
@@ -374,3 +441,90 @@ impl<L: Ledger> WorkerLink for Link<L> {
 
 /// Protocol 81 rejects the exact EnsureSession cwd before calling the broker.
 pub const UNTRUSTED_WORKSPACE: &str = "session workspace is outside this Machine's trusted roots: ";
+
+/// Only gateway actions that can resume without repeating an effect.
+/// Keep this closed list aligned with managed_calls/host/resume.rs.
+pub fn gateway_read(raw: &serde_json::Value) -> bool {
+    match raw["kind"].as_str() {
+        Some("agent_status" | "agent_read" | "inspect" | "wait" | "result" | "observe") => true,
+        Some("agent_invoke") if raw["peer_wait_ms"].is_null() => matches!(
+            raw["action"].as_str(),
+            Some(
+                "calls.list"
+                    | "calls.capabilities"
+                    | "calls.inspect"
+                    | "calls.get"
+                    | "calls.observe"
+                    | "calls.wait"
+                    | "api.help"
+                    | "control.list"
+                    | "control.describe"
+                    | "control.read"
+                    | "models.resolve"
+                    | "session.info"
+                    | "session.usage"
+                    | "session.queue"
+                    | "session.drafts"
+                    | "session.message"
+                    | "session.events"
+                    | "session.history"
+                    | "session.event"
+                    | "session.search"
+                    | "sessions.list"
+                    | "sessions.info"
+                    | "sessions.usage"
+                    | "sessions.queue"
+                    | "sessions.drafts"
+                    | "sessions.message"
+                    | "sessions.events"
+                    | "sessions.history"
+                    | "sessions.event"
+                    | "sessions.search"
+                    | "documents.list"
+                    | "documents.read"
+                    | "docs.list"
+                    | "docs.read"
+                    | "machines.list"
+                    | "machines.read"
+                    | "usage.list"
+                    | "usage.read"
+                    | "usage.diagnostics"
+                    | "configuration.schema"
+                    | "configuration.read"
+            )
+        ),
+        _ => false,
+    }
+}
+
+#[test]
+fn only_reads_may_cross_a_release_hold() {
+    use serde_json::json;
+    for kind in [
+        "agent_status",
+        "agent_read",
+        "inspect",
+        "wait",
+        "observe",
+        "result",
+    ] {
+        assert!(gateway_read(&json!({"kind":kind})));
+    }
+    for (action, read) in [
+        ("calls.wait", true),
+        ("sessions.info", true),
+        ("calls.start", false),
+        ("calls.result", false),
+        ("calls.cancel", false),
+        ("other", false),
+    ] {
+        assert_eq!(
+            gateway_read(&json!({"kind":"agent_invoke","action":action})),
+            read
+        );
+        assert!(!gateway_read(
+            &json!({"kind":"agent_invoke","action":action,"peer_wait_ms":10})
+        ));
+    }
+    assert!(!gateway_read(&json!({"kind":"cancel"})));
+}

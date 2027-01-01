@@ -1,3 +1,4 @@
+import { matcher, fieldAt, readObject, textBody } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { Both, route } from "./both.ts";
 import { Matrix } from "./line.ts";
@@ -28,7 +29,7 @@ async function line(state: () => Json, replies: (() => Response)[], offers: Json
         reads.push(path);
         return Promise.resolve(Response.json(state()));
       }
-      asked.push(JSON.parse(String(init.body)));
+      asked.push(readObject(init.body));
       return Promise.resolve(replies.shift()?.() ?? cut());
     }),
   );
@@ -131,7 +132,7 @@ test("a lost answer is asked for again once, then nothing is claimed", async () 
   revision = 2;
   await lost.it.receive(rename);
   expect(lost.asked).toHaveLength(2);
-  expect(lost.sent[0]).toMatchObject({ outcome: "rejected", message: expect.stringContaining("Not confirmed") });
+  expect(lost.sent[0]).toMatchObject({ outcome: "rejected", message: matcher(expect.stringContaining("Not confirmed")) });
   expect(patch(lost.sent, "folders")).toMatchObject({ version: 3, confirmed: [] });
   const refused = await line(() => now(1), [refusal]);
   await refused.it.receive(rename);
@@ -156,7 +157,7 @@ test("only a page without the old server arranges here", () => {
   const message = sync("folders", "rename", { id: "f1", name: "x" });
   expect(route(message, new Set(["old", "new"]))).toEqual({ tag: "to", side: "old" });
   expect(route(message, new Set(["new"]), true)).toEqual({ tag: "to", side: "new" });
-  expect(route(message, new Set(), true)).toMatchObject({ reason: expect.stringContaining("is kept") });
+  expect(route(message, new Set(), true)).toMatchObject({ reason: matcher(expect.stringContaining("is kept")) });
   expect(route(sync("title", "rename", {}), new Set(["new"]), true).tag).toBe("refused");
 });
 
@@ -203,10 +204,10 @@ test("folder-only undo requires the original receipt and never replays a lost an
   const live = now(4, { folders: [{ id: "f", name: "Work" }], places: [{ session: "n-a", folder: "f" }] });
   const gone = now(5, { folders: [{ id: "f", name: "Work", trashed_ms: 100 }], places: [{ session: "n-a" }] });
   const { it, asked } = await line(() => live, [() => Response.json(gone), cut], { folders: true, trash: true, folder_trash: true });
-  const result = await (await it.folderOnly("f", false)).json();
-  expect(result.moved_sessions).toEqual([{ session_id: "n-a", was_implicit: false }]);
+  const result: unknown = await (await it.folderOnly("f", false)).json();
+  expect(fieldAt(result, "moved_sessions")).toEqual([{ session_id: "n-a", was_implicit: false }]);
   expect((await it.folderOnly("f", true)).ok).toBe(false);
-  expect((await it.folderOnly("f", true, result.receipt_id)).ok).toBe(false);
+  expect((await it.folderOnly("f", true, textBody(fieldAt(result, "receipt_id")))).ok).toBe(false);
   expect(asked).toHaveLength(2);
   expect(asked[1]?.["change"]).toEqual({ tag: "folder_restore", id: "f", revision: 5, receipt: asked[0]?.["operation"] });
 });

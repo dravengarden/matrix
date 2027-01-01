@@ -84,7 +84,7 @@ test("a device code belongs to Codex alone", () => {
 });
 
 test("Claude is held and released here but never signed in", () => {
-  expect(["codex", "antigravity", "claude-code"].map((p) => signsIn(p as "codex"))).toEqual([
+  expect((["codex", "antigravity", "claude-code"] as const).map((p) => signsIn(p))).toEqual([
     true,
     true,
     false,
@@ -156,7 +156,7 @@ test("the state of a sign-in and of a hold reads as a sentence", () => {
 });
 
 test("API key input requires the exact provider challenge and no returned code", () => {
-  for (const provider of ["codex-deepseek", "deepseek-harness"] as const) {
+  for (const provider of ["codex-deepseek", "deepseek-harness", "claude-deepseek"] as const) {
     const key = { ...sent, verification_url: "https://platform.deepseek.com/api_keys" };
     expect(challenge(provider, login(key), 1)?.url).toBe(key.verification_url);
     expect(challenge(provider, login(sent), 1)).toBeUndefined();

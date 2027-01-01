@@ -115,6 +115,19 @@ impl Store {
 }
 
 impl Ledger for Store {
+    fn one_sign_in(&self, provider: &str, account: &machine_wire::ProviderAccountId) -> bool {
+        let state = self.0.lock().unwrap();
+        let expected = if state.vendor == Some(machine_link::Vendor::Google) {
+            "antigravity"
+        } else {
+            "codex"
+        };
+        provider == expected
+            && state
+                .one_sign_in
+                .as_ref()
+                .is_some_and(|(shared, _)| shared == account)
+    }
     fn calls_allowed(&self, _: &machine_link::Session) -> bool {
         !self.0.lock().unwrap().paused
     }
@@ -159,6 +172,14 @@ impl Ledger for Store {
             provider_account_id,
             place: account::place(),
             login: 1,
+            first: 1,
+            credential: self
+                .0
+                .lock()
+                .unwrap()
+                .one_sign_in
+                .as_ref()
+                .map_or(1, |(_, credential)| *credential),
             by: account_authority::By::Person,
             groups: None,
             write_ms: account::WRITE_MS,

@@ -1286,3 +1286,38 @@ fn claude_safety_tests_restored_settings_do_not_reopen_an_import() {
             .contains("import_gate")
     );
 }
+
+#[test]
+fn shared_provider_limits_allow_two_people_turns_on_two_places() {
+    let mut far = place();
+    far.machine = "far".into();
+    let mut host = policy();
+    host.places.insert(far.clone());
+    host.limits.sessions_at_once = 2;
+    host.limits.turns_at_once = 2;
+    let world = World::with(host);
+    world.accounts.share("second", ACCOUNT).unwrap();
+    world
+        .accounts
+        .logged_in(
+            "second",
+            account_authority::Login {
+                machine: far.machine.clone(),
+                generation: 2,
+            },
+        )
+        .unwrap();
+    world.accounts.admission("second", Some(true)).unwrap();
+    world.worker("near", 1);
+    world.time.pass(MINUTE);
+    for mut a in [start("other", 2), turn("near", 3, 1), turn("other", 4, 2)] {
+        if a.session == "other" {
+            a.place = far.clone();
+            a.login = 2;
+        }
+        assert_eq!(world.send(&a), Ok(Sent::Written));
+        world.tell(&a, Reported::Began);
+    }
+    world.time.pass(MINUTE);
+    assert_eq!(why(&world, &start("third", 5)), Reason::SessionsAtOnce);
+}

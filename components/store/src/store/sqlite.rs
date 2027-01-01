@@ -508,7 +508,7 @@ fn decode_event_row(row: EventRow, session_id: &str, operation: &str) -> Option<
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
     /// For a test that writes every answer down: on a busy host a wait can take longer
     /// than [`patience`], and that error would be an answer too.
@@ -517,7 +517,7 @@ tokio::task_local! {
 
 /// How long a statement waits for a connection.
 fn patience() -> Duration {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Ok(patience) = PATIENCE.try_with(|patience| *patience) {
         return patience;
     }

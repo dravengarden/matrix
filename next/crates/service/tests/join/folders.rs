@@ -194,7 +194,7 @@ async fn return_with_all_offers() -> Result<()> {
     fs::write(&key, [9; 32])?;
     fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
     let mut cfg: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
-    for field in include_str!("../../src/host/config.rs")
+    for field in include_str!("../../../service-core/src/host/config.rs")
         .split("pub struct Config {")
         .nth(1)
         .unwrap()
@@ -321,6 +321,7 @@ async fn return_with_all_offers() -> Result<()> {
         ensure!(err.to_string().contains("future_offer"), "{err}");
         db.execute_batch("ROLLBACK")?;
     }
+    fs::copy(&l.cfg, l.root().join("config"))?;
     let result = std::process::Command::new(BIN)
         .arg("--check-return")
         .arg(l.root())

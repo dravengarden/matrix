@@ -136,6 +136,23 @@ fn open(
     peer.deliver(link, conn, &inventory(workers), 2)?;
     Ok(conn)
 }
+/// Polls a write until the stalled line has taken `bytes`. The account may be
+/// busy with a report of another thread at the first look.
+async fn stalled<F: Future<Output = Outcome>>(
+    mut write: std::pin::Pin<&mut F>,
+    peer: &Machine,
+    bytes: usize,
+) {
+    std::future::poll_fn(|cx| {
+        assert!(write.as_mut().poll(cx).is_pending());
+        if peer.bytes() >= bytes {
+            return std::task::Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
+    .await;
+}
 fn waiting(outcome: Outcome, expected: &str) {
     let Outcome::NotWritten(reason) = outcome else {
         panic!("expected waiting")
@@ -896,11 +913,7 @@ fn answers_waiting_behind_a_partial_write_are_bounded() {
     let a = commit(&store, "a", Action::Prompt("wait".into()));
     run(async {
         let mut pending = std::pin::pin!(link.write(&a, "wait"));
-        std::future::poll_fn(|cx| {
-            assert!(pending.as_mut().poll(cx).is_pending());
-            std::task::Poll::Ready(())
-        })
-        .await;
+        stalled(pending.as_mut(), &peer, 1).await;
         let text = event(1, json!({"event":"status","state":"idle"}));
         let refused = (0..70_000).find_map(|_| link.receive(c, &text, 4).err());
         assert_eq!(refused, Some(Error::Limit));
@@ -919,11 +932,7 @@ fn dropped_write_releases_the_guard_and_closes_the_connection() {
     let a = commit(&store, "a", Action::Prompt("wait".into()));
     run(async {
         let mut pending = std::pin::pin!(link.write(&a, "wait"));
-        std::future::poll_fn(|cx| {
-            assert!(pending.as_mut().poll(cx).is_pending());
-            std::task::Poll::Ready(())
-        })
-        .await;
+        stalled(pending.as_mut(), &peer, 1).await;
         assert!(store.leased());
     });
     assert!(!store.leased());
@@ -1603,11 +1612,7 @@ fn leaving_report_is_delivered_after_a_partial_send() {
     let a = commit(&store, "p", Action::Prompt("text".into()));
     run(async {
         let mut pending = std::pin::pin!(link.write(&a, "text"));
-        std::future::poll_fn(|cx| {
-            assert!(pending.as_mut().poll(cx).is_pending());
-            std::task::Poll::Ready(())
-        })
-        .await;
+        stalled(pending.as_mut(), &peer, 1).await;
         peer.deliver(&link, c, &started(1, "p"), 3).unwrap();
         assert!(account(&store).leaving.is_some());
         unknown(pending.await);
@@ -1631,11 +1636,7 @@ fn replaced_owner_never_resumes_a_send() {
         let a = commit(&store, "p", Action::Prompt("text".into()));
         let result = run(async {
             let mut pending = std::pin::pin!(link.write(&a, "text"));
-            std::future::poll_fn(|cx| {
-                assert!(pending.as_mut().poll(cx).is_pending());
-                std::task::Poll::Ready(())
-            })
-            .await;
+            stalled(pending.as_mut(), &peer, taken).await;
             store.replace_owner();
             peer.resume();
             pending.await
@@ -1735,11 +1736,7 @@ mod recovery {
         peer.stall_after(taken);
         let out = run(async {
             let mut p = std::pin::pin!(link.write(&a, "t"));
-            std::future::poll_fn(|cx| {
-                assert!(p.as_mut().poll(cx).is_pending());
-                std::task::Poll::Ready(())
-            })
-            .await;
+            stalled(p.as_mut(), &peer, taken).await;
             peer.deliver(&link, c, &raw, 3).unwrap();
             peer.resume();
             p.await
@@ -2634,6 +2631,77 @@ fn steer_is_numbered_once_for_the_exact_live_turn() {
     }
 }
 
+/// A Machine that got another credential marks its busy workers for a
+/// replacement. Until they are idle the turn and its controls stay theirs.
+#[test]
+fn a_worker_to_be_replaced_keeps_the_controls_of_its_turn() {
+    for (version, more) in [(1, false), (2, true)] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let mut w = worker(0);
+        w["delivery_controls"]["version"] = json!(version);
+        let c = open(&link, &peer, "active", vec![w.clone()]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("hello".into()));
+        unknown(run(link.write(&a, "hello")));
+        peer.deliver(&link, c, &started(1, "a"), 3).unwrap();
+        w["drain_requested"] = json!(true);
+        w["state"] = json!("busy");
+        w["current_turn_id"] = json!("a");
+        w["last_runtime_seq"] = json!(2);
+        peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 4)
+            .unwrap();
+        assert_eq!(link.activity_worker("n-a").unwrap().worker_epoch, "w");
+        assert_eq!(
+            store.view("n-a").unwrap().unwrap().steer_turn.is_some(),
+            more
+        );
+        assert_eq!(link.idle_workers(), []);
+        let action = json!({"Steer":{"worker":"w","turn":"a","text":"more"}});
+        let b = commit(&store, "b", serde_json::from_value(action).unwrap());
+        let sent = run(link.steer(&b, "w", "a", "more"));
+        assert_eq!(matches!(sent, Outcome::NotWritten(_)), !more);
+        let stop = commit(&store, "stop", Action::Cancel);
+        unknown(run(link.stop(&stop)));
+        let commands = peer.commands();
+        assert_eq!(commands.last().unwrap()["command"], "cancel_turn");
+
+        // Nothing new starts on it once its turn is over.
+        let ended = json!({"event":"turn_ended","turn_id":"a","stop_reason":"cancelled"});
+        peer.deliver(&link, c, &event(2, ended), 5).unwrap();
+        let next = commit(&store, "next", Action::Prompt("next".into()));
+        let before = peer.bytes();
+        assert!(matches!(
+            run(link.write(&next, "next")),
+            Outcome::NotWritten(_)
+        ));
+        assert_eq!(peer.bytes(), before);
+    }
+}
+
+/// Its Machine keeps such a worker for as long as a task of it runs in the
+/// background, and passes on what the person writes. So does the service.
+#[test]
+fn a_worker_kept_by_its_background_work_still_takes_prompts() {
+    for (tasks, takes) in [(1, true), (0, false)] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let mut w = worker(0);
+        w["background_tasks"] = json!(tasks);
+        let c = open(&link, &peer, "active", vec![w.clone()]).unwrap();
+        w["drain_requested"] = json!(true);
+        peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+            .unwrap();
+        let waits = json!({"event":"status","state":"draining"});
+        peer.deliver(&link, c, &event(1, waits), 4).unwrap();
+        assert_eq!(link.activity_worker("n-a").is_ok(), takes);
+        assert_eq!(link.idle_workers(), []);
+        let a = commit(&store, "a", Action::Prompt("hello".into()));
+        let sent = run(link.write(&a, "hello"));
+        assert_eq!(matches!(sent, Outcome::Unknown(_)), takes);
+        assert_eq!(peer.commands().len(), usize::from(takes));
+    }
+}
+
 #[test]
 fn steer_capability_requires_live_evidence() {
     let mut view = machine_link::View::new(session("n-a", Some("w"))).unwrap();
@@ -2679,6 +2747,141 @@ fn pi_openai_apply_requires_named_account_and_positive_generation() {
         peer.sent().last().unwrap()["command"]["envelope"]["provider_id"],
         pi
     );
+}
+
+#[test]
+fn shared_google_needs_a_named_place_and_current_floor_except_for_wipe() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let conn = open(&link, &peer, "a", vec![]).unwrap();
+    let id = "11111111-2222-3333-4444-555555555555";
+    let begin = || {
+        serde_json::from_value(json!({"command":"begin_login","request_id":"login","provider":"antigravity","account_id":id,"auth_method":"google-subscription"})).unwrap()
+    };
+    let apply = |action: &str| {
+        serde_json::from_value(
+            json!({"command":"apply_provider_auth","request_id":"apply","envelope":{
+                "envelope_schema":2,"provider_id":"antigravity","account_id":id,
+                "auth_generation":7,"auth_contract_fingerprint":"contract",
+                "projection_schema":"antigravity-home-v1","action":action,
+                "ephemeral_public_key":"fixture","nonce":"fixture","ciphertext":"sealed",
+                "service_public_key":"fixture","signature":"fixture"}}),
+        )
+        .unwrap()
+    };
+    let read = || {
+        link.read_shared_limits(conn, "read".into(),serde_json::from_value(json!({
+        "account_id":id, "plugin_id":"antigravity","plugin_version":"1","generation_digest":"digest",
+        "auth_generation":7,"payload":{"token_refresh":false}
+    })).unwrap(),|send|Some(send()))
+    };
+    peer.allow_google();
+    store.one_sign_in(id.to_owned().try_into().unwrap(), 1);
+    assert!(link.login(conn, begin()).is_err());
+    assert!(link.login(conn, apply("apply")).is_err());
+    assert!(read().is_err());
+    store.pin_vendor(machine_link::Vendor::Google);
+    read().unwrap();
+    link.login(conn, begin()).unwrap();
+    link.login(conn, apply("apply")).unwrap();
+    peer.deliver(&link, conn, "matrix.egress_facts.v1:{}", 3)
+        .unwrap();
+    assert!(link.login(conn, begin()).is_err());
+    assert!(link.login(conn, apply("apply")).is_err());
+    assert!(read().is_err());
+    link.login(conn, apply("wipe")).unwrap();
+}
+
+#[test]
+fn a_codex_credential_leaves_its_machine_only_for_an_account_with_one_sign_in() {
+    let id = "11111111-2222-3333-4444-555555555555";
+    let commands = |account: &str, method: &str| {
+        let apply = |action: &str| {
+            json!({"command":"apply_provider_auth","request_id":"apply","envelope":{
+                "envelope_schema":2,"provider_id":"codex","account_id":account,
+                "auth_generation":7,"auth_contract_fingerprint":"contract",
+                "projection_schema":"codex-home-v1","action":action,
+                "ephemeral_public_key":"fixture","nonce":"fixture","ciphertext":"sealed",
+                "service_public_key":"fixture","signature":"fixture"}})
+        };
+        [
+            json!({"command":"begin_login","request_id":"login","provider":"codex",
+                "account_id":account,"auth_method":method}),
+            json!({"command":"finalize_provider_auth_candidate","request_id":"end",
+                "provider_id":"codex","account_id":account,"auth_method":method,
+                "candidate_request_id":"login"}),
+            apply("apply"),
+            apply("wipe"),
+        ]
+    };
+    for (configured, account, method, allowed) in [
+        (false, id, "chatgpt-subscription", [false; 4]),
+        (true, id, "chatgpt-subscription", [true; 4]),
+        (true, "default", "chatgpt-subscription", [false; 4]),
+        (
+            true,
+            "11111111-2222-3333-4444-666666666666",
+            "chatgpt-subscription",
+            [false; 4],
+        ),
+        (true, id, "api-key", [false, false, true, true]),
+    ] {
+        let (store, link) = setup(None);
+        if configured {
+            store.one_sign_in(id.to_string().try_into().unwrap(), 1);
+        }
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "a", vec![]).unwrap();
+        let mut wipe = commands(id, method)[3].clone();
+        wipe["envelope"]["provider_id"] = json!("grok");
+        assert!(
+            link.login(c, serde_json::from_value(wipe).unwrap())
+                .is_err(),
+            "a Codex account cannot authorize a Grok wipe"
+        );
+        for (command, allowed) in commands(account, method).into_iter().zip(allowed) {
+            let name = command["command"].clone();
+            let sent = link.login(c, serde_json::from_value(command).unwrap());
+            assert_eq!(sent.is_ok(), allowed, "{configured} {account} {name}");
+        }
+    }
+}
+
+#[test]
+fn a_login_admits_the_sessions_of_its_later_sign_ins() {
+    for (pinned, newest, admitted) in [
+        (1, 1, true),
+        (2, 1, false),
+        (1, 7, true),
+        (5, 7, true),
+        (7, 7, true),
+        (8, 7, false),
+    ] {
+        let store = Store::default();
+        let link = store.link();
+        link.enroll(enrollment()).unwrap();
+        store.one_sign_in(
+            "11111111-2222-3333-4444-555555555555"
+                .to_string()
+                .try_into()
+                .unwrap(),
+            newest,
+        );
+        let peer = Machine::new(&store, None);
+        open(&link, &peer, "a", vec![]).unwrap();
+        let mut binding = session("n-a", None);
+        binding.launch.provider_auth_generation = Some(pinned);
+        store.route(&binding.launch);
+        link.bind(binding).unwrap();
+        let start = commit(&store, "start", Action::Start);
+        let outcome = run(link.start(&start));
+        if admitted {
+            unknown(outcome);
+        } else {
+            waiting(outcome, "waiting-admission");
+        }
+        assert_eq!(peer.commands().len(), usize::from(admitted));
+    }
 }
 
 #[test]

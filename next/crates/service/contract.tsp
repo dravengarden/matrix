@@ -299,10 +299,13 @@ enum HandoffAction { read, stage, send, resume }
 model Handoff { session: Id; action: HandoffAction; revision?: Count; operation?: Id; text?: PromptText; target?: ForkTarget; machine?: Id; sources?: LinkedSources; }
 model HandoffView { available: LinkedSources; revision: Count; applied: Count; target?: ForkTarget; machine?: Id; sources: LinkedSources; operation?: Id; destination?: Id; resumed: CallFlag; }
 model WorkRead { session: Id; }
-model SideAsk { session: Id; operation: Id; worker: Detail; question: Body; }
+model SideExchange { question: AnswerInput; answer: PromptText; }
+alias SideHistory = List<SideExchange, 64>;
+model SideAsk { session: Id; operation: Id; worker: Detail; question: AnswerInput; history?: SideHistory; }
+model SideControl { session: Id; operation: Id; worker: Detail; discard: CallFlag; }
 model SideRead { session: Id; operation?: Id; }
 enum SideState { ready, pending, answered, refused, unclear }
-model SideReply { state: SideState; worker?: Detail; operation?: Id; question?: Body; answer?: PromptText; }
+model SideReply { state: SideState; worker?: Detail; operation?: Id; question?: AnswerInput; answer?: PromptText; streaming?: CallFlag; multi_turn?: CallFlag; cancel?: CallFlag; status?: Detail; partial?: PromptText; cancelled?: CallFlag; synthetic?: CallFlag; }
 model WorkStop { session: Id; operation: Id; worker: Detail; position: Count; slot: Count; }
 enum WorkKind { tool, terminal, subagent }
 enum WorkStatus { queued, starting, running, waiting_input, stopping }
@@ -346,7 +349,8 @@ enum Again { offered, held, going }
 /** Why its account is on hold. The page says by them what a person does first. */
 alias HoldReasons = List<Detail, 16>;
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
-model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
+/** `from_session` as in Entry. */
+model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; from_session?: Id; }
 alias Steers = List<SteerView, 128>;
 model Summary { review_model?: Id; order?: Count; automation?: Detail; automation_state?: Id; trash_root?: Count; trash_kept?: CallFlag; trash_kept_reason?: Detail; trash_version?: Count; trash_content?: Count; trash_waited_ms?: Count; policy_revision?: Count; memory_notice?: Detail; automatic?: AutoPolicy; agent?: AgentRef; update?: UpdatePlan; login_scope?: Id; handoff_version?: Count; fork_account?: Id; continued_from?: Id; handoff_resumed?: CallFlag; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; wrap?: DeliveryTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; extensions?: CallFlag; pulls?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
@@ -372,7 +376,8 @@ model Sending { tag: SendingTag; attempt_id: Id; }
 model Running { tag: RunningTag; approval?: Approval; }
 model Ended { tag: EndedTag; reason: HeldReason; }
 union Visible { Held, Waiting, Delivered, Kept, Sending, Running, Ended, Unknown }
-model Entry { origin?: CallOrigin; steers?: Steers; prompt: Id; text: PromptText; content?: Attachments; state: Visible; moved?: CallFlag; }
+/** `from_session` is the session that sent the message, one of the same person. */
+model Entry { origin?: CallOrigin; from_session?: Id; steers?: Steers; prompt: Id; text: PromptText; content?: Attachments; state: Visible; moved?: CallFlag; }
 alias Entries = List<Entry, 32>;
 
 alias AcceptedTag = "accepted";
@@ -431,8 +436,8 @@ model DraftOrder { session: Id; expected: Count; order: DraftIds; }
 model AutomationPlan { title: Detail; account: Id; machine: Id; project: Id; text: PromptText; every_ms: Count; window_ms: Count; }
 enum AutomationAction { list, show, stage, challenge, challenge_reject, challenge_resume, challenge_archive, approve, reject, archive, pause, resume, run, seen }
 model AutomationCommand { action: AutomationAction; id?: Id; operation?: Id; expected?: Count; plan?: AutomationPlan; run?: Id; token?: Id; before?: Count; }
-model AutomationInfo { id: Id; title: Detail; revision: Count; state: Id; due?: Count; }
+model AutomationInfo { proposal?: Count; id: Id; title: Detail; revision: Count; state: Id; due?: Count; }
 model AutomationRun { session: Id; title: Detail; revision: Count; created: Count; due?: Count; state: Id; seen?: Count; position: Count; }
 alias AutomationRows = List<AutomationInfo, 64>;
 alias AutomationRuns = List<AutomationRun, 32>;
-model AutomationResult { rows: AutomationRows; runs: AutomationRuns; plan?: AutomationPlan; token?: Id; digest?: UploadDigest; fresh: CallFlag; }
+model AutomationResult { proposed_plan?: AutomationPlan; proposed_digest?: UploadDigest; rows: AutomationRows; runs: AutomationRuns; plan?: AutomationPlan; token?: Id; digest?: UploadDigest; fresh: CallFlag; }

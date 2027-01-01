@@ -1,9 +1,10 @@
+import { matcher, textBody } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { catalog, hosts } from "./providerMarks.ts";
 
 const drawn = (choice: unknown, sessions: string[] = []) =>
-  new Map(catalog(choice, sessions.map((provider) => ({ provider }))).filter(record).map((row) => [row["provider_id"], row]));
+  new Map(catalog(choice, sessions.map((provider) => ({ provider }))).filter(record).map((row) => [textBody(row["provider_id"]), row]));
 
 test("every provider of an account or a session has a mark", () => {
   const choice = {
@@ -14,7 +15,7 @@ test("every provider of an account or a session has a mark", () => {
     projects: [],
   };
   const rows = drawn(choice, ["claude-code", "codex", "not-known"]);
-  expect([...rows.keys()].sort()).toEqual(["antigravity", "claude-code", "codex"]);
+  expect([...rows.keys()].sort((a,b)=>a.localeCompare(b))).toEqual(["antigravity", "claude-code", "codex"]);
   for (const row of rows.values()) {
     const manifest = record(row["manifest"]) ? row["manifest"] : {};
     const ui = record(manifest["ui"]) ? manifest["ui"] : {};
@@ -24,8 +25,8 @@ test("every provider of an account or a session has a mark", () => {
     expect(icon?.["content"]).toMatchObject({ kind: "vector_path" });
     // The page drops an entry without these digests, and then draws nothing.
     expect(manifest["compatibility"]).toMatchObject({
-      ui_component_fingerprint: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
-      auth_contract_fingerprint: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
+      ui_component_fingerprint: matcher(expect.stringMatching(/^sha256:[0-9a-f]{64}$/)),
+      auth_contract_fingerprint: matcher(expect.stringMatching(/^sha256:[0-9a-f]{64}$/)),
     });
     // Nothing can be installed or signed in from an entry which only draws.
     expect(row["supported_platforms"]).toEqual([]);
@@ -75,6 +76,13 @@ test("the status bar can show the quota of an account, and of a session on anoth
   expect(hosts(undefined)).toEqual([]);
 });
 
+test("the isolated DeepSeek client needs its own account or session", () => {
+  expect(drawn({accounts: []}).has("claude-deepseek")).toBe(false);
+  const ids = drawn({accounts: [{provider:"claude-deepseek", machine:"work",scope:"paid"}]});
+  expect(ids.has("claude-deepseek")).toBe(true);
+  expect(ids.has("claude-code")).toBe(false);
+});
+
 test("Create can resolve the original presets on both catalogs and the actual account default", () => {
   for (const compact of [false,true]) {
     const rows = drawn({
@@ -89,10 +97,10 @@ test("Create can resolve the original presets on both catalogs and the actual ac
       const list = record(config) && config["presets"];
       return array(list) ? list.filter(record) : [];
     };
-    expect(presets("codex").filter(p => p["is_default"])).toMatchObject([
+    expect(presets("codex").filter(p => p["is_default"] === true)).toMatchObject([
       {name:"Astra 6.3 · Medium",values:{model:"gpt-6.3-astra",reasoning_effort:"medium"}},
     ]);
-    expect(presets("antigravity").filter(p => p["is_default"])).toMatchObject([
+    expect(presets("antigravity").filter(p => p["is_default"] === true)).toMatchObject([
       {name:"Chosen · Low",values:{model:"chosen",thought_level:"low"}},
     ]);
   }

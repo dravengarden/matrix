@@ -53,7 +53,7 @@ const network = async (input: RequestInfo | URL, init?: RequestInit): Promise<Re
         start(controller) {
           drop = () => controller.error(new Error("cut"));
           const say = () => controller.enqueue(new TextEncoder().encode("{}\n"));
-          if (greeting) setTimeout(say, greeting);
+          if ((greeting !== 0 && !Number.isNaN(greeting))) setTimeout(say, greeting);
           else say();
         },
       }),
@@ -68,6 +68,83 @@ const network = async (input: RequestInfo | URL, init?: RequestInit): Promise<Re
     ...(page < pages ? { next: { position: page } } : {}),
   });
 };
+
+async function checkSilence(open:()=>Opened,has:(opened:Opened,type:string)=>boolean,send:(opened:Opened)=>void,sent:()=>boolean,wait:typeof globalThis.setTimeout){
+  delay = 100;
+  pages = 1;
+  late = undefined;
+  for (const path of ["/v1/me", "/v1/watch", "/v1/commands"]) {
+    silent = path;
+    const opened = open();
+    const began = Date.now();
+    const early = setInterval(() => send(opened), 100);
+    expect(await opened.closed).toBe(1006);
+    clearInterval(early);
+    const took = (Date.now() - began) * FASTER;
+    // Only the silent first frame of a retry has the short deadline.
+    // The initial attempt and a retry with progress retain their budget.
+    if (path === "/v1/watch") {
+      expect(took).toBeGreaterThan(2200);
+      expect(took).toBeLessThan(3500);
+    } else {
+      expect(took).toBeGreaterThan(14_000);
+      expect(took).toBeLessThan(20_000);
+    }
+    // After the preceding connection timed out, WebKit can still assign
+    // parallel reads to dead sockets. Wait for a fresh watch greeting.
+    if (path === "/v1/watch") {
+      expect(asked).not.toContain("/v1/me");
+      expect(asked).not.toContain("/v1/projects");
+    }
+    expect(has(opened, "bootstrap_complete")).toBe(false);
+    expect(sent()).toBe(false);
+  }
+  // The sign-in answered just before. The next attempt does not ask again.
+  silent = undefined;
+  const last = open();
+  while (!has(last, "bootstrap_complete")) await new Promise((resolve) => wait(resolve, 5));
+  expect(asked).not.toContain("/v1/me");
+  // Whatever the GUI sends or asks for, no answer speaks of an old side.
+  const said: string[] = [];
+  last.line.onmessage = (event: MessageEvent<string>) => void said.push(event.data);
+  for (const type of ["submit", "cancel", "permission", "sync", "rename", "new_session"])
+    for (const session of ["n-1", "sess-1", undefined])
+      last.line.send(JSON.stringify({ type, session_id: session, cmid: "c", text: "t" }));
+  for (const path of ["agents", "agents/options", "sessions", "sessions/sess-1", "machines"])
+    said.push(await (await fetch("https://fixture.invalid/api/" + path)).text());
+  await new Promise((resolve) => wait(resolve, 100));
+  expect(said.length).toBeGreaterThan(10);
+  expect(said.join("\n")).not.toMatch(/old matrix|across services/i);
+  drop();
+  expect(await last.closed).toBe(1012);
+  // After the unclean close the watch opens first. Headers, greeting
+  // and sign-in are individually within budget but together exceed it.
+  silent = undefined;
+  greeting = 10_000;
+  delay = 12_000;
+  // No first byte yet. Widen the retry budget until even this line
+  // gets through, without starting any of the other reads in parallel.
+  for (const budget of [2500, 5000, 10_000]) {
+    const start = Date.now();
+    const retry = open();
+    expect(await retry.closed).toBe(1006);
+    const elapsed = (Date.now() - start) * FASTER;
+    expect(elapsed).toBeGreaterThan(budget - 300);
+    expect(elapsed).toBeLessThan(budget + 1000);
+    expect(asked).toEqual(["/v1/watch"]);
+  }
+  const slow = open();
+  let ended = false;
+  void slow.closed.then(() => { ended = true; }).catch(error => globalThis.reportError(error));
+  while (!has(slow, "bootstrap_complete")) {
+    expect(ended).toBe(false);
+    if (slow.line.readyState === 1) send(slow);
+    await new Promise(resolve => wait(resolve, 5));
+  }
+  expect(asked).toContain("/v1/me");
+  expect(sent()).toBe(false);
+  slow.line.close();
+}
 
 test("a slow answer to each request still connects, a missing one does not", async () => {
   const originals = new Map<string, PropertyDescriptor | undefined>();
@@ -174,7 +251,7 @@ test("a slow answer to each request still connects, a missing one does not", asy
       // The sign-in, the watch and the offers do not wait for each other.
       expect(took).toBeLessThan((1 + count) * ms + (late === undefined ? 0 : 4000) + 2000);
       expect(asked.filter((path) => path === "/v1/watch")).toHaveLength(1);
-      if (inherited) {
+      if (inherited != null) {
         const response = await inherited;
         expect(response.status).toBe(200);
         expect(await response.json()).toMatchObject({ session_id: "n-1" });
@@ -188,6 +265,17 @@ test("a slow answer to each request still connects, a missing one does not", asy
       if (took > 8000) expect(opened.seen[0]).toBe("ping");
       opened.line.close();
     }
+    await checkProbe(open,has,wait);
+    await checkSilence(open,has,send,sent,wait);
+  } finally {
+    AbortSignal.timeout = limit;
+    for (const [key, value] of originals)
+      if (value === undefined) Reflect.deleteProperty(globalThis, key);
+      else Object.defineProperty(globalThis, key, value);
+  }
+}, 20_000);
+
+async function checkProbe(open:()=>Opened,has:(opened:Opened,type:string)=>boolean,wait:typeof globalThis.setTimeout){
     // A return and a tap race on Apple phones. Give the conversation
     // twelve seconds and the foreground probe only its real eight.
     delay = 200;
@@ -218,66 +306,4 @@ test("a slow answer to each request still connects, a missing one does not", asy
     back.line.close();
     slowConversation = false;
 
-    delay = 100;
-    pages = 1;
-    late = undefined;
-    for (const path of ["/v1/me", "/v1/watch", "/v1/commands"]) {
-      silent = path;
-      const opened = open();
-      const began = Date.now();
-      const early = setInterval(() => send(opened), 100);
-      expect(await opened.closed).toBe(1006);
-      clearInterval(early);
-      const took = (Date.now() - began) * FASTER;
-      expect(took).toBeGreaterThan(14_000);
-      expect(took).toBeLessThan(20_000);
-      // After the preceding connection timed out, WebKit can still assign
-      // parallel reads to dead sockets. Wait for a fresh watch greeting.
-      if (path === "/v1/watch") {
-        expect(asked).not.toContain("/v1/me");
-        expect(asked).not.toContain("/v1/projects");
-      }
-      expect(has(opened, "bootstrap_complete")).toBe(false);
-      expect(sent()).toBe(false);
-    }
-    // The sign-in answered just before. The next attempt does not ask again.
-    silent = undefined;
-    const last = open();
-    while (!has(last, "bootstrap_complete")) await new Promise((resolve) => wait(resolve, 5));
-    expect(asked).not.toContain("/v1/me");
-    // Whatever the GUI sends or asks for, no answer speaks of an old side.
-    const said: string[] = [];
-    last.line.onmessage = (event: MessageEvent<string>) => void said.push(event.data);
-    for (const type of ["submit", "cancel", "permission", "sync", "rename", "new_session"])
-      for (const session of ["n-1", "sess-1", undefined])
-        last.line.send(JSON.stringify({ type, session_id: session, cmid: "c", text: "t" }));
-    for (const path of ["agents", "agents/options", "sessions", "sessions/sess-1", "machines"])
-      said.push(await (await fetch("https://fixture.invalid/api/" + path)).text());
-    await new Promise((resolve) => wait(resolve, 100));
-    expect(said.length).toBeGreaterThan(10);
-    expect(said.join("\n")).not.toMatch(/old matrix|across services/i);
-    drop();
-    expect(await last.closed).toBe(1012);
-    // After the unclean close the watch opens first. Headers, greeting
-    // and sign-in are individually within budget but together exceed it.
-    silent = undefined;
-    greeting = 10_000;
-    delay = 12_000;
-    const slow = open();
-    let ended = false;
-    void slow.closed.then(() => { ended = true; });
-    while (!has(slow, "bootstrap_complete")) {
-      expect(ended).toBe(false);
-      if (slow.line.readyState === 1) send(slow);
-      await new Promise(resolve => wait(resolve, 5));
-    }
-    expect(asked).toContain("/v1/me");
-    expect(sent()).toBe(false);
-    slow.line.close();
-  } finally {
-    AbortSignal.timeout = limit;
-    for (const [key, value] of originals)
-      if (value === undefined) Reflect.deleteProperty(globalThis, key);
-      else Object.defineProperty(globalThis, key, value);
-  }
-}, 20_000);
+}

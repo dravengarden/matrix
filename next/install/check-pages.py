@@ -34,11 +34,23 @@ def check(root, joined):
         origin, = re.findall(r'<meta name="matrix-bundle" content="([^"]+)">', html)
         assert worker.startswith(f"// bundle {origin}\n")
         block, = re.findall(r'<script type="application/json" id="bundle-hashes">([^<]+)</script>', html)
-        assert block in worker
-        hashes = json.loads(block)
+        # The worker learns the digests from the page and the list.
+        assert "self.matrixBundle = verifiedBundle(" in worker and block not in worker
+        hashes = json.loads((root / "bundle-hashes.json").read_text())
+        own = json.loads(block)
+        assert own.items() <= hashes.items() and set(boot) - {"/device-proof.js"} <= own.keys()
         assert hashes == {
             "/assets/" + file.name: base64.b64encode(hashlib.sha256(file.read_bytes()).digest()).decode()
             for file in (root / "assets").iterdir()
+        }
+        packed = root / "packed"
+        listed = json.loads((packed / "hashes.json").read_text())
+        assert listed == {
+            file.name: base64.b64encode(hashlib.sha256(file.read_bytes()).digest()).decode()
+            for file in packed.iterdir() if file.name != "hashes.json"
+        }
+        assert listed.keys() == {
+            path.removeprefix("/assets/") + ".br" for path in hashes if path.endswith((".js", ".css", ".ttf"))
         }
         for tag, path in re.findall(r'(<(?:link|script) [^>]*?(?:href|src)="(/assets/[^"]+)"[^>]*>)', html):
             assert f' integrity="sha256-{hashes[path]}"' in tag and "crossorigin" in tag

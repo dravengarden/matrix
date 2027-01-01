@@ -108,6 +108,8 @@ pub struct BtwCapabilities {
 #[serde(deny_unknown_fields)]
 pub struct StartSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation_launch: Option<DelegationLaunch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_no: Option<u32>,
     pub session_id: String,
     pub provider: String,
@@ -252,6 +254,13 @@ pub enum CoreCommand {
         conversation_id: String,
         question: String,
         history: Vec<SideExchange>,
+    },
+    BtwCancel {
+        session_id: String,
+        command_id: String,
+        worker_epoch: String,
+        request_id: String,
+        conversation_id: String,
     },
     BtwDiscard {
         session_id: String,
@@ -555,4 +564,58 @@ pub enum SideEvent {
     Completed { answer: String, synthetic: bool },
     Cancelled,
     Error { message: String },
+}
+
+/// Wire subset of the signed executor profile understood by the Machine.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct DelegationLaunch {
+    pub profile: ExecutorProfile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex: Option<ExecutorConfig>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutorProfile {
+    ExecutorV1,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutorConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<ServiceTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_recall: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<WebSearch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_token_budget: Option<u64>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceTier {
+    Default,
+    Fast,
+    Flex,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum WebSearch {
+    Disabled,
+    Cached,
+    Live,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DelegationGoal {
+    pub objective: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<u64>,
 }

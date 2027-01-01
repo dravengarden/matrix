@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Share compiled SQLite and TLS objects across disposable builds. A private
+# Share Rust dependencies, SQLite and TLS objects across disposable builds. A private
 # socket avoids changing or stopping the user's Rust compiler cache server.
 set -euo pipefail
 if ! command -v sccache >/dev/null || [[ ${CC:-cc} == *" "* ]]; then
@@ -8,8 +8,12 @@ fi
 tmp=$(mktemp -d)
 unset SCCACHE_SERVER_PORT
 export SCCACHE_SERVER_UDS="$tmp/c.sock"
-export SCCACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/next-c"
-export SCCACHE_CACHE_SIZE=250M
+export SCCACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/next-native"
+export SCCACHE_CACHE_SIZE=8G
+# Normalize checkout-specific dependency paths before starting the server.
+export SCCACHE_BASEDIRS="${SCCACHE_BASEDIRS:-$PWD}"
+# Cargo keeps incremental workspace units local. Keep a caller-supplied wrapper.
+export RUSTC_WRAPPER=${RUSTC_WRAPPER:-sccache}
 export CC="sccache ${CC:-cc}"
 sccache --start-server
 cleanup() {

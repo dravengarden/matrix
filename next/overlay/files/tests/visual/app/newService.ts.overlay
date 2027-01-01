@@ -11,11 +11,13 @@ interface Item {
   readonly prompt: string;
   text: string;
   state: Json;
+  moved?: boolean;
   steers?: Json[];
 }
 interface Conversation {
   summary: Json & { session: string };
   items: Item[];
+  drafts: Map<string, string>;
   events: Json[];
 }
 
@@ -31,7 +33,9 @@ const watchers = new Set<(session: string) => void>();
 const ends = new Set<() => void>();
 const conversations = new Map<string, Conversation>();
 let lose: string | undefined;
-let signedOut = boot.signedOut === true;
+// The adapter reloads the document on expiry. Keep the fake service
+// signed out until the test explicitly signs back in.
+let signedOut = boot.signedOut === true || sessionStorage.getItem("visual-expired") === "yes";
 
 const MODES = [
   { value: "read-only", name: "Read-only" },
@@ -40,6 +44,7 @@ const MODES = [
   { value: "agent-full-access", name: "Full access", default: true },
 ];
 const EFFORTS = ["low", "medium", "high"];
+const SCOPES: Record<string, string> = { codex: "personal", antigravity: "research" };
 const options = (): Json[] => [
   {
     id: "model",
@@ -98,8 +103,10 @@ function add(session: string, title: string, provider: string, turns: number): C
       context: { used: 54_000, size: 258_000 },
       start: { tag: "ready" },
       options: options(),
+      ...(boot.accounts ? { login_scope: SCOPES[provider] } : {}),
     },
     items: [],
+    drafts: new Map(),
     events: [],
   };
   conversations.set(session, row);
@@ -155,6 +162,8 @@ if (boot.waking !== undefined) {
 /** Stored readings: a five-hour and a weekly window of each account. */
 function settings(name: string): Response {
   const reset = Math.floor(Date.now() / 1000) + 7_200;
+  const old = boot.quotaOld === true;
+  const google = old ? Date.now() - 28 * 3.6e6 : Date.now();
   if (name === "usage")
     return Response.json({
       usage: [
@@ -169,11 +178,23 @@ function settings(name: string): Response {
         {
           label: "research",
           quota: {
-            read_ms: Date.now(),
+            read_ms: google,
             limits: [
-              { id: "gemini-5h", name: "Gemini Models", used: 12, reset, minutes: 300 },
+              {
+                id: "gemini-5h",
+                name: "Gemini Models",
+                used: 12,
+                reset: old ? reset - 90_000 : reset,
+                minutes: 300,
+              },
               { id: "gemini-w", name: "Gemini Models", used: 44, reset, minutes: 10_080 },
             ],
+          },
+          refresh: {
+            last_ms: Date.now() - 60_000,
+            next_ms: Date.now() + 240_000,
+            busy: false,
+            ...(old ? { failed: "no_reading" } : {}),
           },
         },
       ],
@@ -193,7 +214,7 @@ function settings(name: string): Response {
     providers: [
       { ...row, label: "personal", provider: "codex" },
       { ...row, label: "research", provider: "antigravity" },
-    ],
+    ].filter(({ label }) => !boot.accounts?.gone?.includes(label)),
   });
 }
 
@@ -202,6 +223,7 @@ const waiting = ({ state }: Item): boolean =>
 const order = (row: Conversation): string[] => row.items.filter(waiting).map((i) => i.prompt);
 function summary(row: Conversation): Json {
   row.summary["queued"] = order(row).length;
+  if (boot.offers) row.summary["drafts"] = row.drafts.size;
   return row.summary;
 }
 const record = (row: Conversation): Json => ({
@@ -229,7 +251,11 @@ function edit(row: Conversation, body: Json): Response | undefined {
   if (target === undefined || !waiting(target))
     return problem("prompt", "prompt already dispatched");
   if (body["tag"] === "replace") target.text = String(body["text"]);
-  else target.state = { tag: "kept", reason: "Withdrawn by a person." };
+  else {
+    // join/view.rs distinguishes withdrawal from a retained, recoverable prompt.
+    target.moved = false;
+    target.state = { tag: "kept", reason: "Removed from the queue by a person." };
+  }
   return undefined;
 }
 
@@ -246,6 +272,16 @@ function command(body: Json): Response {
   switch (body["tag"]) {
     case "history":
       return Response.json(record(row));
+    case "drafts":
+      return Response.json({
+        tag: "drafts",
+        session,
+        items: [...row.drafts].map(([id, text]) => ({ id, revision: 1, text })),
+      });
+    case "save_draft":
+      row.drafts.set(String(operation), String(body["text"]));
+      for (const notify of watchers) notify(session);
+      return Response.json({ ...accepted, tag: "stored" });
     case "lookup":
       return Response.json({ tag: "lookup_result", operation, record: record(row) });
     case "set_option":
@@ -316,12 +352,22 @@ async function serve(path: string, init: RequestInit | undefined): Promise<Respo
   if (path === "/v1/commands" && body["tag"] === "list" && boot.silent === true)
     return new Promise(() => undefined);
   if (path === "/v1/me") return Response.json({ person: "demo", expires_ms: Date.now() + 3.6e6 });
+  if (path === "/v1/settings/security")
+    return Response.json({ sessions: [{ current: true, expires_ms: Date.now() + 3.6e6 }] });
+  if (
+    path === "/v1/session-tools" &&
+    boot.offers &&
+    body["session"] === "n-first" &&
+    !body["change"]
+  )
+    return Response.json({ session: body["session"], provider: "codex", base: 0, revision: 0 });
   if (path === "/v1/projects")
     return Response.json({
       accounts: [
         { machine: "studio", provider: "codex", scope: "personal", access_modes: MODES },
         { machine: "studio", provider: "antigravity", scope: "research" },
-      ],
+      ].filter(({ scope }) => !boot.accounts?.gone?.includes(scope)),
+      ...(boot.accounts?.names ? { display_names: { accounts: boot.accounts.names } } : {}),
       projects: ["demo", "website"].map((name) => ({ machine: "studio", name })),
       ...(boot.quota === true
         ? {
@@ -331,9 +377,23 @@ async function serve(path: string, init: RequestInit | undefined): Promise<Respo
             settings_providers: true,
           }
         : {}),
-      ...(boot.offers === true ? { session_options: true, uploads: true, rename: true } : {}),
+      ...(boot.offers === true
+        ? {
+            session_options: true,
+            uploads: true,
+            rename: true,
+            drafts: true,
+            queue_control: true,
+            session_tools: true,
+            settings_agents: true,
+            agent_catalog: {
+              enabled: true,
+              open: 2,
+              policies: [{ provider: "codex", revision: 0 }],
+            },
+          }
+        : {}),
     });
-  if (path === "/v1/push" && boot.pushLost === true) throw new TypeError("offline");
   if (path === "/v1/watch") return watch(init?.signal);
   if (path === "/v1/transcript") {
     const all = conversations.get(String(body["session"]))?.events ?? [];
@@ -356,7 +416,7 @@ async function serve(path: string, init: RequestInit | undefined): Promise<Respo
   return new Response(null, { status: 502 });
 }
 
-const READS = new Set(["list", "history", "lookup"]);
+const READS = new Set(["list", "history", "lookup", "drafts"]);
 const network = globalThis.fetch.bind(globalThis);
 globalThis.fetch = async (input, init) => {
   const request = input instanceof Request ? input : undefined;
@@ -370,10 +430,21 @@ globalThis.fetch = async (input, init) => {
     named += ` ${String(body["tag"])}`;
     if (!READS.has(String(body["tag"]))) commands.push(body);
   }
+  if (
+    url.pathname === "/v1/session-tools" &&
+    typeof init?.body === "string" &&
+    JSON.parse(init.body).change
+  )
+    named += " change";
   requests.push(named);
   if (api) return new Response(null, { status: 502 });
-  return serve(url.pathname, init);
+  return arrive(url.pathname, await serve(url.pathname, init));
 };
+/** The answer as a slow line or a slow service brings it. */
+async function arrive(path: string, answer: Response): Promise<Response> {
+  await new Promise((resolve) => setTimeout(resolve, boot.late?.[path] ?? 0));
+  return answer;
+}
 globalThis.WebSocket = new Proxy(globalThis.WebSocket, {
   construct(_target, [url]: [string]): object {
     requests.push(`SOCKET ${new URL(url, location.href).pathname}`);
@@ -385,6 +456,7 @@ page.matrixNewService = {
   requests: () => requests,
   commands: () => commands,
   signOut: () => {
+    sessionStorage.setItem("visual-expired", "yes");
     signedOut = true;
     for (const end of ends) end();
   },
@@ -392,7 +464,20 @@ page.matrixNewService = {
     lose = tag;
   },
   dispatch: (prompt) => {
-    for (const { items } of conversations.values())
-      for (const item of items) if (item.prompt === prompt) item.state = { tag: "running" };
+    const target = first.items.find((item) => item.prompt === prompt);
+    if (!target || !waiting(target)) throw new Error("No waiting prompt to take");
+    const previous = first.items.find((item) => item.state["tag"] === "running");
+    if (previous) {
+      previous.state = { tag: "delivered", reply: "Done." };
+      put(first, { event: "turn_ended", turn_id: previous.prompt, stop_reason: "EndTurn" });
+    }
+    target.state = { tag: "running" };
+    put(first, { event: "turn_started", turn_id: prompt, command_id: prompt });
+    say(
+      first,
+      { sessionUpdate: "user_message_chunk", content: { type: "text", text: target.text } },
+      prompt,
+    );
+    first.summary["steer"] = { prompt };
   },
 };

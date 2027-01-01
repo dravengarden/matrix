@@ -128,7 +128,7 @@ fn initialize_account(
     if seed {
         let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
         db.write_with(|tx|{
-            tx.execute_batch(include_str!("../../src/host/login/schema.sql"))?;
+            tx.execute_batch(include_str!("../../../service-core/src/host/login/schema.sql"))?;
             let binding=json!({"machine":"fixture","provider":provider,"account_id":UUID,"method":"chatgpt-subscription",
                 "provider_version":version,"generation_digest":digest,"fingerprint":"native"});
             tx.execute("INSERT INTO native_logins VALUES('fixture','login',1,?,'person:person',0,'completed',?)",
@@ -822,6 +822,8 @@ async fn provider_kind_required_at_intake_and_dispatch() -> Result<()> {
 
 #[path = "accounts.rs"]
 pub(super) mod accounts;
+#[path = "one_signin.rs"]
+mod one_signin;
 #[path = "websocket_workers.rs"]
 mod workers;
 
@@ -1044,6 +1046,8 @@ mod checkout;
 #[path = "files.rs"]
 mod files;
 
+#[path = "image_isolation.rs"]
+mod image_isolation;
 #[path = "trusted.rs"]
 mod trusted;
 #[path = "waits.rs"]
@@ -1147,6 +1151,8 @@ async fn uploads_and_push_are_independent() -> Result<()> {
 #[path = "slow.rs"]
 mod slow;
 
+#[path = "browser.rs"]
+mod browser;
 #[path = "gui_guest.rs"]
 mod gui_guest;
 #[path = "slow_guest.rs"]

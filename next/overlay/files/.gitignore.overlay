@@ -1,0 +1,60 @@
+# Rust
+/target
+/plugins/zed/adapter/target
+/plugins/claude-code/relay/target
+/plugins/antigravity/relay/target
+/components/config/target
+/components/session-rules/target
+/packaging/account-sandbox/target
+
+# Frontend
+node_modules/
+web/node_modules/
+tools/do-memory-mock/node_modules/
+web/dist/
+/site-dist/
+dist/plugins/
+dist/matrix-acceptance/
+dist/mcp-next/
+dist/provider-runtime-cache/
+dist/native-plugin-conformance/
+dist/native-shell/
+dist/catalog-reader-conformance/
+dist/telemetry-reader-conformance/
+dist/telemetry-background-startup-conformance/
+dist/telemetry-writer-conformance/
+dist/telemetry-connected-conformance/
+apps/native-shell/tauri/target/
+apps/native-shell/tauri/gen/
+tools/__pycache__/
+*.tsbuildinfo
+
+# Nix
+/result
+/result-*
+/sl-rel-machine
+
+# Local / runtime
+/dist/matrix-codeact/
+/dist/claude-source-tests/
+/output/
+.env
+.env.*
+*.log
+.DS_Store
+.wrangler/
+**/.wrangler/
+.cowboy-dev.sqlite
+.cowboy-dev.sqlite-*
+
+# sccache local cache (if ever placed in-tree)
+.sccache/
+
+# The state engines remain committed Cowboy components; they are never staged
+# from another checkout during development or release builds.
+components/*/node_modules/
+dist/third-party/
+
+# Construct stories
+stories/node_modules/
+stories/site/

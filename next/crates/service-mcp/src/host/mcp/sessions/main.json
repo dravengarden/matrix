@@ -1,0 +1,279 @@
+[
+  {
+    "Ok": {
+      "sessions": [
+        {
+          "id": "mine",
+          "title": "",
+          "provider": "codex",
+          "provider_account_id": "default",
+          "provider_version": "",
+          "status": "starting",
+          "machine": "fixture",
+          "workspace": "/fixture",
+          "cwd": "/fixture",
+          "execution": null,
+          "paused": false,
+          "queued": 0,
+          "drafts": 1,
+          "events": 1,
+          "background_tasks": 0,
+          "context": null
+        }
+      ],
+      "next": null
+    }
+  },
+  {
+    "Ok": {
+      "id": "mine",
+      "title": "",
+      "provider": "codex",
+      "provider_account_id": "default",
+      "provider_version": "",
+      "status": "starting",
+      "machine": "fixture",
+      "workspace": "/fixture",
+      "cwd": "/fixture",
+      "execution": null,
+      "paused": false,
+      "queued": 0,
+      "drafts": 1,
+      "events": 1,
+      "background_tasks": 0,
+      "context": null
+    }
+  },
+  {
+    "Ok": {
+      "session_id": "mine",
+      "provider": "codex",
+      "account": null,
+      "context": null,
+      "usage": null
+    }
+  },
+  {
+    "Ok": []
+  },
+  {
+    "Ok": [
+      {
+        "id": "q2",
+        "text": "other",
+        "attachments": 0,
+        "range": {
+          "offset": 0,
+          "next": 5,
+          "total": 19
+        }
+      }
+    ]
+  },
+  {
+    "Ok": {
+      "id": "q2",
+      "text": "her s",
+      "attachments": 0,
+      "range": {
+        "offset": 2,
+        "next": 7,
+        "total": 19
+      }
+    }
+  },
+  {
+    "Ok": {
+      "items": [
+        {
+          "seq": 0,
+          "to": 0,
+          "kind": "agent",
+          "truncated": true,
+          "text": "other"
+        }
+      ],
+      "reached_start": true,
+      "more": false,
+      "next": null
+    }
+  },
+  {
+    "Ok": {
+      "items": [
+        {
+          "seq": 0,
+          "to": 0,
+          "kind": "agent",
+          "text": "other session reply"
+        }
+      ],
+      "reached_start": true,
+      "more": false,
+      "next": null,
+      "source": "memory"
+    }
+  },
+  {
+    "Ok": {
+      "matches": [
+        {
+          "seq": 0,
+          "path": "/update/content/text",
+          "text": "other session reply",
+          "offset": 0,
+          "revision": "sha256:3b2832258697313b6809ea7c230bc0e8ac50328a18f236c7178af5ea61cc0832"
+        }
+      ],
+      "scanned": 1,
+      "next_before": null,
+      "reached_start": true,
+      "source": "memory"
+    }
+  },
+  {
+    "Ok": {
+      "seq": 0,
+      "source": "memory",
+      "revision": "sha256:3b2832258697313b6809ea7c230bc0e8ac50328a18f236c7178af5ea61cc0832",
+      "page": {
+        "path": "/update/content/text",
+        "kind": "string",
+        "data": "othe",
+        "range": {
+          "offset": 0,
+          "next": 4,
+          "total": 19
+        }
+      }
+    }
+  },
+  {
+    "Err": {
+      "code": "revision_conflict",
+      "message": "sessions.event: revision_conflict: the event revision changed; re-read the event without expected and use its new revision; re-read the current revision and rebase the intended change or selection before retrying"
+    }
+  },
+  {
+    "Err": {
+      "code": "invalid_argument",
+      "message": "sessions.list: invalid_argument: limit must be an integer 0..=200; received {\"limit\":201}; see matrix_read({help:\"sessions\"})"
+    }
+  },
+  {
+    "Err": {
+      "code": "not_found",
+      "message": "sessions.info: not_found; received {\"id\":\"foreign\"}; discover the current visible IDs or JSON shape before retrying; see matrix_read({help:\"sessions\"})"
+    }
+  },
+  {
+    "Err": {
+      "code": "invalid_argument",
+      "message": "sessions.usage: invalid_argument: id must be an id string; received {\"session_id\":\"mine\"}; see matrix_read({help:\"sessions\"})"
+    }
+  },
+  {
+    "Err": {
+      "code": "invalid_cursor",
+      "message": "sessions.queue: invalid_cursor: after message id not found in current queue/drafts; restart without after; received {\"after\":\"absent\",\"session_id\":\"mine\"}; see matrix_read({help:\"sessions\"})"
+    }
+  },
+  {
+    "Err": {
+      "code": "invalid_argument",
+      "message": "sessions.drafts: invalid_argument: limit must be an integer 0..=100; received {\"limit\":101,\"session_id\":\"mine\"}; see matrix_read({help:\"sessions\"})"
+    }
+  },
+  {
+    "Err": {
+      "code": "invalid_argument",
+      "message": "sessions.message: invalid_argument: id must be a string message_id; message reads queued/draft messages by string message_id (from sessions.queue()/sessions.drafts()); for transcript events by numeric seq use sessions.event(session_id, seq, {path: \"/update/content/text\", offset: 0, chars: 4000}); received {\"id\":1,\"session_id\":\"mine\"}; see matrix_read({help:\"sessions\"})"
+    }
+  },
+  {
+    "Err": {
+      "code": "invalid_argument",
+      "message": "sessions.events: invalid_argument: kinds must be an array of user, agent, tool, plan, permission, turn_end, lifecycle; \"no\" is not one; received {\"kinds\":[\"no\"],\"session_id\":\"mine\"}; see matrix_read({help:\"sessions\"})"
+    }
+  },
+  {
+    "Err": {
+      "code": "invalid_argument",
+      "message": "sessions.history: invalid_argument: after is not accepted; options are before, limit, chars, kinds (history pages backward with before; use events() for forward after); received {\"after\":1,\"session_id\":\"mine\"}; see matrix_read({help:\"sessions\"})"
+    }
+  },
+  {
+    "Err": {
+      "code": "invalid_argument",
+      "message": "sessions.search: invalid_argument: limit must be an integer 0..=64; received {\"limit\":65,\"query\":\"reply\",\"session_id\":\"mine\"}; see matrix_read({help:\"sessions\"})"
+    }
+  },
+  {
+    "Err": {
+      "code": "invalid_argument",
+      "message": "sessions.event: invalid_argument: seq must be an integer from 0 to 9223372036854775806; received {\"seq\":-1,\"session_id\":\"mine\"}; see matrix_read({help:\"sessions\"})"
+    }
+  },
+  {
+    "Err": {
+      "code": "not_found",
+      "message": "sessions.event: not_found: JSON pointer \"/missing\" does not exist; nearest existing ancestor \"\"; pass {describe:true} at that path to discover its shape; keys (up to 8): [\"kind\", \"update\"]; received {\"path\":\"/missing\",\"seq\":0,\"session_id\":\"mine\"}; see matrix_read({help:\"sessions\"})"
+    }
+  },
+  {
+    "Err": {
+      "code": "invalid_argument",
+      "message": "sessions.list: invalid_argument: query must be non-empty text up to 256 bytes; received {\"query\":\"\"}; see matrix_read({help:\"sessions\"})"
+    }
+  },
+  {
+    "Err": {
+      "code": "invalid_argument",
+      "message": "sessions.drafts: invalid_argument: chars must be an integer 1..=4000; received {\"chars\":0,\"session_id\":\"mine\"}; see matrix_read({help:\"sessions\"})"
+    }
+  },
+  {
+    "Err": {
+      "code": "not_found",
+      "message": "sessions.message: not_found: message reads queued/draft messages by string message_id (from sessions.queue()/sessions.drafts()); for transcript events by numeric seq use sessions.event(session_id, seq, {path: \"/update/content/text\", offset: 0, chars: 4000}); received {\"id\":\"missing\",\"session_id\":\"mine\"}; see matrix_read({help:\"sessions\"})"
+    }
+  },
+  {
+    "Ok": {
+      "items": [],
+      "reached_start": false,
+      "more": false,
+      "next": null
+    }
+  },
+  {
+    "Ok": {
+      "items": [],
+      "reached_start": true,
+      "more": false,
+      "next": null,
+      "source": "memory"
+    }
+  },
+  {
+    "Err": {
+      "code": "invalid_argument",
+      "message": "sessions.search: invalid_argument: chars must be at least the query length (Unicode characters; max 1000); received {\"chars\":1,\"query\":\"reply\",\"session_id\":\"mine\"}; see matrix_read({help:\"sessions\"})"
+    }
+  },
+  {
+    "Ok": {
+      "items": [
+        {
+          "seq": 0,
+          "to": 0,
+          "kind": "agent",
+          "text": "other session reply"
+        }
+      ],
+      "reached_start": true,
+      "more": false,
+      "next": null
+    }
+  }
+]

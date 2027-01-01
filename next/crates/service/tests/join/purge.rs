@@ -984,3 +984,155 @@ async fn a_folder_goes_with_its_session_and_its_drafts() -> Result<()> {
     assert_eq!(trash_api(&l.host, &good).await?.1, said);
     l.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn managed_picture_cleanup_survives_restart_and_requires_its_own_ack() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = projects::config(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["trash"] = json!(true);
+    cfg["delete_permanently"] = json!(true);
+    fs::write(&path, cfg.to_string())?;
+    let mut host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    host.child.kill().await?;
+    // A stopped disposable ledger after purging a conversation. The worker
+    // has already gone. Only its managed directory remains on the Machine.
+    let id = format!("n-c-{}", "a".repeat(64));
+    {
+        let db = rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?;
+        db.execute_batch(include_str!(
+            "../../../service-core/src/join/image_cleanup.sql"
+        ))?;
+        db.execute(
+            "INSERT INTO service_image_cleanup VALUES(?,'fixture',NULL,1)",
+            [&id],
+        )?;
+    }
+    host = Process::start(&path).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    let ask = told(&mut ws).await?;
+    assert_eq!(
+        ask["request"]["action"],
+        json!({"kind":"close_managed_child","child_session_id":id})
+    );
+    host.child.kill().await?;
+    host = Process::start(&path).await?;
+    ws = online(&host, &key, &enc).await?;
+    let again = told(&mut ws).await?;
+    assert_eq!(ask["request"], again["request"]);
+    assert_ne!(ask["request_id"], again["request_id"]);
+    let closed = |cmd: &Value| json!({"type":"event","event":{"event":"execution_response","request_id":cmd["request_id"],"response":{"kind":"closed"}}});
+    ws.send(Message::Text(closed(&ask).to_string().into()))
+        .await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(rows(root.path())?["service_image_cleanup"].len(), 1);
+    ws.send(Message::Text(closed(&again).to_string().into()))
+        .await?;
+    wait_for(root.path(), "service_image_cleanup", 0).await?;
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn deleted_checkout_reply_does_not_break_another_creation() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = projects::config(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["trash"] = json!(true);
+    cfg["delete_permanently"] = json!(true);
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    let mut empty = projects::create("n-a");
+    empty.as_object_mut().unwrap().remove("first");
+    api(&host, &empty).await?;
+    let late = projects::request(&mut ws, "n-a").await?;
+    api(&host, &projects::create("n-b")).await?;
+    let active = projects::request(&mut ws, "n-b").await?;
+    soon(&host, &change("trash", "away")).await?;
+    assert_eq!(erased(&host, "n-a").await?["gone"][0]["session"], "n-a");
+    reply(&mut ws, late, "/worktrees/n-a", true).await?;
+    reply(&mut ws, active, "/worktrees/n-b", true).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    assert_eq!(start["session"]["cwd"], "/worktrees/n-b");
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn steer_survives_another_sessions_late_checkout() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = projects::config(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    for key in ["trash", "delete_permanently", "steer", "delivery_steer"] {
+        cfg[key] = json!(true);
+    }
+    cfg["account"]["policy"]["limits"]["sessions_at_once"] = json!(4);
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &projects::create("n-a")).await?;
+    let prep = projects::request(&mut ws, "n-a").await?;
+    reply(&mut ws, prep, "/worktrees/n-a", true).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    let prompt = workers::ready(&mut ws, &start, "w").await?;
+    let id = &prompt["command_id"];
+    event(
+        &mut ws,
+        2,
+        json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
+    )
+    .await?;
+    event(
+        &mut ws,
+        3,
+        json!({"event":"turn_started","command_id":id,"turn_id":id}),
+    )
+    .await?;
+    api(&host,&json!({"tag":"create","provider":"codex","session":"n-gone","project":"demo","operation":"create-gone"})).await?;
+    let late = timeout(Duration::from_secs(5), async {
+        loop {
+            let cmd = read(&mut ws).await?["command"].clone();
+            if cmd["adapter"] == "workspace" && cmd["payload"]["session_id"] == "n-gone" {
+                return Ok::<_, anyhow::Error>(cmd["request_id"].clone());
+            }
+        }
+    })
+    .await??;
+    soon(
+        &host,
+        &json!({"tag":"trash","session":"n-gone","operation":"away"}),
+    )
+    .await?;
+    assert_eq!(
+        erased(&host, "n-gone").await?["gone"][0]["session"],
+        "n-gone"
+    );
+    let page = api_reading(&host, &json!({"tag":"history","session":"n-a"}), "delivery").await?;
+    let target = &page["summary"]["steer"];
+    assert_eq!(target["target"]["turn_id"], *id);
+    reply(&mut ws, late, "/worktrees/n-gone", true).await?;
+    // Wait for the preceding inbound frame to be consumed. The control
+    // response cannot overtake it on the same WebSocket.
+    ws.send(Message::Ping(b"checkout".to_vec().into())).await?;
+    timeout(Duration::from_secs(3), async {
+        loop {
+            match ws.next().await.context("checkout closed the line")?? {
+                Message::Pong(bytes) if bytes.as_ref() == b"checkout" => {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                _ => {}
+            }
+        }
+    })
+    .await??;
+    let ask = json!({"tag":"steer","operation":"move","session":"n-a","text":"more","prompt":target["prompt"],"target":target["target"]});
+    assert_eq!(api(&host, &ask).await?["tag"], "accepted");
+    let sent = timeout(Duration::from_secs(5), workers::next(&mut ws, "steer")).await??;
+    assert_eq!(sent["turn_id"], *id);
+    host.stop().await
+}

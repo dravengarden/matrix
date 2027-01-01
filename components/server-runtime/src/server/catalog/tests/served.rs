@@ -45,7 +45,7 @@ pub(in crate::server) async fn move_to_home(dir: &Path, store: &Store, home: &Op
 }
 
 async fn unmigrated(dir: &Path) -> Store {
-    Store::connect(&main_store(dir), dir.join("artifacts"))
+    sequence::connect(&main_store(dir), dir.join("artifacts"))
         .await
         .unwrap()
 }

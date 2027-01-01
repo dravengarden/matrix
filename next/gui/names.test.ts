@@ -72,3 +72,13 @@ test("an extension of a named Machine can be removed", async () => {
     "/v1/extension-management/host-one/tools/uninstall",
   ]);
 });
+
+test("a browser-only Machine has a label, no project or runtime, and no unoffered extension target", () => {
+  const id="east-browser-01";
+  const raw={...choice,settings_machines:true,accounts:[{...choice.accounts[0],machine_browser:true}],
+    machine_rows:[{machine:id,connected:true,since_ms:1,used:0}]};
+  expect(machineName(raw,id)).toBe("Sign-in browser 01");
+  expect(inventory(raw,1)["machines"]).toContainEqual(expect.objectContaining({
+    id,display_name:"Sign-in browser 01",schedulable:false,workspaces:[],extension_target:false,
+  }));
+});

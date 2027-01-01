@@ -1,5 +1,6 @@
-// The original dialog opens the sign-in page in a Machine browser, which does
-// not exist here yet, and shows the address as one raw text. These steps stand
+import { isTruthy } from "../gui/truth.ts";
+// The original dialog opens the sign-in page in a Machine browser. For an
+// account without one it shows the address as one raw text. These steps stand
 // in front of that text. Only this panel is added: the text stays the page's
 // own element and leaves with it when the attempt ends. The address is read
 // from there on a press, never kept, stored, logged or opened on this device.
@@ -9,8 +10,8 @@ const DEVICE = "\nDevice code ";
 
 const CSS = `
   ${PANEL}:not(:has(> button)):has(> code) > .MuiTypography-body2,
-  ${PANEL}:has(> code) > [data-link-browser-unavailable],
-  ${PANEL}:has(> code) > .MuiTypography-caption,
+  ${PANEL}:has(> [${STEPS}]) > [data-link-browser-unavailable],
+  ${PANEL}:has(> [${STEPS}]) > .MuiTypography-caption,
   ${PANEL}:has(> [${STEPS}]) > code { display: none }
   ${PANEL} > code {
     white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
@@ -47,8 +48,8 @@ function element<K extends keyof HTMLElementTagNameMap>(
   name: K, text = "", className = "", ...inside: Node[]
 ): HTMLElementTagNameMap[K] {
   const made = document.createElement(name);
-  if (text) made.textContent = text;
-  if (className) made.className = className;
+  if (text !== "") made.textContent = text;
+  if (className !== "") made.className = className;
   made.append(...inside);
   return made;
 }
@@ -113,7 +114,7 @@ function dress(code: Element): void {
         status.textContent = done
           ? (what === "address" ? "Address" : "Code") + " copied."
           : `This browser did not allow copying. The whole ${what} is selected: copy it by hand.`;
-      });
+      }).catch(error=>globalThis.reportError(error));
     });
 
   const provider = url.hostname === "accounts.google.com" ? "Google" : "OpenAI";
@@ -154,7 +155,7 @@ function dress(code: Element): void {
   steps.append(list, element("p",
     "Matrix does not open it on this device: the sign-in must come from the Machine’s network.", "why"));
   code.before(steps);
-  if (code.parentElement) keepPress(code.parentElement);
+  if (code.parentElement != null) keepPress(code.parentElement);
 }
 
 // The page checks the attempt every two seconds and greys Continue meanwhile.
@@ -164,14 +165,14 @@ function keepPress(panel: HTMLElement): void {
   let waiting = false;
   panel.addEventListener("click", (event) => {
     const field = panel.querySelector<HTMLInputElement>("input[type=password]");
-    if (waiting || !event.isTrusted || !field?.value.trim() || field.disabled) return;
+    if (waiting || !event.isTrusted || !isTruthy(field?.value.trim()) || field.disabled) return;
     // Disabled controls can pass the click to their parent. Only replay the
     // authorization action, never a different button at the same position.
     const button = [...panel.querySelectorAll<HTMLButtonElement>("button:disabled")].find((candidate) => {
       const box = candidate.getBoundingClientRect();
       return event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
     });
-    if (!button) return;
+    if (button == null) return;
     const isContinue = () => (button.getAttribute("aria-label") ?? button.textContent).trim() === "Continue";
     const send = isContinue();
     const code = field.value;
@@ -211,9 +212,9 @@ export function showLoginSteps(): void {
   }
   const look = (): void => {
     for (const code of document.querySelectorAll(PANEL + " > code"))
-      if (!code.parentElement?.querySelector(`:scope > [${STEPS}]`)) dress(code);
+      if ((code.parentElement?.querySelector(`:scope > [${STEPS}]`)) == null) dress(code);
   };
-  if (!watching) {
+  if (watching == null) {
     watching = new MutationObserver(look);
     watching.observe(document.body, { childList: true, subtree: true });
   }

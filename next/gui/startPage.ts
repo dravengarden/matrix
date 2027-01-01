@@ -12,7 +12,7 @@ export async function readIdentity(
       const reply = await network("/v1/me", { cache: "no-store", redirect: "error", signal: until });
       if (reply.status === 401) return null;
       const raw: unknown = reply.ok ? await reply.json() : undefined;
-      if (record(raw) && typeof raw["person"] === "string" && raw["person"] &&
+      if (record(raw) && typeof raw["person"] === "string" && raw["person"] !== "" &&
           Number.isSafeInteger(raw["expires_ms"])) return raw;
     } catch { /* The other read can still answer. */ }
     return undefined;
@@ -42,7 +42,7 @@ export async function readIdentity(
 export function sameOwner(store: Storage, person: string): boolean {
   for (let i = 0; i < store.length; i++) {
     const key = store.key(i);
-    if (key?.startsWith("matrix.joined.") && key.endsWith(".person") &&
+    if (key?.startsWith("matrix.joined.") === true && key.endsWith(".person") &&
         store.getItem(key) !== person) return false;
   }
   return true;

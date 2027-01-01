@@ -36,6 +36,11 @@ main moved on, it names the commit to merge first. The overlay stores each file 
 `NAME.overlay`, so that no tool takes it for a manifest. `old` names the commit the
 overlay was cut from and `new` the last commit of the new line.
 
+For the page, its adapter and their shared inputs, landing and the release
+type step run `next/tools/check-page`. Run that command in the composed
+checkout to reproduce a failure. `next/overlay/test-related` checks selection
+and rejection of a failing page check without building either product.
+
 A change to an old file reaches the new system too, also when the overlay
 holds that file: `compose` joins both changes. If they conflict it fails and
 leaves the marks in the worktree. Resolve them there, commit and `split`.

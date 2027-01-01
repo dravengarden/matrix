@@ -12,7 +12,9 @@ let
   checkout = import ./checkout.nix { inherit pkgs; };
   readerGit = import ./checkout.nix { inherit pkgs; reader = true; };
   machine = project.packages.x86_64-linux.cowboy-machine;
-  select = "--locked --no-default-features --features machine-host -p matrix-machine --bin matrix-machine";
+  # Ship the matching gateway client alongside the resident. Older clients
+  # abandon calls.wait after 15 s even when the requested wait is longer.
+  select = "--locked --no-default-features --features machine-host -p matrix-machine --bin matrix-machine -p matrix-cli --bin matrix";
 in
 machine.overrideAttrs (old: {
   pname = "next-machine-copy-release";
@@ -36,6 +38,10 @@ machine.overrideAttrs (old: {
         --replace-fail '@NEXT_GENERATION@' '${registeredWorker.generation}' \
         --replace-fail '@NEXT_WORKER@' '${registeredWorker.package}/bin/matrix-acp-worker'
     ''}
+    # The browser on ovh-us runs beside the old Machine. Its host rules have
+    # names of their own (next/install/browser-policy.py).
+    substituteInPlace components/machine/src/machine_browser/host.rs \
+      --replace-fail '_PROFILE: &str = "cowboy-browser-' '_PROFILE: &str = "matrix-next-browser-'
     cat ${./writer.rs} >> src/session_deletion_admission/owner_writer.rs
     substituteInPlace src/session_deletion_admission/owner_writer.rs \
       --replace-fail '    admitted_dataset(Dataset::Deletion, namespace, machine)' \

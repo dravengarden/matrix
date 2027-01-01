@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { documents } from "./documents.ts";
 
@@ -5,7 +6,7 @@ test("the document list follows decreasing cursors and preserves the original me
   const pages: unknown[] = [];
   const req = new Request("https://fixture.invalid/api/pinned-docs?include_trashed=true");
   const reply = await documents((_, init) => {
-    pages.push(JSON.parse(String(init.body)));
+    pages.push(readObject(init.body));
     return Promise.resolve(
       Response.json(
         pages.length === 1
@@ -51,7 +52,7 @@ test("old pin requests resolve only observed assistant chunks and send no caller
   };
   const sent: unknown[] = [];
   const call: Call = (path, init) => {
-    sent.push([path, JSON.parse(String(init.body))]);
+    sent.push([path, readObject(init.body)]);
     return Promise.resolve(
       Response.json(path.endsWith("/list") ? { docs: [doc] } : { doc: path.endsWith("/unpin") ? {...doc, unpinned: true} : doc, text: "Stored" }),
     );
@@ -60,7 +61,7 @@ test("old pin requests resolve only observed assistant chunks and send no caller
     documentRequest(
       new Request("https://fixture.invalid/api/" + path, {
         method,
-        ...(body ? { body: JSON.stringify(body) } : {}),
+        ...(body != null ? { body: JSON.stringify(body) } : {}),
       }),
       call,
       { message_pins: enabled },

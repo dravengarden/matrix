@@ -30,6 +30,23 @@ pub fn live(worker: &WorkerSnapshot) -> bool {
         && worker.worker_epoch != format!("broker-{}", worker.session_id)
 }
 
+/// A drain only schedules the replacement of a worker at its next safe
+/// boundary. Its turn stays its own, but only these workers take more for it.
+pub fn takes_more(worker: &WorkerSnapshot) -> bool {
+    !worker.drain_requested || worker.delivery_controls.version >= 2
+}
+
+/// Work in the background keeps a worker that is to be replaced: its Machine
+/// waits for the end of that work, and gives it prompts until then.
+pub fn stays(worker: &WorkerSnapshot) -> bool {
+    let pins = if worker.reports_worker_pins {
+        worker.worker_pinned_background_tasks
+    } else {
+        worker.background_tasks
+    };
+    worker.drain_requested && pins != Some(0)
+}
+
 pub fn command(
     ledger: &impl crate::Ledger,
     req: &Request,
@@ -62,18 +79,24 @@ pub fn command(
             || s.last_runtime_seq != stream.cursor()
             || (s.uncertain_effect.is_some()
                 && !matches!(req.action, Action::Cancel | Action::Hibernate))
-            || s.drain_requested
+            || (s.drain_requested
+                && !match req.action {
+                    Action::Cancel | Action::Permission { .. } => true,
+                    Action::Steer { .. } | Action::Wrap { .. } => takes_more(s),
+                    Action::Prompt(_) => stays(s),
+                    _ => false,
+                })
             || (stream.crashed && req.action != Action::Hibernate)
             || !matches!(
                 s.state,
                 WorkerState::Running | WorkerState::Busy | WorkerState::Crashed
-            )
+            ) && !(s.state == WorkerState::Draining && stays(s))
         {
             return Err(Error::Stale);
         }
         let worker_epoch = s.worker_epoch.clone();
         let idle = stream.turn().is_none()
-            && s.state == WorkerState::Running
+            && matches!(s.state, WorkerState::Running | WorkerState::Draining)
             && s.current_turn_id.is_none()
             && s.pending_prompt_count == 0
             // Cancel can end the turn without PermissionResolved. Even a
@@ -124,11 +147,15 @@ pub fn command(
                 CoreCommand::Prompt {
                     session_id,
                     turn_id: command_id.clone(),
-                    cmid: Some(command_id.clone()),
+                    cmid: Some(if matches!(text, crate::Prompt::Goal { .. }) {
+                        format!("initial:{}", req.attempt.session)
+                    } else {
+                        command_id.clone()
+                    }),
                     command_id,
                     content: text.content(),
                     expected_worker_epoch: Some(worker_epoch),
-                    trace: None,
+                    trace: ledger.prompt_trace(&stream.binding, &req.attempt.attempt_id),
                     echo_artifacts: false,
                     observe_subagents: ledger.observe_subagents(&stream.binding),
                     acknowledged_uncertain_sequence: None,
@@ -153,11 +180,16 @@ pub fn command(
                     expected_worker_epoch: Some(worker_epoch),
                 }
             }
-            Action::Aside { worker, question }
-                if worker == &worker_epoch
-                    && s.btw.as_ref().is_some_and(|b| b.supported)
-                    && s.agent_session_id.is_some()
-                    && !question.trim().is_empty() =>
+            Action::Aside {
+                worker,
+                question,
+                history,
+            } if worker == &worker_epoch
+                && s.btw
+                    .as_ref()
+                    .is_some_and(|b| b.supported && (history.is_empty() || b.multi_turn))
+                && s.agent_session_id.is_some()
+                && !question.trim().is_empty() =>
             {
                 CoreCommand::BtwAsk {
                     session_id,
@@ -166,7 +198,7 @@ pub fn command(
                     conversation_id: command_id.clone(),
                     command_id,
                     question: question.clone(),
-                    history: vec![],
+                    history: history.clone(),
                 }
             }
             Action::Wrap { worker, turn }
@@ -176,7 +208,6 @@ pub fn command(
                     && s.wrap_up_steering
                     && !s.supports_current_turn
                     && !s.native_cycle_active
-                    && !s.drain_requested
                     && matches!(s.state, WorkerState::Busy | WorkerState::Running) =>
             {
                 CoreCommand::WrapUpHint {

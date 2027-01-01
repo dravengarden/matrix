@@ -1,3 +1,4 @@
+import { nonEmpty } from "./truth.ts";
 // The calls a session made, in the shape the present views read. Each one is
 // the session it runs in, so everything here comes from the list the page has
 // already. Nothing stops or removes a call.
@@ -52,21 +53,22 @@ function configuration({ options }: T_Summary): Json | null {
 export interface Placed {
   readonly id: string | undefined;
   readonly name: string | undefined;
+  readonly account: string | undefined;
 }
 
-function shown(row: Called, { id: machine, name }: Placed): Json {
+function shown(row: Called, { id: machine, name, account }: Placed): Json {
   const { call, session } = row;
   const { purpose } = call;
   return {
     call_id: call.id,
     request_id: call.id,
     provider: row.provider,
-    ...(row.login_scope === undefined ? {} : { provider_account_id: "bound-" + row.login_scope }),
+    ...(account === undefined ? {} : { provider_account_id: "bound-" + account }),
     purpose,
-    ...(call.preset ? {preset:call.preset} : {}),
-    labels: { title: (row.title || session) + (call.preset ? " · " + call.preset : ""),
-      ...(call.selection ? {review_task:call.selection.task, review_base:call.selection.captured.base} : {}) },
-    ...(call.selection ? {input_files:[{path:call.selection.captured.path,blob:call.selection.captured.blob}]} : {}),
+    ...((call.preset != null && call.preset !== "") ? {preset:call.preset} : {}),
+    labels: { title: (nonEmpty(row.title) ?? session) + ((call.preset != null && call.preset !== "") ? " · " + call.preset : ""),
+      ...(call.selection != null ? {review_task:call.selection.task, review_base:call.selection.captured.base} : {}) },
+    ...(call.selection != null ? {input_files:[{path:call.selection.captured.path,blob:call.selection.captured.blob}]} : {}),
     placement: { parent_session_id: row.parent, machine_id: machine ?? "local", workspace_id: row.project ?? "" },
     child_session_id: session,
     state: state(row),
@@ -118,7 +120,7 @@ export async function answerCalls(
     });
   const row = calls.find((one) => one.call.id === call);
   if (row === undefined) return refuse(404, "This call is not in the list");
-  if (row.call.selection && row.call.state === "finished") {
+  if (row.call.selection != null && row.call.state === "finished") {
     try {
       const result = await selectionResult(service, session, row.call.id, row.call.selection.captured.path);
       // The person reads as text what cannot mark lines.

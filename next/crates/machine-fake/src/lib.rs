@@ -24,6 +24,8 @@ struct Durable {
     broker: broker::Broker,
     vendor: Option<machine_link::Vendor>,
     route: Option<(String, machine_wire::ProviderAccountId)>,
+    /// The account whose sign-in serves several Machines, and its newest generation.
+    one_sign_in: Option<(machine_wire::ProviderAccountId, u64)>,
     records: records::Records,
     commit_barrier: Option<Arc<std::sync::Barrier>>,
     page_barrier: Option<Arc<std::sync::Barrier>>,
@@ -62,6 +64,9 @@ impl Store {
 impl Store {
     pub fn pin_vendor(&self, vendor: machine_link::Vendor) {
         self.0.lock().unwrap().vendor = Some(vendor);
+    }
+    pub fn one_sign_in(&self, account: machine_wire::ProviderAccountId, credential: u64) {
+        self.0.lock().unwrap().one_sign_in = Some((account, credential));
     }
     pub fn route(&self, launch: &machine_wire::StartSession) {
         self.0.lock().unwrap().route =
@@ -386,6 +391,7 @@ impl Machine {
                         | "memory_relay_reply"
                         | "query_native_profile"
                         | "collect_native_usage"
+                        | "collect_portable_usage"
                         | "cancel_login_request"
                         | "submit_login_code"
                 )

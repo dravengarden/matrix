@@ -12,7 +12,13 @@ for line in ("Restart=on-failure", "RestartSec=15s", "StartLimitBurst=6",
              "RuntimeDirectoryPreserve=no", "RuntimeDirectoryMode=0700"):
     assert line in unit, line
 
-# The code Machine differs only in its name, root and sockets.
+# The code Machine differs only in its name, root and sockets. It has no workers
+# and no limits of its own.
+limits = ["# The workers run in units of their own and outlive a restart of this one.",
+          "MemoryMax=3G", "MemorySwapMax=512M", "TasksMax=1024"]
+at = unit.index(limits[0])
+assert unit[at:at + len(limits)] == limits
+del unit[at:at + len(limits)]
 code = (here / "matrix-next-code.service").read_text().splitlines()
 assert [a for a, b in zip(unit, code, strict=True) if a != b] == [
     "Description=Separate Machine resident for the new service",
@@ -85,10 +91,30 @@ with tempfile.TemporaryDirectory() as tmp:
             return args[args.index("--max-sessions") + 1], env
 
     assert launch()[0] == "2"
-    places, env = launch(NEXT_MAX_SESSIONS="4", NEXT_TMPDIR=tmp, NEXT_XDG_CACHE_HOME=tmp,
+    places, env = launch(NEXT_MAX_SESSIONS="10", NEXT_TMPDIR=tmp, NEXT_XDG_CACHE_HOME=tmp,
                          NEXT_CARGO_BUILD_JOBS="3")
-    assert places == "4" and env["TMPDIR"] == env["XDG_CACHE_HOME"] == tmp
+    assert places == "10" and env["TMPDIR"] == env["XDG_CACHE_HOME"] == tmp
     assert env["CARGO_BUILD_JOBS"] == "3"
+    # The Device file decides what it sets, nothing else changes.
+    assert "--draining=false" in launched[-1]
+    plain = launched[-1]
+    device = Path("state/config/matrix-device.toml")
+    device.parent.mkdir()
+    legacy_name = device.with_name("cowboy-device.toml")
+    both = ["--max-sessions", "10", "--draining=false"]
+    for file, text, passed in (
+            (device, "schema = 1\n", both), (device, "not toml", both), (device, "capacity = 1", both),
+            (device, "schema = 1\ncapacity.max_sessions = 5\n", both[2:]),
+            (device, "schema = 1\n[capacity]\ndraining = true\n", both[:2]),
+            (legacy_name, "schema = 1\n[capacity]\nmax_sessions = 5\ndraining = true\n", [])):
+        file.write_text(text)
+        try:
+            launch(NEXT_MAX_SESSIONS="10", NEXT_TMPDIR=tmp)
+        except ValueError:  # no --max-sessions to look at
+            pass
+        assert sorted(launched[-1]) == sorted([a for a in plain if a not in both] + passed), text
+        file.unlink()
+    device.parent.rmdir()
     # Without the file search program the resident starts as before.
     assert not any("code-adapter" in arg for args in launched for arg in args)
     link = Path("state/bootstrap/cowboy-code-adapter")
@@ -121,7 +147,33 @@ with tempfile.TemporaryDirectory() as tmp:
             assert error.code == 78
         else:
             raise AssertionError(floor)
-    for invalid in (dict(NEXT_MAX_SESSIONS="7"), dict(NEXT_TMPDIR="relative"),
+    # No Machine browser unless it is switched on by name.
+    assert all("--no-browser" in args and "--plugin-operation-admission" not in args for args in launched)
+    own = Path(tmp).resolve() / "elsewhere"
+    own.mkdir()
+    (own / "machine-id").write_text("one")
+    _, env = launch(NEXT_BROWSER="1", NEXT_STATE=str(own))
+    assert "--plugin-operation-admission" in launched[-1]
+    assert "--no-browser" not in launched[-1] and env["MATRIX_MACHINE_BROWSER"] == "1"
+    assert f"--state-dir={own}" in launched[-1]
+    # A Machine that has only the browser knows no worker and no project.
+    roots, worker = Path("config/workspaces.json").read_text(), settings.pop("NEXT_WORKER")
+    Path("config/workspaces.json").write_text('{"version":1,"revision":"browser","workspaces":[]}')
+    launch(NEXT_BROWSER="only", NEXT_STATE=str(own))
+    assert any(a.startswith("--worker-command=") and a.endswith("/false") for a in launched[-1]) and "--draining=true" in launched[-1]
+    assert "--plugin-operation-admission" in launched[-1]
+    refused = [dict(NEXT_BROWSER="only", NEXT_WORKER=worker), dict(NEXT_BROWSER="only", NEXT_MAX_SESSIONS="1"), {}]
+    for given in refused:
+        try:
+            launch(**given)
+        except SystemExit as error:
+            assert error.code == 78
+        else:
+            raise AssertionError(given)
+    Path("config/workspaces.json").write_text(roots)
+    settings["NEXT_WORKER"] = worker
+    for invalid in (dict(NEXT_BROWSER="yes"), dict(NEXT_STATE="state"), dict(NEXT_STATE=str(own) + "/none"),
+                    dict(NEXT_MAX_SESSIONS="11"), dict(NEXT_TMPDIR="relative"),
                     dict(NEXT_CARGO_BUILD_JOBS="0"), dict(NEXT_FILES="relative"),
                     dict(NEXT_FILES=tmp + "/missing")):
         try:

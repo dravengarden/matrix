@@ -1,3 +1,4 @@
+import { matcher, readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { record } from "../crates/service/contract.generated.ts";
 import { Matrix } from "./line.ts";
@@ -17,7 +18,7 @@ function fixture(mode: "fast" | "slow" | "refused" | "unknown" | "replaced") {
   let draft = { id: "d", text: "/matrix:review the change", revision: 7 };
   const line = new Matrix(new Service(async (path, init) => {
     if (path === "/v1/transcript") return Response.json({ events: [], first: 0, last: 0 });
-    const body: unknown = JSON.parse(String(init.body));
+    const body: unknown = readObject(init.body);
     if (!record(body)) throw new Error("expected command");
     const summary = { session, title: "draft", provider: "codex", activity: "idle", approvals: 0,
       questions: 0, queued: 0, created_ms: 1, changed_ms: 1, last: 0, start: { tag: "ready" }, drafts: draft.revision };
@@ -26,7 +27,7 @@ function fixture(mode: "fast" | "slow" | "refused" | "unknown" | "replaced") {
     switch (body["tag"]) {
       case "list": return Response.json({ tag: "listing", sessions: [summary] });
       case "history": return Response.json(page);
-      case "drafts": return Response.json({ tag: "drafts", session, items: prompts.length ? [] : [draft] });
+      case "drafts": return Response.json({ tag: "drafts", session, items: prompts.length > 0 ? [] : [draft] });
       case "save_draft":
         started.resolve();
         if (mode === "slow") await release.promise;
@@ -81,6 +82,6 @@ for (const mode of ["refused", "unknown", "replaced"] as const)
     const { line, deliver, prompts, replies } = fixture(mode);
     await deliver();
     expect(prompts).toEqual([]);
-    expect(replies).toContainEqual(expect.objectContaining({ type: "command_result", cmid: "send", outcome: "rejected" }));
+    expect(replies).toContainEqual(matcher(expect.objectContaining({ type: "command_result", cmid: "send", outcome: "rejected" })));
     line.close();
   });

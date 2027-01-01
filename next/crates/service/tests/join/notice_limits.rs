@@ -9,6 +9,9 @@ struct Rig {
     grants: BTreeMap<String, Value>,
     seq: BTreeMap<String, u64>,
     prompts: Vec<(String, String, String)>, // session, text, id
+    /// The last prompt as the worker got it.
+    blocks: Value,
+    trace: Value,
     replies: BTreeMap<String, Value>,
     other: Vec<String>,
     n: u64,
@@ -46,6 +49,11 @@ impl Rig {
         if let Some(m) = mode {
             v["agent_calls"] = m;
         }
+        // The limits of a real service. The 40 ms of the other fixtures close
+        // the line on a busy host; slow.rs proves what happens then.
+        v["account"]["policy"]["write_ms"] = json!(15_000);
+        v["account"]["policy"]["lease_ms"] = json!(10_000);
+        v["agent_messages"] = json!(true);
         tweak(&mut v);
         fs::write(&cfg, v.to_string())?;
         Self::launch(root, cfg, Path::new(BIN)).await
@@ -62,6 +70,8 @@ impl Rig {
             grants: Default::default(),
             seq: Default::default(),
             prompts: vec![],
+            blocks: Value::Null,
+            trace: Value::Null,
             replies: Default::default(),
             other: vec![],
             n: 0,
@@ -183,7 +193,13 @@ impl Rig {
                     "prompt" => {
                         let s = c["session_id"].as_str().unwrap().to_owned();
                         let id = c["command_id"].as_str().unwrap().to_owned();
-                        let text = c["content"][0]["text"].as_str().unwrap_or_default();
+                        // Attachments stand before the text.
+                        let text = c["content"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find_map(|block| block["text"].as_str())
+                            .unwrap_or_default();
                         if text.starts_with("Call ") && !self.refuse.is_empty() {
                             let reason = self.refuse.remove(0);
                             self.refused
@@ -191,11 +207,12 @@ impl Rig {
                             self.refusal(&s, &id, reason).await?;
                             continue;
                         }
-                        self.prompts.push((
-                            s.clone(),
-                            c["content"][0]["text"].as_str().unwrap().into(),
-                            id.clone(),
-                        ));
+                        if c["content"][0]["_meta"]["cowboyDelegationGoal"].is_object() {
+                            assert_eq!(c["cmid"], format!("initial:{s}"));
+                        }
+                        self.blocks = c["content"].clone();
+                        self.trace = c["trace"].clone();
+                        self.prompts.push((s.clone(), text.to_owned(), id.clone()));
                         if self.lag > 0 {
                             tokio::time::sleep(Duration::from_millis(self.lag)).await;
                         }
@@ -282,6 +299,15 @@ impl Rig {
     async fn person(&mut self, body: Value) -> Result<Value> {
         api(&self.host, &body).await
     }
+    async fn idle(&mut self, s: &str) -> Result<()> {
+        timeout(Duration::from_secs(60), async {
+            while self.hist(s).await?["summary"]["activity"] != "idle" {
+                self.pump(25).await?;
+            }
+            anyhow::Ok(())
+        })
+        .await?
+    }
     fn texts(&self, s: &str) -> Vec<&str> {
         self.prompts
             .iter()
@@ -317,13 +343,7 @@ async fn blocked_by_notice(
 
     for n in 0..=allowed {
         r.finish("n-a", "EndTurn").await?;
-        timeout(Duration::from_secs(10), async {
-            while r.hist("n-a").await?["summary"]["activity"] != "idle" {
-                r.pump(25).await?;
-            }
-            anyhow::Ok(())
-        })
-        .await??;
+        r.idle("n-a").await?;
         let a = r
             .ask(
                 "n-a",
@@ -411,6 +431,11 @@ async fn person_passes_consecutive_notice_limit() -> Result<()> {
 
 #[path = "notice_wakes.rs"]
 mod wakes;
+
+#[path = "everyday.rs"]
+mod everyday;
+#[path = "places.rs"]
+mod places;
 
 // When does the notice of a normally running child leave?
 #[tokio::test]
@@ -583,21 +608,27 @@ async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut r = ready(root.path(), |_| {}).await?;
         r.finish("n-a", "EndTurn").await?;
+        r.idle("n-a").await?;
         let a = r
             .ask("n-a", "one", "calls.start", job("child work"))
             .await?;
         let child = a["value"]["child"].as_str().unwrap().to_owned();
-        r.pump(1500).await?;
+        r.until("the child did not start", |r| r.texts(&child).len() == 1)
+            .await?;
         // The first call ends. The person then sends two prompts to the child.
         r.finish(&child, "EndTurn").await?;
-        r.pump(1500).await?;
+        r.until("no notice of the first call", |r| r.texts("n-a").len() == 2)
+            .await?;
+        r.idle(&child).await?;
         for op in ["person1", "person2"] {
-            r.person(json!({"tag":"prompt","session":child,"operation":op,"text":op}))
-                .await?;
+            r.say(&child, op).await?;
         }
-        r.pump(1500).await?;
+        r.until("the person's first prompt did not start", |r| {
+            r.texts(&child).len() == 2
+        })
+        .await?;
         r.finish("n-a", "EndTurn").await?;
-        r.pump(800).await?;
+        r.idle("n-a").await?;
         let b = r
             .ask(
                 "n-a",
@@ -609,6 +640,11 @@ async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
         ensure!(b["state"] == "ok", "{b}");
         r.lag = lag;
         r.finish(&child, "EndTurn").await?;
+        r.until("the person's second prompt did not start", |r| {
+            r.texts(&child).len() == 3
+        })
+        .await?;
+        // Time for a wrong end of the call that only waits behind it.
         r.pump(1500).await?;
         r.lag = 0;
         let state = r
@@ -618,10 +654,17 @@ async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
         assert_eq!(state["state"], "open");
         // Everything then goes well.
         r.finish(&child, "EndTurn").await?;
-        r.pump(1500).await?;
+        r.until("the second call did not start", |r| {
+            r.texts(&child).last() == Some(&"more work")
+        })
+        .await?;
         r.finish(&child, "EndTurn").await?;
-        r.pump(1500).await?;
+        r.until("no notice of the second call", |r| {
+            r.texts("n-a").len() == 3
+        })
+        .await?;
         r.finish("n-a", "EndTurn").await?;
+        // Time for a second notice of the same call.
         r.pump(1500).await?;
         let state = r
             .ask("n-a", "x", "calls.get", json!({"call":b["value"]["call"]}))
@@ -646,3 +689,119 @@ async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
 
 #[path = "call_upgrade.rs"]
 mod upgrade;
+
+#[path = "control.rs"]
+mod control;
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn worker_timings_follow_the_bound_prompt_without_text() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("collector");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let mut r = ready(root.path(), |v| v["timings"] = json!(path)).await?;
+    let mut context = r.trace["context"].clone();
+    let parent = context["traceparent"]
+        .as_str()
+        .context("missing prompt trace")?
+        .to_owned();
+    let trace = &parent[3..35];
+    context["traceparent"] = json!(format!("00-{trace}-123456789abcdef0-01"));
+    let record = json!({"context":context,"parent_span_id":&parent[36..52],"stage":"worker_first_output",
+        "started_ns":1_000_000,"duration_ns":3_000_000,"outcome":"ok"});
+    let s = "n-a";
+    let seq = r.seq[s] + 1;
+    let epoch = r.ep(s);
+    let event = json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"private output"}}});
+    send(&mut r.ws,json!({"type":"worker_event","session_id":s,"worker_epoch":epoch,"runtime_seq":seq,"event":event,
+        "diagnostics":[record,record]})).await?;
+    let mut reports = String::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !reports.contains("cowboy.worker.first_output") {
+            reports.push_str(&timing_batch(&listener).await?);
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    for name in [
+        "cowboy.machine.connect",
+        "cowboy.controller.bind",
+        "cowboy.worker.start",
+        "cowboy.controller.delivery",
+        "cowboy.controller.queue",
+        trace,
+    ] {
+        ensure!(reports.contains(name), "missing {name}");
+    }
+    ensure!(reports.matches("cowboy.worker.first_output").count() == 1);
+    ensure!(!reports.contains("private output") && !reports.contains("keep"));
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn waiting_checkout_reports_one_bind_during_streaming_and_disconnect() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("collector");
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    let mut binds = Vec::new();
+    let collect = async {
+        loop {
+            let batch = timing_batch(&listener).await?;
+            let report: Value = serde_json::from_str(&batch)?;
+            for resource in report["resourceLogs"].as_array().unwrap() {
+                for row in resource["scopeLogs"][0]["logRecords"].as_array().unwrap() {
+                    if row["eventName"] == "cowboy.controller.bind" {
+                        let attr = |key: &str| {
+                            row["attributes"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .find(|a| a["key"] == key)
+                                .unwrap()["value"]["stringValue"]
+                                .clone()
+                        };
+                        if attr("matrix.session.id") == "n-wait" {
+                            binds.push(attr("outcome"));
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let exercise = async {
+        let mut r = ready(root.path(), |v| v["timings"] = json!(path)).await?;
+        r.defer_checkout = true;
+        r.person(create("n-wait")).await?;
+        r.pump(1200).await?;
+        for _ in 0..24 {
+            r.ev("n-a", json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"chunk"}}})).await?;
+            r.pump(50).await?;
+        }
+        drop(r.ws);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        r.host.stop().await
+    };
+    tokio::select! {
+        result = collect => return result,
+        result = exercise => result?,
+    }
+    assert_eq!(binds, [json!("waiting")]);
+    Ok(())
+}
+
+async fn timing_batch(listener: &tokio::net::UnixListener) -> Result<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut socket, _) = listener.accept().await?;
+    let mut buf = Vec::new();
+    let report = loop {
+        ensure!(socket.read_buf(&mut buf).await? > 0);
+        if let Some((_, body)) = String::from_utf8_lossy(&buf).split_once("\r\n\r\n")
+            && serde_json::from_str::<Value>(body).is_ok()
+        {
+            break body.to_string();
+        }
+    };
+    socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await?;
+    Ok(report)
+}

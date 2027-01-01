@@ -15,8 +15,19 @@ pub(super) async fn request(ws: &mut Socket, s: &str) -> Result<Value> {
     let cmd = &frame["command"];
     assert_eq!(cmd["command"], "adapter_request", "{frame}");
     assert_eq!(cmd["adapter"], "workspace");
+    let mut payload = cmd["payload"].clone();
+    assert!(
+        payload
+            .as_object_mut()
+            .unwrap()
+            .remove("operation")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .starts_with("worktree-")
+    );
     assert_eq!(
-        cmd["payload"],
+        payload,
         json!({"root":"/source","session_id":s,"base_session_id":null})
     );
     Ok(cmd["request_id"].clone())
@@ -477,7 +488,8 @@ async fn failed_fetch_can_be_retried_by_a_person() -> Result<()> {
     host.stop().await
 }
 #[path = "gateway.rs"]
-mod gateway;
+pub(super) mod gateway;
+mod programs;
 
 #[path = "live_controls.rs"]
 mod live_controls;
@@ -566,3 +578,49 @@ async fn memory_relay_is_scoped_and_unavailability_does_not_block_work() -> Resu
 
 #[path = "memory.rs"]
 mod memory;
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn completed_checkout_survives_lost_answer() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let first = read(&mut ws).await?["command"].clone();
+    host.child.kill().await?;
+    let host = Process::start(&cfg).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    let again = read(&mut ws).await?["command"].clone();
+    assert_ne!(again["request_id"], first["request_id"]);
+    let op = &first["payload"]["operation"];
+    assert!(op.is_string());
+    assert_eq!(again["payload"]["operation"], *op);
+    let body = json!({"type":"event","event":{"event":"adapter_response","request_id":again["request_id"],"accepted":true,"payload":{"source_path":"/source","path":"/worktrees/n-a","created":false,"revision":"abc","isolated":true,"completed_operation":op,"checkout_proof":"tree"}}});
+    ws.send(Message::Text(body.to_string().into())).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    assert_eq!(start["session"]["cwd"], "/worktrees/n-a");
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn checkout_receipt_for_another_operation_is_not_a_launch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let id = request(&mut ws, "n-a").await?;
+    let body = json!({"type":"event","event":{"event":"adapter_response","request_id":id,"accepted":true,"payload":{"source_path":"/source","path":"/worktrees/n-a","created":false,"revision":"abc","isolated":true,"completed_operation":"worktree-00000000000000000000000000000000","checkout_proof":"foreign"}}});
+    ws.send(Message::Text(body.to_string().into())).await?;
+    ticket(&host).await?;
+    ensure!(
+        timeout(Duration::from_millis(250), read(&mut ws))
+            .await
+            .is_err()
+    );
+    host.stop().await
+}

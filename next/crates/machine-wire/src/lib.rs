@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod browser;
 mod codec;
 mod connection;
 pub mod execution;
@@ -11,6 +12,7 @@ pub use memory::*;
 mod plugin;
 pub mod removal;
 mod runtime;
+pub mod translation;
 mod usage;
 pub use codec::*;
 pub use connection::*;
@@ -64,6 +66,14 @@ pub enum MachineFrame {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineCommand {
+    TranslatePortableBlocks {
+        request_id: String,
+        request: Box<translation::PortableTranslationRequest>,
+    },
+    Browser {
+        request_id: String,
+        browser: browser::Command,
+    },
     MemoryRelay {
         request_id: String,
         identity: MemoryIdentity,
@@ -122,6 +132,10 @@ pub enum MachineCommand {
         generation: u64,
         login_request_id: String,
     },
+    CollectPortableUsage {
+        request_id: String,
+        request: Box<PortableUsageRequest>,
+    },
     /// The signed usage reader of one verified login. It reads, never spends.
     CollectNativeUsage {
         request_id: String,
@@ -161,6 +175,9 @@ pub enum MachineCommand {
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineEvent {
+    Browser {
+        browser: browser::Event,
+    },
     MemoryRelayRequest {
         request_id: String,
         session_id: String,
@@ -372,6 +389,37 @@ pub enum AdapterPayload {
     Retire(RetireCheckout),
     Files(FileSearch),
     View(CheckoutView),
+    Program(ProgramRequest),
+}
+
+/// A read program of one session, in the sandbox of the Machine.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProgramRequest {
+    Program { session: String, step: ProgramStep },
+}
+
+/// The service starts a run and answers the operations its program asks for.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProgramStep {
+    Start {
+        source: String,
+        typescript: bool,
+        timeout_ms: u64,
+        sdk: String,
+    },
+    Poll {
+        run: String,
+    },
+    Reply {
+        run: String,
+        call: u64,
+        reply: serde_json::Value,
+    },
+    Cancel {
+        run: String,
+    },
 }
 
 /// No prepare fields. An older workspace adapter must refuse this.
@@ -483,6 +531,8 @@ pub enum SearchOperation {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
     pub root: String,
     pub session_id: String,
     pub base_session_id: Option<String>,
@@ -519,4 +569,16 @@ pub struct NativeLogoutObservation {
     pub process_trees_exited: bool,
     pub credential_cleared: Option<bool>,
     pub history_retained: Option<bool>,
+}
+
+/// Portable Google usage never asks for sidecars (empty by default on the Machine).
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableUsageRequest {
+    pub account_id: ProviderAccountId,
+    pub plugin_id: String,
+    pub plugin_version: String,
+    pub generation_digest: String,
+    pub auth_generation: u64,
+    pub payload: serde_json::Value,
 }

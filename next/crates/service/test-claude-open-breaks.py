@@ -9,13 +9,13 @@ import shutil
 import subprocess
 import sys
 
-JOIN = "crates/service/src/join/"
-HOST = "crates/service/src/host/"
+JOIN = "crates/service-core/src/join/"
+HOST = "crates/service-core/src/host/"
 OPEN = ["--features", "claude-open"]
 LAB = ["--test", "joined", "--", "--ignored", "person_send::"]
 LIB = ["--lib", "--", "host::storage"]
 UNITS = ["--lib", "--"]
-RELAY = "crates/service/src/execution/network.rs"
+RELAY = "crates/service-core/src/execution/network.rs"
 RULES = "crates/account-authority/src/rules.rs"
 AUTHORITY = ["--test", "rules", "--"]
 RUNTIME = "../plugins/claude-code/runtime/"
@@ -61,11 +61,11 @@ BREAKS = [
      "            let mut cx = Context::from_waker(std::task::Waker::noop());\n"
      "            let _ = writer.poll_write(&mut cx, frame.as_bytes());\n        }\n"
      "        drop(guard);\n        if self\n", OPEN, NEON, HOP),
-    ("the sender repeats a side question", "gui/dispatch.ts",
+    ("the sender repeats a side question", "gui/deliveryLane.ts",
      '"/v1/reviews", "/v1/handoff",\n]);', '"/v1/reviews", "/v1/handoff", "/v1/side",\n]);', OPEN, NEON, HOP),
     ("a lost answer asks the side question again", "gui/side.ts",
-     "worker, question }).catch(() => undefined)",
-     "worker, question }).catch(() => this.#api.ask({ session, operation, worker, question })).catch(() => undefined)",
+     "    }).catch(() => undefined);",
+     "    }).catch(() => this.#api.ask({ session, operation, worker, question })).catch(() => undefined);",
      None, PAGE, "claude_safety_tests: losing a side answer"),
     ("the worker sends an empty stream again", "../src/provider/mod.rs",
      ".is_some_and(|rule| rule.retry_once_without_visible_update)", ".is_some()", None, WORKER, EMPTY),
@@ -83,7 +83,7 @@ BREAKS = [
      'phase != Some("uncertain"),\n            "not accepted: an outcome is unknown, review it first"',
      'true,\n            "not accepted: an outcome is unknown, review it first"',
      OPEN, UNITS, "claude_safety_tests_preferences_and_background"),
-    ("another request inherits the action", "crates/service/src/http.rs",
+    ("another request inherits the action", "crates/service-core/src/http.rs",
      "original == request && ", "", OPEN, UNITS, "claude_safety_tests_no_background_authority_or_substitution"),
     ("handoff route drops the browser", JOIN + "handoff.rs",
      "q, browser.map(|Extension(b)| b)", "q, None", OPEN, HANDOFF, "claude_safety_tests_handoff"),
@@ -197,7 +197,7 @@ BREAKS = [
      "        if !self.repeated(session, &intake)? {\n",
      OPEN, LAB, "a_restart_before_the_start_sends_nothing"),
     ("no record of the first service", HOST + "protected.rs",
-     "    !covers(&a.provider)\n        || (state.import_gate == Some(ac::ImportGate::Open)", "    true\n        || (state.import_gate == Some(ac::ImportGate::Open)", OPEN, LIB, "only_the_whole_record"),
+     "    !covers(&a.provider)\n        || a.gateway_account()\n        || (state.import_gate == Some(ac::ImportGate::Open)", "    true\n        || a.gateway_account()\n        || (state.import_gate == Some(ac::ImportGate::Open)", OPEN, LIB, "only_the_whole_record"),
     ("the gate ignores the record", HOST + "protected.rs",
      "                    Recorded { .. },\n                    Enabled\n                ]",
      "                    Recorded { .. },\n                    Enabled\n                ] | [Disabled { .. }, ..]", OPEN, LIB, "only_the_whole_record"),
@@ -246,7 +246,7 @@ BREAKS = [
      "            && self.service.person_only_account(&a.provider)\n",
      "            && !self.service.person_only_account(&a.provider)\n", OPEN, LIB, "a_moved_account_opens_only"),
     ("a login of its own replaces the record", HOST + "account.rs",
-     "                if protected::covers(&a.provider) {\n                    return Err(Code::FORBIDDEN);",
+     "                if protected::covers(&a.provider) && !a.gateway_account() {\n                    return Err(Code::FORBIDDEN);",
      "                if false {\n                    return Err(Code::FORBIDDEN);", OPEN, LIB,
      "a_moved_account_opens_only"),
     ("a looser policy", HOST + "storage.rs",
@@ -373,14 +373,16 @@ def main(copy):
     shutil.copytree(root.parent, copy, symlinks=True, ignore=shutil.ignore_patterns(
         ".git", "target", "node_modules", "dist"))
     copy = copy / root.name
+    only = os.environ.get("ONLY", "").split("|")
+    selected = [case for case in BREAKS if any(part in case[0] for part in only)]
+    for part in only:
+        if not any(part in case[0] for case in selected):
+            raise SystemExit(f"No guard case matches {part!r}")
     for name, file, old, *_ in BREAKS:
         count = (copy / file).read_text().count(old)
         assert count == 1, (name, count)
-    only = os.environ.get("ONLY", "")
     bad = 0
-    for name, file, old, new, features, args, test in BREAKS:
-        if not any(part in name for part in only.split("|")):
-            continue
+    for name, file, old, new, features, args, test in selected:
         path = copy / file
         text = path.read_text()
         variant = text
@@ -397,8 +399,11 @@ def main(copy):
             path.write_text(text.replace(old, new))
             # Each file of the package's runtime runs alone.
             command, where = {
-                PAGE: (["bun", "test", "gui/wire.test.ts", "-t", "claude_safety_tests"], copy),
-                WORKER: (["cargo", "test", "--locked", "-p", "cowboy", "--lib", test], copy.parent),
+                PAGE: (["env", "-u", "CLAUDECODE", "-u", "AI_AGENT",
+                        "bun", "test", "gui/wireReplies.test.ts", "-t", "claude_safety_tests"], copy),
+                WORKER: (["env", "-u", "MATRIX_PROVIDER_PACKAGE_PATH", "-u", "COWBOY_PROVIDER_PACKAGE_PATH",
+                          "cargo", "test", "--locked", "-p", "cowboy", "--features",
+                          "matrix-store/machine-host", "--lib", test], copy.parent),
             }.get(args, (["node", "--import", "./tools/register-memory-client.mjs", "--test", "--test-reporter=tap",
                           f"plugins/claude-code/runtime/{args}.test.mjs"], copy.parent))
             ran = subprocess.run(command, cwd=where, capture_output=True, text=True)
@@ -406,10 +411,10 @@ def main(copy):
             red = {PAGE: lambda line: line.startswith("(fail)"), WORKER: lambda line: line.endswith("FAILED")}.get(
                 args, lambda line: line.startswith("not ok"))
             failed = [line for line in (ran.stdout + "\n" + ran.stderr).splitlines() if red(line) and test in line]
-            print("CAUGHT" if failed else "MISSED", name, flush=True)
+            print("CAUGHT" if failed else "MISSED", name, test, flush=True)
             bad += not failed
             continue
-        crate = "account-authority" if args is AUTHORITY else "machine-floor" if args is FLOOR else "service"
+        crate = "account-authority" if args is AUTHORITY else "machine-floor" if args is FLOOR else "service-core" if "--lib" in args else "service"
         cut = args.index("--")
         build = ["cargo", "test", "--locked", "-p", crate, *features, *args[:cut]]
         # Keep the original target and ignored-test mode. Run the named
@@ -432,7 +437,7 @@ def main(copy):
         if name in EARLIER:
             other.write_text(whole)
         failed = [line for line in ran.stdout.splitlines() if line.endswith("FAILED") and test in line]
-        print("CAUGHT" if failed else "MISSED", name, flush=True)
+        print("CAUGHT" if failed else "MISSED", name, test, flush=True)
         bad += not failed
     raise SystemExit(bad)
 

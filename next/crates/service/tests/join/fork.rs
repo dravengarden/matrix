@@ -77,8 +77,19 @@ async fn tree(ws: &mut Socket, s: &str, base: &str) -> Result<Value> {
         }
         ensure!(frame["frame"]["type"] != "core_command", "{frame}");
     };
+    let mut payload = frame["command"]["payload"].clone();
+    let operation = payload
+        .as_object_mut()
+        .and_then(|payload| payload.remove("operation"));
+    ensure!(
+        operation
+            .as_ref()
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with("worktree-")),
+        "{frame}"
+    );
     assert_eq!(
-        frame["command"]["payload"],
+        payload,
         json!({"root":"/source","session_id":s,"base_session_id":base}),
         "{frame}"
     );
@@ -555,3 +566,40 @@ mod copy_probes;
 
 #[path = "selection_probes.rs"]
 mod selection_probes;
+
+/// Its thread is in the home of the sign-in that the source began with.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_copy_begins_with_the_sign_in_of_its_source() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = setup(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    accounts::add_placement(root.path(), &mut cfg, true, "codex")?;
+    fs::write(&path, cfg.to_string())?;
+    let cfg = one_signin::shared(root.path(), path)?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    one_signin::installed(&mut ws).await?;
+    let mut create = projects::create("n-a");
+    create.as_object_mut().unwrap().remove("first");
+    one_signin::placed(&host, "fixture", create).await?;
+    let id = projects::request(&mut ws, "n-a").await?;
+    reply(&mut ws, id, "/worktrees/n-a", true).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    assert_eq!(start["session"]["provider_auth_generation"], 1);
+    one_signin::lived(&host, &mut ws, &start, "one", "ended").await?;
+
+    one_signin::sign_in(&host, &mut ws, "all", "one").await?;
+    assert_eq!(one_signin::applied(&mut ws).await?, 2);
+    soon(&host, &fork("n-copy", None)).await?;
+    let id = tree(&mut ws, "n-copy", "n-a").await?;
+    reply(&mut ws, id, "/worktrees/n-copy", true).await?;
+    let copy = workers::next(&mut ws, "ensure_session").await?;
+    assert_eq!(copy["session"]["provider_auth_generation"], 1, "{copy}");
+    assert_eq!(
+        copy["session"]["native_fork"],
+        json!({"agent_session_id":"thread-n-a"})
+    );
+    host.stop().await
+}

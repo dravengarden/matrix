@@ -1,0 +1,460 @@
+//! Person-only GUI reads. The actor sequence counts decisions only. Keep a
+//! separate append order for all applied frames, including link-only updates.
+use super::*;
+use axum::{
+    Extension, Json, Router,
+    body::{Body, Bytes},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response as Reply},
+    routing::post,
+};
+use futures_util::{StreamExt, stream};
+use rusqlite::{OptionalExtension, Transaction};
+use tokio::{
+    sync::watch,
+    time::{self, Duration},
+};
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS service_frames(
+ session TEXT, position INTEGER CHECK(position BETWEEN 1 AND 9007199254740991),
+ epoch TEXT,seq INTEGER,changed INTEGER NOT NULL,kind TEXT,
+ PRIMARY KEY(session,position),UNIQUE(session,epoch,seq)) STRICT, WITHOUT ROWID;
+ CREATE INDEX IF NOT EXISTS service_frame_kind ON service_frames(session,kind,position) WHERE kind IS NOT NULL;
+ CREATE INDEX IF NOT EXISTS service_prompt_range ON service_begin(session,worker,position);
+ CREATE TABLE IF NOT EXISTS service_creation_titles(session TEXT PRIMARY KEY,digest BLOB NOT NULL) STRICT;
+ CREATE TABLE IF NOT EXISTS service_activity(session TEXT PRIMARY KEY,created INTEGER NOT NULL,changed INTEGER NOT NULL,title TEXT NOT NULL) STRICT;
+ -- Older releases have no GUI positions. Fill only unindexed tails on
+ -- upgrade or return, preserving every position already handed out.
+ WITH tails AS (
+ SELECT s.session,s.epoch,s.ordinal,h.applied,
+ coalesce((SELECT max(seq) FROM service_frames f WHERE f.session=s.session AND f.epoch=s.epoch),0) AS previous
+ FROM transcript_streams s JOIN transcript_heads h USING(session,epoch)),
+ missing AS (
+ SELECT t.session,t.epoch,e.seq,
+ CASE WHEN json_valid(e.frame) THEN json_extract(e.frame,'$.frame.event.event') END AS kind,
+ row_number() OVER(PARTITION BY t.session ORDER BY t.ordinal,e.seq) AS n
+ FROM tails t CROSS JOIN transcript_events e ON e.session=t.session AND e.epoch=t.epoch AND e.seq>t.previous AND e.seq<=t.applied WHERE t.previous<t.applied),
+ bases AS MATERIALIZED (SELECT DISTINCT session,coalesce((SELECT max(position) FROM service_frames f WHERE f.session=m.session),0) AS base FROM missing m)
+ INSERT INTO service_frames SELECT session,base+n,epoch,seq,0,
+ CASE WHEN kind IN ('context_usage','config_options','error') THEN kind END FROM missing JOIN bases USING(session);")?;
+    Ok(())
+}
+
+pub(super) fn index(
+    tx: &Transaction<'_>,
+    session: &str,
+    worker: &str,
+    seq: u64,
+    now: u64,
+) -> Result<()> {
+    tx.execute("INSERT INTO service_frames
+        SELECT ?1,(SELECT coalesce(max(position),0)+1 FROM service_frames WHERE session=?1),?2,?3,?4,
+        CASE WHEN json_valid(frame) THEN CASE json_extract(frame,'$.frame.event.event')
+          WHEN 'context_usage' THEN 'context_usage' WHEN 'config_options' THEN 'config_options'
+          WHEN 'error' THEN 'error'
+          WHEN 'update' THEN CASE json_extract(frame,'$.frame.event.update.sessionUpdate')
+            WHEN 'available_commands_update' THEN 'available_commands' END END END
+        FROM transcript_events WHERE session=?1 AND epoch=?2 AND seq=?3",
+        (session,worker,seq,now))?;
+    activity::index(tx, session, worker, seq)?;
+    observations::index(tx, session, worker, seq)?;
+    Ok(())
+}
+pub(super) fn advance(
+    tx: &Transaction<'_>,
+    session: &str,
+    worker: &str,
+    e: &transcript::Event,
+    now: u64,
+) -> Result<()> {
+    transcript::Stream::new(session, worker)?.advance(tx, e)?;
+    index(tx, session, worker, e.sequence(), now)
+}
+
+// The Machine cmid may be a digest. Only native turn evidence can name
+// the accepted operation. Never label an assistant or tool frame.
+fn prompt(
+    tx: &Transaction<'_>,
+    session: &str,
+    epoch: &str,
+    seq: u64,
+    frame: &str,
+) -> Result<Option<String>> {
+    if !frame.contains("user_message_chunk") && !frame.contains("\\u") {
+        return Ok(None);
+    }
+    let Ok(raw) = serde_json::from_str::<Value>(frame) else {
+        return Ok(None);
+    };
+    let event = &raw["frame"]["event"];
+    if event["event"] != "update" || event["update"]["sessionUpdate"] != "user_message_chunk" {
+        return Ok(None);
+    }
+    if let Some(id) = event["cmid"].as_str().filter(|id| id.starts_with("steer:")) {
+        return Ok(tx.query_row("SELECT operation FROM service_steers WHERE session=? AND worker=? AND effect=? AND state!='waiting'",(session,epoch,id),|r|r.get(0)).optional()?);
+    }
+    let op:Option<String>=tx.query_row("SELECT o.id FROM service_begin b JOIN service_ops o ON o.session=b.session AND o.attempt=b.attempt
+ LEFT JOIN service_end e ON e.session=b.session AND e.worker=b.worker AND e.attempt=b.attempt
+ WHERE b.session=?1 AND b.worker=?2 AND b.position<=?3 AND (e.position IS NULL OR e.position>=?3) AND (?4 IS NULL OR b.attempt=?4)
+ ORDER BY b.position DESC LIMIT 1",(session,epoch,seq,event["cmid"].as_str()),|r|r.get(0)).optional()?;
+    Ok(op.and_then(|id| id.strip_prefix("command:").map(str::to_owned)))
+}
+
+// The worker cannot author the service's interactive notice metadata.
+// An agent chooses how deep its values are, so a stored event can be beyond
+// this reader. Its text could then still hold such metadata: show a notice in
+// its place, and keep every other event readable.
+fn worker_frame(session: &str, raw: String) -> Result<String> {
+    if !raw.contains("widget") && !raw.contains(r"\u") {
+        return Ok(raw);
+    }
+    let Ok(mut value) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(json!({"type":"runtime","frame":{"type":"worker_event","session_id":session,
+            "event":{"event":"update","update":{"sessionUpdate":"notice","title":"This event cannot be shown","severity":"warning"}}}})
+        .to_string());
+    };
+    if let Some(meta) = value
+        .pointer_mut("/frame/event/update/_cowboy")
+        .and_then(Value::as_object_mut)
+        && meta.remove("widget").is_some()
+    {
+        return Ok(value.to_string());
+    }
+    Ok(raw)
+}
+
+pub(super) fn transcript_page(
+    tx: &Transaction<'_>,
+    q: &TranscriptAsk,
+    answers: bool,
+) -> Result<Transcript> {
+    let last: u64 = tx.query_row(
+        "SELECT coalesce(max(position),0) FROM service_frames WHERE session=?",
+        [&q.session],
+        |r| r.get(0),
+    )?;
+    let backwards = q.after.is_none();
+    let order = if backwards { "DESC" } else { "ASC" };
+    let mut stmt = tx.prepare(&format!(
+        "SELECT f.position,f.epoch,f.seq,e.frame,f.kind='presentation' FROM service_frames f
+ LEFT JOIN transcript_events e USING(session,epoch,seq)
+ WHERE f.session=? AND f.position>? AND f.position<? ORDER BY f.position {order} LIMIT ?"
+    ))?;
+    let mut rows = stmt.query((
+        &q.session,
+        q.after.unwrap_or(0),
+        q.before.unwrap_or(last + 1),
+        q.limit.unwrap_or(128),
+    ))?;
+    let mut events = Vec::new();
+    let mut bytes = 128;
+    while let Some(r) = rows.next()? {
+        // Service cards have their own GUI position but no worker event.
+        // Never infer card authority from the bytes of a worker frame.
+        let position: u64 = r.get(0)?;
+        let (frame, card) = if r.get::<_, Option<bool>>(4)? == Some(true) {
+            if let Some(id) = r.get_ref(1)?.as_str()?.strip_prefix("widget:") {
+                (
+                    super::widgets::frame(tx, &q.session, id, position, r.get(2)?)?,
+                    None,
+                )
+            } else {
+                let meta: Option<String> = tx
+                    .query_row(
+                        "SELECT metadata FROM presented_files f JOIN message_pins USING(session,id)
+                 WHERE f.session=? AND f.position=?",
+                        (&q.session, position),
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let card = meta
+                    .map(|m| serde_json::from_str::<PinMeta>(&m))
+                    .transpose()?;
+                let frame=json!({"type":"runtime","frame":{"type":"worker_event","session_id":q.session,"event":{"event":"presentation"}}}).to_string();
+                (frame, card)
+            }
+        } else {
+            (worker_frame(&q.session, r.get(3)?)?, None)
+        };
+        let prompt = prompt(tx, &q.session, r.get_ref(1)?.as_str()?, r.get(2)?, &frame)?;
+        let event = Event {
+            position,
+            card,
+            answer: if answers {
+                form::confirmed(tx, &q.session, r.get_ref(1)?.as_str()?, &frame)?
+            } else {
+                None
+            },
+            prompt,
+            frame,
+        };
+        bytes += serde_json::to_vec(&event)?.len() + 1;
+        // A single legal Machine frame can exceed the normal page budget.
+        if !events.is_empty() && bytes > crate::MAX_RESPONSE {
+            break;
+        }
+        events.push(event);
+    }
+    if backwards {
+        events.reverse();
+    }
+    Ok(Transcript {
+        first: u64::from(last != 0),
+        last,
+        events,
+    })
+}
+
+// Only a hint. Read and authorize the normal tail, including mutable answers
+// and pins. Omit an overlap only after checking its exact bytes on this read.
+fn tail_bytes(
+    tx: &Transaction<'_>,
+    q: &TranscriptAsk,
+    answers: bool,
+    hint: Option<&str>,
+) -> Result<Vec<u8>> {
+    let page = transcript_page(tx, q, answers)?;
+    if q.before.is_none()
+        && q.after.is_none()
+        && let Some((range, digest)) = hint.and_then(|s| s.split_once(':'))
+        && let Some((start, end)) = range.split_once('-')
+        && let (Ok(start), Ok(end)) = (start.parse::<u64>(), end.parse::<u64>())
+        && start > 0
+        && start <= end
+        && end <= page.last
+        && end - start < 128
+        && let Some(first) = page.events.first().map(|e| e.position)
+        && start <= first
+        && first <= end
+    {
+        use sha2::{Digest, Sha256};
+        let take = page.events.partition_point(|e| e.position <= end);
+        // New frames can have pushed the beginning out of the window.
+        let previous;
+        let prefix = if start == first {
+            &page.events[..take]
+        } else {
+            previous = transcript_page(
+                tx,
+                &TranscriptAsk {
+                    session: q.session.clone(),
+                    after: Some(start - 1),
+                    before: None,
+                    limit: Some(end - start + 1),
+                },
+                answers,
+            )?;
+            &previous.events[..]
+        };
+        if prefix.len() as u64 == end - start + 1
+            && format!("{:x}", Sha256::digest(serde_json::to_vec(prefix)?)) == digest
+        {
+            return Ok(serde_json::to_vec(
+                &json!({"first":page.first,"last":page.last,
+                "reuse":take,"events":&page.events[take..]}),
+            )?);
+        }
+    }
+    Ok(serde_json::to_vec(&page)?)
+}
+
+fn within_page_limit(bytes: usize) -> bool {
+    bytes <= 1 << 27
+}
+
+#[test]
+fn page_limit_matches_the_decoder() {
+    assert!(within_page_limit(1 << 27));
+    assert!(!within_page_limit((1 << 27) + 1));
+}
+
+pub(super) fn refused(status: StatusCode, reason: &str) -> Reply {
+    (status, Json(json!({"reason":reason}))).into_response()
+}
+pub(super) fn person(identity: Option<Extension<Caller>>) -> bool {
+    matches!(identity,Some(Extension(Caller::Person{subject})) if !subject.trim().is_empty() && subject.len()<=512)
+}
+
+impl Joined {
+    pub(super) fn changed(&self, session: &str) {
+        self.notices.send(session.to_owned());
+    }
+
+    async fn transcript(
+        self,
+        identity: Option<Extension<Caller>>,
+        slot: Option<Extension<Arc<tokio::sync::OwnedSemaphorePermit>>>,
+        headers: axum::http::HeaderMap,
+        body: Bytes,
+    ) -> Reply {
+        if !person(identity.clone()) {
+            return refused(StatusCode::FORBIDDEN, "person required");
+        }
+        let Ok(q) = serde_json::from_slice::<TranscriptAsk>(&body) else {
+            return refused(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid transcript request",
+            );
+        };
+        if q.before.is_some() && q.after.is_some() {
+            return refused(StatusCode::UNPROCESSABLE_ENTITY, "choose before or after");
+        }
+        let answers = self.offers.answer_history && crate::http::reads(&headers, "answers");
+        let bounded = self.link_owner.is_some();
+        let result = tokio::task::spawn_blocking(timings::carry_call(move || {
+            let _slot = slot;
+            self.check_read(identity.as_deref(), &q.session)?;
+            let hint = headers.get("matrix-tail").and_then(|v| v.to_str().ok());
+            self.read_open(&q.session, |tx| tail_bytes(tx, &q, answers, hint))
+        }))
+        .await;
+        match result {
+            Ok(Ok(bytes)) if !bounded || within_page_limit(bytes.len()) => (
+                [
+                    (header::CONTENT_TYPE, "application/json"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                bytes,
+            )
+                .into_response(),
+            _ => refused(StatusCode::CONFLICT, "session transcript unavailable"),
+        }
+    }
+
+    /// Whether this person may read the session. Every read asks, also each
+    /// later part of a longer one.
+    pub(super) fn check_read(&self, identity: Option<&Caller>, session: &str) -> Result<()> {
+        if self.link_owner.is_none() {
+            return Ok(());
+        }
+        let Some(Caller::Person { subject }) = identity else {
+            anyhow::bail!("person required")
+        };
+        // A copy that this person may read still shows the beginning
+        // of its deleted source. Without one nobody asks for it.
+        let named = self.db.read_with(|tx| purge::shown_by(tx, session))?;
+        ensure!(
+            named.iter().any(|s| self.transfer(subject, s).is_ok()),
+            "session unavailable"
+        );
+        Ok(())
+    }
+
+    /// A read of a session that is here and belongs to this service.
+    pub(super) fn read_open<T>(
+        &self,
+        session: &str,
+        read: impl FnOnce(&Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        self.db.read_with(|tx| {
+            if let Some(reg) = Self::registration_in(tx, session)? {
+                ensure!(
+                    self.selected.is_none() || self.member(&reg).is_some(),
+                    "wrong account"
+                );
+            } else {
+                // What a copy still shows of its deleted source.
+                purge::archive(tx, session)?.context("unknown session")?;
+            }
+            read(tx)
+        })
+    }
+
+    fn watch(
+        &self,
+        identity: Option<Extension<Caller>>,
+        stop: Option<Extension<watch::Receiver<bool>>>,
+        headers: &axum::http::HeaderMap,
+        body: Bytes,
+    ) -> Reply {
+        if !person(identity) {
+            return refused(StatusCode::FORBIDDEN, "person required");
+        }
+        if !body.is_empty()
+            && !matches!(serde_json::from_slice::<Value>(&body),Ok(Value::Object(o)) if o.is_empty())
+        {
+            return refused(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "expected empty watch request",
+            );
+        }
+        let rx = self.notices.subscribe();
+        let mut ticks = time::interval(Duration::from_secs(10));
+        ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        let beats = crate::http::reads(headers, "beat");
+        let orders = crate::http::reads(headers, "order");
+        let lines = stream::unfold((rx, ticks), move |(mut rx, mut ticks)| async move {
+            // A heartbeat never means "reload". End on lag so reconnect
+            // forces a full list read instead of hiding missed updates.
+            // A page that knows the word can tell it from a change of the list.
+            let (session, order, beat) = tokio::select! {
+                biased;
+                _ = ticks.tick() => (None, None, beats.then_some(true)),
+                // Without a name something beside the sessions changed.
+                change = rx.recv() => {
+                    let (session, order) = change.ok()?;
+                    (Some(session).filter(|s| !s.is_empty()), Some(order), None)
+                }
+            };
+            let library = (session.as_deref() == Some("library")).then_some(true);
+            let session = session.filter(|_| library.is_none());
+            let line = serde_json::to_string(&Notice {
+                order: order.filter(|_| orders && session.is_some()),
+                session,
+                library,
+                beat,
+            })
+            .map(|s| s + "\n");
+            Some((line, (rx, ticks)))
+        });
+        (
+            [
+                (header::CONTENT_TYPE, "application/x-ndjson"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            Body::from_stream(lines.take_until(async move {
+                if let Some(Extension(mut stop)) = stop {
+                    let _ = stop.wait_for(|done| *done).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            })),
+        )
+            .into_response()
+    }
+
+    pub(crate) fn read_routes(self) -> Router {
+        let s = self.clone();
+        let (search, grow) = (self.clone(), self.clone());
+        Router::new()
+            .route(
+                "/v1/transcript/search",
+                post(move |id, slot, body| search.search(id, slot, body)),
+            )
+            .route(
+                "/v1/transcript/follow",
+                post(move |id, stop, headers, body| grow.grow(id, stop, headers, body)),
+            )
+            .route(
+                "/v1/transcript",
+                post(move |id, slot, headers, body| s.transcript(id, slot, headers, body)),
+            )
+            .route(
+                "/v1/watch",
+                post(
+                    move |id, stop, headers: axum::http::HeaderMap, body| async move {
+                        self.watch(id, stop, &headers, body)
+                    },
+                ),
+            )
+    }
+}
+
+// Follow can leave a batch early. A redundant wake costs only a read.
+pub(super) struct Changed<'a>(pub &'a Joined, pub &'a str);
+impl Drop for Changed<'_> {
+    fn drop(&mut self) {
+        self.0.changed(self.1);
+    }
+}

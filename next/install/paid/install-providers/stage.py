@@ -8,7 +8,7 @@ from pathlib import Path
 
 def stage():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('provider', choices=['codex-deepseek','deepseek-harness','matrix-pi-openai'])
+    p.add_argument('provider', choices=['codex-deepseek','deepseek-harness','claude-deepseek','matrix-pi-openai'])
     p.add_argument('scope')
     for arg in ('previous','source','share','content','out','signer','candidate'):
         p.add_argument(arg, type=Path)

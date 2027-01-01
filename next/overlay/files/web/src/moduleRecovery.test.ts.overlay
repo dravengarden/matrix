@@ -110,7 +110,8 @@ test("a loaded recovery document drops its marker and keeps the rest of the URL"
 
 test("mobile settles the recovery marker only after its surface module loaded", async () => {
   const entry = await readFile(new URL("./main.tsx", import.meta.url), "utf8");
-  const mobile = entry.slice(entry.indexOf("const MobileApp = lazy("), entry.indexOf("function Root()"));
+  const mobile = entry.slice(entry.indexOf("function loadMobile("), entry.indexOf("function Root()"));
+  assertEquals(mobile.includes('import("./mobile/MobileApp")'), true);
   assertEquals(
     mobile.indexOf("settledBundleRecoveryUrl(") > mobile.indexOf('import("./mobile/MobileApp")'),
     true,
