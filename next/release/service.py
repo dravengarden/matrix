@@ -10,6 +10,7 @@
 
   service.py on NAME=VALUE...             settings that were not there, for the program that runs; `back` takes them out again
   service.py off NAME...                  the same out again, at once
+  service.py workers                      check the running worker registrations against all account placements
   service.py back                         return any later page first, then the service
 
 `page.py back` is the way back for this too. Pack, unrelated settings, Machine and workers stay.
@@ -223,6 +224,8 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False):
     previous = page.released()
     if current() != old or previous["commit"] != made["base"]:
         no("something else was released since this was built; if that is the release under it: service.py repack " + label)
+    initial = live_config()
+    page.worker_proof(initial, changed(initial, values or {})[0])
     if remote(f"test -d {HOME}/releases/{label}")[0]:
         run("rsync", "-r", f"{out}/pack/", f"ovh:{pack}/")
         print(asked(f"sudo nice -n 15 ionice -c3 python3 {pack}/release.py stage {pack} --apply"))
@@ -241,14 +244,18 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False):
     were = changed(live_config(), values or {})[1]
     for path, was in were.items():
         step(f"{path}: {was} -> {values[path]}")
-    put(wanted(), f"service.to-{label}.json")
+    candidate = wanted()
+    proof = page.worker_proof(live_config(), candidate)
+    put(candidate, f"service.to-{label}.json")
     before = page.counts()
-    print(asked(f"sudo python3 -IB {KIT}/rehearse.py {label} {old} /etc/matrix-next/service.to-{label}.json /etc/matrix-next/service.json"))
+    print(asked(f"sudo python3 -IB {KIT}/rehearse.py {label} {old} /etc/matrix-next/service.to-{label}.json /etc/matrix-next/service.json", proof))
     step("rehearsed forward and back" if rolling else "rehearsed forward and back, waiting for a moment without a running turn")
 
     def switch():
-        put(wanted(), f"service.to-{label}.json")
-        code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/switch.sh {old} {label}" + (" --rolling" if rolling else f" --unit={unit}" if unit else ""))
+        candidate = wanted()
+        proof = page.worker_proof(live_config(), candidate)
+        put(candidate, f"service.to-{label}.json")
+        code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/switch.sh {old} {label}" + (" --rolling" if rolling else f" --unit={unit}" if unit else ""), proof)
         print(text)
         return code
     if rolling:
@@ -276,6 +283,7 @@ def back(state):
     old, new = state["old"], state["new"]
     if current() != new:
         no(f"{new} is not the release that runs")
+    page.worker_proof(live_config())
     target = state.get("page")
     if not target and page.released().get("kind") == "page":
         target = json.loads(asked(f"sudo cat /etc/matrix-next/service.of-{old}.json"))["page"]
@@ -290,8 +298,10 @@ def back(state):
         no("the service before does not start with the page that is live: page.py back first")
     # Files of sessions that are already deleted are still removed only with this setting on.
     config = closed(config, sorted(set(state.get("added", [])) - {"delete_permanently"}))
-    put(changed(config, state.get("values", {}))[0], f"service.of-{old}.json")
-    code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/back.sh {old} {new} --busy")
+    candidate = changed(config, state.get("values", {}))[0]
+    proof = page.worker_proof(live_config(), candidate)
+    put(candidate, f"service.of-{old}.json")
+    code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/back.sh {old} {new} --busy", proof)
     print(text)
     if code:
         no(f"back.sh ended with {code}; 9 means an upload is near, repeat in three minutes")
@@ -303,10 +313,13 @@ def back(state):
 def setting(name, change, minutes, busy=False):
     """One changed service.json for the program that runs. The host refuses it when the file changed meanwhile."""
     was = asked("sudo sha256sum /etc/matrix-next/service.json").split()[0]
-    put(change(live_config()), f"service.set-{name}.json")
+    current = live_config()
+    candidate = change(current)
+    page.worker_proof(current, candidate)
+    put(candidate, f"service.set-{name}.json")
 
     def switch():
-        code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/setting.sh {name} {was}" + " --busy" * busy)
+        code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/setting.sh {name} {was}" + " --busy" * busy, page.worker_proof(current, candidate))
         print(text)
         return code
     if not busy:
@@ -385,6 +398,7 @@ if __name__ == "__main__":
     more.add_argument("--full", action="store_true")
     does.add_parser("repack").add_argument("id")
     does.add_parser("back")
+    does.add_parser("workers", help="verify workers and print fresh observations for the host kit")
     on = does.add_parser("on")
     on.add_argument("--wait", type=int, default=15, help="minutes")
     on.add_argument("values", nargs="+", metavar="NAME=VALUE")
@@ -397,7 +411,9 @@ if __name__ == "__main__":
     two.add_argument("--rolling", action="store_true", help="only after independent acceptance and coordinator approval")
     two.add_argument("--unit", choices=["matrix-next-upload.service"], help="this unit differs from the one that runs, and you have read the difference")
     a = parser.parse_args()
-    if a.do == "build":
+    if a.do == "workers":
+        print(page.worker_proof(live_config()), end="")
+    elif a.do == "build":
         build(a.rev, a.read, a.base, a.full, a.thin, a.upload, a.plain)
     elif a.do == "back":
         with page.locked("back to the service before"):

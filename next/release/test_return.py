@@ -55,6 +55,7 @@ unit_state() { echo inactive; }
 page_pending() { return 1; }
 window() { :; }
 quiet() { :; }
+check_workers() { :; }
 warn_places() { :; }
 check_config() { :; }
 health() { [ ! -e "$H/down" ]; }

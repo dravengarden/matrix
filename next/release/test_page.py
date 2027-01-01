@@ -14,6 +14,9 @@ import service
 
 
 class Test(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(page, "worker_proof", return_value="fixture"))
+
     def test_page_reader_across_service_move(self):
         for crate in ("service", "service-core"):
             path = f"next/crates/{crate}/src/host/page.rs"
@@ -49,7 +52,7 @@ class Test(unittest.TestCase):
         with patch.multiple(page, live_page=lambda: host["page"], alone=change, remember=Mock()), patch.multiple(
                 service, current=lambda: "new", manifest=lambda label: {"service": "/" + label},
                 live_config=lambda: host.copy(), put=lambda cfg, name: events.append(cfg["page"]),
-                remote=lambda command: (1, "") if "test -e" in command else (0, "BACK")):
+                remote=lambda command, stdin=None: (1, "") if "test -e" in command else (0, "BACK")):
             service.back(state)
         self.assertEqual(events, ["page", state["page"]])
 

@@ -70,6 +70,8 @@ def prepare_signin(settings, work, unit):
 def main(new, old, *configurations):
     from snapshot import latest
     from check_places import check
+    from worker_guard import verify
+    verify(json.loads(sys.stdin.readline()), *(json.loads(Path(name).read_text()) for name in configurations))
     check(json.loads(Path(configurations[0]).read_text()), Path("/etc/matrix-next/approved-provider-machines.json"))
     os.umask(0o077)
     unit = f"matrix-next-rehearsal-{os.getpid()}"

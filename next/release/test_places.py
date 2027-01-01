@@ -1,5 +1,6 @@
 """Run the release preflight without a host, a service, or an account."""
 import json
+import time
 from pathlib import Path
 import subprocess
 import tempfile
@@ -12,7 +13,15 @@ class Places(unittest.TestCase):
     def preflight(self, config, expected, approved=True):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / "candidate").write_text(json.dumps(config))
+            doc = json.loads(json.dumps(config))
+            for row in [doc.setdefault("account", {}), *doc.get("accounts", {}).values()]:
+                row.setdefault("place", {"machine": "first"})
+                row["generation"] = "worker-test"
+            slot = {"worker-test": "/nix/store/" + "a"*32 + "-worker/bin/matrix-acp-worker"}
+            proof = dict(observed=time.time(), machines=dict.fromkeys(["first", "second", "other"],
+                         dict(approved=slot, running=slot, candidate=slot)))
+            for name in ("service.json", "candidate"):
+                (root / name).write_text(json.dumps(doc))
             if approved:
                 (root / "approved-provider-machines.json").write_text('["first", "second"]')
             result = subprocess.run(["bash", "-c", """
@@ -21,7 +30,7 @@ class Places(unittest.TestCase):
                 cmp() { return 0; }
                 systemd-run() { echo checked; }
                 preflight new "$2/candidate"
-            """, "fixture", KIT, root], text=True, capture_output=True)
+            """, "fixture", KIT, root], text=True, input=json.dumps(proof), capture_output=True)
             self.assertEqual(result.returncode, 0 if expected else 2, result)
             self.assertEqual("checked" in result.stdout, expected)
             if not expected:

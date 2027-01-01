@@ -1,7 +1,8 @@
 from pathlib import Path
 import unittest
 
-from worker_pair import Bundle, edit, choose, settings
+from machine_switch import Evidence
+from worker_pair import select, Bundle, edit, choose, settings
 
 
 class Pair(unittest.TestCase):
@@ -28,6 +29,23 @@ class Pair(unittest.TestCase):
         with self.assertRaises(ValueError):
             choose(pair, "third", "worker-old")
 
+
+    def test_selection_checks_the_program_even_without_workers(self):
+        pair = (self.old, self.new)
+        slots = tuple((item.generation, str(item.executable)) for item in pair)
+        stale = (slots[0], (self.new.generation, "/other"))
+        seen = []
+        def change(_, old, new):
+            seen.append((old, new))
+            return new
+        for a, b in (pair, pair[::-1]):
+            def choose_slot(mapping):
+                proof = Evidence("m", "configuration", "barrier", "link", (), (a.generation,), mapping, mapping)
+                select(pair, a.generation, b.generation, proof, change)
+            with self.assertRaisesRegex(ValueError, "executable"):
+                choose_slot(stale)
+            choose_slot(slots)
+        self.assertEqual(seen, [("worker-old", "worker-new"), ("worker-new", "worker-old")])
 
     def test_account_scope(self):
         def account(machine):
