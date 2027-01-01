@@ -6,13 +6,13 @@ const LEFT_OUT: &str = "The owner left this out of the new Matrix.";
 const DEPLOYED: &str = "This is part of the deployed configuration here; a release changes it.";
 const COMPONENTS: &str =
     "The release brings every component here; the owner left out updates of single ones.";
-const PLUGINS: &str = "The new Matrix has no registry of plugins for each Machine yet.";
+const PLUGINS: &str = "This belongs to updates of single components, which the owner left out. plugins.installations shows what a Machine has.";
 const RESETS: &str = "The new Matrix holds no right to spend a reset of an account.";
 const CACHE: &str = "The new Matrix does not measure the prompt cache of a turn.";
-const ADMISSION: &str = "The new Matrix has no admission profiles or budgets.";
+const ADMISSION: &str =
+    "The old Matrix never switched admission profiles on, so there is nothing to carry over.";
 const TOOLS: &str = "Tools are set for a session here, not in shared profiles.";
-const SIGNALS: &str =
-    "The new Matrix has no daily signal digest. Use diagnostics.ui_anomalies and diagnostics.logs.";
+const SIGNALS: &str = "The daily digest keeps no state of a finding here. Read diagnostics.signal_digest again after a fix.";
 const REVERT: &str = "A session keeps no earlier values here. Use sessions.configure.";
 const LINEAGE: &str =
     "Read the earlier session of sessions.lineage itself; there is no clamped copy of it here.";
@@ -31,8 +31,13 @@ const ABSENT: &[(&str, &str)] = &[
     ("plugins.install", COMPONENTS),
     ("plugins.uninstall", COMPONENTS),
     ("plugins.uninstall_plan", COMPONENTS),
-    ("plugins.", PLUGINS),
-    ("commands.", "They exist only for an Antigravity session whose files are on another Machine, as in the old Matrix, and no such session runs here yet. Use the native shell tool of your agent."),
+    ("plugins.call", "No component here answers calls of a page. Use usage.activity for what it was used for."),
+    ("plugins.operations", PLUGINS),
+    ("plugins.install_operations", PLUGINS),
+    ("plugins.history", PLUGINS),
+    ("plugins.machine_receipt", PLUGINS),
+    ("plugins.recovery_assessment", PLUGINS),
+    ("commands.", "As in the old Matrix they are only for a session whose agent and files are on different Machines. They come with that placement (brain and hands), which is not here yet. Use the native shell tool of your agent."),
     ("tools.capabilities_set", "The switches of this operation belong to parts that the owner left out. tools.capabilities shows what a session has."),
     ("configuration.service_set", DEPLOYED),
     ("machines.maintenance_set", DEPLOYED),
@@ -49,12 +54,9 @@ const ABSENT: &[(&str, &str)] = &[
     ("sessions.cache_metrics", CACHE),
     ("sessions.cache_protection", CACHE),
     ("admission.", ADMISSION),
-    ("tools.resources", TOOLS),
     ("tools.resource_revision", TOOLS),
     ("tools.profile_adopt", TOOLS),
     ("tools.profile_narrow", TOOLS),
-    ("diagnostics.perf", "The timings of the new page stand in diagnostics.metrics."),
-    ("diagnostics.signal_digest", SIGNALS),
     ("diagnostics.signal_triage", SIGNALS),
     ("sessions.config_revert", REVERT),
     ("sessions.config_revert_restore", REVERT),

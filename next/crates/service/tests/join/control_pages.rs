@@ -78,6 +78,31 @@ async fn diagnostics_show_codes_and_states_and_no_text() -> Result<()> {
     assert_eq!(overview["anomaly_rollups"][0]["count"], 2, "{overview}");
     assert_eq!(overview["coverage_status"], "incomplete");
 
+    // All three are of today, and a digest is of a finished day.
+    let today = now / 86_400_000;
+    let digest = r.page("diagnostics.signal_digest", json!({})).await?;
+    assert_eq!(digest["day"], today - 1, "{digest}");
+    assert_eq!(digest["coverage_complete"], false);
+    let early = json!({"query":{"day":today}});
+    let early = r.page("diagnostics.signal_digest", early).await?;
+    assert_eq!(early["status"], "no_digest", "{early}");
+    let past = |index: u64, code: &str| {
+        json!({"index":index,"ts_ms":(today - 1) * 86_400_000 + 1000 * index,
+            "code":code.replace('.', "_dot_"),"level":"error"})
+    };
+    let batch = json!({"digest":"b".repeat(64),"surface":"desktop","build":"v1","items":[
+        past(0, "network.http_failed"),past(1, "delivery.anomaly.timeout"),past(2, "delivery.anomaly.timeout")]});
+    let (status, text) = r.browser("/v1/settings/ui-history", Some(batch)).await?;
+    ensure!(status == 204, "{status} {text}");
+    let query = json!({"query":{"day":today - 1,"limit":1}});
+    let digest = r.page("diagnostics.signal_digest", query).await?;
+    assert_eq!(digest["finding_count"], 2, "{digest}");
+    assert_eq!(digest["findings"][0]["count"], 2, "{digest}");
+    assert_eq!(digest["next_offset"], 1);
+    let perf = json!({"query":{"kind":"catalog"}});
+    let perf = r.page("diagnostics.perf", perf).await?;
+    assert_eq!(perf["coverage"]["available"], false, "{perf}");
+
     let metrics = r.page("diagnostics.metrics", json!({})).await?;
     assert_eq!(metrics["sessions_live"], 2, "{metrics}");
     assert_eq!(metrics["machines_online"], 1);
@@ -123,6 +148,11 @@ async fn diagnostics_show_codes_and_states_and_no_text() -> Result<()> {
         ),
         ("diagnostics.ui_anomalies", json!({"query":{"text":"x"}})),
         ("diagnostics.logs", json!({"query":{"limit":0}})),
+        ("diagnostics.perf", json!({"query":{"kind":"top"}})),
+        (
+            "diagnostics.signal_digest",
+            json!({"query":{"day":"today"}}),
+        ),
         ("evals.metric", json!({"query":{"metric":"other"}})),
     ] {
         assert_eq!(

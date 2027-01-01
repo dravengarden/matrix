@@ -59,6 +59,20 @@ pub(super) const READS: &[(Operation, Read)] = &[
         ),
         |door, input| Box::pin(async move { anomalies(&door, &input).await }),
     ),
+    (
+        page::read(
+            "diagnostics.signal_digest",
+            "{query?:{day?:integer,offset?:integer,limit?:integer}}; operator-only daily counts of the faults that the page reported. day is UTC epoch day, default latest completed day; only the last 6 finished days are kept, no baseline and no triage. Missing coverage is not health. limit 1..50, repeat day with next_offset",
+        ),
+        |door, input| Box::pin(async move { digest(&door, &input).await }),
+    ),
+    (
+        page::read(
+            "diagnostics.perf",
+            "{query:{kind:'catalog'}}; the timings of this service go to the trace collector of its host and are not kept here, so the catalog is empty and says so. No other kind can be answered",
+        ),
+        |door, input| Box::pin(async move { perf(&door, &input) }),
+    ),
 ];
 
 /// A start that did not happen, a worker nobody knows of, or held input. The
@@ -343,6 +357,74 @@ async fn anomalies(door: &Door, input: &Value) -> Result<Value, Error> {
     answer["next_cursor"] = json!((left > 0).then(|| format!("{to}.{}", skip + most)));
     answer["items"] = rows.into_iter().skip(skip).take(most).collect();
     Ok(answer)
+}
+
+/// One finished UTC day of the faults, by code. The old digest had more
+/// sources, so this one never calls a day complete.
+async fn digest(door: &Door, input: &Value) -> Result<Value, Error> {
+    const DAY_MS: u64 = DAY * 60_000;
+    let q = query(input, &["day", "offset", "limit"])?;
+    let number = |key: &str, usual: u64| match q.get(key) {
+        None => Ok(usual),
+        Some(n) => n
+            .as_u64()
+            .ok_or_else(|| argument(format!("{key} must be a whole number"))),
+    };
+    let today = page::now() / DAY_MS;
+    let day = number("day", today.saturating_sub(1))?;
+    let offset = usize::try_from(number("offset", 0)?).unwrap_or(usize::MAX);
+    let most = limit(&q, 40, 50)?;
+    if day >= today || day + 6 < today {
+        return Ok(
+            json!({"schema":"matrix.signal-digest/v1","status":"no_digest",
+            "coverage_complete":false,"findings":[]}),
+        );
+    }
+    let time = page::Span {
+        from: day * DAY_MS,
+        to: (day + 1) * DAY_MS - 1,
+        window: Value::Null,
+    };
+    let (rows, coverage) = faults(door, &time).await?;
+    let mut counts = BTreeMap::<&str, (u64, &Value, &Value)>::new();
+    for row in &rows {
+        // The newest comes first.
+        let entry = counts
+            .entry(row["code"].as_str().unwrap_or_default())
+            .or_insert((0, &row["ts_ms"], &row["level"]));
+        entry.0 += 1;
+    }
+    let total = counts.len();
+    let mut findings: Vec<_> = counts
+        .into_iter()
+        .map(|(code, (count, latest, level))| {
+            json!({"key":format!("ui:{code}"),"source":"ui","code":code,"count":count,
+                "level":level,"latest_ms":latest})
+        })
+        .collect();
+    findings.sort_by_key(|f| std::cmp::Reverse(f["count"].as_u64()));
+    let end = offset.saturating_add(most);
+    Ok(
+        json!({"schema":"matrix.signal-digest/v1","day":day,"from_ms":time.from,
+        "to_ms":time.to + 1,"status":"incomplete_evidence","coverage_complete":false,
+        "coverage":[{"source":"ui","complete":false,"traffic":rows.len(),
+            "truncated":coverage["truncated"],"issues":coverage["issues"]}],
+        "finding_count":total,"next_offset":(end < total).then_some(end),
+        "findings":findings.into_iter().skip(offset).take(most).collect::<Vec<_>>()}),
+    )
+}
+
+fn perf(door: &Door, input: &Value) -> Result<Value, Error> {
+    const WHERE: &str = "The timings of this service go to the trace collector of its host; the service keeps none and cannot read them.";
+    page::owner(door)?;
+    let q = query(input, &["kind"])?;
+    if q["kind"] != "catalog" {
+        return Err(argument(format!("kind must be catalog. {WHERE}")));
+    }
+    Ok(
+        json!({"kind":"catalog","metrics":[],"coverage":{"complete":false,"available":false,
+        "issues":[WHERE]}}),
+    )
 }
 
 async fn overview(door: &Door, input: &Value) -> Result<Value, Error> {

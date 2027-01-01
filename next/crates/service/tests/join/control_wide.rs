@@ -18,6 +18,7 @@ const FLAGS: &[&str] = &[
     "settings_capacity",
     "settings_machines",
     "settings_maintenance",
+    "settings_upgrades",
     "settings_usage",
     "settings_quota",
     "queue_control",
@@ -85,6 +86,8 @@ async fn the_other_reads_answer_from_what_the_page_shows() -> Result<()> {
     assert_eq!(sol["retired"], true);
     for name in [
         "tools.defaults",
+        "tools.resources",
+        "plugins.catalog",
         "folders.list",
         "machines.maintenance",
         "projects.policies",
@@ -98,6 +101,7 @@ async fn the_other_reads_answer_from_what_the_page_shows() -> Result<()> {
     for name in [
         "machines.health",
         "machines.durable_state",
+        "plugins.installations",
         "projects.placements",
     ] {
         r.seen(name, json!({"machine":machine})).await?;
@@ -138,6 +142,7 @@ async fn the_other_reads_answer_from_what_the_page_shows() -> Result<()> {
     for (name, input) in [
         ("sessions.lineage", json!({"session_id":"n-x"})),
         ("machines.health", json!({"machine":"none"})),
+        ("plugins.installations", json!({"machine":"none"})),
         ("folders.defaults", json!({"folder":"none"})),
         ("documents.history", json!({"id":"none"})),
         ("agents.get", json!({"id":"none"})),

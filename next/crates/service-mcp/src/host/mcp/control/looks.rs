@@ -75,6 +75,21 @@ pub(super) const READS: &[(Operation, Read)] = &[
         "{session_id:string}; access mode and the switches of the old Matrix that exist here",
         capabilities
     ),
+    looks!(
+        "tools.resources",
+        "{}; the Skills and MCP servers shared between agents, and which agent has them. There are none of these here",
+        resources
+    ),
+    looks!(
+        "plugins.installations",
+        "{machine:string}; the components that the Machine last reported",
+        installations
+    ),
+    looks!(
+        "plugins.catalog",
+        "{}; the component release of this service and every component that a Machine reported, with its Machines. Packages and provider sign-ins are not listed here",
+        components
+    ),
     looks!("folders.list", "{}", folders),
     looks!("folders.defaults", "{folder:string}", folder),
     looks!(
@@ -441,6 +456,63 @@ async fn placements(door: &Door, input: &Value) -> Result<Value, Error> {
         return Err("not_found".into());
     }
     Ok(json!({"placements":rows}))
+}
+
+async fn resources(door: &Door, input: &Value) -> Result<Value, Error> {
+    only_keys(input, &[])?;
+    let caller = &door.binding.launch.session_id;
+    let agents = door.root.own_agents(caller).map_err(|_| "unavailable")?;
+    let bindings: serde_json::Map<_, _> = agents
+        .iter()
+        .filter_map(|agent| {
+            let id = agent["id"].as_str()?.to_owned();
+            Some((id, json!({"revision":agent["revision"],"resources":[]})))
+        })
+        .collect();
+    Ok(json!({"resources":[],"bindings":bindings}))
+}
+
+async fn installations(door: &Door, input: &Value) -> Result<Value, Error> {
+    only_keys(input, &["machine"])?;
+    let machine = text(input, "machine")?;
+    let peers = door.peers.upgrade().ok_or("unavailable")?;
+    match peers.components().remove(machine) {
+        None => Err("not_found".into()),
+        // It never connected since the service started.
+        Some(None) => Err("unavailable".into()),
+        Some(Some(rows)) => Ok(json!(rows)),
+    }
+}
+
+async fn components(door: &Door, input: &Value) -> Result<Value, Error> {
+    only_keys(input, &[])?;
+    let peers = door.peers.upgrade().ok_or("unavailable")?;
+    let about = page::get(door, "/v1/settings/upgrades").await?;
+    let about = about["about"].as_str().unwrap_or_default();
+    let (version, digest) = about.split_once(' ').ok_or("unavailable")?;
+    let mut plugins = std::collections::BTreeMap::new();
+    let mut silent = Vec::new();
+    for (machine, rows) in peers.components() {
+        let Some(rows) = rows else {
+            silent.push(machine);
+            continue;
+        };
+        for row in rows {
+            let key = (row.plugin_id.clone(), row.generation_digest.clone());
+            let entry = plugins.entry(key).or_insert_with(|| {
+                json!({"plugin_id":row.plugin_id,"plugin_version":row.plugin_version,
+                    "plugin_kind":row.plugin_kind,"generation_digest":row.generation_digest,
+                    "contract_fingerprint":row.contract_fingerprint,"machines":[]})
+            });
+            if let Some(machines) = entry["machines"].as_array_mut() {
+                machines.push(json!({"machine":machine,"state":row.state}));
+            }
+        }
+    }
+    Ok(
+        json!({"component_release":format!("Service sha256:{digest}"),"service_version":version,
+        "plugins":plugins.into_values().collect::<Vec<_>>(),"machines_without_report":silent}),
+    )
 }
 
 async fn service(door: &Door, input: &Value) -> Result<Value, Error> {
