@@ -352,10 +352,21 @@ fn tail_bytes(
         if prefix.len() as u64 == end - start + 1
             && format!("{:x}", Sha256::digest(serde_json::to_vec(prefix)?)) == digest
         {
-            return Ok(serde_json::to_vec(
-                &json!({"first":page.first,"last":page.last,
-                "reuse":take,"events":&page.events[take..]}),
-            )?);
+            // Even a partial hit becomes the next saved tail. Keep Event's
+            // wire order for the suffix as well as the hashed prefix.
+            #[derive(serde::Serialize)]
+            struct Overlap<'a> {
+                events: &'a [Event],
+                first: u64,
+                last: u64,
+                reuse: usize,
+            }
+            return Ok(serde_json::to_vec(&Overlap {
+                events: &page.events[take..],
+                first: page.first,
+                last: page.last,
+                reuse: take,
+            })?);
         }
     }
     if runs
@@ -419,21 +430,26 @@ fn phone_screen(page: &mut Transcript) -> Option<Vec<u8>> {
 // Keep each packet within the existing 128-event contract. The page checks
 // both packets and their joint continuity before publishing either of them.
 fn screen_bytes(page: &Transcript, events: &[Event]) -> Option<Vec<u8>> {
+    #[derive(serde::Serialize)]
+    struct Screen {
+        screen: [Packet; 2],
+    }
     let packet = |rows: &[Event]| {
         let part = Transcript {
             first: page.first,
             last: page.last,
             events: rows.to_vec(),
         };
-        run_parts(&part, true).or_else(|| serde_json::to_value(part).ok())
+        run_parts(&part, true).unwrap_or(Packet::Plain(part))
     };
-    let body = if events.len() <= 128 {
-        packet(events)?
-    } else {
-        let (older, latest) = events.split_at(events.len() - 128);
-        json!({"screen":[packet(older)?, packet(latest)?]})
-    };
-    serde_json::to_vec(&body).ok()
+    if events.len() <= 128 {
+        return serde_json::to_vec(&packet(events)).ok();
+    }
+    let (older, latest) = events.split_at(events.len() - 128);
+    serde_json::to_vec(&Screen {
+        screen: [packet(older), packet(latest)],
+    })
+    .ok()
 }
 
 fn complete_opening(page: &mut Transcript) -> Option<Vec<u8>> {
@@ -521,7 +537,29 @@ fn worker_prefix(page: &Transcript) -> Option<&str> {
     .then_some(prefix)
 }
 
-fn run_parts(page: &Transcript, screen: bool) -> Option<Value> {
+// Page 36 hashes JSON.stringify(events). Passing an Event through Value
+// sorts its keys and breaks that digest, even when the frame is identical.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Part {
+    Literal(Box<Event>),
+    Run(Value),
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Packet {
+    Plain(Transcript),
+    Packed {
+        first: u64,
+        last: u64,
+        pieces: Vec<Part>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        worker: Option<String>,
+    },
+}
+
+fn run_parts(page: &Transcript, screen: bool) -> Option<Packet> {
     // Never duplicate a large image or tool response to try a text saving.
     if page.events.len() < 2 || page.events.iter().any(|event| event.frame.len() > 4096) {
         return None;
@@ -547,26 +585,24 @@ fn run_parts(page: &Transcript, screen: bool) -> Option<Value> {
                 events = tail;
             }
             if texts.len() > 1 {
-                pieces.push(json!({"position":first.position,"seq":seq,"texts":texts,
-                    "left":shell.left.strip_prefix(prefix)?,"middle":shell.middle,"right":shell.right,"text_first":shell.text_first}));
+                pieces.push(Part::Run(json!({"position":first.position,"seq":seq,"texts":texts,
+                    "left":shell.left.strip_prefix(prefix)?,"middle":shell.middle,"right":shell.right,"text_first":shell.text_first})));
                 saved = true;
                 continue;
             }
         }
-        let mut literal = serde_json::to_value(first).ok()?;
+        let mut literal = Box::new(first.clone());
         if !prefix.is_empty() {
-            literal["frame"] = Value::String(first.frame.strip_prefix(prefix)?.into());
+            literal.frame = first.frame.strip_prefix(prefix)?.into();
         }
-        pieces.push(literal);
+        pieces.push(Part::Literal(literal));
     }
-    if !saved {
-        return None;
-    }
-    let mut reply = json!({"first":page.first,"last":page.last,"pieces":pieces});
-    if !prefix.is_empty() {
-        reply["worker"] = Value::String(prefix.into());
-    }
-    Some(reply)
+    saved.then(|| Packet::Packed {
+        first: page.first,
+        last: page.last,
+        pieces,
+        worker: (!prefix.is_empty()).then(|| prefix.to_owned()),
+    })
 }
 
 fn within_page_limit(bytes: usize) -> bool {

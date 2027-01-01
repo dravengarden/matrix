@@ -1399,3 +1399,56 @@ async fn reply_boundary_phone_takes_thirteen_short_exchanges_in_one_read() -> Re
     assert!(bytes.len() <= 12 * 1024);
     Ok(())
 }
+
+#[tokio::test]
+async fn reply_boundary_packed_tail_matches_service_37() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    history(&s, 1, 3, |i| {
+        if i == 1 {
+            chunk("user_message_chunk", "u", "hello")
+        } else {
+            chunk("agent_message_chunk", "a", &format!("猫 {i}"))
+        }
+    })
+    .await?;
+    let read = async |hint: &str| -> Result<axum::body::Bytes> {
+        let req = HttpRequest::post("/v1/transcript")
+            .header("matrix-reads", "text_runs")
+            .header("matrix-tail", hint)
+            .body(Body::from(json!({"session":"n-0","limit":32}).to_string()))?;
+        let res = s
+            .clone()
+            .read_routes()
+            .layer(Extension(Caller::Person {
+                subject: "reader".into(),
+            }))
+            .oneshot(req)
+            .await?;
+        assert_eq!(res.status(), 200);
+        Ok(to_bytes(res.into_body(), 1 << 20).await?)
+    };
+    let bytes = read("").await?;
+    use sha2::{Digest, Sha256};
+    let full = page(&s, json!({"session":"n-0","limit":32})).await;
+    let events = serde_json::to_string(&full.events)?;
+    // Raw events array from the service 37 route (41ef6fa317), before JSON parsing.
+    let digest = format!("{:x}", Sha256::digest(events.as_bytes()));
+    assert_eq!(
+        digest,
+        "57bd2ac048e3cf09ff80a3ac01990f365db19bb826d48d422a75e0abf4c70fed"
+    );
+    // JSON.stringify preserves the keys in each literal in their wire order.
+    let literal = serde_json::to_string(&full.events[0])?;
+    assert!(std::str::from_utf8(&bytes)?.contains(&format!("\"pieces\":[{literal},")));
+    let packed: Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(packed["pieces"][1]["texts"].as_array().unwrap().len(), 2);
+    let hint = format!("1-3:{digest}");
+    let reused: Value = serde_json::from_slice(&read(&hint).await?)?;
+    assert_eq!(reused["reuse"], 3);
+    add(&s, 4, chunk("agent_message_chunk", "a", "more")).await?;
+    let delta = read(&hint).await?;
+    let next = page(&s, json!({"session":"n-0","limit":32})).await;
+    let appended = serde_json::to_string(&next.events[3..])?;
+    assert!(std::str::from_utf8(&delta)?.contains(&format!("\"events\":{appended}")));
+    Ok(())
+}
