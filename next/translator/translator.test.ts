@@ -346,18 +346,30 @@ test("many versions make room, and nothing is lost, asked twice or left behind",
   const again = await finished((await open(version(0), { path: "kept" })).id);
   assert([...again.states.values()].every(({ status }) => status === "verified"));
   assert.equal(fake.asked.flatMap(({ blocks: some }) => some).length, blocks.length);
-  // What is read now and does not fit is refused. The page keeps the original.
-  assert.equal((await ask("POST", "/v1/translations", sent(version(0).repeat(3)))).code, 429);
-  assert.equal(again.ended, false);
+});
+
+test("what fits later gets 429, and what never fits 413", async () => {
+  const version = (n: number) => `${MARKDOWN}\n\nVersion ${String(n)} ends here.`;
+  const one = weight(version(0));
+  await start(undefined, KEY, one * 4);
+  const read = await finished((await open(version(0), { path: "read" })).id);
+  for (const n of [1, 2]) await ask("DELETE", `/v1/translations/${(await open(version(n))).id}?reader=r`);
+  const large = version(0) + "|".repeat(Math.floor(one * 0.9 / 513));
+  assert.equal((await ask("POST", "/v1/translations", sent(large))).code, 429);
+  assert.equal((await ask("POST", "/v1/translations", sent(version(0).repeat(3)))).code, 413);
+  assert.equal(read.ended, false, "who reads is not disturbed");
 });
 
 test("a new start waits for the answer under way, and an erase for both", async () => {
   fake.pace = 20;
   const text = "An unusual zymurgy block that is on its way. ".repeat(3);
   const other = "Other words. ".repeat(10);
-  await start(undefined, KEY, weight(text) + weight(other) - 1);
+  await start(undefined, KEY, weight(text) * 2);
+  const filler = await open("Left already.", { path: "filler" });
+  await finished(filler.id);
+  await ask("DELETE", `/v1/translations/${filler.id}?reader=r`);
   const { id } = await open(text, { path: "one" });
-  await until("a request", () => fake.asked.length === 1);
+  await until("a request", () => fake.asked.length === 2);
   await ask("DELETE", `/v1/translations/${id}?reader=r`);
   const next = open(other, { library: OTHER });
   await pause(50);

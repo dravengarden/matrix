@@ -3,7 +3,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { TorresError } from "torres";
 import { decodeReaderAgain, decodeReaderDocument, decodeReaderFocus, Refusal } from "../crates/service/preferences/contract.generated.ts";
-import { type Document, Full, type Line, type Times, TIMES } from "./documents.ts";
+import { type Document, Full, Large, type Line, type Times, TIMES } from "./documents.ts";
 import { Sdk } from "./sdk.ts";
 import { destination, type Settings } from "./settings.ts";
 
@@ -44,6 +44,7 @@ const micros = (usd: number): number => Math.max(0, Math.round(usd * 1e6));
 function status(error: unknown): number {
   if (error instanceof Problem) return error.status;
   if (error instanceof Full) return 429;
+  if (error instanceof Large) return 413;
   if (!(error instanceof TorresError)) return 500;
   switch (error.code) {
     case "input": return 422;

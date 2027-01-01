@@ -18,6 +18,16 @@ pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The tables, then each index in a write of its own, so that other work gets the
+/// ledger between. A ledger that has them already does nothing here.
+pub(super) fn prepare(db: &ledger::Journal) -> Result<()> {
+    db.write_with(install)?;
+    for index in super::erase::INDEXES {
+        db.write_with(|tx| Ok(tx.execute_batch(index)?))?;
+    }
+    Ok(())
+}
+
 fn valid(r: &Reader) -> bool {
     matches!(r.default_mode.as_str(), "en" | "bilingual" | "zh")
 }

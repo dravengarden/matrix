@@ -46,8 +46,9 @@ page ── HTTPS ──> service (Rust) ── Unix socket ──> this program
   erasing goes on.
 - **Memory.** The SDK keeps the blocks of each version it was given. At about
   64 MiB, or 16 while nobody reads, it starts anew inside this program. Pages
-  that are open then connect again, as after a restart. Above half of that, one
-  more document is refused and stays in its original.
+  that are open then connect again, as after a restart. A document
+  that does not fit beside those that are read is refused with 429 and can come
+  later. One above 32 MiB, such as a table of 60,000 cells, gets 413.
 - **Cancel.** A reader who leaves withdraws what has not been asked yet. An
   answer under way is paid for, so it is stored.
 - **Restart.** The page connects again and goes on with what is stored. At a

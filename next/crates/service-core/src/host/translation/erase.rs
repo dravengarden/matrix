@@ -37,6 +37,13 @@ pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS reader_sent(
   id INTEGER PRIMARY KEY,person TEXT NOT NULL,library TEXT NOT NULL,place TEXT NOT NULL,
   session TEXT,pin TEXT,erased INTEGER,UNIQUE(person,library,place)) STRICT;";
 
+/// A deletion looks for its rows inside the ledger's write. Older releases look
+/// at tables only, so the way back stays open.
+pub(super) const INDEXES: [&str; 2] = [
+    "CREATE INDEX IF NOT EXISTS reader_sent_session ON reader_sent(session)",
+    "CREATE INDEX IF NOT EXISTS reader_sent_pin ON reader_sent(pin)",
+];
+
 fn has(tx: &Transaction<'_>, table: &str) -> Result<bool> {
     let sql = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)";
     Ok(tx.query_row(sql, [table], |r| r.get(0))?)

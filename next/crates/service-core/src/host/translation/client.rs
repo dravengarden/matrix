@@ -217,7 +217,10 @@ impl Client {
                 Err(self.fault("the translator sends text to another destination", REFUSED))
             }
             Code::NOT_FOUND => Err(self.fault("the translator forgot a document", Code::NOT_FOUND)),
-            Code::REQUEST_TIMEOUT | Code::TOO_MANY_REQUESTS => {
+            // Both are about one document. Translation goes on for the others.
+            Code::TOO_MANY_REQUESTS => Err(Code::TOO_MANY_REQUESTS),
+            Code::PAYLOAD_TOO_LARGE => Err(Code::PAYLOAD_TOO_LARGE),
+            Code::REQUEST_TIMEOUT => {
                 Err(self.fault("the translator is busy", Code::TOO_MANY_REQUESTS))
             }
             code if code.is_client_error() => Err(Code::UNPROCESSABLE_ENTITY),

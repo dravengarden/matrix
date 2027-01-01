@@ -48,6 +48,8 @@ export function weight(source: string): number {
 }
 
 export class Full extends Error {}
+/** It never fits, also when nothing else is open. */
+export class Large extends Error {}
 
 class Document {
   readonly id: string = randomBytes(16).toString("hex");

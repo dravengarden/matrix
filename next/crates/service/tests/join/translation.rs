@@ -351,5 +351,57 @@ async fn the_companion_translates_keeps_and_forgets_a_document() -> Result<()> {
     })
     .await??;
     host.stop().await?;
-    Ok(())
+    way_back(root.path(), &cfg, &settings).await
+}
+
+/// The release before reads this ledger, runs on it, and the new one goes on.
+async fn way_back(root: &Path, cfg: &Path, settings: &Value) -> Result<()> {
+    let old = PathBuf::from(std::env::var_os("ROLLBACK_SERVICE").context("no rollback binary")?);
+    let ledger = || Journal::open(&root.join("ledger"), &root.join("witness"));
+    ledger()?.write_with(|tx| {
+        let indexes =
+            "SELECT count(*) FROM sqlite_schema WHERE type='index' AND name GLOB 'reader_sent_*'";
+        ensure!(tx.query_row(indexes, [], |r| r.get::<_, i64>(0))? == 2);
+        // One note of a document that is still there, beside the finished erase.
+        tx.execute(
+            "INSERT INTO reader_sent(person,library,place,session) VALUES('p','l','here','n-a')",
+            [],
+        )?;
+        Ok(())
+    })?;
+    let mut settings = settings.clone();
+    settings
+        .as_object_mut()
+        .context("no settings")?
+        .remove("settings_translation");
+    let before = root.join("before.json");
+    fs::write(&before, settings.to_string())?;
+
+    let copy = root.join("stopped");
+    fs::create_dir_all(copy.join("ledger"))?;
+    for file in fs::read_dir(root.join("ledger"))? {
+        let file = file?;
+        fs::copy(file.path(), copy.join("ledger").join(file.file_name()))?;
+    }
+    fs::copy(root.join("witness"), copy.join("generation"))?;
+    fs::copy(root.join("witness.lock"), copy.join("generation.lock"))?;
+    fs::copy(&before, copy.join("config"))?;
+    let read = tokio::process::Command::new(&old)
+        .arg("--check-return")
+        .arg(&copy)
+        .output()
+        .await?;
+    ensure!(
+        read.status.success(),
+        "{}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+
+    let host = Process::start_with(&before, &old).await?;
+    let history = json!({"tag":"history","session":"n-a"});
+    assert_eq!(api(&host, &history).await?["items"][0]["text"], "kept");
+    host.stop().await?;
+    let host = begin(cfg).await?;
+    assert!(offered(&host).await?);
+    host.stop().await
 }

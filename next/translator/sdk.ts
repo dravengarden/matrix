@@ -7,7 +7,7 @@ import { type Provider, ProviderError } from "torres/provider";
 import type { Storage } from "torres/storage";
 import { Store } from "torres/store";
 import type { T_ReaderDocument } from "../crates/service/preferences/contract.generated.ts";
-import { Documents, Full, type Times, weight } from "./documents.ts";
+import { Documents, Full, Large, type Times, weight } from "./documents.ts";
 import type { Settings } from "./settings.ts";
 
 const TARGET = "zh-CN";
@@ -116,6 +116,7 @@ export class Sdk {
 
   async open(owner: string, asked: T_ReaderDocument): Promise<unknown> {
     const size = weight(asked.source);
+    if (size > this.#most / 2) throw new Large();
     const version = createHash("sha256")
       .update(JSON.stringify([owner, asked.library, asked.path, asked.lineage, asked.source])).digest("hex");
     for (;;) {

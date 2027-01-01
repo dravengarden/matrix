@@ -338,7 +338,7 @@ async fn every_refusal_there_is_one_the_page_understands() -> Result<()> {
         (403, 409),
         (404, 404),
         (408, 429),
-        (413, 422),
+        (413, 413),
         (429, 429),
         (500, 503),
         (503, 503),
@@ -1039,6 +1039,43 @@ async fn an_erase_ends_the_open_reader_and_nothing_comes_back() -> Result<()> {
     assert_eq!(open_erases(&lab.reading)?, 0);
     let sent = lab.lines().iter().filter(|l| l.starts_with("POST")).count();
     assert_eq!(sent, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_busy_translator_pauses_nobody() -> Result<()> {
+    let lab = lab(|_| status(429)).await?;
+    lab.turn("a", true)?;
+    tokio::time::pause();
+    // The page asks again for as long as it is open.
+    for _ in 0..30 {
+        assert_eq!(lab.open("a").await.status(), 429);
+        tokio::time::sleep(Duration::from_secs(4)).await;
+    }
+    Ok(())
+}
+
+/// Nothing bounds the notes, and a deletion holds the ledger while it looks.
+#[tokio::test]
+async fn a_deletion_finds_its_notes_by_an_index_also_in_an_older_ledger() -> Result<()> {
+    let lab = lab(|_| status(204)).await?;
+    let db = &lab.reading.db;
+    db.write_with(|tx| {
+        let old = "INSERT INTO reader_sent(person,library,place,session,pin)
+            VALUES('p','l','here','n-other','n-pin-9')";
+        Ok(tx.execute(old, [])?)
+    })?;
+    settings::prepare(db)?;
+    settings::prepare(db)?;
+    for column in ["session", "pin"] {
+        let plan = format!(
+            "EXPLAIN QUERY PLAN UPDATE reader_sent SET session=NULL,pin=NULL WHERE {column}='x'"
+        );
+        let plan: String = db.write_with(|tx| Ok(tx.query_row(&plan, [], |r| r.get(3))?))?;
+        assert!(plan.contains(&format!("reader_sent_{column}")), "{plan}");
+    }
+    db.write_with(|tx| erase::forget_pin(tx, "n-pin-9"))?;
+    assert_eq!(open_erases(&lab.reading)?, 1);
     Ok(())
 }
 

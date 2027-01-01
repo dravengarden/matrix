@@ -125,7 +125,7 @@ pub(super) fn routes(
             return Ok(None);
         }
     };
-    db.write_with(settings::install)?;
+    settings::prepare(&db)?;
     let reading = Reading {
         settings,
         service: cfg.service_id.clone(),
