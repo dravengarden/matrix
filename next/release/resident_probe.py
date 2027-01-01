@@ -44,6 +44,24 @@ def check_pin(root, worker):
         raise ValueError("worker pin differs or cannot run")
 
 
+def registrations(process, name, worker, embedded):
+    slots = {}
+    if embedded:
+        # Approved build records are indexed by the immutable wrapped executable.
+        # The Machine registers its command line last, even for a duplicate key.
+        program = str((process / "exe").readlink())
+        slot = embedded.get(program, {})
+        if slot:
+            if not program.startswith("/nix/store/") or len(slot) != 1:
+                raise ValueError("invalid built-in worker record")
+            generation, executable = next(iter(slot.items()))
+            if not os.access(executable, os.X_OK):
+                raise ValueError("missing built-in worker")
+            slots[generation] = executable
+    slots[name] = worker
+    return slots
+
+
 def observe():
     pid, invocation, root = state()
     process = Path("/proc") / pid
@@ -54,9 +72,10 @@ def observe():
     if [machine, name, worker] != [one(config, "NEXT_" + field) for field in ("MACHINE_ID", "GENERATION", "WORKER")]:
         raise ValueError("running worker settings differ from restart settings")
     check_pin(root, worker)
+    slots = registrations(process, name, worker, globals().get("EMBEDDED", {}))
     if state() != (pid, invocation, root):
         raise ValueError("Machine changed during probe")
-    return machine, {name: worker}
+    return machine, slots
 
 
 if __name__ == "__main__":

@@ -9,6 +9,22 @@ from machine_switch import Evidence, Worker, compare
 
 
 class Transfer(unittest.TestCase):
+    def test_repair_empty_machine_and_confirm_replacement(self):
+        wrong = (("other", "/fixture/fallback"),)
+        good = self.before.running_slots
+        slots = dict(running=dict(wrong), approved=dict(good), candidate=dict(good))
+        before = Evidence.from_registration({"fixture": ["old"]}, {"machines": {"fixture": slots}},
+                                            machine="fixture", workers=(), config="config",
+                                            barrier="barrier", link="link")
+        after = replace(before, link="new", running_slots=good)
+        compare(before, after, set())
+        with self.assertRaises(ValueError):
+            compare(before, replace(after, running_slots=wrong), set())
+        with self.assertRaises(ValueError):
+            gate.inventory(replace(before, workers=(self.worker,)), {"old"})
+        with self.assertRaises(ValueError):
+            gate.inventory(replace(before, running_slots=good, candidate_slots=wrong), set())
+
     def setUp(self):
         self.worker = Worker("n-one", "epoch", "old", 123, "unit", 9, ("q",), ("task",), ())
         slots = (("old", "/fixture/worker"),)

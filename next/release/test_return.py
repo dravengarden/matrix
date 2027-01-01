@@ -55,7 +55,7 @@ unit_state() { echo inactive; }
 page_pending() { return 1; }
 window() { :; }
 quiet() { :; }
-check_workers() { :; }
+check_workers() { exit 2; }
 warn_places() { :; }
 check_config() { :; }
 health() { [ ! -e "$H/down" ]; }
@@ -75,6 +75,8 @@ python3() {
             self.assertFalse((root/"down").exists(), result)
             self.assertEqual((root/"service.json").read_text(), "new")
             self.assertIn("read old", result.stdout)
+            if path == "back":
+                self.assertIn("WARNING", result.stderr)
             self.assertEqual(result.returncode, 2 if path=="back" and mode=="refuse" else 3, result)
             if mode=="refuse":
                 self.assertNotIn("install",result.stdout)

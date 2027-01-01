@@ -246,14 +246,22 @@ def alone(target, previous):
     return result
 
 
-def worker_proof(*configs):
+def worker_proof(*configs, override=None, label=None):
     import workers
-    return workers.check(KEEP, *configs)
+    return workers.check(KEEP, *configs, override=override, label=label)
+
+
+def return_proof(*configs):
+    try:
+        return worker_proof(*configs)
+    except (Exception, SystemExit) as error:
+        print("WARNING: worker check failed during return, continuing:", error, file=sys.stderr)
+        return "{}\n"
 
 
 def switch(page, name, busy=False):
     """Name another page in the file that is live now. Every other value stays."""
-    proof = worker_proof()
+    proof = return_proof() if busy else worker_proof()
     was = asked(f"sudo python3 -I - {page} /etc/matrix-next/service.set-{name}.json", """
 import hashlib, json, os, sys
 data = open("/etc/matrix-next/service.json", "rb").read()

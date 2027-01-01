@@ -37,6 +37,16 @@ class Evidence:
     candidate_slots: tuple[tuple[str, str], ...]
     # Service receipts: session, epoch, collection, item, contiguous event number.
     completed: tuple = ()
+    approved: tuple[tuple[str, str], ...] = ()
+
+    @classmethod
+    def from_registration(cls, requests, proof, **observations):
+        machine = observations["machine"]
+        slots = proof["machines"][machine]
+        return cls(**observations, requested=tuple(sorted(requests[machine])),
+                   running_slots=tuple(sorted(slots["running"].items())),
+                   candidate_slots=tuple(sorted(slots["candidate"].items())),
+                   approved=tuple(sorted(slots["approved"].items())))
 
 
 def require(ok, reason):
@@ -51,9 +61,17 @@ def inventory(snapshot, accepted):
     candidate = dict(snapshot.candidate_slots)
     require(len(running) == len(snapshot.running_slots) and len(candidate) == len(snapshot.candidate_slots),
             "ambiguous worker generation")
-    for generation in set(snapshot.requested) | set(accepted):
+    approved = dict(snapshot.approved)
+    require(len(approved) == len(snapshot.approved), "ambiguous approved generation")
+    for generation in snapshot.requested:
+        if generation not in accepted:
+            expected = approved.get(generation)
+            require(expected and Path(expected).is_absolute() and candidate.get(generation) == expected,
+                    f"unregistered worker generation {generation}")
+    # All in-use workers still need the identical executable on both sides.
+    for generation in accepted:
         executable = running.get(generation)
-        require(generation in accepted and executable and Path(executable).is_absolute()
+        require(executable and Path(executable).is_absolute() and approved.get(generation, executable) == executable
                 and candidate.get(generation) == executable, f"unregistered worker generation {generation}")
     rows = {}
     for row in snapshot.workers:
@@ -64,11 +82,13 @@ def inventory(snapshot, accepted):
     return rows
 
 
-def compare(before, after, accepted, *, unchanged=False):
+def compare(before, after, accepted, *, unchanged=False, returning=False):
     old = inventory(before, accepted)
     new = inventory(after, accepted)
+    expected = before.running_slots if returning else before.candidate_slots
+    require(after.running_slots == expected, "unexpected worker registrations after reconnect")
     require((unchanged or before.link != after.link) and
-            replace(before, workers=after.workers, link=after.link, completed=after.completed) == after, "wrong reconnect")
+            replace(before, running_slots=expected, workers=after.workers, link=after.link, completed=after.completed) == after, "wrong reconnect")
     require(old.keys() == new.keys(), "inventory changed")
     for session, row in old.items():
         current = new[session]
@@ -207,7 +227,7 @@ def _settle(root, previous, candidate, accepted, observe, before, *, start):
 
     def prove(program, current):
         after = observed(current, observe)
-        compare(before, after, accepted, unchanged=program == previous and current == record["invocation"])
+        compare(before, after, accepted, returning=program == previous, unchanged=program == previous and current == record["invocation"])
         inv, args = running(program)
         require(link.readlink() == program and inv == current and fingerprint(args) == record["command"],
                 "unstable resident or changed arguments")

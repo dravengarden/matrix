@@ -22,12 +22,14 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import time
 
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 import page
 from page import KEEP, KIT, asked, no, remote, run, step
 
-HERE = Path(__file__).resolve().parent
 HOME = "/opt/matrix-next"
 LIST = "bundle-hashes.json"      # beside a page that names only its own files
 SERVICE = re.compile(r"next/crates/(service(?:-core|-mcp)?|machine-(wire|link|fake))/(src/|tests/)|(tests|docs|next/release)/|.*\.md$")
@@ -214,7 +216,7 @@ def next_state(state, **fields):
     return {"kind": "service", "switches": sorted(switchable(state)), **fields}
 
 
-def live(label, minutes, hidden=None, values=None, unit=None, rolling=False):
+def live(label, minutes, hidden=None, values=None, unit=None, rolling=False, override=None):
     if rolling and (hidden or values or unit):
         no("rolling is only for a service program with unchanged settings and units")
     out = KEEP / label
@@ -224,8 +226,11 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False):
     previous = page.released()
     if current() != old or previous["commit"] != made["base"]:
         no("something else was released since this was built; if that is the release under it: service.py repack " + label)
+    def evidence(*configs):
+        return page.worker_proof(*configs, override=override, label=label) if override else page.worker_proof(*configs)
+
     initial = live_config()
-    page.worker_proof(initial, changed(initial, values or {})[0])
+    evidence(initial, changed(initial, values or {})[0])
     if remote(f"test -d {HOME}/releases/{label}")[0]:
         run("rsync", "-r", f"{out}/pack/", f"ovh:{pack}/")
         print(asked(f"sudo nice -n 15 ionice -c3 python3 {pack}/release.py stage {pack} --apply"))
@@ -245,7 +250,7 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False):
     for path, was in were.items():
         step(f"{path}: {was} -> {values[path]}")
     candidate = wanted()
-    proof = page.worker_proof(live_config(), candidate)
+    proof = evidence(live_config(), candidate)
     put(candidate, f"service.to-{label}.json")
     before = page.counts()
     print(asked(f"sudo python3 -IB {KIT}/rehearse.py {label} {old} /etc/matrix-next/service.to-{label}.json /etc/matrix-next/service.json", proof))
@@ -253,7 +258,7 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False):
 
     def switch():
         candidate = wanted()
-        proof = page.worker_proof(live_config(), candidate)
+        proof = evidence(live_config(), candidate)
         put(candidate, f"service.to-{label}.json")
         code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/switch.sh {old} {label}" + (" --rolling" if rolling else f" --unit={unit}" if unit else ""), proof)
         print(text)
@@ -283,7 +288,6 @@ def back(state):
     old, new = state["old"], state["new"]
     if current() != new:
         no(f"{new} is not the release that runs")
-    page.worker_proof(live_config())
     target = state.get("page")
     if not target and page.released().get("kind") == "page":
         target = json.loads(asked(f"sudo cat /etc/matrix-next/service.of-{old}.json"))["page"]
@@ -299,7 +303,7 @@ def back(state):
     # Files of sessions that are already deleted are still removed only with this setting on.
     config = closed(config, sorted(set(state.get("added", [])) - {"delete_permanently"}))
     candidate = changed(config, state.get("values", {}))[0]
-    proof = page.worker_proof(live_config(), candidate)
+    proof = page.return_proof(config, candidate)
     put(candidate, f"service.of-{old}.json")
     code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/back.sh {old} {new} --busy", proof)
     print(text)
@@ -408,10 +412,17 @@ if __name__ == "__main__":
     two.add_argument("--wait", type=int, default=15, help="minutes")
     two.add_argument("--hide-projects", metavar="MACHINE", help="take the projects of this Machine out of the settings with the same restart")
     two.add_argument("--set", nargs="*", default=[], metavar="PATH=VALUE", help="other values with the same restart; the way back restores them")
+    two.add_argument("--worker-override", metavar="MACHINE=GENERATION",
+                     help="log and allow only this specific worker shortfall for this service release")
     two.add_argument("--rolling", action="store_true", help="only after independent acceptance and coordinator approval")
     two.add_argument("--unit", choices=["matrix-next-upload.service"], help="this unit differs from the one that runs, and you have read the difference")
     a = parser.parse_args()
     if a.do == "workers":
+        import workers
+        try:
+            workers.pins(KEEP)
+        except ValueError as error:
+            no(str(error))
         print(page.worker_proof(live_config()), end="")
     elif a.do == "build":
         build(a.rev, a.read, a.base, a.full, a.thin, a.upload, a.plain)
@@ -430,4 +441,4 @@ if __name__ == "__main__":
         again(a.id, a.full)
     else:
         with page.locked(f"service release {a.id}"):
-            live(a.id, a.wait, a.hide_projects, {p: json.loads(v) for p, v in (x.split("=", 1) for x in a.set)}, a.unit, a.rolling)
+            live(a.id, a.wait, a.hide_projects, {p: json.loads(v) for p, v in (x.split("=", 1) for x in a.set)}, a.unit, a.rolling, a.worker_override)
