@@ -33,7 +33,7 @@ function policy(data: T_AgentCatalog, row: T_AgentPolicy, raw: unknown) {
   const saved = row.settings;
   const origin = configured(raw, row.provider);
   // An own "off" is a choice too where the configuration would say "on".
-  const own = origin
+  const own = origin !== undefined
     ? (!origin.tools && row.memory_tools !== undefined) ||
       (!origin.recall && row.memory_recall !== undefined)
     : row.memory_tools === true || row.memory_recall === true;
@@ -46,7 +46,7 @@ function policy(data: T_AgentCatalog, row: T_AgentPolicy, raw: unknown) {
   return {
     agent: row.provider,
     customized: saved !== undefined || own,
-    ...(origin ? { memory_configured: origin } : {}),
+    ...(origin !== undefined ? { memory_configured: origin } : {}),
     settings: {
       schema: 1,
       memory: { tools: row.memory_tools??false, recall: row.memory_recall??false },

@@ -77,7 +77,7 @@ test("memory from the service configuration is no choice of the person", async (
     settings_agents: true,
     session_memory: true,
     agent_catalog: { enabled: true, open: 2, policies: [policy] },
-    ...(origin ? { memory_configured: { codex: origin } } : {}),
+    ...(origin !== undefined ? { memory_configured: { codex: origin } } : {}),
   });
   const first = (raw: unknown) => readObject(JSON.stringify(agentTools(raw)))["agents"];
   const both = { tools: true, recall: true };
