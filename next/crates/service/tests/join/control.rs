@@ -5,6 +5,8 @@ use super::*;
 mod created;
 #[path = "control_more.rs"]
 mod more;
+#[path = "control_pages.rs"]
+mod pages;
 #[path = "control_sessions.rs"]
 mod sessions;
 

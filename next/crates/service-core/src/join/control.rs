@@ -465,6 +465,18 @@ impl Joined {
         Ok(self.registration(caller)?.owner.signed_in())
     }
 
+    /// The signed-in person whose session this is.
+    pub fn person(&self, caller: &str) -> Result<String> {
+        match self.registration(caller)?.owner {
+            Principal::Person(subject) => Ok(subject),
+            _ => bail!("person required"),
+        }
+    }
+
+    pub fn machine_of(&self, session: &str) -> Result<Option<String>> {
+        self.db.read_with(|tx| placed(tx, session))
+    }
+
     pub fn message_target(&self, caller: &str, target: &str) -> Result<Target> {
         let owner = self.registration(caller)?.owner;
         self.db.read_with(|tx| {

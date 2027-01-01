@@ -166,6 +166,8 @@ pub struct Machines {
     draining: std::sync::atomic::AtomicBool,
     shared: Vec<Arc<Shared>>,
     reclaims: Mutex<reclaim::Reclaims>,
+    /// What the page reads and changes, for the sessions of its owner.
+    pub(super) pages: std::sync::OnceLock<std::sync::Weak<super::pages::Pages>>,
 }
 impl Machines {
     pub(super) fn new(
@@ -226,6 +228,7 @@ impl Machines {
             draining: false.into(),
             shared,
             reclaims: Default::default(),
+            pages: Default::default(),
         }))
     }
 

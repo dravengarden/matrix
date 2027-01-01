@@ -2,8 +2,11 @@
 //! Each group of names is one part with its own file.
 mod create;
 mod delegate;
+mod diagnostics;
 mod errors;
+mod evals;
 mod inline;
+mod page;
 mod queue;
 mod reads;
 mod select;
@@ -169,6 +172,7 @@ async fn answer(door: Door, ask: Ask) -> Value {
         "control.apply" => apply(door, ask).await,
         "receipts.get" => receipt(&door, &ask),
         op => read(&door, op, &ask.arguments)
+            .await
             .map_or_else(|error| errors::read(op, &ask.arguments, error), ok),
     }
 }
@@ -353,7 +357,7 @@ fn view(mut receipt: Value) -> Value {
         "detail":"matrix.control.read('operations.receipt',{operation},selection)"})
 }
 
-fn read(door: &Door, op: &str, args: &Value) -> Result<Value, Error> {
+async fn read(door: &Door, op: &str, args: &Value) -> Result<Value, Error> {
     let caller = &door.binding.launch.session_id;
     let writes = door.root.controls(caller).unwrap_or(false);
     match op {
@@ -380,7 +384,7 @@ fn read(door: &Door, op: &str, args: &Value) -> Result<Value, Error> {
             if op.write {
                 return Err("read_only".into());
             }
-            let value = reads::answer(door, op.name, &args["input"])?;
+            let value = reads::answer(door, op.name, &args["input"]).await?;
             let all = json!({"describe":true});
             if args.get("selection").is_some_and(|s| !s.is_object()) {
                 return Err(errors::argument("selection must be an object"));
@@ -392,7 +396,11 @@ fn read(door: &Door, op: &str, args: &Value) -> Result<Value, Error> {
 }
 
 fn readable() -> impl Iterator<Item = &'static Operation> {
-    reads::ALL.iter().map(|(op, _)| op)
+    let asked = reads::PAGES.iter().flat_map(|part| part.iter());
+    reads::ALL
+        .iter()
+        .map(|(op, _)| op)
+        .chain(asked.map(|(op, _)| op))
 }
 
 fn catalogue() -> impl Iterator<Item = &'static Operation> {

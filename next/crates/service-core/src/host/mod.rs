@@ -29,6 +29,7 @@ pub(crate) use translation::{forget_pin, forget_session, install_reader_schema};
 mod machine;
 mod pack;
 mod page;
+pub mod pages;
 mod proof;
 mod push;
 mod storage;
@@ -317,11 +318,14 @@ async fn application(
         .merge(notifications)
         .merge(timings.as_ref().map(reports).unwrap_or_default())
         .fallback(|| async { StatusCode::NOT_FOUND });
+    let pages = pages::Pages::offer(&api, &machines);
     let doors = access::protect(auth.clone(), http::marked(api, mark), left);
     let doors = match device {
         Some(push) => push::forget_on_sign_out(push, auth.clone(), doors),
         None => doors,
     };
+    // They live as long as the page itself.
+    let doors = doors.layer(axum::Extension(pages));
     let router = doors
         .merge(browser_end)
         .merge(routes)
