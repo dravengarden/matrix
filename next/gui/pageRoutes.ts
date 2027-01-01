@@ -1,5 +1,6 @@
 import { translationRequest } from "./translation.ts";
 import { isTruthy } from "./truth.ts";
+import { more } from "./more.ts";
 import { artifactPath, widgetPath, widgetRequest } from "./widgets.ts";
 import { showLoginSteps } from "../install/login-guard.ts";
 import { catalog, hosts } from "./providerMarks.ts";
@@ -626,6 +627,8 @@ export class PageRoutes {
     }
     if (allowLinks && req.method === "GET" && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/context$/.test(url.pathname) && url.search === "")
       return linked(this.app.call, url.pathname.split("/")[3] ?? "", req.signal);
+    const own = more({ req, url, app: this.app, ready: () => this.waitForList(req.signal) });
+    if (own !== undefined) return own;
     return this.sessionRoute(req,url,allowLinks,formText);
   }
 
@@ -706,6 +709,9 @@ export class PageRoutes {
         if (parts[4] === "prompt" && req.method === "POST") this.app.targetScreen?.postedSteer(session);
         if (parts[4] === "delivery-policy" || parts[4] === "delivery-options" || parts[4] === "delivery" || parts[4] === "prompt")
           return matrix.delivery(session, parts[4], parts[5], req);
+        if (parts[4] === "config-revert") return matrix.revert(session, req.method);
+        if (parts[4] === "queue" && parts[6] === "wrap-up")
+          return matrix.wrapUp(session, parts[5] ?? "", await req.json().catch(() => undefined));
         if (parts[4] === "duplicate" && parts[5] === "options") {
           const source = matrix.reviewSessions().find(row => row.session === session);
           const options = isTruthy(source) ? duplicateOptions(this.app.choice, await req.json().catch(() => undefined), source) : undefined;

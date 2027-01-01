@@ -1,7 +1,13 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part5.generated.ts";
-import { Refusal, record, refusal, newer, type T_ErasedTag, decodeErasedTag, type T_Id, decodeId, type T_PinMeta, decodePinMeta, type T_Count, decodeCount, type T_AnswerInput, decodeAnswerInput, type T_FrameText, decodeFrameText, array, type T_Detail, decodeDetail, brand, type T_FileName, decodeFileName, type T_UploadDigest, decodeUploadDigest, type T_CallFlag, decodeCallFlag, type T_DefaultField, decodeDefaultField, type T_DefaultText, decodeDefaultText } from "./contract.part5.generated.ts";
+import { Refusal, refusal, record, newer, type T_Id, decodeId, type T_PinMeta, decodePinMeta, type T_Count, decodeCount, type T_AnswerInput, decodeAnswerInput, type T_FrameText, decodeFrameText, array, type T_Detail, decodeDetail, brand, type T_FileName, decodeFileName, type T_UploadDigest, decodeUploadDigest, type T_CallFlag, decodeCallFlag, type T_DefaultField, decodeDefaultField, type T_DefaultText, decodeDefaultText } from "./contract.part5.generated.ts";
 
+
+export type T_ErasedTag = "erased";
+
+export function decodeErasedTag(raw: unknown): T_ErasedTag | Refusal {
+  return raw === "erased" ? raw : refusal;
+}
 
 export type T_Erased = { readonly tag: T_ErasedTag; readonly operation: T_Id };
 
