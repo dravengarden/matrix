@@ -1,6 +1,7 @@
 """Run from the dedicated private Machine directory under the user manager."""
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -50,7 +51,7 @@ DIRECTORIES = ("TMPDIR", "XDG_CACHE_HOME", "SCCACHE_DIR", "BUN_INSTALL_CACHE_DIR
 COUNTS = ("CARGO_BUILD_JOBS", "RAYON_NUM_THREADS", "CMAKE_BUILD_PARALLEL_LEVEL",
           "GOMAXPROCS", "NIX_BUILD_CORES")
 SETTINGS = {"NEXT_" + name for name in (
-    "MACHINE_ID", "SERVICE_ID", "URL", "GENERATION", "WORKER", "STATE", "BROWSER",
+    "MACHINE_ID", "SERVICE_ID", "URL", "ADDRESS", "GENERATION", "WORKER", "STATE", "BROWSER",
     "MAX_SESSIONS", "FLOOR", "FILES", "EXECUTION", "WORKSPACE_STORAGE_ROOTS",
     *DIRECTORIES, *COUNTS,
 )}
@@ -207,6 +208,13 @@ args = [str(resident), *(["--plugin-operation-admission"] if browser != "0" else
         f"--workspace-config={workspaces}", f"--socket={sockets}/broker.sock",
         f"--provider-usage-socket={sockets}/usage.sock"]
 args.extend(storage_args(registered))
+# A forward on this host, when the Machine cannot reach the service directly.
+# The name in NEXT_URL is still the one the certificate must carry.
+address = os.environ.get("NEXT_ADDRESS")
+if address is not None:
+    if not re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{3,4}", address):
+        refuse("the address of the service must be a port on 127.0.0.1")
+    args.append("--controller-address=" + address)
 # A flag wins over the Device file, so only what the file leaves out is passed.
 written = capacity(state)
 if "max_sessions" not in written:

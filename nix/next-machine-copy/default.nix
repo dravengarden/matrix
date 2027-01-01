@@ -19,7 +19,7 @@ in
 machine.overrideAttrs (old: {
   pname = "next-machine-copy-release";
   NEXT_CHECKOUT_WRITER_REVISION = if checkoutWriter then project.rev else null;
-  patches = (old.patches or []) ++ [ ./copy.patch ./questions.patch ./checkout.patch ./storage.patch ./person-only.patch ]
+  patches = (old.patches or []) ++ [ ./copy.patch ./questions.patch ./checkout.patch ./storage.patch ./person-only.patch ./address.patch ]
     ++ pkgs.lib.optional (registeredWorker != null) ./registered.patch;
   patchFlags = [ "-p1" "--fuzz=0" ];
   postPatch = (old.postPatch or "") + ''
@@ -50,6 +50,7 @@ machine.overrideAttrs (old: {
     cat ${./terminal.rs} >> components/machine/src/machine_broker/deleted_session_cleanup.rs
     cp ${./checkout.rs} components/machine/src/machine_cli/checkout.rs
     cp ${./isolated.rs} components/machine/src/machine_cli/isolated.rs
+    cp ${./address.rs} components/machine/src/machine_cli/address.rs
   '';
   buildPhase = ''
     runHook preBuild

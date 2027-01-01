@@ -699,6 +699,13 @@ workspace file as above. `execution.workspace` is the name people choose as the
 project. A worker Machine that was enrolled by an earlier service keeps that
 service ID, and `execution.worker_service` names it.
 
+`NEXT_ADDRESS` (for example `127.0.0.1:18443`) sends every connection of this
+Machine to a forward on its own loopback, when it cannot reach the service
+directly. `NEXT_URL` stays as it is: its name is still the Host, the TLS server
+name and the name the certificate must carry. Remove the line and restart the
+Machine to connect directly again. A launcher from before this setting refuses
+it, so remove the line before going back to an older Machine package.
+
 `NEXT_FLOOR` names the network rule of this Machine, a file directly in the
 Nix store. A Google provider cannot start without it. Build it for the public
 key of this Machine and the local IPv4 address its outgoing route uses.

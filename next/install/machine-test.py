@@ -147,6 +147,17 @@ with tempfile.TemporaryDirectory() as tmp:
             assert error.code == 78
         else:
             raise AssertionError(floor)
+    # A local forward is passed on only as a port on this host's loopback.
+    assert not any("controller-address" in arg for args in launched for arg in args)
+    launch(NEXT_ADDRESS="127.0.0.1:18443")
+    assert "--controller-address=127.0.0.1:18443" in launched[-1] and "--controller-url=fixture" in launched[-1]
+    for address in ("", "18443", "127.0.0.1", "127.0.0.1:443", "192.0.2.1:18443", "localhost:18443", "127.0.0.1:18443\n"):
+        try:
+            launch(NEXT_ADDRESS=address)
+        except SystemExit as error:
+            assert error.code == 78
+        else:
+            raise AssertionError(address)
     # No Machine browser unless it is switched on by name.
     assert all("--no-browser" in args and "--plugin-operation-admission" not in args for args in launched)
     own = Path(tmp).resolve() / "elsewhere"
