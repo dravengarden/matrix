@@ -1,3 +1,4 @@
+import { uiSize } from "../../ui/tokens/designTokens";
 import { CommitOutlined } from "@mui/icons-material";
 import {
   Alert,
@@ -173,7 +174,7 @@ export function WorktreeGroupLabel(
 }
 
 export const factChipSx = {
-  height: 22,
+  height: uiSize(22),
   borderRadius: "11px",
   fontSize: "0.6875rem",
   fontWeight: 600,
@@ -285,8 +286,8 @@ export function WorktreeRow({
           <Box
             aria-label={`${session.status} session`}
             sx={{
-              width: 8,
-              height: 8,
+              width: uiSize(8),
+              height: uiSize(8),
               flex: "0 0 auto",
               borderRadius: "50%",
               bgcolor: sessionStatusColor(session.status),

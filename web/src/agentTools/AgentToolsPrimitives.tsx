@@ -1,3 +1,4 @@
+import { uiSize } from "../ui/tokens/designTokens";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import Check from "@mui/icons-material/Check";
 import ExpandMore from "@mui/icons-material/ExpandMore";
@@ -204,7 +205,7 @@ export function PresetChoice({
               size="small"
               color="primary"
               variant="outlined"
-              sx={{ height: 18, fontSize: "0.625rem" }}
+              sx={{ height: uiSize(18), fontSize: "0.625rem" }}
             />
           )}
         </Stack>

@@ -1,5 +1,5 @@
 import { ScrollEdges } from "@cowboy/app-shell";
-import { desktopSize } from "../surface/desktopSize";
+import { desktopSize, glyphSize } from "../surface/desktopSize";
 import {
   ArrowBack,
   ChevronLeft,
@@ -154,7 +154,7 @@ function ResourceDetail(
                 gridTemplateColumns: "max-content minmax(0,1fr)",
                 gap: 1,
                 m: 0,
-                fontSize: desktopSize(13),
+                fontSize: glyphSize(13),
               }}
             >
               {detail.metadata.map((row, index) => (
@@ -437,7 +437,7 @@ function ResourceList(
                     }`}
                     slotProps={{
                       primary: {
-                        sx: { overflowWrap: "anywhere", fontSize: desktopSize(14) },
+                        sx: { overflowWrap: "anywhere", fontSize: glyphSize(14) },
                       },
                       secondary: { sx: { mt: 0.5 } },
                     }}

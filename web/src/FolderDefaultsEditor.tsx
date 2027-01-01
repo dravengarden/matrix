@@ -1,3 +1,4 @@
+import { uiSize } from "./ui/tokens/designTokens";
 import { selectable, useAgents } from "./agents/useAgents";
 import { OptionListFilter } from "./OptionListFilter";
 import { ScrollEdges } from "@cowboy/app-shell";
@@ -522,8 +523,8 @@ function folderProjectMenuItem(
         <IconButton
           size="small"
           sx={{
-            width: desktop ? 32 : 44,
-            height: desktop ? 32 : 44,
+            width: desktop ? uiSize(32) : 44,
+            height: desktop ? uiSize(32) : 44,
             flexShrink: 0,
           }}
           aria-label={`${expanded ? "Collapse" : "Expand"} ${project.label}`}

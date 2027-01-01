@@ -1,3 +1,4 @@
+import { uiSize } from "../ui/tokens/designTokens";
 import { InfoOutlined, OpenInNew, ScheduleOutlined, StopCircleOutlined } from "@mui/icons-material";
 import {
   Box,
@@ -102,7 +103,7 @@ export function ResultSection({
                         ? "warning"
                         : "default"
                   }
-                  sx={{ height: 20, textTransform: "capitalize" }}
+                  sx={{ height: uiSize(20), textTransform: "capitalize" }}
                 />
               )}
               <Typography variant="body2" sx={{ fontWeight: 600, minWidth: 0 }}>

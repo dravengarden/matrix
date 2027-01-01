@@ -1,3 +1,4 @@
+import { uiSize } from "./ui/tokens/designTokens";
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import { useState } from "react";
 import { Alert, Box, Button, CircularProgress, Paper, Stack, Typography } from "@mui/material";
@@ -73,8 +74,8 @@ export function PreparingConversation({ sessionId, location, blocked }: {
               <Box
                 aria-hidden
                 sx={(theme) => ({
-                  width: 38,
-                  height: 38,
+                  width: uiSize(38),
+                  height: uiSize(38),
                   borderRadius: "11px",
                   display: "grid",
                   placeItems: "center",

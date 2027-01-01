@@ -5,7 +5,7 @@ import { Alert, Box, Button, Divider, Stack, Typography } from "@mui/material";
 import { CapacityMeter, MetricDistribution, MetricFacts } from "./InfoMetricVisuals";
 import { type ClientRuntimeMetrics, readClientRuntimeMetrics } from "./clientRuntimeMetrics";
 import { formatBytes } from "./machineResources";
-import { desktopSize } from "./surface/desktopSize";
+import { glyphSize } from "./surface/desktopSize";
 
 const summarySx = {
   border: 1,
@@ -43,7 +43,7 @@ export function ServiceMetricsSummary({
             </Typography>
             <Typography
               sx={{
-                fontSize: desktopSize(20),
+                fontSize: glyphSize(20),
                 fontWeight: 650,
                 fontVariantNumeric: "tabular-nums",
               }}

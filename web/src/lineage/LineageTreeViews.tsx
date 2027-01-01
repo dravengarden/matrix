@@ -18,7 +18,7 @@ import { GitForkIcon } from "../GitForkIcon";
 import { providerPresentation } from "../providerPresentation";
 import type { SessionLinkRow } from "../sessionLinks";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
-import { UI_RADIUS } from "../ui/tokens/designTokens";
+import { UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 
 export interface SwitcherEntry {
   key: string;
@@ -306,8 +306,8 @@ export function BranchRow({
               if (entry.hop) onPeek(entry.hop);
             }}
             sx={{
-              width: desktop ? 34 : 40,
-              height: desktop ? 34 : 40,
+              width: desktop ? uiSize(34) : 40,
+              height: desktop ? uiSize(34) : 40,
               mr: 0.5,
               color: "text.secondary",
               "& .MuiSvgIcon-root": { fontSize: "1.125rem" },

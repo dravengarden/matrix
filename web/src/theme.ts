@@ -2,6 +2,7 @@ import { presentUiResponse } from "@cowboy/app-shell";
 import { uiSize, UI_FONT_FAMILY, UI_ICON, UI_RADIUS, UI_TYPE } from "./ui/tokens/designTokens";
 import { uiFocusItemSx } from "./ui/primitives/focusStyles";
 import { desktopSize } from "./surface/desktopSize";
+import { scaledControls } from "./controlScale";
 import { loadingProgress, loadingProgressKeyframes } from "./loadingProgress";
 import { thoughtLensGlobals } from "./thoughtSurface";
 // Matrix owns the resolved complete theme. MUI receives concrete aliases
@@ -473,6 +474,8 @@ const desktopIconComponents: NonNullable<ThemeOptions["components"]> = {
     styleOverrides: {
       root: {
         ...(matrixComponents.MuiIconButton?.styleOverrides?.root as Record<string, unknown>),
+        width: uiSize(32),
+        height: uiSize(32),
         "& .MuiSvgIcon-root": { fontSize: UI_ICON.lg },
       },
     },
@@ -603,7 +606,7 @@ export function createMatrixTheme(
       fontSize: baseFontSize,
       ...buildDesktopThemeTypography(coarse),
     },
-    components: {
+    components: scaledControls({
       ...matrixComponents,
       ...backdropComponents(resolved, coarse),
       MuiButtonBase: {
@@ -631,7 +634,7 @@ export function createMatrixTheme(
         },
       },
       ...buildDesktopThemeComponents(coarse),
-    },
+    }, coarse),
     palette,
     shape: { borderRadius: THEME_SHAPE_RADIUS_PX },
   });

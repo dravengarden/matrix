@@ -188,7 +188,7 @@ function HairlineDivider({ mobile = false }: { mobile?: boolean }): React.JSX.El
       data-message-action-divider=""
       sx={(theme) => ({
         width: "1px",
-        height: mobile ? 16 : 12,
+        height: uiSize(mobile ? 16 : 12),
         alignSelf: "center",
         borderRadius: "1px",
         bgcolor:
