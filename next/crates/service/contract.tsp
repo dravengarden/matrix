@@ -49,7 +49,7 @@ model Replace { tag: ReplaceTag; operation: Id; session: Id; prompt: Id; text: B
 alias ReorderTag = "reorder";
 model Reorder { tag: ReorderTag; operation: Id; session: Id; expected: StoppedQueue; prompts: StoppedQueue; }
 alias SendNowTag = "send_now";
-model SendNow { tag: SendNowTag; operation: Id; session: Id; prompt: Id; }
+model SendNow { tag: SendNowTag; operation: Id; session: Id; prompt: Id; wrap?: DeliveryTarget; }
 alias ClearTag = "clear";
 model Clear { tag: ClearTag; operation: Id; session: Id; expected: StoppedQueue; }
 alias PauseTag = "pause";
