@@ -1,6 +1,6 @@
 //! Compact list facts. Keep original text and options in their native rows.
 use super::*;
-use ledger::Kept;
+use ledger::Kept as _;
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 

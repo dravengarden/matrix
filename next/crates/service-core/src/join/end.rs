@@ -1,7 +1,7 @@
 //! A person's instruction to end one worker is independent of the Pack inbox.
 //! The control is single-use. Its acknowledgement never proves process exit.
 use super::*;
-use ledger::Kept;
+use ledger::Kept as _;
 use machine_link::{Action, View};
 use rusqlite::{OptionalExtension, Transaction};
 

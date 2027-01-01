@@ -2,7 +2,7 @@
 //! and both orders. One for the person, the same on every device. An older
 //! release ignores these tables and shows all sessions at the top.
 use super::*;
-use ledger::Kept;
+use ledger::Kept as _;
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 

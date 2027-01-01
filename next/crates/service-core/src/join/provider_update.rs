@@ -2,7 +2,7 @@
 //! scheduled update never stops work. It enters the normal idle reload path
 //! only after the session, owner, release and worker have been checked again.
 use super::*;
-use ledger::Kept;
+use ledger::Kept as _;
 use rusqlite::{OptionalExtension, Transaction};
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {

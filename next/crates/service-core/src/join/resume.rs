@@ -2,7 +2,7 @@
 //! reaches the journal. Losing a proposal leaves the old hold intact.
 use super::*;
 use aside::Mutex;
-use ledger::Kept;
+use ledger::Kept as _;
 
 #[derive(Clone)]
 pub(super) struct Restart {

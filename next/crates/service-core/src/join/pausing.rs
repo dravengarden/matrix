@@ -2,7 +2,7 @@
 //! which also refuses answers, so the hold enters its state just before a
 //! step which could send the next prompt.
 use super::*;
-use ledger::Kept;
+use ledger::Kept as _;
 use rusqlite::{OptionalExtension, Transaction};
 
 #[derive(PartialEq)]
