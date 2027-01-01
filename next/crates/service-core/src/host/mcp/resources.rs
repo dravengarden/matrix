@@ -154,14 +154,12 @@ pub const AUTOMATIONS: Family = Family {
         "automations.stage",
         "automations.mark_seen",
         "automations.pause",
-        "automations.run_now",
-        "automations.report_outcome",
     ],
     receipts: Some("automations"),
     open: reads::automations::FAMILY.open,
     answer: |d, q| Box::pin(async move { automation(&d, q) }),
 };
-const ACTIONS: &str = "// automations.check({spec}), stage({agent_id,spec,prompt_text} or {agent_id,files}), pause({automation}), mark_seen({automation,run_id}). Only offline read-only Codex plans on this Machine. Stage waits for human approval. run_now needs recent human confirmation. report_outcome is restricted to a bound run.\n";
+const ACTIONS: &str = "// automations.check({spec}), stage({agent_id,spec,prompt_text} or {agent_id,files}), pause({automation}), mark_seen({automation,run_id}). Only offline read-only Codex plans on this Machine. Stage waits for human approval. Only a person starts a run by hand.\n";
 pub const AUTOMATION_TOPIC: Topic = Topic {
     actions: |_| ACTIONS.into(),
     value: |d| {
@@ -181,8 +179,6 @@ fn automation(d: &Door, q: Ask) -> Value {
     }
     let args = &q.arguments;
     let cmd = match q.action.as_str() {
-        "automations.run_now" => return no("recent_sign_in_required"),
-        "automations.report_outcome" => return no("automation_run_required"),
         "automations.check" | "automations.stage" => {
             let check = q.action == "automations.check";
             let Some(value) = plan::parse(args, &d.machine, check) else {
