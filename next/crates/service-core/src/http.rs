@@ -164,7 +164,7 @@ fn packable(request: &Request, outcome: &Result<Response, Problem>) -> bool {
 #[derive(Clone)]
 pub(crate) enum Packing {
     Plain,
-    Read(Browser),
+    Read(Browser, Option<Arc<tokio::sync::OwnedSemaphorePermit>>),
 }
 
 // Installed inside the sign-in boundary. A release runs offline, so the
@@ -179,6 +179,10 @@ pub(crate) fn marked(routes: Router, mark: String) -> Router {
         async move {
             let transcript = req.uri().path() == "/v1/transcript";
             let browser = req.extensions().get::<Browser>().cloned();
+            let slot = req
+                .extensions()
+                .get::<Arc<tokio::sync::OwnedSemaphorePermit>>()
+                .cloned();
             let mut response = if !req.method().is_safe()
                 && req
                     .headers()
@@ -200,7 +204,7 @@ pub(crate) fn marked(routes: Router, mark: String) -> Router {
             };
             let read = transcript || response.extensions_mut().remove::<ReadOnly>().is_some();
             response.extensions_mut().insert(match browser {
-                Some(check) if read => Packing::Read(check),
+                Some(check) if read => Packing::Read(check, slot),
                 _ => Packing::Plain,
             });
             response
