@@ -183,9 +183,9 @@ impl Runtime {
         );
         timeout(PREPARE, async {
             let mut isolate = self.spawn(pack, limits.memory_mb).await?;
-            let health = timeout(limits.deadline, isolate.exchange("/healthz", b"", 2))
-                .await
-                .context("health timeout")??;
+            // The first answer waits for the process, its config and the Pack's
+            // compilation. That is no turn: only `PREPARE` bounds it.
+            let health = isolate.exchange("/healthz", b"", 2).await?;
             ensure!(health == b"ok", "unhealthy Pack");
             for sample in samples {
                 check_input(&sample.input)?;
@@ -396,6 +396,11 @@ mod tests {
     }
 
     async fn host() -> Result<Host> {
+        let (pack, sample) = plain();
+        Host::start(Runtime::pinned().await?, Limits::default(), pack, &[sample]).await
+    }
+
+    fn plain() -> (Pack, Sample) {
         let pack=Pack{
             source: r#"export function turn(){return {state:"",log:[],messages:[],timers:[],effects:[]}}"#.into(),
             modules:BTreeMap::new()
@@ -406,7 +411,92 @@ mod tests {
                     .to_vec(),
             answer: br#"{"state":"","log":[],"messages":[],"timers":[],"effects":[]}"#.to_vec(),
         };
-        Host::start(Runtime::pinned().await?, Limits::default(), pack, &[sample]).await
+        (pack, sample)
+    }
+
+    /// A workerd that begins only after the script before it.
+    fn late(dir: &Path, runtime: &mut Runtime, before: &str) -> Result<()> {
+        let path = dir.join("workerd");
+        fs::write(
+            &path,
+            format!(
+                "#!{}\n{before}\nexec {} \"$@\"\n",
+                runtime.bash.display(),
+                runtime.workerd.display()
+            ),
+        )?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        runtime.workerd = path;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_busy_host_may_boot_a_pack_longer_than_one_turn() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let gate = dir.path().join("gate");
+        let mut runtime = Runtime::pinned().await?;
+        late(
+            dir.path(),
+            &mut runtime,
+            &format!(
+                "until [[ -e {} ]]; do read -rt 0.05 <> <(:); done",
+                gate.display()
+            ),
+        )?;
+        let (pack, sample) = plain();
+        let limits = Limits::default();
+        let boot = tokio::spawn(async move {
+            Host::start(runtime, limits, pack, &[sample])
+                .await
+                .map(drop)
+        });
+        tokio::time::sleep(limits.deadline + Duration::from_millis(100)).await;
+        assert!(!boot.is_finished(), "{:?}", boot.await?);
+        fs::write(gate, "")?;
+        boot.await?
+    }
+
+    #[tokio::test]
+    async fn a_pack_that_never_boots_is_given_up() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let began = dir.path().join("began");
+        let mut runtime = Runtime::pinned().await?;
+        late(
+            dir.path(),
+            &mut runtime,
+            &format!(
+                ": > {}; while :; do read -rt 60 <> <(:); done",
+                began.display()
+            ),
+        )?;
+        let (pack, sample) = plain();
+        let boot = tokio::spawn(async move {
+            Host::start(runtime, Limits::default(), pack, &[sample])
+                .await
+                .map(drop)
+        });
+        while !began.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // From here only the limits are left to wait for: the clock jumps to them.
+        tokio::time::pause();
+        let error = boot.await?.err().context("started without workerd")?;
+        assert_eq!(error.to_string(), "Pack preparation timeout");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_pack_that_dies_while_booting_is_seen_at_once() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut runtime = Runtime::pinned().await?;
+        late(dir.path(), &mut runtime, "exit 1")?;
+        let (pack, sample) = plain();
+        let error = Host::start(runtime, Limits::default(), pack, &[sample])
+            .await
+            .err()
+            .context("started without workerd")?;
+        assert_ne!(error.to_string(), "Pack preparation timeout");
+        Ok(())
     }
 
     #[tokio::test]
