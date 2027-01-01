@@ -803,8 +803,9 @@ Machine and worker to be used, once per provider. To withdraw a head, close its
 accounts first, let its sessions finish, then remove `heads` together with
 those accounts. The sessions stay readable and take no prompt until the
 configuration is back. A service without this setting refuses to start with
-it, so remove it before going back to one. Such a session can be put in the
-trash, but not deleted for good.
+it, so remove it before going back to one. Deleting such a session for good
+first closes its workspace on the Machine with the files. While that Machine
+is away the session stays in the trash and the page says why.
 
 `NEXT_FLOOR` names the network rule of this Machine, a file directly in the
 Nix store. A Google provider cannot start without it. Build it for the public
