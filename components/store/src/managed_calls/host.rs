@@ -429,6 +429,7 @@ mod tests {
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
     use tokio::net::UnixStream;
 
+    mod slots;
     async fn request(context: &Path, action: Value) -> Value {
         let wiring: Value = serde_json::from_slice(&std::fs::read(context).unwrap()).unwrap();
         let mut stream = UnixStream::connect(wiring["socket"].as_str().unwrap())
@@ -612,7 +613,7 @@ mod tests {
         let old = host.attach(first.clone());
         host.install_on(&grant, &first).unwrap();
         let mut tasks = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..5 {
             let host = host.clone();
             let grant = grant.clone();
             tasks.push(tokio::spawn(async move {
@@ -620,10 +621,6 @@ mod tests {
             }));
             incoming.recv().await.unwrap();
         }
-        assert_eq!(
-            host.forward(grant.clone(), Action::AgentStatus {}).await["state"],
-            "error"
-        );
         let write = tokio::spawn({
             let host = host.clone();
             async move {

@@ -120,6 +120,10 @@ struct Waiting {
 pub struct ReadStops(Arc<Mutex<HashMap<String, Waiting>>>);
 
 impl ReadStops {
+    #[cfg(test)]
+    pub(super) fn empty(&self) -> bool {
+        self.0.lock().is_empty()
+    }
     pub fn cancel(&self, parent: &str) {
         self.0.lock().retain(|_, read| read.parent != parent);
     }
