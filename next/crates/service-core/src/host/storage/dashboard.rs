@@ -27,6 +27,28 @@ fn places<'a>(all: &'a Routes, label: &str) -> Vec<(&'a String, &'a Route)> {
         .collect()
 }
 
+/// The stored limits of a Codex account on one Machine. A shared sign-in has
+/// one row under its label, whichever Machine answered.
+pub(in crate::host) fn codex_quota(
+    db: &Journal,
+    label: &str,
+    scope: &str,
+    place: &Route,
+) -> Result<Option<crate::account_contract::Quota>> {
+    let Some(login) = place.login() else {
+        return Ok(None);
+    };
+    let row = if login.shared_codex().is_some() {
+        label
+    } else {
+        scope
+    };
+    let Some(generation) = login.usage_login() else {
+        return Ok(None);
+    };
+    db.read_with(|tx| crate::join::quota::latest(tx, row, generation))
+}
+
 fn newer<T>(a: Option<T>, b: Option<T>, at: impl Fn(&T) -> u64) -> Option<T> {
     a.into_iter().chain(b).max_by_key(at)
 }
@@ -141,6 +163,10 @@ pub(super) fn routes(
                     turn: None,
                 };
                 for (scope, place) in places(&accounts, label) {
+                    if windows {
+                        let quota = codex_quota(&db, label, scope, place)?;
+                        reading.quota = newer(reading.quota, quota, |q| q.read_ms);
+                    }
                     let Some(g) = place.account.as_ref().and_then(|a| a.generation()) else {
                         continue;
                     };
@@ -160,10 +186,6 @@ pub(super) fn routes(
                         let first =
                             db.read_with(|tx| crate::join::usage_totals::first(tx, scope, g, at))?;
                         reading.since_ms = reading.since_ms.into_iter().chain(first).min();
-                    }
-                    if windows {
-                        let quota = db.read_with(|tx| crate::join::quota::latest(tx, scope, g))?;
-                        reading.quota = newer(reading.quota, quota, |q| q.read_ms);
                     }
                     if label_requested == Some(label.as_str()) {
                         let more = db

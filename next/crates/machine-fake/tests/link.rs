@@ -1335,6 +1335,21 @@ fn refused_ensure_matches_only_the_open_start() {
 }
 
 #[test]
+fn only_live_workers_of_the_account_are_counted() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "count", vec![worker(0)]).unwrap();
+    let account = session("n-a", None).account;
+    let count = |scope: &str, kept: bool| link.live_workers(scope, |_| kept).unwrap();
+    assert_eq!(count(&account, true), 1);
+    assert_eq!(count(&account, false), 0);
+    assert_eq!(count("another", true), 0);
+    let exit = event(1, json!({"event":"status","state":"exited"}));
+    peer.deliver(&link, c, &exit, 3).unwrap();
+    assert_eq!(count(&account, true), 0);
+}
+
+#[test]
 fn worker_exit_allows_another_epoch() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);

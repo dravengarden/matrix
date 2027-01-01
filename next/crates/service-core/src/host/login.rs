@@ -20,7 +20,7 @@ use provider_plugins::{Package, Policy, ProfileCheck};
 pub(crate) use records::Binding;
 use records::{Records, Row};
 use sha2::{Digest, Sha256};
-pub(in crate::host) use shared::{Shared, google_ready};
+pub(in crate::host) use shared::{Shared, google_ready, usage_ready};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},

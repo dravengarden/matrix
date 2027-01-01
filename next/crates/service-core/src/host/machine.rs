@@ -320,7 +320,7 @@ impl Machines {
             }
         }
     }
-    /// Ask the Machine of a Google account for its limits, once. `None` says
+    /// Ask the Machine of an account for its limits, once. `None` says
     /// that the interval of this account is not over.
     pub(super) fn read_limits(
         &self,
@@ -336,8 +336,8 @@ impl Machines {
             .context("Machine offline")?;
         let login = route.login().context("login unavailable")?;
         // Skip an ineligible replica before reserving the account interval.
-        if login.shared().is_some() && !super::storage::login::google_ready(route) {
-            anyhow::bail!("Google proof unavailable")
+        if login.shared().is_some() && !super::storage::login::usage_ready(route) {
+            anyhow::bail!("account not admitted or Google proof unavailable")
         }
         login.read_limits(reserved, reserve, &|c| {
             route.send_login(&peer.link, active, c)

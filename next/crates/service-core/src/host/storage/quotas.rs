@@ -1,8 +1,9 @@
 //! The provider limits of the signed-in accounts, by the rules of the old
 //! service: read at start and then every five minutes, one question per
 //! account at a time, later after failures. A person shares the same interval.
-//! Google is asked by the Machine's reader, Codex by a worker that already
-//! runs. Neither starts a turn, a worker or a sign-in.
+//! Google and the shared sign-in of Codex are asked by the Machine's reader, a
+//! native Codex sign-in by a worker that already runs. Neither starts a turn, a
+//! worker or a sign-in. One Machine is asked, never a second one after it.
 use super::*;
 use crate::join::quota::{self, Outcome};
 use std::collections::BTreeSet;
@@ -28,11 +29,14 @@ struct State {
 type Asked = Option<tokio::sync::oneshot::Receiver<login::Answer>>;
 type Google = dyn Fn(&Route, u64, &dyn Fn(u64) -> Result<bool>) -> Result<Asked> + Send + Sync;
 type Claim<'a> = &'a dyn Fn(&machine_link::Session) -> Result<Option<String>, Error>;
+type Workers = dyn Fn(&Route) -> usize + Send + Sync;
 type Codex = dyn Fn(&Route, u64, Claim<'_>) -> Result<bool, Error> + Send + Sync;
 pub(in crate::host) struct Quotas {
     routes: Routes,
     google: Box<Google>,
     codex: Box<Codex>,
+    /// The live workers of the account on this Machine.
+    workers: Box<Workers>,
     db: Journal,
     state: Mutex<State>,
 }
@@ -80,6 +84,16 @@ fn generation(route: &Route) -> Option<u64> {
     route.login()?.usage_login()
 }
 
+/// The credential that a refusal is about. A refresh makes another one.
+fn credential(route: &Route) -> Option<u64> {
+    let login = route.login()?;
+    let shared = login.shared_codex().map(|s| s.generation);
+    shared.or_else(|| login.usage_login())
+}
+fn shared_codex(route: &Route) -> bool {
+    route.login().is_some_and(|l| l.shared_codex().is_some())
+}
+
 fn readable(route: &Route) -> Option<&str> {
     let provider = route.account.as_ref()?.provider.as_str();
     matches!(provider, "codex" | "antigravity").then_some(provider)
@@ -93,8 +107,8 @@ fn asks(route: &Route) -> bool {
 
 impl Quotas {
     pub(in crate::host) fn new(routes: &Routes, machines: Arc<Machines>, db: Journal) -> Arc<Self> {
-        let google = machines.clone();
-        Self::with(
+        let (google, live) = (machines.clone(), machines.clone());
+        Self::build(
             routes,
             db,
             Box::new(move |route, at, reserve| google.read_limits(route, at, reserve)),
@@ -102,18 +116,34 @@ impl Quotas {
                 let link = machines.link(&route.machine);
                 link.read_windows(&route.scope, generation, claim)
             }),
+            Box::new(move |route| {
+                let kept = |b: &machine_link::Session| route.service.kept(&b.launch.session_id);
+                let link = live.link(&route.machine);
+                link.live_workers(&route.scope, kept).unwrap_or(0)
+            }),
         )
     }
+    #[cfg(test)]
     pub(in crate::host) fn with(
         routes: &Routes,
         db: Journal,
         google: Box<Google>,
         codex: Box<Codex>,
     ) -> Arc<Self> {
+        Self::build(routes, db, google, codex, Box::new(|_| 0))
+    }
+    pub(in crate::host) fn build(
+        routes: &Routes,
+        db: Journal,
+        google: Box<Google>,
+        codex: Box<Codex>,
+        workers: Box<Workers>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             routes: routes.clone(),
             google,
             codex,
+            workers,
             db,
             state: Mutex::default(),
         })
@@ -143,20 +173,35 @@ impl Quotas {
     }
 
     /// A later sign-in than the refused one is asked after the interval.
-    fn renewed(&self, label: &str) -> bool {
-        let generation = self.routes.get(label).and_then(generation);
+    fn rule(&self, label: &str) -> quota::Due {
+        let route = self.routes.get(label);
+        let generation = route.and_then(credential);
         let refused = self.state.lock().unwrap().refused.get(label).copied();
-        refused.is_some() && refused != generation
+        quota::Due {
+            renewed: refused.is_some() && refused != generation,
+            early: route.is_some_and(shared_codex),
+        }
+    }
+    /// The Machines of an account in the order in which they are tried. For
+    /// Codex the one with the most live sessions, then the first by name.
+    fn ordered(&self, label: &str) -> Vec<Route> {
+        let places = places(&self.routes, label);
+        let mut places: Vec<_> = places.into_iter().map(|(_, r)| r.clone()).collect();
+        if self.routes.get(label).is_some_and(shared_codex) {
+            places
+                .sort_by_cached_key(|r| (std::cmp::Reverse((self.workers)(r)), r.machine.clone()));
+        }
+        places
     }
     fn pace(&self, label: &str) -> Option<quota::Pace> {
         self.paced(label).ok().flatten()
     }
     /// The last question of this account, on whatever Machine it was asked.
     fn paced(&self, label: &str) -> Result<Option<quota::Pace>> {
-        let renewed = self.renewed(label);
+        let rule = self.rule(label);
         let mut last = None;
         for (scope, _) in places(&self.routes, label) {
-            let pace = self.db.read_with(|tx| quota::pace(tx, scope, renewed))?;
+            let pace = self.db.read_with(|tx| quota::pace(tx, scope, rule))?;
             last = newer(last, pace, |p| p.last);
         }
         Ok(last)
@@ -202,7 +247,7 @@ impl Quotas {
             .routes
             .get(label)
             .and_then(|r| r.login())
-            .filter(|l| l.google())
+            .filter(|l| l.google() || l.shared_codex().is_some())
             .and_then(|l| l.stands_for())
             .unwrap_or(label)
             .to_owned();
@@ -228,7 +273,9 @@ impl Quotas {
             return Answer::NotDue;
         }
         let mut asked = label.clone();
-        let answer = if provider == "codex" {
+        // Before the question: a session may refresh it while the reader works.
+        let used = credential(&route);
+        let answer = if provider == "codex" && !shared_codex(&route) {
             // A worker on any Machine of the account can answer.
             let places = places(&self.routes, &label);
             let places: Vec<_> = places.into_iter().map(|(_, r)| r.clone()).collect();
@@ -242,9 +289,11 @@ impl Quotas {
             }
             answer
         } else {
+            let order = (self.clone(), label.clone());
+            let places = tokio::task::spawn_blocking(move || order.0.ordered(&order.1)).await;
             let mut answer = Answer::Unavailable;
-            for (_, place) in places(&self.routes, &label) {
-                answer = self.limits(place.clone(), label.clone()).await;
+            for place in places.unwrap_or_default() {
+                answer = self.limits(place, label.clone()).await;
                 if answer != Answer::Unavailable {
                     break;
                 }
@@ -265,8 +314,7 @@ impl Quotas {
             _ => state.failed.remove(&label),
         };
         if outcome == Outcome::SignIn {
-            let generation = generation(&route);
-            state.refused.insert(label, generation.unwrap_or_default());
+            state.refused.insert(label, used.unwrap_or_default());
         } else if failures > 2 {
             let pause = (WINDOW << (failures - 2).min(10)).min(3_600_000);
             state.paused.insert(provider, now() + pause);
@@ -276,20 +324,25 @@ impl Quotas {
 
     async fn limits(self: &Arc<Self>, route: Route, scope: String) -> Answer {
         let (this, label) = (self.clone(), scope.clone());
+        let codex = shared_codex(&route);
+        let current = route.clone();
+        let wait = if codex {
+            Duration::from_millis(quota::ANSWER)
+        } else {
+            READER
+        };
         let asked = tokio::task::spawn_blocking(move || {
-            let row = provider(&route, "", false)?;
-            anyhow::ensure!(
-                row.signed_in
-                    && !row.pending
-                    && !row.uncertain
-                    && row.holds.is_empty()
-                    && route.guard.valid(),
-                "account unavailable"
-            );
+            let free = if codex {
+                route.login().is_some_and(|l| l.unstopped(&route))
+            } else {
+                let row = provider(&route, "", false)?;
+                row.signed_in && !row.pending && !row.uncertain && row.holds.is_empty()
+            };
+            anyhow::ensure!(free && route.guard.valid(), "account unavailable");
             let generation = generation(&route).context("no current login")?;
-            let renewed = this.renewed(&label);
+            let rule = this.rule(&label);
             (this.google)(&route, now(), &|at| {
-                quota::reserve_limits(&this.db, &label, at, renewed)
+                quota::reserve_limits(&this.db, &label, at, rule)
             })
             .map(|r| r.map(|r| (r, generation)))
         })
@@ -299,11 +352,21 @@ impl Quotas {
             Ok(Ok(None)) => return Answer::NotDue,
             _ => return Answer::Unavailable,
         };
-        match tokio::time::timeout(READER, answer).await {
+        match tokio::time::timeout(wait, answer).await {
             Ok(Ok(Ok(quota))) => {
                 let db = self.db.clone();
                 let saved = tokio::task::spawn_blocking(move || {
-                    quota::record_limits(&db, &scope, generation, &quota)
+                    let legacy = if codex {
+                        let prior = quota::previous_generation(&db, &scope)?;
+                        anyhow::ensure!(
+                            current.login().and_then(|l| l.usage_login()) == Some(generation),
+                            "sign-in changed"
+                        );
+                        prior
+                    } else {
+                        None
+                    };
+                    quota::record_limits(&db, &scope, generation, &quota, legacy)
                 })
                 .await;
                 if matches!(saved, Ok(Ok(()))) {
@@ -326,7 +389,7 @@ impl Quotas {
             if !row.signed_in || row.pending || row.uncertain || !row.holds.is_empty() {
                 return Err(Error::Account);
             }
-            let renewed = this.renewed(&route.scope);
+            let renewed = this.rule(&route.scope).renewed;
             (this.codex)(&route, row.generation, &|b| {
                 if !route.guard.valid()
                     || route.account.as_ref().and_then(|a| a.generation()) != Some(row.generation)
