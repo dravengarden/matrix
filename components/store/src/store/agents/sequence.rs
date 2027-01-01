@@ -1279,6 +1279,19 @@ pub async fn rows(store: &Store) -> Result<Vec<String>> {
     Ok(lines)
 }
 
+/// A Store that waits for a connection as long as a busy host needs. A wait that
+/// ends too early is an error, and these runs write every error down as an answer.
+///
+/// # Errors
+/// When the Store cannot be opened.
+pub async fn connect(url: &str, artifacts: std::path::PathBuf) -> Result<Store> {
+    let patience = std::time::Duration::from_secs(600);
+    let connect = Store::connect(url, artifacts);
+    crate::store::sqlite::PATIENCE
+        .scope(patience, connect)
+        .await
+}
+
 #[cfg(test)]
 mod adoption;
 #[cfg(test)]
@@ -1295,10 +1308,7 @@ mod tests {
     }
 
     async fn open(url: &str, dir: &Path, capture: bool) -> Store {
-        let patience = std::time::Duration::from_secs(600);
-        let connect = Store::connect(url, dir.into());
-        let store = crate::store::sqlite::PATIENCE.scope(patience, connect);
-        let store = store.await.unwrap();
+        let store = connect(url, dir.into()).await.unwrap();
         prepare(&store, capture).await.unwrap();
         store
     }

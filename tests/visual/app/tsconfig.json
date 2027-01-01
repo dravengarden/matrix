@@ -1,5 +1,5 @@
 {
-  "extends": "../../../storybook/tsconfig.json",
+  "extends": "../../../stories/tsconfig.json",
   "include": [
     ".",
     "../../../web/node_modules/vite/client.d.ts",

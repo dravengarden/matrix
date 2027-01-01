@@ -423,7 +423,7 @@ impl<L: Ledger> Inner<L> {
                     .binding
                     .launch
                     .provider_auth_generation
-                    .is_some_and(|g| g != info.login)
+                    .is_some_and(|g| !info.accepts(g))
             {
                 return Ok(Err(not_written("waiting-admission")));
             }
@@ -529,11 +529,57 @@ impl<L: Ledger> Link<L> {
         if matches!(
             command,
             machine_wire::MachineCommand::CollectNativeUsage { .. }
+                | machine_wire::MachineCommand::CollectPortableUsage { .. }
         ) {
             return Err(Error::Protocol);
         }
         self.login_when(conn, command, |i, command| {
             i.send(machine_wire::MachineFrame::Command { command })
+        })
+    }
+
+    /// A translation must not sit on a control queue past its approval.
+    /// Once a write is attempted, a transport error is not proof of non-start.
+    pub fn translate_blocks(
+        &self,
+        conn: Connection,
+        id: String,
+        request: machine_wire::translation::PortableTranslationRequest,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<bool, Error>) -> Option<Result<bool, Error>>,
+    ) -> Result<(), Error> {
+        if !request.valid()
+            || request.plugin_id != "codex"
+            || request.account_id.is_default()
+            || request.auth_generation == 0
+        {
+            return Err(Error::Protocol);
+        }
+        let account = request.account_id.clone();
+        let command = machine_wire::MachineCommand::TranslatePortableBlocks {
+            request_id: id,
+            request: Box::new(request),
+        };
+        let text = wire::encode(&machine_wire::MachineFrame::Command { command })?;
+        self.with(|i| {
+            if i.connection != conn || i.phase != Phase::Online {
+                return Err(Error::Stale);
+            }
+            if !i.ledger.one_sign_in("codex", &account) {
+                return Err(Error::Conflict);
+            }
+            if i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            let socket = i.socket.as_mut().ok_or(Error::Stale)?;
+            match gate(&mut || socket.attempt(&text)) {
+                None => Err(Error::Conflict),
+                Some(Ok(true)) => Ok(()),
+                Some(Ok(false)) => Err(Error::Busy),
+                Some(Err(_)) => {
+                    let _ = i.close();
+                    Err(Error::Closed)
+                }
+            }
         })
     }
 
@@ -552,6 +598,32 @@ impl<L: Ledger> Link<L> {
             request_id,
             profile,
         };
+        self.usage(conn, command, gate)
+    }
+
+    pub fn read_shared_limits(
+        &self,
+        conn: Connection,
+        request_id: String,
+        request: Box<machine_wire::PortableUsageRequest>,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<bool, Error>) -> Option<Result<bool, Error>>,
+    ) -> Result<(), Error> {
+        self.usage(
+            conn,
+            machine_wire::MachineCommand::CollectPortableUsage {
+                request_id,
+                request,
+            },
+            gate,
+        )
+    }
+
+    fn usage(
+        &self,
+        conn: Connection,
+        command: machine_wire::MachineCommand,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<bool, Error>) -> Option<Result<bool, Error>>,
+    ) -> Result<(), Error> {
         self.login_when(conn, command, |i, command| {
             let text = wire::encode(&machine_wire::MachineFrame::Command { command })?;
             let socket = i.socket.as_mut().ok_or(Error::Closed)?;
@@ -574,6 +646,10 @@ impl<L: Ledger> Link<L> {
         send: impl FnOnce(&mut Inner<L>, machine_wire::MachineCommand) -> Result<(), Error>,
     ) -> Result<(), Error> {
         use machine_wire::MachineCommand::*;
+        // Set when the credential would leave its Machine. Only an account the
+        // host configured with one sign-in for all its Machines may do that.
+        let mut vault = None;
+        let mut wipe = false;
         let allowed = match &command {
             NativeLogout { logout, .. } => {
                 logout.provider_id == "codex"
@@ -606,6 +682,13 @@ impl<L: Ledger> Link<L> {
                     && !account_id.is_default()
                     && *generation > 0
             }
+            CollectPortableUsage { request, .. } => {
+                vault = Some((request.plugin_id.clone(), request.account_id.clone()));
+                request.plugin_id == "antigravity"
+                    && !request.account_id.is_default()
+                    && request.auth_generation > 0
+                    && request.payload["token_refresh"] == false
+            }
             CollectNativeUsage { profile, .. } => {
                 profile.provider_id == "antigravity"
                     && profile.method == "google-subscription"
@@ -618,9 +701,15 @@ impl<L: Ledger> Link<L> {
                 auth_method,
                 ..
             } => {
-                provider == "grok"
-                    && auth_method.as_deref() == Some("xai-subscription")
-                    && !account_id.is_default()
+                if matches!(provider.as_str(), "codex" | "antigravity") {
+                    vault = Some((provider.clone(), account_id.clone()));
+                }
+                matches!(
+                    (provider.as_str(), auth_method.as_deref()),
+                    ("antigravity", Some("google-subscription"))
+                        | ("grok", Some("xai-subscription"))
+                        | ("codex", Some("chatgpt-subscription"))
+                ) && !account_id.is_default()
             }
             FinalizeProviderAuthCandidate {
                 provider_id,
@@ -628,17 +717,43 @@ impl<L: Ledger> Link<L> {
                 auth_method,
                 ..
             } => {
-                provider_id == "grok"
-                    && auth_method == "xai-subscription"
-                    && !account_id.is_default()
+                if matches!(provider_id.as_str(), "codex" | "antigravity") {
+                    vault = Some((provider_id.clone(), account_id.clone()));
+                }
+                matches!(
+                    (provider_id.as_str(), auth_method.as_str()),
+                    ("antigravity", "google-subscription")
+                        | ("grok", "xai-subscription")
+                        | ("codex", "chatgpt-subscription")
+                ) && !account_id.is_default()
             }
             ApplyProviderAuth { envelope, .. } => {
+                if matches!(envelope.provider_id.as_str(), "codex" | "antigravity")
+                    || (matches!(
+                        envelope.provider_id.as_str(),
+                        "grok"
+                            | "matrix-pi-openai"
+                            | "codex-deepseek"
+                            | "deepseek-harness"
+                            | "claude-deepseek"
+                    ) && envelope.action != machine_wire::ProviderAuthAction::Apply)
+                {
+                    vault = Some((envelope.provider_id.clone(), envelope.account_id.clone()));
+                    wipe = envelope.action == machine_wire::ProviderAuthAction::Wipe;
+                }
                 matches!(
                     envelope.provider_id.as_str(),
-                    "codex-deepseek" | "deepseek-harness" | "grok" | "matrix-pi-openai"
+                    "codex-deepseek"
+                        | "deepseek-harness"
+                        | "claude-deepseek"
+                        | "grok"
+                        | "matrix-pi-openai"
+                        | "codex"
+                        | "antigravity"
                 ) && !envelope.account_id.is_default()
                     && envelope.auth_generation > 0
-                    && envelope.action == machine_wire::ProviderAuthAction::Apply
+                    && (vault.is_some()
+                        || envelope.action == machine_wire::ProviderAuthAction::Apply)
             }
             SubmitLoginCode { code, .. } => {
                 code.len() <= 4096 && !code.trim().is_empty() && !code.contains(['\r', '\n', '\0'])
@@ -653,14 +768,29 @@ impl<L: Ledger> Link<L> {
                 BeginNativeLogin { provider, .. } | QueryNativeProfile { provider, .. } => {
                     super::vendor(provider)
                 }
+                CollectPortableUsage { .. } => Some(crate::Vendor::Google),
                 CollectNativeUsage { profile, .. } => super::vendor(&profile.provider_id),
+                BeginLogin { provider, .. } if provider == "antigravity" => {
+                    Some(crate::Vendor::Google)
+                }
+                ApplyProviderAuth { envelope, .. }
+                    if envelope.provider_id == "antigravity"
+                        && envelope.action == machine_wire::ProviderAuthAction::Apply =>
+                {
+                    Some(crate::Vendor::Google)
+                }
                 SubmitLoginCode { .. } => Some(crate::Vendor::Google),
                 _ => None,
             };
             if i.floor(vendor).is_err() {
                 return Err(Error::Untrusted);
             }
-            if !allowed {
+            if !allowed
+                || vault.is_some_and(|(provider, account)| {
+                    !(i.ledger.one_sign_in(&provider, &account)
+                        || wipe && i.ledger.vaulted(&provider, &account))
+                })
+            {
                 return Err(Error::Protocol);
             }
             if i.connection != conn {
@@ -684,6 +814,7 @@ impl<L: Ledger> Link<L> {
         session: &str,
         root: &str,
         base: Option<&str>,
+        operation: &str,
     ) -> Result<(), Error> {
         self.with(|i| {
             if i.connection != conn {
@@ -698,6 +829,7 @@ impl<L: Ledger> Link<L> {
                     adapter: machine_wire::WorkspaceAdapter::Workspace,
                     payload: machine_wire::AdapterPayload::Workspace(
                         machine_wire::WorkspaceRequest {
+                            operation: Some(operation.into()),
                             root: root.into(),
                             session_id: session.into(),
                             base_session_id: base.map(str::to_owned),
@@ -808,12 +940,12 @@ impl<L: Ledger> Link<L> {
         conn: Connection,
         command: machine_wire::MachineCommand,
     ) -> Result<(), Error> {
-        use machine_wire::{MachineCommand as Cmd, PluginKind};
+        use machine_wire::MachineCommand as Cmd;
         match &command {
             Cmd::ObservePluginInstallation { .. } | Cmd::UninstallPluginStep { .. } => {}
             Cmd::InstallPluginStep { step, plugin, .. }
-                if step.plugin_kind == PluginKind::WorkspaceExtension
-                    && plugin.release.plugin_kind == PluginKind::WorkspaceExtension => {}
+                if step.plugin_kind.managed() && plugin.release.plugin_kind == step.plugin_kind => {
+            }
             _ => return Err(Error::Protocol),
         }
         self.with(|i| {
@@ -824,6 +956,30 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Busy);
             }
             i.send(machine_wire::MachineFrame::Command { command })
+        })
+    }
+
+    /// A browser command is never kept or repeated. A write in progress goes
+    /// first, the caller asks again.
+    pub fn browser(
+        &self,
+        conn: Connection,
+        request_id: String,
+        browser: machine_wire::browser::Command,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            i.send(machine_wire::MachineFrame::Command {
+                command: machine_wire::MachineCommand::Browser {
+                    request_id,
+                    browser,
+                },
+            })
         })
     }
 
@@ -840,7 +996,7 @@ impl<L: Ledger> Link<L> {
             if i.phase != Phase::Online || i.pending.is_some() {
                 return Err(Error::Busy);
             }
-            i.send(machine_wire::MachineFrame::Command {
+            let mut frame = machine_wire::MachineFrame::Command {
                 command: machine_wire::MachineCommand::AdapterRequest {
                     request_id,
                     adapter: if matches!(
@@ -855,7 +1011,27 @@ impl<L: Ledger> Link<L> {
                     },
                     payload,
                 },
-            })
+            };
+            // A stored event can fit on the way in but not inside the extra
+            // reply envelope. Substitute only before any write is attempted.
+            match wire::encode(&frame) {
+                Ok(text) => i.write(&text),
+                Err(error) => {
+                    use machine_wire::{AdapterPayload, MachineCommand, MachineFrame, ProgramRequest, ProgramStep};
+                    let MachineFrame::Command {
+                        command: MachineCommand::AdapterRequest {
+                            payload: AdapterPayload::Program(ProgramRequest::Program {
+                                step: ProgramStep::Reply { reply, .. }, ..
+                            }), ..
+                        },
+                    } = &mut frame else { return Err(error) };
+                    *reply = serde_json::json!({"error":{
+                        "code":"reply_too_large",
+                        "message":"This reply is too large or deeply nested. Use describe:true, a deeper path or a smaller limit."
+                    }});
+                    i.send(frame)
+                }
+            }
         })
     }
 

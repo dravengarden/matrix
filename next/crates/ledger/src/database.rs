@@ -1,5 +1,5 @@
 //! A single writer owns the database and an independent generation witness.
-use crate::Journal;
+use crate::{Journal, spent::Timed};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::fs::{self, File};
@@ -325,15 +325,17 @@ impl Journal {
         Ok(last.max(hold))
     }
 
-    pub(crate) fn lock(&self) -> Result<MutexGuard<'_, Database>> {
+    pub(crate) fn lock(&self) -> Result<Timed<MutexGuard<'_, Database>>> {
         ensure!(
             !crate::attached::reentered(),
             "journal callback cannot re-enter"
         );
         ensure!(self.2 == std::process::id(), "process changed");
-        self.0
-            .lock()
-            .map_err(|_| anyhow::anyhow!("journal unavailable"))
+        Timed::wait(|| {
+            self.0
+                .lock()
+                .map_err(|_| anyhow::anyhow!("journal unavailable"))
+        })
     }
 }
 

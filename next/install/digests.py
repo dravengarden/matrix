@@ -3,9 +3,9 @@ import hashlib
 import pathlib
 import sys
 
-for name in ("session", "provider", "provider-codex-deepseek", "provider-deepseek-harness", "provider-matrix-pi-openai", "provider-matrix-pi-anthropic", "provider-grok", "provider-antigravity", "provider-claude"):
+for name in ("session", "provider", "provider-codex-deepseek", "provider-deepseek-harness", "provider-claude-deepseek", "provider-matrix-pi-openai", "provider-matrix-pi-anthropic", "provider-grok", "provider-antigravity", "provider-claude"):
     directory = pathlib.Path(sys.argv[1]) / name
-    if name == "provider-claude" and not directory.is_dir():
+    if name in ("provider-claude", "provider-claude-deepseek") and not directory.is_dir():
         continue
     digest = hashlib.sha256()
     for path in sorted(directory.iterdir()):

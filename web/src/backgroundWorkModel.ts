@@ -187,8 +187,6 @@ export function backgroundWorkItem(task: TaskSummary): BackgroundWorkItem {
   const status = statusOf(task);
   const runtime = call?.runtime_machine_id ?? watch?.machine;
   const execution = call?.placement.machine_id ?? watch?.executionMachine;
-  // Only a label. The IDs above still decide.
-  const { machine_name: name } = (call ?? {}) as { machine_name?: string };
   return {
     key: task.key,
     kind: kindOf(task),
@@ -224,7 +222,7 @@ export function backgroundWorkItem(task: TaskSummary): BackgroundWorkItem {
         ? call.updated_at_ms
         : undefined),
     dueAtMs: unified?.due_at_ms ?? undefined,
-    route: runtime && execution && runtime !== execution ? execution : (name || (runtime ?? execution)),
+    route: runtime && execution && runtime !== execution ? execution : (runtime ?? execution),
     usage: call?.usage?.total_tokens ?? (task.subagent?.tokens || undefined),
     contextPercent: watch?.contextPercent,
     activity: taskActivity(task, status),

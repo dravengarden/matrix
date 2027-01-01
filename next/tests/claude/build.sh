@@ -27,7 +27,7 @@ mkdir "$work/source"
 git archive HEAD next | tar -xC "$work/source" --strip-components=1
 cd "$work/source"
 python3 tests/claude/instrument.py "$work"
-cargo clippy --offline --locked -p service -p account-authority -p machine-floor --tests -- -D warnings
+cargo clippy --offline --locked -p service -p service-core -p service-mcp -p account-authority -p machine-floor --tests -- -D warnings
 binary() {
     local name=$1
     shift
@@ -36,13 +36,13 @@ binary() {
 import json, shutil, sys
 rows = (json.loads(line) for line in open(sys.argv[1]))
 exe, = [row["executable"] for row in rows if row.get("executable")
-        and row["profile"]["test"] and row["target"]["name"] == sys.argv[3].removesuffix("_tests")]
+        and row["profile"]["test"] and row["target"]["name"] == ("service_core" if sys.argv[3] == "service_tests" else sys.argv[3])]
 shutil.copy(exe, sys.argv[2])
 PY
 }
 binary machine_floor -p machine-floor --lib
 binary rules -p account-authority --test rules
-binary service_tests -p service --lib
+binary service_tests -p service-core --lib
 # The timed edit lives only in this scratch copy.
-sed -i 's/agent create accepted/agent session create accepted/' crates/service/src/join/provider.rs
-time cargo test --offline --locked -p service --lib execution::
+sed -i 's/agent create accepted/agent session create accepted/' crates/service-core/src/join/provider.rs
+time cargo test --offline --locked -p service-core --lib execution::

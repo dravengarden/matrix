@@ -24,7 +24,7 @@ export async function linked(call: Call, session: string, signal: AbortSignal): 
     if (view instanceof Refusal) return failed();
     const ids = view.sources.map(s => s.session);
     const rows = view.sources.map(s => ({ id: s.session, available: s.available, before: s.before }));
-    const revision = ids.length ? 1 : 0;
+    const revision = ids.length > 0 ? 1 : 0;
     return Response.json({
       revision, applied_revision: view.claimed ? revision : 0,
       sources: view.claimed ? [] : ids, source_sessions: view.claimed ? [] : rows,

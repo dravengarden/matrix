@@ -406,13 +406,21 @@ impl SignIn {
 }
 
 /// Every value of one cookie name; the caller decides about more than one.
+/// Only this name is decoded: a page of a neighbour name can add cookies of its
+/// own, with any bytes in them.
 fn cookies(headers: &HeaderMap, name: &str) -> Result<Vec<String>, Refusal> {
     let mut found = Vec::new();
     for header in headers.get_all(header::COOKIE) {
-        let text = header.to_str().map_err(|_| Refusal::BadCredential)?;
-        for cookie in cookie::Cookie::split_parse(text).flatten() {
-            if cookie.name() == name {
-                found.push(cookie.value().to_owned());
+        for pair in header.as_bytes().split(|byte| *byte == b';') {
+            let Some(end) = pair.iter().position(|byte| *byte == b'=') else {
+                continue;
+            };
+            if pair[..end].trim_ascii() == name.as_bytes() {
+                let value = pair[end + 1..].trim_ascii();
+                if !value.is_ascii() {
+                    return Err(Refusal::BadCredential);
+                }
+                found.push(String::from_utf8_lossy(value).into_owned());
             }
         }
     }

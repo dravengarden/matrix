@@ -1,0 +1,110 @@
+--- a/components/machine/src/machine_cli.rs
++++ b/components/machine/src/machine_cli.rs
+@@ -2711,2 +2711,4 @@
++mod checkout;
+ struct AdapterRequestContext {
++    manager: Arc<execution::Manager>,
+     observer_grant: Option<Arc<crate::managed_calls::host::LiveGrant>>,
+@@ -2732,2 +2734,3 @@
+     let AdapterRequestContext {
++        manager,
+         observer_grant,
+@@ -2870,2 +2873,6 @@
+         if adapter == "workspace" {
++            let operation = payload.get("operation").and_then(|v| v.as_str()).map(str::to_owned);
++            if payload.get("retire").is_some() {
++                return checkout::run(payload,&workspaces,&worktree_roots,&manager,&durable_state).await;
++            }
+             let mut request: crate::session_workspace::PrepareWorkspaceRequest =
+@@ -2886,3 +2892,5 @@
+-            return serde_json::to_value(crate::session_workspace::prepare(request, &root).await?)
+-                .context("encoding prepared workspace");
++            anyhow::ensure!(!durable_state.terminal(&request.session_id)?,"session was deleted");
++            return crate::session_workspace::reclaim::prepare_checkout(
++                request, &root, operation.as_deref(),
++            ).await;
+         }
+--- a/components/machine/src/machine_cli/command_sessions.rs
++++ b/components/machine/src/machine_cli/command_sessions.rs
+@@ -190,2 +190,3 @@
+             let ctx = AdapterRequestContext {
++                manager: execution_manager,
+                 observer_grant,
+--- a/components/machine/src/machine_cli/execution.rs
++++ b/components/machine/src/machine_cli/execution.rs
+@@ -85,2 +85,10 @@
+ impl Manager {
++    pub(super) async fn checkout_idle(&self,id:&str) -> anyhow::Result<tokio::sync::MutexGuard<'_,()>> {
++        let guard=self.prepare.lock().await;
++        anyhow::ensure!(matches!(self.root.join(id).symlink_metadata(),
++            Err(e) if e.kind()==std::io::ErrorKind::NotFound),
++            "execution binding needs review");
++        Ok(guard)
++    }
++
+     /// A bound runtime may use only its exact Machine-prepared private entry.
+--- a/components/machine/src/machine_cli/execution/worktree_cleanup.rs
++++ b/components/machine/src/machine_cli/execution/worktree_cleanup.rs
+@@ -133,2 +133,5 @@
+             CleanupOperation::Reclaim { candidate } => {
++                if candidate.session_id.starts_with("n-") {
++                    return refused;
++                }
+                 let id = candidate.session_id.clone();
+--- a/components/machine/src/machine_broker/deleted_session_cleanup.rs
++++ b/components/machine/src/machine_broker/deleted_session_cleanup.rs
+@@ -138,2 +138,7 @@
++        // Do not pre-empt the new checkout inventory by deleting even
++        // ignored or marked build files in a session owned by this copy.
++        if id.starts_with("n-") {
++            return Ok(Some(Vec::new()));
++        }
+         if let Some(target) = reclaim {
+             self.require_cleanup_writer(id, true)?;
+--- a/components/store/src/session_workspace.rs
++++ b/components/store/src/session_workspace.rs
+@@ -238,4 +238,9 @@
+     worktree_root: &Path,
+ ) -> Result<PreparedWorkspace> {
++    let _session_lock = lock_request(&request, worktree_root).await?;
++    prepare_locked(request, worktree_root, true).await
++}
++
++async fn lock_request(request: &PrepareWorkspaceRequest, worktree_root: &Path) -> Result<File> {
+     validate_session_id(&request.session_id)?;
+     if let Some(base) = &request.base_session_id {
+@@ -245,5 +250,12 @@
+         }
+     }
+-    let _session_lock = acquire_session_lock(worktree_root, &request.session_id).await?;
++    acquire_session_lock(worktree_root, &request.session_id).await
++}
++
++async fn prepare_locked(
++    request: PrepareWorkspaceRequest,
++    worktree_root: &Path,
++    attach_existing: bool,
++) -> Result<PreparedWorkspace> {
+     let fork_marker = worktree_root.join(".forks").join(&request.session_id);
+     if tokio::fs::try_exists(&fork_marker).await? {
+@@ -298,4 +310,5 @@
+             &relative_path,
+             &destination,
++            attach_existing,
+             &request.session_id,
+         )
+@@ -420,4 +433,5 @@
+     relative_path: &Path,
+     destination: &Path,
++    attach_existing: bool,
+     session_id: &str,
+ ) -> Result<PreparedWorkspace> {
+@@ -461,5 +475,7 @@
+         );
+     }
+-    if current_branch(&checkout).await?.is_none() {
++    if !attach_existing {
++        // Never attach a branch to an unproven directory on replay.
++    } else if current_branch(&checkout).await?.is_none() {
+         refs::attach_detached_session_branch(repository, &checkout, session_id).await?;
+     } else {

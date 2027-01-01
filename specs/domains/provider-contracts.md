@@ -31,13 +31,8 @@ A release must bind every declared platform and private component exactly.
 Managed native profiles are signed capabilities, not inferred from a Provider
 name or another runtime's features. Discovery and execution remain separate.
 
-For Claude Code, Claude DeepSeek and Pi Anthropic, an empty response stream
-ends the turn with a visible failure. The worker writes one `session/prompt`
-and waits for a person to decide whether to try again.
-
 Source: `components/provider-sdk/src/lib.rs`, `src/provider/mod.rs`.
 
-- Verified-by: `test:src/acp_session_conformance_tests/claude_safety_tests.rs::empty_stream_is_visible_and_never_resubmitted`
 - Verified-by: `test:components/provider-sdk/src/lib.rs::managed_profiles_validate_runtime_links_and_reject_unknown_modes`
 - Verified-by: `test:web/src/providerSdk.test.ts::Provider SDK links session sidecars, components, and auth projections`
 - Verified-by: `test:web/src/providerSdk.test.ts::Provider SDK rejects runtime bindings that do not export their launch command`

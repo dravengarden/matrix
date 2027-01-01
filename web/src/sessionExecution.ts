@@ -4,18 +4,9 @@ function machineLabel(id: string): string {
   return id.toLowerCase() === "ovh" ? "OVH" : id.charAt(0).toUpperCase() + id.slice(1);
 }
 
-/** What a person reads for the Machine of a session. Only a label: every
- * decision compares the Machine ID. */
-export function sessionMachineName(
-  session: (Pick<SessionMeta, "machine_id"> & { machine_name?: string }) | undefined,
-): string | undefined {
-  return session?.machine_name?.trim() || session?.machine_id?.trim() || undefined;
-}
-
 /** Never infer a target from a legacy Matrix path or a session title. */
 export function sessionMachinePresentation(session: SessionMeta) {
   const runtime = session.machine_id?.trim() || "local";
-  const name = sessionMachineName(session) ?? runtime;
   const execution = sessionExecution(session);
   // The persisted route describes where the files belong even when its
   // executor is unavailable. Keep launch validation in sessionExecution;
@@ -35,14 +26,14 @@ export function sessionMachinePresentation(session: SessionMeta) {
     visible: remote || runtime !== "local",
     remote,
     unavailable,
-    label: remote ? `${machineLabel(name)} → ${machineLabel(target as string)}` : name,
+    label: remote ? `${machineLabel(runtime)} → ${machineLabel(target as string)}` : runtime,
     description: remote
-      ? `Remote · AI runtime: ${machineLabel(name)} · Files and commands: ${machineLabel(
+      ? `Remote · AI runtime: ${machineLabel(runtime)} · Files and commands: ${machineLabel(
           target as string,
         )}${unavailable ? " · Execution environment unavailable" : ""}`
       : execution.state === "unavailable"
-        ? `AI runtime: ${machineLabel(name)} · Execution environment unavailable`
-        : `Machine: ${machineLabel(name)}`,
+        ? `AI runtime: ${machineLabel(runtime)} · Execution environment unavailable`
+        : `Machine: ${machineLabel(runtime)}`,
   };
 }
 

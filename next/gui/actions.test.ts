@@ -308,7 +308,10 @@ test("wrap-up advertises a pinned turn without promising text injection", async 
   await line.connect(() => undefined);
   const req=new Request("https://example.invalid");
   const options=await line.delivery(session,"delivery-options",undefined,req);
-  expect(await options.json()).toMatchObject({target,steer:false,wrap_up_steering:true});
+  const body: unknown = await options.json();
+  expect(body).toMatchObject({ target, steer: false, wrap_up_steering: true });
+  expect(body).not.toHaveProperty("wrap_up_queued_supported");
+  expect(body).not.toHaveProperty("wrap_up_draft_supported");
 });
 
 test("held delivery is visible and cannot fall back to the next turn", async () => {
@@ -340,12 +343,12 @@ test("steering replay after reload checks only the original receipt even after t
   const service = new Service(async (_path, init) => {
     const body = parse(init.body);
     if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: [
-      writes.length ? summary : { ...summary, activity: "busy", steer: { prompt: "p", target } },
+      writes.length > 0 ? summary : { ...summary, activity: "busy", steer: { prompt: "p", target } },
     ] });
     writes.push(body);
     return new Response(null, { status: 502 });
   });
-  const attempt = async (text: string, full = false) => {
+  const attempt = async (text: string, full = false): Promise<unknown> => {
     const line = new Matrix(service, {
       getItem: key => saved.get(key) ?? null,
       setItem(key, value) {
@@ -452,7 +455,7 @@ test("a saved steer sends one request and a lost reply only checks that operatio
           }] } });
       }
     }));
-    const post = async (text: string) => (await line.delivery(session, "prompt", undefined,
+    const post = async (text: string) : Promise<unknown> => (await line.delivery(session, "prompt", undefined,
       new Request("https://fixture.invalid", { method: "POST", body: JSON.stringify({
         operation: "once", delivery: "current_turn", text, content: [], target, consume_source: { kind, id: kind },
       }) }))).json();

@@ -110,7 +110,6 @@ try {
       "launch.mjs",
       "steering.mjs",
       "native-cycle.mjs",
-      "one-turn.mjs",
       "configuration.mjs",
       "idle-compaction.mjs",
       "connection.mjs",

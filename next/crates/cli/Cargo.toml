@@ -1,5 +1,6 @@
 [package]
 name = "cli"
+default-run = "cli"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -8,12 +9,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-service = { path = "../service", default-features = false }
+service-wire = { path = "../service-wire" }
 serde_json.workspace = true
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 rustix = { version = "1", features = ["fs", "process"] }
-tokio = { version = "1", features = ["rt", "macros", "time"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "net", "io-util"] }
 
 [dev-dependencies]
 service = { path = "../service", features = ["server"] }

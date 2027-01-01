@@ -177,7 +177,10 @@ the first prompt. For attachments use a prompt command after creation.
    address conflicts.
 3. Include every verified part in the prompt's `content` array. Each has
    `type` (`image` or `file`), `digest` and `name`. The limit is eight
-   parts and 8 MiB total. Image types are PNG, JPEG, WebP and GIF.
+   parts. New larger prompts must fit 16 MiB in encoded attachment blocks
+   (including base64 and JSON escaping). Existing messages of up to 8 MiB
+   raw retain the earlier 24 MiB encoded bound. Deploy the compatible
+   reader before enabling large writes. Image types are PNG, JPEG, WebP and GIF.
 4. After an uncertain prompt write, look up the same session and operation.
    Never resubmit without the attachments.
 
@@ -478,6 +481,7 @@ each placement.
 | auth_contract_fingerprint | Expected native authentication contract from the installed release |
 | provider, provider_account_id, provider_version | `codex` or `antigravity`, named lowercase account UUID and installed manifest version |
 | provider_generation_digest, generation, cwd | Machine provider digest, worker build and absolute working directory on that Machine |
+| one_sign_in | Optional. Scope of the account whose sign-in this entry shares, see below |
 
 When one scope serves a provider, use `/v1/commands` as before. With
 multiple scopes serving the same provider, create via
@@ -486,6 +490,29 @@ one account is usable. The create transaction records the scope. Later
 requests follow that binding. Removing the placement leaves history readable
 and prevents dispatch. Reassigning its UUID, Machine or provider closes
 that placement. Existing single-account sessions retain the original scope.
+
+**One sign-in for several Machines (Codex).** Set `account_vault` to an absolute
+private directory on the service host and give the entries of all places of the
+account the same `one_sign_in`, the scope of the entry people see. These entries
+share the account UUID, version, digest, contract and policy. The policy names
+every place. The service then keeps the credential encrypted, seals it for each
+Machine and is the only writer. A Machine reports a renewed credential with the
+generation it started from, and an older one is refused. A Machine that is away
+gets the current one when it returns. A refused session stops alone, and the
+account stays signed in. Without `one_sign_in` nothing changes. A new scope is
+needed for a Machine that served another account before. Never back up the
+vault's `providers/*.json` together with its `vault.key` files.
+
+A person signs the account out on its card. The vault forgets the credential at
+once, and every Machine that may have a copy gets the wipe until it confirmed
+it. The card names those that did not. This also reaches a Machine whose place
+was removed, as long as it stays under `machines`: sign out, wait for the
+confirmation, and only then remove the Machine or `one_sign_in`. A native
+sign-in from before stays in its profile on its own Machine, unused. A stolen
+Machine must also be ended at the provider.
+
+On the installed host the directory is `/var/lib/matrix-next/vault`. The unit of
+the service creates it, and the upload unit cannot see it.
 
 Before switching back to the first version, finish or cancel every open login
 while the multi-account service is still running.
@@ -528,8 +555,8 @@ cargo run -p cli -- --endpoint "$endpoint" wait s p --seconds 10
 
 Every command uses `POST /v1/commands` with a JSON body. See
 [contract.tsp](contract.tsp) for the tagged requests and replies. Regenerate
-both languages with `bun contract/build.ts crates/service` and verify with
-`bun contract/build.ts crates/service --check`. The CLI prints one JSON reply
+both languages from next/ with `just bindings` and verify with
+`just bindings --check`. The CLI prints one JSON reply
 and exits unsuccessfully on refusal. A transport failure during a change
 leaves its outcome unknown. Inspect the session before acting. The CLI refuses
 redirects. The CLI and page repeat a prompt only when HTTP 409 explicitly
@@ -892,6 +919,19 @@ checks the vendor of both the launch name and the registered plugin.
 Conflicting protected vendors are refused. Google evidence never grants
 Anthropic permission.
 
+### Messages between sessions
+
+`agent_messages`, off by default, offers `queue.submit` to the sessions of a
+person. They write to other sessions of that person on their own Machine, and
+from a Machine named in `agent_reach` to those on every Machine. Without it the
+operation is as if missing.
+
+### Widgets of a session
+
+`agent_widgets`, off by default, lets a session publish widgets in its own
+conversation and lets a person answer them there. It needs `agent_calls`.
+Without it the operations and both page routes are missing.
+
 ### Optional conversation controls
 
 All four settings default to false. The page discovers each from the project list.
@@ -930,10 +970,15 @@ All four settings default to false. The page discovers each from the project lis
 
   A release without these three refuses a configuration that names them. Remove
   them before you go back.
+* `machine_browsers` is empty by default. It names the Machine where an account
+  scope opens its browser; see `next/install/README.md`. Remove it before going
+  back to a release without it.
 * `extension_catalog` is empty by default. Each entry pins `plugin_id`,
   `artifact_digest`, `publisher_public_key` (OpenSSH Ed25519) and `file`,
   the absolute path to a local `DesiredPlugin` JSON envelope. Only signed,
-  data-only workspace extensions are accepted. The service reads up to 64
+  data-only workspace extensions and the signed `machine-browser` package are
+  accepted. The Machine downloads the browser itself and has up to five minutes
+  for it. The service reads up to 64
   envelopes of at most 2 MiB each at startup. If any pin fails verification
   or ssh-keygen is unavailable, the service omits the entire management offer
   and reports the reason on startup and in `/v1/projects`. Machine challenges
@@ -946,3 +991,33 @@ All four settings default to false. The page discovers each from the project lis
   expire within one minute and cannot remove an extension with active
   leases. After a lost answer, refresh inventory and check operation
   history. The service keeps the operation ID and never retries a change.
+
+### Migrating ordinary Codex and Antigravity starts
+
+The old session launcher has no separate per-hour or inter-start wait for
+these two providers. The supported account format requires positive delays
+and caps hourly starts at 1000. The shipped profiles use the nearest allowed
+values. Existing installations embed both profiles in their private service
+configuration. To adopt these values, set the following on each applicable
+`account` or `accounts[scope]` entry in the staged copy before switching.
+
+* Set `policy.start_gap_ms` and `policy.first_start_ms` to 1.
+* Set `policy.limits.starts_per_hour` and `plugin.limits.starts_per_hour`
+  to 1000. A stricter private policy or plugin continues to take precedence.
+
+Keep concurrent session and turn limits, recovery and automatic work budgets,
+places, login requirements and existing holds. The old settings remain valid
+on return. A failed prompt is never resent by changing these settings.
+
+### UI anomaly history
+
+With `settings_observability` enabled, the original UI spool submits only
+catalogued anomaly labels, time, severity, surface, build and optional trace
+ID, deduplicated by batch digest and event index. The signed-in person can
+read up to 1024 anomalies from the last seven days across their devices.
+The cache is scoped to service, issuer and owner. A new page on an older
+service continues to show page-local anomalies only.
+
+The cache is `ui-history.sqlite` beside the ledger database. It is disposable,
+outside ledger backups and recovery. Old entries age out of reads and are
+pruned on the next write. It imports no previous collector logs.

@@ -1,0 +1,456 @@
+[
+  {
+    "id": "1.1",
+    "task": "List supported domains",
+    "q": {
+      "describe": "domains"
+    },
+    "path": "",
+    "expected": "agent"
+  },
+  {
+    "id": "1.2",
+    "task": "Discover agent facts",
+    "q": {
+      "describe": "agent"
+    },
+    "path": "",
+    "expected": "AgentCard"
+  },
+  {
+    "id": "1.3",
+    "task": "Inspect runtime type",
+    "q": {
+      "describe": "agent",
+      "pointer": "/facts/runtime"
+    },
+    "path": "",
+    "expected": "string"
+  },
+  {
+    "id": "1.4",
+    "task": "Discover stream positions",
+    "q": {
+      "describe": "session",
+      "facet": "stream"
+    },
+    "path": "",
+    "expected": "position"
+  },
+  {
+    "id": "1.5",
+    "task": "Inspect Device budgets",
+    "q": {
+      "describe": "machine",
+      "facet": "declared_budgets"
+    },
+    "path": "",
+    "expected": "budget"
+  },
+  {
+    "id": "1.6",
+    "task": "Look up unknown field",
+    "q": {
+      "describe": "agent",
+      "pointer": "/facts/rntime"
+    },
+    "path": "/error",
+    "expected": "unknown_field"
+  },
+  {
+    "id": "1.7",
+    "task": "Find task coordination",
+    "q": {
+      "describe": "task"
+    },
+    "path": "/error",
+    "expected": "not_found"
+  },
+  {
+    "id": "1.8",
+    "task": "List Service sections",
+    "q": {
+      "describe": "service"
+    },
+    "path": "",
+    "expected": "accounts"
+  },
+  {
+    "id": "2.1",
+    "task": "Count healthy Agents",
+    "q": {
+      "from": "agent",
+      "where": {
+        "state": "ok"
+      }
+    },
+    "path": "/total",
+    "expected": 1
+  },
+  {
+    "id": "2.2",
+    "task": "Filter by either state",
+    "q": {
+      "from": "agent",
+      "where": {
+        "state": [
+          "ok",
+          "blocked"
+        ]
+      }
+    },
+    "path": "/total",
+    "expected": 2
+  },
+  {
+    "id": "2.3",
+    "task": "Look up exact literal prefix",
+    "q": {
+      "from": "agent",
+      "where": {
+        "name": {
+          "prefix": "A."
+        }
+      }
+    },
+    "path": "/total",
+    "expected": 1
+  },
+  {
+    "id": "2.4",
+    "task": "Use name range",
+    "q": {
+      "from": "agent",
+      "where": {
+        "name": {
+          "gte": "B",
+          "lte": "Z"
+        }
+      }
+    },
+    "path": "/items/0/ref",
+    "expected": "agent:b"
+  },
+  {
+    "id": "2.5",
+    "task": "Exclude blocked",
+    "q": {
+      "from": "agent",
+      "where": {
+        "state": {
+          "not": "blocked"
+        }
+      }
+    },
+    "path": "/total",
+    "expected": 1
+  },
+  {
+    "id": "2.6",
+    "task": "Find linked enabled account",
+    "q": {
+      "from": "agent",
+      "where": {
+        "link": {
+          "rel": "account",
+          "where": {
+            "state": "ok"
+          }
+        }
+      }
+    },
+    "path": "/total",
+    "expected": 1
+  },
+  {
+    "id": "2.7",
+    "task": "Try unindexed field",
+    "q": {
+      "from": "agent",
+      "where": {
+        "facts.runtime": "x"
+      },
+      "take": 1
+    },
+    "path": "/error",
+    "expected": "unknown_field"
+  },
+  {
+    "id": "2.8",
+    "task": "Ask for 33 rows",
+    "q": {
+      "from": "agent",
+      "take": 33
+    },
+    "path": "/error",
+    "expected": "query_too_expensive"
+  },
+  {
+    "id": "3.1",
+    "task": "Read runtime",
+    "q": {
+      "ref": "agent:a",
+      "select": [
+        "facts.runtime"
+      ]
+    },
+    "path": "/facts/runtime",
+    "expected": "codex"
+  },
+  {
+    "id": "3.2",
+    "task": "Read denied neighbor",
+    "q": {
+      "ref": "agent:hidden"
+    },
+    "path": "/error",
+    "expected": "not_found"
+  },
+  {
+    "id": "3.3",
+    "task": "Read absent agent",
+    "q": {
+      "ref": "agent:absent"
+    },
+    "path": "/error",
+    "expected": "not_found"
+  },
+  {
+    "id": "3.4",
+    "task": "Preserve bulk order",
+    "q": {
+      "ref": [
+        "agent:b",
+        "agent:a"
+      ]
+    },
+    "path": "/0/ref",
+    "expected": "agent:b"
+  },
+  {
+    "id": "3.5",
+    "task": "Expand visible account",
+    "q": {
+      "ref": "agent:a",
+      "expand": {
+        "account": {
+          "take": 1,
+          "select": [
+            "name"
+          ]
+        }
+      }
+    },
+    "path": "/expand/account/0/name",
+    "expected": "Public"
+  },
+  {
+    "id": "3.6",
+    "task": "Reject mixed refs",
+    "q": {
+      "ref": [
+        "agent:a",
+        "account:x"
+      ]
+    },
+    "path": "/error",
+    "expected": "invalid_query"
+  },
+  {
+    "id": "3.7",
+    "task": "Reject wildcard",
+    "q": {
+      "ref": "agent:a",
+      "select": [
+        "facts.*"
+      ]
+    },
+    "path": "/error",
+    "expected": "unknown_field"
+  },
+  {
+    "id": "3.8",
+    "task": "Reject repeated path",
+    "q": {
+      "ref": "agent:b",
+      "select": [
+        "name",
+        "name"
+      ]
+    },
+    "path": "/error",
+    "expected": "invalid_query"
+  },
+  {
+    "id": "4.1",
+    "task": "Inspect desired name",
+    "q": {
+      "ref": "agent:a",
+      "source": "accepted"
+    },
+    "path": "/name",
+    "expected": "Old"
+  },
+  {
+    "id": "4.2",
+    "task": "Compare changed names",
+    "q": {
+      "diff": [
+        "accepted",
+        "live"
+      ],
+      "kind": "agent"
+    },
+    "path": "/items/0/change",
+    "expected": "changed"
+  },
+  {
+    "id": "4.3",
+    "task": "Compare identical tips",
+    "q": {
+      "diff": [
+        "live",
+        "live"
+      ],
+      "kind": "agent"
+    },
+    "path": "/total",
+    "expected": 0
+  },
+  {
+    "id": "4.4",
+    "task": "Inspect mirror with no push",
+    "q": {
+      "from": "agent",
+      "source": "main"
+    },
+    "path": "/main/pushRev",
+    "expected": null
+  },
+  {
+    "id": "4.5",
+    "task": "Malformed proposal",
+    "q": {
+      "from": "agent",
+      "source": "proposal/a..b"
+    },
+    "path": "/error",
+    "expected": "invalid_query"
+  },
+  {
+    "id": "4.6",
+    "task": "Reject symbolic revision",
+    "q": {
+      "from": "agent",
+      "source": "commit:HEAD"
+    },
+    "path": "/error",
+    "expected": "invalid_query"
+  },
+  {
+    "id": "4.7",
+    "task": "No historical observation",
+    "q": {
+      "ref": "session:s",
+      "source": "accepted"
+    },
+    "path": "/error",
+    "expected": "source_unavailable"
+  },
+  {
+    "id": "4.8",
+    "task": "Reject diff expansion",
+    "q": {
+      "diff": [
+        "live",
+        "accepted"
+      ],
+      "kind": "agent",
+      "expand": {}
+    },
+    "path": "/error",
+    "expected": "invalid_query"
+  },
+  {
+    "id": "5.1",
+    "task": "First event",
+    "q": {
+      "ref": "session:s",
+      "facet": "stream",
+      "take": 1
+    },
+    "path": "/data/0/position",
+    "expected": 3
+  },
+  {
+    "id": "5.2",
+    "task": "Exclusive pull",
+    "q": {
+      "ref": "session:s",
+      "facet": "stream",
+      "since": 3
+    },
+    "path": "/data/0/position",
+    "expected": 4
+  },
+  {
+    "id": "5.3",
+    "task": "Expired position",
+    "q": {
+      "ref": "session:s",
+      "facet": "stream",
+      "since": 1
+    },
+    "path": "/error",
+    "expected": "position_expired"
+  },
+  {
+    "id": "5.4",
+    "task": "End of stream",
+    "q": {
+      "ref": "session:s",
+      "facet": "stream",
+      "since": 5
+    },
+    "path": "/data",
+    "expected": []
+  },
+  {
+    "id": "5.5",
+    "task": "No implicit stream",
+    "q": {
+      "ref": "session:s",
+      "since": 2
+    },
+    "path": "/error",
+    "expected": "invalid_query"
+  },
+  {
+    "id": "5.6",
+    "task": "Check total on first page",
+    "q": {
+      "from": "agent",
+      "take": 1
+    },
+    "path": "/total",
+    "expected": 2
+  },
+  {
+    "id": "5.7",
+    "task": "Check histogram",
+    "q": {
+      "from": "agent"
+    },
+    "path": "/refine/state/0/1",
+    "expected": 1
+  },
+  {
+    "id": "5.8",
+    "task": "Preserve false",
+    "q": {
+      "ref": "agent:b"
+    },
+    "path": "/facts/usable",
+    "expected": false
+  }
+]

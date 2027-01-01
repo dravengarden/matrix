@@ -45,6 +45,8 @@ def snapshot(root):
     )
     for raw in sorted(set(paths.split(b"\0")) - {b""}):
         name = os.fsdecode(raw)
+        if name.startswith("next/"):
+            continue  # The new system beside this one, with rules of its own.
         if name == BASELINE:
             continue  # Parsed as strict data by read_baseline.
         path = root / name

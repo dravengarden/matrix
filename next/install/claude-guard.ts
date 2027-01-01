@@ -92,11 +92,11 @@ export function movedAccounts(raw: unknown, call: Call): void {
   if (key === current) return;
   stop?.();
   current = key;
-  if (!key || new Set(scopes).size !== scopes.length) return;
+  if (key === "" || new Set(scopes).size !== scopes.length) return;
   const panel = document.createElement("div");
   const show = () => {
     const section = document.querySelector("[data-mobile-account-sections], [data-section-8-account]");
-    if (!section || !section.getClientRects().length) {
+    if (section == null || section.getClientRects().length === 0) {
       panel.remove();
       return;
     }
@@ -115,12 +115,12 @@ function showAccount(panel: HTMLElement, call: Call, scope: string): void {
   const card = document.createElement("section");
   card.dataset["providerAccount"] = scope;
   panel.append(card);
-  const look = () => { void send({tag: "status"}); };
+  const look = () => { void send({tag: "status"}).catch(error=>globalThis.reportError(error)); };
   const twice = (label: string, confirmation: string, command: unknown) => {
     const button = plainButton(label);
     button.onclick = () => {
       button.textContent = confirmation;
-      button.onclick = () => { void send(command); };
+      button.onclick = () => { void send(command).catch(error=>globalThis.reportError(error)); };
     };
     card.append(button);
   };

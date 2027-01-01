@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 // What a tool call is about, in full. Two providers put a tool of an MCP
 // server on a card without its arguments: the request names only the tool, or
 // only "Run MCP tool?". Nothing here is shortened or hidden, also no secret: a
@@ -152,7 +153,7 @@ const MUTATING_FLAGS =
 function classifyApprovalRisk(subject: string): ApprovalRisk {
   if (PRODUCTION.test(subject)) return "production";
   const command = subject.trim();
-  if (!command || /[<>`$\\\r]/.test(command)) return "write";
+  if (command === "" || /[<>`$\\\r]/.test(command)) return "write";
   if (/^delegate\s.+--tools read-only(?:\s|$)/.test(command) && !/[;&|\n]/.test(command))
     return "read";
   const segments = command.split(/&&|\|\||[;&|\n]/);
@@ -167,7 +168,7 @@ export function describe(tool: unknown, known?: unknown, reviewer?: string): unk
   if (!record(tool)) return tool;
   const own = tool["rawInput"];
   const missing = own === undefined;
-  const label = String(tool["title"] ?? "");
+  const label = typeof tool["title"] === "string" ? tool["title"] : "";
   const shell = /^run command[?]?$/iu.test(label.trim());
   const mcp = /\bMCP tool\b/iu.test(label);
   const fallback = mcpLike(known) ? mcp : shell;
@@ -176,22 +177,22 @@ export function describe(tool: unknown, known?: unknown, reviewer?: string): unk
   const declared = risks(tool);
   if (!mcpLike(input)) {
     const keys = record(input) ? has(input, COMMAND) : [];
-    const value = record(input) && keys.length === 1 ? input[keys[0]!] : undefined;
-    const line = typeof value === "string" ? value : Array.isArray(value) && value.length &&
+    const value = record(input) && keys.length === 1 && keys[0] !== undefined ? input[keys[0]] : undefined;
+    const line = typeof value === "string" ? value : Array.isArray(value) && value.length > 0 &&
       value.every(v=>typeof v === "string") ? JSON.stringify(value) : undefined;
-    if (record(input) && line?.trim()) {
-      const { command, cmd, ...rest } = input;
+    if (record(input) && isTruthy(line?.trim())) {
+      const { command, cmd: _cmd, ...rest } = input;
       if (!missing && typeof command === "string" && tool["title"] === command &&
           command.length <= WIDTH && readable(command) === command && Object.keys(input).length === 1) return tool;
       // The phone uses the title. The desktop prefers command/cmd, even
       // when this would omit the working directory or the rest of argv.
-      const title = [readable(String(tool["title"] ?? "Run command?")), ...source, ...fields(input, "")].join("\n");
+      const title = [readable(tool["title"] == null ? "Run command?" : label), ...source, ...fields(input, "")].join("\n");
       const inferred = classifyApprovalRisk(line);
       const risk = inferred === "production" ? inferred : declared ?? inferred;
       return { ...tool, title, risk, ...(missing ? {} : { rawInput: rest }) };
     }
-    if (shell || keys.length) {
-      const {command,cmd,...rest} = record(own) ? own : {};
+    if (shell || keys.length > 0) {
+      const {command:_command,cmd:_cmd,...rest} = record(own) ? own : {};
       const title = [readable(label), "⟦The command is not known here.⟧",
         ...(record(own) ? fields(own,"") : [])].join("\n");
       return {...tool,title,...(record(own) ? {rawInput:rest} : {})};
@@ -202,9 +203,9 @@ export function describe(tool: unknown, known?: unknown, reviewer?: string): unk
       : tool;
   }
   const call = mcpCall(input);
-  if (call && MATRIX.has(call.server) && /_execute$/u.test(call.tool) &&
+  if (call != null && MATRIX.has(call.server) && /_execute$/u.test(call.tool) &&
       record(call.args) && call.args["action"] === "review.start")
-    source.push(reviewer ? "⟦Reviewer under current settings · " + readable(reviewer) + "⟧" :
+    source.push((reviewer != null && reviewer !== "") ? "⟦Reviewer under current settings · " + readable(reviewer) + "⟧" :
       "⟦Reviewer model unknown.⟧");
   let title: string;
   try {

@@ -19,7 +19,7 @@ pub(super) async fn control(ws: &mut Socket) -> Result<Value> {
         }
     }
 }
-async fn ask(ws: &mut Socket, g: &Value, action: Value) -> Result<Value> {
+pub(in super::super) async fn ask(ws: &mut Socket, g: &Value, action: Value) -> Result<Value> {
     let frame = json!({"type":"event","event":{"event":"managed_call","request_id":"ask","grant":g,"action":action}});
     ws.send(Message::Text(frame.to_string().into())).await?;
     let cmd = control(ws).await?;
@@ -29,7 +29,7 @@ async fn ask(ws: &mut Socket, g: &Value, action: Value) -> Result<Value> {
     );
     Ok(cmd["response"].clone())
 }
-fn invoke(name: &str, args: Value) -> Value {
+pub(in super::super) fn invoke(name: &str, args: Value) -> Value {
     json!({"kind":"agent_invoke","action":name,"arguments":args,"operation":"op"})
 }
 async fn help(ws: &mut Socket, g: &Value, topic: &str) -> Result<Value> {
@@ -59,12 +59,17 @@ type Setup = (
     Value,
 );
 async fn setup(root: &Path, mode: &str) -> Result<Setup> {
-    setup_with(root, mode, false).await
+    setup_with(root, mode, false, false).await
 }
-async fn setup_with(root: &Path, mode: &str, stopping: bool) -> Result<Setup> {
+async fn setup_with(root: &Path, mode: &str, stopping: bool, fork: bool) -> Result<Setup> {
     let cfg = config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     v["agent_calls"] = json!({"mode":mode});
+    v["agent_widgets"] = json!(true);
+    if fork {
+        v["fork"] = json!(true);
+        v["fork_target"] = json!(true);
+    }
     if stopping {
         v["trash"] = json!(true);
         v["project_checks"] = json!(["fixture"]);
@@ -97,6 +102,8 @@ async fn agent_list_does_not_admit_tasks() -> Result<()> {
         json!({"source":{"kind":"workspace_file","path":"a.md"}}),
     );
     assert_eq!(ask(&mut ws, &g, present).await?["state"], "error");
+    let closed = help(&mut ws, &g, "sessions").await?;
+    assert_eq!(closed["error"]["code"], "capability_disabled", "{closed}");
     let list = ask(&mut ws, &g, invoke("calls.list", json!({}))).await?;
     assert_eq!(list["value"]["calls"], json!([]), "{list}");
     host.stop().await
@@ -233,6 +240,14 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             "{topic} {help}"
         );
     }
+    for (op, field) in [
+        ("calls.start", "design_review"),
+        ("calls.result", "result.range.next"),
+    ] {
+        let card = help(&mut ws, &g, op).await?["value"].take();
+        assert_eq!(card["operation"], op);
+        assert!(card["types"].as_str().unwrap().contains(field));
+    }
     // The old answer names only what works, and a missing one says so.
     let index = help(&mut ws, &g, "index").await?["value"].take();
     assert_eq!(index["api"], "cowboy-ts-v1");
@@ -240,27 +255,70 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
     assert_eq!(
         index["actions"],
         json!([
+            "calls.inspect",
+            "calls.wait",
+            "calls.observe",
+            "calls.capabilities",
             "calls.start",
             "calls.continue",
             "calls.get",
             "calls.result",
             "calls.list",
-            "calls.cancel"
+            "calls.cancel",
+            "widgets.publish",
+            "widgets.update",
+            "widgets.list",
+            "widgets.read",
+            "control.list",
+            "control.describe",
+            "control.read",
+            "control.apply",
+            "session.info",
+            "session.usage",
+            "session.queue",
+            "session.drafts",
+            "session.message",
+            "session.events",
+            "session.history",
+            "session.event",
+            "session.search",
+            "sessions.info",
+            "sessions.list",
+            "sessions.history",
+            "sessions.event",
+            "sessions.events",
+            "sessions.search",
+            "sessions.usage",
+            "sessions.queue",
+            "sessions.drafts",
+            "sessions.message",
+            "configuration.read",
+            "configuration.schema",
+            "models.resolve",
+            "accounts.list",
+            "accounts.usage",
+            "machines.list",
+            "machines.read"
         ])
     );
+    let sdk = help(&mut ws, &g, "calls").await?["value"]["types"].take();
+    assert!(sdk.as_str().unwrap().contains("inspect(call_id: string)"));
     let both = help(&mut ws, &g, "calls,review").await?["value"].take();
     assert_eq!(both["revision"], index["revision"]);
     assert_eq!(
         both["topics"]["calls"],
         help(&mut ws, &g, "calls").await?["value"]
     );
-    for missing in [
-        "widgets.publish",
-        "swarm",
-        "sessions.history",
-        "docs",
-        "calls,code",
-    ] {
+    let history = help(&mut ws, &g, "sessions.history").await?;
+    let types = history["value"]["types"]
+        .as_str()
+        .context("sessions help")?;
+    for name in index["actions"].as_array().context("actions")? {
+        if let Some(method) = name.as_str().and_then(|op| op.strip_prefix("sessions.")) {
+            assert!(types.contains(&format!("\n    {method}(")), "{method}");
+        }
+    }
+    for missing in ["review.start", "swarm", "docs", "calls,code"] {
         let answer = help(&mut ws, &g, missing).await?;
         assert_eq!(answer["error"]["code"], "capability_disabled", "{answer}");
         assert!(
@@ -269,10 +327,7 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
                 .is_some_and(|s| s.contains("is not available in the new Matrix"))
         );
     }
-    for (name, code) in [
-        ("widgets.publish", "capability_disabled"),
-        ("process.run", "unknown_operation"),
-    ] {
+    for (name, code) in [("process.run", "unknown_operation")] {
         let answer = ask(&mut ws, &g, invoke(name, json!({}))).await?;
         assert_eq!(answer["error"]["code"], code);
         assert_eq!(answer["error"]["admission"], "not_submitted");
@@ -337,7 +392,7 @@ async fn task_receipt_and_legacy_reads_share_the_parent() -> Result<()> {
     host.stop().await
 }
 
-pub(super) async fn grant(ws: &mut Socket) -> Result<Value> {
+pub(in super::super) async fn grant(ws: &mut Socket) -> Result<Value> {
     let install = control(ws).await?;
     assert_eq!(install["request"]["service_id"], SERVICE_ID);
     assert_eq!(install["request"]["machine_id"], "fixture");
@@ -691,7 +746,7 @@ async fn stop_child(parent: Parent) -> Result<()> {
     let review = matches!(parent, Parent::Review);
     let mode = if review { "reviews" } else { "tasks" };
     let (mut host, mut ws, g, cfg, key, enc, original, prompt) =
-        setup_with(root.path(), mode, true).await?;
+        setup_with(root.path(), mode, true, false).await?;
     let args = if review {
         json!({"provider":"codex","title":"diff","purpose":"review","text":"check","base":"a".repeat(40),"commit":"b".repeat(40)})
     } else {
@@ -911,6 +966,19 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     v["agent_calls"] = json!({"mode":"tasks"});
     v["settings_integration"] = json!(true);
+    v["settings_usage"] = json!(true);
+    v["draft_library"] = json!(true);
+    for flag in [
+        "settings_about",
+        "settings_layout",
+        "settings_quota",
+        "agent_layout",
+        "agent_resources",
+        "folders",
+        "folder_defaults",
+    ] {
+        v[flag] = json!(true);
+    }
     fs::write(&cfg, v.to_string())?;
     let host = Process::start(&cfg).await?;
     let (key, enc) = enroll(&host, root.path()).await?;
@@ -921,6 +989,24 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     let g = grant(&mut ws).await?;
     let start = workers::next(&mut ws, "ensure_session").await?;
     workers::ready(&mut ws, &start, "w").await?;
+    let code = r#"return await matrix.skills.load("dispatch-plan")"#;
+    let legacy = json!({"kind":"agent_read","code":code});
+    let plan = ask(&mut ws, &g, legacy.clone()).await?;
+    assert_eq!(plan["value"]["id"], "dispatch-plan", "{plan}");
+    assert_eq!(plan["value"]["config"]["default_max_parallel"], 3);
+    for change in [
+        json!({"language":"ts"}),
+        json!({"format":"module"}),
+        json!({"code":format!("{code}; return 1")}),
+    ] {
+        let mut unsupported = legacy.clone();
+        unsupported
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let result = ask(&mut ws, &g, unsupported).await?;
+        assert_eq!(result["error"]["code"], "only_calls_help", "{result}");
+    }
     let read = |code: &str| json!({"kind":"agent_read","language":"js","code":code});
     let r = ask(
         &mut ws,
@@ -930,6 +1016,141 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     .await?;
     assert_eq!(r["value"]["id"], "review", "{r}");
     assert_eq!(r["value"]["config_revision"], 0);
+    {
+        let binding = format!(
+            "{:x}",
+            <sha2::Sha256 as sha2::Digest>::digest("matrix.gui.off:person")
+        );
+        let headers = format!(
+            "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nMatrix-Library: {binding}\r\n"
+        );
+        let create = json!({"document_id":"doc","operation_id":"create","expected_revision":0,"change":{"type":"create","kind":"document","body":"one","title":"Draft","parent_id":null,"attachments":[]}});
+        let (status, body) = host
+            .request(
+                "/v1/drafts/library/mutations",
+                Some(&create.to_string()),
+                &headers,
+            )
+            .await?;
+        assert_eq!(status, 200, "{body}");
+        let list = observation(&mut ws, &g, "documents.list", json!({})).await?;
+        assert_eq!(list["value"][0]["id"], "doc", "{list}");
+        let detail = observation(
+            &mut ws,
+            &g,
+            "documents.read",
+            json!({"id":"doc","offset":1}),
+        )
+        .await?;
+        assert_eq!(detail["value"]["body"], "ne", "{detail}");
+    }
+    let schema = observation(&mut ws, &g, "preferences.schema", json!({})).await?;
+    assert_eq!(
+        schema["value"]["scopes"]["about"]["write"], "preferences.update",
+        "{schema}"
+    );
+    let layout = observation(&mut ws, &g, "preferences.get", json!({"scope":"about"})).await?;
+    let identity = &layout["value"]["choices"]["usage_order"][0]["identity_id"];
+    assert!(
+        identity.as_str().is_some_and(|s| s.starts_with("bound-")),
+        "{layout}"
+    );
+    let change = invoke(
+        "preferences.update",
+        json!({"scope":"about","expected_revision":0,"changes":{"usage_top_bar_hidden":[identity]}}),
+    );
+    let saved = ask(&mut ws, &g, change).await?;
+    assert_eq!(saved["value"]["preferences"]["revision"], 1, "{saved}");
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (status, body) = host.request("/v1/settings/layout", None, &headers).await?;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body)?["preferences"]["values"]["usage_top_bar_hidden"],
+        json!([identity])
+    );
+    for scope in ["skills", "about", "code"] {
+        assert!(schema["value"]["scopes"][scope].is_object(), "{schema}");
+        let x = observation(&mut ws, &g, "preferences.get", json!({"scope":scope})).await?;
+        if scope == "code" {
+            assert_eq!(x["value"]["session_id"], "n-a", "{x}");
+        } else {
+            assert_eq!(x["value"]["preferences"]["scope"], scope, "{x}");
+        }
+    }
+    let usage = observation(&mut ws, &g, "usage.list", json!({})).await?;
+    assert_eq!(usage["value"]["refresh_interval_ms"], 300_000, "{usage}");
+    let scope = &usage["value"]["accounts"][0]["account"];
+    assert!(scope.is_string(), "{usage}");
+    let page = observation(&mut ws, &g, "usage.read", json!({"account":scope})).await?;
+    assert_eq!(page["value"]["available"], false, "{page}");
+    assert_eq!(page["value"]["section"], "quota");
+    assert_eq!(
+        observation(
+            &mut ws,
+            &g,
+            "usage.read",
+            json!({"account":scope,"section":"login"})
+        )
+        .await?["error"]["code"],
+        "invalid_argument"
+    );
+    let list = observation(&mut ws, &g, "skills.list", json!({})).await?;
+    assert_eq!(list["value"]["ttlMs"], 300000, "{list}");
+    let uri = &r["value"]["uri"];
+    let entry = observation(&mut ws, &g, "skills.get", json!({"uri":uri})).await?;
+    assert_eq!(
+        entry["value"]["skill"]["resources"][0]["digest"],
+        r["value"]["digest"]
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "skills.read", json!({"uri":uri})).await?["value"]["text"],
+        r["value"]["skill_md"]
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "skills.load", json!({"id":"review"})).await?,
+        r
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "skills.config", json!({"group":"review"})).await?["value"]["config"],
+        r["value"]["config"]
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "skills.config", json!({"group":"upgrade"})).await?["value"]["read_only"],
+        true
+    );
+    let prompt = observation(
+        &mut ws,
+        &g,
+        "skills.prompt",
+        json!({"name":"review","args":{"request":"检查"}}),
+    )
+    .await?;
+    assert!(
+        prompt["value"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("检查")
+    );
+    assert_eq!(
+        observation(
+            &mut ws,
+            &g,
+            "skills.config",
+            json!({"group":"review","owner":"other"})
+        )
+        .await?["error"]["code"],
+        "invalid_argument"
+    );
+    assert_eq!(
+        observation(
+            &mut ws,
+            &g,
+            "skills.get",
+            json!({"uri":"skill://review@000000000000/SKILL.md"})
+        )
+        .await?["error"]["code"],
+        "skill_not_found"
+    );
     assert_eq!(
         ask(
             &mut ws,
@@ -1064,6 +1285,17 @@ async fn tier(explicit: bool, preset: &str, model: &str, effort: &str) -> Result
             .as_str()
             .is_some_and(|v| v.contains(preset)),
         "{help}"
+    );
+    let resolved = observation(
+        &mut ws,
+        &g,
+        "models.resolve",
+        json!({"intents":[{"role":"analyst","provider":"codex"}]}),
+    )
+    .await?;
+    assert_eq!(
+        resolved["value"]["resolutions"][0]["binding"]["preset"], preset,
+        "{resolved}"
     );
     let mut forged = task();
     forged["preset"] = json!("astra-6-3-max");
@@ -1536,6 +1768,12 @@ async fn docs_present_uses_only_the_granted_checkout_and_one_durable_card() -> R
             .unwrap()
             .contains("workspace_file")
     );
+    assert!(
+        help["value"]["types"]
+            .as_str()
+            .unwrap()
+            .contains("vasco_spec")
+    );
     let action = invoke(
         "docs.present",
         json!({"source":{"kind":"workspace_file","path":"notes/a.md"},"title":"Plan","summary":"Review","request_feedback":true}),
@@ -1589,6 +1827,28 @@ async fn docs_present_uses_only_the_granted_checkout_and_one_durable_card() -> R
     assert_eq!(done["state"], "ok", "{done}");
     let pin = &done["value"]["doc_id"];
     assert!(pin.as_str().unwrap().starts_with("n-pin-"));
+    let list = observation(&mut ws, &g, "docs.list", json!({})).await?;
+    assert_eq!(list["value"]["docs"][0]["id"], *pin, "{list}");
+    let doc = observation(
+        &mut ws,
+        &g,
+        "docs.read",
+        json!({"doc_id":pin,"offset":2,"chars":2}),
+    )
+    .await?;
+    assert_eq!(doc["value"]["text"], "Pl", "{doc}");
+    assert_eq!(doc["value"]["range"]["next"], 4);
+    for (args, code) in [
+        (
+            json!({"doc_id":pin,"session":"n-other"}),
+            "invalid_argument",
+        ),
+        (json!({"doc_id":"missing"}), "not_found"),
+    ] {
+        let a = observation(&mut ws, &g, "docs.read", args).await?;
+        assert_eq!(a["error"]["code"], code, "{a}");
+    }
+
     assert_eq!(ask(&mut ws, &g, action.clone()).await?, done);
     let mut conflict = action.clone();
     conflict["arguments"]["title"] = json!("Changed");
@@ -1642,3 +1902,752 @@ async fn docs_present_uses_only_the_granted_checkout_and_one_durable_card() -> R
 
 #[path = "call_placement.rs"]
 mod call_placement;
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn managed_calls_use_the_grant_and_one_receipt() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g) = parent(root.path(), "reviews").await?;
+    let card = help(&mut ws, &g, "review.start").await?;
+    assert!(card["value"]["types"].as_str().unwrap().contains("design?"));
+    let read =
+        |action: &str, args: Value| json!({"kind":"agent_invoke","action":action,"arguments":args});
+    let caps = ask(&mut ws, &g, read("calls.capabilities", json!({}))).await?;
+    assert_eq!(caps["value"]["max_per_turn"], 32, "{caps}");
+    let mut ids = vec![];
+    for (i, purpose) in ["analysis", "review", "design_review", "analysis"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut q = invoke(
+            "calls.start",
+            json!({"purpose":purpose,"instruction":format!("{i}{}", "x".repeat(if i==0{131071}else{9000})),"provider":"codex"}),
+        );
+        q["operation"] = json!(format!("a{i}"));
+        let reply = ask(&mut ws, &g, q.clone()).await?;
+        if i == 3 {
+            assert_eq!(reply["error"]["code"], "concurrency_limit", "{reply}");
+            break;
+        }
+        assert_eq!(reply["value"]["purpose"], purpose, "{reply}");
+        let id = reply["value"]["call_id"].clone();
+        assert!(id.is_string());
+        assert_eq!(ask(&mut ws, &g, q).await?, reply);
+        for request in [
+            read("calls.inspect", json!({"call_id":id})),
+            read("calls.observe", json!({"request_id":format!("a{i}")})),
+            read("calls.wait", json!({"call_id":id,"timeout_ms":0})),
+        ] {
+            assert_eq!(ask(&mut ws, &g, request).await?["value"]["call_id"], id);
+        }
+        let pending = ask(&mut ws, &g, read("calls.result", json!({"call_id":id}))).await?;
+        assert_eq!(pending["error"]["code"], "not_ready", "{pending}");
+        ids.push(id);
+    }
+    let page = ask(&mut ws, &g, read("calls.list", json!({"limit":2}))).await?;
+    assert_eq!(page["value"]["next_before"], ids[1]);
+    let page = ask(&mut ws, &g, read("calls.list", json!({"before":ids[1]}))).await?;
+    assert_eq!(page["value"]["calls"][0]["call_id"], ids[0]);
+    assert_eq!(
+        ask(
+            &mut ws,
+            &g,
+            read("calls.inspect", json!({"call_id":ids[0],"session":"n-b"}))
+        )
+        .await?["state"],
+        "error"
+    );
+    assert_eq!(
+        ask(
+            &mut ws,
+            &g,
+            invoke("calls.cancel", json!({"call_id":ids[0]}))
+        )
+        .await?["error"]["code"],
+        "operation_must_be_call_id"
+    );
+    drop(ws);
+    host.stop().await?;
+    Journal::open(&root.path().join("ledger"),&root.path().join("witness"))?.read_with(|tx|{
+        let count:u64=tx.query_row("SELECT count(*) FROM agent_calls WHERE caller='n-a'",[],|r|r.get(0))?;
+        assert_eq!(count,3);
+        let (body,mode):(Vec<u8>,String)=tx.query_row("SELECT p.body,m.desired FROM agent_calls c JOIN service_prompt_more p ON p.session=c.child AND p.id='command:'||c.prompt JOIN service_modes m ON m.session=c.child WHERE c.call=?",[ids[0].as_str().unwrap()],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        assert_eq!(serde_json::from_slice::<Value>(&body)?["text"],format!("0{}","x".repeat(131071)));
+        assert_eq!(mode,r#""read-only""#);
+        Ok(())
+    })
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn docs_present_vasco_by_id_and_path() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["agent_calls"] = json!({"mode":"tasks"});
+    data["file_view"] = json!(["fixture"]);
+    data["message_pins"] = json!(true);
+    fs::write(&cfg, data.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let id = request(&mut ws, "n-a").await?;
+    reply(&mut ws, id, "/worktrees/n-a", true).await?;
+    let g = grant(&mut ws).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    workers::ready(&mut ws, &start, "w").await?;
+    let present = |a: &Value| {
+        Message::Text(json!({"type":"event","event":{"event":"managed_call","request_id":"spec","grant":g,"action":a}}).to_string().into())
+    };
+    let path = "specs/changes/chg-01abcd-example/spec.md";
+    let file = json!({"type":"file","root":"/worktrees/n-a","path":path,"offset":0});
+    let tree = json!({"type":"tree","root":"/worktrees/n-a","path":"specs/changes"});
+    let mut action = invoke(
+        "docs.present",
+        json!({"source":{"kind":"vasco_spec","change_id":"chg-01abcd"},"request_feedback":true}),
+    );
+    let mut wrong = action.clone();
+    wrong["arguments"]["source"]["path"] = json!("specs/changes/chg-01abce-other/spec.md");
+    assert_eq!(
+        ask(&mut ws, &g, wrong).await?["error"]["message"],
+        "Vasco path and change ID do not match"
+    );
+    for count in [0, 2, 1] {
+        ws.send(present(&action)).await?;
+        let id = files::asked_for(&mut ws, tree.clone()).await?;
+        let entries = [
+            json!({"name":"chg-01abcd-example","directory":true}),
+            json!({"name":"chg-01abcd-other","directory":true}),
+        ];
+        files::answer(
+            &mut ws,
+            &id,
+            true,
+            json!({"entries":&entries[..count],"truncated":false}),
+        )
+        .await?;
+        if count != 1 {
+            let err = control(&mut ws).await?;
+            assert_eq!(
+                err["response"]["error"]["code"],
+                if count == 0 {
+                    "not_found"
+                } else {
+                    "revision_conflict"
+                },
+                "{err}"
+            );
+        }
+    }
+    for direct in [false, true] {
+        if direct {
+            action["operation"] = json!("path");
+            action["arguments"]["source"] = json!({"kind":"vasco_spec","path":path});
+            ws.send(present(&action)).await?;
+        }
+        let id = files::asked_for(&mut ws, file.clone()).await?;
+        files::answer(
+            &mut ws,
+            &id,
+            true,
+            json!({"size":6,"revision":"v1","text":"# Spec"}),
+        )
+        .await?;
+        let done = control(&mut ws).await?["response"].clone();
+        assert_eq!(done["state"], "ok", "{done}");
+        assert_eq!(ask(&mut ws, &g, action.clone()).await?, done);
+        let receipt = json!({"kind":"agent_invoke","action":"receipts.get","arguments":{"domain":"docs","operation":action["operation"]}});
+        assert_eq!(ask(&mut ws, &g, receipt).await?["value"]["result"], done);
+    }
+    host.stop().await
+}
+
+async fn observation(ws: &mut Socket, g: &Value, action: &str, arguments: Value) -> Result<Value> {
+    ask(
+        ws,
+        g,
+        json!({"kind":"agent_invoke","action":action,"arguments":arguments}),
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn background_commands_require_split_antigravity() -> Result<()> {
+    // The old fallback exists only for split Antigravity. The relay rejects
+    // that provider, and a native grant must not turn into a shell grant.
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g) = parent(root.path(), "reviews").await?;
+    let index = help(&mut ws, &g, "index").await?["value"].take();
+    for key in ["help", "actions", "read"] {
+        for name in index[key].as_array().unwrap() {
+            assert_ne!(name.as_str().unwrap().split('.').next(), Some("commands"));
+        }
+    }
+    for reply in [
+        help(&mut ws, &g, "commands").await?,
+        help(&mut ws, &g, "calls,commands.read").await?,
+        help(&mut ws, &g, "actions.commands.start").await?,
+        ask(
+            &mut ws,
+            &g,
+            invoke("commands.start", json!({"command":"true"})),
+        )
+        .await?,
+    ] {
+        assert_eq!(
+            reply["error"]["code"], "native_background_preferred",
+            "{reply}"
+        );
+        assert_eq!(
+            reply["error"]["message"],
+            "Use your native exec_command tool (poll it with write_stdin) for background shell commands."
+        );
+        assert_eq!(reply["error"]["admission"], "not_submitted");
+    }
+    for (operation, code) in [
+        (None, "invalid_operation"),
+        (Some("sa-test"), "reserved_operation_prefix"),
+    ] {
+        let request = json!({"kind":"agent_invoke","action":"commands.start","arguments":{"command":"true"},"operation":operation});
+        assert_eq!(ask(&mut ws, &g, request).await?["error"]["code"], code);
+    }
+    for request in [
+        invoke("commands.stop", json!({"command_id":"cmd-1"})),
+        json!({"kind":"agent_invoke","action":"commands.read","arguments":{"command_id":"cmd-1","wait_ms":1}}),
+    ] {
+        let reply = ask(&mut ws, &g, request).await?;
+        assert_eq!(reply["error"]["code"], "capability_disabled", "{reply}");
+        assert_eq!(reply["error"]["admission"], "not_submitted");
+    }
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn g3_machines() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_host, mut ws, g) = parent(root.path(), "tasks").await?;
+    let list = observation(&mut ws, &g, "machines.list", json!({"limit":1})).await?;
+    assert_eq!(list["value"]["machines"][0]["connected"], true, "{list}");
+    let id = &list["value"]["machines"][0]["id"];
+    let read = observation(
+        &mut ws,
+        &g,
+        "machines.read",
+        json!({"id":id,"section":"workspaces","describe":false}),
+    )
+    .await?;
+    assert_eq!(read["value"]["page"]["kind"], "array", "{read}");
+    assert!(!read.to_string().contains("canonical_path"));
+    assert_eq!(
+        observation(&mut ws, &g, "machines.list", json!({"after":id})).await?["value"]["machines"],
+        json!([])
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "machines.list", json!({"limit":101})).await?["error"]["code"],
+        "invalid_argument"
+    );
+    assert_eq!(
+        observation(
+            &mut ws,
+            &g,
+            "machines.read",
+            json!({"id":id,"section":"keys"})
+        )
+        .await?["error"]["code"],
+        "invalid_argument"
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "machines.read", json!({"id":"other"})).await?["error"]["code"],
+        "not_found"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn g3_accounts() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_host, mut ws, g) = parent(root.path(), "tasks").await?;
+    let list = observation(&mut ws, &g, "accounts.list", json!({})).await?;
+    let a = &list["value"]["registry"]["accounts"][0];
+    assert_eq!(a["provider_id"], "codex", "{list}");
+    assert_eq!(a.as_object().unwrap().len(), 5);
+    for field in ["id", "label", "provider_id", "enabled", "revoking"] {
+        assert!(a.get(field).is_some())
+    }
+    let usage = observation(&mut ws, &g, "accounts.usage", json!({"account_id":a["id"]})).await?;
+    assert_eq!(
+        usage["value"],
+        json!({"account_id":a["id"],"provider_id":"codex","refreshing":false})
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "accounts.list", json!({"owner":"other"})).await?["error"]["code"],
+        "invalid_argument"
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "accounts.usage", json!({"account_id":"other"})).await?["error"]["code"],
+        "account_unavailable"
+    );
+    assert_eq!(
+        observation(&mut ws, &g, "accounts.logins", json!({})).await?["error"]["code"],
+        "capability_disabled"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn g3_models() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_host, mut ws, g) = parent(root.path(), "tasks").await?;
+    let result=observation(&mut ws,&g,"models.resolve",json!({"intents":[{"role":"analyst","provider":"codex"},{"role":"reviewer"},{"role":"analyst","provider":"claude-code"}]})).await?;
+    let rows = &result["value"]["resolutions"];
+    assert_eq!(rows.as_array().map(Vec::len), Some(3), "{result}");
+    assert!(rows[1]["binding"].is_null() && rows[1]["refusal"].is_object());
+    assert!(rows[2]["binding"].is_null() && rows[2]["refusal"].is_object());
+    for intents in [
+        json!([]),
+        json!(vec![json!({"role":"reviewer"}); 17]),
+        json!([{"role":"analyst","owner":"other"}]),
+    ] {
+        assert_eq!(
+            observation(&mut ws, &g, "models.resolve", json!({"intents":intents})).await?["error"]
+                ["code"],
+            "invalid_argument"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn g3_configuration() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (_host, mut ws, g) = parent(root.path(), "tasks").await?;
+    for scope in ["service", "session", "tools", "mcp"] {
+        let a = observation(
+            &mut ws,
+            &g,
+            "configuration.read",
+            json!({"scope":scope,"describe":false}),
+        )
+        .await?;
+        assert!(
+            a["value"]["revision"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("sha256:")),
+            "{a}"
+        );
+        if scope == "session" {
+            assert_eq!(a["value"]["page"]["data"]["session_id"], "n-a");
+        }
+        if scope == "service" {
+            assert!(a["value"]["page"]["data"].get("signin").is_none());
+        }
+    }
+    for (scope, error) in [("session", "not_found"), ("service", "invalid_argument")] {
+        let a = observation(
+            &mut ws,
+            &g,
+            "configuration.read",
+            json!({"scope":scope,"session_id":"missing"}),
+        )
+        .await?;
+        assert_eq!(a["error"]["code"], error, "{a}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn widget_decision_and_receipt_survive_return() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut host, mut ws, g) = parent(root.path(), "tasks").await?;
+    let q = invoke(
+        "widgets.publish",
+        json!({"widget_id":"q","document":{"schema":"cowboy.widget/1","title":"Cleanup","root":{"type":"button","id":"yes","label":"Approve","action":{"kind":"prompt"}}}}),
+    );
+    let r = ask(&mut ws, &g, q.clone()).await?;
+    assert_eq!(r["value"]["handle"], "w1", "{r}");
+    assert_eq!(ask(&mut ws, &g, q).await?, r);
+    let list = observation(&mut ws, &g, "widgets.list", json!({})).await?;
+    assert_eq!(list["value"]["widgets"][0]["widget_id"], "q", "{list}");
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let path = "/v1/widgets/n-a/q/interactions";
+    let mut req = json!({"node_id":"yes","revision":1,"values":[]});
+    let (code, body) = host.request(path, Some(&req.to_string()), &headers).await?;
+    assert_eq!(code, 200, "{body}");
+    let preview: Value = serde_json::from_str(&body)?;
+    req["message_sha256"] = json!("wrong");
+    assert_eq!(
+        host.request(path, Some(&req.to_string()), &headers)
+            .await?
+            .0,
+        409
+    );
+    req["message_sha256"] = preview["message_sha256"].clone();
+    let sent = host.request(path, Some(&req.to_string()), &headers).await?;
+    assert_eq!(sent.0, 200, "{sent:?}");
+    assert_eq!(
+        sent,
+        host.request(path, Some(&req.to_string()), &headers).await?
+    );
+    let read = observation(&mut ws, &g, "widgets.read", json!({"widget_id":"q"})).await?;
+    assert_eq!(
+        read["value"]["interactions"][0]["message"], preview["message"],
+        "{read}"
+    );
+    assert_eq!(read["value"]["state_version"], 2);
+    let mut update = invoke(
+        "widgets.update",
+        json!({"widget_id":"q","expected_revision":1,"change":{"type":"close"}}),
+    );
+    update["operation"] = json!("close");
+    assert_eq!(ask(&mut ws, &g, update).await?["value"]["closed"], true);
+    assert_eq!(
+        host.request(path, Some(&req.to_string()), &headers)
+            .await?
+            .0,
+        409
+    );
+    if let Some(bin) = std::env::var_os("READ_WIDGETS") {
+        host.child.kill().await?;
+        for (old, new) in [
+            ("witness", "generation"),
+            ("witness.lock", "generation.lock"),
+        ] {
+            fs::copy(root.path().join(old), root.path().join(new))?;
+        }
+        ensure!(
+            std::process::Command::new(bin)
+                .arg("--check-return")
+                .arg(root.path())
+                .status()?
+                .success(),
+            "reader refused"
+        );
+        return Ok(());
+    }
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn widget_image_from_message_and_later_tool_result() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut host, mut ws, g, _, _, _, _, prompt) = setup(root.path(), "tasks").await?;
+    let id = &prompt["command_id"];
+    event(
+        &mut ws,
+        2,
+        json!({"event":"turn_started","turn_id":id,"command_id":id}),
+    )
+    .await?;
+    for (seq, update) in [
+        (
+            3,
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"image","mimeType":"image/png","data":"YWJj"}}),
+        ),
+        (
+            4,
+            json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"Read"}),
+        ),
+        (
+            5,
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"t","content":[{"type":"content","content":{"type":"image","source":{"media_type":"image/jpeg","data":"ZGVm"}}}]}),
+        ),
+    ] {
+        event(&mut ws, seq, json!({"event":"update","update":update})).await?
+    }
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let page = timeout(Duration::from_secs(5), async {
+        loop {
+            let (_, raw) = host
+                .request("/v1/transcript", Some(r#"{"session":"n-a"}"#), &headers)
+                .await?;
+            if raw.contains("tool_call_update") {
+                break serde_json::from_str::<Value>(&raw).map_err(anyhow::Error::from);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    let pos = |needle: &str| {
+        page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["frame"].as_str().unwrap().contains(needle))
+            .unwrap()["position"]
+            .clone()
+    };
+    let image = |seq: Value| json!({"type":"image","alt":"view","src":{"kind":"event","seq":seq}});
+    let doc = json!({"schema":"cowboy.widget/1","title":"Proof","root":{"type":"stack","children":[image(pos("agent_message_chunk")),image(pos("tool_call"))]}});
+    let publish = ask(
+        &mut ws,
+        &g,
+        invoke("widgets.publish", json!({"widget_id":"art","document":doc})),
+    )
+    .await?;
+    assert_eq!(publish["state"], "ok", "{publish}");
+    let read = observation(&mut ws, &g, "widgets.read", json!({"widget_id":"art"})).await?;
+    let resolved: Value =
+        serde_json::from_str(read["value"]["document"].as_str().context("no document")?)?;
+    for (i, expected) in ["abc", "def"].iter().enumerate() {
+        let url = resolved["root"]["children"][i]["src"]["url"]
+            .as_str()
+            .context("not stored")?
+            .replace("/api/artifacts/", "/v1/images/");
+        assert_ne!(host.request(&url, None, "").await?.0, 200);
+        assert_eq!(
+            host.request(&url, None, &headers).await?,
+            (200, expected.to_string())
+        );
+    }
+    if let Some(bin) = std::env::var_os("READ_IMAGES") {
+        host.child.kill().await?;
+        for (old, new) in [
+            ("witness", "generation"),
+            ("witness.lock", "generation.lock"),
+        ] {
+            fs::copy(root.path().join(old), root.path().join(new))?;
+        }
+        ensure!(
+            std::process::Command::new(bin)
+                .arg("--check-return")
+                .arg(root.path())
+                .status()?
+                .success(),
+            "reader refused"
+        );
+        return Ok(());
+    }
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn managed_call_cannot_be_forked() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g, ..) = setup_with(root.path(), "tasks", false, true).await?;
+    let call = ask(&mut ws, &g, invoke("calls.start", task())).await?;
+    assert_eq!(call["state"], "ok", "{call}");
+    let mut q =
+        json!({"tag":"fork","source":call["value"]["child"],"operation":"copy","session":"n-copy"});
+    for target in [false, true] {
+        if target {
+            q["target"] =
+                json!({"linked":true,"project":"demo","provider":"codex","account":"fixture"})
+        }
+        let error = format!("{:?}", api(&host, &q).await.unwrap_err());
+        ensure!(error.contains("A managed call cannot be forked"), "{error}");
+    }
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn long_gateway_wait_returns_the_running_child_instead_of_unknown() -> Result<()> {
+    wait_for_running_child(false).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn shutdown_answers_a_pending_wait_before_closing_the_line() -> Result<()> {
+    wait_for_running_child(true).await
+}
+
+async fn wait_for_running_child(stopping: bool) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, grant) = parent(root.path(), "tasks").await?;
+    let started = ask(&mut ws, &grant, invoke("calls.start", task())).await?;
+    let id = started["value"]["call"].as_str().context("missing call")?;
+    let action = invoke("calls.wait", json!({"call_id":id,"timeout_ms":50000}));
+    let frame = json!({"type":"event","event":{"event":"managed_call","request_id":"wait","grant":grant,"action":action}});
+    ws.send(Message::Text(frame.to_string().into())).await?;
+    let answer = timeout(
+        if stopping {
+            Duration::from_secs(3)
+        } else {
+            Duration::from_secs(10)
+        },
+        async {
+            loop {
+                let text = ws.next().await.context("closed")??;
+                let frame: Value = serde_json::from_str(text.to_text()?)?;
+                if frame["command"]["request_id"] == "wait" {
+                    return Ok::<_, anyhow::Error>(frame["command"]["response"].clone());
+                }
+            }
+        },
+    );
+    let answer = if stopping {
+        let shutdown = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            host.stop().await
+        };
+        let (response, status) = tokio::join!(answer, shutdown);
+        status?;
+        response??
+    } else {
+        let value = answer.await??;
+        host.stop().await?;
+        value
+    };
+    assert_eq!(answer["value"]["call_id"], id, "{answer}");
+    assert_eq!(answer["value"]["state"], "running", "{answer}");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn release_socket_is_private_and_the_caller_holds_the_gate() -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g) = parent(root.path(), "tasks").await?;
+    let path = host
+        .ledger
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("rolling.sock");
+    let info = path.metadata()?;
+    assert_eq!(info.mode() & 0o777, 0o600);
+    let mut client = tokio::net::UnixStream::connect(path).await?;
+    if info.uid() != 0 {
+        let _ = client.write_all(b"H").await;
+        let result = tokio::io::BufReader::new(client).lines().next_line().await;
+        assert!(!matches!(result, Ok(Some(_))));
+    } else {
+        client.write_all(b"H").await?;
+        let mut lines = tokio::io::BufReader::new(client).lines();
+        let line = lines.next_line().await?.context("missing report")?;
+        let state: Value = serde_json::from_str(&line)?;
+        assert_eq!(state["pid"], host.child.id().unwrap());
+        assert!(state["blocked"].as_array().is_some());
+        let reply = ask(&mut ws, &g, invoke("calls.start", task())).await?;
+        assert_eq!(reply["error"]["admission"], "not_submitted", "{reply}");
+        drop(lines);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let list = ask(&mut ws, &g, invoke("calls.list", json!({}))).await?;
+    assert_eq!(list["value"]["calls"], json!([]), "{list}");
+    host.stop().await
+}
+
+async fn restart_reply(ws: &mut Socket) -> Result<Value> {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let text = ws.next().await.context("closed")??;
+            let value: Value = serde_json::from_str(text.to_text()?)?;
+            if value["command"]["command"] == "managed_call_reply" {
+                return Ok::<_, anyhow::Error>(value["command"].clone());
+            }
+        }
+    })
+    .await?
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn restart_read_waits_for_the_new_grant() -> Result<()> {
+    restart_poll(0).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn restart_read_charges_authorization_to_the_original_wait() -> Result<()> {
+    restart_poll(50000).await
+}
+
+async fn restart_poll(ms: u64) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, old, cfg, key, enc, start, _) = setup(root.path(), "tasks").await?;
+    let started = ask(&mut ws, &old, invoke("calls.start", task())).await?;
+    let child = started["value"]["call"].as_str().context("missing call")?;
+    drop(ws);
+    host.stop().await?;
+    let mut worker = snapshot(&start);
+    worker["generation"] = start["session"]["generation"].clone();
+    let host = Process::start(&cfg).await?;
+    let mut ws = workers::inventory(&host, &key, &enc, worker).await?;
+    let install = control(&mut ws).await?;
+    let fresh = &install["request"]["action"]["grant"];
+    assert_ne!(fresh["grant_id"], old["grant_id"]);
+    let ack = |id: &Value| {
+        Message::Text(json!({"type":"event","event":{"event":"execution_response","request_id":id,"response":{"kind":"call_gateway"}}}).to_string().into())
+    };
+    let frame = |id: &str, grant: &Value, action: Value| {
+        Message::Text(json!({"type":"event","event":{"event":"managed_call","request_id":id,"grant":grant,"action":action}}).to_string().into())
+    };
+    let wait = invoke("calls.wait", json!({"call_id":child,"timeout_ms":ms}));
+    ws.send(frame("stale", &old, wait.clone())).await?;
+    assert_eq!(
+        control(&mut ws).await?["response"]["error"]["code"],
+        "gateway_unavailable"
+    );
+    ws.send(frame("retry", fresh, wait)).await?;
+    ws.send(ack(&old["grant_id"])).await?;
+    // A write is an ordering barrier. It must fail immediately, never run after ACK.
+    let mut write = invoke("calls.start", task());
+    write["operation"] = json!("second");
+    ws.send(frame("write", fresh, write)).await?;
+    let refused = control(&mut ws).await?;
+    assert_eq!(refused["request_id"], "write", "{refused}");
+    assert_eq!(refused["response"]["error"]["admission"], "not_submitted");
+    if ms != 0 {
+        // A full seven-second poll would now exceed the eight-second deadline.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    ws.send(ack(&install["request_id"])).await?;
+    let read = restart_reply(&mut ws).await?;
+    assert_eq!(read["request_id"], "retry");
+    assert_eq!(read["response"]["value"]["call_id"], child, "{read}");
+    let list = ask(&mut ws, fresh, invoke("calls.list", json!({}))).await?;
+    assert_eq!(list["value"]["calls"].as_array().unwrap().len(), 1);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn restart_read_cannot_outlive_or_override_the_grant() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, ws, _, cfg, key, enc, start, _) = setup(root.path(), "tasks").await?;
+    drop(ws);
+    host.stop().await?;
+    let mut worker = snapshot(&start);
+    worker["generation"] = start["session"]["generation"].clone();
+    let host = Process::start(&cfg).await?;
+    let mut ws = workers::inventory(&host, &key, &enc, worker).await?;
+    let install = control(&mut ws).await?;
+    let fresh = &install["request"]["action"]["grant"];
+    let read = invoke("calls.list", json!({}));
+    let send_read = |id: &str| {
+        Message::Text(json!({"type":"event","event":{"event":"managed_call","request_id":id,"grant":fresh,"action":read}}).to_string().into())
+    };
+    let ack = |kind: &str| {
+        Message::Text(json!({"type":"event","event":{"event":"execution_response","request_id":install["request_id"],"response":{"kind":kind}}}).to_string().into())
+    };
+    ws.send(send_read("expired")).await?;
+    let before = std::time::Instant::now();
+    let reply = restart_reply(&mut ws).await?;
+    assert!(before.elapsed() >= Duration::from_secs(7));
+    assert_eq!(reply["request_id"], "expired");
+    assert_eq!(reply["response"]["error"]["code"], "gateway_unavailable");
+    ws.send(send_read("denied")).await?;
+    ws.send(ack("closed")).await?;
+    ws.send(ack("call_gateway")).await?;
+    let denied = control(&mut ws).await?;
+    assert_eq!(denied["request_id"], "denied");
+    assert_eq!(denied["response"]["error"]["admission"], "not_submitted");
+    assert_eq!(
+        ask(&mut ws, fresh, read).await?["error"]["code"],
+        "gateway_unavailable"
+    );
+    host.stop().await
+}

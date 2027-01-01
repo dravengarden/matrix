@@ -11,7 +11,7 @@ import {
   Stack,
   Typography,
 } from "@mui/material";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePushedActiveCapacity } from "./useActiveCapacityStore";
 import {
   authApi,
@@ -20,8 +20,6 @@ import {
   type ProductBrowserSession,
   type ProductSessionInventory,
 } from "./authApi";
-import { ExternalSignInButton } from "./ExternalSignInButton";
-import { newServiceOnly } from "./probeLater";
 import { useProductAuth } from "./ProductAuthGate";
 import { retryWithRecentProductAuth } from "./recentAuth";
 
@@ -70,31 +68,6 @@ function compactDuration(milliseconds: number): string {
   return `${Math.round(milliseconds / 1_000)}s`;
 }
 
-function BrowserGrants({ inventory, loading, error }: {
-  inventory: ProductSessionInventory | null;
-  loading: boolean;
-  error: string | null;
-}): React.JSX.Element {
-  return (
-    // Reserve a single browser row while loading. Longer lists grow naturally.
-    <Stack sx={{ ...CARD_SX, minHeight: 152 }} spacing={1.5}>
-      <Typography variant="subtitle2">Signed-in browsers</Typography>
-      {loading && <CircularProgress size={desktopSize(18)} />}
-      {error && <Alert severity="warning">{error}</Alert>}
-      {inventory?.sessions.map((session, index) => (
-        <Typography key={index} variant="body2">
-          {session.current ? "This browser" : "Other browser"} · Expires{" "}
-          {new Date(session.expires_at_ms).toLocaleString()}
-        </Typography>
-      ))}
-      <Typography variant="body2">
-        Cardea manages passkeys and verification.
-      </Typography>
-      <ExternalSignInButton href="/auth/sign-in">Continue to Cardea</ExternalSignInButton>
-    </Stack>
-  );
-}
-
 export function ProductSessionCapacityPanel(): React.JSX.Element {
   const { me, capacity, automation, reauthenticate } = useProductAuth();
   const pushedCapacity = usePushedActiveCapacity();
@@ -132,9 +105,12 @@ export function ProductSessionCapacityPanel(): React.JSX.Element {
     return () => document.removeEventListener("visibilitychange", refreshVisible);
   }, [load, me.auth_enabled]);
 
-  const currentSessionId = inventory?.sessions.find((session) => session.current)?.id;
+  const currentSessionId = useMemo(
+    () => inventory?.sessions.find((session) => session.current)?.id,
+    [inventory],
+  );
   const signedIn = inventory?.sessions.length ?? 0;
-  const active = inventory?.active_clients?.length ??
+  const active = inventory?.active_clients.length ??
     pushedCapacity?.active_for_user ?? 0;
   const signedInLimit = capacity?.signed_in_sessions_per_user ??
     inventory?.limit;
@@ -180,9 +156,8 @@ export function ProductSessionCapacityPanel(): React.JSX.Element {
       .finally(() => setBusyId(null));
   };
 
-  if (me.auth_enabled === false) return <></>;
-  if (newServiceOnly()) return <BrowserGrants inventory={inventory} loading={loading} error={error} />;
-  if (!capacity) return <></>;
+  if (me.auth_enabled === false || !capacity) return <></>;
+
   return (
     <Box sx={CARD_SX} data-product-session-capacity>
       <Stack spacing={1.5}>

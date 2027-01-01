@@ -1,0 +1,10 @@
+/* The Provider's activity mark is drawn frame by frame from script. */
+:has(> [data-agent-waiting-label]) {
+  visibility: hidden !important;
+}
+
+/* Freeze only the looping ink inside the focused model button. Keep its
+   keyboard focus outline, selected state and label in the comparison. */
+[data-config-choice] .MuiTouchRipple-childPulsate {
+  visibility: hidden !important;
+}

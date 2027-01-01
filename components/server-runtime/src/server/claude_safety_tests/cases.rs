@@ -343,6 +343,10 @@ async fn held<C: Controller>(directory: &Path, machine: &Machine, error: &str) -
     let controller: C = one_fails(directory, machine, error).await;
     assert_eq!(machine.settled().await.len(), SENT, "sent while held");
     assert_eq!(machine.running(), 1, "the hold ended a running turn");
+    // Real time, also under a driven clock: a crash before the ends of the turns
+    // are stored cuts those turns off, and then nothing goes on by itself.
+    let sent = machine.after_actor_drive().await.len();
+    assert_eq!(sent, SENT, "late send while held");
     controller.end(End::Crash).await;
     let controller = C::start(directory, machine).await;
     assert_eq!(machine.settled().await.len(), SENT, "a restart sent");

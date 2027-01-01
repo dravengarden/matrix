@@ -1,6 +1,6 @@
 //! Adapted from actor_ledger/effects.rs at 68e580ad7ad79c634f211474a3e522253b27a265.
 //! All classes use one reservation. Only native reconciliation can resolve it.
-use crate::{Journal, MAX, decode, encode, id};
+use crate::{Journal, decode, encode, id};
 use actor_contract::{
     Attempt, AttemptRef, CommandAnswer, Effect, EffectResult, EffectResultTag, Input, Outcome,
     Unknown, UnknownTag,
@@ -93,7 +93,8 @@ impl Journal {
         let mut db = self.lock()?;
         let access = db.access.clone();
         db.write(|tx| {
-            let (attempt, effect) = reserve(tx, scope, actor, item, reference)?;
+            let number = self.next_number(tx, scope)?;
+            let (attempt, effect) = reserve(tx, scope, actor, item, reference, number)?;
             access.extension(|| apply(tx, &attempt))?;
             Ok((attempt, effect))
         })
@@ -140,6 +141,7 @@ fn reserve(
     actor: &str,
     item: Option<&str>,
     reference: &AttemptRef,
+    number: u64,
 ) -> Result<(Attempt, Effect)> {
     let key = &reference.attempt_id;
     let (payload, bound, item_id): (Vec<u8>, i64, String) = tx.query_row(
@@ -160,17 +162,11 @@ fn reserve(
         )?,
         "scope changed"
     );
-    let last: u64 = tx.query_row(
-        "SELECT max(coalesce(max(number),0),(SELECT coalesce(max(floor),0) FROM reviews)) FROM attempts WHERE scope=?",
-        [scope],
-        |r| r.get(0),
-    )?;
-    ensure!(last < MAX, "sequence exhausted");
     let attempt = Attempt {
         attempt_id: key.clone(),
         session: reference.session.clone(),
         epoch: reference.epoch,
-        number: last + 1,
+        number,
     };
     tx.execute(
         "INSERT INTO attempts(attempt_id,scope,number,destination,epoch,item) VALUES(?,?,?,?,?,?)",

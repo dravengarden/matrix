@@ -11,6 +11,7 @@ def git(*args):
 def callers():
     scan = subprocess.run(
         ["git", "grep", "-zlw", "--untracked", "actor_ledger", "--", "*.rs",
+         ":!next/**",  # The new system has a ledger crate of its own.
          ":!components/store/src/actor_ledger/**", ":!components/store/src/ledger/**",
          ":!components/ledger/src/actor_ledger/**", ":!components/ledger/src/ledger/**"],
         stdout=subprocess.PIPE, text=True,

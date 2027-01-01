@@ -1,3 +1,5 @@
+import { table } from "./linkFixture.ts";
+import { requestBody, matcher, readObject, textBody, required } from "./fixture/inspect.ts";
 import { record } from "../crates/service/contract.generated.ts";
 import { Matrix } from "./line.ts";
 import { expect, jest, test } from "bun:test";
@@ -5,12 +7,6 @@ import { Service } from "./service.ts";
 import { prepare, Attachments } from "./uploads.ts";
 import { policy } from "./link.ts";
 
-const table = {
-  min: 0, max: 2, weak_ms: 250, fast_ms: 80, weak_bps: 150000, fast_bps: 1000000,
-  weak: { frames: 32, timeout_ms: 30000 },
-  ordinary: { frames: 64, timeout_ms: 20000 },
-  fast: { frames: 128, timeout_ms: 15000 },
-};
 test("passive observations need sustained improvement and obey bounds", () => {
   const link = policy({ link_v2: table });
   if (link === undefined) throw new Error("bad policy");
@@ -18,10 +14,12 @@ test("passive observations need sustained improvement and obey bounds", () => {
   expect(Number(link.step.frames)).toBe(64);
   link.observe(500, 32000);
   expect(Number(link.step.frames)).toBe(32);
+  expect(link.weak).toBe(true);
   for (let i = 0; i < 3; i++) link.observe(10, 100);
   expect(Number(link.step.frames)).toBe(32);
   link.observe(10, 100);
   expect(Number(link.step.frames)).toBe(64);
+  expect(link.weak).toBe(false);
   link.failed();
   expect(Number(link.step.frames)).toBe(32);
   const fixed = policy({ link_v2: { ...table, min: 2 } });
@@ -76,7 +74,7 @@ test("bad offers stay off, fixed limits size the visible and older windows", asy
   const limits: number[] = [];
   const service = new Service(async (_, init) => {
     if (typeof init.body !== "string") throw new Error("Expected a JSON request");
-    const body: unknown = JSON.parse(init.body);
+    const body: unknown = readObject(init.body);
     if (typeof body === "object" && body !== null && "limit" in body)
       limits.push(Number(body.limit));
     return Response.json({ first: 0, last: 0, events: [] });
@@ -152,8 +150,8 @@ test("the page evicts at 32 objects or eight MiB", async () => {
 test("no logging of request data in link, transport or transfer code", async () => {
   for (const path of [
     "link.ts", "service.ts", "uploads.ts",
-    "../crates/service/src/host/link.rs", "../crates/service/src/host/transfers.rs",
-    "../crates/service/src/join/transfer.rs", "../crates/service/src/join/uploads.rs",
+    "../crates/service-core/src/host/link.rs", "../crates/service-core/src/host/transfers.rs",
+    "../crates/service-core/src/join/transfer.rs", "../crates/service-core/src/join/uploads.rs",
   ]) {
     const source = await Bun.file(new URL(path, import.meta.url)).text();
     expect(source).not.toMatch(/console\s*[.[]|\b(?:e?print(?:ln)?|dbg|trace|debug|info|warn|error)!\s*\(/);
@@ -180,7 +178,7 @@ if (file === undefined) throw new Error();
 
 function requestTag(body: unknown): unknown {
   if (typeof body !== "string") throw new Error("Expected a JSON request");
-  const parsed: unknown = JSON.parse(body);
+  const parsed: unknown = readObject(body);
   if (typeof parsed !== "object" || parsed === null || !("tag" in parsed)) throw new Error("Missing tag");
   return parsed.tag;
 }
@@ -272,7 +270,7 @@ for (const owner of ["person", "agent"]) {
             { id: "d", revision: 1, text: "look", content: [file.part] },
             { id: "other", revision: 2, text: "untouched" },
           ] });
-          default: writes.push(String(init.body)); throw new Error("unexpected write");
+          default: writes.push(textBody(init.body)); throw new Error("unexpected write");
         }
       }));
       await m.connect((event) => sent.push(event), { link_v2: table, uploads: true, drafts: true });
@@ -308,7 +306,7 @@ for (const failures of [1, 3]) test("408 repeats only the PUT, bounded at three 
 // Native timeout signals use the real clock. Drive them and the simulated
 // line from the same clock, including while a fetch body is being consumed.
 async function onWeakLine(run: () => Promise<void>) {
-  const timeout = AbortSignal.timeout;
+  const originalTimeout=required(Object.getOwnPropertyDescriptor(AbortSignal,"timeout"));
   jest.useFakeTimers();
   AbortSignal.timeout = (ms) => {
     const controller = new AbortController();
@@ -321,14 +319,14 @@ async function onWeakLine(run: () => Promise<void>) {
     const error = await done;
     if (error !== undefined) throw error;
   } finally {
-    AbortSignal.timeout = timeout;
+    Object.defineProperty(AbortSignal,"timeout",originalTimeout);
     jest.useRealTimers();
   }
 }
 
 const size = 8 * 1024 * 1024;
 const fullPicture = (await prepare([{type:"image",mimeType:"image/png",data:Buffer.alloc(size,42).toString("base64")}],""))[0];
-if (!fullPicture) throw new Error("no picture");
+if (fullPicture == null) throw new Error("no picture");
 
 test("8 MiB PUT at 50 KB/s needs one attempt", () => onWeakLine(async () => {
   let attempts = 0;
@@ -433,13 +431,13 @@ for (const [delay, chunkSize] of [[16_000, 50_000], [5000, 1000]] as const)
 
 test("concurrent draft and detail reads transfer one picture and check access twice", async () => {
   const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
-  if (!file) throw new Error("missing image");
+  if (file == null) throw new Error("missing image");
   const checks: (string | null)[] = [];
   const service = new Service(async (_, init) => {
     const etag = new Headers(init.headers).get("if-none-match");
     checks.push(etag);
-    return new Response(etag ? null : file.bytes, {
-      status: etag ? 304 : 200, headers: { "content-type": file.media },
+    return new Response((etag != null && etag !== "") ? null : file.bytes, {
+      status: (etag != null && etag !== "") ? 304 : 200, headers: { "content-type": file.media },
     });
   });
   service.configure({ link_v2: table });
@@ -464,10 +462,10 @@ for (const link of [false, true]) {
       const messages: unknown[] = [];
       const service = new Service(async (_, init) => {
         if (typeof init.body !== "string") throw new Error("Missing command");
-        const { tag, operation, session } = JSON.parse(init.body) as Record<string, string>;
+        const { tag, operation, session } = requestBody(init.body);
         if (tag === "list") return Response.json({ tag: "listing", sessions: [summary, { ...summary, session: "n-b" }] });
         if (tag === "history") return Response.json({ tag: "record", summary: { ...summary, session }, items: [] });
-        if (tag !== "prompt" || !operation) throw new Error("Unexpected command");
+        if (tag !== "prompt" || (operation == null || operation === "")) throw new Error("Unexpected command");
         attempts.push(operation);
         if (operation === "first" && attempts.length === 1) {
           started.resolve();
@@ -508,7 +506,7 @@ for (const link of [false, true]) {
         for (const cmid of ["second", "third"]) {
           expect(messages).toContainEqual(expect.objectContaining({
             type: "command_result", session_id: "n-a", outcome: "rejected", cmid,
-            message: expect.stringMatching(/waiting.*earlier/i),
+            message: matcher(expect.stringMatching(/waiting.*earlier/i)),
           }));
         }
         if (outcome === "refused") {
@@ -526,9 +524,9 @@ test("an accepted prompt lets the next write proceed even if the history refresh
   const writes: string[] = [];
   const line = new Matrix(new Service(async (_, init) => {
     if (typeof init.body !== "string") throw new Error("Missing command");
-    const { tag, operation } = JSON.parse(init.body) as Record<string, string>;
+    const { tag, operation } = requestBody(init.body);
     if (tag === "list") return Response.json({ tag: "listing", sessions: [summary] });
-    if (tag !== "prompt" || !operation) throw new Error("cut");
+    if (tag !== "prompt" || (operation == null || operation === "")) throw new Error("cut");
     writes.push(operation);
     return Response.json({ tag: "accepted", session: "n-a", operation });
   }));
@@ -549,7 +547,7 @@ for (const link of [false, true]) {
     let cut = true;
     const open = async () => {
       const line = new Matrix(new Service(async (_, init) => {
-        const { tag, operation } = JSON.parse(String(init.body)) as Record<string, string>;
+        const { tag, operation } = requestBody(init.body);
         if (tag === "list") return Response.json({ tag: "listing", sessions: [summary] });
         if (tag === "history") {
           if (cut) throw new Error("history unavailable");
@@ -603,7 +601,7 @@ test("a weak opening reads the visible tail once, then follows from its end", as
   let histories = 0;
   let followed = 0;
   const service = new Service(async (path, init) => {
-    const body: unknown = JSON.parse(String(init.body));
+    const body: unknown = readObject(init.body);
     if (!record(body)) throw new Error("Invalid body");
     if (body["tag"] === "list") return Response.json({tag:"listing", sessions:[summary]});
     if (body["tag"] === "history") {
@@ -695,3 +693,55 @@ test("a reconnect validates each list page, and a progressing 237 KB list surviv
   expect(Number(again.tag === "ok" && again.response.tag === "listing" && again.response.sessions.at(-1)?.order)).toBe(158);
   expect([requests,bytes]).toEqual([2,237495]);
 }));
+
+test("one list update per adjacent run in a watch packet, never across another read", async () => {
+  const service = new Service(async () => new Response(new ReadableStream({
+    start(controller) {
+      const packet = (s:string) => controller.enqueue(new TextEncoder().encode(s));
+      packet('{"beat":true}\n{}\n{}\n{"library":true}\n{}\n{"session":"n-a"}\n{}\n{}\n');
+      packet('{}\n{}\n{"beat":true}\n{}\n');
+      controller.close();
+    },
+  })));
+  expect(await Array.fromAsync(service.watch(new AbortController().signal))).toEqual([
+    "beat", null, "library", null, "n-a", null, null, "beat", null,
+  ]);
+});
+
+test("an empty confirmation still checks every order and the next cursor", async () => {
+  const version = "a".repeat(64);
+  let order = "9/10";
+  const service = new Service(async (_, init) => {
+    if (new Headers(init.headers).has("matrix-known"))
+      return new Response(null, {status:204,headers:{"matrix-version":version,"matrix-orders":order}});
+    return Response.json({tag:"listing",sessions:[{...summary,order:1}],next:{position:7}},
+      {headers:{"matrix-version":version}});
+  });
+  const ask = () => service.command({tag:"list"});
+  expect((await ask()).tag).toBe("ok");
+  service.earlyList(0);
+  expect(await ask()).toMatchObject({response:{sessions:[{order:9,changed_ms:10}],next:{position:7}}});
+  for (order of ["1/2,3/4", "9007199254740992/1", "1/no"]) expect((await ask()).tag).toBe("unknown");
+  order = "100/102";
+  expect(await ask()).toMatchObject({response:{sessions:[{order:100,changed_ms:102}]}});
+});
+
+test("a list change after the watch greeting must refresh a prefetched list", async () => {
+  const service = new Service(async () => new Response("{}\n{}\n{}\n"));
+  expect(await Array.fromAsync(service.watch(new AbortController().signal))).toEqual([null, null]);
+});
+
+test("choices are per list reply, literal on old services and never chained", async () => {
+  const row = (id: string, extra: object) => ({ session:"n-"+id, title:id, created_ms:1, changed_ms:2,
+    activity:"idle", approvals:0, questions:0,queued:0,last:1,provider:"codex",start:{tag:"ready"}, ...extra });
+  const options = [{id:"model",name:"Model"}];
+  const read = (second: object, third: object) => new Service(async (_,init) => {
+    expect(new Headers(init.headers).get("matrix-reads")).toContain("choices_once");
+    return Response.json({tag:"listing",sessions:[row("a",{options}),row("b",second),row("c",third)]});
+  }).command({tag:"list"});
+  const literal = await read({options},{});
+  expect(literal).toMatchObject({response:{tag:"listing"}});
+  expect(await read({options_ref:0},{})).toEqual(literal);
+  for (const bad of [{options_ref:1},{options_ref:2},{options_ref:-1},{options_ref:0,options}])
+    expect(await read({options_ref:0},bad)).toMatchObject({tag:"unknown"});
+});

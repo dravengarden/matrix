@@ -1,0 +1,14 @@
+# Let the longest tests overlap short ones instead of leaving idle threads.
+[[profile.default.overrides]]
+filter = '''
+  test(=silent_machine_has_only_seconds_to_prove_identity)
+  | test(=enrolled_identity_reconnect_health_and_sigterm)
+  | test(join::gui_read::a_whole_conversation)
+  | test(join::gui_read::an_open_conversation)
+  | test(join::gui_read::a_clear_during_a_search)
+  | test(join::search::tests::a_long_message)
+  | test(join::purge::tests::sweep_large_folder)
+  | test(join::shelved::tests::every_command)
+  | test(join::shelved::tests::no_route_adds)
+'''
+priority = 90

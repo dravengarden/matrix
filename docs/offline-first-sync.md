@@ -809,35 +809,9 @@ a narrow desktop window is not. Before that key has ever been written the
 shell approximates with `(pointer: fine) and (hover: hover)`, undone by
 `(any-pointer: coarse)`, in that order.
 
-The first screen is followed by what a conversation needs to be read: Markdown,
-the highlighter and their stylesheet. They belong to the stored boot set, and
-`readingParts.ts` reads them whole, with growing pauses after a failure, before
-they are imported, because WebKit never asks again for a module that failed.
-While they are missing a message is shown as text in its bubble. No stylesheet
-link may hold up that look: WebKit applies no new `<style>` while one loads, and
-Emotion adds each rule as one, so Vite's links start with `media="print"`
-(`looseStylesheets` in `web/bootAssets.ts`).
-
-Every other `import()` is guarded in the same way. `web/lazyParts.ts` wraps
-Vite's preload helper: it reads the files of a view whole, a few times if
-necessary, and imports the view only then. What the stored app holds is not read
-twice. After the last attempt the view fails with the words of a missing part,
-and the error card recovers the page.
-
-A page always leads somewhere. Before the app runs, the start guard offers
-**Open again** after 30 seconds. A stored app opens without a network. Where only
-the service worker is stored so far, it answers a start without a network with a
-small page that has **Try again** and opens the app once the service answers.
-
-WebKit passes the messages of a `MessageChannel` through its network process. If
-that process ends, a message on its way is lost, and React, which posts its own
-steps this way, would never draw again. `next/install/start-guard.js` therefore
-brings a `setImmediate` for WebKit that notices a lost step; React uses it.
-
 Layer 2 is the SSG-like part. `bootSnapshot.ts` captures a few seconds after
 the screen settles, re-armed whenever what is on screen changes, and only from
 a *resting* screen: no sheet, dialog, drawer, keyboard, gesture, placeholder,
-message still shown as source text because Markdown has not arrived,
 Review page or turn in flight.
 
 Saving the screen *as the user leaves* looks like the obvious design and does

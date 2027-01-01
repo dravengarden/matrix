@@ -102,8 +102,9 @@ function noticeUpdate(id: string, { entry, href }: Notice): Json {
   };
 }
 
-/** One stored worker frame becomes at most one message for the GUI. */
-export function shown(session: string, stored: Frame, notice?: Notice): Shown {
+/** One stored worker frame becomes at most one message for the GUI. `peer`:
+ *  its prompt came from another session, not from the owner. */
+export function shown(session: string, stored: Frame, notice?: Notice, peer = false): Shown {
   const raw: unknown = JSON.parse(stored.frame);
   if (
     !record(raw) ||
@@ -119,7 +120,7 @@ export function shown(session: string, stored: Frame, notice?: Notice): Shown {
   switch (event["event"]) {
     case "presentation": {
       const pin = stored.card;
-      if (!pin?.presentation || pin.session !== session || pin.first !== stored.position ||
+      if (pin?.presentation == null || pin.session !== session || pin.first !== stored.position ||
           pin.last !== pin.first || !/^n-pin-[a-z0-9]+$/u.test(pin.id)) return nothing;
       const update = {
         sessionUpdate: "notice",
@@ -156,68 +157,7 @@ export function shown(session: string, stored: Frame, notice?: Notice): Shown {
     case "error":
     case "command_rejected":
       return { tag: "error", message: text(event["message"]) };
-    case "update": {
-      const rawUpdate = event["update"];
-      if (!record(rawUpdate) || hidden.has(text(rawUpdate["sessionUpdate"]))) return nothing;
-      if (
-        rawUpdate["sessionUpdate"] === "user_message_chunk" &&
-        notice?.entry.origin !== undefined &&
-        stored.prompt === notice.entry.prompt
-      ) {
-        const id = notice.entry.origin.call;
-        return {
-          tag: "envelope",
-          notice: id,
-          envelope: { ...base, kind: "update", update: noticeUpdate(id, notice) },
-        };
-      }
-      // ACP v2 sends a complete checklist, including an empty list to
-      // clear it. The original page reads ACP v1 plan entries directly.
-      const plan = rawUpdate["plan"];
-      if (rawUpdate["sessionUpdate"] === "plan_update" && record(plan) && plan["type"] === "items") {
-        const entries = plan["entries"];
-        if (!array(entries) || !entries.every((entry) =>
-          record(entry) && typeof entry["content"] === "string" &&
-          typeof entry["status"] === "string" && typeof entry["priority"] === "string"
-        )) return nothing;
-        return {
-          tag: "envelope",
-          envelope: { ...base, kind: "update", update: { sessionUpdate: "plan", entries } },
-        };
-      }
-      const update = { ...rawUpdate };
-      if (update["sessionUpdate"] === "cowboy_subagent") update["observedSeq"] = stored.position;
-      // Store transcript/projection.rs strips Controller-only document
-      // cards and stamps user echoes from the dispatch, never the worker.
-      // The old reader accepts several spellings of a document notice.
-      if (update["sessionUpdate"] === "_cowboy.doc_card") return nothing;
-      delete update["_cowboy.doc_card"];
-      if (update["kind"] === "_cowboy.doc_card") delete update["kind"];
-      const own = update["_cowboy"];
-      if (record(own)) {
-        const cleaned = { ...own };
-        delete cleaned["doc_card"];
-        if (cleaned["kind"] === "_cowboy.doc_card") delete cleaned["kind"];
-        update["_cowboy"] = cleaned;
-      }
-      const origin = update["promptOrigin"];
-      if (
-        update["sessionUpdate"] !== "user_message_chunk" ||
-        (record(origin) && origin["actor"] === "agent")
-      )
-        return { tag: "envelope", envelope: { ...base, kind: "update", update } };
-      if (stored.prompt === undefined) {
-        update["promptOrigin"] = { actor: "cowboy", source: "unverified_worker" };
-        update["autoResumed"] = true;
-        return { tag: "envelope", envelope: { ...base, kind: "update", update } };
-      }
-      update["promptOrigin"] = { actor: "human", source: "composer" };
-      delete update["autoResumed"];
-      return {
-        tag: "envelope",
-        envelope: { ...base, cmid: stored.prompt, kind: "update", update },
-      };
-    }
+    case "update": return showUpdate(event,base,stored,notice,peer);
     case "permission_request":
       return {
         tag: "envelope",
@@ -344,4 +284,72 @@ export function priorEdges(rows: readonly Envelope[]): Set<string> {
       missing.add(key);
   }
   return missing;
+}
+
+function showUpdate(event:Json,base:{session_id:string;seq:number},stored:Frame,notice:Notice|undefined,peer:boolean):Shown{
+  const rawUpdate = event["update"];
+  if (!record(rawUpdate) || hidden.has(text(rawUpdate["sessionUpdate"]))) return nothing;
+  if (
+    rawUpdate["sessionUpdate"] === "user_message_chunk" &&
+    notice?.entry.origin !== undefined &&
+    stored.prompt === notice.entry.prompt
+  ) {
+    const id = notice.entry.origin.call;
+    return {
+      tag: "envelope",
+      notice: id,
+      envelope: { ...base, kind: "update", update: noticeUpdate(id, notice) },
+    };
+  }
+  // ACP v2 sends a complete checklist, including an empty list to
+  // clear it. The original page reads ACP v1 plan entries directly.
+  const plan = rawUpdate["plan"];
+  if (rawUpdate["sessionUpdate"] === "plan_update" && record(plan) && plan["type"] === "items") {
+    const entries = plan["entries"];
+    if (!array(entries) || !entries.every((entry) =>
+      record(entry) && typeof entry["content"] === "string" &&
+      typeof entry["status"] === "string" && typeof entry["priority"] === "string"
+    )) return nothing;
+    return {
+      tag: "envelope",
+      envelope: { ...base, kind: "update", update: { sessionUpdate: "plan", entries } },
+    };
+  }
+  const update = { ...rawUpdate };
+  if (update["sessionUpdate"] === "cowboy_subagent") update["observedSeq"] = stored.position;
+  // Store transcript/projection.rs strips Controller-only document
+  // cards and stamps user echoes from the dispatch, never the worker.
+  // The old reader accepts several spellings of a document notice.
+  if (update["sessionUpdate"] === "_cowboy.doc_card") return nothing;
+  delete update["_cowboy.doc_card"];
+  if (update["kind"] === "_cowboy.doc_card") delete update["kind"];
+  const own = update["_cowboy"];
+  if (record(own)) {
+    const cleaned = { ...own };
+    delete cleaned["doc_card"];
+    if (cleaned["kind"] === "_cowboy.doc_card") delete cleaned["kind"];
+    update["_cowboy"] = cleaned;
+  }
+  const origin = update["promptOrigin"];
+  if (
+    update["sessionUpdate"] !== "user_message_chunk" ||
+    (record(origin) && origin["actor"] === "agent")
+  )
+    return { tag: "envelope", envelope: { ...base, kind: "update", update } };
+  if (stored.prompt === undefined) {
+    update["promptOrigin"] = { actor: "cowboy", source: "unverified_worker" };
+    update["autoResumed"] = true;
+    return { tag: "envelope", envelope: { ...base, kind: "update", update } };
+  }
+  if (peer) {
+    update["promptOrigin"] = { actor: "cowboy", source: "agent_message" };
+    update["autoResumed"] = true;
+  } else {
+    update["promptOrigin"] = { actor: "human", source: "composer" };
+    delete update["autoResumed"];
+  }
+  return {
+    tag: "envelope",
+    envelope: { ...base, cmid: stored.prompt, kind: "update", update },
+  };
 }

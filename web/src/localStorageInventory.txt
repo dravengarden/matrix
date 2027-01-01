@@ -72,10 +72,6 @@ device-cache web/index.html | removeItem KEY = "cowboy:desktop-module-recovery"
 device-cache web/index.html | removeItem KEY = "cowboy:update-attempt"
 device-cache web/index.html | setItem KEY = "cowboy:desktop-module-recovery"
 device-cache web/index.html | setItem KEY = "cowboy:update-attempt"
-device-cache web/promptRecovery.ts | getItem "matrix:composer-draft:" + session
-device-cache web/promptRecovery.ts | key "cowboy:product-sign-out"
-device-cache web/promptRecovery.ts | key "matrix:composer-draft:"
-device-cache web/promptRecovery.ts | localStorage
 device-cache web/src/AppErrorBoundary.tsx | access globalThis.localStorage
 device-cache web/src/AppErrorBoundary.tsx | localStorage
 device-cache web/src/SessionFolderUi.tsx | key "cowboy:session-folder-created"
@@ -180,12 +176,9 @@ device-cache web/src/controlPlane.ts | persisted "matrix:active-session"
 device-cache web/src/crashRecovery.ts | getItem LEDGER_KEY = "matrix:crash-recovery"
 device-cache web/src/crashRecovery.ts | getItem LEDGER_KEY = "matrix:crash-recovery"
 device-cache web/src/crashRecovery.ts | key "matrix.clean-shell"
-device-cache web/src/crashRecovery.ts | key "matrix.refresh-shell"
 device-cache web/src/crashRecovery.ts | key "matrix:active-session"
 device-cache web/src/crashRecovery.ts | key "matrix:crash-recovery"
 device-cache web/src/crashRecovery.ts | key "matrix:mobile-product"
-device-cache web/src/crashRecovery.ts | key "matrix:tab-session"
-device-cache web/src/crashRecovery.ts | removeItem "matrix:tab-session"
 device-cache web/src/crashRecovery.ts | removeItem LEDGER_KEY = "matrix:crash-recovery"
 device-cache web/src/crashRecovery.ts | setItem "matrix:active-session"
 device-cache web/src/crashRecovery.ts | setItem "matrix:mobile-product"
@@ -351,7 +344,6 @@ device-cache web/src/main.tsx | key "cowboy-update"
 device-cache web/src/main.tsx | key "cowboy-update"
 device-cache web/src/main.tsx | key "cowboy.cache-failure"
 device-cache web/src/main.tsx | key "cowboy:native-resume"
-device-cache web/src/main.tsx | key "matrix.refresh-shell"
 device-cache web/src/main.tsx | localStorage
 durable-local web/src/main.tsx | useThemeMode
 device-cache web/src/mobile/MobileConnectionBanner.tsx | access globalThis.localStorage

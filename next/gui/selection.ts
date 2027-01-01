@@ -30,18 +30,18 @@ function singleResult(text: string): string | undefined {
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (c === "{" || c === "[") {
-      if (!stack.length) start = i;
+      if (stack.length === 0) start = i;
       stack.push(c === "{" ? "}" : "]");
     } else if (c === "}" || c === "]") {
       if (stack.pop() !== c) return;
-    } else if (c === '"' && stack.length) {
+    } else if (c === '"' && stack.length > 0) {
       while (++i < text.length && text[i] !== '"') {
         if (text[i] === "\\") i++;
       }
     }
   }
   // Only a column-zero result can follow prose. Never trim a line's lead.
-  if (stack.length || start < 0 || (start > 0 && text[start - 1] !== "\n")) return;
+  if (stack.length > 0 || start < 0 || (start > 0 && text[start - 1] !== "\n")) return;
   // The preface is prose, so its quotation marks need not obey JSON.
   // Look for earlier keys independently of string boundaries, including
   // quoted examples. Every letter in "verdict" can be a Unicode escape.
@@ -61,12 +61,12 @@ export function reviewResult(text: string, path: string): Json {
   try {
     if (text.length > 65536 || new TextEncoder().encode(text).length > 65536) return {text};
     const candidate = finalObject(text);
-    if (!candidate) return {text};
+    if ((candidate == null || candidate === "")) return {text};
     const result = decodeReviewCompletion(strictJson(candidate, 65536, 5));
     if (result instanceof Refusal || !result.review_complete ||
-        result.verdict !== (result.findings.length ? "needs-attention" : "approve") ||
+        result.verdict !== (result.findings.length > 0 ? "needs-attention" : "approve") ||
         result.findings.some((f) => f.file !== path || f.line_start < 1 || f.line_end < f.line_start ||
-          !["critical","high","medium","low"].includes(f.severity) || !f.title.trim())) return {text};
+          !["critical","high","medium","low"].includes(f.severity) || f.title.trim() === "")) return {text};
     return {text, structured: result, truncated: false};
   } catch {
     return {text};

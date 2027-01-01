@@ -51,7 +51,7 @@ export class Presses {
     const own = this.#read(this.#browser, OWN).get(session);
     return {
       pause_mark: this.seen(session) ?? NEVER,
-      ...(own ? { own_holds: own } : {}),
+      ...(own != null ? { own_holds: own } : {}),
     };
   }
   forget(): void {
@@ -89,7 +89,7 @@ export class Presses {
 
 /** Where a stored text belongs. An older page kept only the receipt. */
 export function pressedAt(value: unknown, receipt?: string | null): string | undefined {
-  const kept = receipt?.startsWith("waiting:") ? receipt.slice(8) : undefined;
+  const kept = receipt?.startsWith("waiting:") === true ? receipt.slice(8) : undefined;
   if (!record(value)) return kept;
   const ledger = value["ledger"];
   if (typeof ledger === "string" && /^[a-f0-9]{24}$/u.test(ledger)) return ledger;
@@ -114,6 +114,6 @@ export function pressed(value: unknown): Json {
   return {
     ...(value["held"] === true ? { held: true } : {}),
     pause_mark: validMark(value["pause_mark"]) ? value["pause_mark"] : NEVER,
-    ...(array(own) && own.length ? { own_holds: own } : {}),
+    ...(array(own) && own.length > 0 ? { own_holds: own } : {}),
   };
 }

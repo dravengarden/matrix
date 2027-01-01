@@ -1,0 +1,495 @@
+// A session creates another one for its owner.
+use super::*;
+
+fn open(v: &mut Value) {
+    for flag in [
+        "agent_create",
+        "session_options",
+        "rename",
+        "create_context",
+        "folders",
+    ] {
+        v[flag] = json!(true);
+    }
+}
+fn make(body: Value, more: Value) -> Value {
+    let mut input = json!({"body":body});
+    for (key, value) in more.as_object().unwrap() {
+        input[key] = value.clone();
+    }
+    json!({"name":"sessions.create","input":input})
+}
+fn job(text: &str) -> Value {
+    json!({"preset":"codex/astra-6-3-medium","initial_prompt":text,"title":"Made"})
+}
+fn born(answer: &Value) -> Result<String> {
+    ensure!(answer["value"]["status"] == "accepted", "{answer}");
+    let id = answer["value"]["result"]["session_id"].as_str();
+    Ok(id.context("no session")?.to_owned())
+}
+
+/// The answer is lost and the service dies. The repeat finds the one session.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_session_is_created_once_when_the_answer_is_lost() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), open).await?;
+    // The account runs two turns at once.
+    r.finish(TARGET, "EndTurn").await?;
+    let ask = make(job("do it"), json!({"notify":true}));
+    let mut action = invoke("control.apply", ask.clone());
+    action["operation"] = json!("make");
+    let grant = r.grants["n-a"].clone();
+    let lost = json!({"type":"event","event":{"event":"managed_call","request_id":"lost","grant":grant,"action":action}});
+    r.ws.send(Message::Text(lost.to_string().into())).await?;
+    r.until("nothing was created", |r| {
+        r.prompts.iter().any(|p| p.1 == "do it")
+    })
+    .await?;
+    r.host.child.kill().await?;
+    r.host = Process::start_with(&r.cfg, Path::new(BIN)).await?;
+    let child = r.launched().last().context("no start")?.to_string();
+    r.join(&["n-a", TARGET, &child]).await?;
+    r.granted().await?;
+    let sent = r.apply("make", ask.clone()).await?;
+    assert_eq!(born(&sent)?, child);
+    let receipt = &sent["value"];
+    assert_eq!(receipt["http_status"], 201);
+    assert_eq!(receipt["target"], json!(child));
+    assert_eq!(receipt["prompt"], receipt["result"]["initial_prompt_id"]);
+    assert_eq!(r.apply("make", ask).await?, sent);
+    assert_eq!(r.control_receipt("make").await?, *receipt);
+    let other = r.apply("make", make(job("other"), json!({}))).await?;
+    assert_eq!(other["error"]["code"], "operation_conflict", "{other}");
+    ensure!(r.launched().len() == 3 && r.texts(&child) == ["do it"]);
+    let start = r.starts.last().context("no start")?;
+    let options = &start["session"]["initial_config_preferences"];
+    assert_eq!(options["model"], "gpt-6.3-astra", "{start}");
+    assert_eq!(options["reasoning_effort"], "medium", "{start}");
+    // It is a session of the person, under the title of its creator.
+    let shown = r.hist(&child).await?["summary"].clone();
+    assert_eq!(shown["title"], "Made", "{shown}");
+    let more = r.apply("more", submit(&child, "more", json!({}))).await?;
+    assert_eq!(more["value"]["status"], "accepted", "{more}");
+
+    r.finish(&child, "EndTurn").await?;
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the caller was not told", |r| r.told().len() == 1)
+        .await?;
+    ensure!(
+        r.told()[0].starts_with(&format!(
+            "[Matrix] Session {child} (Made) finished the turn"
+        )),
+        "{:?}",
+        r.told()
+    );
+    r.host.stop().await
+}
+
+/// The executor gets the contract and the brief once, and its caller is told.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_task_is_delegated_once_when_the_service_dies() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        open(v);
+        v["uploads"] = json!(true);
+    })
+    .await?;
+    r.finish(TARGET, "EndTurn").await?;
+    let task = |more: Value| {
+        let mut input =
+            json!({"title":"Build","task_id":"t-1","brief":"Do it.","base":{"branch":"main"}});
+        for (key, value) in more.as_object().unwrap() {
+            input[key] = value.clone();
+        }
+        json!({"name":"sessions.delegate","input":input})
+    };
+    for (op, more, code) in [
+        (
+            "no1",
+            json!({"preset":"codex/sol-6-2-high"}),
+            "model_retired",
+        ),
+        ("no2", json!({"task_id":"a b"}), "invalid_task_id"),
+        ("no3", json!({"notify":true}), "invalid_argument"),
+        (
+            "no4",
+            json!({"goal_mode":false,"goal_token_budget":2}),
+            "invalid_argument",
+        ),
+    ] {
+        let no = r.apply(op, task(more)).await?;
+        assert_eq!(no["error"]["code"], code, "{no}");
+    }
+    let claude = task(json!({"preset":"claude-code/opus-default"}));
+    let claude = r.apply("no5", claude).await?;
+    ensure!(claude["value"]["status"] != "accepted", "{claude}");
+    ensure!(r.launched().len() == 2);
+    // Without a preset it is the first of the owner's choice that runs here.
+    let ask = task(json!({"goal_token_budget":5000,"web_search":"cached","memory_recall":false}));
+    let sent = r.apply("go", ask.clone()).await?;
+    let child = born(&sent)?;
+    let receipt = &sent["value"];
+    assert_eq!(receipt["task_id"], "t-1", "{receipt}");
+    assert_eq!(receipt["notify"], true, "{receipt}");
+    assert_eq!(receipt["result"]["provider"], "codex", "{receipt}");
+    r.until("the task did not arrive", |r| !r.texts(&child).is_empty())
+        .await?;
+    assert_eq!(
+        r.blocks[0]["_meta"]["cowboyDelegationGoal"]["tokenBudget"],
+        5000
+    );
+    let cfg = &r.starts.last().unwrap()["session"]["delegation_launch"]["codex"];
+    assert_eq!(cfg["web_search"], "cached", "{cfg}");
+    assert_eq!(cfg["memory_recall"], false);
+    let text = r.texts(&child)[0].to_owned();
+    ensure!(
+        text.starts_with("Complete this delegated task autonomously"),
+        "{text}"
+    );
+    ensure!(
+        text.ends_with(
+            "[Matrix delegation] task t-1 from n-a (\"keep\"); owned paths: as stated below\n\n\
+             First, before anything else: git fetch origin main && git merge --no-edit FETCH_HEAD\n\
+             If this step fails, report STATUS: blocked without resolving unrelated code.\n\nDo it."
+        ),
+        "{text}"
+    );
+    r.host.child.kill().await?;
+    r.host = Process::start_with(&r.cfg, Path::new(BIN)).await?;
+    r.join(&["n-a", TARGET, &child]).await?;
+    r.granted().await?;
+    assert_eq!(r.apply("go", ask).await?, sent);
+    let list = api_reading(&r.host, &json!({"tag":"list"}), "planner").await?;
+    let executor = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session"] == child)
+        .unwrap();
+    assert_eq!(executor["parent"], "n-a", "{list}");
+    assert!(executor["call"].is_null());
+    assert!(r.hist(&child).await?["summary"]["parent"].is_null());
+    r.pump(500).await?;
+    ensure!(r.launched().len() == 3 && r.texts(&child).len() == 1);
+    let update = |meta: Value| json!({"event":"update","update":{"sessionUpdate":"cowboy_goal_update","_meta":meta}});
+    r.ev(&child, update(json!({"cowboyGoal":{"status":"active"}})))
+        .await?;
+    r.finish(&child, "EndTurn").await?;
+    r.finish("n-a", "EndTurn").await?;
+    r.pump(1500).await?;
+    ensure!(r.told().is_empty(), "intermediate turn notified planner");
+    r.ev(
+        &child,
+        update(json!({"cowboyGoalTurn":{"turnId":"second","phase":"started"}})),
+    )
+    .await?;
+    r.says(&child, "final report\nSTATUS: done").await?;
+    r.ev(
+        &child,
+        update(json!({"cowboyGoalTurn":{"turnId":"second","phase":"completed"}})),
+    )
+    .await?;
+    r.until("the caller was not told", |r| r.told().len() == 1)
+        .await?;
+    ensure!(r.told()[0].contains("final report"));
+    // The first release reads the next one's records with creation off.
+    r.host.child.kill().await?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&r.cfg)?)?;
+    cfg["agent_create"] = json!(false);
+    fs::write(&r.cfg, cfg.to_string())?;
+    r.host = Process::start_with(&r.cfg, Path::new(BIN)).await?;
+    let list = api_reading(&r.host, &json!({"tag":"list"}), "planner").await?;
+    ensure!(
+        list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["session"] == child && s["parent"] == "n-a"),
+        "{list}"
+    );
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_created_session_waits_for_a_place_of_a_full_account() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = ready(root.path(), |v| {
+        open(v);
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(1);
+    })
+    .await?;
+    let sent = r.apply("make", make(job("do it"), json!({}))).await?;
+    let child = born(&sent)?;
+    r.pump(2000).await?;
+    ensure!(r.launched() == ["n-a"], "started without a place");
+    r.finish("n-a", "EndTurn").await?;
+    r.until("it did not start", |r| !r.texts(&child).is_empty())
+        .await?;
+    ensure!(r.slept == ["n-a"] && r.launched() == ["n-a", child.as_str()]);
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_creation_stays_within_what_the_caller_may_do() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), open).await?;
+    let code = |answer: &Value| {
+        let error = &answer["error"]["code"];
+        let said = if error.is_null() {
+            &answer["value"]["error"]
+        } else {
+            error
+        };
+        said.as_str().unwrap_or_default().to_owned()
+    };
+    for (n, (body, more, expected)) in [
+        (json!({}), json!({}), "invalid_argument"),
+        (
+            json!({"provider":"codex","owner_user_id":"x"}),
+            json!({}),
+            "invalid_argument",
+        ),
+        (
+            json!({"provider":"codex","parent_session_id":"n-b"}),
+            json!({}),
+            "invalid_argument",
+        ),
+        (
+            json!({"provider":"codex","title":" "}),
+            json!({}),
+            "invalid_argument",
+        ),
+        (
+            json!({"provider":"codex"}),
+            json!({"notify":true}),
+            "notify_requires_initial_prompt",
+        ),
+        (
+            job("x"),
+            json!({"wait_ms_before_async":5}),
+            "invalid_argument",
+        ),
+        (
+            json!({"provider":"claude-code"}),
+            json!({}),
+            "provider_refused",
+        ),
+        (
+            json!({"preset":"codex/astra-6-3-max"}),
+            json!({}),
+            "astra_max_approval_required",
+        ),
+        (
+            json!({"preset":"codex/sol-6-2-high"}),
+            json!({}),
+            "model_retired",
+        ),
+        (
+            json!({"provider":"antigravity"}),
+            json!({}),
+            "provider_not_installed",
+        ),
+        (
+            json!({"provider":"codex","cwd":"nowhere"}),
+            json!({}),
+            "unknown_workspace",
+        ),
+        (
+            json!({"provider":"codex","machine_id":"far"}),
+            json!({}),
+            "machine_scope_denied",
+        ),
+        (
+            json!({"provider":"codex","runtime_machine_id":"far"}),
+            json!({}),
+            "runtime_policy",
+        ),
+        (
+            json!({"provider":"codex","provider_account_id":"x"}),
+            json!({}),
+            "unavailable",
+        ),
+        (json!({"agent":"@review"}), json!({}), "route_not_found"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let answer = r.apply(&format!("no{n}"), make(body.clone(), more)).await?;
+        assert_eq!(code(&answer), expected, "{body} {answer}");
+    }
+    for (op, body) in [
+        ("folder", json!({"provider":"codex","folder_id":"f-none"})),
+        (
+            "source",
+            json!({"provider":"codex","context_sources":["n-none"]}),
+        ),
+    ] {
+        let answer = r.apply(op, make(body, json!({}))).await?;
+        assert_eq!(answer["value"]["status"], "rejected", "{answer}");
+        assert_eq!(answer["value"]["http_status"], 409, "{answer}");
+    }
+    r.pump(1000).await?;
+    ensure!(r.launched() == ["n-a", TARGET], "{:?}", r.launched());
+    let all = r.person(json!({"tag":"list"})).await?;
+    assert_eq!(all["sessions"].as_array().map(Vec::len), Some(2), "{all}");
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_created_session_is_filed_behind_its_creator() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        open(v);
+        v["folder_defaults"] = json!(true);
+    })
+    .await?;
+    for (n, change) in [
+        json!({"tag":"create","id":"f-a","name":"One","defaults":[{"field":"preset","value":"codex/astra-6-3-medium"}]}),
+        json!({"tag":"create","id":"f-sub","name":"Sub","parent":"f-a"}),
+        json!({"tag":"file","sessions":["n-a"],"folder":"f-a"}),
+        json!({"tag":"sort_sessions","order":["n-a",TARGET]}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sessions::arrange(&r.host, &format!("file{n}"), change).await?;
+    }
+    let plain = |folder: Option<&str>| {
+        let mut body = json!({"provider":"codex"});
+        if let Some(folder) = folder {
+            body["folder_id"] = json!(folder);
+        }
+        make(body, json!({}))
+    };
+    let inherited = born(
+        &r.apply("nested", make(json!({"folder_id":"f-sub"}), json!({})))
+            .await?,
+    )?;
+    let one = born(&r.apply("one", plain(None)).await?)?;
+    let two = born(&r.apply("two", plain(None)).await?)?;
+    let top = born(&r.apply("top", plain(Some(""))).await?)?;
+    let head = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (_, now) = r.host.request("/v1/folders", None, &head).await?;
+    let now: Value = serde_json::from_str(&now)?;
+    assert_eq!(now["sessions"], json!(["n-a", one, two, TARGET]), "{now}");
+    let filed = |s: &str| {
+        let places = now["places"].as_array()?;
+        let place = places.iter().find(|p| p["session"] == s)?;
+        Some(place["folder"].as_str().unwrap_or_default().to_owned())
+    };
+    assert_eq!(filed(&inherited).as_deref(), Some("f-sub"), "{now}");
+    assert_eq!(filed(&one).as_deref(), Some("f-a"), "{now}");
+    assert_eq!(filed(&two).as_deref(), Some("f-a"), "{now}");
+    ensure!(filed(&top).is_none_or(|folder| folder.is_empty()), "{now}");
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn parallel_results_arrive_together() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), open).await?;
+    for msg in ["a", "b"] {
+        let sent = r
+            .apply(msg, submit(TARGET, msg, json!({"notify":true})))
+            .await?;
+        ensure!(sent["value"]["status"] == "accepted", "{sent}");
+    }
+    r.finish("n-a", "EndTurn").await?;
+    r.finish(TARGET, "EndTurn").await?;
+    for (n, text) in [(2, "first answer"), (3, "next answer")] {
+        r.until("missing work", |r| r.texts(TARGET).len() == n)
+            .await?;
+        r.pump(800).await?;
+        ensure!(r.told().is_empty(), "premature notification");
+        r.says(TARGET, text).await?;
+        r.finish(TARGET, "EndTurn").await?;
+    }
+    r.until("missing result", |r| !r.told().is_empty()).await?;
+    let text = &r.told()[0];
+    ensure!(
+        text.starts_with("[Matrix] 2 watched sessions finished:")
+            && text.contains("first answer")
+            && text.contains("next answer"),
+        "{text}"
+    );
+    r.finish("n-a", "EndTurn").await?;
+    r.pump(1000).await?;
+    ensure!(r.told().len() == 1);
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn blocked_delegate_reports_before_peer_and_follows_parent_to_trash() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        open(v);
+        v["uploads"] = json!(true);
+        v["trash"] = json!(true);
+        v["trash_children"] = json!(true);
+    })
+    .await?;
+    r.finish(TARGET, "EndTurn").await?;
+    let sent = r
+        .apply(
+            "go",
+            json!({"name":"sessions.delegate","input":{
+                "title":"Build","task_id":"t-1","brief":"Do it.","base":{"branch":"main"}
+            }}),
+        )
+        .await?;
+    let child = born(&sent)?;
+    r.until("no task", |r| !r.texts(&child).is_empty())
+        .await
+        .context("start delegate")?;
+    let peer = r
+        .apply("peer", submit(TARGET, "later", json!({"notify":true})))
+        .await?;
+    ensure!(peer["value"]["status"] == "accepted", "{peer}");
+    r.finish("n-a", "EndTurn").await?;
+    r.idle("n-a").await.context("parent idle")?;
+    let trash = |op: &str| json!({"tag":"trash","children":true,"session":"n-a","operation":op});
+    ensure!(r.person(trash("busy")).await.is_err());
+    ensure!(r.hist("n-a").await?["summary"]["trashed_ms"].is_null());
+    r.says(
+        &child,
+        &format!(
+            "STATUS: blocked\nQUESTION: help\nEVIDENCE: {}",
+            "x".repeat(2000)
+        ),
+    )
+    .await?;
+    r.finish(&child, "EndTurn").await?;
+    r.until("blocked reply waited for the other watch", |r| {
+        !r.told().is_empty()
+    })
+    .await?;
+    ensure!(r.told()[0].contains("STATUS: blocked"));
+    r.finish("n-a", "EndTurn").await?;
+    // Idle is also what it was before the last turn: every event must be read.
+    for session in ["n-a", child.as_str()] {
+        timeout(Duration::from_secs(60), async {
+            loop {
+                let row = r.hist(session).await?["summary"].take();
+                if row["last"] == r.seq[session] && row["activity"] == "idle" {
+                    return anyhow::Ok(());
+                }
+                r.pump(25).await?;
+            }
+        })
+        .await
+        .with_context(|| format!("{session} idle"))??;
+    }
+    r.person(trash("away")).await?;
+    ensure!(r.hist(&child).await?["summary"]["trashed_ms"].is_u64());
+    r.person(json!({"tag":"restore_shown","session":"n-a","operation":"back"}))
+        .await?;
+    ensure!(r.hist(&child).await?["summary"]["trashed_ms"].is_null());
+    r.host.stop().await
+}

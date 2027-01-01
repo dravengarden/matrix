@@ -1,3 +1,4 @@
+import { isTruthy } from "./truth.ts";
 // One tab shows the state of one ledger. After a restore another conversation
 // can stand under the same ID, so nothing of the new ledger may join what the
 // old one left on the screen or in the copies of this device. The page drops
@@ -42,7 +43,7 @@ export class PageLedger {
     if (this.#owner === owner || this.#left) return;
     this.#owner = owner;
     this.#mark = this.#store().load(LEDGER) ?? undefined;
-    this.#unmarked = this.#mark === undefined && !!this.#rows()?.length;
+    this.#unmarked = this.#mark === undefined && isTruthy(this.#rows()?.length);
   }
 
   /** Whether an answer with this mark may go into the page. */
@@ -102,7 +103,7 @@ export function remains(name: string, value: unknown): unknown {
   if (kind === "service") {
     if (id !== "sessions") return ["title", "order", "folders", "workspace-order", "machines", "drafts"].includes(id) ? undefined : value;
     return record(value) && array(value["sessions"])
-      ? { ...value, sessions: value["sessions"].filter(row => record(row) && !newSession(String(row["id"]))) } : undefined;
+      ? { ...value, known: undefined, sessions: value["sessions"].filter(row => record(row) && !newSession(String(row["id"]))) } : undefined;
   }
   if (kind !== "session" || !newSession(id)) return value;
   if (state === "tail") return undefined;
@@ -121,8 +122,9 @@ function dropIn(database: IDBDatabase, dataset: string): Promise<void> {
     const rows = transaction.objectStore("clients").openCursor(IDBKeyRange.bound(prefix, prefix + "\uffff"));
     rows.onsuccess = () => {
       const row = rows.result;
-      if (!row) return;
-      const left = remains(String(row.key).slice(prefix.length), row.value);
+      if (row == null) return;
+      if(typeof row.key !== "string"){ row.continue(); return; }
+      const left = remains(row.key.slice(prefix.length), row.value);
       if (left === undefined) row.delete();
       else if (left !== row.value) row.update(left);
       row.continue();

@@ -250,7 +250,7 @@ mod fork;
 #[path = "hibernate.rs"]
 mod hibernate;
 #[path = "idle_recovery.rs"]
-mod idle_recovery;
+pub(super) mod idle_recovery;
 #[path = "mute.rs"]
 mod mute;
 #[path = "pausing.rs"]
@@ -260,7 +260,7 @@ mod purge;
 #[path = "restored.rs"]
 mod restored;
 #[path = "trash.rs"]
-mod trash;
+pub(super) mod trash;
 pub(super) use idle_recovery::frames;
 pub(super) use trash::{refused, soon};
 #[path = "delivery_recovery.rs"]

@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# land [--no-push] PIECE...: bring finished pieces of the new system to main.
+# A piece is a branch or commit of the new line. Run it from any checkout of
+# main. It takes the newest main, puts the pieces on top, runs the related
+# tests, commits under next/ and pushes main forward, never forced. If main
+# moves meanwhile, it begins again. The old system needs `just verify` instead.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+push=1
+if [[ ${1:-} == --no-push ]]; then push=0; shift; fi
+(($#)) || { sed -n '2,6s/^# //p' "$0"; exit 2; }
+no() { echo "refused: $*" >&2; exit 1; }
+say() { echo "[+${SECONDS}s] $*"; }
+remote=${LAND_REMOTE:-origin}
+root=/srv/storage/fast0/agent/worktrees/matrix
+[[ -d $root ]] || root=${XDG_STATE_HOME:-$HOME/.local/state}/matrix
+# Two checkouts that stay, so that the next run finds its builds warm.
+home=${LAND_HOME:-$root/land}
+main_tree=$home/main work=$home/new
+
+pieces=() names=()
+for name; do
+  pieces+=("$(git rev-parse --verify --quiet "$name^{commit}")") || no "$name is not a commit here"
+  names+=("${name#matrix/next-}")
+done
+mkdir -p "$home"
+exec 9>"$home/lock"
+flock -n 9 || { say "another piece is landing, waiting"; flock 9; }
+
+cd "$here"
+fetch() { git fetch -q "$remote" "+refs/heads/main:refs/remotes/$remote/main"; main=$(git rev-parse "refs/remotes/$remote/main"); }
+# Both belong to this tool alone, so what a stopped run left there goes.
+at() {
+  if ! git -C "$1" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
+    git worktree prune
+    git worktree add -q --force --detach "$1" "$2"
+  fi
+  git -C "$1" reset -q --hard
+  git -C "$1" clean -fdq
+  git -C "$1" checkout -q --detach "$2"
+}
+fetch
+git cat-file -e "$main:next/overlay/lib.sh" 2>/dev/null || no "$remote/main does not hold the new system yet"
+at "$main_tree" "$main"
+source "$main_tree/next/overlay/lib.sh" # goes to the checkout of main
+
+tested=
+for round in 1 2 3; do
+  start=$(composed "$main") ||
+    no "main itself conflicts with the overlay. Resolve that first: next/overlay/README.md"
+  new=$start
+  for i in "${!pieces[@]}"; do
+    piece=${pieces[i]} name=${names[i]}
+    if git merge-base --is-ancestor "$piece" "$new"; then say "$name is in already"; continue; fi
+    if holds_main "$main" "$piece"; then
+      no "$name holds main itself. A repair of the old system goes to main with just verify." \
+        "A piece of the new system merges $start, never main"
+    fi
+    git cat-file -e "$(git merge-base "$new" "$piece"):next" 2>/dev/null ||
+      no "$name does not come from the new line"
+    if ! tree=$(git merge-tree --write-tree --name-only "$new" "$piece"); then
+      sed 1d <<<"$tree" >&2
+      no "$name conflicts. In its worktree: git merge $new, resolve, test, commit, and land it again"
+    fi
+    new=$(git commit-tree "$tree" -p "$new" -p "$piece" -m "Merge $name")
+  done
+  if [[ $new == "$start" ]]; then say "nothing new to land"; exit; fi
+
+  # Everything since the last landing, so a repair of the old side is tried too.
+  before=$(git show "$main:next/overlay/new")
+  if [[ $tested != "$(git rev-parse "$new^{tree}")" ]]; then
+    at "$work" "$new"
+    say "$(git diff --name-only "$before" "$new" | wc -l) files changed, running what they reach"
+    nix develop "git+file://$work" -c bash "$here/related" "$work" "$before" "$home/logs" 9>&- ||
+      no "a related test is red. Nothing was committed or pushed"
+    tested=$(git rev-parse "$new^{tree}")
+  fi
+
+  at "$main_tree" "$main"
+  commit=$(next/overlay/split "$new" "Land ${names[*]} in the new system [skip ci]" | tail -1)
+  # What main holds now must give back exactly the tree that was tested.
+  [[ $(composed "$commit") == "$new" ]] || no "$commit does not compose to the tested tree"
+  git diff --quiet "$main" "$commit" -- ':!next' || no "$commit changes files outside next/"
+  sides=$(next/overlay/check "$main" | tail -1)
+  [[ $sides == "sides: new" ]] || no "$commit is not a change of the new system alone ($sides)"
+  if ((!push)); then say "ready, not pushed: $commit"; exit; fi
+  if git push -q "$remote" "$commit:refs/heads/main"; then say "on main: $commit"; exit; fi
+  before_push=$main
+  fetch
+  [[ $main != "$before_push" ]] || no "the push failed and main did not move"
+  say "main moved meanwhile, once more"
+  at "$main_tree" "$main"
+done
+no "main moved three times. Try again"

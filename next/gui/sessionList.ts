@@ -43,7 +43,7 @@ export class SessionList {
     if (sync || type === "rename_session") {
       const input = sync ? args : message;
       if (!this.#rename || !record(input) || typeof input["session_id"] !== "string" || !input["session_id"].startsWith("n-") ||
-          typeof input["title"] !== "string" || (sync && (name !== "rename" || typeof id !== "string" || !id)))
+          typeof input["title"] !== "string" || (sync && (name !== "rename" || typeof id !== "string" || id === "")))
         return refuse();
       const result = await apply(input["session_id"], { kind: "rename", title: input["title"] },
         sync && typeof id === "string" ? id : undefined);
@@ -56,8 +56,8 @@ export class SessionList {
     }
     const single = type === "delete_session";
     const sessions = single ? [message["session_id"]] : session_ids;
-    if (!this.#trash || (!single && (!array(folder_ids) || folder_ids.length)) ||
-        !array(sessions) || !sessions.length || sessions.length > 256 || !sessions.every(valid))
+    if (!this.#trash || (!single && (!array(folder_ids) || folder_ids.length > 0)) ||
+        !array(sessions) || sessions.length === 0 || sessions.length > 256 || !sessions.every(valid))
       return refuse();
     const kind = type === "restore_items" ? "restore" : "trash";
     for (const session of new Set(sessions)) {

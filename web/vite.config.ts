@@ -5,8 +5,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { splashLoadingCss } from "../components/app-shell/loading";
 import { EDITOR_PLUGIN_SANDBOX_BOOT, EDITOR_PLUGIN_SANDBOX_BOOT_ID } from "./src/editorPlugins/sandboxBoot";
-import { checkedBootAssets, looseStylesheets, readingAssetPaths, repeatedReads } from "./bootAssets";
-import { productName } from "./productName";
+import { checkedBootAssets } from "./bootAssets";
 
 const webRoot = dirname(fileURLToPath(import.meta.url));
 
@@ -15,31 +14,6 @@ const webRoot = dirname(fileURLToPath(import.meta.url));
 const devBackend = process.env.COWBOY_DEV_BACKEND ?? "http://127.0.0.1:3333";
 
 const groups = new Map<string, string>();
-const queueActions = resolve(webRoot, "src/store/queueActions.ts");
-const turnSend = resolve(webRoot, "src/store/currentTurnSend.ts");
-const steerQueue = resolve(webRoot, "steerQueue.ts");
-const storeEntry = resolve(webRoot, "src/store.ts");
-const queueRecovery = resolve(webRoot, "src/store/queueRecovery.ts");
-const queueCore = resolve(webRoot, "src/store/queueCore.ts");
-// Who sends a text, what it imports and what stands between them.
-const composer = resolve(webRoot, "src/composer/useComposerDraftController.ts");
-const presses = [
-  [resolve(webRoot, "src/composer/ComposerWorkspaceStack.tsx"), "../TurnStatusOverlay", resolve(webRoot, "questionSlot.tsx")],
-  [resolve(webRoot, "src/desktop/attention/DesktopAttentionRequestCard.tsx"), "../DesktopApprovalDockView", resolve(webRoot, "questionDock.tsx")],
-  [resolve(webRoot, "src/draftStore.ts"), "./draftRestore", resolve(webRoot, "draftArrival.ts")],
-  [composer, "./draftHandOff", resolve(webRoot, "composerDraft.ts")],
-  [composer, "../draftStore", resolve(webRoot, "composerDraft.ts")],
-  [storeEntry, "./store/queueActions", resolve(webRoot, "press.ts")],
-  [queueActions, "./queueCore", resolve(webRoot, "pressedCore.ts")],
-  [queueRecovery, "./queueCore", resolve(webRoot, "pressedCore.ts")],
-  [queueCore, "../queueMutationCommand", resolve(webRoot, "pressedCommand.ts")],
-  // What a press may count as seen: only what the page took over.
-  [storeEntry, "./store/inbound", resolve(webRoot, "shown.ts")],
-  [resolve(webRoot, "src/store/connection.ts"), "./inbound", resolve(webRoot, "shown.ts")],
-  [resolve(webRoot, "src/store/state.ts"), "../replica", resolve(webRoot, "shownReplica.ts")],
-] as const;
-const listOrdering = resolve(webRoot, "src/sessions/useSessionListOrdering.ts");
-const sidebarArrivals = resolve(webRoot, "sidebarArrivals.ts");
 const workbenchEditor = "/ui/workbench/DraftEditor.tsx";
 const shellEntries = [
   ["auth/passkeyExternalPage.ts", "shared-auth"],
@@ -76,7 +50,7 @@ export default defineConfig({
           includeDependenciesRecursively: false,
           groups: [
             { name: "react-vendor", priority: 10, test: /\/node_modules\/(react|react-dom|scheduler)\// },
-            { name: "preload", priority: 10, test: /vite\/preload-helper|\/web\/lazyParts\.ts$/ },
+            { name: "preload", priority: 10, test: /vite\/preload-helper/ },
             { name: "babel-runtime", priority: 10, test: /\/node_modules\/@babel\/runtime\// },
             { name: "mui", test: /\/node_modules\/(@mui|@emotion)\// },
             { name: "highlighter", priority: 5, includeDependenciesRecursively: true, test: /\/node_modules\/(react-syntax-highlighter|refractor|highlight\.js|prismjs)\// },
@@ -132,149 +106,6 @@ export default defineConfig({
   },
   plugins: [
     {
-      name: "matrix-device-boot",
-      enforce: "pre",
-      transform(code, id) {
-        if (id !== resolve(webRoot, "src/auth/ProductAuthGate.tsx")) return;
-        const boot = "const boot = bootAuthDecision();";
-        if (!code.includes(boot)) throw Error("Missing cached identity decision");
-        // The new adapter has checked the local owner. Use the page's offline
-        // decision even on a phone that still reports a network connection.
-        return code.replace(boot, "const boot = bootAuthDecision(undefined, undefined, newServiceOnly() ? false : undefined);");
-      },
-    },
-    {
-      name: "matrix-product-name",
-      enforce: "pre",
-      transform(code, id) {
-        const root = webRoot + "/src/";
-        if (!id.startsWith(root) || !/cowboy/i.test(code)) return;
-        const updated = productName(id.slice(root.length), code);
-        if (updated !== code) return updated;
-      },
-    },
-    {
-      name: "matrix-selection-reviewer",
-      enforce: "pre",
-      transform(code, id) {
-        const mobile = id === resolve(webRoot, "src/mobile/review/DocumentView.tsx");
-        if (!mobile && id !== resolve(webRoot, "src/desktop/review/DesktopReviewDocument.tsx")) return;
-        const anchor = mobile ? "{lineSelection && onSendSelection && (" : "<DelegateButtons onDelegate={onDelegate} />";
-        if (code.split(anchor).length !== 2) this.error("Review action moved");
-        const label = mobile
-          ? "{lineSelection && onSendSelection && onExplainSelection && <ReviewModel session={sessionId} />}"
-          : "<ReviewModel session={agentSessionId} />";
-        return 'import { ReviewModel } from "../../../ReviewModel";\n' + code.replace(anchor, mobile ? label + anchor : anchor + label);
-      },
-    },
-    {
-      name: "matrix-waiting-decision",
-      enforce: "pre",
-      transform(code, id) {
-        if (id !== resolve(webRoot, "src/main.tsx")) return;
-        const host = "<SessionActionWaitDialog />";
-        if (!code.includes(host)) throw new Error("Missing session dialog host");
-        return 'import { WaitingDecision } from "../WaitingDecision";\n' +
-          code.replace(host, host + "<WaitingDecision />");
-      },
-    },
-    {
-      name: "matrix-trash-copy",
-      enforce: "pre",
-      transform(code, id) {
-        // Keep the page's components and deletion controls. Supply copy only.
-        if (id === resolve(webRoot, "src/SessionTrashSheets.tsx")) {
-          const item = "{trashDeleteConfirmationCopy(row, descendants)}";
-          const all = /[{](`[^\n]+ folders are deleted now[.] This cannot be undone[.]`)[}]/;
-          if (!code.includes(item) || !all.test(code)) this.error("Trash confirmation changed");
-          return 'import { checkoutCopy } from "../checkoutText";\n' +
-            code.replace(item, "{checkoutCopy(trashDeleteConfirmationCopy(row, descendants))}")
-              .replace(all, "{checkoutCopy($1)}");
-        }
-        if (id === resolve(webRoot, "src/SessionTrash.tsx")) {
-          const open = "const open = expanded.has(TRASH_ROOT_KEY);";
-          const root = code.indexOf("data-session-trash-root");
-          const text = code.indexOf("<ListItemText", root);
-          if (!code.includes(open) || root < 0 || text < 0) this.error("Trash root changed");
-          return 'import { useCheckoutStatus } from "../checkoutText";\n' +
-            (code.slice(0, text) + code.slice(text).replace("<ListItemText", "<ListItemText secondary={checkoutStatus || undefined}"))
-              .replace(open, open + " const checkoutStatus = useCheckoutStatus(open);");
-        }
-        return null;
-      },
-    },
-    {
-      name: "matrix-steer-queue",
-      enforce: "pre",
-      resolveId(source, importer) {
-        if ((source === "../queueWire" && importer === resolve(webRoot, "src/store/queueRecovery.ts")) ||
-            (source === "../wrapUpDelivery" && importer === resolve(webRoot, "src/pending/PendingRowReadView.tsx")))
-          return resolve(webRoot, "steerDraft.ts");
-        if (importer === queueActions && source === "./queueRecovery") return resolve(webRoot, "checkedPrompt.ts");
-        if (importer === turnSend && (source === "./queueActions" || source === "./queueRecovery"))
-          return steerQueue;
-        return null;
-      },
-      generateBundle() {
-        // A renamed import must not silently re-enable automatic queueing.
-        const imports = this.getModuleInfo(turnSend)?.importedIds;
-        if (!imports) return;
-        const bypass = imports.some((id) => /\/store\/queue(Actions|Recovery)\.ts$/.test(id));
-        if (bypass || !imports.includes(steerQueue))
-          this.error("Current-turn fallback bypasses the Steer queue guard");
-        for (const file of ["src/store/queueRecovery.ts", "src/pending/PendingRowReadView.tsx"]) {
-          const deps = this.getModuleInfo(resolve(webRoot, file))?.importedIds;
-          if (!deps?.includes(resolve(webRoot, "steerDraft.ts")))
-            this.error(`Steer draft explanation bypassed in ${file}`);
-        }
-      },
-    },
-    {
-      name: "matrix-composer-restore",
-      enforce: "pre",
-      transform(code, id) {
-        if (id !== composer) return;
-        const open = "subscribeDraftRestore(sessionId, (restored) => {";
-        const cleanup = "if (!restoredIds.has(token.id)";
-        const close = "editorRef.current?.refreshImages();\n      }),";
-        const remove = "const removeAttachment = (id: string): void => {";
-        for (const anchor of [open, cleanup, close, remove]) {
-          if (code.split(anchor).length !== 2) this.error("Composer restore effect changed");
-        }
-        return 'import { removeCardToken } from "../../composerDraft";\n' + code
-          .replace(remove, remove + "\n    removeCardToken(id, draftText.read(), editorRef.current, setText);")
-          .replace(open, "subscribeDraftRestore(sessionId, (restored, allowCleanup = true) => {")
-          .replace(cleanup, "if (allowCleanup && !restoredIds.has(token.id)")
-          .replace(close, "editorRef.current?.refreshImages();\n      }, seed.attachments, attachmentsRef.current),");
-      },
-    },
-    {
-      name: "matrix-press-order",
-      enforce: "pre",
-      resolveId(source, importer) {
-        return presses.find(([from, name]) => importer === from && source === name)?.[2] ?? null;
-      },
-      generateBundle() {
-        for (const [from, name, wrapper] of presses) {
-          const imports = this.getModuleInfo(from)?.importedIds;
-          if (imports && !imports.includes(wrapper))
-            this.error("A text leaves without its press: " + name);
-        }
-      },
-    },
-    {
-      name: "matrix-sidebar-arrivals",
-      enforce: "pre",
-      resolveId(source, importer) {
-        return importer === listOrdering && source === "./useDeferredSidebarOrder" ? sidebarArrivals : null;
-      },
-      generateBundle() {
-        const imports = this.getModuleInfo(listOrdering)?.importedIds;
-        if (imports && !imports.includes(sidebarArrivals))
-          this.error("The session list bypasses the return from Trash");
-      },
-    },
-    {
       name: "cowboy-splash-loading",
       transformIndexHtml: () => [{ tag: "style", children: splashLoadingCss, injectTo: "head" as const }],
     },
@@ -290,14 +121,6 @@ export default defineConfig({
     },
     react(),
     {
-      name: "cowboy-lazy-parts",
-      apply: "build",
-      transform(code, id) {
-        if (!id.includes("vite/preload-helper")) return null;
-        return { code: repeatedReads(looseStylesheets(code), resolve(webRoot, "lazyParts.ts")), map: null };
-      },
-    },
-    {
       // The service worker promotes a freshly deployed shell only after the
       // assets it needs to paint are cached (web/public/sw.js). The document
       // names its entry and static preloads, but the app surfaces are lazy
@@ -312,12 +135,11 @@ export default defineConfig({
         order: "post",
         handler(html, ctx): string {
           if (!ctx.bundle || !ctx.filename.endsWith("index.html")) return html;
-          const chunks = Object.values(ctx.bundle).filter((output) => output.type === "chunk");
-          const list = (id: string, assets: readonly string[]): string =>
-            `<script type="application/json" id="${id}">${JSON.stringify(assets)}</script>`;
+          const assets = checkedBootAssets(Object.values(ctx.bundle).filter((output) => output.type === "chunk"));
+          const list = JSON.stringify(assets);
           return html.replace(
             "</head>",
-            `${list("cowboy-boot-assets", checkedBootAssets(chunks))}${list("cowboy-reading-assets", readingAssetPaths(chunks))}</head>`,
+            `<script type="application/json" id="cowboy-boot-assets">${list}</script></head>`,
           );
         },
       },

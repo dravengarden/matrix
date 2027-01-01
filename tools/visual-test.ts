@@ -1,4 +1,4 @@
-// Entry point of `just visual-test`: build the Web app on the Storybook mock
+// Entry point of `just visual-test`: build the Web app on the stories' mock
 // server, then render it in the browsers and fonts pinned by the Nix dev shell.
 //
 //   bun tools/visual-test.ts                       compare with the baselines
@@ -60,17 +60,6 @@ if (process.env.MATRIX_VISUAL_DIST === undefined) {
     ["build", "--config", config, "--logLevel", "error"],
     `${root}web`,
   );
-  // The page of the new service: its client adapter and a service inside the page.
-  const dist = `${root}node_modules/.cache/matrix-visual/dist`;
-  for (const [source, name] of [
-    ["next/gui/install.ts", "adapter.js"],
-    ["tests/visual/app/newService.ts", "new-service.js"],
-  ])
-    await run(
-      "bun",
-      ["build", source, "--target", "browser", "--format", "iife", "--outfile", `${dist}/${name}`],
-      root,
-    );
 }
 await run(
   "node",

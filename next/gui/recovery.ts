@@ -6,7 +6,7 @@ export interface Recovery {
   paid: { text: string; files: number; choose(send: boolean): Promise<void> };
 }
 
-const host = globalThis as typeof globalThis & { matrixRecovery?: Partial<Recovery> };
+const host: typeof globalThis & { matrixRecovery?: Partial<Recovery> } = globalThis;
 
 function update(value: Partial<Recovery>): void {
   host.matrixRecovery = value;

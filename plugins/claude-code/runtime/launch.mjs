@@ -1,7 +1,6 @@
 import { agentCallsPrompt } from "./agent-calls.mjs";
 import { installSteeringPriority } from "./steering.mjs";
 import { installNativeCycles } from "./native-cycle.mjs";
-import { BACKGROUND_TOOLS, backgroundOff, hookAsks, hookNotice } from "./one-turn.mjs";
 import { configurationEquivalence, installConfigurationEquivalence } from "./configuration.mjs";
 import { disableIdleCompaction } from "./idle-compaction.mjs";
 import { spawn } from "node:child_process";
@@ -805,9 +804,8 @@ export function hookPrefixScript(node, proxy, commands) {
   return `#!/bin/sh\nif [ "$#" -eq 1 ]; then\n${route}  exec /bin/sh -c "$1"\nfi\nexec "$@"\n`;
 }
 
-export function projectHookSettings(hooks, only = backgroundOff()) {
+export function projectHookSettings(hooks) {
   const commands = [];
-  const dropped = [];
   const tool = {};
   const settings = {};
   for (const [event, groups] of Object.entries(hooks)) {
@@ -815,7 +813,7 @@ export function projectHookSettings(hooks, only = backgroundOff()) {
       .filter((group) => group && typeof group === "object" && Array.isArray(group.hooks))
       .map((group) => ({
         ...group,
-        hooks: group.hooks.flatMap((hook) => {
+        hooks: group.hooks.map((hook) => {
           // Native never fires these for target tools the facade answers.
           const toolEvent = [
             "PreToolUse",
@@ -833,17 +831,8 @@ export function projectHookSettings(hooks, only = backgroundOff()) {
               : hook.asyncRewake === true
                 ? "asyncRewake hook"
                 : undefined;
-          const drop = only && hookAsks(hook);
           if (toolEvent && unsupported) {
-            (tool[event] ??= []).push({
-              matcher: group.matcher,
-              unsupported,
-              ...(drop ? { dropped: true } : {}),
-            });
-          }
-          if (drop) {
-            dropped.push(`${event} (${unsupported ?? "asyncRewake hook"})`);
-            return [];
+            (tool[event] ??= []).push({ matcher: group.matcher, unsupported });
           }
           if (!command) return hook;
           // Exec form bypasses the shell prefix natively; hand native an
@@ -877,13 +866,7 @@ export function projectHookSettings(hooks, only = backgroundOff()) {
         }),
       }));
   }
-  if (dropped.length) {
-    for (const event of Object.keys(settings)) {
-      settings[event] = settings[event].filter((group) => group.hooks.length);
-      if (!settings[event].length) delete settings[event];
-    }
-  }
-  return { settings: { hooks: settings }, commands, tool, notice: hookNotice(dropped) };
+  return { settings: { hooks: settings }, commands, tool };
 }
 
 export function nativeArguments(
@@ -893,7 +876,6 @@ export function nativeArguments(
   hookSettings,
   skillPlugin,
   memoryTools = [],
-  only = backgroundOff(),
 ) {
   const values = new Set([
     "--model",
@@ -950,7 +932,6 @@ export function nativeArguments(
   ]);
   const forwarded = [];
   const disallowed = new Set(FORBIDDEN_TOOLS);
-  if (only) for (const tool of BACKGROUND_TOOLS) disallowed.add(tool);
   // The pinned SDK uses both --name value and --name=value, including an
   // intentionally empty --setting-sources= value.
   args = args.flatMap((argument) => {
@@ -1006,7 +987,7 @@ export function nativeArguments(
     "stream-json",
     "--verbose",
     "--tools",
-    [...ADVERTISED_TOOLS, ...NATIVE_PASSTHROUGH].filter((tool) => !disallowed.has(tool)).join(","),
+    [...ADVERTISED_TOOLS, ...NATIVE_PASSTHROUGH].join(","),
     "--disallowedTools",
     [...disallowed].join(","),
     "--setting-sources",
@@ -1276,7 +1257,6 @@ export async function bridge(
   ready.catch(() => {});
   let initial;
   let initialReply;
-  let firstNotice = context.hookNotice;
   const pendingInterrupts = new Map();
   // Requests this launcher sends native itself; their replies stay private.
   const internal = new Map();
@@ -1624,19 +1604,6 @@ export async function bridge(
           await memory.finish();
         }
         await send(clientOutput, cleanCommands(targetTaskFrame(frame, tools.state.agents)));
-        // Inside the first turn, so it begins none. The adapter shows it to
-        // the person. The model does not read it.
-        if (firstNotice && frame.type === "system" && frame.subtype === "init") {
-          await send(clientOutput, {
-            type: "system",
-            subtype: "informational",
-            level: "warning",
-            content: firstNotice,
-            uuid: randomUUID(),
-            session_id: frame.session_id,
-          });
-          firstNotice = undefined;
-        }
       } else if (frame.type === "control_request") {
         throw new Error("Unexpected native request during execution initialization");
       }
@@ -1879,10 +1846,6 @@ async function native(args) {
       // SessionStart hooks may persist exports for later Bash commands.
       tools.hookEnvironment = true;
       context.hooks = { commands: hooks.commands, tool: hooks.tool };
-      if (hooks.notice) {
-        context.hookNotice = hooks.notice;
-        process.stderr.write(hooks.notice + "\n");
-      }
       hookSettings = join(stage, "project-hooks.json");
       await writeFile(hookSettings, JSON.stringify(hooks.settings), {
         mode: 0o600,
@@ -1891,8 +1854,7 @@ async function native(args) {
     }
     // Native background tasks that stand for target commands left running
     // run this waiter, so native delivers their completion notifications.
-    if (backgroundOff()) context.backgroundOff = true;
-    else context.taskWait = await taskWaitCommand(stage);
+    context.taskWait = await taskWaitCommand(stage);
     const contextPath = join(stage, "context.json");
     await writeFile(contextPath, JSON.stringify(context), {
       mode: 0o600,

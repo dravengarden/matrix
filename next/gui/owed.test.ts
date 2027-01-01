@@ -1,3 +1,5 @@
+import { textBody, objects } from "./fixture/inspect.ts";
+import { nonEmpty } from "./truth.ts";
 // What a notice is about must reach the page without a hand, whatever happens
 // to the stream and to the reads, and what the page shows never goes back.
 import { expect, test } from "bun:test";
@@ -31,12 +33,12 @@ class Truth {
   readonly #watches = new Set<Out>();
   readonly #wakes = new Set<() => void>();
   readonly row = (): Json => ({
-    title: `v${String(this.version)}`, created_ms: 1, changed_ms: 2, activity: this.version % 2 ? "busy" : "idle",
+    title: `v${String(this.version)}`, created_ms: 1, changed_ms: 2, activity: Boolean(this.version % 2) === true ? "busy" : "idle",
     approvals: 0, questions: 0, queued: 0, last: this.last, session, provider: "codex", start: { tag: "ready" }, order: ++this.order,
   });
   readonly record = (): Json => ({
     tag: "record", summary: this.row(),
-    items: [{ prompt: "p", text: "hello", state: this.version % 2 ? { tag: "running" } : { tag: "delivered", reply: "" } }],
+    items: [{ prompt: "p", text: "hello", state: Boolean(this.version % 2) === true ? { tag: "running" } : { tag: "delivered", reply: "" } }],
   });
   page(from: number, to: number): Json {
     return {
@@ -45,7 +47,7 @@ class Truth {
         frame: JSON.stringify({ type: "runtime", frame: { type: "worker_event", session_id: session, runtime_seq: from + i, worker_epoch: "one",
           event: { event: "update", update: { sessionUpdate: "agent_message_chunk", messageId: "m", content: { type: "text", text: "word " } } } } }),
       })),
-      first: this.last ? 1 : 0, last: this.last,
+      first: (this.last !== 0 && !Number.isNaN(this.last)) ? 1 : 0, last: this.last,
     };
   }
   /** A change, and the notice of it. */
@@ -59,13 +61,13 @@ class Truth {
   readonly call = async (path: string, init: RequestInit): Promise<Response> => {
     const body: unknown = JSON.parse(typeof init.body === "string" ? init.body : "{}");
     if (!record(body)) throw new Error("body");
-    this.asked.push(path.slice(4) + (body["tag"] === undefined ? "" : " " + String(body["tag"])));
+    this.asked.push(path.slice(4) + (body["tag"] === undefined ? "" : " " + textBody(body["tag"])));
     const reads = new Headers(init.headers).get("matrix-reads") ?? "";
     if (path === "/v1/watch") {
       let mine: Out | undefined;
       return new Response(new ReadableStream<Uint8Array>({
         start: (out) => { mine = out; this.#watches.add(out); out.enqueue(text.encode("{}\n")); },
-        cancel: () => { if (mine) this.#watches.delete(mine); },
+        cancel: () => { if (mine != null) this.#watches.delete(mine); },
       }));
     }
     if (path === "/v1/transcript/follow") return this.#follow(Number(body["after"]), init.signal ?? undefined);
@@ -158,14 +160,14 @@ for (const end of ["ends", "stays silent"]) for (const refusals of [0, 1, 4])
     quick(line);
     const screen = new Screen();
     await line.connect(screen.take);
-    for (const message of (await line.bootstrap(session))?.["messages"] as Json[]) screen.take(message);
+    for (const message of objects((await line.bootstrap(session))?.["messages"])) screen.take(message);
     await until(() => far.asked.includes("transcript/follow"));
     await Bun.sleep(20);
     far.asked = [];
     let left = refusals;
     far.way = async (path) => path === "/v1/transcript" && left-- > 0 ? new Response(null, { status: 429 }) : undefined;
     fate = end === "ends" ? "cut" : "silent";
-    const following = new Following((key) => line.follow(key || null, new AbortController().signal), () => { throw new Error("lost"); });
+    const following = new Following((key) => line.follow(nonEmpty(key) ?? null, new AbortController().signal), () => { throw new Error("lost"); });
     far.change(2, true);
     following.take(session);
     await until(() => screen.seen.length >= 100 && screen.versions.at(-1) === 1);
@@ -183,15 +185,15 @@ test("the stream alone settles what its notices are about", async () => {
   quick(line);
   const screen = new Screen();
   await line.connect(screen.take);
-  for (const message of (await line.bootstrap(session))?.["messages"] as Json[]) screen.take(message);
+  for (const message of objects((await line.bootstrap(session))?.["messages"])) screen.take(message);
   const end = new AbortController();
-  const following = new Following((key) => line.follow(key || null, end.signal), () => { throw new Error("lost"); });
-  const watching = (async () => { for await (const notice of line.watch(end.signal)) if (notice) following.take(notice); })();
+  const following = new Following((key) => line.follow(nonEmpty(key) ?? null, end.signal), () => { throw new Error("lost"); });
+  const watching = (async () => { for await (const notice of line.watch(end.signal)) if ((notice != null && notice !== "")) following.take(notice); })();
   await Bun.sleep(20);
   far.asked = [];
   for (let i = 0; i < 30; i++) {
     // Every third is about nothing that a line would show.
-    far.change(i % 3 ? 1 : 0, i % 5 === 0);
+    far.change(Boolean(i % 3) === true ? 1 : 0, i % 5 === 0);
     await Bun.sleep(5);
   }
   // Longer than a stream may be silent when something is missing.
@@ -211,7 +213,7 @@ test("a state that was overtaken on its way is not shown again", async () => {
   const line = new Matrix(new Service(far.call));
   const screen = new Screen();
   await line.connect(screen.take);
-  for (const message of (await line.bootstrap(session))?.["messages"] as Json[]) screen.take(message);
+  for (const message of objects((await line.bootstrap(session))?.["messages"])) screen.take(message);
   // The first record is on its way while the list and another one arrive. No
   // frame comes with these changes.
   for (const other of ["list", "history"]) {
@@ -252,8 +254,8 @@ test("older messages asked for before a clear are not shown after it", async () 
   const page = far.page.bind(far);
   far.page = (from, to) => {
     const found = page(from, to);
-    for (const event of found["events"] as { position: number; frame: string }[]) if (event.position === 401)
-      event.frame = JSON.stringify({ type: "runtime", frame: { type: "worker_event", session_id: session, runtime_seq: 1, worker_epoch: "cleared:c",
+    for (const event of objects(found["events"])) if (event["position"] === 401)
+      event["frame"] = JSON.stringify({ type: "runtime", frame: { type: "worker_event", session_id: session, runtime_seq: 1, worker_epoch: "cleared:c",
         event: { event: "update", update: { sessionUpdate: "context_cleared", at: 1 } } } });
     return found;
   };
@@ -325,13 +327,13 @@ test("in any order the page ends with what the service has", async () => {
         quick(mine);
         line = mine;
         const { promise: lost, resolve } = Promise.withResolvers<void>();
-        const lose = seed % 2 ? resolve : () => undefined;
+        const lose = Boolean(seed % 2) === true ? resolve : () => undefined;
         mine.broken = lose;
         try {
           const early = next() < 0.5;
           if (early) { mine.early(far.call); mine.earlyConversation(session, far.call); await slow(); }
-          const following = new Following((key) => seed % 2 ? mine.follow(key || null, end.signal)
-            : mine.follow(key || null, end.signal).catch(() => undefined), lose);
+          const following = new Following((key) => Boolean(seed % 2) === true ? mine.follow(nonEmpty(key) ?? null, end.signal)
+            : mine.follow(nonEmpty(key) ?? null, end.signal).catch(() => undefined), lose);
           const watch = mine.watch(end.signal);
           await watch.next();
           await mine.connect(screen.take);
@@ -340,7 +342,7 @@ test("in any order the page ends with what the service has", async () => {
             for await (const notice of watch) { if (next() < 0.3) await slow(); following.take(notice ?? ""); }
           })().catch(() => undefined);
           const opened = await mine.bootstrap(session);
-          for (const message of opened?.["messages"] as Json[]) screen.take(message);
+          for (const message of objects(opened?.["messages"])) screen.take(message);
           if (mine.behind) following.take("");
           await lost;
           following.end();
@@ -352,7 +354,7 @@ test("in any order the page ends with what the service has", async () => {
         await Bun.sleep(1);
       }
     };
-    void open();
+    void open().catch(error => globalThis.reportError(error));
     for (let i = 0; i < 40; i++) {
       far.change(next() < 0.7 ? Math.floor(next() * 4) : 0, next() < 0.4);
       if (next() < 0.7) await Bun.sleep(next() * 12);
@@ -451,7 +453,7 @@ test("a session created between directory parts survives the complete list witho
       second.resolve();
       await finish.promise;
     }
-    const end = offset + (offset ? 12 : 4);
+    const end = offset + ((offset !== 0 && !Number.isNaN(offset)) ? 12 : 4);
     return Response.json({ tag: "listing", sessions: rows.slice(offset, end),
       ...(end < rows.length ? { next: { position: end } } : {}) });
   };

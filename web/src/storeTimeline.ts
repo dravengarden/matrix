@@ -7,10 +7,6 @@ import {
   skipChunk, startStream,
 } from "./streamFold";
 
-function joinedSession(id: string | undefined): boolean {
-  return id?.startsWith("n-") ?? false;
-}
-
 // A canonical live envelope may absorb many raw sequence numbers. Keep those
 // numbers out-of-band so reconnect snapshots can still deduplicate their raw
 // overlap without retaining every large payload. Weak keys disappear with the
@@ -85,9 +81,7 @@ export function applyEnvelope(timelines: Map<string, Envelope[]>, env: Envelope)
   let uncertain = false;
   if (env.kind === "update") {
     const updateKind = env.update.sessionUpdate;
-    // The joined adapter persists one row per chunk. Keep those positions for
-    // overlapping reconnect windows and let derive join the text for display.
-    const open = joinedSession(env.session_id) ? -1 : openStreamIndex(existing, env);
+    const open = openStreamIndex(existing, env);
     if (open >= 0) {
       const row = existing[open]!;
       const joined = joinChunk(row, env);
@@ -95,7 +89,7 @@ export function applyEnvelope(timelines: Map<string, Envelope[]>, env: Envelope)
       uncertain = joined.uncertain;
       merged = existing.slice();
       merged[open] = absorbed(row, joined.row, env.seq);
-    } else if (!joinedSession(env.session_id) && updateKind === "user_message_chunk") {
+    } else if (updateKind === "user_message_chunk") {
       const last = existing[existing.length - 1];
       if (
         last?.kind === "update" &&
@@ -201,7 +195,6 @@ export function mergeSnapshot(
   const existing = timelines.get(sessionId) ?? [];
   const last = events.at(-1);
   if (last === undefined) return timelines;
-  if (joinedSession(sessionId)) return mergeEvents(timelines, sessionId, events);
   const covered = Math.max(last.seq, through);
   const merged = isOlderSnapshot(existing, covered)
     ? mergeCanonicalTimeline(existing, events, () => true)

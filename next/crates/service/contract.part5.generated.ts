@@ -141,14 +141,16 @@ export function decodeVisible(raw: unknown): T_Visible | Refusal {
   }
 }
 
-export type T_Entry = { readonly origin?: T_CallOrigin; readonly steers?: T_Steers; readonly prompt: T_Id; readonly text: T_PromptText; readonly content?: T_Attachments; readonly state: T_Visible; readonly moved?: T_CallFlag };
+export type T_Entry = { readonly origin?: T_CallOrigin; readonly from_session?: T_Id; readonly steers?: T_Steers; readonly prompt: T_Id; readonly text: T_PromptText; readonly content?: T_Attachments; readonly state: T_Visible; readonly moved?: T_CallFlag };
 
 export function decodeEntry(raw: unknown): T_Entry | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["origin", "steers", "prompt", "text", "content", "state", "moved"];
+  const keys: readonly string[] = ["origin", "from_session", "steers", "prompt", "text", "content", "state", "moved"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   const v_origin = Object.hasOwn(raw, "origin") ? decodeCallOrigin(raw["origin"]) : undefined;
   if (v_origin instanceof Refusal) return v_origin.at("origin");
+  const v_from_session = Object.hasOwn(raw, "from_session") ? decodeId(raw["from_session"]) : undefined;
+  if (v_from_session instanceof Refusal) return v_from_session.at("from_session");
   const v_steers = Object.hasOwn(raw, "steers") ? decodeSteers(raw["steers"]) : undefined;
   if (v_steers instanceof Refusal) return v_steers.at("steers");
   if (!Object.hasOwn(raw, "prompt")) return new Refusal("prompt", "required");
@@ -164,7 +166,7 @@ export function decodeEntry(raw: unknown): T_Entry | Refusal {
   if (v_state instanceof Refusal) return v_state.at("state");
   const v_moved = Object.hasOwn(raw, "moved") ? decodeCallFlag(raw["moved"]) : undefined;
   if (v_moved instanceof Refusal) return v_moved.at("moved");
-  return { ...(v_origin === undefined ? {} : { origin: v_origin }), ...(v_steers === undefined ? {} : { steers: v_steers }), prompt: v_prompt, text: v_text, ...(v_content === undefined ? {} : { content: v_content }), state: v_state, ...(v_moved === undefined ? {} : { moved: v_moved }) };
+  return { ...(v_origin === undefined ? {} : { origin: v_origin }), ...(v_from_session === undefined ? {} : { from_session: v_from_session }), ...(v_steers === undefined ? {} : { steers: v_steers }), prompt: v_prompt, text: v_text, ...(v_content === undefined ? {} : { content: v_content }), state: v_state, ...(v_moved === undefined ? {} : { moved: v_moved }) };
 }
 
 export type T_Entries = readonly T_Entry[];

@@ -7,13 +7,16 @@ async fn main() -> ExitCode {
     if let [cmd, path, rest @ ..] = args.as_slice()
         && cmd == "account"
     {
-        return match service::account(std::path::Path::new(path), rest) {
+        return match service_wire::account(std::path::Path::new(path), rest) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
                 ExitCode::FAILURE
             }
         };
+    }
+    if let Some(result) = cli::legacy::run(&args).await {
+        return ExitCode::from(result);
     }
     let cli = match cli::Cli::try_parse() {
         Ok(cli) => cli,

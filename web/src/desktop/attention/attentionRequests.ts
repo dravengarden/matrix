@@ -5,7 +5,6 @@ import { type PendingPermission, pendingPermissions } from "../../deriveTailSele
 import { elicitationOf, hasElicitationPayload } from "../../elicitation";
 import type { DelegatedInput } from "../../delegation/delegatedInputsModel";
 import type { Envelope, SessionMeta } from "../../protocol";
-import { sessionMachineName } from "../../sessionExecution";
 import { sidebarParentId } from "../../sessions/sessionChildGroups";
 import {
   type ApprovalRisk,
@@ -78,7 +77,7 @@ export function attentionOwner(
     providerDigest: session?.provider_generation_digest,
     parentId,
     who: parentLabel ? `${label} · child of ${parentLabel}` : label,
-    where: [sessionMachineName(session), session?.workspace_name || session?.cwd]
+    where: [session?.machine_id, session?.workspace_name || session?.cwd]
       .filter(Boolean)
       .join(" · "),
   };

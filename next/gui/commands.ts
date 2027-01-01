@@ -2,7 +2,6 @@
 // stands, and only an open conversation reads it. Reading never holds up the
 // conversation, and a chosen command leaves as an ordinary prompt.
 import { array, record, type T_Summary } from "../crates/service/contract.generated.ts";
-import { LATER } from "./held.ts";
 import type { Service } from "./service.ts";
 import { type Json, shown } from "./wire.ts";
 
@@ -12,35 +11,26 @@ export interface Command {
   /** Why it cannot be chosen here. */
   readonly held?: string;
 }
-const CARRIED = new Set([
-  "skills",
-  "status",
-  "review",
-  "review-branch",
-  "review-commit",
-  "compact",
-]);
 const REASONS: ReadonlyMap<string, string> = new Map([
   ["logout", "This would sign the account out"],
   ["mcp", "This could change a sign-in"],
-  ["rename", "Use Rename in the session menu"],
 ]);
-const LIMIT = 500;
+
 
 /** Those that work first, each part in the order of the worker. */
 export function commands(update: unknown): readonly Command[] {
   const named = record(update) ? update["availableCommands"] : undefined;
   const all = new Map<string, Command>();
-  for (const row of array(named) ? named.slice(0, LIMIT) : []) {
+  for (const row of array(named) ? named : []) {
     const name = record(row) ? row["name"] : undefined;
     if (!record(row) || typeof name !== "string" || !/^[^\s\p{C}/]{1,128}$/u.test(name)) continue;
     const text = row["description"];
     const description = typeof text === "string" ? text.slice(0, 512) : "";
-    const free = CARRIED.has(name) || name.startsWith("$");
+    const held = REASONS.get(name.toLowerCase());
     all.set(name, {
       name,
       description,
-      ...(free ? {} : { held: REASONS.get(name.toLowerCase()) ?? LATER }),
+      ...((held != null && held !== "") ? { held } : {}),
     });
   }
   const rows = [...all.values()];
@@ -56,7 +46,7 @@ export function completionUpdate(update: Json, offered: boolean): Json {
   const rows = update["availableCommands"];
   const enabled = new Set(commands(update).filter((item) => item.held === undefined).map((item) => item.name));
   const availableCommands = offered && array(rows)
-    ? rows.slice(0, LIMIT).filter((item) => record(item) &&
+    ? rows.filter((item) => record(item) &&
         typeof item["name"] === "string" && enabled.has(item["name"]))
     : [];
   return { ...update, availableCommands };

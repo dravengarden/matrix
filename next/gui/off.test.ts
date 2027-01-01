@@ -93,8 +93,8 @@ test("the retired worker answers a picture itself", () => {
   let receive: (event: unknown) => void = () => undefined;
   const self = {
     location: { origin: "https://fixture.invalid" },
-    addEventListener: (_: string, listener: typeof receive) => {
-      receive = listener;
+    addEventListener: (type: string, listener: typeof receive) => {
+      if (type === "fetch") receive = listener;
     },
   };
   runInNewContext(readFileSync(new URL("off-worker.js", import.meta.url), "utf8"), {

@@ -1,3 +1,4 @@
+import { fieldAt, readObject, textBody, objectValue } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { automationRequest, staged } from "./automations.ts";
 import { settingsOffers } from "./settings.ts";
@@ -67,7 +68,7 @@ test("run identity is checked before Continue and never creates a second session
     offered,
     async (target, init) => {
       expect(target).toBe("/v1/automations");
-      expect(JSON.parse(String(init.body))).toEqual({ action: "show", id: row.id, run: "n-run" });
+      expect(readObject(init.body)).toEqual({ action: "show", id: row.id, run: "n-run" });
       return Response.json({ ...fixture, runs: [run] });
     },
   );
@@ -83,7 +84,7 @@ test("legacy pause and run-now use the revision and the original operation", asy
     });
     const commands: unknown[] = [];
     const response = await automationRequest(req, url, offered, async (_, init) => {
-      commands.push(JSON.parse(String(init.body)));
+      commands.push(readObject(init.body));
       return Response.json({
         ...fixture,
         runs: [
@@ -127,11 +128,58 @@ test("saved and built-in agent IDs resolve through the offered subscription acco
     const sent: string[] = [];
     const req = new Request(get("stage"), {method:"POST",body:JSON.stringify({files,agent_id:id,operation_id:"create"})});
     const response = await automationRequest(req,path+"stage",visible,async (_,init) => {
-      const q = JSON.parse(String(init.body));
-      if(q.action === "stage") sent.push(q.plan.account);
-      return Response.json({rows:q.action==="stage"?[row]:[],runs:[],fresh:true});
+      const q = readObject(init.body);
+      if(q["action"] === "stage") sent.push(textBody(objectValue(q["plan"])["account"]));
+      return Response.json({rows:q["action"]==="stage"?[row]:[],runs:[],fresh:true});
     });
     expect(response?.ok).toBe(ok);
     expect(sent).toEqual(ok ? ["one"] : []);
+  }
+});
+
+test("a definition stopped after repeated failures says so and offers the old way to resume", async () => {
+  const stopped = { ...row, state: "circuit_open", revision: 3 };
+  const read = async () => Response.json({ ...fixture, rows: [stopped], digest: "d" });
+  const query = new Request("https://example.invalid/api/cards/query", {
+    method: "POST",
+    body: JSON.stringify({ from: "automation" }),
+  });
+  const cards: unknown = await (await automationRequest(query, "/api/cards/query", offered, read))?.json();
+  expect(fieldAt(cards, "items", 0, "state")).toBe("circuit_open");
+  expect(fieldAt(cards, "items", 0, "facts", "resume")).toBe(
+    "/?automation=morning&approval_intent=resume_circuit-3",
+  );
+  const list: unknown = await (
+    await automationRequest(
+      new Request("https://example.invalid/api/automations"),
+      "/api/automations",
+      offered,
+      read,
+    )
+  )?.json();
+  expect(fieldAt(list, "automations", 0)).toMatchObject({
+    state: "circuit_open",
+    circuit_open_latched: true,
+    active_revision_id: "3",
+  });
+  const resume = path + "intents/resume_circuit-3";
+  expect((await automationRequest(get(""), resume, offered, read))?.ok).toBe(true);
+});
+
+test("a pending replacement has its own approval and keeps the active plan visible", async () => {
+  const active = { ...row, state: "active", revision: 2, proposal: 3 };
+  const read = async () => Response.json({
+    ...fixture, rows: [active], proposed_plan: { ...plan, text: "new" },
+  });
+  const detail = await automationRequest(get(""), path.slice(0, -1), offered, read);
+  expect(await detail?.json()).toMatchObject({
+    active_revision: { id: "2", prompt_text: "check" },
+    pending_revision: { id: "3", prompt_text: "new" },
+  });
+  for (const action of ["approve", "reject"]) {
+    const url = path + "intents/" + action + "-";
+    expect((await automationRequest(get(""), url + "2", offered, read))?.ok).toBe(false);
+    const intent = await automationRequest(get(""), url + "3", offered, read);
+    expect(await intent?.json()).toMatchObject({ revision: { id: "3", prompt_text: "new" } });
   }
 });

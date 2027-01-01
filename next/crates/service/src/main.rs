@@ -3,6 +3,14 @@ use anyhow::{Result, bail};
 use service::host::{Config, credential, serve};
 use std::path::Path;
 
+/// `matrix config` of the old system, for the file of this service.
+#[derive(clap::Parser)]
+#[command(name = "service")]
+enum Everyday {
+    /// Inspect, validate and safely change Service or Device configuration.
+    Config(matrix_config::cli::ConfigArgs),
+}
+
 fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -17,6 +25,10 @@ fn main() -> Result<()> {
 
 async fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|cmd| cmd == "config") {
+        let Everyday::Config(args) = clap::Parser::parse();
+        return args.run();
+    }
     if let [cmd, file, rest @ ..] = args.as_slice()
         && cmd == "account"
     {
@@ -284,12 +296,18 @@ fn check_call_rollback(path: &Path) -> Result<()> {
         &[],
     )?;
     let defaults = if db.table_exists(None, "service_agent_defaults")? {
-        named(include_str!("join/agent_rollback.sql"), &[])?
+        named(
+            include_str!("../../service-core/src/join/agent_rollback.sql"),
+            &[],
+        )?
     } else {
         vec![]
     };
     let restricted = if db.table_exists(None, "service_agent_bindings")? {
-        named(include_str!("join/profile_rollback.sql"), &[])?
+        named(
+            include_str!("../../service-core/src/join/profile_rollback.sql"),
+            &[],
+        )?
     } else {
         vec![]
     };

@@ -36,7 +36,7 @@ fn calls_previous_reader() -> Result<()> {
 use service::join::calls::{Limits, invoke};
 
 fn task(text: &str) -> Value {
-    json!({"purpose":"task","title":"Check","text":text,"provider":"fixture"})
+    json!({"purpose":"task","title":"Check","text":text,"provider":"codex"})
 }
 async fn ask(
     s: &Joined,
@@ -61,7 +61,7 @@ async fn ask(
 async fn parent(s: &Joined, name: &str) -> Result<()> {
     call(
         s,
-        json!({"tag":"create","provider":"fixture","session":name,"operation":"parent"}),
+        json!({"tag":"create","provider":"codex","session":name,"operation":"parent"}),
     )
     .await?;
     Ok(())
@@ -73,7 +73,7 @@ async fn calls_admission() -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
     Joined::install_events(&db)?;
-    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    let s = fixture_service(db.clone(), catalog_for("codex").await?, "fixture".into());
     parent(&s, "n-a").await?;
     parent(&s, "n-b").await?;
     let all = Limits::default();
@@ -90,7 +90,7 @@ async fn calls_admission() -> Result<()> {
     );
     for args in [
         json!({"provider":"claude","purpose":"task","text":"x","title":"Check"}),
-        json!({"provider":"fixture","purpose":"task","text":"x","title":"Check","account":"foreign"}),
+        json!({"provider":"codex","purpose":"task","text":"x","title":"Check","account":"foreign"}),
     ] {
         assert!(
             ask(&s, "n-a", "calls.start", args, "two", all)
@@ -130,7 +130,7 @@ async fn calls_admission() -> Result<()> {
     );
     for limit in [
         Limits { open: 1, ..all },
-        Limits { children: 1, ..all },
+        // "children" is no limit any more: see `Record::save`.
         Limits { hourly: 1, ..all },
         Limits {
             total_hourly: 1,
@@ -195,7 +195,7 @@ async fn calls_lost_answer() -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("db");
     let witness = root.path().join("witness");
-    let cat = catalog().await?;
+    let cat = catalog_for("codex").await?;
     {
         let db = Journal::create(&path, &witness)?;
         Joined::install_events(&db)?;
@@ -260,7 +260,7 @@ async fn calls_cut_process() -> Result<()> {
     };
     let path = std::path::PathBuf::from(std::env::var("CALL_TEST_PATH")?);
     let db = Journal::open(&path.join("db"), &path.join("witness"))?;
-    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    let s = fixture_service(db.clone(), catalog_for("codex").await?, "fixture".into());
     if cut == "write" {
         let claim = fixture_claim(&db, &s, &std::env::var("CALL_CHILD")?)?;
         fs::write(path.join("attempt"), &claim.request().attempt.attempt_id)?;
@@ -364,7 +364,7 @@ async fn end_as(db: &Journal, s: &Joined, child: &str, reason: &str) -> Result<(
 #[ignore = "staged session"]
 async fn calls_result_is_only_the_last_message() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (db, s, child, id) = pending(root.path(), catalog().await?).await?;
+    let (db, s, child, id) = pending(root.path(), catalog_for("codex").await?).await?;
     let prompt = delivered(&db, &s, &child)?;
     s.step(&child, 3).await?;
     receive(&db, &child, 1, started(0, &prompt))?;
@@ -424,7 +424,7 @@ async fn calls_continue_after_every_known_end() -> Result<()> {
         ("MaxTokens", "unclear"),
     ] {
         let root = tempfile::tempdir()?;
-        let (db, s, child, id) = pending(root.path(), catalog().await?).await?;
+        let (db, s, child, id) = pending(root.path(), catalog_for("codex").await?).await?;
         end_as(&db, &s, &child, reason).await?;
         s.follow(&child, "w", 5).await?;
         assert_eq!(state(&db)?.0, want, "{reason}");
@@ -460,7 +460,7 @@ async fn calls_continue_after_every_known_end() -> Result<()> {
 #[ignore = "staged session"]
 async fn calls_notice_replay() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let cat = catalog().await?;
+    let cat = catalog_for("codex").await?;
     let (db, s, child, id) = pending(root.path(), cat.clone()).await?;
     end_event(&db, &s, &child).await?;
     s.follow(&child, "w", 5).await?;
@@ -494,7 +494,7 @@ async fn calls_notice_replay() -> Result<()> {
     drop(s);
     drop(db);
     let db = Journal::open(&root.path().join("db"), &root.path().join("witness"))?;
-    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    let s = fixture_service(db.clone(), catalog_for("codex").await?, "fixture".into());
     s.recover(10).await?;
     assert!(s.reserve("n-a")?.is_none());
     assert_eq!(history(&s).await?["items"][0]["state"]["tag"], "unknown");
@@ -504,7 +504,7 @@ async fn calls_notice_replay() -> Result<()> {
 #[ignore = "staged session"]
 async fn calls_interrupted_write() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let cat = catalog().await?;
+    let cat = catalog_for("codex").await?;
     let (db, s, child, call_id) = pending(root.path(), cat.clone()).await?;
     drop(s);
     drop(db);
@@ -563,7 +563,7 @@ async fn calls_kill_fixture() -> Result<()> {
         return Ok(());
     };
     let root = std::path::PathBuf::from(std::env::var("CALL_KILL_ROOT")?);
-    let cat = catalog().await?;
+    let cat = catalog_for("codex").await?;
     if mode == "prepare" {
         let (db, s, child, _) = pending(&root, cat).await?;
         end_event(&db, &s, &child).await?;
@@ -838,7 +838,7 @@ async fn calls_never_try_a_claude_parent_again() -> Result<()> {
 #[ignore = "staged session"]
 async fn calls_stopped_parent_waits_for_person() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (db, s, child, _) = pending(root.path(), catalog().await?).await?;
+    let (db, s, child, _) = pending(root.path(), catalog_for("codex").await?).await?;
     call(
         &s,
         json!({"tag":"prompt","session":"n-a","operation":"work","text":"task"}),
@@ -883,7 +883,7 @@ async fn calls_stopped_parent_waits_for_person() -> Result<()> {
 #[ignore = "staged session"]
 async fn calls_manual_hold_owes_only_once() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (db, s, child, _) = pending(root.path(), catalog().await?).await?;
+    let (db, s, child, _) = pending(root.path(), catalog_for("codex").await?).await?;
     let held = s
         .clone()
         .with_admission(|_| service::join::StartGate::AccountHold);
@@ -900,7 +900,7 @@ async fn calls_manual_hold_owes_only_once() -> Result<()> {
 #[ignore = "staged session"]
 async fn calls_notice_loop_stops_at_budget() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (db, s, child, _) = pending(root.path(), catalog().await?).await?;
+    let (db, s, child, _) = pending(root.path(), catalog_for("codex").await?).await?;
     end_event(&db, &s, &child).await?;
     s.recover(6).await?;
     assert_eq!(
@@ -953,7 +953,7 @@ pub(super) fn refusal(path: &std::path::Path) -> Result<Option<String>> {
 #[ignore = "staged session"]
 async fn calls_exit_proof_and_return_guard() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (db, s, child, _) = pending(root.path(), catalog().await?).await?;
+    let (db, s, child, _) = pending(root.path(), catalog_for("codex").await?).await?;
     let open = refusal(&root.path().join("db"))?.unwrap_or_default();
     assert!(
         open.contains(&format!("child calls end before rollback for {child}")),
@@ -966,7 +966,7 @@ async fn calls_exit_proof_and_return_guard() -> Result<()> {
     drop(db);
     let path = root.path().join("db");
     let db = Journal::open(&path, &root.path().join("witness"))?;
-    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    let s = fixture_service(db.clone(), catalog_for("codex").await?, "fixture".into());
     db.write_with(|tx| {
         tx.execute("INSERT INTO service_exits VALUES(?,?)", (&child, epoch + 1))?;
         Ok(())
@@ -984,7 +984,7 @@ async fn calls_exit_proof_and_return_guard() -> Result<()> {
     let refusal = rollback(&path)?;
     assert!(!refusal.status.success() && String::from_utf8_lossy(&refusal.stderr).contains("n-a"));
     let db = Journal::open(&path, &root.path().join("witness"))?;
-    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    let s = fixture_service(db.clone(), catalog_for("codex").await?, "fixture".into());
     delivered(&db, &s, "n-a")?;
     s.step("n-a", 13).await?;
     drop(s);
@@ -997,7 +997,7 @@ async fn calls_exit_proof_and_return_guard() -> Result<()> {
 #[ignore = "staged session"]
 async fn calls_limit_changes_after_intake() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (db, s, child, id) = pending(root.path(), catalog().await?).await?;
+    let (db, s, child, id) = pending(root.path(), catalog_for("codex").await?).await?;
     end_event(&db, &s, &child).await?;
     s.recover(6).await?;
     assert_eq!(state(&db)?.1, "queued");
@@ -1044,7 +1044,7 @@ async fn calls_limit_changes_after_intake() -> Result<()> {
 #[ignore = "staged session"]
 async fn calls_withdraw_owed() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (db, s, child, id) = pending(root.path(), catalog().await?).await?;
+    let (db, s, child, id) = pending(root.path(), catalog_for("codex").await?).await?;
     end_event(&db, &s, &child).await?;
     s.follow(&child, "w", 6).await?;
     let withdraw = json!({"tag":"withdraw","session":"n-a","operation":"drop","prompt":format!("notice:{id}")});
@@ -1061,7 +1061,7 @@ async fn calls_withdraw_owed() -> Result<()> {
 async fn calls_never_widen_the_access_mode() -> Result<()> {
     const FULL: &str = "agent-full-access";
     let root = tempfile::tempdir()?;
-    let (db, s, child, call_id) = pending(root.path(), catalog().await?).await?;
+    let (db, s, child, call_id) = pending(root.path(), catalog_for("codex").await?).await?;
     let set = |session: &str, mode: &str| {
         db.write_with(|tx| {
             tx.execute(
@@ -1141,7 +1141,7 @@ async fn calls_never_widen_the_access_mode() -> Result<()> {
     for body in [
         json!({"tag":"set_option","session":"n-a","operation":"wide","option":"mode","value":FULL}),
         json!({"tag":"set_option","session":other,"operation":"wide","option":"mode","value":FULL}),
-        json!({"tag":"create","provider":"fixture","session":"n-c","operation":"wide","mode":FULL}),
+        json!({"tag":"create","provider":"codex","session":"n-c","operation":"wide","mode":FULL}),
         json!({"tag":"rename","session":"n-a","operation":"wide","title":"Mine"}),
         json!({"tag":"rename","session":other,"operation":"wide","title":"Mine"}),
     ] {
@@ -1151,6 +1151,72 @@ async fn calls_never_widen_the_access_mode() -> Result<()> {
                 .await
                 .is_err()
         );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_snapshot_change() -> Result<()> {
+    use service::join::StartGate;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let s = fixture_service(db.clone(), catalog_for("codex").await?, "fixture".into());
+    parent(&s, "n-a").await?;
+    let all = Limits::default();
+    let first = ask(&s, "n-a", "calls.start", task("a"), "one", all).await?;
+    let args = json!({"call":first["call"]});
+    for (op, action, next, expected, attempts) in [
+        ("read", "calls.get", StartGate::Open, None, 2),
+        (
+            "write",
+            "calls.cancel",
+            StartGate::Open,
+            Some("caller changed"),
+            1,
+        ),
+        (
+            "hold",
+            "calls.get",
+            StartGate::AccountHold,
+            Some("account unavailable"),
+            2,
+        ),
+        (
+            "churn",
+            "calls.get",
+            StartGate::Open,
+            Some("caller changed"),
+            3,
+        ),
+    ] {
+        let checks = Arc::new(AtomicUsize::new(0));
+        let count = checks.clone();
+        let writer = db.clone();
+        let peer = s.clone();
+        let source = s.clone().with_admission(move |_| {
+            // Reopen the same account between snapshot and admission, with no
+            // change to the parent, its child or the call number.
+            if count.fetch_add(1, Ordering::SeqCst) == 0 || op == "churn" {
+                drop(account::adapter(
+                    writer.clone(),
+                    peer.clone(),
+                    Store::default(),
+                ));
+                StartGate::Open
+            } else {
+                next
+            }
+        });
+        let got = ask(&source, "n-a", action, args.clone(), op, all).await;
+        if let Some(reason) = expected {
+            assert_eq!(got.unwrap_err().to_string(), reason);
+        } else {
+            assert_eq!(got?["call"], first["call"]);
+        }
+        assert_eq!(checks.load(Ordering::SeqCst), attempts);
     }
     Ok(())
 }

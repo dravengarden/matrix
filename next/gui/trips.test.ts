@@ -1,3 +1,4 @@
+import { matcher, fieldAt, readObject, textBody, invokeHook } from "./fixture/inspect.ts";
 // Ways there and back that a person waits for. A slow line makes each of them
 // half a second or more, so none may come back unnoticed. The same cases in
 // seconds: tests/slow-line.
@@ -41,7 +42,7 @@ class Far {
   readonly #open: (() => void)[] = [];
   #stream: ReadableStreamDefaultController<Uint8Array> | undefined;
   readonly call = async (path: string, init: RequestInit): Promise<Response> => {
-    const body: unknown = typeof init.body === "string" ? JSON.parse(init.body) : {};
+    const body: unknown = typeof init.body === "string" ? readObject(init.body) : {};
     if (!record(body)) throw new Error("body");
     this.asked.push({ path, body, reads: new Headers(init.headers).get("matrix-reads") ?? "", way: this.#way });
     await new Promise<void>((resolve) => this.#open.push(resolve));
@@ -65,7 +66,7 @@ class Far {
       if (done) return count;
       if (count > 200 || performance.now() >= deadline) throw new Error("no end");
       // Idle ticks are timer waits, not network trips.
-      if (!this.#open.length) {
+      if (this.#open.length === 0) {
         await new Promise((resolve) => setTimeout(resolve, 1));
         continue;
       }
@@ -123,7 +124,7 @@ class Far {
     }
     if (body["tag"] === "stop") return Response.json({ tag: "accepted", session, operation: body["operation"] }, { headers: { "matrix-order": String(this.stopped) } });
     if (body["tag"] === "history") return Response.json(this.history(cursor));
-    return Response.json({ tag: "error", field: "", rule: "unexpected " + String(body["tag"]), value: "" }, { status: 400 });
+    return Response.json({ tag: "error", field: "", rule: "unexpected " + textBody(body["tag"]), value: "" }, { status: 400 });
   }
 }
 /** Opens the conversation and says where the part begins that the page got. */
@@ -133,9 +134,9 @@ async function begin(far: Far, line: Matrix): Promise<number> {
   await far.rest();
   const messages = (await opened)?.["messages"];
   if (!Array.isArray(messages) || !record(messages[0]) || !Array.isArray(messages[0]["events"])) throw new Error("no events");
-  return Number(messages[0]["events"][0]["seq"]);
+  return Number(fieldAt(messages[0]["events"][0], "seq"));
 }
-const kinds = (far: Far) => far.asked.map(({ path, body }) => path.slice(4) + (body["tag"] === undefined ? "" : " " + String(body["tag"])));
+const kinds = (far: Far) => far.asked.map(({ path, body }) => path.slice(4) + (body["tag"] === undefined ? "" : " " + textBody(body["tag"])));
 
 test("list cursors leave the question page directory callable", async () => {
   const far = new Far();
@@ -315,7 +316,7 @@ test("an answer read ahead and the stream only hand on a Stop, with its ledger",
   const opened = line.bootstrap(session);
   await far.trips(opened);
   const shown = (await opened)?.["messages"];
-  expect(shown).toContainEqual(expect.objectContaining({ type: "session_updated", session: expect.objectContaining({ matrix_ledger: ledger }) }));
+  expect(shown).toContainEqual(expect.objectContaining({ type: "session_updated", session: matcher(expect.objectContaining({ matrix_ledger: ledger })) }));
   expect(JSON.stringify(shown)).toContain(`"matrix_hold":"${far.mark}"`);
   // Let the fake accept the follow request before sending its first line.
   await far.rest();
@@ -332,12 +333,12 @@ test("an answer of another ledger that was asked for early is not taken", async 
   const far = new Far();
   far.length = 10;
   const service = new Service(far.call, undefined, () => { throw new Error("The service was restored."); });
-  service.early("/v1/transcript", { session, limit: 128 });
+  (service.early("/v1/transcript", { session, limit: 128 }) ?? Promise.resolve()).catch(error => globalThis.reportError(error));
   await far.until(() => kinds(far).length >= 1);
   const taken = service.transcript(session, {});
   taken.catch(() => undefined);
   await far.until(() => false);
-  expect(taken).rejects.toThrow("restored");
+  await expect(taken).rejects.toThrow("restored");
   expect(kinds(far)).toEqual(["transcript"]);
 });
 
@@ -405,7 +406,7 @@ test("a message nobody wants any more is not read back to", async () => {
   const end = new AbortController();
   const reach = line.reach(session, 5, end.signal);
   end.abort();
-  expect(reach).rejects.toThrow("Not wanted");
+  await expect(reach).rejects.toThrow("Not wanted");
   const answer = line.older(session, 2000);
   await far.trips(answer);
   expect((await answer)["next_before_seq"]).toBeGreaterThan(1700);
@@ -462,7 +463,7 @@ test("a search goes back until something is found, and never says so too early",
   expect((await searchAll(finder, session, "x", undefined, signal)).found).toHaveLength(1);
   expect(asked).toEqual([undefined, 900, 400]);
   const stuck = { ...finder, search: async () => ({ found: [], before: 900 }) };
-  expect(searchAll(stuck, session, "x", 900, signal)).rejects.toThrow("advance");
+  await expect(searchAll(stuck, session, "x", 900, signal)).rejects.toThrow("advance");
   expect([wanted(" a  b "), wanted("#12"), wanted("7"), wanted("x")]).toEqual(["a b", undefined, undefined, undefined]);
 });
 
@@ -503,11 +504,12 @@ test("a page that dropped its question for older messages is asked again", async
     const scroller = Object.assign(new EventTarget(), { dataset: { transcriptSession: session }, querySelector: () => shows ? {} : null });
     scroller.addEventListener("touchstart", () => { shows = true; answered(); });
     scroller.addEventListener("cowboy:desktop-transcript-nav", (event) => {
-      const { request } = (event as CustomEvent<{ request?: { onSettled(): void } }>).detail;
-      request?.onSettled();
+      if(!(event instanceof CustomEvent))throw Error("Missing navigation");
+      const request=fieldAt(event.detail,"request");
+      if(request != null) invokeHook(fieldAt(request,"onSettled"));
     });
     const finder = { search: () => Promise.reject(new Error("not asked")), reach: () => read };
-    await bring(finder, scroller as unknown as HTMLElement, { position: 7, person: true, text: "x" }, AbortSignal.timeout(4000));
+    await bring(finder, scroller, { position: 7, person: true, text: "x" }, AbortSignal.timeout(4000));
     expect(shows).toBe(true);
   } finally {
     Object.assign(globalThis, { CSS: before });
@@ -523,5 +525,32 @@ test("the pages of a conversation by question are still answered", async () => {
   const answer = line.pages(ask, new AbortController().signal);
   await far.trips(answer);
   expect(await answer).toBeDefined();
+  line.close();
+});
+
+test("returning to a painted conversation resumes at its cursor before the first notice", async () => {
+  const far = new Far();
+  far.length = 50;
+  const line = new Matrix(new Service(far.call));
+  const seen: number[] = [];
+  line.grows = true;
+  await far.trips(line.connect(message => {
+    if (record(message["envelope"])) seen.push(Number(message["envelope"]["seq"]));
+  }));
+  await begin(far, line);
+  // open_session precedes the DOM change. The page already has the rows
+  // and will not ask for another snapshot on this switch.
+  line.looking = () => "n-other";
+  line.select(session);
+  await far.trips(Promise.resolve());
+  expect(far.asked.map(a => [a.path, a.body["after"]])).toEqual([["/v1/transcript/follow", 50]]);
+  await far.rest();
+  line.looking = () => session;
+  far.length = 52;
+  far.grow({ page: far.page(51, 52) });
+  await far.trips(line.follow(session, new AbortController().signal));
+  await far.until(() => seen.length === 2);
+  expect(seen).toEqual([51, 52]);
+  expect(kinds(far)).toEqual([]);
   line.close();
 });

@@ -5,6 +5,7 @@ pub enum BackupReader { Current, NewerRelease, }
 pub enum Cause { NotEvaluated, Failed, AnswerRefused, }
 pub enum Status { Waiting, Evaluated(Option<CommandAnswer>), Held(String), Possible(Attempt), Recorded(Attempt, Outcome), }
 pub fn accept(&self, actor: &str, input_id: &str, input: &Input) -> Result<bool>
+pub fn account(&self, scope: &str) -> String
 pub fn attempt(&self, key: &str) -> Result<Option<(String, Attempt, Option<Outcome>)>>
 pub fn backup(&self, directory: &Path) -> Result<PathBuf>
 pub fn backup_checked( &self, directory: &Path, go_on: impl FnMut() -> bool, check: fn(&Connection) -> Result<BackupReader>, ) -> Result<PathBuf>
@@ -29,6 +30,7 @@ pub fn items(&self, actor: &str, after: i64, limit: u32) -> Result<Vec<Entry>>
 pub fn last_backup_ms(&self) -> Result<Option<u64>>
 pub fn needs_review(&self) -> bool
 pub fn next(&self, actor: &str, now_ms: u64) -> Result<Option<(String, Input)>>
+pub fn next_number(&self, tx: &rusqlite::Transaction, scope: &str) -> Result<u64>
 pub fn older(&self, account: &str) -> Result<Option<u64>>
 pub fn open(path: &Path, witness: &Path) -> Result<Self>
 pub fn packed_bound(raw: u64) -> Option<u64>
@@ -44,6 +46,8 @@ pub fn secure_write_with<T>( &self, write: impl FnOnce(&Transaction<'_>) -> Resu
 pub fn set_aside( &self, actor: &str, input_id: &str, expected_rev: u64, cause: Cause, reason: &str, answer: Option<&[u8]>, ) -> Result<()>
 pub fn settle(&self, scope: &str, attempt: &Attempt, outcome: &Outcome) -> Result<()>
 pub fn settle_with( &self, scope: &str, attempt: &Attempt, outcome: &Outcome, apply: impl FnOnce(&rusqlite::Transaction, &Attempt) -> Result<()>, ) -> Result<()>
+pub fn share(&self, scope: &str, account: &str) -> Result<()>
+pub fn spent() -> (Duration, Duration)
 pub fn troubled(&self, actor: &str) -> Result<Vec<Entry>>
 pub fn unclaimed(&self, after: i64, limit: u32) -> Result<Vec<Pending>>
 pub fn unresolved(&self, after: i64, limit: u32) -> Result<Vec<Unresolved>>
@@ -61,4 +65,5 @@ pub use attempts::{Item, Status};
 pub use erase::{ERASED, Table};
 pub use packed::packed_bound;
 pub use pages::{Cause, Entry, Pending, Unresolved};
+pub use spent::spent;
 pub use watch::Watch;

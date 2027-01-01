@@ -452,7 +452,8 @@ impl MachineEvent {
     pub fn private_reply(&self) -> bool {
         matches!(
             self,
-            Self::PluginUninstallStep { .. }
+            Self::Browser { .. }
+                | Self::PluginUninstallStep { .. }
                 | Self::PluginInstallationStep { .. }
                 | Self::PluginInstallationTarget { .. }
                 | Self::ManagedCall { .. }

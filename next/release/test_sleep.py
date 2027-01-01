@@ -1,0 +1,107 @@
+"""No live Machines, network, or release state."""
+import json
+import os
+import runpy
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import nullcontext
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import page
+import service
+
+KIT = Path(__file__).parent / "kit"
+sys.path.insert(0, str(KIT))
+import snapshot
+
+
+def status(since, other=None):
+    return dict(blocked=False, machine_away_since_ms={"required": other, "portable": since})
+
+
+class Portable(unittest.TestCase):
+    def test_real_page_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for h, ok in [(status(None), True), (status(12), True), (status(None), True),
+                          (status(12, 10), False), (status(False), False),
+                          (dict(status(12), blocked=True), False), ({}, False)]:
+                for name in ("index.html", "sw.js"):
+                    (Path(tmp) / name).write_bytes(b"page")
+                def run(cmd, **kwargs):
+                    return Mock(returncode=0, stdout=json.dumps(h).encode() if cmd[-1].endswith("healthz") else b"page")
+                with patch.object(page.subprocess, "run", run), patch.object(page, "counts", return_value={}):
+                    self.assertEqual(page.healthy(Path(tmp), {}) == [], ok, h)
+
+    def test_wait_after_switch(self):
+        # Use the installed script's loop, with a stub sleep so waiting is observable.
+        for h, waits in [(status(12), False), (status(12, 10), True)]:
+            result = subprocess.check_output(["bash", "-c", """
+                source "$1/common.sh"
+                HERE=$1
+                answer() { echo "$fixture"; }
+                sleep() { echo waited; }
+                MACHINE_WAIT=1 machine_back
+            """, "fake", str(KIT)], env=dict(os.environ, fixture=json.dumps(h)), text=True)
+            self.assertEqual("waited" in result, waits)
+
+    def test_service_keeps_version_both_directions(self):
+        cfg = dict(plugins=[dict(directory="/a/pack")], accounts={
+            "mobile": dict(place=dict(machine="portable"), generation="kept")})
+        new = service.moved(cfg, "/a", "/b")
+        self.assertEqual(new["accounts"], cfg["accounts"])
+        self.assertEqual(service.moved(new, "/b", "/a"), cfg)
+
+    def test_quiet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "copy"
+            cfg = Path(tmp) / "config"
+            cfg.write_text(json.dumps(dict(scope="default", machines={"portable": {}, "required": {}},
+                                           accounts={"mobile": dict(place=dict(machine="portable"))})))
+            db = sqlite3.connect(p)
+            db.executescript("""
+                CREATE TABLE service_cursor(session,active);
+                CREATE TABLE attempts(destination,outcome);
+                CREATE TABLE service_runs(session,epoch,exited);
+                CREATE TABLE service_ends(session,epoch);
+                CREATE TABLE service_sessions(session,registration);
+                CREATE TABLE log(actor,revision,body);
+            """)
+            state = dict(cursor=dict(phase="running", queue=[1], stopped=False), decisions=[{}])
+            db.execute("INSERT INTO log VALUES('session:s',1,?)", (json.dumps(dict(proposal=dict(state=json.dumps(state)))),))
+            db.execute("INSERT INTO service_sessions VALUES('s',?)", (json.dumps(dict(scope="mobile")),))
+            def check(h, code):
+                db.commit()
+                with patch.object(snapshot, "latest", return_value=nullcontext((0,p))), \
+                     patch.object(sys, "argv", ["quiet.py", str(cfg), json.dumps(h)]), self.assertRaises(SystemExit) as out:
+                    runpy.run_path(str(KIT / "quiet.py"))
+                self.assertEqual(out.exception.code, code)
+            check(status(12), 0)
+            check(status(None), 3)
+            # The optional Machine may sleep, but an account challenge must
+            # block an ordinary switch regardless of worker availability.
+            db.execute("CREATE TABLE native_logins(state TEXT,created INTEGER NOT NULL)")
+            for state in ("sending", "sent", "completed", "cancelled", "failed"):
+                db.execute("DELETE FROM native_logins")
+                db.execute("INSERT INTO native_logins VALUES(?,?)", (state, 2_000_000))
+                with patch("time.time", return_value=2_899.999):
+                    check(status(12), 3 if state in ("sending", "sent") else 0)
+                with patch("time.time", return_value=2_900):
+                    check(status(12), 0)
+                with patch("time.time", return_value=3_000):
+                    check(status(12), 0)
+            db.execute("UPDATE native_logins SET state='sent'")
+            db.execute("INSERT INTO attempts VALUES('s',NULL)")
+            check(status(12), 4)
+            db.execute("DELETE FROM attempts")
+            db.execute("DELETE FROM native_logins")
+            db.execute("UPDATE service_sessions SET registration='{}'")
+            check(status(12), 3)
+            db.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

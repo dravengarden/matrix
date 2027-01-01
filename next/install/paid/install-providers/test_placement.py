@@ -28,6 +28,20 @@ class Placement(unittest.TestCase):
         self.cfg["machines"][self.machine] = self.cfg["machines"]["primary"]
         self.refused()
 
+    def test_only_the_isolated_deepseek_gateway(self):
+        import json
+        from pathlib import Path
+        from config import gateway_contract
+        root = Path.cwd()
+        spec = json.loads((root/"plugins/claude-deepseek/provider.json").read_text())
+        gateway_contract(root, spec)
+        with self.assertRaises(ValueError):
+            gateway_contract(root, dict(spec, authentication=json.loads(
+                (root/"plugins/claude-code/provider.json").read_text())["authentication"]))
+        spec["runtime"]["environment"]["DISABLE_LOGIN_COMMAND"] = "0"
+        with self.assertRaises(ValueError):
+            gateway_contract(root, spec)
+
     def test_secondary_even_when_closed(self):
         self.cfg["accounts"] = {"other": dict(self.cfg["account"], admitted=False,
                                                place={"machine": self.machine})}

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# On ovh, as root, through systemd-run: one changed service.json for the SAME release (stage C, second half, and stage D).
+#   setting.sh NAME SHA256_OF_THE_PRESENT_FILE [--busy]
+# Uses /etc/matrix-next/service.set-NAME.json, keeps the present file as service.before-NAME.json,
+# restarts only matrix-next.service, and puts the present file back when that is not healthy.
+set -u
+NAME=$1; WAS=$2; . "$(dirname "$(readlink -f "$0")")/common.sh"
+[ "$(id -u)" = 0 ] || no "root is needed"
+lock; page_pending && no "recover pending page first"; [ ! -e "$MARK" ] || no "a step was cut ($(head -n 1 "$MARK")): run recover.sh first"
+[ "$(sha256sum < $E/service.json | cut -c1-64)" = "$WAS" ] || no "service.json is not the file this change was made from"
+[ "$(stat -c %a:%u "$E/service.set-$NAME.json")" = 600:0 ] || no "service.set-$NAME.json is missing or open"
+[ ! -e "$E/service.before-$NAME.json" ] || no "service.before-$NAME.json exists, choose another name"
+preflight "$(basename "$(readlink "$H/current")")" "$E/service.set-$NAME.json"
+health || no "the service is not healthy"
+quiet "${3:-}"
+has() { python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get(sys.argv[2]) is not True)' "$1" "$2"; }
+for g in uploads steer; do if has $E/service.json $g && ! has "$E/service.set-$NAME.json" $g; then      # it goes off: the copy quiet.py just read
+  python3 -I "$HERE/pair.py" --$g || no "settle what is named above first"
+fi; done
+put $E/service.json "$E/service.before-$NAME.json" || no "copy failed"
+window
+begin setting "$NAME"
+put "$E/service.set-$NAME.json" $E/service.json
+systemctl restart matrix-next.service
+if steady; then finish; machine_back; echo "SET $NAME"; exit 0; fi
+echo "not accepted; the present configuration goes back into place"
+put "$E/service.before-$NAME.json" $E/service.json; mv "$E/service.before-$NAME.json" "$E/service.refused-$NAME.$(date +%s).json"
+systemctl reset-failed matrix-next.service; systemctl restart matrix-next.service
+if steady; then finish; machine_back; echo "UNCHANGED, the service answers with the configuration it had"; exit 1; fi
+echo "UNCHANGED, IT DOES NOT ANSWER"; exit 3

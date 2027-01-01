@@ -80,7 +80,7 @@ fn setup(root: &Path) -> Result<PathBuf> {
     let secret = root.join("client");
     fs::write(&secret, include_bytes!("../../signin/testdata/client.json"))?;
     fs::set_permissions(&secret, fs::Permissions::from_mode(0o600))?;
-    let config = root.join("config");
+    let config = root.join("settings.json");
     fs::write(&config,json!({
         "listen":SocketAddr::from((Ipv4Addr::LOCALHOST,0)),"public_name":NAME,"service_id":SERVICE_ID,"scope":"fixture",
         "signin":{"issuer":"https://issuer.test/oauth2/v4","client_id":"AQEBAQEBAQEBAQEBAQEBAQ","owner":"person",
@@ -211,6 +211,7 @@ async fn admin(cfg: &Path, action: &str, kind: &str, name: &str) -> Result<Strin
 }
 
 struct Process {
+    clock: Option<Clock>,
     ledger: PathBuf,
     child: tokio::process::Child,
     addr: SocketAddr,
@@ -223,26 +224,36 @@ impl Process {
         Self::launch(config, tokio::process::Command::new(binary)).await
     }
     async fn launch(config: &Path, mut program: tokio::process::Command) -> Result<Self> {
-        let mut child = program
+        let child = program
             .arg("--config")
             .arg(config)
             .kill_on_drop(true)
             .stdout(Stdio::piped())
             .spawn()?;
-        let addr = timeout(
-            Duration::from_secs(15),
-            BufReader::new(child.stdout.take().unwrap())
-                .lines()
-                .next_line(),
-        )
-        .await??
-        .context("no listener")?
-        .parse()?;
+        Self::listener(config, child, false).await
+    }
+    async fn listener(
+        config: &Path,
+        mut child: tokio::process::Child,
+        harness: bool,
+    ) -> Result<Self> {
+        let mut lines = BufReader::new(child.stdout.as_mut().unwrap()).lines();
+        let addr = timeout(Duration::from_secs(15), async {
+            loop {
+                let line = lines.next_line().await?.context("no listener")?;
+                if harness && (line.is_empty() || line == "running 1 test") {
+                    continue;
+                }
+                return Ok::<SocketAddr, anyhow::Error>(line.parse()?);
+            }
+        })
+        .await??;
         let settings: Value = serde_json::from_slice(&fs::read(config)?)?;
         let ledger = PathBuf::from(settings["ledger"].as_str().context("fixture ledger")?)
             .join("ledger.sqlite");
         Ok(Self {
             child,
+            clock: None,
             addr,
             ledger,
         })
@@ -456,10 +467,14 @@ async fn prove_roots(
     tokio::time::sleep(Duration::from_millis(200)).await;
     let mut text = hello.to_string();
     if large {
-        tokio::time::sleep(Duration::from_millis(2100)).await;
+        // Advance the actual proof deadline and account for the same elapsed
+        // time on the fast Machine's wall clock, which Tokio cannot move.
+        const WAIT: Duration = Duration::from_millis(2100);
+        process.advance(WAIT).await?;
         let ahead = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis()
+            + WAIT.as_millis()
             + 10_000;
         ensure!(
             u128::from(challenge["expires_at_ms"].as_u64().unwrap()) > ahead,
@@ -566,7 +581,7 @@ async fn enrolled_identity_reconnect_health_and_sigterm() -> Result<()> {
     db.backup(&backups)?;
     let backup = db.last_backup_ms()?.unwrap();
     drop(db);
-    let second = Process::start(&cfg).await?;
+    let second = Process::clocked(&cfg).await?;
     assert!(second.health().await?["last_backup_ms"].as_u64().unwrap() >= backup);
     assert_eq!(second.http(path, Some(&body)).await?.0, 403);
     let mut full = prove(&second, &key, &encryption, true).await?;
@@ -949,6 +964,21 @@ async fn only_verified_callers_read_data_and_admin_names_are_separate() -> Resul
             403
         );
     }
+    // A stranger is refused after 64 KiB, long before the announced end.
+    for path in ["/v1/drafts/library/mutations", "/v1/folders", "/v1/trash"] {
+        let mut stream = TcpStream::connect(host.addr).await?;
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: {NAME}\r\nContent-Length: 900000\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await?;
+        stream.write_all(&[b'x'; 65537]).await?;
+        let mut status = [0; 12];
+        timeout(Duration::from_secs(2), stream.read_exact(&mut status)).await??;
+        assert_eq!(&status, b"HTTP/1.1 401", "{path}");
+    }
+    let large = "x".repeat(70_000);
+    let (status, _) = host.request("/v1/commands", Some(&large), &cli).await?;
+    assert!(![401, 413].contains(&status), "{status}");
     admin(&cfg, "revoke", "host", "n-same").await?;
     assert_eq!(host.request("/v1/commands", Some("{}"), &cli).await?.0, 401);
     assert_eq!(
@@ -1044,7 +1074,7 @@ async fn removal_never_reopens_a_spent_token() -> Result<()> {
     assert_eq!(host.http(path, Some(&body)).await?.0, 200);
     fs::write(root.join("witness.machines"), "{}")?;
     host.stop().await?;
-    let next = Process::start(&root.join("config")).await?;
+    let next = Process::start(&root.join("settings.json")).await?;
     assert_eq!(next.http(path, Some(&body)).await?.0, 403);
     next.stop().await
 }
@@ -1069,17 +1099,74 @@ async fn stop_with_an_incomplete_request() -> Result<()> {
     host.stop().await
 }
 
+const CLOCK_CONFIG: &str = "SILENT_MACHINE_TEST_CONFIG";
+type Clock = tokio::sync::Mutex<(tokio::process::ChildStdin, tokio::process::ChildStdout)>;
+
+impl Process {
+    // Run the same service in an isolated process with its own Tokio clock.
+    // There is one jump, after the challenge, acknowledged before any reply.
+    async fn clocked(cfg: &Path) -> Result<Self> {
+        let child = tokio::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "silent_machine_has_only_seconds_to_prove_identity",
+                "--nocapture",
+            ])
+            .env(CLOCK_CONFIG, cfg)
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut host = Self::listener(cfg, child, true).await?;
+        host.clock = Some(tokio::sync::Mutex::new((
+            host.child.stdin.take().context("clock input")?,
+            host.child.stdout.take().context("clock output")?,
+        )));
+        Ok(host)
+    }
+
+    async fn advance(&self, elapsed: Duration) -> Result<()> {
+        let mut clock = self.clock.as_ref().context("test clock")?.lock().await;
+        clock.0.write_u64(elapsed.as_millis().try_into()?).await?;
+        ensure!(timeout(Duration::from_secs(15), clock.1.read_u8()).await?? == 1);
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn silent_machine_has_only_seconds_to_prove_identity() -> Result<()> {
+    const SKIP: Duration = Duration::from_secs(8);
+    if let Some(path) = std::env::var_os(CLOCK_CONFIG) {
+        let cfg = Config::read(Path::new(&path))?;
+        let skip = async {
+            let ms = tokio::task::spawn_blocking(|| {
+                let mut bytes = [0; 8];
+                std::io::Read::read_exact(&mut std::io::stdin(), &mut bytes)?;
+                std::io::Result::Ok(u64::from_be_bytes(bytes))
+            })
+            .await??;
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_millis(ms)).await;
+            tokio::time::resume();
+            std::io::stdout().write_all(&[1])?;
+            std::io::stdout().flush()?;
+            anyhow::Ok(())
+        };
+        tokio::try_join!(service::host::serve(cfg), skip)?;
+        return Ok(());
+    }
     let temp = tempfile::tempdir()?;
-    let host = fresh(temp.path()).await?;
+    let cfg = setup(temp.path())?;
+    service::host::initialize(&Config::read(&cfg)?).await?;
+    let host = Process::clocked(&cfg).await?;
     let (mut socket, _) = challenge(&host).await?;
     let start = tokio::time::Instant::now();
+    host.advance(SKIP).await?;
     assert!(matches!(
-        timeout(Duration::from_secs(12), socket.next()).await?,
+        tokio::time::timeout_at(start + Duration::from_secs(12) - SKIP, socket.next()).await?,
         None | Some(Err(_)) | Some(Ok(Message::Close(_)))
     ));
-    assert!(start.elapsed() >= Duration::from_secs(9));
+    assert!(start.elapsed() + SKIP >= Duration::from_secs(9));
     host.stop().await
 }
 
@@ -1307,7 +1394,7 @@ async fn component_selection_precedes_recovery_and_survives_boot() -> Result<()>
     let initial = fresh(root).await?;
     assert!(!root.join("component.sock").exists());
     initial.stop().await?;
-    let cfg = root.join("config");
+    let cfg = root.join("settings.json");
     let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     let updates = root.join("updates");
     settings["component_updates"] = json!(updates);

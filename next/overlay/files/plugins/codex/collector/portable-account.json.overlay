@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "token_refresh": "request",
+  "token_refresh_guard": "refresh_endpoint_refused",
+  "reset_token_refresh": "request",
+  "translation_isolation": "codex_cage_v1",
+  "translation": "ephemeral_turn"
+}

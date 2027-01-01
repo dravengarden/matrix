@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# related DIRECTORY BASE LOGS: in a worktree of the new system, run the quick
+# tests that the files changed since BASE reach. Fakes only, no browser, no
+# release build. Names the files that no quick test covers.
+set -uo pipefail
+cd "$1" || exit 1
+base=$2 logs=$3
+mkdir -p "$logs"
+changes=$(git diff --name-only --no-renames "$base" HEAD) || exit 1
+mapfile -t files <<<"$changes"
+touched() { printf '%s\n' "${files[@]}" | grep -E "$1" >/dev/null; }
+
+# One lane: a name and a command. Lanes run side by side, a red one is shown.
+names=() pids=()
+lane() {
+  local name=$1; shift
+  (start=$SECONDS
+    if [[ $name == rust ]]; then
+      "$@" 2>&1 | tee "$logs/$name.log" | sed -unE '/^Tests (passed|FAILED) in /p'
+    else
+      "$@" >"$logs/$name.log" 2>&1
+    fi
+    code=$?
+    echo "  $name: $( ((code)) && echo RED || echo ok), $((SECONDS - start)) s"; exit $code) &
+  names+=("$name") pids+=($!)
+}
+typescript() (cd next && tools/check-ts && bun web/build.ts && bun test ./contract ./packs ./web)
+adapter() (cd next && bun test ./gui)
+rust() (cd next && nice python3 -B tools/native.py related "$base")
+page_inputs='^(web|components|contracts)/|^tools/provider-marks|^(bun\.lock|package\.json|tsconfig.*\.json)$'
+adapter_inputs='^next/(gui/|web/|install/|tools/rules\.mjs$|tools/check-page$|oxlint\.json$|tsconfig.*\.json$|package(-lock)?\.json$|(crates|contract)/.*\.(ts|cts|mts|tsp)$)|^tests/(session-choice/|visual/tsconfig\.json$|next-release/steps$)'
+page() (
+  next/tools/check-page || exit $?
+  if touched "$page_inputs"; then (cd web && bun run test); fi
+)
+products() (nix eval --impure --json --expr "import $products { directory = $PWD; side = \"new\"; }")
+
+products=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/products.nix
+(cd next && just setup) >"$logs/setup.log" 2>&1 || { tail -20 "$logs/setup.log"; exit 1; }
+known='^next/overlay/|\.md$'
+lane isolation bash -c 'cd next && tools/check-isolation'
+if touched '^next/(contract|crates|packs)/'; then
+  lane bindings bash -c 'cd next && just bindings --check'
+else
+  lane reader bash -c 'cd next && bash crates/service/generate-reader.sh --check'
+fi
+if touched '^next/.*\.(ts|js|json|tsp)$'; then lane typescript typescript; lane adapter adapter; fi
+lane rust rust
+if touched '^next/tools/(native(_test)?|build_log)\.py$'; then
+  lane selection bash -c 'cd next && python3 -B tools/native_test.py'
+fi
+if touched "$page_inputs|$adapter_inputs"; then lane page page; fi
+if touched '^next/install/'; then lane install bash -c 'cd next && python3 -B install/test_upload.py'; fi
+if touched '^next/install/(test_)?(machine_switch|worker_pair)\.py$'; then
+  lane handover bash -ec 'cd next/install && python3 -B -m unittest test_machine_switch test_worker_pair'
+fi
+if touched '\.nix$|^flake\.lock$|(^|/)Cargo\.(toml|lock)$|^(src|plugins)/'; then lane products products; fi
+known+='|^next/(contract|crates|packs|gui|web|install)/|^next/Cargo\.|^next/tools/check-|^(web|components|contracts)/|^tools/provider-marks|^next/.*\.(ts|js|json|tsp)$'
+
+known+='|^next/tools/((native(_test)?|build_log)\.py|with-c-cache)$'
+# native.py runs the rehearsal on either input, including on a Rust receipt hit.
+known+='|^tests/all-on-2/(choice\.json|rehearsal\.test\.js)$'
+known+="|$page_inputs|$adapter_inputs"
+red=0
+for at in "${!pids[@]}"; do
+  wait "${pids[at]}" || { red=1; echo "--- ${names[at]}, the end of $logs/${names[at]}.log"; tail -25 "$logs/${names[at]}.log"; }
+done
+open=$(printf '%s\n' "${files[@]}" | grep -vE "$known")
+if [[ -n $open ]]; then printf 'No quick test covers these files:\n%s\n' "$(sed 's/^/  /' <<<"$open")"; fi
+exit $red

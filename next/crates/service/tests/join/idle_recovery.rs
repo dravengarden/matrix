@@ -14,7 +14,12 @@ pub(in crate::websocket) async fn frames(ws: &mut Socket, ms: u64) -> Result<Vec
     }
     Ok(out)
 }
-pub(super) async fn line(host: &Process, key: &Path, enc: &str, w: Vec<Value>) -> Result<Socket> {
+pub(in crate::websocket) async fn line(
+    host: &Process,
+    key: &Path,
+    enc: &str,
+    w: Vec<Value>,
+) -> Result<Socket> {
     let mut ws = dial(host, key, enc).await?;
     let hello = read(&mut ws).await?;
     read(&mut ws).await?;

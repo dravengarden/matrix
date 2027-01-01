@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { translationRequest } from "./translation.ts";
 const view = { dataset: "example", revision: 0, values: { enabled: false, default_mode: "en" } };
@@ -57,7 +58,7 @@ test("a change is sent once, and a missing confirmation is reported", async () =
     "/api/preferences",
     (_, init) => {
       if (init.method !== "PUT") return Promise.resolve(Response.json(view));
-      sent.push(JSON.parse(String(init.body)));
+      sent.push(readObject(init.body));
       return Promise.resolve(Response.json(view, { status: 428 }));
     },
     change({ enabled: true }),

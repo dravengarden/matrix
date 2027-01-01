@@ -829,7 +829,7 @@ The product follows the [four-layer frontend contract](../web/AGENTS.md):
    typed props/callbacks. Push pure rules and formatting down to L0.
 4. **L3 — Views.** Pure `*View.tsx` and component-barrel exports, render
    props/callbacks without directly importing runtime API or store or calling
-   `fetch()`. Storybook can render them without a live daemon.
+   `fetch()`. A story can render them without a live daemon.
 
 Within the design system the corresponding downward dependency order is
 `ui/tokens` and pure theme engine (L0, **React/MUI-free**), `ui/primitives`

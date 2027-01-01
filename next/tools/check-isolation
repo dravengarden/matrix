@@ -8,6 +8,19 @@ import subprocess
 import sys
 
 
+# The one exception (owner, 31 December 2026): the configuration framework
+# that both systems share. Everything else of the old side stays outside.
+SHARED = {"matrix-config": "components/config"}
+
+
+def shared(root, package):
+    folder = SHARED.get(package["name"])
+    return (folder is not None and package["source"] is None
+            and Path(package["manifest_path"]).resolve() == root.parent / folder / "Cargo.toml"
+            and all(Path(t["src_path"]).resolve().is_relative_to(root.parent / folder)
+                    for t in package["targets"]))
+
+
 def cargo(root):
     data = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--format-version=1", "--locked"], cwd=root))
@@ -15,6 +28,8 @@ def cargo(root):
         yield "shared target directory"
     for package in data["packages"]:
         name = package["name"]
+        if shared(root, package):
+            continue
         if name.startswith(("cowboy", "matrix-")):
             yield f"reserved package: {name}"
         if package["source"] is None:
@@ -26,6 +41,8 @@ def cargo(root):
 RUST = re.compile(r'(?:#\s*\[\s*path\s*=|include(?:_str|_bytes)?\s*!\s*[({\[])\s*(?:r\#*)?"([^"]+)"')
 IMPORT = re.compile(r"""(?:\bfrom|\bimport\s*\(?|\brequire\s*\(|<reference\s+path=)\s*["'`]([^"'`\r\n]+)["'`]""")
 BUILD = re.compile(r"""(?:^|[\s="'(:/])(?:[.]+/)*next(?:[;,)/]|$|[\s"'])""", re.M)
+# The old side may ask Git which system a commit belongs to. It builds nothing from it.
+SIDES = re.compile(r'next/overlay(?:/check)?(?=[\s"\')])|(?<=\$revision:)next(?=")')
 JS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".mts", ".cjs", ".cts"}
 MANIFESTS = {"Cargo.toml", "package.json", "tsconfig.json", "deno.json", "bunfig.toml"}
 BUILD_FILES = {"justfile", "makefile", "dockerfile", "build.rs"}
@@ -63,7 +80,7 @@ def sources(root):
         if build and not inside:
             if path == repo / "Cargo.toml":
                 text = re.sub(r'(?m)^exclude\s*=\s*\[[^\]]*\]', '', text)
-            if "actor-contract" in text or BUILD.search(re.sub(r"(?m)^\s*(?:#|//).*", "", text)):
+            if "actor-contract" in text or BUILD.search(SIDES.sub("", re.sub(r"(?m)^\s*(?:#|//).*", "", text))):
                 yield f"reverse build: {path}"
         if path.suffix == ".rs":
             # Rust expressions such as concat! can hide a path. Refuse computed includes.

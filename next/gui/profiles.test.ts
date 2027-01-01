@@ -1,3 +1,4 @@
+import { readObject } from "./fixture/inspect.ts";
 import { test, expect } from "bun:test";
 import { agents, placement, options } from "./placements.ts";
 import { profileRequest, selectProfile } from "./profiles.ts";
@@ -63,7 +64,7 @@ test("profile edits resolve the exact placement, including a scope starting with
       login,
       agents(login),
       async (_path, init) => {
-        const request: unknown = JSON.parse(String(init.body));
+        const request: unknown = readObject(init.body);
         seen.push(request);
         return Response.json({ ...agent, account_id: "bound-a" });
       },
@@ -84,15 +85,15 @@ test("Replace carries a named profile and its revision through staging and reloa
   const stage = (target: unknown) =>
     handoff(
       async (_, init) => {
-        const edit = JSON.parse(String(init.body));
+        const edit = readObject(init.body);
         writes.push(edit);
         return Response.json({
           available: [],
           revision: 1,
           applied: 0,
-          target: edit.target,
-          machine: edit.machine,
-          sources: edit.sources,
+          target: edit["target"],
+          machine: edit["machine"],
+          sources: edit["sources"],
           resumed: false,
         });
       },

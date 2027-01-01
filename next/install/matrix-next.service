@@ -17,7 +17,7 @@ SetCredential=signin-v1-seed:missing
 # Without the second line a missing file would keep the whole service down.
 LoadCredential=torres-token:/etc/matrix-next/torres-token
 SetCredential=torres-token:missing
-StateDirectory=matrix-next/store matrix-next/witness matrix-next/signin matrix-next/backups
+StateDirectory=matrix-next/store matrix-next/witness matrix-next/signin matrix-next/vault matrix-next/backups
 StateDirectoryMode=0700
 ExecStart=@package@/bin/service --config %d/service.json
 Restart=always

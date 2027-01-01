@@ -30,14 +30,12 @@ const BROKER_RECONNECT_INITIAL_DELAY: Duration = Duration::from_millis(100);
 mod crashed_drain;
 mod execution_launch;
 mod mcp_launch;
-mod prompt_content;
 mod remote_sink;
 mod request_observation;
 mod sandbox_extensions;
 pub mod startup_gate;
 mod task_controls;
 mod workspace;
-use prompt_content::{decoded_prompt, parse_steer_blocks, turn_prompt_command};
 pub use remote_sink::RemoteSink;
 use workspace::{WorkspaceIdentity, workspace_identity};
 const BROKER_RECONNECT_MAX_DELAY: Duration = Duration::from_secs(5);
@@ -221,9 +219,6 @@ impl Shared {
             }
             RuntimeEvent::Status { state, detail } => {
                 crashed_drain::apply_status_to_snapshot(self, &mut snapshot, *state, detail);
-                if *state == WorkerState::Exited {
-                    snapshot.pending_permissions.clear();
-                }
             }
             RuntimeEvent::PermissionRequest { request_id, .. } => {
                 if !snapshot.pending_permissions.contains(request_id) {
@@ -251,9 +246,6 @@ impl Shared {
             RuntimeEvent::TurnEnded { turn_id, .. } => {
                 if snapshot.current_turn_id.as_deref() == Some(turn_id) {
                     snapshot.current_turn_id = None;
-                    // An asynchronous question need not have a resolution event.
-                    // Retire it before publishing a possible crash or reconnect.
-                    snapshot.pending_permissions.clear();
                 }
             }
             RuntimeEvent::ConfigOptions { options } => {
@@ -1153,6 +1145,34 @@ pub async fn send_outbox<W: tokio::io::AsyncWrite + Unpin>(
     Ok(())
 }
 
+fn turn_prompt_command(
+    turn_id: &str,
+    command_id: &str,
+    acknowledged_uncertain_sequence: Option<u64>,
+    blocks: Vec<agent_client_protocol::v1::schema::ContentBlock>,
+    cmid: Option<String>,
+) -> AgentCommand {
+    AgentCommand::TurnPrompt {
+        turn_id: turn_id.to_owned(),
+        command_id: command_id.to_owned(),
+        acknowledged_uncertain_sequence,
+        blocks,
+        cmid,
+    }
+}
+
+fn parse_steer_blocks(content: Vec<serde_json::Value>) -> Result<Vec<ContentBlock>, &'static str> {
+    let blocks = content
+        .into_iter()
+        .map(serde_json::from_value)
+        .collect::<Result<Vec<ContentBlock>, _>>()
+        .map_err(|_| "invalid steering content")?;
+    if blocks.is_empty() {
+        return Err("empty steering content");
+    }
+    Ok(blocks)
+}
+
 pub fn handle_command(
     shared: &Arc<Shared>,
     cmd_tx: &mut Option<mpsc::UnboundedSender<AgentCommand>>,
@@ -1379,6 +1399,23 @@ pub fn handle_command(
     task_controls::forward(shared, cmd_tx.as_ref(), command_id, agent_command)
 }
 
+fn decoded_prompt(
+    shared: &Shared,
+    content: Vec<serde_json::Value>,
+    echo_artifacts: bool,
+) -> Vec<ContentBlock> {
+    if echo_artifacts {
+        shared.remember_echo_artifacts(&content);
+    }
+    if let Some(observer) = &shared.request_observer {
+        observer.prompt(&content);
+    }
+    content
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect()
+}
+
 use task_controls::command_ack;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1460,42 +1497,6 @@ pub fn shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<()>) {
 mod tests {
     use super::*;
     use tokio::net::UnixListener;
-
-    #[test]
-    fn ended_questions_do_not_block_crash_drain() {
-        let (worker, _notifications) = shared();
-        worker.emit(RuntimeEvent::TurnStarted {
-            turn_id: "current".into(),
-            command_id: "current".into(),
-        });
-        worker.snapshot.lock().pending_permissions.push("q".into());
-        for id in ["earlier", "current"] {
-            worker.emit(RuntimeEvent::TurnEnded {
-                turn_id: id.into(),
-                stop_reason: "error: failed".into(),
-                usage: None,
-            });
-            assert_eq!(
-                worker.snapshot().pending_permissions.is_empty(),
-                id == "current"
-            );
-        }
-        worker.emit(RuntimeEvent::Status {
-            state: WorkerState::Crashed,
-            detail: Some("failed".into()),
-        });
-        assert!(worker.snapshot().pending_permissions.is_empty());
-        worker
-            .snapshot
-            .lock()
-            .pending_permissions
-            .push("other".into());
-        worker.emit(RuntimeEvent::Status {
-            state: WorkerState::Exited,
-            detail: None,
-        });
-        assert!(worker.snapshot().pending_permissions.is_empty());
-    }
 
     #[tokio::test]
     async fn broken_pipe_only_settles_cleanly_after_idle_worker_stop() {

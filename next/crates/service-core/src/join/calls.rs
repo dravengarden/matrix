@@ -1,0 +1,1074 @@
+//! Native call receipts for the gateway and authenticated review requests.
+use super::*;
+pub mod images;
+pub mod managed;
+pub mod selection;
+
+enum Plan {
+    Native(Option<Box<selection::Plan>>),
+    Managed(Box<managed::Start>, String),
+}
+use rusqlite::{OptionalExtension, Transaction};
+use sha2::{Digest, Sha256};
+
+#[derive(Debug)]
+pub struct PresetDenied;
+impl std::fmt::Display for PresetDenied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("task preset outside owner settings")
+    }
+}
+impl std::error::Error for PresetDenied {}
+
+/// Only a policy refusal inside the admission transaction produces this
+/// error. The caller rechecks the receipt before propagating it.
+#[derive(Debug)]
+pub struct ToolLimit(pub &'static str);
+
+impl std::fmt::Display for ToolLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for ToolLimit {}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limits {
+    pub open: u32,
+    pub children: u32,
+    pub hourly: u32,
+    pub total_hourly: u32,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            open: 3,
+            children: u32::MAX,
+            hourly: u32::MAX,
+            total_hourly: u32::MAX,
+        }
+    }
+}
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(include_str!("calls.sql"))?;
+    selection::install(tx)?;
+    Ok(())
+}
+
+fn digest(input: impl Serialize) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&input)?)))
+}
+fn call_id(caller: &str, op: &str) -> Result<String> {
+    Ok(format!("c-{}", digest((caller, op))?))
+}
+
+// Never take the authority lock inside a ledger transaction. Fence the
+// admission snapshot against intervening authority and login writes.
+#[derive(Clone, PartialEq)]
+pub(super) struct Fence(String, Option<Vec<u8>>, Option<(u64, String)>);
+impl Fence {
+    /// `scope` is the name under which the account is kept.
+    pub(super) fn read(tx: &Transaction<'_>, scope: &str) -> Result<Self> {
+        let state = tx
+            .query_row("SELECT state FROM snapshots WHERE scope=?", [scope], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let login = if tx.table_exists(None, "native_logins")? {
+            tx.query_row("SELECT generation,state FROM native_logins WHERE scope IN (?1,'one:'||?1) ORDER BY generation DESC LIMIT 1",[scope],|r|Ok((r.get(0)?,r.get(1)?))).optional()?
+        } else {
+            None
+        };
+        Ok(Self(scope.into(), state, login))
+    }
+    pub(super) fn holds(&self, tx: &Transaction<'_>) -> Result<bool> {
+        Ok(*self == Self::read(tx, &self.0)?)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Record {
+    image: Option<images::Pin>,
+    review: Option<route_review::Selection>,
+    policy: call_presets::Policy,
+    requested_preset: Option<String>,
+    pub(super) preset: Option<call_presets::Preset>,
+    defaults: Option<(String, String, String)>,
+    caller: String,
+    operation: String,
+    input_digest: String,
+    purpose: String,
+    text_digest: String,
+    title: Option<String>,
+    limits: Limits,
+    fence: Option<Fence>,
+    authority: Authority,
+    cancel: Option<String>,
+    selected: Option<selection::Plan>,
+    mode: Option<&'static str>,
+}
+#[derive(Clone)]
+enum Authority {
+    Agent { hosted: bool, fence: Fence },
+    PersonStop(Principal),
+}
+
+impl Authority {
+    fn check(&self, tx: &Transaction<'_>, parent: &str) -> Result<()> {
+        ensure!(self.current(tx, parent)?, "caller changed");
+        Ok(())
+    }
+
+    // False means only that the account snapshot moved during admission.
+    fn current(&self, tx: &Transaction<'_>, parent: &str) -> Result<bool> {
+        match self {
+            Self::Agent { hosted, fence } => {
+                if !fence.holds(tx)? {
+                    return Ok(false);
+                }
+                live(tx, parent, *hosted)?;
+                Ok(true)
+            }
+            Self::PersonStop(person) => {
+                let reg = Joined::registration_in(tx, parent)?.context("unknown parent")?;
+                ensure!(person.signed_in() && reg.owner == *person, "not the owner");
+                Ok(true)
+            }
+        }
+    }
+}
+
+impl Record {
+    // Only a validated managed call owns this record. Long text and literal
+    // digest-shaped text use the native prompt sidecar, never upload rights.
+    pub(super) fn long_text(&self, request: &Request) -> Option<uploads::More> {
+        self.mode?;
+        let text = match request {
+            Request::Create(q) => q.first.as_ref()?,
+            Request::Prompt(q) if q.content.is_none() => &q.text,
+            _ => return None,
+        };
+        (text.chars().count() > 8192 || uploads::reference(text)).then(|| uploads::More {
+            text: text.clone(),
+            content: None,
+        })
+    }
+
+    pub(super) fn save(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &str,
+        child: &str,
+        now: u64,
+        create: bool,
+    ) -> Result<()> {
+        let caller = &self.caller;
+        self.authority.check(tx, caller)?;
+        let l = self.limits;
+        ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=?1 AND (operation=?2 OR cancel_operation=?2))",(caller,&self.operation), |r|r.get::<_,bool>(0))?,"operation conflict");
+        if let Some(id) = &self.cancel {
+            // A hold can publish a notice while the original turn still runs.
+            // The child actor separately verifies the stored prompt against its current turn.
+            let person = matches!(&self.authority, Authority::PersonStop(_));
+            ensure!(
+                tx.execute(
+                    "UPDATE agent_calls SET cancel_operation=?,cancel_digest=?
+                 WHERE caller=? AND call=? AND child=? AND cancel_operation IS NULL
+                 AND (state='open' OR (? AND state IN ('needs_person','unclear')))",
+                    (
+                        &self.operation,
+                        &self.input_digest,
+                        caller,
+                        id,
+                        child,
+                        person
+                    )
+                )? == 1,
+                "call is not running"
+            );
+            return Ok(());
+        }
+        ensure!(
+            self.defaults.is_some() || !session_tools::restricted(tx, caller)?,
+            ToolLimit("session tools require owner defaults")
+        );
+        if let Some(r) = &self.review {
+            r.check(tx)?;
+        }
+        if let Some((owner, provider, target)) = &self.defaults {
+            agent_defaults::admit(tx, owner, provider, caller, target, l.open.min(3))?;
+            if create {
+                ensure!(
+                    self.preset
+                        == self.policy.requested(
+                            tx,
+                            caller,
+                            owner,
+                            provider,
+                            target,
+                            self.requested_preset.as_deref()
+                        )?,
+                    PresetDenied
+                );
+            }
+        }
+        ensure!(
+            self.fence.as_ref().context("no account")?.holds(tx)?,
+            "account changed"
+        );
+        ensure!(
+            !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE child=?)",
+                [caller],
+                |r| r.get::<_, bool>(0)
+            )?,
+            "children cannot call"
+        );
+        if self.purpose == "review" {
+            same_repository(tx, caller, child)?;
+        }
+        let count = |sql: &str| tx.query_row(sql, [caller], |r| r.get::<_, u32>(0));
+        ensure!(
+            count("SELECT count(*) FROM agent_calls WHERE caller=? AND state='open'")?
+                < l.open.min(3),
+            ToolLimit("open call limit")
+        );
+        // "children" stays readable in old configurations, but settled
+        // children never consume a lifetime allowance.
+        if !create {
+            let last:String=tx.query_row("SELECT state FROM agent_calls WHERE caller=? AND child=? AND account=? ORDER BY rowid DESC LIMIT 1",(caller,child,scope),|r|r.get(0))?;
+            ensure!(
+                matches!(last.as_str(), "finished" | "failed" | "stopped"),
+                "child not settled"
+            );
+        }
+        let after = i64::try_from(now)? - 3_600_000;
+        ensure!(
+            l.hourly == u32::MAX
+                || tx.query_row(
+                    "SELECT count(*) FROM agent_calls WHERE caller=? AND created_ms>?",
+                    (caller, after),
+                    |r| r.get::<_, u32>(0)
+                )? < l.hourly,
+            ToolLimit("hourly call limit")
+        );
+        ensure!(
+            l.total_hourly == u32::MAX
+                || tx.query_row(
+                    "SELECT count(*) FROM agent_calls WHERE created_ms>?",
+                    [after],
+                    |r| r.get::<_, u32>(0)
+                )? < l.total_hourly,
+            ToolLimit("service call limit")
+        );
+        ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_calls WHERE account=? AND text_digest=? AND state='open')",(scope,&self.text_digest),|r|r.get::<_,bool>(0))?,"same request still open");
+        let id = call_id(caller, &self.operation)?;
+        tx.execute("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?1,?8,?9)",
+            (&id,caller,&self.operation,&self.input_digest,&self.purpose,scope,child,&self.text_digest,now))?;
+        if let Some(pin) = &self.image {
+            ensure!(create, "image continuation unavailable");
+            images::save(tx, pin, scope, caller, child, &id)?;
+        } else if !create {
+            ensure!(
+                !image_child(tx, child)?,
+                "image child cannot change profiles"
+            );
+        }
+        if create {
+            tx.execute(
+                "INSERT INTO agent_call_models(session,preset) VALUES(?,?)",
+                (child, self.preset.map(|p| p.id)),
+            )?;
+            options::launch_options(tx, child)?;
+        }
+        if let Some(mode) = self.mode {
+            tx.execute("INSERT INTO service_modes(session,name,desired,revision) VALUES(?,'mode',?,1)
+                ON CONFLICT(session,name) DO UPDATE SET desired=excluded.desired, revision=revision+1
+                WHERE desired<>excluded.desired",(child,json!(mode).to_string()))?;
+        }
+        if let Some(plan) = &self.selected {
+            plan.save(tx, caller, child, &id)?;
+        }
+        if let Some(title) = &self.title {
+            tx.execute(
+                "UPDATE service_activity SET title=? WHERE session=?",
+                (title, child),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+struct Row {
+    position: u64,
+    id: String,
+    digest: String,
+    child: String,
+    prompt: String,
+    purpose: String,
+    state: String,
+    account: String,
+}
+impl Row {
+    fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            position: r.get(0)?,
+            id: r.get(2)?,
+            digest: r.get(3)?,
+            child: r.get(4)?,
+            prompt: r.get(5)?,
+            purpose: r.get(6)?,
+            state: r.get(7)?,
+            account: r.get(8)?,
+        })
+    }
+    fn view(&self, service: &Joined) -> Result<Value> {
+        let mut approval = false;
+        if self.state == "open" {
+            let reg = service.registration(&self.child)?;
+            let target = service.reader(&reg);
+            if let Some(id) = self.attempt(service)?
+                && let Some(turn) = service.db.read(&key(&self.child), None)?
+            {
+                let state: Value = serde_json::from_str(&turn.proposal.state)?;
+                for q in state["decisions"].as_array().into_iter().flatten() {
+                    if target.open_question(&self.child, &id, q)? {
+                        approval = true;
+                        break;
+                    }
+                }
+            }
+        }
+        let value = json!({"call":self.id,"child":self.child,"purpose":self.purpose,"state":self.state,"approval_waiting":approval});
+        serde_json::from_value::<Call>(value.clone())?;
+        Ok(value)
+    }
+
+    fn attempt(&self, s: &Joined) -> Result<Option<String>> {
+        s.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT attempt FROM service_ops WHERE session=? AND id=?",
+                (&self.child, command(&self.prompt)),
+                |r| r.get(0),
+            )?)
+        })
+    }
+}
+const SELECT: &str = "SELECT rowid,caller,call,input_digest,child,prompt,purpose,state,account FROM agent_calls WHERE caller=? ";
+fn lookup(s: &Joined, parent: &str, id: &str) -> Result<Option<Row>> {
+    s.db.read_with(|tx| {
+        Ok(tx
+            .query_row(&format!("{SELECT}AND call=?"), (parent, id), Row::read)
+            .optional()?)
+    })
+}
+// Purpose is immutable. A continuation names the call, never its purpose.
+pub fn purpose(root: &Joined, caller: &Caller, id: &str) -> Result<CallPurpose> {
+    let Caller::AgentSession { session } = caller else {
+        bail!("session required")
+    };
+    match lookup(root, session, id)?
+        .context("unknown call")?
+        .purpose
+        .as_str()
+    {
+        "review" => Ok(CallPurpose::Review),
+        "task" => Ok(CallPurpose::Task),
+        _ => bail!("unknown purpose"),
+    }
+}
+
+fn list(s: &Joined, parent: &str, after: u64) -> Result<Value> {
+    let mut rows = s.db.read_with(|tx| {
+        let mut q = tx.prepare(&format!("{SELECT}AND rowid>? ORDER BY rowid LIMIT 33"))?;
+        Ok(q.query_map((parent, after), Row::read)?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    })?;
+    let next = if rows.len() > 32 {
+        rows.truncate(32);
+        rows[31].position
+    } else {
+        0
+    };
+    Ok(json!({"calls":rows.iter().map(|r|r.view(s)).collect::<Result<Vec<_>>>()?,"next":next}))
+}
+fn receipt(s: &Joined, parent: &str, op: &str) -> Result<Option<Row>> {
+    s.db.read_with(|tx| {
+        Ok(tx
+            .query_row(
+                "SELECT rowid,caller,call,
+            CASE WHEN cancel_operation=?2 THEN cancel_digest ELSE input_digest END,
+            child,prompt,purpose,state,account FROM agent_calls
+            WHERE caller=?1 AND (operation=?2 OR cancel_operation=?2)",
+                (parent, op),
+                Row::read,
+            )
+            .optional()?)
+    })
+}
+pub(super) fn describe(tx: &Transaction<'_>, row: &mut Summary) -> Result<()> {
+    let count: u64 = tx.query_row(
+        "SELECT count(*) FROM agent_calls WHERE caller=? AND state='open'",
+        [&row.session],
+        |r| r.get(0),
+    )?;
+    if count > 0 {
+        row.calls_open = Some(count);
+    }
+    if let Some((parent,id,purpose,state,notice))=tx.query_row("SELECT caller,call,purpose,state,notice FROM agent_calls WHERE child=? ORDER BY rowid DESC LIMIT 1",[&row.session],|r|Ok((r.get(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?))).optional()?{
+        let selection=selection::read(tx,&id)?;
+        row.parent=Some(parent);
+        let mut call:CallView=serde_json::from_value(json!({"id":id,"purpose":purpose,"state":state,"notice":notice}))?;
+        call.selection=selection;
+        if call.purpose == CallPurpose::Review {
+            call.preset = tx.query_row("SELECT preset FROM agent_call_models WHERE session=?", [&row.session], |r| r.get::<_,Option<String>>(0)).optional()?.flatten();
+        }
+        row.call=Some(call);
+    }
+    Ok(())
+}
+
+fn route<'a>(root: &'a Joined, reg: &Registration) -> Result<&'a Joined> {
+    if !root.directory_root && root.members.is_empty() {
+        return Ok(root);
+    }
+    root.member(reg).context("unavailable account")
+}
+
+pub(super) fn live(tx: &Transaction<'_>, parent: &str, hosted: bool) -> Result<()> {
+    if hosted {
+        let v = machine::view(tx, parent)?.context("worker unavailable")?;
+        ensure!(
+            v.binding.worker.is_some()
+                && !v.exited
+                && !v.held
+                && !v.crashed
+                && !v.worker_fault
+                && !v.unreachable
+                && !v.uncertain_effect,
+            "worker unavailable"
+        );
+        ensure!(
+            !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
+                (parent, v.binding.epoch),
+                |r| r.get::<_, bool>(0)
+            )?,
+            "ending worker"
+        );
+    }
+    ensure!(!manage::resting(tx,parent)? && !tx.query_row("SELECT EXISTS(SELECT 1 FROM deliveries WHERE recipient=? AND parked AND consumed IS NULL)",[key(parent)],|r|r.get::<_,bool>(0))?,"session held");
+    Ok(())
+}
+
+fn allowed(s: &Joined, session: &str) -> Result<()> {
+    ensure!(
+        s.execution.is_none() && matches!((s.gate)(session), StartGate::Open),
+        "account unavailable"
+    );
+    Ok(())
+}
+
+pub async fn invoke(
+    root: &Joined,
+    caller: Caller,
+    action: &str,
+    args: Value,
+    operation: Option<String>,
+    limits: Limits,
+) -> Result<Value> {
+    invoke_with(root, caller, action, args, operation, limits, None).await
+}
+
+async fn invoke_with(
+    root: &Joined,
+    caller: Caller,
+    action: &str,
+    args: Value,
+    operation: Option<String>,
+    limits: Limits,
+    selected: Option<selection::Plan>,
+) -> Result<Value> {
+    let Caller::AgentSession { session: parent } = caller else {
+        bail!("session required")
+    };
+    invoke_as(
+        root,
+        (Principal::Agent(parent.clone()), parent),
+        action,
+        args,
+        operation,
+        limits,
+        Plan::Native(selected.map(Box::new)),
+    )
+    .await
+}
+
+/// The person's right to stop this call survives sleep or exit of its parent.
+/// Keep the same receipt and exact child prompt as an agent cancellation.
+pub(crate) async fn person_stop(
+    root: &Joined,
+    who: Caller,
+    q: PersonStop,
+    limits: Limits,
+) -> Result<Value> {
+    let Caller::Person { subject } = who else {
+        bail!("person required")
+    };
+    invoke_as(
+        root,
+        (Principal::Person(subject), q.session),
+        "calls.cancel",
+        json!({"call": q.call}),
+        Some(q.operation),
+        limits,
+        Plan::Native(None),
+    )
+    .await
+}
+
+async fn invoke_as(
+    root: &Joined,
+    (by, parent): (Principal, String),
+    action: &str,
+    args: Value,
+    operation: Option<String>,
+    limits: Limits,
+    plan: Plan,
+) -> Result<Value> {
+    ensure!(
+        parent.starts_with("n-") && crate::id("session", &parent).is_ok(),
+        "session unavailable"
+    );
+    // Both inspect and wait poll calls.get. A sibling can advance the same
+    // account between transactions. Reauthorize the read from scratch, bounded
+    // even under continuous changes. Never repeat an operation or a denial.
+    let mut retries = if action == "calls.get" { 2 } else { 0 };
+    let (reg, authority) = loop {
+        ensure!(!root.db.needs_review(), "session unavailable");
+        let reg = root.registration(&parent)?;
+        ensure!(reg.owner.signed_in(), "children cannot call");
+        // Only the live agent speaks through the source account. A person
+        // stops the recorded child even if the parent has no live placement.
+        let authority = match &by {
+            Principal::Agent(session) if session == &parent => {
+                let source = route(root, &reg)?;
+                source.check_provider(&reg)?;
+                let fence = root
+                    .db
+                    .read_with(|tx| Fence::read(tx, &source.account_scope()))?;
+                allowed(source, &parent)?;
+                Authority::Agent {
+                    hosted: source.recovered.is_some(),
+                    fence,
+                }
+            }
+            Principal::Person(_) if action == "calls.cancel" => Authority::PersonStop(by.clone()),
+            _ => bail!("invalid call authority"),
+        };
+        if root.db.read_with(|tx| authority.current(tx, &parent))? {
+            break (reg, authority);
+        }
+        ensure!(retries > 0, "caller changed");
+        retries -= 1;
+    };
+    let get = |id: &str| lookup(root, &parent, id)?.context("unknown call");
+    match action {
+        "managed.list" => {
+            return managed::page(
+                root,
+                &parent,
+                args["before"].as_str(),
+                args["limit"]
+                    .as_u64()
+                    .filter(|n| (1..=100).contains(n))
+                    .context("invalid limit")? as usize,
+            );
+        }
+        "managed.capabilities" => return managed::capabilities(root, &parent, &reg, limits),
+        "managed.result" => {
+            return managed::answer(
+                root,
+                &get(args["call_id"].as_str().context("missing call")?)?,
+                args["offset"].as_u64().context("missing offset")?,
+            );
+        }
+        "calls.list" => {
+            return list(
+                root,
+                &parent,
+                serde_json::from_value::<CallList>(args)?.after.unwrap_or(0),
+            );
+        }
+        "receipts.get" => {
+            let query: CallReceipt = serde_json::from_value(args)?;
+            return receipt(root, &parent, &query.operation)?
+                .map_or(Ok(Value::Null), |r| r.view(root));
+        }
+        "calls.get" => return get(&serde_json::from_value::<CallGet>(args)?.call)?.view(root),
+        "calls.result" => {
+            let query: CallResult = serde_json::from_value(args)?;
+            let row = get(&query.call)?;
+            let id = row.attempt(root)?.context("result not available")?;
+            return Ok(json!(
+                result(root, &row, &id, &query)?.context("result not available")?
+            ));
+        }
+        _ => {}
+    }
+    let op = operation.context("operation required")?;
+    ensure!(crate::id("operation", &op).is_ok(), "invalid operation");
+    let id = call_id(&parent, &op)?;
+    let (selected, managed, input_digest) = match plan {
+        Plan::Native(Some(p)) => {
+            let hash = p.digest.clone();
+            (Some(*p), None, hash)
+        }
+        Plan::Native(None) => (None, None, digest((action, &args))?),
+        Plan::Managed(q, hash) => (None, Some(q), hash),
+    };
+    if let Some(row) = receipt(root, &parent, &op)? {
+        ensure!(row.digest == input_digest, "operation conflict");
+        return row.view(root);
+    }
+    let mut requested_preset = None;
+    let mut review = None;
+    let (request, account, title, purpose, text, cancel) = match action {
+        "calls.cancel" => {
+            let row = get(&serde_json::from_value::<CallCancel>(args)?.call)?;
+            let req: Request = serde_json::from_value(
+                json!({"tag":"stop","operation":id.clone(),"session":row.child,"prompt":row.prompt}),
+            )?;
+            (
+                req,
+                Some(row.account),
+                None,
+                row.purpose,
+                String::new(),
+                Some(row.id),
+            )
+        }
+        "calls.start" => {
+            let mut q: CallStart = match &managed {
+                Some(input) => input.request(root, &parent, &reg.provider)?,
+                None => serde_json::from_value(args)?,
+            };
+            if q.purpose == CallPurpose::Task && q.preset.is_some() {
+                ensure!(
+                    root.settings_agents
+                        && root.session_tiers
+                        && !root.person_only_account(&q.provider),
+                    PresetDenied
+                );
+                requested_preset = q.preset.take();
+            }
+            review = route_review::select(root, &reg, &mut q)?;
+            if review.is_some() {
+                requested_preset = q.preset.take();
+            }
+            let (purpose, mut text) = if managed.is_some() && q.purpose == CallPurpose::Review {
+                ensure!(reg.project().is_some(), "review requires a project");
+                ("review", q.text.clone())
+            } else {
+                instruction(&q, reg.project())?
+            };
+            if let Some(plan) = &selected {
+                text = plan.prompt(&q.text)?;
+            }
+            let child = format!("n-{id}");
+            let project = q.project.or_else(|| reg.project().map(str::to_owned));
+            ensure!(
+                !root.directory_root || project.is_some(),
+                "project required"
+            );
+            // An automatic review cannot name an account. For the caller's own
+            // project only, resolve its provider locally, including offline and
+            // held accounts in the count. Never choose between two local logins.
+            if q.account.is_none()
+                && let Some(name) = project.as_deref()
+                && reg.project() == Some(name)
+                && root.member(&reg).is_some_and(|s| s.has_project(name))
+            {
+                let mut local = root
+                    .members
+                    .values()
+                    .filter(|(p, s)| p == &q.provider && s.has_project(name));
+                if let Some((_, service)) = local.next() {
+                    ensure!(local.next().is_none(), "ambiguous account");
+                    q.account = Some(service.scope.clone());
+                }
+            }
+            let req = Request::Create(Create {
+                title: None,
+                sources: None,
+                agent: None,
+                tag: CreateTag::Create,
+                operation: id.clone(),
+                session: child,
+                project,
+                provider: q.provider,
+                model: None,
+                effort: None,
+                mode: None,
+                first: Some(text.clone()),
+            });
+            (
+                req,
+                q.account,
+                Some(q.title),
+                purpose.to_owned(),
+                text,
+                None,
+            )
+        }
+        "calls.continue" => {
+            let mut q: CallContinue = match &managed {
+                Some(input) => Row::continuation(root, &parent, input)?,
+                None => serde_json::from_value(args)?,
+            };
+            let row = get(&q.call)?;
+            ensure!(
+                row.digest.contains(':') == managed.is_some(),
+                "different call contract"
+            );
+            if managed.is_none() && row.purpose == "review" {
+                ensure!(
+                    root.db
+                        .read_with(|tx| Ok(selection::read(tx, &row.id)?.is_none()))?,
+                    "selection needs a fresh task"
+                );
+                let original = root.registration(&row.child)?;
+                let input = root.message(&row.child, &command(&original.creation))?;
+                let first = input["first"]["text"].as_str().context("missing review")?;
+                let (header, _) = first
+                    .split_once("\nNotes:\n")
+                    .context("missing review range")?;
+                ensure!(!q.text.trim().is_empty(), "empty review notes");
+                q.text = format!("{header}\nNotes:\n{}", q.text);
+            }
+            let req = Request::Prompt(Prompt {
+                wrap: None,
+                held: None,
+                pause_mark: None,
+                own_holds: None,
+                content: None,
+                tag: PromptTag::Prompt,
+                operation: id.clone(),
+                session: row.child,
+                text: q.text.clone(),
+                after_stop: None,
+                front: None,
+                draft: None,
+            });
+            (req, Some(row.account), None, row.purpose, q.text, None)
+        }
+        _ => bail!("unsupported call action"),
+    };
+    ensure!(request.validate().is_ok(), "invalid call");
+    let child = request.key().context("missing child")?.1;
+    let policy = call_presets::Policy {
+        review: review.as_ref().map(|r| r.fallback),
+        tiers: root.session_tiers,
+        options: root.session_options,
+    };
+    let preset = if let Request::Create(c) = &request {
+        let Principal::Person(owner) = &reg.owner else {
+            bail!("person required")
+        };
+        root.db.read_with(|tx| {
+            policy.requested(
+                tx,
+                &parent,
+                owner,
+                &reg.provider,
+                &c.provider,
+                requested_preset.as_deref(),
+            )
+        })?
+    } else {
+        None
+    };
+    let target = account
+        .as_ref()
+        .map_or_else(|| root.clone(), |scope| root.selected(scope))
+        .select_account(&request)?;
+    ensure!(account.is_none_or(|a| a == target.scope), "wrong account");
+    let fence = if cancel.is_none() {
+        Some(
+            root.db
+                .read_with(|tx| Fence::read(tx, &target.account_scope()))?,
+        )
+    } else {
+        None
+    };
+    if matches!(authority, Authority::Agent { .. }) {
+        allowed(&target, child)?;
+        allowed(route(root, &reg)?, &parent)?;
+    }
+    let mode = if managed.is_some() {
+        let provider = match &request {
+            Request::Create(q) => q.provider.clone(),
+            _ => root.registration(child)?.provider,
+        };
+        Some(match provider.as_str() {
+            "codex" => "read-only",
+            "antigravity" => "plan",
+            _ => bail!("provider refused"),
+        })
+    } else {
+        None
+    };
+    let record = Record {
+        image: managed.as_ref().and_then(|q| q.image.clone()),
+        mode,
+        policy,
+        requested_preset,
+        review,
+        preset,
+        defaults: if cancel.is_none() {
+            let Principal::Person(owner) = &reg.owner else {
+                bail!("person required")
+            };
+            let provider = match &request {
+                Request::Create(c) => c.provider.clone(),
+                _ => root.registration(child)?.provider,
+            };
+            Some((owner.clone(), reg.provider.clone(), provider))
+        } else {
+            None
+        },
+        selected,
+        authority,
+        cancel,
+        caller: parent.clone(),
+        operation: op.clone(),
+        input_digest: input_digest.clone(),
+        purpose,
+        title,
+        text_digest: digest(&text)?,
+        limits,
+        fence,
+    };
+    let _guard = target
+        .entering(&by, &request)
+        .map_err(|_| anyhow::anyhow!("operation in progress"))?;
+    let result = target
+        .accept_with(by, &request, Some(record), None, None)
+        .await;
+    if let Some(row) = receipt(root, &parent, &op)? {
+        ensure!(row.digest == input_digest, "operation conflict");
+        return row.view(root);
+    }
+    result?;
+    bail!("call receipt unavailable")
+}
+
+pub(crate) fn full_range(base: &str, commit: &str) -> bool {
+    matches!(base.len(), 40 | 64)
+        && base.len() == commit.len()
+        && !base.eq_ignore_ascii_case(commit)
+        && [base, commit]
+            .iter()
+            .all(|id| id.bytes().all(|b| b.is_ascii_hexdigit()) && id.bytes().any(|b| b != b'0'))
+}
+
+fn instruction(q: &CallStart, project: Option<&str>) -> Result<(&'static str, String)> {
+    if q.purpose == CallPurpose::Task {
+        ensure!(
+            q.commit.is_none() && q.base.is_none(),
+            "unexpected review range"
+        );
+        return Ok(("task", q.text.clone()));
+    }
+    let project = project.context("review requires a project")?;
+    ensure!(
+        q.project.as_deref().unwrap_or(project) == project,
+        "review requires the same project"
+    );
+    let base = q.base.as_deref().context("missing base")?;
+    let commit = q.commit.as_deref().context("missing commit")?;
+    ensure!(full_range(base, commit), "expected full commit IDs");
+    ensure!(!q.text.trim().is_empty(), "empty review notes");
+    Ok((
+        "review",
+        format!(
+            "{}Range: {base}..{commit}\nNotes:\n{}",
+            include_str!("review.txt"),
+            q.text
+        ),
+    ))
+}
+
+fn same_repository(tx: &Transaction<'_>, parent: &str, child: &str) -> Result<()> {
+    ensure!(
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_projects p JOIN service_projects c
+        ON c.machine=p.machine AND c.root=p.root WHERE p.session=? AND c.session=?)",
+            (parent, child),
+            |r| r.get::<_, bool>(0)
+        )?,
+        "review requires the same Machine and repository"
+    );
+    Ok(())
+}
+
+/// The largest `chars` a reader may ask for. One page can hold less, then
+/// `next` says where to go on.
+pub(crate) const MOST_CHARS: u64 = 12000;
+
+fn result(s: &Joined, row: &Row, attempt: &str, query: &CallResult) -> Result<Option<CallText>> {
+    let chars = query.chars.unwrap_or(reply::PAGE);
+    ensure!((1..=MOST_CHARS).contains(&chars), "invalid chars");
+    let answer = s.final_answer(&row.child, attempt, query.offset.unwrap_or(0), chars)?;
+    if answer.is_none() && row.state == "open" {
+        return Ok(None);
+    }
+    // A stopped or failed turn may have said something too, and an ended one
+    // nothing. The state tells them from a whole answer.
+    let (text, next, earlier) = answer.map_or_else(
+        || (String::new(), 0, 0),
+        |answer| (answer.text, answer.next, answer.earlier),
+    );
+    Ok(Some(CallText {
+        text,
+        next: Some(next),
+        state: Some(serde_json::from_value(json!(row.state))?),
+        earlier: Some(earlier),
+    }))
+}
+
+// A person can still read the result after the source worker has exited.
+// Scope by parent and by the exact attempt, even after a continuation.
+pub(crate) fn reviews(root: &Joined, query: ReviewRead) -> Result<Value> {
+    let parent = &query.session;
+    if let Some(result) = query.result {
+        let row = lookup(root, parent, &result.call)?.context("missing review")?;
+        ensure!(row.purpose == "review", "wrong purpose");
+        let id = row.attempt(root)?.context("no review attempt")?;
+        return Ok(json!(
+            self::result(root, &row, &id, &result)?.context("no answer")?
+        ));
+    }
+    let mut rows = root.db.read_with(|tx| {
+        let mut q = tx.prepare(&format!(
+            "{SELECT}AND purpose='review' AND rowid<? ORDER BY rowid DESC LIMIT 17"
+        ))?;
+        Ok(
+            q.query_map((parent, query.before.unwrap_or(i64::MAX as u64)), Row::read)?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        )
+    })?;
+    let next = (rows.len() > 16).then(|| rows[15].position);
+    rows.truncate(16);
+    let mut value = json!({"calls":rows.iter().map(|r|r.view(root)).collect::<Result<Vec<_>>>()?});
+    if let Some(n) = next {
+        value["next"] = json!(n);
+    }
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn review() -> CallStart {
+        serde_json::from_value(json!({
+            "provider":"fixture","title":"Check","purpose":"review",
+            "text":"Check ordering","base":"a".repeat(40),"commit":"b".repeat(40)
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn review_requires_full_range_and_same_project() -> Result<()> {
+        let mut q = review();
+        let (_, text) = instruction(&q, Some("example"))?;
+        assert!(text.ends_with("Check ordering"));
+        assert!(text.contains("missing commit"));
+        assert!(text.contains(&format!("{}..{}", "a".repeat(40), "b".repeat(40))));
+        assert!(text.contains("Change nothing") && text.contains("one verdict line"));
+        assert!(instruction(&q, None).is_err());
+        let mut equal = review();
+        equal.commit = Some("A".repeat(40));
+        assert!(instruction(&equal, Some("example")).is_err());
+        q.project = Some("another".into());
+        assert!(instruction(&q, Some("example")).is_err());
+        for bad in [
+            None,
+            Some("abc1234".into()),
+            Some("g".repeat(40)),
+            Some("0".repeat(40)),
+            Some("a".repeat(64)),
+        ] {
+            let mut q = review();
+            q.commit = bad.clone();
+            assert!(instruction(&q, Some("example")).is_err());
+            q = review();
+            q.base = bad;
+            assert!(instruction(&q, Some("example")).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn review_requires_both_pins_in_same_repository() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE service_projects(session TEXT PRIMARY KEY,machine TEXT,root TEXT);
+          INSERT INTO service_projects VALUES('p','one','/source'),('c','two','/source');",
+        )?;
+        assert!(same_repository(&tx, "p", "c").is_err());
+        tx.execute(
+            "UPDATE service_projects SET machine='one',root='/other' WHERE session='c'",
+            [],
+        )?;
+        assert!(same_repository(&tx, "p", "c").is_err());
+        tx.execute(
+            "UPDATE service_projects SET root='/source' WHERE session='c'",
+            [],
+        )?;
+        same_repository(&tx, "p", "c")?;
+        assert!(same_repository(&tx, "p", "absent").is_err());
+        Ok(())
+    }
+}
+
+pub(super) fn image_child(tx: &Transaction<'_>, session: &str) -> Result<bool> {
+    Ok(tx
+        .prepare(
+            "SELECT 1 FROM agent_calls c JOIN agent_image_rounds i USING(call) WHERE c.child=?",
+        )?
+        .exists([session])?)
+}
+
+#[test]
+fn image_rollback_reads_binding_without_allowing_ordinary_launch() -> Result<()> {
+    use machine_wire::execution::LaunchBinding;
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    tx.execute_batch("CREATE TABLE service_sessions(session TEXT PRIMARY KEY); INSERT INTO service_sessions VALUES('parent'),('child');")?;
+    install(&tx)?;
+    let raw = json!({"schema":1,"phase":"managed_child","session_id":"child","parent_session_id":"parent","machine_id":"fixture","workspace_id":"demo","cwd":"/managed/child/workspace","profile":"image_v1"});
+    tx.execute("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms) VALUES('c','parent','op','d','task','one','child','c','text',0)",[])?;
+    tx.execute(
+        "INSERT INTO agent_image_rounds(call,binding,artifacts) VALUES('c',?,?)",
+        (serde_json::to_vec(&raw)?, b"[]".as_slice()),
+    )?;
+    install(&tx)?;
+    let bytes: Vec<u8> = tx.query_row(
+        "SELECT binding FROM agent_image_rounds WHERE call='c'",
+        [],
+        |r| r.get(0),
+    )?;
+    let LaunchBinding::Image(b) = serde_json::from_slice(&bytes)? else {
+        bail!("wrong binding")
+    };
+    assert!(b.accepts("child", "fixture", "/managed/child/workspace"));
+    assert!(!b.accepts("parent", "fixture", "/managed/child/workspace"));
+    assert!(image_child(&tx, "child")?);
+    assert!(!image_child(&tx, "parent")?);
+    Ok(())
+}

@@ -1,0 +1,696 @@
+//! Preferences survive workers. Only the current worker's configuration
+//! proves what a prompt will use. A command ACK means queued.
+use super::*;
+use machine_link::View;
+use rusqlite::{OptionalExtension, Transaction};
+use serde_json::Map;
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS service_options(
+ session TEXT NOT NULL, name TEXT NOT NULL, initial TEXT, desired TEXT NOT NULL,
+ revision INTEGER NOT NULL, sent TEXT, sent_revision INTEGER, after_seq INTEGER, PRIMARY KEY(session,name)
+ ) STRICT;
+ -- The changes a worker still has before it, in the order they were sent.
+ -- repeated: a report of this value can still come from before the change.
+ -- again: sent more than once, so a failure does not say which one it was.
+ CREATE TABLE IF NOT EXISTS service_changes(
+ id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, name TEXT NOT NULL,
+ value TEXT NOT NULL, after_seq INTEGER NOT NULL, repeated INTEGER NOT NULL,
+ again INTEGER NOT NULL DEFAULT 0
+ ) STRICT;
+ CREATE INDEX IF NOT EXISTS service_change_order ON service_changes(session,name,id);",
+    )?;
+    Ok(())
+}
+
+pub(super) fn create(
+    tx: &Transaction<'_>,
+    session: &str,
+    initial: &Map<String, Value>,
+) -> Result<()> {
+    for (name, value) in initial {
+        tx.execute(
+            &format!(
+                "INSERT INTO {}(session,name,initial,desired,revision)
+             VALUES(?1,?2,?3,?3,1)",
+                table(name)
+            ),
+            (session, name, value.to_string()),
+        )?;
+    }
+    Ok(())
+}
+
+fn table(name: &str) -> &'static str {
+    if name == modes::OPTION {
+        "service_modes"
+    } else {
+        "service_options"
+    }
+}
+
+pub(super) fn valid(value: &Value) -> bool {
+    value.is_boolean()
+        || value.as_str().is_some_and(|s| {
+            !s.trim().is_empty() && s.len() <= 256 && !s.contains(char::is_control)
+        })
+}
+
+// Both tables have the same columns.
+const ALL: &str = "(SELECT * FROM service_modes UNION ALL SELECT * FROM service_options)";
+
+pub(super) fn stored(name: &str, text: &str) -> Result<Value> {
+    let value: Value = serde_json::from_str(text)?;
+
+    ensure!(
+        matches!(
+            name,
+            modes::OPTION | "model" | "reasoning_effort" | "thought_level"
+        ) && valid(&value),
+        "invalid stored option"
+    );
+    Ok(value)
+}
+
+fn desired(
+    tx: &Transaction<'_>,
+    session: &str,
+    initial: bool,
+    from: &str,
+) -> Result<Map<String, Value>> {
+    let mut stmt = tx.prepare(&format!(
+        "SELECT name,CASE WHEN ?2 THEN initial ELSE desired END
+         FROM {from} WHERE session=?1"
+    ))?;
+    let mut rows = stmt.query((session, initial))?;
+    let mut out = Map::new();
+    while let Some(row) = rows.next()? {
+        if let Some(text) = row.get::<_, Option<String>>(1)? {
+            let name: String = row.get(0)?;
+            let value = stored(&name, &text)?;
+            out.insert(name, value);
+        }
+    }
+    Ok(out)
+}
+
+// Check both the receipt and the actual launch map in the same snapshot.
+// Children admitted before model checks have no row. Keep the exact saved
+// options for them even if their rules omit or disagree with the model.
+pub(super) fn launch_options(tx: &Transaction<'_>, s: &str) -> Result<Map<String, Value>> {
+    let options = desired(tx, s, false, "service_options")?;
+    let contract: Option<Option<String>> = tx
+        .query_row(
+            "SELECT preset FROM agent_call_models WHERE session=?",
+            [s],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(admitted) = contract {
+        let reg = Joined::registration_in(tx, s)?.context("missing child")?;
+        let pin = call_presets::read(tx, s, &reg.provider)?;
+        ensure!(
+            admitted.as_deref() == pin.map(|p| p.id),
+            calls::PresetDenied
+        );
+        let initial = desired(tx, s, true, "service_options")?;
+        if let Some(pin) = pin {
+            for map in [&initial, &options] {
+                ensure!(
+                    map.get("model") == Some(&json!(pin.model))
+                        && map.get(pin.key) == Some(&json!(pin.effort)),
+                    calls::PresetDenied
+                );
+            }
+        } else {
+            // Calls with session options disabled have no model override.
+            ensure!(
+                !initial.contains_key("model") && !options.contains_key("model"),
+                calls::PresetDenied
+            );
+        }
+    }
+    Ok(options)
+}
+
+impl Joined {
+    pub(crate) fn with_options(mut self, on: bool) -> Self {
+        self.session_options = on;
+        self
+    }
+    fn option_name(&self, caller: &Principal, reg: &Registration, name: &str) -> Result<String> {
+        if name == modes::OPTION {
+            return self.mode_option(caller, reg);
+        }
+        ensure!(
+            self.session_options,
+            "not accepted: session options unavailable"
+        );
+        ensure!(
+            caller.signed_in() && caller == &reg.owner,
+            "person required"
+        );
+        self.check_provider(reg)?;
+        let effort = match self.provider_kinds.get(&reg.digest) {
+            Some(
+                ProviderKind::PiOpenAi
+                | ProviderKind::Grok
+                | ProviderKind::DeepSeek
+                | ProviderKind::Codex,
+            ) => "reasoning_effort",
+            Some(ProviderKind::Antigravity) => "thought_level",
+            _ => bail!("not accepted: options unavailable for provider"),
+        };
+        match name {
+            "model" => Ok(name.into()),
+            n if n == "effort" || n == effort => Ok(effort.into()),
+            _ => bail!("not accepted: unknown session option"),
+        }
+    }
+    pub(super) fn creation_options(
+        &self,
+        caller: &Principal,
+        reg: &Registration,
+        c: &Create,
+    ) -> Result<Map<String, Value>> {
+        let mut map = Map::new();
+        for (name, value) in [
+            (modes::OPTION, c.mode.as_ref()),
+            ("model", c.model.as_ref()),
+            ("effort", c.effort.as_ref()),
+        ] {
+            if let Some(s) = value {
+                let value = json!(s);
+                ensure!(valid(&value), "not accepted: invalid option value");
+                let name = if caller.automated() {
+                    ensure!(
+                        self.access_modes
+                            && caller == &reg.owner
+                            && name == modes::OPTION
+                            && s == "read-only",
+                        "invalid automation option"
+                    );
+                    name.to_owned()
+                } else {
+                    self.option_name(caller, reg, name)?
+                };
+                if name == modes::OPTION {
+                    self.db
+                        .read_with(|tx| modes::check(tx, &c.session, &reg.provider, &value))?;
+                }
+                map.insert(name, value);
+            }
+        }
+        if self.session_options
+            && self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Antigravity)
+        {
+            models::complete(&mut map);
+        }
+        if self.find_registration(&c.session)?.is_some() {
+            ensure!(
+                self.db.read_with(|tx| desired(tx, &c.session, true, ALL))? == map,
+                "operation conflict"
+            );
+        }
+        Ok(map)
+    }
+    pub(super) fn store_option(&self, caller: &Principal, q: &SetOption) -> Result<Response> {
+        let s = &q.session;
+        let reg = self.registration(s)?;
+        self.check_person(caller, s)?;
+        self.still_open(s, &q.operation)?;
+        let name = self.option_name(caller, &reg, &q.option)?;
+        ensure!(valid(&q.value), "not accepted: invalid option value");
+        self.store_once(caller, ("set_option", &q.operation, s), q, |tx| {
+            if name != modes::OPTION {
+                ensure!(
+                    profiles::allows_override(tx, s)?,
+                    "not accepted: agent options are fixed"
+                );
+            }
+            if name == modes::OPTION {
+                ensure!(
+                    q.value == "read-only" || !calls::image_child(tx, s)?,
+                    "not accepted: picture sessions are read-only"
+                );
+                modes::check(tx, s, &reg.provider, &q.value)?;
+            }
+            tx.execute(
+                &format!(
+                    "INSERT INTO {}(session,name,desired,revision) VALUES(?,?,?,1)
+ ON CONFLICT(session,name) DO UPDATE SET desired=excluded.desired,revision=revision+1",
+                    table(&name)
+                ),
+                (s, &name, q.value.to_string()),
+            )?;
+            summary::record(tx, s, (self.now)(), None)
+        })
+    }
+    // The worker only receives stored choices before a prompt. Keep its
+    // reported currentValue intact, including for the admission check.
+    pub(super) fn describe_choices(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        options: &mut Value,
+    ) -> Result<()> {
+        let Some(items) = options.as_array_mut() else {
+            return Ok(());
+        };
+        let saved = if self.session_options {
+            desired(tx, session, false, "service_options")?
+        } else {
+            Map::new()
+        };
+        for item in items.iter_mut().filter_map(Value::as_object_mut) {
+            item.remove("nextValue");
+            if let Some(name) = item.get("id").and_then(Value::as_str)
+                && let Some(value) = saved.get(name)
+            {
+                item.insert("nextValue".into(), value.clone());
+            }
+        }
+        // A full legacy summary must not lose its picker just because
+        // annotating the choices would exceed the wire limit.
+        if !saved.is_empty() && serde_json::to_vec(items)?.len() > 8192 {
+            for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                item.remove("nextValue");
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn initial_options(&self, s: &str) -> Result<Option<Map<String, Value>>> {
+        let options = self.db.read_with(|tx| launch_options(tx, s))?;
+        if options.is_empty() {
+            return Ok(None);
+        }
+        ensure!(self.session_options, "options disabled");
+        Ok(Some(options))
+    }
+    pub(super) fn option_issue(&self, row: &mut Summary) -> Result<()> {
+        if row.issue.is_some() {
+            return Ok(());
+        }
+        let waiting = self.db.read_with(|tx| {
+            let Some(v) = machine::view(tx, &row.session)? else {
+                return Ok(None);
+            };
+            if v.exited || v.ready.is_none() {
+                return Ok(None);
+            }
+            pending(tx, &v)
+        })?;
+        if let Some(change) = waiting {
+            row.issue = Some(InputIssue {
+                input_id: "options".into(),
+                state: IssueState::Waiting,
+                reason: match change {
+                    OptionWait::ImageMismatch => "The picture session does not match its fixed read-only settings.",
+                    OptionWait::Change(change) if change.missing =>
+                        "The worker does not offer the chosen access mode. Choose another one.",
+                    OptionWait::Change(change) if change.behind =>
+                        "The worker has not answered an earlier change yet. If this stays, choose another value, or end and resume the session.",
+                    OptionWait::Change(change) if change.name == modes::OPTION =>
+                        "Waiting for the worker to confirm the access mode before the next prompt.",
+                    OptionWait::Change(_) => "Waiting for the worker to confirm model and effort before the next prompt.",
+                }
+                .into(),
+            });
+        }
+        Ok(())
+    }
+    pub(super) fn prepare_option(
+        &self,
+        v: &View,
+    ) -> Result<Option<machine_wire::CoreCommand>, machine_link::Error> {
+        let Some(change) = self
+            .db
+            .read_with(|tx| pending(tx, v))
+            .map_err(|_| machine_link::Error::Storage)?
+        else {
+            return Ok(None);
+        };
+        let OptionWait::Change(change) = change else {
+            return Err(machine_link::Error::Busy);
+        };
+        let worker = v
+            .binding
+            .worker
+            .as_deref()
+            .ok_or(machine_link::Error::Busy)?;
+        // A stored mode holds the prompt even when the choice is switched off.
+        if !change.send || (!self.session_options && change.name != modes::OPTION) {
+            return Err(machine_link::Error::Busy);
+        }
+        let s = &v.binding.launch.session_id;
+        // Commit the single use of this revision before writing. Loss of
+        // the line leaves a visible wait until evidence or a person's edit.
+        let command_id = self
+            .db
+            .write_with(|tx| {
+                ensure!(machine::view(tx, s)?.as_ref() == Some(v), "stale worker");
+                let updated = tx.execute(
+                    &format!(
+                        "UPDATE {} SET sent=?,sent_revision=revision,after_seq=?
+                 WHERE session=? AND name=? AND revision=? AND (sent IS NOT ? OR sent_revision IS NOT revision)",
+                        table(&change.name)
+                    ),
+                    (worker, v.position, s, &change.name, change.revision, worker),
+                )?;
+                ensure!(updated == 1, "stale preference");
+                write_change(tx, s, worker, &change, v.position)?;
+                Ok(
+                    tx.query_row("SELECT 'option:'||lower(hex(randomblob(16)))", [], |r| {
+                        r.get(0)
+                    })?,
+                )
+            })
+            .map_err(|_| machine_link::Error::Busy)?;
+        Ok(Some(machine_wire::CoreCommand::SetConfigOption {
+            session_id: s.clone(),
+            command_id,
+            config_id: modes::wire_name(&v.binding.launch.provider, &change.name).to_owned(),
+            value: change.value,
+        }))
+    }
+}
+
+pub(super) enum OptionWait {
+    ImageMismatch,
+    Change(Change),
+}
+
+pub(super) struct Change {
+    name: String,
+    value: Value,
+    revision: u64,
+    send: bool,
+    missing: bool,
+    /// The worker reports this value already.
+    current: bool,
+    /// Everything was sent, and an earlier change has no answer.
+    behind: bool,
+}
+
+// Without the kind index SQLite can walk every text chunk since the worker
+// reported its options. Start with reports, then fetch each exact frame.
+const REPORTS: &str = "SELECT f.seq,e.frame FROM service_frames f INDEXED BY service_frame_kind CROSS JOIN transcript_events e USING(session,epoch,seq)
+         WHERE f.session=? AND f.epoch=? AND f.kind IN ('config_options','error') AND f.seq>?
+         ORDER BY f.position";
+
+const LATEST: &str = "SELECT f.seq,e.frame FROM service_frames f INDEXED BY service_frame_kind CROSS JOIN transcript_events e USING(session,epoch,seq)
+         WHERE f.session=? AND f.epoch=? AND f.kind='config_options' ORDER BY f.position DESC LIMIT 1";
+
+struct Sent {
+    id: i64,
+    value: Value,
+    after: u64,
+    repeated: bool,
+    again: bool,
+    answered: Option<u64>,
+}
+
+/// The changes sent to this worker, each with the position of its own answer.
+/// A report names a value, not a change, but the worker handles the changes in
+/// their order. A value that can have been reported before is therefore only an
+/// answer once the change before it was answered. A value that nothing earlier
+/// can report also proves that the changes before it are done or were lost.
+fn sent_changes(tx: &Transaction<'_>, s: &str, worker: &str, name: &str) -> Result<Vec<Sent>> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT id,value,after_seq,repeated,again FROM service_changes
+         WHERE session=? AND name=? AND worker=? ORDER BY id",
+    )?;
+    let mut sent = Vec::new();
+    let mut rows = stmt.query((s, name, worker))?;
+    while let Some(row) = rows.next()? {
+        sent.push(Sent {
+            id: row.get(0)?,
+            value: serde_json::from_str(&row.get::<_, String>(1)?)?,
+            after: row.get(2)?,
+            repeated: row.get(3)?,
+            again: row.get(4)?,
+            answered: None,
+        });
+    }
+    let Some(first) = sent.first() else {
+        return Ok(sent);
+    };
+    let mut stmt = tx.prepare_cached(REPORTS)?;
+    let reg = Joined::registration_in(tx, s)?;
+    let name = modes::wire_name(reg.as_ref().map_or("", |r| r.provider.as_str()), name);
+    let failure = format!("set {name}: ");
+    let mut rows = stmt.query((s, worker, first.after))?;
+    while sent.last().is_some_and(|c| c.answered.is_none())
+        && let Some(row) = rows.next()?
+    {
+        let seq: u64 = row.get(0)?;
+        let frame: Value = serde_json::from_str(&row.get::<_, String>(1)?).unwrap_or_default();
+        let event = &frame["frame"]["event"];
+        let failed = event["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with(&failure));
+        let reported = option(event, name).map(|o| &o["currentValue"]);
+        let from = sent
+            .iter()
+            .rposition(|c| c.answered.is_some())
+            .map_or(0, |i| i + 1);
+        for (n, change) in sent[from..].iter_mut().enumerate() {
+            let next = n == 0;
+            if seq > change.after
+                && (reported == Some(&change.value) && (next || !change.repeated)
+                    || failed && next && !change.again)
+            {
+                change.answered = Some(seq);
+                break;
+            }
+        }
+    }
+    Ok(sent)
+}
+
+fn write_change(
+    tx: &Transaction<'_>,
+    s: &str,
+    worker: &str,
+    change: &Change,
+    position: u64,
+) -> Result<()> {
+    let sent = sent_changes(tx, s, worker, &change.name)?;
+    let done = sent
+        .iter()
+        .rfind(|c| c.answered.is_some())
+        .map_or(0, |c| c.id);
+    tx.execute(
+        "DELETE FROM service_changes WHERE session=? AND name=? AND (worker<>? OR id<=?)",
+        (s, &change.name, worker, done),
+    )?;
+    let open: Vec<_> = sent.iter().filter(|c| c.id > done).collect();
+    // The same value once more: an answer to either is one to both.
+    if let Some(last) = open.last().filter(|c| c.value == change.value) {
+        tx.execute("UPDATE service_changes SET again=1 WHERE id=?", [last.id])?;
+        return Ok(());
+    }
+    tx.execute(
+        "INSERT INTO service_changes(session,worker,name,value,after_seq,repeated)
+         VALUES(?,?,?,?,?,?)",
+        (
+            s,
+            worker,
+            &change.name,
+            change.value.to_string(),
+            position,
+            change.current || open.iter().any(|c| c.value == change.value),
+        ),
+    )?;
+    Ok(())
+}
+
+fn option<'a>(event: &'a Value, name: &str) -> Option<&'a Value> {
+    event["options"]
+        .as_array()?
+        .iter()
+        .find(|o| o["id"] == name)
+}
+pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<OptionWait>> {
+    let s = &v.binding.launch.session_id;
+    let mut options = desired(tx, s, false, ALL)?;
+    // ImageV1 enforces read-only at launch and rejects mode changes. Its
+    // ordinary mode selector cannot confirm the managed sandbox. Require the
+    // exact saved launch and keep checking every other option normally.
+    let launch = &v.binding.launch;
+    if let Some(machine_wire::execution::LaunchBinding::Image(image)) =
+        launch.execution_binding.as_deref()
+    {
+        let matches = calls::images::pin(tx, s)?.is_some_and(|pin| {
+            launch.provider == "codex"
+                && !launch.system
+                && pin.account == v.binding.account
+                && pin.generation == launch.provider_generation_digest
+                && pin.binding == *image
+                && image.accepts(s, &image.machine_id, &launch.cwd)
+        });
+        if !matches || options.remove(modes::OPTION) != Some(json!("read-only")) {
+            return Ok(Some(OptionWait::ImageMismatch));
+        }
+    }
+    if options.is_empty() {
+        return Ok(None);
+    }
+    let worker = v.binding.worker.as_deref().context("no worker")?;
+    let position = transcript::Stream::new(s, worker)?.position(tx)?;
+    let caught_up = position.through == position.observed && position.through == v.position;
+    let latest = tx
+        .query_row(LATEST, (s, worker), |r| {
+            Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?))
+        })
+        .optional()?;
+    let (seq, frame) = latest.unwrap_or_default();
+    let frame: Value = serde_json::from_str(&frame).unwrap_or_default();
+    for (name, value) in options {
+        let (revision, same_worker, after, same_revision) = tx.query_row(
+            &format!(
+                "SELECT revision,sent IS ?,coalesce(after_seq,0),sent_revision IS revision FROM {}
+             WHERE session=? AND name=?",
+                table(&name)
+            ),
+            (worker, s, &name),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, u64>(2)?,
+                    r.get::<_, bool>(3)?,
+                ))
+            },
+        )?;
+        let found = option(
+            &frame["frame"]["event"],
+            modes::wire_name(&v.binding.launch.provider, &name),
+        );
+        // Even if a person reselects the old value, a report preceding
+        // the previous write cannot confirm that it is still in effect,
+        // and neither can one that belongs to an earlier change.
+        let current = found.is_some_and(|o| o["currentValue"] == value);
+        if caught_up
+            && current
+            && (!same_worker || seq > after)
+            && sent_changes(tx, s, worker, &name)?
+                .last()
+                .is_none_or(|c| c.answered.is_some())
+        {
+            continue;
+        }
+        let missing = name == modes::OPTION && found.is_some_and(|o| !modes::offers(o, &value));
+        return Ok(Some(OptionWait::Change(Change {
+            name,
+            value,
+            revision,
+            send: caught_up && !(same_worker && same_revision) && found.is_some() && !missing,
+            missing,
+            current,
+            behind: caught_up && current && same_worker && same_revision,
+        })));
+    }
+    Ok(None)
+}
+
+#[test]
+fn option_work_skips_unrelated_frames() -> Result<()> {
+    use rusqlite::StatementStatus::VmStep;
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx| {
+        tx.execute_batch(
+            "INSERT INTO transcript_heads VALUES('n-a','w',50000,50000,50000,0);
+             INSERT INTO transcript_events VALUES('n-a','w',1,'first'),('n-a','w',2,'second');
+             INSERT INTO service_frames VALUES('n-a',1,'w',1,0,'config_options'),('n-a',2,'w',2,0,'error');",
+        )?;
+        let work = || -> Result<_> {
+            let mut latest = tx.prepare(LATEST)?;
+            let mut reports = tx.prepare(REPORTS)?;
+            assert_eq!(latest.query_row(("n-a", "w"), |r| r.get::<_, String>(1))?, "first");
+            let frames = reports.query_map(("n-a", "w", 0), |r| r.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(frames, ["first", "second"]);
+            Ok([latest.get_status(VmStep), reports.get_status(VmStep)])
+        };
+        let short = work()?;
+        tx.execute_batch(
+            "WITH RECURSIVE tail(n) AS (VALUES(3) UNION ALL SELECT n+1 FROM tail WHERE n<50000)
+             INSERT INTO service_frames SELECT 'n-a',n,'w',n,0,NULL FROM tail;
+             INSERT INTO transcript_events SELECT session,epoch,seq,'text' FROM service_frames WHERE seq>2;",
+        )?;
+        let long = work()?;
+        assert_eq!(short, long);
+        Ok(())
+    })
+}
+
+impl Joined {
+    pub(crate) fn observed_options(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        provider: &str,
+        version: &str,
+    ) -> Result<Value> {
+        let mut options = super::summary::latest(tx, session, "config_options")?
+            .unwrap_or_default()["options"]
+            .take();
+        if provider == "grok"
+            && let Some(items) = options.as_array_mut()
+        {
+            items.retain(|o| o["id"] != "mode");
+            for item in items {
+                if item["id"] == "permission_mode" {
+                    item["id"] = json!("mode");
+                }
+            }
+        }
+        self.describe_choices(tx, session, &mut options)?;
+        let mut preferences = desired(tx, session, false, "service_options")?;
+        preferences.extend(desired(tx, session, false, "service_modes")?);
+        Ok(
+            json!({"session_id":session,"provider":provider,"version":version,"options":options,"preferences":preferences}),
+        )
+    }
+}
+
+#[test]
+fn image_fixed_mode_needs_the_matching_signed_launch() -> Result<()> {
+    use machine_wire::execution::LaunchBinding;
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx| {
+        let child = "n-child";
+        let raw = json!({"schema":1,"phase":"managed_child","session_id":child,"parent_session_id":"n-parent","machine_id":"fixture","workspace_id":"demo","cwd":"/managed/n-child/workspace","profile":"image_v1"});
+        let image = serde_json::from_value(raw)?;
+        let pin = calls::images::Pin { binding: image, generation: "digest".into(), account: "one".into() };
+        let mut view = View::new(machine_link::Session {
+            account: "one".into(), epoch: 1, worker: Some("worker".into()),
+            launch: machine_wire::StartSession {
+                provider: "codex".into(), provider_generation_digest:"digest".into(),
+                session_id:child.into(),provider_version:"version".into(),generation:"worker-build".into(),
+                cwd:pin.binding.cwd.clone(), ..Default::default()
+            },
+        }).unwrap();
+        tx.execute("INSERT INTO service_modes(session,name,desired,revision) VALUES(?,'mode',?,1)",(child,json!("read-only").to_string()))?;
+        assert!(pending(tx,&view)?.is_some());
+        view.binding.launch.execution_binding = Some(Box::new(LaunchBinding::Image(pin.binding.clone())));
+        tx.execute("INSERT INTO service_sessions VALUES(?,?),(?,?)",("n-parent",b"{}".as_slice(),child,b"{}".as_slice()))?;
+        tx.execute("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms) VALUES('c','n-parent','op','d','task','one',?,'c','text',0)",[child])?;
+        tx.execute("INSERT INTO agent_image_rounds(call,binding) VALUES('c',?)",[serde_json::to_vec(&pin)?])?;
+        assert!(pending(tx,&view)?.is_none());
+        tx.execute("INSERT INTO service_options(session,name,desired,revision) VALUES(?,'model',?,1)",(child,json!("model-a").to_string()))?;
+        assert!(pending(tx,&view)?.is_some());
+        view.binding.account = "other".into();
+        assert!(matches!(pending(tx,&view)?, Some(OptionWait::ImageMismatch)));
+        view.binding.account = "one".into();
+        tx.execute("UPDATE service_modes SET desired=?",[json!("agent-full-access").to_string()])?;
+        assert!(matches!(pending(tx,&view)?, Some(OptionWait::ImageMismatch)));
+        Ok(())
+    })
+}

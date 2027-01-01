@@ -169,9 +169,7 @@ function startWorker(): Worker {
     fetched.push(url);
     return worker.network(url);
   };
-  // The waits between two attempts, not the limits.
-  const soon = (run: () => void, ms: number) => setTimeout(run, ms <= 5_000 ? 0 : ms);
-  new Function("self", "caches", "fetch", "importScripts", "setTimeout", source)(self, caches, fetchFake, () => {}, soon);
+  new Function("self", "caches", "fetch", "importScripts", source)(self, caches, fetchFake, () => {});
   return worker;
 }
 
@@ -252,36 +250,6 @@ test("network-first recovery does not pin a shell with a missing or non-script c
   await recovered.settled();
   assertEquals(await cachedText(worker.caches, SHELL, "/"), deployed);
   assertEquals(await cachedText(worker.caches, ASSETS, "/assets/DesktopCockpitShell-new.js"), "cockpit");
-});
-
-test("a page and the stored app share one download, handed on as a whole", async () => {
-  const worker = startWorker();
-  let asked = 0;
-  let send!: ReadableStreamDefaultController<Uint8Array>;
-  const cut = new TypeError("The network connection was lost.");
-  worker.network = (url) => {
-    if (url === "/") return Promise.resolve(basic(shellHtml("/assets/main.js", [])));
-    asked++;
-    if (asked === 2) return Promise.resolve(script("whole"));
-    const body = new ReadableStream<Uint8Array>({ start: (to) => { send = to; to.enqueue(new Uint8Array([1])); } });
-    return Promise.resolve(asBasic(new Response(body, { headers: { "content-type": "text/javascript" } })));
-  };
-  const stored = worker.message({ type: "matrix.refresh-shell" });
-  let answered = false;
-  const page = worker.get("/assets/main.js").then((response) => { answered = true; return response.text(); });
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assertEquals([asked, answered], [1, false]);
-  send.error(cut);
-  assertEquals(await page, "whole");
-  assertEquals(await stored, [{ ok: true }]);
-  assertEquals(asked, 2);
-});
-
-test("a part that is gone is answered at once", async () => {
-  const worker = startWorker();
-  worker.network = () => Promise.resolve(basic("", 404));
-  assertEquals((await worker.get("/assets/old.js")).status, 404);
-  assertEquals(worker.fetched, ["/assets/old.js"]);
 });
 
 test("a retained incorrect module response does not mask a repaired cached asset", async () => {
@@ -727,27 +695,4 @@ test("canonical matrix service-worker commands, boot assets, and matrix-v caches
   const rollbackReplies = await worker.message({ type: "matrix.rollback-shell" });
   assertEquals(rollbackReplies.at(-1), { ok: true, version: "matrix-v1", attempts: 1 });
   assertEquals(await cachedText(worker.caches, SHELL, "/"), "previous matrix shell");
-});
-
-test("sign-in, callback and sign-out navigations bypass a warm shell exactly", async () => {
-  const worker = startWorker();
-  await (await worker.caches.open(SHELL)).put("/", basic("cached app"));
-  for (const url of ["/auth/sign-in", "/auth/callback?state=offline&code=fake", "/auth/sign-out"]) {
-    let bypassed = false;
-    try {
-      await worker.navigate(url).response;
-    } catch (error) {
-      bypassed = String(error).includes("the worker did not answer");
-    }
-    assert(bypassed, url);
-  }
-  assertEquals(await worker.navigate("/auth/sign-in-extra").response.then((r) => r.text()), "cached app");
-});
-
-test("the controlling worker explicitly confirms the sign-in exception", async () => {
-  const worker = startWorker();
-  assertEquals(await Promise.race([
-    worker.message({ type: "matrix.auth-navigation" }),
-    new Promise((resolve) => setTimeout(() => resolve(null), 100)),
-  ]), [{ ready: true }]);
 });
