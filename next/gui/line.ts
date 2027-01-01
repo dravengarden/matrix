@@ -1,3 +1,4 @@
+import { isNotice } from "./notices.ts";
 import { UploadProgress } from "./uploadProgress.ts";
 import { isTruthy } from "./truth.ts";
 import { NEVER_READ, pressed, pressedAt } from "./pressed.ts";
@@ -190,7 +191,7 @@ export class Matrix extends Controls {
       // Only retire that rowless cleanup. Never settle a posted operation.
       if (!posted && message["type"] === "remove_draft" && typeof id === "string" &&
           !drafts.items.some(d => d.id === id) &&
-          (record?.items.some(item => item.prompt === id && item.origin === undefined && item.moved !== true &&
+          (record?.items.some(item => item.prompt === id && !isNotice(item) && item.moved !== true &&
             item.state.tag === "kept" && item.state.reason === "Removed from the queue by a person.")) === true) {
         this.send?.({ type: "command_result", session_id: session, cmid, outcome: "stale",
           message: "The original is a retained queue message. There is no saved draft to remove." });

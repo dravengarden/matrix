@@ -1,7 +1,8 @@
 import { kept } from "./queueFixtures.ts";
 import { matcher, readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
-import { record } from "../crates/service/contract.generated.ts";
+import { decodeEntry, record, Refusal } from "../crates/service/contract.generated.ts";
+import { waitingReason } from "./lineShared.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
@@ -345,13 +346,21 @@ test("a local refusal identifies the actual problem and never posts", async () =
   expect(sent).toEqual([]);
 });
 
-test("a waiting owner's message can surface delivery recovery, a call stays a call",async()=>{
-  const {messages,ready}=open([waiting("own"),waiting("notice",{origin:{call:"o-1",child:"n-child"}})],
-    {prompts:["own","notice"]},accept);
+test("waiting notices are named as such, can be removed, and never pass as the owner's",async()=>{
+  const {line,sent,messages,ready}=open([waiting("own"),
+    waiting("notice:c-1",{text:'Call c-1 (Look) ended: finished. Read it with calls.result.',origin:{call:"c-1",child:"n-child"}}),
+    waiting("notice:w-1",{text:"[Matrix] Session n-b (Build) finished the turn for your message agent-1: EndTurn."})],
+    {prompts:["own","notice:c-1","notice:w-1"]},accept);
   await ready;
   expect(messages.findLast(m=>m["type"]==="sync_patch")?.["value"]).toMatchObject({
-    queue:[{id:"own",cmid:"own",origin:{kind:"owner"}},{id:"notice",origin:{kind:"cowboy",source:"call"}}],
+    queue:[{id:"own",cmid:"own",origin:{kind:"owner"}},
+      {id:"notice:c-1",cmid:"call-notice:c-1",text:"[Matrix] Managed call c-1 (Look) finished: completed. Read it with calls.result.",origin:{kind:"cowboy",source:"managed_call"}},
+      {id:"notice:w-1",cmid:"session-notice:w-1",origin:{kind:"cowboy",source:"session_notice"}}],
   });
+  await line.receive({type:"edit_queued",session_id:session,cmid:"c-edit",id:"notice:w-1",text:"mine",content:[]});
+  expect(sent).toEqual([]);
+  await line.receive({type:"remove_queued",session_id:session,cmid:"c-drop",id:"notice:w-1"});
+  expect(sent).toMatchObject([{tag:"withdraw",prompt:"notice:w-1"}]);
 });
 
 test("Sending keeps its own ten seconds across delivery lookups", async () => {
@@ -535,4 +544,19 @@ test("a late cancellation reports admission without claiming the worker ran", as
   const service = new Service(async () => new Response(reason, { status: 409 }));
   const request = { session, operation: "cancel", draft: { id: "due", revision: 1 } };
   expect(await service.timeDraft(request)).toEqual({ tag: "refused", reason });
+});
+test("a notice that somebody took out of the queue leaves nothing behind",()=>{
+  const call='Call c-1 (Look) ended: finished. Read it with calls.result.';
+  const watch="[Matrix] Session n-b (Build) finished the turn for your message agent-1: EndTurn.";
+  const said=(id:string,text:string,reason:string,more={})=>{
+    const entry=decodeEntry({...waiting(id,{text,...more}),state:{tag:"kept",reason}});
+    if(entry instanceof Refusal)throw new Error(entry.field);
+    return waitingReason(entry);
+  };
+  for(const reason of ["Removed from the queue by a person.","Removed from the queue by an agent.","Moved to drafts by a person.","Moved to drafts by an agent."]){
+    expect(said("notice:c-1",call,reason,{origin:{call:"c-1",child:"n-child"}})).toEqual([]);
+    expect(said("notice:w-1",watch,reason)).toEqual([]);
+  }
+  // One that was lost on its way is still told.
+  expect(said("notice:w-1",watch,"The worker did not send this prompt.")).toEqual(["Session notice retained. The worker did not send this prompt. "+watch]);
 });

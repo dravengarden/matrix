@@ -1,3 +1,4 @@
+import { isNotice } from "./notices.ts";
 import { isTruthy } from "./truth.ts";
 import { completionUpdate } from "./commands.ts";
 import { record } from "../crates/service/contract.generated.ts";
@@ -408,9 +409,9 @@ export abstract class Following extends Directory {
     const result = shown(
       session,
       event,
-      entry?.origin === undefined
+      entry === undefined || !isNotice(entry)
         ? undefined
-        : { entry, href: this.callChildren.link(session, entry.origin.child) },
+        : { entry, title: this.titles.get(entry.origin?.child ?? "") },
       entry?.from_session !== undefined ||
         (event.prompt !== undefined && this.sessions.get(session)?.added.has(event.prompt) === true),
     );
