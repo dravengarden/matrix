@@ -2,12 +2,14 @@
 use super::*;
 use machine_wire::{Grant, MachineCommand, MachineEvent, WorkerState, execution as ex};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, timeout_at};
 
 struct Job {
+    paused: Option<Arc<AtomicBool>>,
     line: Connection,
     id: String,
     grant: Grant,
@@ -21,6 +23,7 @@ struct Installed {
     confirmed: watch::Sender<Option<bool>>,
 }
 struct Running {
+    paused: Option<Arc<AtomicBool>>,
     write: bool,
     parent: String,
     /// A read program. It may last a minute and must not take the place of
@@ -28,6 +31,16 @@ struct Running {
     program: bool,
     task: AbortHandle,
 }
+impl Running {
+    fn drain(&self) -> bool {
+        self.write
+            || self
+                .paused
+                .as_ref()
+                .is_none_or(|p| !p.load(Ordering::Acquire))
+    }
+}
+
 /// As many programs as that admission lets run and wait.
 const PROGRAMS: usize = 12;
 #[derive(Default)]
@@ -54,7 +67,7 @@ pub(super) fn refused(code: &str) -> Value {
     json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted","message":r#"When the session is connected, check matrix_read({help:"actions"}) for permitted operations."#}})
 }
 impl<L: Ledger + 'static> Link<L> {
-    /// The release fence waits for writes. Shutdown still drains all replies.
+    /// The release fence waits for writes. Shutdown also drains replies ready to send.
     pub fn gateway_writing(&self) -> bool {
         self.0
             .inner
@@ -66,7 +79,7 @@ impl<L: Ledger + 'static> Link<L> {
     /// Never block the socket task behind a ledger operation.
     pub fn gateway_pending(&self) -> bool {
         self.0.inner.try_lock().map_or(true, |i| {
-            !i.calls.running.is_empty()
+            i.calls.running.values().any(Running::drain)
                 || !i.controls.is_empty()
                 || i.socket.as_ref().is_some_and(|c| c.queued())
         })
@@ -168,7 +181,13 @@ where
     };
     drop(shared);
     let reply = if let Some(s) = session.filter(|_| Instant::now() < job.deadline) {
-        timeout_at(job.deadline, invoke(s, action))
+        let answer = invoke(s, action);
+        timeout_at(job.deadline,async move {
+            match job.paused {
+                Some(flag)=>crate::WAIT_PAUSED.scope(flag, answer).await,
+                None=>answer.await,
+            }
+        })
             .await
             .unwrap_or_else(|_| {
                 json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown","message":r#"Check matrix_receipt with the original operation and domain calls. Never retry under a new ID. See matrix_read({help:"actions"})."#}})
@@ -396,7 +415,12 @@ impl<L: Ledger> Inner<L> {
         let Some(spawn) = &self.calls.spawn else {
             return self.call_reply(id, refused("gateway_unavailable"));
         };
+        let paused = (!write
+            && (action["kind"] == "wait"
+                || (action["kind"] == "agent_invoke" && action["action"] == "calls.wait")))
+            .then(|| Arc::new(AtomicBool::new(false)));
         let task = spawn(Job {
+            paused: paused.clone(),
             pending,
             deadline: Instant::now() + patience(&action),
             line: self.connection,
@@ -405,6 +429,7 @@ impl<L: Ledger> Inner<L> {
             action,
         });
         let running = Running {
+            paused,
             write,
             parent,
             program,
@@ -525,4 +550,33 @@ impl<L: Ledger> Link<L> {
             i.write(&packet.encode().map_err(|_| Error::Protocol)?)
         })
     }
+}
+
+#[test]
+fn stop_poll_pause_releases_shutdown_but_never_a_write() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let paused = Arc::new(AtomicBool::new(false));
+            let task = tokio::spawn(crate::WAIT_PAUSED.scope(
+                paused.clone(),
+                crate::pause_wait_reply(Instant::now() + Duration::from_secs(60)),
+            ));
+            let mut job = Running {
+                paused: Some(paused),
+                write: false,
+                parent: "caller".into(),
+                program: false,
+                task: task.abort_handle(),
+            };
+            assert!(job.drain());
+            tokio::task::yield_now().await;
+            assert!(!task.is_finished());
+            assert!(!job.drain());
+            job.write = true;
+            assert!(job.drain());
+            task.abort();
+        });
 }

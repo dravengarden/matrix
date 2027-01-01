@@ -136,7 +136,8 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
     if name == "calls.cancel" && operation.as_deref() != query["call"].as_str() {
         return no("operation_must_be_call_id");
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(wait);
+    let started = tokio::time::Instant::now();
+    let deadline = started + Duration::from_millis(wait);
     loop {
         let response = calls::invoke(
             root,
@@ -189,7 +190,12 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
         }
         if value["state"] != "open"
             || value["approval_waiting"] == true
-            || !poll_again(deadline, door.peers.upgrade().is_some_and(|p| p.stopping())).await
+            || !poll_again(
+                started,
+                deadline,
+                door.peers.upgrade().is_some_and(|p| p.stopping()),
+            )
+            .await
         {
             return finish(&door, Ok(value));
         }
