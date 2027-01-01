@@ -321,6 +321,13 @@ impl Ledger for Placed {
     ) -> Result<(), Error> {
         self.target(&v.binding)?.bind(v, old, p)
     }
+    fn unreadable(&self, s: &str) {
+        // Without its registration nobody knows the account. Any one shows it.
+        let own = self.lookup(s).ok().flatten();
+        if let Some(l) = own.or_else(|| self.routes.values().next().map(Route::journal)) {
+            l.unreadable(s);
+        }
+    }
     fn view(&self, s: &str) -> Result<Option<View>, Error> {
         let Some(l) = self.lookup(s)? else {
             return Ok(None);

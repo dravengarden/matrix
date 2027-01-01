@@ -38,6 +38,10 @@ pub fn named(root: &Path, provider: &str) -> Result<(Value, String)> {
             include_bytes!("../../../../plugins/deepseek-harness/manifest.json"),
             include_bytes!("../../../../plugins/deepseek-harness/program.json"),
         ),
+        "matrix-pi-deepseek" => (
+            include_bytes!("../../../../plugins/matrix-pi-deepseek/manifest.json"),
+            include_bytes!("../../../../plugins/matrix-pi-deepseek/program.json"),
+        ),
         "grok" => (
             include_bytes!("../../../../plugins/grok/manifest.json"),
             include_bytes!("../../../../plugins/grok/program.json"),

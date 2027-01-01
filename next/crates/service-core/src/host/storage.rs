@@ -140,10 +140,10 @@ impl Account {
         policy.check().map_err(anyhow::Error::msg)?;
         if matches!(
             self.provider.as_str(),
-            "matrix-pi-openai" | "matrix-pi-anthropic"
+            "matrix-pi-openai" | "matrix-pi-anthropic" | "matrix-pi-deepseek"
         ) {
             ensure!(
-                ((self.provider == "matrix-pi-openai" && self.one_sign_in.is_some())
+                ((self.provider != "matrix-pi-anthropic" && self.one_sign_in.is_some())
                     || (policy.limits.turns_at_once <= 1 && policy.limits.sessions_at_once <= 1))
                     && policy.limits.starts_per_hour <= 6
                     && policy.alone.restarts == 0
@@ -210,6 +210,7 @@ impl Account {
                     "matrix-pi-openai"
                         | "codex-deepseek"
                         | "deepseek-harness"
+                        | "matrix-pi-deepseek"
                         | "claude-deepseek"
                         | "grok"
                         | "codex"
@@ -284,7 +285,10 @@ impl Account {
                 // omitted. Pin it at launch so snapshot equality stays exact.
                 cache_protection: matches!(
                     self.provider.as_str(),
-                    "codex-deepseek" | "deepseek-harness" | "claude-deepseek"
+                    "codex-deepseek"
+                        | "deepseek-harness"
+                        | "matrix-pi-deepseek"
+                        | "claude-deepseek"
                 )
                 .then_some(false),
                 cwd: self.cwd.clone(),
@@ -453,7 +457,7 @@ impl MachineRoute for Route {
             .ok_or(Error::Unclaimed)?;
         if matches!(
             a.provider.as_str(),
-            "matrix-pi-openai" | "matrix-pi-anthropic" | "claude-deepseek"
+            "matrix-pi-openai" | "matrix-pi-anthropic" | "matrix-pi-deepseek" | "claude-deepseek"
         ) && (!matches!(ticket.by(), ac::By::Person) || !a.paid_ready())
         {
             return Err(Error::Account);
@@ -538,6 +542,7 @@ pub(super) fn one_sign_in(cfg: &Config) -> Result<()> {
                             | "matrix-pi-openai"
                             | "codex-deepseek"
                             | "deepseek-harness"
+                            | "matrix-pi-deepseek"
                             | "claude-deepseek"
                     ) && cfg.shared_provider_machines.contains(&a.place.machine)))
                 && a.service_signer.is_some()
@@ -607,8 +612,10 @@ fn choices(
                 portable.push((
                     r.scope.clone(),
                     login.clone(),
-                    !matches!(a.provider.as_str(), "matrix-pi-openai" | "claude-deepseek")
-                        || a.admitted,
+                    !matches!(
+                        a.provider.as_str(),
+                        "matrix-pi-openai" | "matrix-pi-deepseek" | "claude-deepseek"
+                    ) || a.admitted,
                     (a.provider == "matrix-pi-openai").then(|| r.service.clone()),
                 ));
             }
@@ -1164,8 +1171,10 @@ pub(super) fn connect(
                 };
                 if !gate.valid()
                     || !a.admitted
-                    || (matches!(a.provider.as_str(), "matrix-pi-openai" | "claude-deepseek")
-                        && !a.paid_ready())
+                    || (matches!(
+                        a.provider.as_str(),
+                        "matrix-pi-openai" | "matrix-pi-deepseek" | "claude-deepseek"
+                    ) && !a.paid_ready())
                     || state.admitted == Some(false)
                     || state.owner != ac::Owner::New
                     || !protected::moved(a, &state)
@@ -1569,7 +1578,7 @@ fn prepare(
         join::ProviderKind::PiOpenAi
     } else if matches!(
         a.provider.as_str(),
-        "codex-deepseek" | "deepseek-harness" | "claude-deepseek"
+        "codex-deepseek" | "deepseek-harness" | "matrix-pi-deepseek" | "claude-deepseek"
     ) {
         join::ProviderKind::DeepSeek
     } else if matches!(a.provider.as_str(), "grok") {

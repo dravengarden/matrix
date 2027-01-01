@@ -1,3 +1,4 @@
+import { isNotice } from "./notices.ts";
 import { isTruthy } from "./truth.ts";
 import { mayRepeat } from "./resend.ts";
 import { follows } from "./holds.ts";
@@ -166,6 +167,7 @@ export abstract class Controls extends Conversation {
         const cmid = message["cmid"];
         if (typeof cmid !== "string" || cmid === "") return;
         const history = this.known(session).record ?? await this.history(session);
+        if (history.items.some((item) => item.prompt === cmid && isNotice(item))) return;
         const edit = await pageEdit({ type: "remove_queued", id: cmid }, history, [], this.actions);
         if (edit?.kind !== "withdraw") return;
         const result = await editQueue(this.service, session, history, edit);

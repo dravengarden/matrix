@@ -12,6 +12,7 @@ const PROVIDERS = [
   "codex-deepseek",
   "deepseek-harness",
   "grok",
+  "matrix-pi-deepseek",
   "matrix-pi-openai",
 ];
 const target = "next/gui/providerMarks.generated.ts";

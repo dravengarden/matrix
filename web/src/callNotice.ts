@@ -12,7 +12,7 @@ export interface CallNotice {
   error: string | null;
 }
 
-const NOTICE = /^\[(?:Cowboy|Matrix)\] Managed call (call-[\w-]+)(?: \((.*)\))? finished: ([a-z_]+)(?:, error ([\w.-]+))?\./s;
+const NOTICE = /^\[(?:Cowboy|Matrix)\] Managed call (c(?:all)?-[\w-]+)(?: \((.*)\))? finished: ([a-z_]+)(?:, error ([\w.-]+))?\./s;
 
 export function parseCallNotice(text: string): CallNotice | null {
   const match = NOTICE.exec(text.trim());
