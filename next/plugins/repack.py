@@ -44,6 +44,13 @@ def sha(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
+def nowhere(digest):
+    """These bytes exist only in this package. A Machine with an address that is
+    no HTTPS address refuses its whole connection, so this one is, and no host
+    can ever answer it. The signature does not cover it."""
+    return "https://unpublished.invalid/" + digest.removeprefix("sha256:")
+
+
 def fingerprint(item, keys):
     return sha(raw({key: item[key] for key in keys.split()}, True))
 
@@ -107,8 +114,7 @@ def client(name, source, target, release):
                         "-I", "gzip -n", "-cf", archive, *sorted(p.name for p in content.iterdir())],
                        cwd=content, check=True)
         info["artifact_digest"] = component["artifact_digest"] = sha(archive.read_bytes())
-        # These bytes exist only in this package until the operator publishes them.
-        component["artifact_url"] = ""
+        component["artifact_url"] = nowhere(component["artifact_digest"])
         check(name, content)
     # Only the Linux client was changed, so nothing else may be offered.
     release["runtime_artifacts"] = [linux]
@@ -139,7 +145,7 @@ def repack(name, source, target, key):
     package["contract_fingerprint"] = release["contract_fingerprint"] = fingerprint(package, PACKAGE)
     release["package_digest"] = bundle["package_digest"] = sha(raw(package))
     release["host_bundle_digest"] = sha(raw(bundle))
-    release["artifact_url"] = ""
+    release["artifact_url"] = nowhere(release["package_digest"])
     (target / "package.cowboy-plugin").write_bytes(raw(package))
     (target / "package.cowboy-provider").write_bytes(raw(contract))
     (target / "plugin-hostbundle.json").write_bytes(raw(bundle))

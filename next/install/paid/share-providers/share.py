@@ -70,6 +70,9 @@ def prepare(provider, content, target):
          and release["plugin_version"] == signed["version"], "another provider or version")
     need(sha(package) == release["package_digest"] and sha(bundle) == release["host_bundle_digest"]
          and json.loads(package)["payload"]["contract"] == contract, "damaged package")
+    # One bad address in an installed package keeps the whole Machine away.
+    need(all(url.startswith("https://") for url in [release["artifact_url"], *(
+        c["artifact_url"] for p in release["runtime_artifacts"] for c in p["components"])]), "package address")
     if provider in ("codex-deepseek", "grok"):
         definitions.verify(provider, signed)
     elif provider in PI:
