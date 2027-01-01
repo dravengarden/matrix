@@ -2360,6 +2360,7 @@ dependencies = [
  "matrix-config",
  "pack-host",
  "png",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",

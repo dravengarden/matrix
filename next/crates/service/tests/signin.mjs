@@ -24,6 +24,9 @@ const kid = digest(Buffer.concat(["cardea-key-v1", "eddsa-ed25519", Buffer.from(
     return Buffer.concat([length, bytes]);
 })));
 writeFileSync("seed", d, { mode: 0o600 });
+Object.assign(settings, {
+    settings_security: true, settings_providers: true, settings_login: true, session_login: true,
+});
 Object.assign(settings.signin, {
     protocol: "v1", v1_seed_file: resolve("seed"),
     v1_profile: { issuer, principal_id: client, kid, callback_uri: callback, subject: "person" },
@@ -111,8 +114,8 @@ async function batch(cases) {
             once(createInterface({ input: child.stdout }), "line"),
             exit.then(() => { throw new Error("service exited before listening"); }),
         ]);
-        const request = async (path, cookie = "") => {
-            const headers = { host: settings.public_name, cookie };
+        const request = async (path, cookie = "", extra = {}) => {
+            const headers = { host: settings.public_name, cookie, ...extra };
             const [res] = await once(get("http://" + listen + path, { headers }), "response");
             let body = "";
             for await (const chunk of res) body += chunk;
@@ -146,6 +149,13 @@ async function batch(cases) {
             const me = await request("/v1/me", finish.cookie);
             assert.equal(me.status, 200);
             assert.equal(JSON.parse(me.body).person, "person");
+            const security = await request("/v1/settings/security", finish.cookie);
+            assert.equal(security.status, 200);
+            const places = await request("/v1/settings/providers", finish.cookie, {
+                "x-matrix-login-places": "1",
+            });
+            assert.equal(places.status, 200);
+            assert.deepEqual(JSON.parse(places.body).providers, []);
         }
     } finally {
         child.kill();
