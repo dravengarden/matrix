@@ -1,10 +1,10 @@
 //! The Journal owns attempts and outcomes. The extension records the worker
 //! each claim targeted, replay cursors and reports still owed to the account.
-use ledger::Kept;
 use super::{Joined, a};
 use account_authority as ac;
 use anyhow::{Context, Result, ensure};
 use ledger::Journal;
+use ledger::Kept;
 use machine_link::{
     Action, Admission, Error, Ledger, PendingReport, Receipt, Request, Session, Source, View,
 };

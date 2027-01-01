@@ -1,8 +1,8 @@
 //! A person may adopt the installed release of this exact placement. A
 //! scheduled update never stops work. It enters the normal idle reload path
 //! only after the session, owner, release and worker have been checked again.
-use ledger::Kept;
 use super::*;
+use ledger::Kept;
 use rusqlite::{OptionalExtension, Transaction};
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {

@@ -1,8 +1,8 @@
 //! Evaluate Resume and Start against one revision. Only the combined decision
 //! reaches the journal. Losing a proposal leaves the old hold intact.
-use ledger::Kept;
 use super::*;
 use aside::Mutex;
+use ledger::Kept;
 
 #[derive(Clone)]
 pub(super) struct Restart {

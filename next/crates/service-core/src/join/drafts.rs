@@ -1,7 +1,7 @@
 //! Texts a person keeps with a session. Every device reads the same rows. A
 //! row stays behind as a mark once its draft is sent or deleted.
-use ledger::Kept;
 use super::*;
+use ledger::Kept;
 use rusqlite::{OptionalExtension, Transaction};
 use uploads::More;
 

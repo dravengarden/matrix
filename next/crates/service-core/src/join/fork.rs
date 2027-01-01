@@ -1,8 +1,8 @@
 //! A session that begins as a copy of another one: its first worker copies the
 //! thread of the source up to one finished turn, on the same account, Machine
 //! and project, in its own worktree. Nothing here ever starts a turn.
-use ledger::Kept;
 use super::*;
+use ledger::Kept;
 use rusqlite::{OptionalExtension, Transaction};
 
 const MARK: &str = "(fork)";

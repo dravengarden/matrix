@@ -1,7 +1,7 @@
 //! A person's decision to close a missing worker never proves prompt delivery.
 //! Inventory is checked under the link lock through the Journal commit.
-use ledger::Kept;
 use super::*;
+use ledger::Kept;
 use machine_link::{Action, View};
 use rusqlite::{OptionalExtension, Transaction};
 use transcript::Stream;

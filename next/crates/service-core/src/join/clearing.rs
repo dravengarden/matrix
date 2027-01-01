@@ -1,8 +1,8 @@
 //! A person clears the conversation: the next worker starts a new one. A
 //! Codex worker cannot forget by itself, so the idle worker ends first, the
 //! way automatic hibernation does. Nothing reaches it from the clear on.
-use ledger::Kept;
 use super::*;
+use ledger::Kept;
 use rusqlite::{OptionalExtension, Transaction};
 
 pub(super) const WAIT: &str =

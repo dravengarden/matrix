@@ -1,7 +1,7 @@
 //! A prompt may arrive between the idle decision and the broker's answer.
 //! The queue is the Pack's ordinary queue. Only its wake needs a durable marker.
-use ledger::Kept;
 use super::*;
+use ledger::Kept;
 use rusqlite::{OptionalExtension, Transaction};
 
 pub(super) fn unconfirmed(tx: &Transaction<'_>, s: &str) -> Result<Option<String>> {
