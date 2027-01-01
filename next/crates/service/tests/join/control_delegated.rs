@@ -133,6 +133,103 @@ async fn a_parent_sees_its_task_and_one_answer_counts() -> Result<()> {
     r.host.stop().await
 }
 
+/// The ID of a question says nothing about its content: each worker of a
+/// session counts from the start. The answer to "ls" never approves another
+/// command.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn an_answer_to_a_past_question_never_approves_the_next_one() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        with_tasks(v);
+        v["idle_hibernate_ms"] = json!(500);
+    })
+    .await?;
+    r.finish(TARGET, "EndTurn").await?;
+    let child = r.task().await?;
+    // A session answers its own question in the same way.
+    for (parent, session) in [(child.as_str(), "n-a"), ("n-a", child.as_str())] {
+        r.ev(session, asks("0")).await?;
+        let first = r.asked(parent, session).await?["inputs"][0]["position"].clone();
+        r.ev(
+            session,
+            json!({"event":"permission_resolved","request_id":"0","option_id":null}),
+        )
+        .await?;
+        r.finish(session, "EndTurn").await?;
+        // The next worker of the same session asks with the same ID.
+        r.until("it does not sleep", |r| {
+            r.slept.iter().any(|s| s == session)
+        })
+        .await?;
+        r.pump(500).await?;
+        let turns = r.texts(session).len();
+        r.person(json!({"tag":"prompt","session":session,"operation":"on","text":"go on"}))
+            .await?;
+        r.until("no second worker", |r| r.texts(session).len() > turns)
+            .await?;
+        let mut other = asks("0");
+        other["tool_call"]["rawInput"]["command"] = json!("rm -rf build");
+        r.ev(session, other).await?;
+        let second = loop {
+            let seen = r.asked(parent, session).await?["inputs"][0]["position"].clone();
+            if seen != first {
+                break seen;
+            }
+        };
+        // The page finds the open question by its ID, so this is what it sends.
+        let question = r.hist(session).await?["items"]
+            .as_array()
+            .context("items")?
+            .iter()
+            .find_map(|i| i["state"].get("approval").filter(|a| !a.is_null()).cloned())
+            .context("no open question")?;
+        let answer = |op: &str, position: &Value| {
+            json!({"tag":"approve","session":session,"operation":op,"epoch":question["epoch"],
+                "sequence":question["sequence"],"request":question["request"],"option":"yes","position":position})
+        };
+        let heard = r.other.len();
+        let old = r.person(answer("old", &first)).await;
+        let old = old.expect_err("the old answer approved a new command");
+        assert!(old.to_string().contains("stale approval"), "{old}");
+        r.pump(300).await?;
+        assert_eq!(r.other.len(), heard, "{:?}", r.other);
+        r.person(answer("new", &second)).await?;
+        // The same order again is the same answer.
+        r.person(answer("new", &second)).await?;
+        r.until("the answer did not arrive", |r| r.other.len() > heard)
+            .await?;
+    }
+    // The release before reads the same store and answers as it did.
+    if let Some(before) = std::env::var_os("BACK") {
+        r.host.child.kill().await?;
+        r.host = Process::start_with(&r.cfg, Path::new(&before)).await?;
+        r.join(&["n-a", TARGET, &child]).await?;
+        r.ev(&child, asks("1")).await?;
+        let mut question = json!({});
+        for _ in 0..200 {
+            r.pump(25).await?;
+            let record = r.hist(&child).await?;
+            let items = record["items"].as_array().context("items")?;
+            let mut all = items.iter().map(|i| &i["state"]["approval"]);
+            if let Some(asked) = all.find(|a| a.is_object()) {
+                question = asked.clone();
+                break;
+            }
+        }
+        ensure!(question.is_object() && question["epoch"] == 2, "{question}");
+        let heard = r.other.len();
+        r.person(
+            json!({"tag":"approve","session":child,"operation":"back","epoch":question["epoch"],
+            "sequence":question["sequence"],"request":question["request"],"option":"no"}),
+        )
+        .await?;
+        r.until("the answer did not arrive", |r| r.other.len() > heard)
+            .await?;
+    }
+    r.host.stop().await
+}
+
 /// A held result goes out two minutes after another child began to ask.
 #[tokio::test]
 #[ignore = "staged service"]

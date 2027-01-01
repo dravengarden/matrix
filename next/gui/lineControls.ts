@@ -144,6 +144,12 @@ export abstract class Controls extends Conversation {
           matches = named((await this.history(session).catch(() => undefined))?.items);
         const item = matches?.length === 1 ? matches[0] : undefined;
         const question = item === undefined ? undefined : waitingApproval(item);
+        // The ID alone can name a later question of a new worker. The place
+        // of the one on the screen goes with the answer.
+        const seq = message["seq"];
+        const position = typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0 ? seq : undefined;
+        if (this.actions.answerPosition && position === undefined)
+          return this.error(session, "Read this question again before you answer it. Nothing was sent.");
         const choice =
           question === undefined ? undefined : chosen(question.options, message["option_id"]);
         if (question === undefined || choice === undefined)
@@ -158,6 +164,7 @@ export abstract class Controls extends Conversation {
           sequence: question.sequence,
           request: question.request,
           ...choice,
+          ...(this.actions.answerPosition && position !== undefined ? { position } : {}),
         });
         return;
       }

@@ -75,6 +75,7 @@ function input({ child, request, position, frame }: T_DelegatedInput): Json {
   return {
     child,
     request_id: asked?.request_id ?? request,
+    seq: position,
     kind: question ? "question" : "permission",
     title,
     summary,

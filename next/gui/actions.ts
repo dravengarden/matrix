@@ -26,6 +26,8 @@ export class Actions {
   #compact = false;
   readonly selection: Set<string> = new Set();
   explain = false;
+  /** An answer names the place of its question, and the service compares it. */
+  answerPosition = false;
   #fork = false;
   #offers: unknown;
   readonly #rows = new Map<string, T_Summary>();
@@ -45,6 +47,7 @@ export class Actions {
     this.#retry.reset(offers);
     this.#options = record(offers) && offers["session_options"] === true;
     this.#fork = record(offers) && offers["fork"] === true;
+    this.answerPosition = record(offers) && offers["answer_position"] === true;
     this.explain = this.#fork && record(offers) && offers["review_explain"] === true;
     this.uploads = record(offers) && offers["uploads"] === true;
     this.queueControl = record(offers) && offers["queue_control"] === true;

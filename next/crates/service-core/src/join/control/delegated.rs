@@ -22,6 +22,61 @@ struct Asked {
     frame: Option<String>,
 }
 
+/// The name under which this caller delegated to the child: one row by its key.
+fn task(tx: &Transaction<'_>, caller: &str, child: &str) -> Result<Option<String>> {
+    Ok(tx
+        .prepare_cached(TASK)?
+        .query_row((caller, child), |r| r.get(0))
+        .optional()?)
+}
+const TASK: &str =
+    "SELECT json_extract(receipt,'$.task_id') FROM agent_operations INDEXED BY agent_task
+     WHERE caller=? AND json_extract(receipt,'$.result.session_id')=?
+       AND json_extract(receipt,'$.task_id') IS NOT NULL LIMIT 1";
+
+/// Whether the page showed the question that this answer names. The frame of a
+/// question has one place in its session, and a later one never gets it again.
+pub(in crate::join) fn same_question(
+    tx: &Transaction<'_>,
+    session: &str,
+    sequence: u64,
+    shown: u64,
+) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM transcript_numbers n JOIN service_frames f USING(session,epoch,seq)
+         WHERE n.session=? AND n.number=? AND f.position=?)",
+        (session, sequence, shown),
+        |r| r.get(0),
+    )?)
+}
+
+/// Neither the receipts of a session nor its ended watches may make this slower.
+#[test]
+fn a_task_is_found_by_its_key_and_only_open_watches_are_read() -> Result<()> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE service_sessions(session TEXT PRIMARY KEY)")?;
+    let tx = db.unchecked_transaction()?;
+    install(&tx)?;
+    tx.execute_batch(
+        "INSERT INTO service_sessions VALUES('n-a'),('n-b');
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2000)
+         INSERT INTO agent_operations SELECT 'n-a','op-'||i,'d',i,
+           json_object('task_id','t-'||i,'result',json_object('session_id','n-'||i)) FROM n;
+         INSERT INTO agent_operations VALUES('n-a','other','d',1,'{\"result\":{\"session_id\":\"n-x\"}}');",
+    )?;
+    assert_eq!(task(&tx, "n-a", "n-7")?.as_deref(), Some("t-7"));
+    assert_eq!(task(&tx, "n-a", "n-x")?, None);
+    assert_eq!(task(&tx, "n-b", "n-7")?, None);
+    let plan = tx.query_row(&format!("EXPLAIN QUERY PLAN {TASK}"), ("n-a", "n-7"), |r| {
+        r.get::<_, String>(3)
+    })?;
+    assert!(
+        plan.contains("agent_task (caller=? AND <expr>=?)"),
+        "{plan}"
+    );
+    Ok(())
+}
+
 impl Joined {
     /// The service of the account of this session. Without one it is only read.
     fn of(&self, session: &str) -> Self {
@@ -90,7 +145,7 @@ impl Joined {
         };
         let children = self.db.read_with(|tx| {
             let mut stmt = tx.prepare_cached(
-                "SELECT child,min(created_ms) FROM agent_watches INDEXED BY agent_watch_caller
+                "SELECT child,min(created_ms) FROM agent_watches INDEXED BY agent_watch_open
                  WHERE caller=? AND state='open' GROUP BY child LIMIT 256",
             )?;
             Ok(stmt
@@ -122,25 +177,13 @@ impl Joined {
                 return Ok(None);
             }
             let visible = |child: &str| -> Result<Option<Registration>> {
-                Ok(Self::registration_in(tx, child)?.filter(|reg| {
-                    Self::person_matches(&person, reg) && reg.owner == sender.owner
-                }))
+                Ok(Self::registration_in(tx, child)?
+                    .filter(|reg| Self::person_matches(&person, reg) && reg.owner == sender.owner))
             };
-            let mut tasks = std::collections::BTreeMap::new();
+            // At most 256 watches are open in the whole service. The ended
+            // ones of this session stay for as long as it does.
             let mut stmt = tx.prepare_cached(
-                "SELECT json_extract(receipt,'$.result.session_id'),json_extract(receipt,'$.task_id')
-                 FROM agent_operations WHERE caller=? AND json_extract(receipt,'$.task_id') IS NOT NULL
-                 ORDER BY created_ms DESC LIMIT 1024",
-            )?;
-            for row in stmt.query_map([session], |r| {
-                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
-            })? {
-                if let (Some(child), task) = row? {
-                    tasks.entry(child).or_insert(task);
-                }
-            }
-            let mut stmt = tx.prepare_cached(
-                "SELECT call,child,prompt,created_ms FROM agent_watches INDEXED BY agent_watch_caller
+                "SELECT call,child,prompt,created_ms FROM agent_watches INDEXED BY agent_watch_open
                  WHERE caller=? AND state='open' ORDER BY created_ms,call LIMIT 256",
             )?;
             let open = stmt
@@ -183,9 +226,10 @@ impl Joined {
                 watches.push(DelegatedWatch {
                     created: reg.creation == w.prompt,
                     running,
-                    offline: machine::view(tx, &w.child)?.is_some_and(|v| v.unreachable && !v.exited),
+                    offline: machine::view(tx, &w.child)?
+                        .is_some_and(|v| v.unreachable && !v.exited),
                     started: w.created,
-                    task: tasks.get(&w.child).cloned(),
+                    task: task(tx, session, &w.child)?,
                     idle_told: told,
                     prompt: w.prompt,
                     child: w.child.clone(),

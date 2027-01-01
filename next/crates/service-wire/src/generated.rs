@@ -320,6 +320,8 @@ pub struct Approve {
     pub option: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answer: Option<AnswerInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<Count>,
 }
 impl<'de> serde::Deserialize<'de> for Approve {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -335,6 +337,8 @@ impl<'de> serde::Deserialize<'de> for Approve {
             option: Id,
             #[serde(default, deserialize_with = "present")]
             answer: Option<AnswerInput>,
+            #[serde(default, deserialize_with = "present")]
+            position: Option<Count>,
         }
         let wire: Wire = object(d)?;
 
@@ -410,6 +414,14 @@ impl<'de> serde::Deserialize<'de> for Approve {
                 )));
             }
         }
+        for value in wire.position.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Approve.position: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             tag: wire.tag,
             operation: wire.operation,
@@ -419,6 +431,7 @@ impl<'de> serde::Deserialize<'de> for Approve {
             request: wire.request,
             option: wire.option,
             answer: wire.answer,
+            position: wire.position,
         })
     }
 }

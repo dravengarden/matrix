@@ -60,7 +60,7 @@ test("the parent shows its task and answers it before anybody opened the task", 
   await line.connect((message) => void shown.push(message));
   const answer: unknown = await (await line.watches.read(call, "n-parent", line.family(), new AbortController().signal)).json();
   const input = {
-    child: "n-child", request_id: "deploy-1", kind: "permission", title: "Deploy", summary: "Deploy\ncommand: make deploy",
+    child: "n-child", request_id: "deploy-1", seq: 7, kind: "permission", title: "Deploy", summary: "Deploy\ncommand: make deploy",
     options: [{ id: "yes", label: "Yes", kind: "allow_once" }, { id: "no", label: "No", kind: "reject_once" }],
   };
   expect(asks).toEqual([{ session: "n-parent", children: ["n-child"] }]);
@@ -78,6 +78,16 @@ test("the parent shows its task and answers it before anybody opened the task", 
   expect(sent).toEqual([]);
   await line.receive({ type: "permission", session_id: "n-child", request_id: "deploy-1", option_id: "yes" });
   expect(sent).toMatchObject([{ tag: "approve", session: "n-child", request: "deploy-1", epoch: 2, sequence: 3, option: "yes" }]);
+  expect(sent[0]).not.toHaveProperty("position");
+
+  // A service that compares the place gets the one of the shown question, and
+  // no answer leaves without it.
+  sent.length = 0;
+  await line.connect((message) => void shown.push(message), { answer_position: true });
+  await line.receive({ type: "permission", session_id: "n-child", request_id: "deploy-1", option_id: "yes" });
+  expect(sent).toEqual([]);
+  await line.receive({ type: "permission", session_id: "n-child", request_id: "deploy-1", seq: 7, option_id: "yes" });
+  expect(sent).toMatchObject([{ tag: "approve", request: "deploy-1", sequence: 3, position: 7 }]);
   line.close();
 });
 

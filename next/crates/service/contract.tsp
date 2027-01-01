@@ -72,7 +72,7 @@ model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; 
 alias DraftRows = List<Draft, 32>;
 model DraftPage { tag: DraftsTag; session: Id; items: DraftRows; next?: PageCursor; }
 model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; turn_only?: CallFlag; }
-model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; answer?: AnswerInput; }
+model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; answer?: AnswerInput; position?: Count; }
 model Close { tag: CloseTag; session: Id; operation: Id; }
 model Closed { tag: ClosedTag; session: Id; operation: Id; }
 union CloseResult { Closed, Accepted, Problem }

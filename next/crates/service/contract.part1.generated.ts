@@ -367,11 +367,11 @@ export function decodeApproveTag(raw: unknown): T_ApproveTag | Refusal {
   return raw === "approve" ? raw : refusal;
 }
 
-export type T_Approve = { readonly tag: T_ApproveTag; readonly operation: T_Id; readonly session: T_Id; readonly epoch: T_Count; readonly sequence: T_Count; readonly request: T_Id; readonly option: T_Id; readonly answer?: T_AnswerInput };
+export type T_Approve = { readonly tag: T_ApproveTag; readonly operation: T_Id; readonly session: T_Id; readonly epoch: T_Count; readonly sequence: T_Count; readonly request: T_Id; readonly option: T_Id; readonly answer?: T_AnswerInput; readonly position?: T_Count };
 
 export function decodeApprove(raw: unknown): T_Approve | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "epoch", "sequence", "request", "option", "answer"];
+  const keys: readonly string[] = ["tag", "operation", "session", "epoch", "sequence", "request", "option", "answer", "position"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeApproveTag(raw["tag"]);
@@ -396,7 +396,9 @@ export function decodeApprove(raw: unknown): T_Approve | Refusal {
   if (v_option instanceof Refusal) return v_option.at("option");
   const v_answer = Object.hasOwn(raw, "answer") ? decodeAnswerInput(raw["answer"]) : undefined;
   if (v_answer instanceof Refusal) return v_answer.at("answer");
-  return { tag: v_tag, operation: v_operation, session: v_session, epoch: v_epoch, sequence: v_sequence, request: v_request, option: v_option, ...(v_answer === undefined ? {} : { answer: v_answer }) };
+  const v_position = Object.hasOwn(raw, "position") ? decodeCount(raw["position"]) : undefined;
+  if (v_position instanceof Refusal) return v_position.at("position");
+  return { tag: v_tag, operation: v_operation, session: v_session, epoch: v_epoch, sequence: v_sequence, request: v_request, option: v_option, ...(v_answer === undefined ? {} : { answer: v_answer }), ...(v_position === undefined ? {} : { position: v_position }) };
 }
 
 export type T_AskedSessions = readonly T_Id[];
