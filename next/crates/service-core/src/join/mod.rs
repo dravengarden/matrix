@@ -604,6 +604,7 @@ impl Joined {
     ) -> Result<Response> {
         let (op, session) = request.key().context("expected command")?;
         let mut registration = self.find_registration(session)?;
+        let drawing = call.as_ref().is_some_and(calls::Record::draws);
         let create = matches!(request, Request::Create(_));
         if let Request::Create(c) = request
             && registration.is_none()
@@ -1048,7 +1049,7 @@ impl Joined {
                 if !matches!(request, Request::Resume(_)) && !self.blocked(session)? {
                     self.wait_for_input(&key(session)).await?;
                 }
-                self.check_action(session, request)?;
+                self.check_action(session, request, drawing)?;
             }
             // Only a new command counts. Asking for an old receipt again
             // never opens anything.

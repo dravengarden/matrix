@@ -6,18 +6,19 @@ use rusqlite::{OptionalExtension, Transaction};
 /// The models of the released worker with its own names, until a worker of
 /// this service has reported its list.
 const MODELS: [(&str, &str); 8] = [
+    ("gemini-4-neon", "Gemini Neon"),
     ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
     ("claude-opus-5-5", "Claude Opus 5.5"),
-    ("gemini-4-neon", "Gemini Neon"),
     ("gemini-4-carbon", "Gemini Carbon"),
     ("gemini-helium", "Gemini Helium"),
     ("gemini-4-hydrogen", "Gemini Hydrogen"),
     ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
     ("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
 ];
-/// The cheapest one of its group. The worker itself would take a Gemini model.
-const MODEL: &str = MODELS[0].0;
-const EFFORT: &str = "low";
+/// What a new session runs when nobody chose: the preset that the package
+/// of the worker marks as its default. Every way to start one ends here.
+const MODEL: &str = call_presets::NEON.model;
+const EFFORT: &str = call_presets::NEON.effort;
 const EFFORTS: [(&str, &str); 4] = [
     ("low", "Low"),
     ("medium", "Medium"),
@@ -105,11 +106,23 @@ pub(crate) fn offer(db: &Journal) -> Result<Value> {
 }
 
 /// A new session names its model, so that no start falls back to the
-/// worker's own one.
-pub(super) fn complete(map: &mut serde_json::Map<String, Value>) {
-    if !map.contains_key("model") {
-        map.insert("model".into(), json!(MODEL));
-        map.entry("thought_level").or_insert(json!(EFFORT));
+/// worker's own one. A repeated request keeps what the first one `saved`,
+/// also when another release with another default had stored it.
+pub(super) fn complete(
+    map: &mut serde_json::Map<String, Value>,
+    saved: Option<&serde_json::Map<String, Value>>,
+) {
+    if map.contains_key("model") {
+        return;
+    }
+    for (name, default) in [("model", MODEL), ("thought_level", EFFORT)] {
+        let value = match saved {
+            Some(saved) => saved.get(name).cloned(),
+            None => Some(json!(default)),
+        };
+        if let Some(value) = value {
+            map.entry(name).or_insert(value);
+        }
     }
 }
 
@@ -267,7 +280,6 @@ mod tests {
         ] {
             assert_eq!(group(model), expected, "{model}");
         }
-        assert_ne!(group(MODEL), Some("gemini"));
     }
 
     #[test]
@@ -279,12 +291,17 @@ mod tests {
         assert_eq!(first.as_array().unwrap().len(), MODELS.len());
         assert_eq!(first[0]["value"], MODEL);
         assert_eq!(first[0]["default"], EFFORT);
-        assert_eq!(first[0]["efforts"].as_array().unwrap().len(), 3);
+        assert_eq!(first[0]["efforts"].as_array().unwrap().len(), 4);
+        assert_eq!((MODEL, EFFORT), ("gemini-4-neon", "high"));
         let mut map = serde_json::Map::new();
-        complete(&mut map);
+        complete(&mut map, None);
         assert_eq!(json!(map), json!({"model":MODEL,"thought_level":EFFORT}));
+        let older = json!({"model":"claude-sonnet-5-5","thought_level":"low"});
+        let mut map = serde_json::Map::new();
+        complete(&mut map, older.as_object());
+        assert_eq!(json!(map), older);
         let mut map = serde_json::Map::from_iter([("model".into(), json!("other"))]);
-        complete(&mut map);
+        complete(&mut map, older.as_object());
         assert_eq!(json!(map), json!({"model":"other"}));
         Ok(())
     }

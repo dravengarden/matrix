@@ -27,6 +27,7 @@
   "access_modes": true,
   "session_info": true,
   "hibernate": true,
+  "image_own_account": false,
   "session_reload": true,
   "session_provider_update": true,
   "session_replace": true,

@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn every_task_and_review_preset_agrees_with_its_saved_options() -> Result<()> {
-        use call_presets::{MEDIUM, NEON_LOW, Policy, presets};
+        use call_presets::{MEDIUM, NEON, Policy, presets};
         let mut db = rusqlite::Connection::open_in_memory()?;
         let tx = db.transaction()?;
         agent_defaults::install(&tx)?;
@@ -259,7 +259,7 @@ mod tests {
             "CREATE TABLE agent_call_models(session TEXT PRIMARY KEY,preset TEXT);
             CREATE TABLE service_sessions(session TEXT,registration BLOB);",
         )?;
-        for (provider, default) in [("codex", MEDIUM), ("antigravity", NEON_LOW)] {
+        for (provider, default) in [("codex", MEDIUM), ("antigravity", NEON)] {
             let reg = json!({"owner":{"Agent":"n-parent"},"provider":provider,"digest":"d","creation":"one"});
             tx.execute("DELETE FROM service_sessions", [])?;
             tx.execute(

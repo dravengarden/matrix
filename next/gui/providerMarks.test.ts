@@ -105,3 +105,13 @@ test("Create can resolve the original presets on both catalogs and the actual ac
     ]);
   }
 });
+
+test("the service default of Antigravity marks the package's own preset", () => {
+  const models = [{value:"gemini-4-neon",name:"Gemini Neon",default:"high",efforts:[{value:"high",name:"High"}]}];
+  const manifest = drawn({session_options:true,accounts:[{provider:"antigravity",models}]}).get("antigravity")?.["manifest"];
+  const config = record(manifest) && manifest["configuration"];
+  const list = record(config) && config["presets"];
+  const rows = array(list) ? list.filter(record) : [];
+  expect(rows.filter(p => p["is_default"] === true).map(p => p["id"])).toEqual(["gemini-neon-high"]);
+  expect(new Set(rows.map(p => p["name"])).size).toBe(rows.length);
+});

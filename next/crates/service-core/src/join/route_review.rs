@@ -1,6 +1,6 @@
 //! Policy-selected review starts. The worker's initial options are written
 //! with the child receipt. Neither a retry nor continuation selects again.
-use super::call_presets::{MEDIUM, NEON_LOW, Preset, named, presets};
+use super::call_presets::{MEDIUM, NEON, Preset, named, presets};
 use super::*;
 use crate::preferences::{CallDefaults, Candidate, Review};
 use rusqlite::Transaction;
@@ -42,7 +42,7 @@ pub(crate) fn catalog(review: &Review, providers: &[String]) -> Value {
             "high":{"auto":rows(&review.tiers.high)}}),
         );
         choices.insert(provider,presets(provider).iter().map(|p|json!({
-            "id":p.id,"name":format!("{} · {}",p.model,p.effort),"detail":p.id,"is_default":p.id == MEDIUM.id || p.id == NEON_LOW.id,
+            "id":p.id,"name":format!("{} · {}",p.model,p.effort),"detail":p.id,"is_default":p.id == MEDIUM.id || p.id == NEON.id,
             "values":{"model":p.model,(p.key):p.effort}
         })).collect::<Vec<_>>());
     }
