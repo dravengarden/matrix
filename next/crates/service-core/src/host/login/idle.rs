@@ -57,27 +57,38 @@ impl Shared {
         self.frozen()
             || (self.idle.enabled && self.status().is_none_or(|s| s.state == State::Expired))
     }
-    pub(super) fn needs_person(&self) -> bool {
-        self.op().is_some_and(|o| o.phase == Phase::Uncertain)
+    pub(in crate::host) fn blocks_work(&self, action: &machine_link::Action) -> bool {
+        matches!(
+            action,
+            machine_link::Action::Start | machine_link::Action::Prompt(_)
+        ) && self.blocked()
     }
-    pub(super) fn refusal(&self) {
-        if self.idle.enabled
-            && let Some(v) = &self.vault
-            && let Some(s) = self.status()
+    // Called under sign_in_gate. Never wait for a disconnected participant
+    // when no launch command could have been issued.
+    pub(super) fn withdraw_preparation(&self) -> Result<()> {
+        if let Some(op) = self.op()
+            && matches!(op.phase, Phase::Preparing | Phase::Releasing)
         {
-            let _ = v.expire("codex", s.generation);
+            self.vault()?.abort_preparation(&op)?;
+            self.idle.next.store(now() + 60_000, Ordering::Relaxed);
+            self.changed.notify_one();
         }
+        Ok(())
     }
     pub(in crate::host) fn renewal_message(&self) -> Option<&'static str> {
         if self.binding.provider != "codex" {
             return None;
         }
         if let Some(op) = self.op() {
-            return Some(if op.phase == Phase::Uncertain {
-                "Codex refresh unconfirmed. Sign in again."
-            } else {
-                "Updating the shared Codex sign-in. New work will wait."
-            });
+            return Some(
+                if op.phase == Phase::Uncertain
+                    || (op.phase == Phase::Claimed && now().saturating_sub(op.since_ms) > 120_000)
+                {
+                    "Codex refresh unconfirmed. Sign in again."
+                } else {
+                    "Updating the shared Codex sign-in. New work will wait."
+                },
+            );
         }
         if !self.idle.enabled {
             return None;
@@ -113,22 +124,27 @@ impl Shared {
         )?;
         Ok(())
     }
-    pub(in crate::host) fn idle_tick(&self) {
+    pub(in crate::host) fn idle_tick(&self, ready: bool) {
         if !self.frozen() {
             return;
         }
         let _gate = self.sign_in_gate.lock().unwrap();
         let Some(op) = self.op() else { return };
-        let elapsed = now().saturating_sub(op.since_ms);
-        let to = match op.phase {
-            Phase::Preparing if !self.idle.enabled || elapsed > 30_000 => Phase::Releasing,
-            Phase::Claimed if elapsed > 120_000 => Phase::Uncertain,
-            _ => return,
-        };
-        self.idle.votes.lock().unwrap().clear();
-        let _ = self.vault().and_then(|v| v.transition(&op, Some(to)));
+        if !ready
+            || !self.idle.enabled
+            || now().saturating_sub(op.since_ms) > 30_000
+            || op.phase == Phase::Releasing
+        {
+            let _ = self.withdraw_preparation();
+        }
     }
-    pub(super) fn idle_reply(&self, machine: &str, request: &str, accepted: bool) -> Result<()> {
+    pub(super) fn idle_reply(
+        &self,
+        machine: &str,
+        request: &str,
+        accepted: bool,
+        detail: Option<&str>,
+    ) -> Result<()> {
         let _gate = self.sign_in_gate.lock().unwrap();
         let Some(op) = self.op() else { return Ok(()) };
         if !self.place(machine) {
@@ -141,16 +157,17 @@ impl Shared {
                     votes.insert(machine.into());
                 } else {
                     votes.clear();
-                    self.vault()?.transition(&op, Some(Phase::Releasing))?;
+                    self.withdraw_preparation()?;
                 }
             }
-            Phase::Releasing if request == id(&op, "release") && accepted => {
-                votes.insert(machine.into());
-                if *votes == self.places {
-                    self.vault()?.transition(&op, None)?;
-                    votes.clear();
-                    self.idle.next.store(now() + 60_000, Ordering::Relaxed);
-                }
+            Phase::Claimed | Phase::Uncertain
+                if machine == op.machine
+                    && request == id(&op, "collect")
+                    && accepted
+                    && detail == Some("idle-unused") =>
+            {
+                self.vault()?.confirmed_unused(&op)?;
+                self.idle.next.store(now() + 60_000, Ordering::Relaxed);
             }
             Phase::Claimed if request == id(&op, "start") && machine == op.machine && !accepted => {
                 self.vault()?.transition(&op, Some(Phase::Uncertain))?;
@@ -173,7 +190,7 @@ impl Shared {
                     || !self.vault()?.unwiped("codex", &self.places).is_empty()
                 {
                     votes.clear();
-                    self.vault()?.transition(&op, Some(Phase::Releasing))?;
+                    self.withdraw_preparation()?;
                     return Ok(());
                 }
                 if !votes.contains(machine) {
@@ -186,8 +203,8 @@ impl Shared {
                     return Ok(());
                 }
             }
-            Phase::Claimed if op.machine == machine => "collect",
-            Phase::Releasing if !self.idle.votes.lock().unwrap().contains(machine) => "release",
+            Phase::Claimed | Phase::Uncertain if op.machine == machine => "collect",
+
             _ => return Ok(()),
         };
         send(Out::IdleRenewal {

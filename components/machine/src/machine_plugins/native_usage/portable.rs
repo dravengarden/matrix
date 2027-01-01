@@ -987,6 +987,19 @@ mod tests {
         .unwrap()
     }
 
+    #[tokio::test]
+    async fn idle_renewal_blocks_named_usage() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into())?;
+        let r = request("11111111-1111-4111-8111-111111111111", "codex", 5);
+        let scoped = store.for_account(&r.account_id)?;
+        std::fs::create_dir_all(scoped.auth_provider_root("codex").join("idle-renewal"))?;
+        let admission = HostAdmission::new(Arc::new(AtomicBool::new(true)));
+        let denied = store.admit_portable(&r, &admission).await.err().unwrap();
+        assert_eq!(denied.to_string(), "portable_usage_busy");
+        Ok(())
+    }
+
     #[test]
     fn only_named_vault_accounts_are_admitted() {
         let named = "11111111-1111-4111-8111-111111111111";

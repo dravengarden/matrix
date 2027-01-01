@@ -44,7 +44,10 @@ impl Account {
         let Some(op) = &row.renewal else {
             return Ok(());
         };
-        ensure!(op.phase == Phase::Uncertain, "renewal pending");
+        ensure!(
+            matches!(op.phase, Phase::Uncertain | Phase::Claimed),
+            "renewal pending"
+        );
         let old = access(&bundle::decode(&self.decrypt(row)?)?).context("missing original")?;
         let new = access(bundle).context("missing new sign-in")?;
         ensure!(old.2 != new.2 && new.0 > now(), "need a fresh sign-in");
@@ -82,14 +85,45 @@ impl Account {
         self.change(&mut providers, &mut row, Some(op.clone()))?;
         Ok(op)
     }
+    /// Publish the same bytes under a newer delivery number. Even an
+    /// offline Machine then drops its preparation fence on ordinary Apply.
+    /// Advance made so both deliveries are owed. Preserve the sign-in identity.
+    fn withdraw(&self, op: &Renewal) -> Result<()> {
+        let mut providers = self.providers.write().unwrap();
+        let mut row = providers.get("codex").context("no account")?.clone();
+        ensure!(row.renewal.as_ref() == Some(op), "stale withdrawal");
+        let plain = self.decrypt(&row)?;
+        row.used = next(row.used)?;
+        row.generation = row.used;
+        row.made = row.used;
+        row.renewal = None;
+        self.encrypt(&mut row, &plain)?;
+        self.replace(&mut providers, row)?;
+        Ok(())
+    }
+
+    pub fn abort_preparation(&self, op: &Renewal) -> Result<()> {
+        ensure!(
+            matches!(op.phase, Phase::Preparing | Phase::Releasing),
+            "launch possible"
+        );
+        self.withdraw(op)
+    }
+
+    /// Only after the chosen Machine atomically revoked an unspent launch.
+    pub fn confirmed_unused(&self, op: &Renewal) -> Result<()> {
+        ensure!(
+            matches!(op.phase, Phase::Claimed | Phase::Uncertain),
+            "not a launch"
+        );
+        self.withdraw(op)
+    }
     pub fn transition(&self, expected: &Renewal, phase: Option<Phase>) -> Result<()> {
         use Phase::*;
         ensure!(
             matches!(
                 (expected.phase, phase),
-                (Preparing, Some(Claimed | Releasing))
-                    | (Claimed, Some(Uncertain))
-                    | (Releasing, None)
+                (Preparing, Some(Claimed)) | (Claimed, Some(Uncertain))
             ),
             "invalid renewal transition"
         );
@@ -130,7 +164,7 @@ impl Account {
         ensure!(
             row.fits(contract)
                 && row.renewal.as_ref() == Some(op)
-                && op.phase == Phase::Claimed
+                && matches!(op.phase, Phase::Claimed | Phase::Uncertain)
                 && row.generation == op.generation,
             "no matching claim"
         );

@@ -110,6 +110,9 @@ pub(super) fn attach(
     managed_resume: bool,
     local_mcp: bool,
 ) -> anyhow::Result<()> {
+    request
+        .headers_mut()
+        .insert("x-matrix-idle-renewal", "1".parse()?);
     request.headers_mut().insert(
         crate::machine_transport::HEADER,
         crate::machine_transport::CHUNKED.parse()?,

@@ -1011,6 +1011,8 @@ pub(super) fn idle_renewal(command: MachineCommand, context: MachineCommandConte
         protocol,
         ..
     } = context;
+    let collecting =
+        matches!(&command, MachineCommand::IdleRenewal { phase, .. } if phase == "collect");
     let request_id = request_id.clone();
     let store = providers.for_account(account_id);
     let lease = providers.admissions.reserve_for_protocol(
@@ -1031,6 +1033,7 @@ pub(super) fn idle_renewal(command: MachineCommand, context: MachineCommandConte
             .await
         }
         .await;
+        let unused = collecting && matches!(result, Ok(None));
         let accepted = result.is_ok();
         if let Ok(Some(event)) = result {
             let _ = events.send(event);
@@ -1039,7 +1042,7 @@ pub(super) fn idle_renewal(command: MachineCommand, context: MachineCommandConte
             request_id,
             accepted,
             busy: None,
-            detail: None,
+            detail: unused.then(|| "idle-unused".into()),
         });
     });
 }

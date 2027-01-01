@@ -6416,6 +6416,21 @@ mod tests {
         cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap()
     }
 
+    #[test]
+    fn idle_renewal_blocks_launch_at_the_account_home() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into())?;
+        let mut package = anthropic_package();
+        package.manifest.id = "codex".into();
+        fs::create_dir_all(store.auth_provider_root("codex").join("idle-renewal"))?;
+        let denied = store
+            .launch_account(&package, Some(5), "fixture", None)
+            .err()
+            .unwrap();
+        assert_eq!(denied.to_string(), "shared sign-in renewal pending");
+        Ok(())
+    }
+
     fn anthropic_package() -> ProviderPackage {
         package_from_source(include_str!(
             "../../../plugins/matrix-pi-anthropic/provider.json"

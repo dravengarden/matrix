@@ -36,6 +36,10 @@ fn fence(root: &Path, generation: u64, operation: &str) -> Result<()> {
     Ok(())
 }
 fn release(root: &Path, operation: Option<&str>, generation: u64) -> Result<()> {
+    let retired = root.with_extension("retired");
+    if retired.try_exists()? {
+        fs::remove_dir_all(&retired)?;
+    }
     if !root.try_exists()? {
         return Ok(());
     }
@@ -50,8 +54,12 @@ fn release(root: &Path, operation: Option<&str>, generation: u64) -> Result<()> 
     } else if generation <= old {
         return Ok(());
     }
-    fs::remove_dir_all(root)?;
-    sync(root.parent().context("no parent")?)
+    // A crash during deletion can only damage the retired copy.
+    let parent = root.parent().context("no parent")?;
+    fs::rename(root, &retired)?;
+    sync(parent)?;
+    fs::remove_dir_all(&retired)?;
+    sync(parent)
 }
 
 impl MachinePluginStore {
@@ -59,7 +67,14 @@ impl MachinePluginStore {
         self.auth_provider_root("codex").join("idle-renewal")
     }
     pub(super) fn idle_locked(&self) -> Result<bool> {
-        Ok(self.idle_root().try_exists()?)
+        let root = self.idle_root();
+        // A legacy Machine may have applied a newer sign-in while downgraded.
+        if (root.try_exists()? || root.with_extension("retired").try_exists()?)
+            && let Some(envelope) = self.latest_auth_envelope("codex")?
+        {
+            release(&root, None, envelope.auth_generation)?;
+        }
+        Ok(root.try_exists()?)
     }
     pub(crate) fn idle_applied(&self, generation: u64) -> Result<()> {
         let _guard = self.auth_candidates.lock();
@@ -91,11 +106,10 @@ impl MachinePluginStore {
         );
         let _held = self.native_observation_guard().await;
         let root = self.idle_root();
-        if phase == "release" {
-            release(&root, Some(operation), *generation)?;
-            return Ok(None);
-        }
-        ensure!(*expires_ms >= unix_now(), "expired reservation");
+        ensure!(
+            phase == "collect" || *expires_ms >= unix_now(),
+            "expired reservation"
+        );
         let envelope = self
             .latest_auth_envelope("codex")?
             .context("missing replica")?;
@@ -110,11 +124,10 @@ impl MachinePluginStore {
                 let _guard = self.auth_candidates.lock();
                 fence(&root, *generation, operation)?;
             }
-        } else {
-            ensure!(root.is_dir(), "no reservation");
-            fence(&root, *generation, operation)?;
+        } else if inspect_claim(&root, *generation, operation, phase)? {
+            return Ok(None);
         }
-        view.account_workers_quiesced("codex", account_id).await?;
+        let work = prove_quiet(&root, view.account_workers_quiesced("codex", account_id)).await?;
         let (package, digest) = self.active_auth_package("codex")?.context("no package")?;
         self.floor_network(&package)?;
         let PreparedProviderAuth::Apply(baseline, _) =
@@ -125,7 +138,6 @@ impl MachinePluginStore {
         let auth = &package.manifest.authentication;
         let (pending, partial) = self.projected_refresh_bundles(&package, &baseline)?;
         ensure!(!partial && pending.is_empty(), "pending refresh");
-        let work = root.join("answer");
         match phase.as_str() {
             "prepare" => return Ok(None),
             "start" => {
@@ -137,14 +149,19 @@ impl MachinePluginStore {
                     .find(|c| c.command == "codex")
                     .context("missing signed Codex")?;
                 let command = runtime_command(&path, &cli.command)?;
-                fs::DirBuilder::new().mode(0o700).create(&work)?;
-                restore_projected_bundle(auth, &work, &baseline)?;
-                ensure!(*expires_ms >= unix_now(), "expired reservation");
-                mark(&root, "spent", operation)?;
-                run(&command, &root, &work).await?;
+                let prepared = reserve_launch(&root, &work, operation, *expires_ms, || {
+                    restore_projected_bundle(auth, &work, &baseline)?;
+                    prepare_client(&command, &root, &work)
+                })?;
+                run(prepared, &root).await?;
             }
             "collect" => {
-                self.confirm_idle_exit(&root).await?;
+                confirm_idle_exit(&root, async |unit| {
+                    self.confirm_user_systemd_unit_exited(&unit, None, false)
+                        .await?;
+                    Ok(())
+                })
+                .await?;
             }
             _ => anyhow::bail!("invalid phase"),
         }
@@ -164,22 +181,6 @@ impl MachinePluginStore {
             bundle,
         };
         self.idle_answer(candidate, operation)
-    }
-    async fn confirm_idle_exit(&self, root: &Path) -> Result<()> {
-        ensure!(root.join("spent").is_file(), "never started");
-        if !root.join("exited").is_file() && root.join("unit").is_file() {
-            let unit = fs::read_to_string(root.join("unit"))?;
-            ensure!(!unit.is_empty(), "exit unknown");
-            self.confirm_user_systemd_unit_exited(&unit, None, false)
-                .await?;
-        } else if !root.join("exited").is_file() {
-            let pid = fs::read_to_string(root.join("pid"))?.parse::<u32>()?;
-            ensure!(
-                !Path::new(&format!("/proc/{pid}")).try_exists()?,
-                "still running"
-            );
-        }
-        Ok(())
     }
     fn idle_answer(
         &self,
@@ -204,6 +205,63 @@ impl MachinePluginStore {
         }))
     }
 }
+// Start and Collect are serialized by native_observation_guard. Persist
+// revocation before reporting non-use, including across a lost report.
+fn inspect_claim(root: &Path, generation: u64, operation: &str, phase: &str) -> Result<bool> {
+    ensure!(
+        fs::read_to_string(root.join("claim"))? == format!("{generation}-{operation}"),
+        "different reservation"
+    );
+    let withdrawn = root.join("withdrawn").try_exists()?;
+    if phase == "collect"
+        && (!root.join("spent").try_exists()? || root.join("not-started").try_exists()?)
+    {
+        if !withdrawn {
+            mark(root, "withdrawn", operation)?;
+        }
+        return Ok(true);
+    }
+    ensure!(!withdrawn, "reservation withdrawn");
+    Ok(false)
+}
+
+async fn prove_quiet(root: &Path, workers: impl Future<Output = Result<()>>) -> Result<PathBuf> {
+    workers.await?;
+    Ok(root.join("answer"))
+}
+
+fn reserve_launch<T>(
+    root: &Path,
+    work: &Path,
+    operation: &str,
+    expires: u64,
+    prepare: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    fs::DirBuilder::new().mode(0o700).create(work)?;
+    let ready = prepare()?;
+    ensure!(expires >= unix_now(), "expired reservation");
+    mark(root, "spent", operation)?;
+    Ok(ready)
+}
+
+async fn confirm_idle_exit(
+    root: &Path,
+    check: impl AsyncFnOnce(String) -> Result<()>,
+) -> Result<()> {
+    ensure!(root.join("spent").is_file(), "never started");
+    if !root.join("exited").is_file() && root.join("unit").is_file() {
+        let unit = fs::read_to_string(root.join("unit"))?;
+        ensure!(!unit.is_empty(), "exit unknown");
+        check(unit).await?;
+    } else if !root.join("exited").is_file() {
+        let pid = fs::read_to_string(root.join("pid"))?.parse::<u32>()?;
+        ensure!(
+            !Path::new(&format!("/proc/{pid}")).try_exists()?,
+            "still running"
+        );
+    }
+    Ok(())
+}
 fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -213,7 +271,9 @@ fn unix_now() -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-async fn run(exe: &Path, root: &Path, work: &Path) -> Result<()> {
+type PreparedClient = (tokio::process::Command, Option<FloorUnit>);
+
+fn prepare_client(exe: &Path, root: &Path, work: &Path) -> Result<PreparedClient> {
     let home = work.join("home");
     let mut cmd = tokio::process::Command::new(exe);
     cmd.args([
@@ -249,12 +309,20 @@ async fn run(exe: &Path, root: &Path, work: &Path) -> Result<()> {
     } else {
         None
     };
+    Ok((cmd, unit))
+}
+
+async fn run((mut cmd, unit): PreparedClient, root: &Path) -> Result<()> {
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
-        .spawn()?;
+        .spawn()
+        .inspect_err(|_| {
+            // No child existed. If this proof cannot be saved, fail closed.
+            let _ = mark(root, "not-started", "");
+        })?;
     if unit.is_none() {
         mark(root, "pid", &child.id().context("missing pid")?.to_string())?;
     }
@@ -314,5 +382,110 @@ fn idle_renewal_preserves_spent_generation_until_ack() -> Result<()> {
     assert!(root.join("answer").is_file());
     release(&root, None, 6)?;
     assert!(!root.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn idle_renewal_demands_worker_exit_evidence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("idle-renewal");
+    fence(&root, 5, "op")?;
+    assert!(
+        prove_quiet(&root, async { anyhow::bail!("worker present") })
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn idle_renewal_answer_directory_is_exclusive() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("idle-renewal");
+    fence(&root, 5, "op")?;
+
+    let work = prove_quiet(&root, async { Ok(()) }).await?;
+    fs::create_dir(&work)?;
+    assert!(reserve_launch(&root, &work, "op", u64::MAX, || Ok(())).is_err());
+    fs::remove_dir(&work)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn idle_renewal_spent_is_exclusive() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("idle-renewal");
+    fence(&root, 5, "op")?;
+    let work = root.join("answer");
+    reserve_launch(&root, &work, "op", u64::MAX, || Ok(()))?;
+    assert!(root.join("spent").is_file());
+    fs::remove_dir(&work)?;
+    assert!(reserve_launch(&root, &work, "op", u64::MAX, || Ok(())).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn idle_renewal_collection_requires_process_exit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("idle-renewal");
+    fence(&root, 5, "op")?;
+    mark(&root, "spent", "op")?;
+    mark(&root, "pid", &std::process::id().to_string())?;
+    assert!(confirm_idle_exit(&root, async |_| Ok(())).await.is_err());
+    mark(&root, "unit", "still-running")?;
+    assert!(
+        confirm_idle_exit(&root, async |_| anyhow::bail!("alive"))
+            .await
+            .is_err()
+    );
+    mark(&root, "exited", "")?;
+    confirm_idle_exit(&root, async |_| anyhow::bail!("unused")).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn idle_renewal_partial_deletion_is_repeatable() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("idle-renewal");
+    fence(&root, 5, "op")?;
+    mark(&root, "spent", "op")?;
+    let retired = root.with_extension("retired");
+    fs::rename(&root, &retired)?;
+    fs::remove_file(retired.join("claim"))?;
+    release(&root, None, 6)?;
+    release(&root, None, 6)?;
+    assert!(!retired.exists() && !root.exists());
+    Ok(())
+}
+
+#[test]
+fn idle_renewal_unused_receipt_survives_a_cut_and_excludes_late_start() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("idle-renewal");
+    fence(&root, 5, "op")?;
+    assert!(inspect_claim(&root, 5, "op", "collect")?);
+    assert!(inspect_claim(&root, 5, "op", "collect")?);
+    assert!(inspect_claim(&root, 5, "op", "start").is_err());
+    release(&root, None, 6)?;
+    assert!(inspect_claim(&root, 5, "op", "start").is_err());
+    Ok(())
+}
+
+#[test]
+fn idle_renewal_failed_setup_does_not_spend() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("idle-renewal");
+    fence(&root, 5, "op")?;
+    assert!(
+        reserve_launch::<()>(
+            &root,
+            &root.join("answer"),
+            "op",
+            u64::MAX,
+            || anyhow::bail!("no floor")
+        )
+        .is_err()
+    );
+    assert!(inspect_claim(&root, 5, "op", "collect")?);
     Ok(())
 }

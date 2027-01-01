@@ -672,12 +672,8 @@ impl Login {
         let records = &place.shared.sign_ins;
         let mut live = self.live.lock().unwrap();
         let _gate = place.shared.sign_in_gate.lock().unwrap();
-        if matches!(cmd, Command::Logout(_) | Command::BeginLogin(_)) {
-            ensure!(
-                !place.shared.frozen()
-                    || (matches!(cmd, Command::BeginLogin(_)) && place.shared.needs_person()),
-                "Shared sign-in renewal in progress"
-            );
+        if matches!(cmd, Command::Logout(_)) {
+            ensure!(!place.shared.frozen(), "Shared sign-in renewal in progress");
         }
         if let Command::Logout(q) = cmd {
             self.one_sign_out(place, route, q.generation)?;
@@ -687,6 +683,7 @@ impl Login {
             Command::BeginLogin(q) => {
                 if records.read(Some(&q.operation))?.is_none() {
                     ensure!(online, "Machine offline");
+                    place.shared.withdraw_preparation()?;
                     self.one_begin(place, route, &q.operation, who, &mut live, send)?;
                 }
                 Some(q.operation.as_str())
@@ -918,9 +915,15 @@ impl Login {
             Event::CommandResult {
                 request_id,
                 accepted,
+                detail,
                 ..
             } if request_id.starts_with("idle-") => {
-                return shared.idle_reply(&self.binding.machine, request_id, *accepted);
+                return shared.idle_reply(
+                    &self.binding.machine,
+                    request_id,
+                    *accepted,
+                    detail.as_deref(),
+                );
             }
             Event::ProviderAuthRefreshCandidate { request_id, .. } => {
                 if self.google() {
@@ -1459,11 +1462,8 @@ impl Login {
         place.shared.deliver_again(&self.binding.machine);
     }
 
-    /// Always count session refusals. Idle renewal also holds new work.
+    /// A worker refusal carries no generation proof. Count it only.
     pub(in crate::host) fn session_refused(&self) {
-        if let Some(shared) = self.shared() {
-            shared.refusal();
-        }
         if let Some(vault) = self.shared().and_then(|s| s.vault.as_ref()) {
             let _ = vault.session_refused(&self.binding.provider, &self.binding.machine);
         }

@@ -392,11 +392,10 @@ impl MachineRoute for Route {
         {
             return Err(Error::Busy);
         }
-        if matches!(r.action, Action::Start | Action::Prompt(_))
-            && self
-                .login()
-                .and_then(|l| l.shared())
-                .is_some_and(|s| s.blocked())
+        if self
+            .login()
+            .and_then(|l| l.shared())
+            .is_some_and(|s| s.blocks_work(&r.action))
         {
             return Err(Error::Busy);
         }

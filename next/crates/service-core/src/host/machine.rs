@@ -128,7 +128,35 @@ mod search;
 mod workspace;
 pub use search::Refusal;
 
+fn quiet_line(
+    capable: bool,
+    connected: bool,
+    away: Option<u64>,
+    preparing: bool,
+    translating: bool,
+) -> bool {
+    capable && connected && away.is_none() && !preparing && !translating
+}
+fn quiet_worker(turn: bool, permissions: bool, prompts: u64, running: bool) -> bool {
+    !turn && !permissions && prompts == 0 && running
+}
+#[test]
+fn idle_renewal_needs_an_available_machine_and_idle_worker() {
+    assert!(quiet_line(true, true, None, false, false));
+    assert!(!quiet_line(true, true, Some(1), false, false));
+    assert!(!quiet_line(false, true, None, false, false));
+    assert!(!quiet_line(true, false, None, false, false));
+    assert!(!quiet_line(true, true, None, true, false));
+    assert!(!quiet_line(true, true, None, false, true));
+    assert!(quiet_worker(false, false, 0, true));
+    assert!(!quiet_worker(true, false, 0, true));
+    assert!(!quiet_worker(false, true, 0, true));
+    assert!(!quiet_worker(false, false, 1, true));
+    assert!(!quiet_worker(false, false, 0, false));
+}
+
 struct Presence {
+    idle_renewal: bool,
     extensions: extensions::Inventory,
     version: Option<String>,
     generation: Option<String>,
@@ -192,6 +220,7 @@ impl Machines {
                         link: Link::new(id.clone(), adapter, keys.clone()),
                         routes,
                         presence: Mutex::new(Presence {
+                            idle_renewal: false,
                             extensions: Default::default(),
                             version: None,
                             generation: None,
@@ -277,7 +306,8 @@ impl Machines {
         let Ok(_permit) = self.outgoing.try_read() else {
             return;
         };
-        if account.idle_due() {
+        let due = account.idle_due();
+        if due || account.frozen() {
             let mut holders = false;
             let mut count = 0;
             let quiet = self
@@ -289,35 +319,40 @@ impl Machines {
                         return false;
                     };
                     let state = peer.presence.lock().unwrap();
-                    state.active.is_some()
-                        && state.away.is_none()
-                        && state.translation.is_none()
-                        && state.preparing.is_empty()
-                        && !*self.stop.borrow()
+                    quiet_line(
+                        state.idle_renewal,
+                        state.active.is_some(),
+                        state.away,
+                        !state.preparing.is_empty(),
+                        state.translation.is_some(),
+                    ) && !*self.stop.borrow()
                         && !self.db.needs_review()
-                        && r.login().is_some_and(|l| l.idle_ready(r))
+                        && (!due || r.login().is_some_and(|l| l.idle_ready(r)))
                         && peer.link.rolling_workers().is_ok_and(|rows| {
                             rows.iter().all(|w| {
                                 w.launch.as_ref().is_some_and(|launch| {
                                     holders |= launch.provider_account_id == account.account;
                                     launch.provider_account_id != account.account
-                                        || (w.current_turn_id.is_none()
-                                            && w.pending_permissions.is_empty()
-                                            && w.pending_prompt_count == 0
-                                            && w.state == machine_wire::WorkerState::Running)
+                                        || quiet_worker(
+                                            w.current_turn_id.is_some(),
+                                            !w.pending_permissions.is_empty(),
+                                            w.pending_prompt_count,
+                                            w.state == machine_wire::WorkerState::Running,
+                                        )
                                 })
                             })
                         })
                 });
             let quiet = quiet && account.all_places(count);
-            account.request_sleep(quiet && holders);
-            if quiet && !holders {
+            account.idle_tick(quiet && !holders);
+            account.request_sleep(due && quiet && holders);
+            if due && quiet && !holders {
                 let _ = account.prepare_idle();
             }
         } else {
             account.request_sleep(false);
         }
-        account.idle_tick();
+
         for (machine, peer) in &self.peers {
             let state = peer.presence.lock().unwrap();
             let Some(id) = state.active.filter(|_| {
@@ -336,8 +371,21 @@ impl Machines {
                 let plugins = state.extensions.plugins();
                 account.wipe(machine, plugins, state.recipient.as_deref(), &send)
             } else {
+                // A reconnect can replace a capable line after the idle
+                // scan. Do not even claim a launch on its replacement.
+                if !state.idle_renewal && account.frozen() {
+                    account.idle_tick(false);
+                    continue;
+                }
                 places.try_for_each(|(route, login)| {
                     let sent = login.deliver(route, &|command| {
+                        // Recheck the authenticated connection under its lock,
+                        // including after downgrade and on collection.
+                        if matches!(command, machine_wire::MachineCommand::IdleRenewal { .. })
+                            && !state.idle_renewal
+                        {
+                            return false;
+                        }
                         // Revocation must never obstruct the wipe.
                         if login.google()
                             && let machine_wire::MachineCommand::ApplyProviderAuth {
@@ -444,7 +492,7 @@ impl Machines {
         }
     }
 
-    async fn serve(self: &Arc<Self>, io: Socket) -> Result<()> {
+    async fn serve(self: &Arc<Self>, io: Socket, idle_renewal: bool) -> Result<()> {
         let connecting = std::time::Instant::now();
         let random = || -> Result<String> {
             let mut bytes = [0; 32];
@@ -565,6 +613,7 @@ impl Machines {
             state.programs.disconnected();
             state.translation = None;
             peer.browsers.connected(id, hello.browser);
+            state.idle_renewal = idle_renewal;
             state.active = Some(id);
             drop(state);
             Ok::<_, anyhow::Error>((Session { peer, id }, access))
@@ -767,6 +816,10 @@ async fn connect(State(host): State<Arc<Machines>>, mut request: Request) -> imp
     if host.db.needs_review() || *host.stop.borrow() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
+    let idle_renewal = request
+        .headers()
+        .get("x-matrix-idle-renewal")
+        .is_some_and(|h| h == "1");
     let Ok(response) = create_response_with_body(&request, axum::body::Body::empty) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -777,7 +830,7 @@ async fn connect(State(host): State<Arc<Machines>>, mut request: Request) -> imp
             _=stop.wait_for(|v|*v)=>{},
             _=async {
                 if let Ok(Ok(io))=timeout(PROOF,upgrade).await{
-                    let _=host.serve(TokioIo::new(io)).await;
+                    let _=host.serve(TokioIo::new(io), idle_renewal).await;
                 }
             }=>{},
         }

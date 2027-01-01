@@ -1970,10 +1970,11 @@ fn idle_renewal_cuts_before_launch_after_send_before_store_and_before_ack() -> R
     assert_eq!(launch["phase"], "start");
     assert!(w.refresh(FAR, 2, "stray").is_err());
     assert!(w.vault.sign_out("codex").is_err());
-    assert!(
-        w.op(json!({"tag":"begin_login","operation":"collision"}))
-            .is_err()
-    );
+    // Even a negative acknowledgement must not discard a saved answer.
+    w.receive(
+        NEAR,
+        json!({"event":"command_result","request_id":launch["request_id"],"accepted":false}),
+    )?;
     drop(w);
     for _ in 0..2 {
         let w = World::open(root.path())?;
@@ -2013,18 +2014,18 @@ fn idle_renewal_busy_defers_and_uncertainty_requires_a_person() -> Result<()> {
     let w = scheduled(root.path())?;
     vote(&w, NEAR, "prepare", true)?;
     vote(&w, FAR, "prepare", false)?;
-    vote(&w, FAR, "release", true)?;
-    vote(&w, NEAR, "release", true)?;
     assert!(w.vault.renewal().is_none());
-    drop(w);
-    let w = World::open(root.path())?;
-    w.login(NEAR).shared().unwrap().prepare_idle()?;
+    assert_eq!(w.settle(NEAR)?, Some(3));
+    assert_eq!(w.settle(FAR)?, Some(3));
+    let root = tempfile::tempdir()?;
+    let w = scheduled(root.path())?;
     vote(&w, NEAR, "prepare", true)?;
     vote(&w, FAR, "prepare", true)?;
     vote(&w, NEAR, "start", false)?;
     drop(w);
     let w = World::open(root.path())?;
-    assert!(idle_command(&w, NEAR)?.is_none() && idle_command(&w, FAR)?.is_none());
+    assert_eq!(idle_command(&w, NEAR)?.unwrap()["phase"], "collect");
+    assert!(idle_command(&w, FAR)?.is_none());
     assert!(
         w.login(NEAR)
             .shared()
@@ -2054,22 +2055,103 @@ fn idle_renewal_busy_defers_and_uncertainty_requires_a_person() -> Result<()> {
 }
 
 #[test]
-fn idle_renewal_refusal_holds_starts_until_a_new_sign_in() -> Result<()> {
+fn idle_renewal_old_worker_refusal_never_expires_the_new_generation() -> Result<()> {
     let root = tempfile::tempdir()?;
     fs::write(root.path().join("idle.enabled"), "")?;
     let w = World::open(root.path())?;
     w.sign_in("first", "one")?;
     w.settle(NEAR)?;
     w.settle(FAR)?;
-    w.login(NEAR).session_refused();
+    w.refresh(NEAR, 1, "second")?;
+    w.settle(NEAR)?;
+    w.login(FAR).session_refused();
     drop(w);
     let w = World::open(root.path())?;
-    let s = w.login(FAR).shared().unwrap();
-    assert!(s.blocked() && !s.idle_due());
-    assert!(s.renewal_message().unwrap().contains("refused"));
-    w.sign_in("again", "two")?;
+    assert!(!w.login(FAR).shared().unwrap().blocked());
+    assert_eq!(w.settle(FAR)?, Some(2));
+    Ok(())
+}
+
+#[test]
+fn idle_renewal_offline_preparation_releases_without_waiting_and_owner_can_replace() -> Result<()> {
+    for owner in [false, true] {
+        let root = tempfile::tempdir()?;
+        let w = scheduled(root.path())?;
+        vote(&w, NEAR, "prepare", true)?;
+        drop(w);
+        fs::remove_file(root.path().join("idle.enabled"))?;
+        let w = World::open(root.path())?;
+        let s = w.login(NEAR).shared().unwrap();
+        if owner {
+            w.sign_in("replacement", "owner")?;
+        } else {
+            s.idle_tick(false);
+        }
+        assert!(!s.blocked() && w.vault.renewal().is_none());
+        assert!(w.settle(NEAR)?.is_some());
+        assert!(w.login(NEAR).usage_login().is_some());
+    }
+    Ok(())
+}
+
+#[test]
+fn idle_renewal_start_prompt_usage_wait_but_stop_survives() -> Result<()> {
+    use crate::join::MachineRoute;
+    use machine_link::{Action, Request};
+    let root = tempfile::tempdir()?;
+    let w = scheduled(root.path())?;
+    let route = &w.routes[NEAR];
+    let db = route.service.journal();
+    Joined::install_events(db)?;
+    let req = |action| Request {
+        attempt: actor_contract::Attempt {
+            attempt_id: "first".into(),
+            session: "n-test".into(),
+            epoch: 1,
+            number: 1,
+        },
+        action,
+    };
+    db.write_with(|tx|{
+        let reg=json!({"scope":"scope","owner":{"Person":"owner"},"provider":"codex","digest":PIN,"creation":"first"});
+        tx.execute("INSERT INTO service_sessions VALUES(?,?)",("n-test",serde_json::to_vec(&reg)?))?;
+        Ok(())
+    })?;
+    for action in [Action::Start, Action::Prompt("hello".into())] {
+        assert!(route.guard(&req(action.clone())).is_err());
+        assert!(w.login(NEAR).shared().unwrap().blocks_work(&action));
+    }
+    assert!(route.guard(&req(Action::Cancel)).is_ok());
+    assert!(w.login(NEAR).usage_login().is_none());
+    let shared = w.login(NEAR).shared().unwrap();
+    shared.idle_tick(false);
     w.settle(NEAR)?;
-    w.settle(FAR)?;
-    assert!(!s.blocked());
+    assert!(route.guard(&req(Action::Start)).is_ok());
+    assert!(w.login(NEAR).usage_login().is_some());
+    Ok(())
+}
+
+#[test]
+fn idle_renewal_usage_waits_on_both_machines() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let w = scheduled(root.path())?;
+    for at in [NEAR, FAR] {
+        assert!(w.login(at).current().is_some());
+        assert!(w.login(at).usage_login().is_none());
+        vote(&w, at, "prepare", true)?;
+    }
+    vote(&w, NEAR, "start", true)?;
+    for at in [NEAR, FAR] {
+        assert!(w.login(at).usage_login().is_none());
+    }
+    let read = idle_command(&w, NEAR)?.unwrap();
+    let unused = json!({"event":"command_result","request_id":read["request_id"],"accepted":true,"detail":"idle-unused"});
+    w.receive(FAR, unused.clone())?;
+    assert!(w.vault.renewal().is_some());
+    w.receive(NEAR, unused)?;
+    for at in [NEAR, FAR] {
+        assert_eq!(w.settle(at)?, Some(3));
+        assert!(w.login(at).usage_login().is_some());
+    }
     Ok(())
 }
