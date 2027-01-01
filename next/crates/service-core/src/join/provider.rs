@@ -471,7 +471,7 @@ impl Joined {
         let reg = self.registration(id)?;
         self.check_provider(&reg)?;
         Ok(!self.db.needs_review()
-            && self.execution.is_none()
+            && !self.dedicated_relay()
             && reg.owner.signed_in()
             && reg.provider == binding.launch.provider
             && !self.person_only(&reg.provider, Some(&reg.digest))

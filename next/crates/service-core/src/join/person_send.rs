@@ -96,7 +96,7 @@ impl Joined {
             "not accepted: Machine route not confirmed"
         );
         ensure!(
-            self.execution.as_ref().is_none_or(|r| r.lines().1),
+            (self.execution.as_ref()).is_none_or(|r| r.both_online(session)),
             "not accepted: Machine offline"
         );
         let now = Instant::now();
@@ -274,7 +274,7 @@ impl Joined {
     }
 
     fn line_changes(&self) -> u64 {
-        self.execution.as_ref().map_or(0, |r| r.lines().0)
+        self.execution.as_ref().map_or(0, |r| r.changes())
     }
 
     /// The person signed out. What still waits here is not sent for them.

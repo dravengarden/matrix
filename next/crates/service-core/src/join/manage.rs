@@ -321,7 +321,9 @@ impl Joined {
         if machines.is_empty() {
             return Ok(None);
         }
-        let project::Checkout::Ready(root) = Self::checkout_in(tx, session)? else {
+        let (project::Checkout::Ready(root) | project::Checkout::Remote(Some(root))) =
+            Self::checkout_in(tx, session)?
+        else {
             return Ok(None);
         };
         let machine: String = tx.query_row(

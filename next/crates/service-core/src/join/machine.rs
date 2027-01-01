@@ -600,6 +600,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     .map_err(|_| Error::Untrusted)?;
             }
             super::project::Checkout::Legacy => {}
+            super::project::Checkout::Remote(_) if self.service.execution.is_some() => {}
             _ => return Err(Error::Untrusted),
         }
         let Some(router) = &self.service.execution else {
@@ -615,7 +616,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .ok_or(Error::Untrusted)?;
         if !self.service.permits_session_launch(&reg, &launch.provider)
             || !match self.service.provider_kinds.get(&reg.digest) {
-                Some(super::ProviderKind::Codex) => true,
+                Some(super::ProviderKind::Codex | super::ProviderKind::Antigravity) => true,
                 Some(super::ProviderKind::DeepSeek) => self.service.gateway_key(&reg),
                 Some(super::ProviderKind::Claude) => launch.provider == "claude-code",
                 _ => false,
@@ -1236,6 +1237,10 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         }
                         match Joined::checkout_in(tx, &a.session)? {
                             super::project::Checkout::Legacy => {}
+                            super::project::Checkout::Remote(Some(path))
+                                if v.binding.launch.split_binding().is_some_and(|b| {
+                                    b.workspace.cwd == path && b.workspace.worktree_id == a.session
+                                }) => {}
                             super::project::Checkout::Ready(path)
                                 if path == v.binding.launch.cwd
                                     && super::project::colocated::selection(
