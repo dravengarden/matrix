@@ -1790,6 +1790,10 @@ mod recovery {
         t2(&[started(1, "own")], 0, true);
         t2(&[usage(1), snap("w", 2, "crashed")], 0, true);
     }
+    #[test]
+    fn a_missing_event_before_the_first_byte_refuses_the_prompt() {
+        t2(&[usage(3)], 0, true);
+    }
     /// A worker reports one change of its options twice in a row.
     #[test]
     fn repeated_options_before_the_first_byte() {

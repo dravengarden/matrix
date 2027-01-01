@@ -1047,6 +1047,8 @@ impl<L: Ledger> Inner<L> {
         }
         let cursor = stream.cursor();
         if runtime_seq > cursor.saturating_add(1) {
+            // What is missing may be a turn of its own or a crash.
+            self.invalidate(&session_id);
             self.ledger.observe(&stream, runtime_seq)?;
             return self.replay(&session_id, worker_epoch, cursor);
         }
