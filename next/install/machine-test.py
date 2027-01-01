@@ -190,7 +190,7 @@ with tempfile.TemporaryDirectory() as tmp:
     checkout = storage / "checkout"
     checkout.mkdir(parents=True)
     marker = storage / ".cowboy-storage"
-    marker.write_text("cowboy-workspace-storage-v1\n")
+
     route = f"{checkout}={storage}"
     roots = dict(version=1, revision="test", workspaces=[f"local={checkout}"],
                  workspace_storage_roots=[route])
@@ -198,6 +198,7 @@ with tempfile.TemporaryDirectory() as tmp:
     launch()
     assert not any("storage-root" in s for s in launched[-1])
     (checkout / ".git").mkdir()
+    marker.write_text("cowboy-workspace-storage-v1\n")
     _, clean = launch(NEXT_WORKSPACE_STORAGE_ROOTS=join([route]))
     assert "--workspace-storage-root=" + route in launched[-1]
     assert "NEXT_WORKSPACE_STORAGE_ROOTS" not in clean
@@ -219,6 +220,45 @@ with tempfile.TemporaryDirectory() as tmp:
     launch(NEXT_WORKSPACE_STORAGE_ROOTS=join([route, second]))
     assert [s for s in launched[-1] if s.startswith("--workspace-storage-root=")] == [
         "--workspace-storage-root=" + pair for pair in (route, second)]
+    from contextlib import redirect_stderr
+    from io import StringIO
+
+    failures = []
+
+    def probe(case, code, message, expected=(), **settings):
+        diagnostics = StringIO()
+        with redirect_stderr(diagnostics), patch("time.sleep") as sleep:
+            try:
+                launch(**settings)
+                actual = 0
+            except SystemExit as error:
+                actual = error.code
+        if (actual != code or message not in diagnostics.getvalue()
+                or (code == 0 and [s for s in launched[-1] if s.startswith("--workspace-storage-root=")]
+                    != ["--workspace-storage-root=" + pair for pair in expected])
+                or (code == 75 and (not sleep.called or sleep.call_args.args[0] < 60))):
+            failures.append((case, actual, diagnostics.getvalue()))
+
+    listed = Path("config/workspaces.json")
+    both = dict(NEXT_WORKSPACE_STORAGE_ROOTS=join([route, second]))
+    listed.write_text(json.dumps(dict(roots, workspaces=[roots["workspaces"][1]])))
+    probe("withdrawn", 0, "not registered", [second], **both)
+    storage.rename(root / "offline")
+    probe("withdrawn offline", 0, "not registered", [second], **both)
+    listed.write_text(json.dumps(roots))
+    probe("missing volume", 75, "retry", **both)
+    (root / "offline").rename(storage)
+    marker.rename(storage / ".saved")
+    probe("missing marker", 75, "retry", **both)
+    (storage / ".saved").rename(marker)
+    probe("restored", 0, "", [route, second], **both)
+    probe("no routes", 78, "requires", **{})
+    probe("one omitted", 78, "requires", NEXT_WORKSPACE_STORAGE_ROOTS=join([second]))
+    probe("typo", 78, "unknown", NEXT_WORKSPACE_STORAGE_ROOT=join([route]), **both)
+    probe("unknown", 78, "unknown", NEXT_UNUSED="x", **both)
+    assert not failures, failures
+    roots["workspaces"].pop()
+    listed.write_text(json.dumps(roots))
     (checkout / ".git").rmdir()
     reject(route)
     (checkout / ".git").mkdir()
@@ -234,6 +274,5 @@ with tempfile.TemporaryDirectory() as tmp:
     with patch.object(os, "getuid", return_value=os.getuid()+1):
         reject(route)
     marker.unlink()
-    reject(route)
     marker.symlink_to(root / "state/machine-id")
     reject(route)
