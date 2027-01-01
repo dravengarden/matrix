@@ -106,7 +106,7 @@ pub(super) fn excerpt(tx: &Transaction<'_>, source: &LinkedSource, limit: usize)
     Ok(chunks.into_iter().rev().collect())
 }
 
-fn command(text: &str) -> bool {
+pub(super) fn command(text: &str) -> bool {
     text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
         .starts_with('/')
 }

@@ -49,6 +49,7 @@ pub(crate) mod manage;
 pub(crate) mod models;
 pub(crate) mod modes;
 pub(crate) mod quota;
+mod renewal;
 mod renewed;
 pub(crate) mod traces;
 mod usage;

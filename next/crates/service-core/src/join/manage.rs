@@ -43,6 +43,10 @@ pub(crate) struct Offers {
     pub automations: bool,
     /// The next worker starts a new conversation.
     pub clear: bool,
+    /// A long conversation that rested too long starts fresh.
+    pub renewal: bool,
+    /// An agent can read the history of its session.
+    pub history_tools: bool,
     /// The commands a worker names.
     pub commands: bool,
     pub usage: bool,
