@@ -243,6 +243,7 @@ fn native_google_wake_keeps_the_machine_binding_after_two_logins_and_sharing() -
     local.provider_auth_generation = Some(2);
     native.launch_settings("n-old", &mut local)?;
     assert_eq!(local.provider_auth_generation, Some(1));
+    assert_eq!(native.first_for("n-old", 2)?, 1);
     let service = Joined::new(db, Arc::default(), "fixture".into())
         .with_provider_kinds([("digest".into(), ProviderKind::Antigravity)])
         .with_vault(true)?

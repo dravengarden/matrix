@@ -45,6 +45,16 @@ class Sharing(unittest.TestCase):
             self.assertEqual(a[source]['limits'], dict(sessions_at_once=256, turns_at_once=256,
                                                        starts_per_hour=1000, sessions_kept=200))
 
+    def test_settings_only_return_keeps_recognition_without_shared_rights(self):
+        shared = self.change()
+        args = ('main', 'second', ('near', 'far'), self.root, 'new', self.floor)
+        back = share.back(shared, self.cfg, *args)
+        self.assertEqual(back, {**self.cfg, 'provider_kinds': {'old': 'antigravity', 'new': 'antigravity'}})
+        self.assertEqual(share.switch(back, *args), shared)
+        shared['unrelated'] = True
+        with self.assertRaises(ValueError):
+            share.back(shared, self.cfg, *args)
+
     def test_wrong_scope_or_route(self):
         for alias in ['first', 'main', 'other', 'primary']:
             with self.assertRaises(ValueError):

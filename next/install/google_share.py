@@ -97,7 +97,8 @@ def switch(cfg, scope, alias, machines, target, digest, floor):
          and not a['plugin'].get('places'), 'unexpected worker or policy')
     plugin, = [p for p in c['plugins'] if c['provider_kinds'].get(p['digest']) == 'antigravity']
     need(plugin['effects'] == {'start_worker': 'lookup', 'login': 'never_repeat'}
-         and digest not in c['provider_kinds'], 'unexpected Google pack')
+         and c['provider_kinds'].get(digest, 'antigravity') == 'antigravity'
+         and digest != plugin['digest'], 'unexpected Google pack')
     c['shared_provider_machines'] = [near, far]
     c['provider_kinds'][digest] = 'antigravity'  # Keep the old digest for existing threads.
     plugin.update(directory=str(target / 'pack'), digest=digest)
@@ -114,3 +115,17 @@ def switch(cfg, scope, alias, machines, target, digest, floor):
     c['accounts'][alias] = {**copy.deepcopy(a), 'place': other['place'], 'cwd': other['cwd']}
     c['floors'][far] = {'path': str(floor), 'digest': hashlib.sha256(floor.read_bytes()).hexdigest()}
     return c
+
+
+def back(actual, before, scope, alias, machines, target, digest, floor):
+    """Restore the native settings on the FIXED service. No key or vault operations.
+
+    Waking a native session under the shared manifest updates its registration.
+    Retain the kind only, never the grant, paths, active pack or extra places.
+    Refuse drift instead of overwriting unrelated settings with an old snapshot.
+    """
+    expected = switch(before, scope, alias, machines, target, digest, floor)
+    need(actual == expected, 'service settings changed since Google activation')
+    result = copy.deepcopy(before)
+    result['provider_kinds'][digest] = 'antigravity'
+    return result

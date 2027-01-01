@@ -253,6 +253,30 @@ impl Joined {
     /// `first` goes on; so does this session if it began with a native sign-in
     /// and the last one of those goes on.
     pub(crate) fn first_for(&self, session: &str, first: u64) -> Result<u64> {
+        if !self.vault {
+            // Admission is scoped to the session just bound, not the account.
+            // Keep the current credential as the ceiling. Only two completed
+            // local Google logins can name the same persistent home.
+            if first <= 1 {
+                return Ok(first);
+            }
+            return self.db.read_with(|tx| {
+                let Some(v) = machine::view(tx, session)? else {
+                    return Ok(first);
+                };
+                let b = v.binding;
+                if b.launch.provider == "antigravity"
+                    && b.account == self.scope
+                    && let Some(pin) = b.launch.provider_auth_generation
+                    && pin < first
+                    && self.completed_native(tx, pin)?
+                    && self.completed_native(tx, first)?
+                {
+                    return Ok(pin);
+                }
+                Ok(first)
+            });
+        }
         if self.native_numbers.is_empty() {
             return Ok(first);
         }
@@ -295,6 +319,10 @@ impl Joined {
             // long after startup, unlike the frozen list at shared cutover.
             let Some(number) = pin else { return Ok(None) };
             if !self.completed_native(tx, number)? {
+                ensure!(
+                    !self.shared_only(tx, number)?,
+                    "shared Google sign-in unavailable"
+                );
                 return Ok(None);
             }
         }
@@ -369,6 +397,16 @@ impl Joined {
         .then_some(number))
     }
 
+    // A shared place records a failed native floor before delivery. Never
+    // move a shared thread below that floor into the native profile on back.
+    fn shared_only(&self, tx: &rusqlite::Transaction<'_>, pin: u64) -> Result<bool> {
+        Ok(tx.table_exists(None, "native_logins")? && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM native_logins WHERE scope=?1 AND generation>=?2
+            AND state='failed' AND substr(request, -length(?3))=?3)
+            AND NOT EXISTS(SELECT 1 FROM native_logins WHERE scope=?1 AND generation=?2 AND state='completed')",
+            (&self.scope, pin, format!(":control-back-{}",self.scope)), |r| r.get(0))?)
+    }
+
     fn completed_native(&self, tx: &rusqlite::Transaction<'_>, number: u64) -> Result<bool> {
         Ok(tx.table_exists(None, "native_logins")? && tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM native_logins WHERE scope=? AND generation=? AND state='completed')",
@@ -397,8 +435,16 @@ impl Joined {
         session: &str,
         reg: &Registration,
     ) -> Result<Option<&'static str>> {
-        let view = self.db.read_with(|tx| machine::view(tx, session))?;
-        Ok(view.and_then(|v| self.login_reason(reg, &v.binding)))
+        self.db.read_with(|tx| {
+            let Some(v) = machine::view(tx, session)? else { return Ok(None) };
+            if !self.vault && reg.provider == "antigravity"
+                && let Some(pin) = v.binding.launch.provider_auth_generation
+                && self.shared_only(tx, pin)?
+            {
+                return Ok(Some("This conversation needs its original shared Google sign-in. Its history stays readable."));
+            }
+            Ok(self.login_reason(reg, &v.binding))
+        })
     }
 
     pub(super) fn check_answer_login(&self, session: &str, reg: &Registration) -> Result<()> {
