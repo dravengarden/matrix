@@ -1,3 +1,4 @@
+import { uiSize } from "../../ui/tokens/designTokens";
 import {
   AccountTreeOutlined,
   ChevronLeft,
@@ -67,8 +68,8 @@ export function ContextSessionRow({
       <Box
         aria-label={`${session.status} session`}
         sx={{
-          width: 8,
-          height: 8,
+          width: uiSize(8),
+          height: uiSize(8),
           flex: "0 0 auto",
           borderRadius: "50%",
           bgcolor: sessionStatusColor(session.status),

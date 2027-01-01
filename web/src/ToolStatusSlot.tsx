@@ -1,5 +1,5 @@
 import { cssTint, tokenVar } from "./ui/themes/variables";
-import { UI_MOTION } from "./ui/tokens/designTokens";
+import { UI_MOTION, uiSize } from "./ui/tokens/designTokens";
 import { Box, CircularProgress } from "@mui/material";
 import { type Theme } from "@mui/material/styles";
 import { CheckCircleOutline, ErrorRounded, WarningRounded } from "@mui/icons-material";
@@ -34,8 +34,8 @@ export const TOOL_STATUS_ICON_SX = {
 } as const;
 
 export const TOOL_PENDING_DOT_SX = (theme: Theme) => ({
-  width: 6,
-  height: 6,
+  width: uiSize(6),
+  height: uiSize(6),
   borderRadius: "50%",
   bgcolor: cssTint(tokenVar("text.secondary"), theme.palette.mode === "dark" ? 0.45 : 0.38),
 });

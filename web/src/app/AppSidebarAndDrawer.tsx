@@ -1,3 +1,4 @@
+import { uiSize } from "../ui/tokens/designTokens";
 import { AgentsNavigation } from "../agents/AgentsNavigation";
 import { DetentSheet, MobileSheetDismiss } from "@cowboy/app-shell";
 import { KeyboardDoubleArrowLeft, ViewListOutlined } from "@mui/icons-material";
@@ -18,7 +19,7 @@ import { DesktopSidebarAction } from "../SessionList";
 import { SessionRailStatus } from "../SessionRowTitle";
 import type { ProviderSettingsTarget, SettingsTab } from "../SettingsShell";
 import { readerTopEdge } from "../readerTopEdge";
-import { desktopSize } from "../surface/desktopSize";
+import { desktopSize, glyphSize } from "../surface/desktopSize";
 import {
   DesktopExtensionsActivity,
   DesktopRailGlobalActions,
@@ -151,8 +152,8 @@ export function AppSidebarHeader(props: AppSidebarHeaderProps): React.JSX.Elemen
             data-desktop-pane-dot
             aria-hidden
             sx={{
-              width: 6,
-              height: 6,
+              width: uiSize(6),
+              height: uiSize(6),
               borderRadius: "50%",
               bgcolor: "primary.main",
               opacity: 0,
@@ -167,7 +168,7 @@ export function AppSidebarHeader(props: AppSidebarHeaderProps): React.JSX.Elemen
             sx={{
               flex: "1 1 auto",
               minWidth: 0,
-              fontSize: desktopSize(11),
+              fontSize: glyphSize(11),
               fontWeight: 700,
               letterSpacing: "0.09em",
               lineHeight: 1,

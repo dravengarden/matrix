@@ -1,7 +1,7 @@
 import { useSourceRef, type SourceRef } from "./useSourceRef";
 import { ReviewFocusFrame } from "./v4/ReviewFocusFrame";
 import { ChromeAction } from "../../ui";
-import { UI_TYPE } from "../../ui/tokens/designTokens";
+import { UI_TYPE, uiSize } from "../../ui/tokens/designTokens";
 import { SettingsOutlined, ViewSidebarOutlined, ViewStreamOutlined, MenuOpen } from "@mui/icons-material";
 import { Box, IconButton, Paper, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
@@ -190,8 +190,8 @@ function EmptyDocument({ review, onOpenStream }: { review: ReviewWorkbench; onOp
           onClick={onOpenStream}
           data-review-empty-open-stream
           sx={(theme) => ({
-            px: 1.5,
-            py: 0.65,
+            px: uiSize(12),
+            py: uiSize(5),
             borderRadius: "7px",
             border: 1,
             borderColor: "divider",

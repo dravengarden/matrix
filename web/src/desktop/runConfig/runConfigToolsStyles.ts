@@ -48,6 +48,7 @@ export const runConfigToolsSx: SxProps<Theme> = {
       width: uiSize(76),
       height: uiSize(24),
       p: uiSize(2),
+      m: 0,
       gap: uiSize(2),
       borderRadius: `${UI_RADIUS.control}px`,
       border: `1px solid ${tokenVar("border.subtle")}`,

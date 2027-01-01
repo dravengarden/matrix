@@ -1,3 +1,4 @@
+import { uiSize } from "./ui/tokens/designTokens";
 import { DESKTOP_INSET_RADIUS } from "./desktop/DesktopEmbeddedControl";
 import { InsertDriveFileOutlined, PictureAsPdfOutlined } from "@mui/icons-material";
 import { Box, Stack, Typography } from "@mui/material";
@@ -65,8 +66,8 @@ export function TranscriptFileChip({
           sx={{
             display: "grid",
             placeItems: "center",
-            width: 26,
-            height: 26,
+            width: uiSize(26),
+            height: uiSize(26),
             flexShrink: 0,
             borderRadius: "4px",
             bgcolor: invert ? "color-mix(in oklch, var(--cb-accent-onSolid) 18%, transparent)" : "background.paper",

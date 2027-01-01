@@ -1,3 +1,4 @@
+import { uiSize } from "../ui/tokens/designTokens";
 import { BackgroundWorkRow } from "../BackgroundWorkRow";
 import { backgroundWorkItem } from "../backgroundWorkModel";
 // Real parentKey tree roster shared by Desktop Work Pane Tasks and Mobile Triage Peek.
@@ -187,7 +188,7 @@ export function TaskRoster({
       {(hasEnded || hasEndedCalls) && (
         <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap sx={{ px: desktop ? 0.5 : 0 }}>
           {hasEnded && (
-            <Chip size="small" clickable data-task-hide-ended variant={hideEnded ? "filled" : "outlined"} color={hideEnded ? "primary" : "default"} label={hideEnded ? "Showing active" : "Hide ended"} onClick={onToggleHideEnded} sx={{ height: desktop ? 24 : 28, fontSize: "0.75rem" }} />
+            <Chip size="small" clickable data-task-hide-ended variant={hideEnded ? "filled" : "outlined"} color={hideEnded ? "primary" : "default"} label={hideEnded ? "Showing active" : "Hide ended"} onClick={onToggleHideEnded} sx={{ height: desktop ? uiSize(24) : 28, fontSize: "0.75rem" }} />
           )}
           {hasEndedCalls && <Box sx={{ ml: "auto" }}><CallCleanup parent={sessionId} calls={calls} onChange={onRefreshCalls} /></Box>}
         </Stack>

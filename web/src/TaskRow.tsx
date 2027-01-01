@@ -1,4 +1,4 @@
-import { UI_MOTION, UI_RADIUS } from "./ui/tokens/designTokens";
+import { UI_MOTION, UI_RADIUS, uiSize } from "./ui/tokens/designTokens";
 import { cssTint, tokenVar } from "./ui/themes/variables";
 import { StatusChip } from "./StatusChip";
 // One compact transcript row per background task anchor (a subagent child or
@@ -116,8 +116,8 @@ export function TaskChip(
             position: "absolute",
             top: -2,
             right: -2,
-            width: 8,
-            height: 8,
+            width: uiSize(8),
+            height: uiSize(8),
             borderRadius: "50%",
             bgcolor: "warning.main",
           }}
@@ -175,8 +175,8 @@ export function TaskStatusSlot({
             position: "absolute",
             top: -2,
             right: -2,
-            width: 7,
-            height: 7,
+            width: uiSize(7),
+            height: uiSize(7),
             borderRadius: "50%",
             bgcolor: "warning.main",
           }}

@@ -1,3 +1,4 @@
+import { uiSize } from "../ui/tokens/designTokens";
 import { Box, Stack } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material/styles";
 import { type ReactNode, useEffect, useRef } from "react";
@@ -70,8 +71,8 @@ export function DraftFormatStrip({ children, sx }: {
           content: '""',
           position: "absolute",
           top: "calc(50% - 3px)",
-          width: 6,
-          height: 6,
+          width: uiSize(6),
+          height: uiSize(6),
           borderTop: "1.5px solid",
           borderRight: "1.5px solid",
           color: "text.secondary",

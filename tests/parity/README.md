@@ -38,6 +38,18 @@ and the restored conversation. All 148 pairs use fresh browser contexts with
 service workers. The pixel counter includes disabled controls and every other
 visible difference. Identical dimensions are required.
 
+## Interface scale
+
+`nix develop -c bash tests/parity/scale.sh /absolute/output` builds the new page
+and opens its main views on a desktop (Chromium, WebKit) and a phone (WebKit).
+In each view it sets the scale in the settings to 70, 100 and 125 % and measures
+every icon, mark, control and text. It fails for each that keeps its size, unless
+`EXCEPTIONS` in `scale.mjs` gives a reason. On a phone the box of a control is a
+target for a finger and may stay. `scale.sh OUTPUT PAGE` takes a built page,
+`FILTER=settings` a part of the views and `PICTURES=1` saves pictures, light and dark.
+Use `uiSize`, `glyphSize` or rem for a size. MUI controls get theirs in
+`web/src/controlScale.ts`.
+
 ## Release check
 
 From the repository root, after fetching main, run

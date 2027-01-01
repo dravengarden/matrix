@@ -1,3 +1,4 @@
+import { uiSize } from "./ui/tokens/designTokens";
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import { Box, Button, IconButton, Stack, Tooltip, Typography } from "@mui/material";
 import { type Theme } from "@mui/material/styles";
@@ -30,7 +31,7 @@ function tonalBadgeSx(theme: Theme, muted = false): Record<string, unknown> {
   return {
     display: "inline-flex",
     alignItems: "center",
-    height: "max(24px, 1.5rem)",
+    height: uiSize(24),
     px: 1,
     borderRadius: 999,
     fontSize: "0.72rem",
@@ -196,8 +197,8 @@ function MobileContinuityCard({
         <Box
           aria-hidden
           sx={(theme) => ({
-            width: 24,
-            height: 24,
+            width: uiSize(24),
+            height: uiSize(24),
             borderRadius: "8px",
             flexShrink: 0,
             display: "grid",

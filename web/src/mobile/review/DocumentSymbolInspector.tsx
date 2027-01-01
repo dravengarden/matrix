@@ -1,3 +1,4 @@
+import { uiSize } from "../../ui/tokens/designTokens";
 import { cssTint, tokenVar } from "../../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { KeyboardArrowDown, KeyboardArrowUp } from "@mui/icons-material";
@@ -229,8 +230,8 @@ function MobileCandidateSelector({
           <Box
             aria-hidden="true"
             sx={{
-              width: 8,
-              height: 8,
+              width: uiSize(8),
+              height: uiSize(8),
               flex: "0 0 auto",
               borderRadius: "50%",
               bgcolor: "primary.main",

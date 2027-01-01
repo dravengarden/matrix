@@ -1,4 +1,4 @@
-import { desktopSize } from "./surface/desktopSize";
+import { glyphSize } from "./surface/desktopSize";
 import { Box, IconButton, Stack, Typography } from "@mui/material";
 import type { PaletteColor, Theme } from "@mui/material";
 import type { Status } from "./protocol";
@@ -102,7 +102,7 @@ export function TurnStatusOverlay({
               width: "auto",
               height: 28,
               borderRadius: 999,
-              fontSize: desktopSize(12),
+              fontSize: glyphSize(12),
               fontWeight: 600,
             }}
           >

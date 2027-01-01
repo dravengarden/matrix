@@ -1,6 +1,7 @@
+import { uiSize } from "./ui/tokens/designTokens";
 import type { ReactNode } from "react";
 import { Box, LinearProgress, Stack, Typography } from "@mui/material";
-import { desktopSize } from "./surface/desktopSize";
+import { glyphSize } from "./surface/desktopSize";
 
 export type MetricTone = "primary" | "info" | "success" | "warning" | "neutral";
 const toneColor = (tone: MetricTone): string =>
@@ -83,7 +84,7 @@ export function CapacityMeter({
       >
         <Typography
           component="span"
-          sx={{ fontSize: desktopSize(17), fontWeight: 650, lineHeight: 1.35 }}
+          sx={{ fontSize: glyphSize(17), fontWeight: 650, lineHeight: 1.35 }}
         >
           {valueLabel}
         </Typography>
@@ -104,7 +105,7 @@ export function CapacityMeter({
           aria-valuenow={Math.min(percent, 100)}
           aria-valuetext={`${valueLabel} of ${totalLabel ?? format(total!)} · ${metricPercentLabel(percent)}`}
           sx={{
-            height: 7,
+            height: uiSize(7),
             borderRadius: 99,
             bgcolor: "action.selected",
             "& .MuiLinearProgress-bar": {
@@ -160,7 +161,7 @@ export function QuotaMeter({
           aria-label={label}
           aria-valuetext={`${metricPercentLabel(percent)} remaining`}
           sx={{
-            height: 7,
+            height: uiSize(7),
             borderRadius: 99,
             bgcolor: "action.selected",
             "& .MuiLinearProgress-bar": {
@@ -253,7 +254,7 @@ export function MetricDistribution({
             .join(", ")}
           sx={{
             display: "flex",
-            height: 8,
+            height: uiSize(8),
             overflow: "hidden",
             borderRadius: 99,
             bgcolor: "action.selected",
@@ -283,8 +284,8 @@ export function MetricDistribution({
             <Box
               aria-hidden
               sx={{
-                width: 6,
-                height: 6,
+                width: uiSize(6),
+                height: uiSize(6),
                 borderRadius: "50%",
                 bgcolor: toneColor(segment.tone),
               }}

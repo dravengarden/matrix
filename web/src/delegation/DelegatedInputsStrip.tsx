@@ -154,8 +154,8 @@ export function DelegatedInputsStripView({
               display: "inline-flex",
               alignItems: "center",
               justifyContent: "center",
-              width: 28,
-              height: 28,
+              width: uiSize(28),
+              height: uiSize(28),
               color: "text.secondary",
               flexShrink: 0,
             }}
