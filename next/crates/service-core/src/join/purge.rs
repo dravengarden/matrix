@@ -744,17 +744,18 @@ fn trim_some(tx: &Transaction<'_>, session: &str, before: u64) -> Result<bool> {
         if piece.is_empty() {
             continue;
         }
-        for (epoch, seq) in piece {
-            for table in [
-                "service_frames",
-                "transcript_numbers",
-                "transcript_opaque",
-                "transcript_events",
-            ] {
-                tx.execute(
-                    &format!("DELETE FROM {table} WHERE session=? AND epoch=? AND seq=?"),
-                    (session, &epoch, seq),
-                )?;
+        for table in [
+            "service_frames",
+            "transcript_numbers",
+            "transcript_opaque",
+            "transcript_events",
+        ] {
+            // Once for all: preparing takes longer than deleting a row.
+            let mut delete = tx.prepare(&format!(
+                "DELETE FROM {table} WHERE session=? AND epoch=? AND seq=?"
+            ))?;
+            for (epoch, seq) in &piece {
+                delete.execute((session, epoch, seq))?;
             }
         }
         return Ok(true);

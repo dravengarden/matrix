@@ -134,10 +134,8 @@ fn empty(tx: &Transaction<'_>, actor: &str) -> Result<()> {
             class: EffectClass::NeverRepeat,
             payload: String::new(),
         };
-        tx.execute(
-            "UPDATE effects SET payload=?,held=0 WHERE effect_id=?",
-            params![encode(&effect)?, effect.effect_id],
-        )?;
+        tx.prepare_cached("UPDATE effects SET payload=?,held=0 WHERE effect_id=?")?
+            .execute(params![encode(&effect)?, effect.effect_id])?;
     }
     let mut rows = tx.prepare("SELECT id,input_id FROM deliveries WHERE recipient=?")?;
     for row in rows.query_map([actor], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))? {
@@ -147,10 +145,10 @@ fn empty(tx: &Transaction<'_>, actor: &str) -> Result<()> {
             timer_id,
             payload: String::new(),
         });
-        tx.execute(
+        tx.prepare_cached(
             "UPDATE deliveries SET payload=?,answer=NULL,reason=NULL,raw=NULL WHERE id=?",
-            params![encode(&input)?, row],
-        )?;
+        )?
+        .execute(params![encode(&input)?, row])?;
     }
     let mut rows =
         tx.prepare("SELECT receipt,input_id,source_pos,revision FROM log WHERE actor=?")?;
@@ -170,10 +168,8 @@ fn empty(tx: &Transaction<'_>, actor: &str) -> Result<()> {
                 effects: vec![],
             },
         };
-        tx.execute(
-            "UPDATE log SET body=? WHERE receipt=?",
-            params![encode(&turn)?, row.get::<_, i64>(0)?],
-        )?;
+        tx.prepare_cached("UPDATE log SET body=? WHERE receipt=?")?
+            .execute(params![encode(&turn)?, row.get::<_, i64>(0)?])?;
     }
     Ok(())
 }
