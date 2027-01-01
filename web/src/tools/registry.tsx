@@ -373,7 +373,7 @@ function ResultBody({ ctx }: { ctx: ToolCtx }): React.JSX.Element {
   const result = useMemo(() => toolResult(ctx.content), [ctx.content]);
   const mcp = mcpIdentity(ctx.toolName, ctx.rawInput, ctx.title);
   const memory = mcp !== null && mcpPresentationIdentity(mcp).startsWith("zion:memory_");
-  const failed = ctx.status === "failed" || (result.error && !resultNotReady(ctx.content));
+  const failed = ctx.status === "failed" || (result.error && !resultNotReady(ctx.content, mcp));
   const missing = ctx.running
     ? "Waiting for tool result…"
     : failed

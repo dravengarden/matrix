@@ -369,7 +369,7 @@ export function summarizeToolRow(item: Tool) {
     mcp,
     input,
     shell,
-    result: mcp && resultNotReady(item.content) ? "not finished yet" : evidenceSummary(evidence, mcp ? "mcp" : item.toolKind),
+    result: resultNotReady(item.content, mcp) ? "not finished yet" : evidenceSummary(evidence, mcp ? "mcp" : item.toolKind),
     error: item.status === "failed" ? errorLine(evidence) : "",
   };
 }

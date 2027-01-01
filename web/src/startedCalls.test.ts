@@ -68,3 +68,36 @@ test("reading an unfinished Call is not an error", () => {
   const [failed] = derive([read, ended(6, "t1", broken, "failed")]);
   assertEquals(failed?.kind === "tool" && failed.status, "failed");
 });
+
+test("failed shell output cannot become an unfinished Matrix call", () => {
+  const pending = '{"state":"error","error":{"code":"not_ready"}}';
+  for (const text of [pending, pending + "\nerror: test failed"]) {
+    const [shell] = derive([
+      update(1, { sessionUpdate: "tool_call", toolCallId: "sh", title: "cargo test", kind: "execute", rawInput: { command: "cargo test" } }),
+      update(2, { sessionUpdate: "tool_call_update", toolCallId: "sh", status: "failed", rawOutput: { exit_code: 1, formatted_output: text } }),
+    ]);
+    assertEquals(shell?.kind === "tool" && shell.status, "failed");
+  }
+});
+
+test("only the outer Matrix error code changes failed status", () => {
+  const read = begun(1, "m", "matrix_read", {});
+  const pending = { state: "error", error: { code: "not_ready" } };
+  for (const value of [{ state: "error", error: { code: "other", cause: pending } }, { nested: pending }]) {
+    const [item] = derive([read, ended(2, "m", value, "failed")]);
+    assertEquals(item?.kind === "tool" && item.status, "failed");
+  }
+});
+
+test("a generated call row retains its tool and the rest of the visual budget", async () => {
+  const { retainedEventCountForRows } = await import("./timelineRetention");
+  const timeline = Array.from({ length: 100 }, (_, i) => {
+    const seq = 1 + i * 22;
+    const id = String(i);
+    return [start(seq, id), ...Array.from({ length: 20 }, (_, j) =>
+      update(seq + j + 1, { sessionUpdate: "tool_call_update", toolCallId: id, status: "in_progress" })),
+      ended(seq + 21, id, i === 52 ? accepted : {})];
+  }).flat();
+  assertEquals(derive(timeline).at(-48)?.key, "1145.5");
+  assertEquals(retainedEventCountForRows(timeline, 120, 48), 1056);
+});

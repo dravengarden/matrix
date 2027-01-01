@@ -14,6 +14,7 @@ import { shouldPaintTranscriptLifecycle } from "./transcriptLoadingPresentation"
 import { isTurnActivityUpdate } from "./turnWaiting";
 import { contextBoundaryItem, isContextBoundary } from "./contextBoundaries";
 import { placeStartedCalls } from "./startedCalls";
+import { mcpIdentity } from "./tools/presentation";
 import { resultStatus } from "./tools/result";
 import {
   mergeSubagent,
@@ -400,7 +401,8 @@ function finalizeRows(
   workerBoundarySeq: number,
 ): void {
   for (const item of filtered) {
-    if (item.kind === "tool") item.status = resultStatus(item.status, item.content);
+    if (item.kind === "tool") item.status = resultStatus(item.status, item.content,
+      () => mcpIdentity(item.toolName, item.rawInput, item.title, 2048));
     if (
       item.kind === "subagent" &&
       (subagentSeen.get(item.subagent.id) ?? Number.POSITIVE_INFINITY) < workerBoundarySeq

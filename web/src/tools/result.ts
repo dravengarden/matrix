@@ -182,23 +182,23 @@ export function toolContent(update: Record<string, unknown>): unknown {
   return content;
 }
 
-const NOT_READY = /"state"\s*:\s*"error"[^]*"code"\s*:\s*"not_ready"/u;
+type ToolIdentity = Pick<import("./presentation").McpIdentity, "server" | "tool">;
 
-/** Matrix answers a read of an unfinished call with `not_ready`. The worker
- * marks every such reply as failed, but nothing went wrong. */
-export function resultNotReady(content: unknown): boolean {
-  if (content === null || typeof content !== "object") return false;
-  // The blocks are cached. Never join a long output for this.
-  return toolResult(content).blocks.some((block) => {
-    if (block.kind === "text") return block.text.length <= 2048 && NOT_READY.test(block.text);
-    const value = block.kind === "data" ? record(block.value) : undefined;
-    return value?.state === "error" && record(value.error)?.code === "not_ready";
-  });
+/** Only a complete Matrix error reply can turn a failure into a wait. */
+export function resultNotReady(content: unknown, mcp: ToolIdentity | null): boolean {
+  if (!mcp || !["matrix", "cowboy"].includes(mcp.server) ||
+    !/^(matrix|cowboy)_(read|execute|receipt|status)$/u.test(mcp.tool)) return false;
+  const blocks = toolResult(content).blocks;
+  const block = blocks[0];
+  if (blocks.length !== 1 || !block) return false;
+  const value = record(block.kind === "data" ? block.value :
+    block.kind === "text" && block.text.length <= 2048 ? parsedData(block.text) : undefined);
+  return value?.state === "error" && record(value.error)?.code === "not_ready";
 }
 
-export function resultStatus(status: string, content: unknown): string {
+export function resultStatus(status: string, content: unknown, identity?: () => ToolIdentity | null): string {
   if (status === "failed" || (status === "completed" && hasToolError(content)))
-    return resultNotReady(content) ? "completed" : "failed";
+    return resultNotReady(content, identity?.() ?? null) ? "completed" : "failed";
   return status;
 }
 

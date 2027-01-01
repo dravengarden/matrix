@@ -6973,6 +6973,7 @@ const cases: Readonly<
     const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
     // The original page has no service offer controls. The adapter must
     // refuse both actions before they can reach the service.
+    assert.equal(await page.evaluate(async () => (await fetch("/api/sessions/n-first/calls")).status), 200);
     const held = await page.evaluate(async () => {
       const post = async (suffix: string, body: unknown) =>
         (await fetch("/api/sessions/n-first/calls/" + suffix, {
@@ -8968,6 +8969,15 @@ async function callRows(context: BrowserContext, url: string, phone: boolean, an
   tell("n-first");
   await until("both ended", async () => /Done/.test(await one(callNumber("n-open")).innerText()));
   await both("both ended", /Done/);
+  unreachable = true;
+  for (const line of lines) line.destroy();
+  await page.reload({ waitUntil: "commit" });
+  const pending = page.locator("[data-call-row-pending]");
+  await pending.first().waitFor({ timeout: 10000 });
+  assert.equal(await pending.count(), 2);
+  assert.deepEqual(await pending.evaluateAll(nodes => nodes.flatMap(node =>
+    node.getAnimations({ subtree: true }).filter(a => a.effect?.getTiming().iterations === Infinity)
+      .map(a => a.id))), []);
 }
 async function opened(
   context: BrowserContext,
