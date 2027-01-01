@@ -348,9 +348,14 @@ describe("a return", () => {
     // A slow place is no gain.
     world.near = () => "fail";
     await place.fetch("/v1/projects");
-    world.near = () => ({ after: 1100, reply: good("near") });
+    world.near = () => ({ after: 2100, reply: good("near") });
     await world.pass(900_000);
     expect(place.up).toBe(false);
+    // The long leg alone takes more than a second now and then.
+    world.near = () => ({ after: 1900, reply: good("near") });
+    place.returned();
+    await world.pass(15_000);
+    expect(place.up).toBe(true);
   });
 
   test("of a place that keeps failing comes ever later, and quickly again once it was steady", async () => {

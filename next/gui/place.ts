@@ -33,7 +33,8 @@ export const WRITE_MS = 2000;
  *  has begun does not pause that long either. */
 const SILENT_MS = 12_000;
 const DOUBT_MS = 2500;
-const PROBE_MS = 1000;
+/** To come back. One in twenty answers of a good line needs more than a second. */
+const PROBE_MS = 2000;
 const AGAIN_MS = 5000;
 const PAUSE_MS = 30_000;
 const LONGEST_MS = 300_000;
