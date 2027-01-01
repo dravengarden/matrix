@@ -52,7 +52,8 @@ for changed in components/store/src/managed_calls/gateway.rs src/worker.rs model
     exit 1
   fi
   grep -q 'worker: RED' result
-  [[ $(wc -l <worker-checks) == 1 ]]
+  grep -q 'machine: RED' result
+  [[ $(wc -l <worker-checks) == 2 ]]
 done
 for changed in notes.md next/crates/service/src/lib.rs web/src/View.tsx; do
   : >worker-checks
