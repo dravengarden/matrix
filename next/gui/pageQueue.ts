@@ -1,6 +1,6 @@
 // Translate the original queue socket frames. Only service history can name a
 // target. A client row in the optimistic list is not evidence of admission.
-import { array, type T_Draft, type T_RecordPage } from "../crates/service/contract.generated.ts";
+import { array, decodeDeliveryTarget, Refusal, type T_Draft, type T_RecordPage } from "../crates/service/contract.generated.ts";
 import type { Actions } from "./actions.ts";
 import type { Edit } from "./queue.ts";
 import { prepare } from "./uploads.ts";
@@ -15,7 +15,7 @@ export function queueFrame(type: unknown): boolean {
 }
 
 type Change = Exclude<Edit, { kind: "check" }>;
-type Offers = Pick<Actions, "drafts" | "queueControl" | "sendFirst">;
+type Offers = Pick<Actions, "drafts" | "queueControl" | "sendFirst" | "wrapWaiting">;
 
 export async function pageEdit(
   message: Json,
@@ -32,8 +32,11 @@ export async function pageEdit(
     const draft = { id: source.id, revision: source.revision };
     if (type === "remove_draft") return { kind: "drop_draft", draft };
     const front = message["front"] === true;
-    if ((front && !offers.sendFirst) || message["wrap_up"] === true) return;
-    return { kind: "send_draft", draft, text: source.text, ...(front ? { front } : {}) };
+    if (front && !offers.sendFirst) return;
+    const edit = { kind: "send_draft" as const, draft, text: source.text };
+    if (message["wrap_up"] !== true) return { ...edit, ...(front ? { front } : {}) };
+    const wrap = decodeDeliveryTarget(message["wrap_up_target"]);
+    return front && offers.wrapWaiting && !(wrap instanceof Refusal) ? { ...edit, front, wrap } : undefined;
   }
   if (history === undefined) return;
   const expected = history.queue?.prompts;

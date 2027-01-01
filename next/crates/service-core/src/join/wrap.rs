@@ -52,6 +52,17 @@ fn current(tx: &Transaction<'_>, s: &str) -> Result<Option<(DeliveryTarget, u64)
     |r|Ok((DeliveryTarget{worker_epoch:r.get(0)?,turn_id:r.get(1)?},r.get(2)?))).optional()?)
 }
 
+fn author(tx: &Transaction<'_>, s: &str, prompt: &str) -> Result<Option<Principal>> {
+    let found: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT principal FROM service_ops WHERE session=? AND id=?",
+            (s, command(prompt)),
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found.map(|by| serde_json::from_slice(&by)).transpose()?)
+}
+
 pub(super) fn valid(tx: &Transaction<'_>, s: &str, id: &str) -> Result<bool> {
     let Some((t, e)) = current(tx, s)? else {
         return Ok(false);
@@ -100,16 +111,32 @@ impl Joined {
             .read_with(|tx| Ok(current(tx, s)?.map(|(target, _)| target)))
     }
 
+    /// A text which waits already goes first only in a queue that runs, and a
+    /// queued one only if a person wrote it.
+    pub(super) fn wraps_waiting(&self, s: &str, queued: Option<&Id>) -> Result<()> {
+        ensure!(
+            self.latest(s)?.1["paused_by_stop"] != true,
+            "not accepted: Queue is paused"
+        );
+        let Some(prompt) = queued else { return Ok(()) };
+        let by = self.db.read_with(|tx| author(tx, s, prompt))?;
+        ensure!(
+            by.is_some_and(|by| by.signed_in()),
+            "not accepted: Only your own messages can request wrap-up"
+        );
+        Ok(())
+    }
+
     pub(super) fn wrap_up(
         &self,
-        q: &Prompt,
+        s: &str,
+        prompt: &Id,
         target: &DeliveryTarget,
         reg: &Registration,
     ) -> Result<()> {
-        let s = &q.session;
         let (revision, state) = self.latest(s)?;
         ensure!(
-            state["cursor"]["queue"][0] == q.operation
+            state["cursor"]["queue"][0] == *prompt
                 && self.wrap_target(s, reg)?.as_ref() == Some(target),
             "front changed"
         );
@@ -119,13 +146,13 @@ impl Joined {
             .read(&actor, None)?
             .map_or(0, |t| t.expected_rev + 1);
         let effect = format!("steer:{s}:{}", rev + 1);
-        let operation = format!("wrap/{}", q.operation);
+        let operation = format!("wrap/{}", prompt);
         let input = serde_json::to_string(&Steer {
             tag: SteerTag::Steer,
             consume_source: None,
-            session: s.clone(),
-            operation: q.operation.clone(),
-            prompt: q.operation.clone(),
+            session: s.into(),
+            operation: prompt.clone(),
+            prompt: prompt.clone(),
             target: Some(target.clone()),
             checkpoint: None,
             text: String::new(),
@@ -139,10 +166,10 @@ impl Joined {
             Self::check_revision(tx,s,revision)?;
             let (now,epoch)=current(tx,s)?.context("turn changed")?;
             ensure!(now==*target,"turn changed");
-            let person:Vec<u8>=tx.query_row("SELECT principal FROM service_ops WHERE session=? AND id=?",(s,command(&q.operation)),|r|r.get(0))?;
-            ensure!(serde_json::from_slice::<Principal>(&person)?.signed_in(),"person required");
+            let person=author(tx,s,prompt)?.filter(Principal::signed_in).context("person required")?;
+            let person=serde_json::to_vec(&person)?;
             tx.execute("INSERT INTO service_steers(session,operation,scope,person,prompt,epoch,worker,turn,effect,text,google,state)
-              VALUES(?,?,?,?,?,?,?,?,?,'',1,'waiting')",rusqlite::params![s,operation,self.scope,person,q.operation,epoch,target.worker_epoch,target.turn_id,effect])?;
+              VALUES(?,?,?,?,?,?,?,?,?,'',1,'waiting')",rusqlite::params![s,operation,self.scope,person,prompt,epoch,target.worker_epoch,target.turn_id,effect])?;
             tx.execute("INSERT INTO service_wrap_pending VALUES(?,?,?)",(&effect,s,revision))?;
             Ok(())
         })?;

@@ -11601,6 +11601,8 @@ pub struct SendNow {
     pub operation: Id,
     pub session: Id,
     pub prompt: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<DeliveryTarget>,
 }
 impl<'de> serde::Deserialize<'de> for SendNow {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -11611,6 +11613,8 @@ impl<'de> serde::Deserialize<'de> for SendNow {
             operation: Id,
             session: Id,
             prompt: Id,
+            #[serde(default, deserialize_with = "present")]
+            wrap: Option<DeliveryTarget>,
         }
         let wire: Wire = object(d)?;
 
@@ -11658,6 +11662,7 @@ impl<'de> serde::Deserialize<'de> for SendNow {
             operation: wire.operation,
             session: wire.session,
             prompt: wire.prompt,
+            wrap: wire.wrap,
         })
     }
 }

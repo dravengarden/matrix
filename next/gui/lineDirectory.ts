@@ -133,6 +133,8 @@ export abstract class Directory extends LineState {
             ...(schedule === undefined ? {} : { schedule }),
             id,
             cmid: id,
+            // Only the person saves one. The page offers Wrap up for no other.
+            origin: { kind: "owner" },
             revision,
             text,
             content: preview.content,

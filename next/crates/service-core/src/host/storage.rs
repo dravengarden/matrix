@@ -819,6 +819,8 @@ fn choices(
     }
     if cfg.send_first {
         list["send_first"] = json!(true);
+        // An open page of this release can meet the release before it.
+        list["wrap_waiting"] = json!(true);
     }
     if !cfg.project_checks.is_empty() {
         list["project_checks"] = json!(true);

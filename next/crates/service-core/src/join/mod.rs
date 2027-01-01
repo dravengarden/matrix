@@ -769,11 +769,13 @@ impl Joined {
                     ensure!(
                         caller.signed_in()
                             && c.front == Some(true)
-                            && c.draft.is_none()
                             && c.after_stop.is_none()
                             && self.wrap_target(session, reg)? == c.wrap,
                         "not accepted: wrap up unavailable"
                     );
+                    if c.draft.is_some() {
+                        self.wraps_waiting(session, None)?;
+                    }
                 }
                 if c.front == Some(true) {
                     ensure!(by == "person" || control.is_some(), "person required");
@@ -888,6 +890,13 @@ impl Joined {
                 json!({"tag":"reorder","by":by,"expected":c.expected,"prompts":c.prompts})
             }
             Request::SendNow(c) => {
+                if c.wrap.is_some() && !repeated {
+                    ensure!(
+                        self.wrap_target(session, reg)? == c.wrap,
+                        "not accepted: wrap up unavailable"
+                    );
+                    self.wraps_waiting(session, Some(&c.prompt))?;
+                }
                 let (body, cold) = self.send_now(reg, c)?;
                 restart = cold;
                 body
@@ -1080,11 +1089,14 @@ impl Joined {
             if let Some(attempt) = refused {
                 self.requested_after_failure(session, &attempt, op);
             }
-            if let Request::Prompt(q) = request
-                && let Some(target) = &q.wrap
-            {
+            let wrap = match request {
+                Request::Prompt(q) => q.wrap.as_ref().map(|target| (&q.operation, target)),
+                Request::SendNow(q) => q.wrap.as_ref().map(|target| (&q.prompt, target)),
+                _ => None,
+            };
+            if let Some((prompt, target)) = wrap {
                 // Optional and payload-free. The front prompt already has its own receipt.
-                let _ = self.wrap_up(q, target, &reg);
+                let _ = self.wrap_up(session, prompt, target, &reg);
             }
         } else {
             self.check_draft_receipt(request)?;

@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part2.generated.ts";
-import { Refusal, record, refusal, newer, type T_DropDraftTag, decodeDropDraftTag, type T_Id, decodeId, type T_DraftMark, decodeDraftMark, type T_Count, decodeCount, type T_CallFlag, decodeCallFlag, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, type T_AutoPolicy, decodeAutoPolicy, brand, array, type T_Body, decodeBody, type T_AgentRef, decodeAgentRef, type T_PromptText, decodePromptText, type T_StoppedQueue, decodeStoppedQueue, type T_Attachments, decodeAttachments } from "./contract.part2.generated.ts";
+import { Refusal, record, refusal, newer, type T_DropDraftTag, decodeDropDraftTag, type T_Id, decodeId, type T_DraftMark, decodeDraftMark, type T_Count, decodeCount, type T_Detail, decodeDetail, type T_CallFlag, decodeCallFlag, type T_UploadDigest, decodeUploadDigest, type T_AutoPolicy, decodeAutoPolicy, brand, array, type T_Body, decodeBody, type T_AgentRef, decodeAgentRef, type T_PromptText, decodePromptText, type T_StoppedQueue, decodeStoppedQueue, type T_Attachments, decodeAttachments } from "./contract.part2.generated.ts";
 
 
 export type T_DropDraft = { readonly tag: T_DropDraftTag; readonly operation: T_Id; readonly session: T_Id; readonly draft: T_DraftMark };
@@ -67,11 +67,26 @@ export function decodeSendNowTag(raw: unknown): T_SendNowTag | Refusal {
   return raw === "send_now" ? raw : refusal;
 }
 
-export type T_SendNow = { readonly tag: T_SendNowTag; readonly operation: T_Id; readonly session: T_Id; readonly prompt: T_Id };
+export type T_DeliveryTarget = { readonly worker_epoch: T_Detail; readonly turn_id: T_Detail };
+
+export function decodeDeliveryTarget(raw: unknown): T_DeliveryTarget | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["worker_epoch", "turn_id"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "worker_epoch")) return new Refusal("worker_epoch", "required");
+  const v_worker_epoch = decodeDetail(raw["worker_epoch"]);
+  if (v_worker_epoch instanceof Refusal) return v_worker_epoch.at("worker_epoch");
+  if (!Object.hasOwn(raw, "turn_id")) return new Refusal("turn_id", "required");
+  const v_turn_id = decodeDetail(raw["turn_id"]);
+  if (v_turn_id instanceof Refusal) return v_turn_id.at("turn_id");
+  return { worker_epoch: v_worker_epoch, turn_id: v_turn_id };
+}
+
+export type T_SendNow = { readonly tag: T_SendNowTag; readonly operation: T_Id; readonly session: T_Id; readonly prompt: T_Id; readonly wrap?: T_DeliveryTarget };
 
 export function decodeSendNow(raw: unknown): T_SendNow | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "prompt"];
+  const keys: readonly string[] = ["tag", "operation", "session", "prompt", "wrap"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeSendNowTag(raw["tag"]);
@@ -85,7 +100,9 @@ export function decodeSendNow(raw: unknown): T_SendNow | Refusal {
   if (!Object.hasOwn(raw, "prompt")) return new Refusal("prompt", "required");
   const v_prompt = decodeId(raw["prompt"]);
   if (v_prompt instanceof Refusal) return v_prompt.at("prompt");
-  return { tag: v_tag, operation: v_operation, session: v_session, prompt: v_prompt };
+  const v_wrap = Object.hasOwn(raw, "wrap") ? decodeDeliveryTarget(raw["wrap"]) : undefined;
+  if (v_wrap instanceof Refusal) return v_wrap.at("wrap");
+  return { tag: v_tag, operation: v_operation, session: v_session, prompt: v_prompt, ...(v_wrap === undefined ? {} : { wrap: v_wrap }) };
 }
 
 export type T_PauseTag = "pause";
@@ -414,21 +431,6 @@ export function decodeSteerSource(raw: unknown): T_SteerSource | Refusal {
   const v_revision = Object.hasOwn(raw, "revision") ? decodeCount(raw["revision"]) : undefined;
   if (v_revision instanceof Refusal) return v_revision.at("revision");
   return { kind: v_kind, id: v_id, ...(v_revision === undefined ? {} : { revision: v_revision }) };
-}
-
-export type T_DeliveryTarget = { readonly worker_epoch: T_Detail; readonly turn_id: T_Detail };
-
-export function decodeDeliveryTarget(raw: unknown): T_DeliveryTarget | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["worker_epoch", "turn_id"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "worker_epoch")) return new Refusal("worker_epoch", "required");
-  const v_worker_epoch = decodeDetail(raw["worker_epoch"]);
-  if (v_worker_epoch instanceof Refusal) return v_worker_epoch.at("worker_epoch");
-  if (!Object.hasOwn(raw, "turn_id")) return new Refusal("turn_id", "required");
-  const v_turn_id = decodeDetail(raw["turn_id"]);
-  if (v_turn_id instanceof Refusal) return v_turn_id.at("turn_id");
-  return { worker_epoch: v_worker_epoch, turn_id: v_turn_id };
 }
 
 export type T_Steer = { readonly tag: T_SteerTag; readonly consume_source?: T_SteerSource; readonly operation: T_Id; readonly session: T_Id; readonly prompt: T_Id; readonly text: T_Body; readonly checkpoint?: T_CallFlag; readonly target?: T_DeliveryTarget };

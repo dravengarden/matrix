@@ -111,6 +111,15 @@ async fn scenario(whole: &str) -> Result<()> {
 async fn claim_isolation_steer_mode() -> Result<()> {
     scenario("changed-mode").await
 }
+/// A text that waits in the queue or in the drafts asks for the end like a new one.
+#[tokio::test]
+#[ignore = "staged session"]
+async fn a_waiting_text_can_ask_to_wrap_up() -> Result<()> {
+    for case in ["google-wrap-queued", "google-wrap-draft"] {
+        scenario(case).await?;
+    }
+    Ok(())
+}
 #[tokio::test]
 #[ignore = "staged session"]
 async fn claim_isolation_wrap_revision() -> Result<()> {
@@ -161,7 +170,10 @@ async fn run(whole: &str) -> Result<()> {
             .with_front_steering(true)
             .with_steer_source(true, true)
     } else if wrap {
-        service.with_front_steering(true)
+        service
+            .with_queue_control(true)
+            .with_front_steering(true)
+            .with_steer_source(false, true)
     } else {
         service
     };
@@ -232,6 +244,28 @@ async fn run(whole: &str) -> Result<()> {
         assert!(page["summary"]["steer"].is_null());
         let target = json!({"worker_epoch":"w","turn_id":prompt.attempt_id});
         let mut front = json!({"tag":"prompt","session":"n-a","operation":"front","front":true,"wrap":target,"text":"next"});
+        let mut text = "next";
+        if case == "google-wrap-queued" {
+            // It waits behind another one, and a text on its way is none.
+            let call_it = |prompt: &str| json!({"tag":"send_now","session":"n-a","operation":"front","prompt":prompt,"wrap":target});
+            call(
+                &service,
+                json!({"tag":"prompt","session":"n-a","operation":"before","front":true,"text":"before"}),
+            )
+            .await?;
+            let gone = post(&service, call_it("one")).await?;
+            assert!(!gone.0.is_success(), "{gone:?}");
+            front = call_it("two");
+            text = "queued";
+        }
+        if case == "google-wrap-draft" {
+            call(
+                &service,
+                json!({"tag":"save_draft","session":"n-a","operation":"saved","text":"next"}),
+            )
+            .await?;
+            front["draft"] = json!({"id":"saved","revision":1});
+        }
         front["wrap"]["turn_id"] = json!("stale");
         assert!(!post(&service, front.clone()).await?.0.is_success());
         front["wrap"] = target.clone();
@@ -318,7 +352,7 @@ async fn run(whole: &str) -> Result<()> {
         assert!(account::state(&db)?.sessions["n-a"].more.is_none());
         service.follow("n-a", "w", 4).await?;
         let _front = send().await?;
-        assert_eq!(peer.commands()[3]["content"][0]["text"], "next");
+        assert_eq!(peer.commands()[3]["content"][0]["text"], text);
         assert_eq!(peer.commands().len(), 4);
         return Ok(());
     }
