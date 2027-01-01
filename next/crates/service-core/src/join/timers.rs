@@ -190,7 +190,7 @@ impl Joined {
                  WHERE account=?1 AND due BETWEEN ?2 AND ?3 AND body IS NOT NULL
                    AND (?5 OR NOT overdue)
                    AND NOT EXISTS(SELECT 1 FROM service_trash WHERE session=draft_timers.session)
-                 ORDER BY due,draft_timers.rowid LIMIT 4",
+                 ORDER BY due,draft_timers.rowid LIMIT 32",
             )?;
             let rows = stmt.query_map((&self.scope, first, now, started, catch_up), |r| {
                 Ok((
@@ -212,45 +212,63 @@ impl Joined {
             if overdue && fired {
                 continue;
             }
-            let plan: DraftSchedule = serde_json::from_slice(&schedule)?;
-            let body: uploads::More = serde_json::from_slice(&body)?;
-            let reg = self.registration(&session)?;
-            let request = Request::Prompt(Prompt {
-                wrap: None,
-                held: None,
-                pause_mark: None,
-                own_holds: None,
-                tag: PromptTag::Prompt,
-                session: session.clone(),
-                operation,
-                text: body.text,
-                content: body.content,
-                after_stop: None,
-                draft: Some(mark.clone()),
-                front: (plan.delivery == DraftDelivery::Front).then_some(true),
-            });
-            if permitted(self, &reg).is_ok()
-                && self.owns(&session)?
-                && matches!((self.gate)(&session), StartGate::Open)
-                && request.validate().is_ok()
-                && let Ok(_submission) = self.entering(&reg.owner, &request)
-                && Box::pin(self.execute_here(reg.owner, &request))
-                    .await
-                    .is_ok()
-            {
+            let sent = self
+                .fire_one(&session, &mark, operation, &schedule, &body)
+                .await;
+            if self.apart(&session, "timers", sent) == Some(true) {
                 fired = true;
                 continue;
             }
             // No repeat after a refusal. Only park the exact revision we read.
-            self.db.write_with(|tx| {
+            let parked = self.db.write_with(|tx| {
                 if manage::trashed(tx, &session)?.is_none() && timed(tx, &session, &mark)? {
                     cancel(tx, &session, &mark)?;
                 }
                 Ok(())
-            })?;
+            });
+            self.apart(&session, "timers", parked);
             self.changed(&session);
         }
         Ok(())
+    }
+
+    async fn fire_one(
+        &self,
+        session: &str,
+        mark: &DraftMark,
+        operation: String,
+        schedule: &[u8],
+        body: &[u8],
+    ) -> Result<bool> {
+        let plan: DraftSchedule = serde_json::from_slice(schedule)?;
+        let body: uploads::More = serde_json::from_slice(body)?;
+        let reg = self.registration(session)?;
+        let request = Request::Prompt(Prompt {
+            wrap: None,
+            held: None,
+            pause_mark: None,
+            own_holds: None,
+            tag: PromptTag::Prompt,
+            session: session.into(),
+            operation,
+            text: body.text,
+            content: body.content,
+            after_stop: None,
+            draft: Some(mark.clone()),
+            front: (plan.delivery == DraftDelivery::Front).then_some(true),
+        });
+        if permitted(self, &reg).is_ok()
+            && self.owns(session)?
+            && matches!((self.gate)(session), StartGate::Open)
+            && request.validate().is_ok()
+            && let Ok(_submission) = self.entering(&reg.owner, &request)
+            && Box::pin(self.execute_here(reg.owner, &request))
+                .await
+                .is_ok()
+        {
+            return Ok(true);
+        }
+        Ok(false)
     }
 }
 

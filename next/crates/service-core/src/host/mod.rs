@@ -248,6 +248,7 @@ async fn application(
     }
     let extensions = extension::routes(cfg, peers.clone(), auth.clone(), db.clone(), pins)?;
     let machines = peers.clone();
+    let faults = service.clone();
     let health = move || async move {
         let blocked = db.needs_review();
         let backup = db.last_backup_ms();
@@ -263,6 +264,10 @@ async fn application(
         });
         if room.low() {
             body["storage_low"] = true.into();
+        }
+        // The others go on, so this service still answers as healthy.
+        if let Some(faults) = faults.dispatch_faults() {
+            body["dispatch_faults"] = faults;
         }
         (status, Json(body))
     };

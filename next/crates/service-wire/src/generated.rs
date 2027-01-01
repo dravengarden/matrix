@@ -1075,6 +1075,10 @@ pub struct Call {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<Detail>,
     pub approval_waiting: CallFlag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_ms: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<Count>,
 }
 impl<'de> serde::Deserialize<'de> for Call {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1088,6 +1092,10 @@ impl<'de> serde::Deserialize<'de> for Call {
             #[serde(default, deserialize_with = "present")]
             reason: Option<Detail>,
             approval_waiting: CallFlag,
+            #[serde(default, deserialize_with = "present")]
+            created_ms: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            ended_ms: Option<Count>,
         }
         let wire: Wire = object(d)?;
         if wire.call.len() > 128
@@ -1125,6 +1133,23 @@ impl<'de> serde::Deserialize<'de> for Call {
                 )));
             }
         }
+
+        for value in wire.created_ms.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Call.created_ms: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.ended_ms.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Call.ended_ms: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             call: wire.call,
             child: wire.child,
@@ -1132,6 +1157,8 @@ impl<'de> serde::Deserialize<'de> for Call {
             state: wire.state,
             reason: wire.reason,
             approval_waiting: wire.approval_waiting,
+            created_ms: wire.created_ms,
+            ended_ms: wire.ended_ms,
         })
     }
 }

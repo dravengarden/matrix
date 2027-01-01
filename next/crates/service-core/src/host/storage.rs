@@ -31,7 +31,7 @@ use tokio::sync::watch;
 pub(super) struct Account {
     policy: ac::Policy,
     plugin: ac::Extra,
-    place: ac::Place,
+    pub(super) place: ac::Place,
     provider_directory: std::path::PathBuf,
     service_signer: Option<std::path::PathBuf>,
     provider_policy: std::path::PathBuf,
@@ -47,6 +47,10 @@ pub(super) struct Account {
     one_sign_in: Option<String>,
     /// The one handover this operator approval is for.
     claude_handover: Option<u64>,
+    /// Operator declaration for a new, independently owned subscription.
+    #[serde(default)]
+    fresh_subscription: bool,
+    approved_generation: Option<u64>,
     provider: String,
     provider_account_id: machine_wire::ProviderAccountId,
     provider_version: String,
@@ -58,6 +62,13 @@ pub(super) struct Account {
 // first authenticated snapshot arrives after the refusal.
 const END_WORKERS: &str = "end_account_workers";
 impl Account {
+    pub(super) fn fresh(&self) -> bool {
+        self.fresh_subscription
+            && protected::admits(&self.provider)
+            && self.claude_handover.is_none()
+            && self.one_sign_in.is_none()
+            && self.service_signer.is_none()
+    }
     pub(super) fn public_state(&self) -> (&str, bool) {
         (&self.provider, self.admitted)
     }
@@ -107,7 +118,7 @@ impl Account {
             &self.plugin,
             Some(join::PrivatePlacement {
                 places: self.policy.places.clone(),
-                own_login_allowed: self.policy.own_login_allowed,
+                own_login_allowed: self.policy.own_login_allowed || self.fresh(),
             }),
         )
         .map_err(anyhow::Error::msg)?;
@@ -150,6 +161,22 @@ impl Account {
         Ok(policy)
     }
     pub fn validate(&self, cfg: &Config) -> Result<()> {
+        ensure!(
+            !self.fresh_subscription || self.fresh(),
+            "invalid fresh subscription"
+        );
+        ensure!(
+            if self.fresh() {
+                if self.admitted {
+                    self.approved_generation.is_some_and(|n| n > 0)
+                } else {
+                    self.approved_generation.is_none()
+                }
+            } else {
+                self.approved_generation.is_none()
+            },
+            "invalid subscription admission"
+        );
         if self.provider == "claude-deepseek" {
             ensure!(
                 self.one_sign_in.is_some()
@@ -163,7 +190,7 @@ impl Account {
                 "Anthropic Machine mismatch"
             );
             ensure!(
-                !self.admitted || self.claude_handover.is_some_and(|n| n > 0),
+                self.fresh() || !self.admitted || self.claude_handover.is_some_and(|n| n > 0),
                 "missing approved handover"
             );
             protected::policy(&self.policy)?;
@@ -328,6 +355,12 @@ pub(super) struct Route {
     places: Arc<std::sync::OnceLock<Vec<Joined>>>,
 }
 impl Route {
+    pub(super) fn subscription_id(&self) -> Option<&machine_wire::ProviderAccountId> {
+        self.account
+            .as_ref()
+            .filter(|a| a.fresh())
+            .map(|a| a.browser_id())
+    }
     pub(super) fn current_login(&self) -> Option<std::sync::Weak<login::Login>> {
         self.account.as_ref()?.native.as_ref().map(Arc::downgrade)
     }
@@ -568,6 +601,9 @@ fn choices(
             }
             if browsers && cfg.machine_browsers.contains_key(&r.scope) {
                 row["machine_browser"] = json!(true);
+                if a.fresh() {
+                    row["fresh_subscription"] = json!(true);
+                }
             }
             if cfg.access_modes
                 && let Some(modes) = crate::join::modes::offer(&a.provider)
@@ -1593,6 +1629,14 @@ fn prepare(
     );
     a.policy = a.effective()?;
     let login = login::Login::open(a, db.clone(), scope)?;
+    if a.fresh() && a.admitted {
+        ensure!(
+            login.current().is_some()
+                && login.current() == a.approved_generation
+                && matches!(login.status()?, (_, false, false)),
+            "unapproved subscription generation"
+        );
+    }
     ensure!(
         cfg.settings_logout.is_empty(),
         "Account logout is unavailable"

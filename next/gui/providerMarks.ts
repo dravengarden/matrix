@@ -1,5 +1,5 @@
 import { array, record } from "../crates/service/contract.generated.ts";
-import { contextProviders, presets } from "./contextDisplay.ts";
+import { contextProviders, loading, presets } from "./contextDisplay.ts";
 import { MARKS as base } from "./providerMarks.generated.ts";
 import { MARKS as gateway } from "./gatewayMark.ts";
 import { paidKey } from "./accounts.ts";
@@ -16,17 +16,6 @@ type Mark = Omit<Listed, "version" | "source"> & {
 // page takes a name only from a released entry, so they count as released and
 // carry the digest of their source. They fit no platform, so nothing can be
 // installed from them, and they hold no command and no sign-in but the field for a key.
-function indicator({ activity: { indicator: given } }: Mark, loading: string): unknown {
-  switch (given.kind) {
-    case "mark_pulse":
-      return { kind: "asset_pulse", asset: loading, interval_ms: given.interval_ms };
-    case "mark_levitate":
-      return { kind: "asset_levitate", asset: loading, interval_ms: given.interval_ms };
-    case "glyph_cycle":
-    case "terminal_prompt":
-      return given;
-  }
-}
 
 // The one sign-in that the page carries out itself: the field for a key.
 function keyMethods(p: Mark, choice: unknown): readonly unknown[] {
@@ -73,12 +62,7 @@ function entry(p: Mark, choice: unknown): unknown {
           empty,
           error: empty,
           session: empty,
-          loading: {
-            component: "activity",
-            indicator: indicator(p, asset("loading")),
-            label: p.activity.label,
-            accessible_label: p.activity.accessible_label,
-          },
+          loading: loading(p, asset("loading")),
         },
       },
       logic: { schema_version: 1, state: [], messages: [], reducers: [], effects: [] },

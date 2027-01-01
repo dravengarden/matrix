@@ -165,17 +165,18 @@ pub(super) fn profiles(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal)
         .filter_map(|r| {
             // An agent belongs to an account, not to one of its Machines.
             let a = r.account.as_ref().filter(|a| !a.another_place(&r.scope))?;
-            matches!(
-                a.provider.as_str(),
-                "codex"
-                    | "antigravity"
-                    | "grok"
-                    | "codex-deepseek"
-                    | "deepseek-harness"
-                    | "matrix-pi-deepseek"
-                    | "claude-deepseek"
-                    | "matrix-pi-openai"
-            )
+            (a.fresh()
+                || matches!(
+                    a.provider.as_str(),
+                    "codex"
+                        | "antigravity"
+                        | "grok"
+                        | "codex-deepseek"
+                        | "deepseek-harness"
+                        | "matrix-pi-deepseek"
+                        | "claude-deepseek"
+                        | "matrix-pi-openai"
+                ))
             .then(|| (a.provider.clone(), r.scope.clone()))
         })
         .collect();

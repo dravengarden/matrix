@@ -12,3 +12,25 @@ filter = '''
   | test(join::shelved::tests::no_route_adds)
 '''
 priority = 90
+
+# Tests with the staged Pack wait on real protocol times. The longest sets
+# the end of the run, so these start first.
+[[profile.default.overrides]]
+filter = '''
+  test(notice_limits::wakes::a_notice_that_surely_was_not_sent)
+  | test(notice_limits::wakes::a_held_caller)
+  | test(notice_limits::wakes::a_start_that_surely_did_not_happen)
+  | test(notice_limits::running_child_waits_for_real_end)
+  | test(gateway::call_model_agrees_on_receipt)
+  | test(waits::delivery_recovery::)
+  | test(waits::hibernate::reload_probes::rv_reload_then_trash)
+  | test(waits::purge::a_kill_during_the_deletion)
+  | test(waits::purge::a_copy_keeps_its_beginning)
+  | test(waits::pausing::pausing_survives_a_kill)
+  | test(waits::drafting::overdue_drafts)
+  | test(waits::restored::)
+  | test(automations::capacity::same_due_time)
+  | test(one_signin::newer_credential_requires_proof)
+  | test(slow::slow_machine)
+'''
+priority = 90

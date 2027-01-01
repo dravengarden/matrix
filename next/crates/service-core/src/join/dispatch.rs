@@ -750,7 +750,7 @@ impl Joined {
             for row in page {
                 cursor = row.cursor;
                 if let Some((_, id)) = row.actor.split_once(':')
-                    && !self.owns(id)?
+                    && !self.mine(id, "send")
                 {
                     continue;
                 }
@@ -949,22 +949,25 @@ impl Joined {
                     _ = stop.changed() => return Ok(()),
                     permit = outgoing.read() => permit,
                 };
-                let pending = self.recover((self.now)()).await?;
+                self.begin_pass();
+                let pending = self.recover((self.now)()).await;
+                self.whole("recover", &pending);
+                let pending = pending?;
                 self.recovered();
                 // A timeout can finish More without another incoming frame.
                 link.flush_reports()
                     .map_err(|_| anyhow::anyhow!("account reports pending"))?;
-                self.expire_edits().await?;
-                self.wake_queues().await?;
+                self.whole("edits", &self.expire_edits().await);
+                self.whole("wake", &self.wake_queues().await);
                 if self.offers.automations {
-                    self.automation_tick().await?;
+                    self.whole("automations", &self.automation_tick().await);
                 }
                 if self.offers.schedule_draft {
-                    self.fire_due(started).await?;
+                    self.whole("timers", &self.fire_due(started).await);
                 }
-                self.after_refresh()?;
-                self.start_again().await?;
-                self.reload_ready().await?;
+                self.whole("refresh", &self.after_refresh());
+                self.whole("again", &self.start_again().await);
+                self.whole("reload", &self.reload_ready().await);
                 let sessions = self.pending_sessions()?;
                 let mut waiting = Vec::new();
                 for session in sessions {
@@ -982,6 +985,7 @@ impl Joined {
                     }
                 }
                 self.sleep_workers(link, &waiting);
+                self.end_pass();
             }
             tokio::select! {
                 _ = stop.changed() => {},

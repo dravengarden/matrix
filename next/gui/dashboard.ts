@@ -280,7 +280,7 @@ async function providerDashboard(req:Request,path:string,raw:Json,dataset:Json,c
     if (new Set(rows.map((r) => r.label)).size !== rows.length)
       throw new Error("Ambiguous account");
     return rows.filter((r) => r.provider === "codex" || r.provider === "antigravity" ||
-      ((r.provider === "grok" || paidKey(r.provider)) &&
+      ((r.provider === "grok" || r.provider === "claude-code" || paidKey(r.provider)) &&
         placed.some(a => a.scope === r.label && a.provider === r.provider)));
   };
   if (req.method === "POST" && path.endsWith("/controls")) {

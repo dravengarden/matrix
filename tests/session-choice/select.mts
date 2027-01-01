@@ -131,6 +131,31 @@ const moved = new Set<string>();
 const named = new Set<string>();
 /** Sessions that are calls of the first one, and how each stands. */
 const called = new Map<string, string>();
+/** A call carries the service's own number where a transcript names it. */
+const callNumber = (id: string): string => "c-" + (offers.has("callRows") && id === "n-open" ? (offers.has("callRounds") ? "e6" : "d5").repeat(32) : id);
+const firstRound = "c-" + "d5".repeat(32);
+/** What a session records while it starts a call and reads it too early. */
+function startedCall(): Json[] {
+  const answer = (value: unknown): Json => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: null, _meta: null }, error: null });
+  const call = firstRound;
+  const tool = (id: string, name: string, args: Json): Json => ({ sessionUpdate: "tool_call", toolCallId: id, title: "mcp.matrix." + name,
+    kind: "execute", status: "in_progress", rawInput: { server: "matrix", tool: name, arguments: args } });
+  return [
+    tool("start", "matrix_execute", { action: "review.start", operation: "op-review", arguments: { focus: "Check" } }),
+    ...(offers.has("callAnchor") ? [{ sessionUpdate: "cowboy_call_anchor", callId: call, requestId: call,
+      origin: { kind: "mcp", action: "review.start", operation: "op-review" } }] : []),
+    { sessionUpdate: "tool_call_update", toolCallId: "start", status: "completed", rawOutput: answer({ state: "ok", value: { call_id: call, state: "running" } }) },
+    tool("read", "matrix_read", { code: `return await matrix.calls.result("${call}", {chars: 12000});` }),
+    { sessionUpdate: "tool_call_update", toolCallId: "read", status: "failed",
+      rawOutput: answer({ state: "error", error: { code: "not_ready", message: "the call is still running or queued" } }) },
+    ...(offers.has("callRounds") ? [
+      tool("again", "matrix_execute", { action: "calls.continue", operation: "op-again", arguments: { call, text: "Once more" } }),
+      ...(offers.has("callAnchor") ? [{ sessionUpdate: "cowboy_call_anchor", callId: callNumber("n-open"), requestId: callNumber("n-open"),
+        origin: { kind: "mcp", action: "calls.continue", operation: "op-again" } }] : []),
+      { sessionUpdate: "tool_call_update", toolCallId: "again", status: "completed", rawOutput: answer({ state: "ok", value: { call_id: callNumber("n-open"), state: "running" } }) },
+    ] : []),
+  ];
+}
 /** Every file search, and what the Machine does with it. */
 let searches: Json[] = [];
 /** Every look at a checkout: [address, path]. */
@@ -216,7 +241,7 @@ function summary(id: string): Json {
     } : recovering === "ended" ? { again: "offered", worker: {state:"ended",attempt_id:lostAttempt} } : {}),
     ...(offers.has("confirmModel") ? { issue:{input_id:"options",state:"waiting",reason:"Waiting for the worker to confirm model and effort before the next prompt."} } : {}),
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
-    last: id === failedStart?.id || copies.has(id) || offers.has("emptied:" + id) ? 3 * prompts.length : 1 + (offers.has("presented") && id === presentation.session ? 1 : 0) + (offers.has("addresses") ? 6 : 0) + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
+    last: id === failedStart?.id || copies.has(id) || offers.has("emptied:" + id) ? 3 * prompts.length : 1 + (offers.has("presented") && id === presentation.session ? 1 : 0) + (offers.has("addresses") ? 6 : 0) + (offers.has("links") ? 1 : 0) + (offers.has("callRows") && id === "n-first" ? startedCall().length : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
     ...(offers.has("drafts") || drafted.has(id) ? { drafts: draftTexts(id).length } : {}),
     ...(offers.has("files") ? { files: true } : {}),
@@ -228,7 +253,7 @@ function summary(id: string): Json {
     ...(offers.has("inspectorResult") && id === "n-done" ? {parent:"n-first",call:{
       id:"c-n-done",purpose:"review",state:"finished",notice:"none",
       selection:{task:"desktop-review-fixture",captured:{path:"src/main.rs",blob:"a".repeat(40),base:"b".repeat(40),commit:"c".repeat(40)}}
-    }} : called.has(id) ? { parent: "n-first", call: { id: "c-" + id, ...(reviewerRead && id === "n-done" ? {purpose:"review",preset:"astra-6-3-low"} : {purpose:"task"}), state: called.get(id), notice: "none" } } : {}),
+    }} : called.has(id) ? { parent: "n-first", call: { id: callNumber(id), ...(reviewerRead && id === "n-done" ? {purpose:"review",preset:"astra-6-3-low"} : {purpose:"task"}), state: called.get(id), notice: "none" } } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id==="n-second" && recovering==="ended" && offers.has("queuedEnd") ? "stopping" : id === running ? "busy" : offers.has("preparing") ? "starting" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id), trash_content: 1 + (contents.get(id) ?? 0) } : {}),
@@ -344,6 +369,8 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
       rawOutput: { formatted_output: "See https://docs.example.invalid/" + "long-part/".repeat(12) + "\n/work/src/main.rs:12:3 error\n", exit_code: 0 } } });
     put({ event: "turn_ended", turn_id: "tool", stop_reason: "end_turn" });
   }
+  if (offers.has("callRows") && id === "n-first")
+    for (const update of startedCall()) put({ event: "update", update });
   if (id === asking) asks.play(put);
   for (const { operation, text } of sessions.get(id) ?? []) {
     put({ event: "turn_started", turn_id: operation, command_id: operation });
@@ -1081,6 +1108,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       plan, digest:"a".repeat(64), ...(action === "challenge" ? {token:"proof"} : {}),
       runs:[{session:"n-second",revision:2,title:"Morning",created:1,state:"completed",position:1,
         ...(asked["action"]==="seen"?{seen:2}:{})}]});
+  }
+  if (offers.has("callRounds") && path === "/v1/reviews/read") {
+    assert.equal(asked["session"], "n-first");
+    if (record(asked["result"])) return json({ text: "Answer of the first round", state: "finished" });
+    return json({ calls: [callNumber("n-open"), firstRound].map((call) => ({ call, child: "n-open", purpose: "review",
+      state: call === firstRound ? "finished" : called.get("n-open"), approval_waiting: false })) });
   }
   if (offers.has("inspectorResult") && path === "/v1/reviews/read")
     return json({text:"I read the file.\n"+JSON.stringify({review_complete:true,verdict:"approve",summary:"No issues",findings:[]}),state:"finished"});
@@ -7018,6 +7051,7 @@ const cases: Readonly<
     const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
     // The original page has no service offer controls. The adapter must
     // refuse both actions before they can reach the service.
+    assert.equal(await page.evaluate(async () => (await fetch("/api/sessions/n-first/calls")).status), 200);
     const held = await page.evaluate(async () => {
       const post = async (suffix: string, body: unknown) =>
         (await fetch("/api/sessions/n-first/calls/" + suffix, {
@@ -7043,6 +7077,8 @@ const cases: Readonly<
     if (!phone) await clear().waitFor();
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
   },
+  callRows: (c, u, p) => callRows(c, u, p, false),
+  callRowsAnchor: (c, u, p) => callRows(c, u, p, true),
   reviewPostEdited: (c, u, p) => reviewPost(c, u, p, "after", true, "edited"),
   reviewPostDeleted: (c, u, p) => reviewPost(c, u, p, "after", true, "deleted"),
   reviewPostBefore: (c, u, p) => reviewPost(c, u, p, "before", false),
@@ -8951,6 +8987,75 @@ async function creation(page: Page, phone: boolean) {
   const form = page.getByRole("dialog", { name: "Create" });
   await until("choices", () => form.getByRole("button", { name: START }).isEnabled());
   return form;
+}
+/** A started call stands where it was started, live and after a reload. Older
+ *  sessions have no anchor, only the card of the tool that started it. */
+async function callRows(context: BrowserContext, url: string, phone: boolean, anchored: boolean): Promise<void> {
+  const page = await opened(context, url, phone, ["calls", ...(anchored ? ["callAnchor"] : [])]);
+  const rows = page.locator("[data-call-row]").filter({ visible: true });
+  const tell = (id: string): void => {
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+  };
+  assert.equal(await rows.count(), 0);
+  offers.add("callRows");
+  tell("n-open");
+  tell("n-first");
+  const once = async (when: string): Promise<void> => {
+    await rows.first().waitFor({ timeout: 8000 });
+    await pause(300);
+    assert.equal(await rows.count(), 1, when);
+    assert.equal(await rows.first().getAttribute("data-call-row"), callNumber("n-open"), when);
+    assert.match(await rows.first().innerText(), /Check n-open/, when);
+    const [start, row, read] = await Promise.all([page.getByText(/review\.start/), rows, page.getByText(/not finished yet/)]
+      .map(async (found) => (await found.filter({ visible: true }).first().boundingBox())?.y ?? Number.NaN));
+    assert(start! < row! && row! < read!, `${when}: ${String(start)} ${String(row)} ${String(read)}`);
+    assert.equal(await page.locator('[data-tool-status="failed"]').count(), 0, when);
+  };
+  await once("live");
+  if (results !== undefined) await page.screenshot({ path: join(results, `callRows-${phone ? "phone" : "desktop"}-${anchored ? "anchor" : "old"}.png`) });
+  await page.reload();
+  await once("reload");
+  called.set("n-open", "finished");
+  tell("n-open");
+  tell("n-first");
+  await once("ended");
+  await page.reload();
+  await once("ended and reload");
+  // The same call goes on: a new round, and the one before stays where it was.
+  offers.add("callRounds");
+  called.set("n-open", "open");
+  tell("n-open");
+  tell("n-first");
+  // The list is virtual: its order in the page is not the order on the screen.
+  const one = (id: string) => page.locator(`[data-call-row="${id}"]`).filter({ visible: true });
+  const both = async (when: string, last: RegExp): Promise<void> => {
+    await rows.nth(1).waitFor({ timeout: 8000 });
+    await pause(300);
+    assert.equal(await rows.count(), 2, when);
+    assert.match(await one(firstRound).innerText(), /Done/, when);
+    assert.match(await one(callNumber("n-open")).innerText(), last, when);
+    const tops = await Promise.all([page.getByText(/review\.start/), one(firstRound), page.getByText(/not finished yet/), page.getByText(/calls\.continue/), one(callNumber("n-open"))]
+      .map(async (found) => (await found.filter({ visible: true }).first().boundingBox())?.y ?? Number.NaN));
+    assert(tops.every((top, n) => n === 0 || top > tops[n - 1]!), `${when}: ${tops.join(" ")}`);
+  };
+  await both("continued", /Working/);
+  await page.reload();
+  await both("continued and reload", /Working/);
+  if (results !== undefined) await page.screenshot({ path: join(results, `callRounds-${phone ? "phone" : "desktop"}-${anchored ? "anchor" : "old"}.png`) });
+  called.set("n-open", "finished");
+  tell("n-open");
+  tell("n-first");
+  await until("both ended", async () => /Done/.test(await one(callNumber("n-open")).innerText()));
+  await both("both ended", /Done/);
+  unreachable = true;
+  for (const line of lines) line.destroy();
+  await page.reload({ waitUntil: "commit" });
+  const pending = page.locator("[data-call-row-pending]");
+  await pending.first().waitFor({ timeout: 10000 });
+  assert.equal(await pending.count(), 2);
+  assert.deepEqual(await pending.evaluateAll(nodes => nodes.flatMap(node =>
+    node.getAnimations({ subtree: true }).filter(a => a.effect?.getTiming().iterations === Infinity)
+      .map(a => a.id))), []);
 }
 async function opened(
   context: BrowserContext,

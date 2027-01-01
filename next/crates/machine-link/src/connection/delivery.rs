@@ -535,7 +535,44 @@ impl<L: Ledger> Link<L> {
         ) {
             return Err(Error::Protocol);
         }
-        self.login_when(conn, command, |i, command| {
+        self.login_when(conn, command, None, |i, command| {
+            i.send(machine_wire::MachineFrame::Command { command })
+        })
+    }
+
+    /// An authorization code has no provider on the wire. Carry its account
+    /// to the last write so the same Machine floor covers both steps.
+    pub fn subscription_login(
+        &self,
+        conn: Connection,
+        account: &machine_wire::ProviderAccountId,
+        command: machine_wire::MachineCommand,
+    ) -> Result<(), Error> {
+        use machine_wire::MachineCommand::*;
+        if !cfg!(feature = "claude-open")
+            || account.is_default()
+            || !match &command {
+                BeginNativeLogin {
+                    provider,
+                    account_id,
+                    spec,
+                    ..
+                } => {
+                    provider == "claude-code"
+                        && account == account_id
+                        && spec.method == "claude-subscription"
+                        && spec.generation > 0
+                }
+                NativeLogout { logout, .. } => {
+                    logout.provider_id == "claude-code" && &logout.account_id == account
+                }
+                SubmitLoginCode { .. } => true,
+                _ => false,
+            }
+        {
+            return Err(Error::Protocol);
+        }
+        self.login_when(conn, command, Some(account), |i, command| {
             i.send(machine_wire::MachineFrame::Command { command })
         })
     }
@@ -626,7 +663,7 @@ impl<L: Ledger> Link<L> {
         command: machine_wire::MachineCommand,
         gate: impl FnOnce(&mut dyn FnMut() -> Result<bool, Error>) -> Option<Result<bool, Error>>,
     ) -> Result<(), Error> {
-        self.login_when(conn, command, |i, command| {
+        self.login_when(conn, command, None, |i, command| {
             let text = wire::encode(&machine_wire::MachineFrame::Command { command })?;
             let socket = i.socket.as_mut().ok_or(Error::Closed)?;
             match gate(&mut || socket.attempt(&text)) {
@@ -645,6 +682,7 @@ impl<L: Ledger> Link<L> {
         &self,
         conn: Connection,
         command: machine_wire::MachineCommand,
+        subscription: Option<&machine_wire::ProviderAccountId>,
         send: impl FnOnce(&mut Inner<L>, machine_wire::MachineCommand) -> Result<(), Error>,
     ) -> Result<(), Error> {
         use machine_wire::MachineCommand::*;
@@ -654,7 +692,7 @@ impl<L: Ledger> Link<L> {
         let mut wipe = false;
         let allowed = match &command {
             NativeLogout { logout, .. } => {
-                logout.provider_id == "codex"
+                (subscription.is_some() || logout.provider_id == "codex")
                     && !logout.account_id.is_default()
                     && logout.generation > 0
             }
@@ -666,10 +704,12 @@ impl<L: Ledger> Link<L> {
             } => {
                 !account_id.is_default()
                     && spec.generation > 0
-                    && matches!(
-                        (provider.as_str(), spec.method.as_str()),
-                        ("codex", "chatgpt-subscription") | ("antigravity", "google-subscription")
-                    )
+                    && (subscription.is_some()
+                        || matches!(
+                            (provider.as_str(), spec.method.as_str()),
+                            ("codex", "chatgpt-subscription")
+                                | ("antigravity", "google-subscription")
+                        ))
             }
             QueryNativeProfile {
                 provider,
@@ -677,8 +717,7 @@ impl<L: Ledger> Link<L> {
                 generation,
                 ..
             } => {
-                // Reading an existing profile starts no login. A begin for
-                // the protected provider stays refused in every build.
+                // Reading an existing profile starts no login.
                 (matches!(provider.as_str(), "codex" | "antigravity")
                     || cfg!(feature = "claude-open") && provider == "claude-code")
                     && !account_id.is_default()
@@ -766,7 +805,9 @@ impl<L: Ledger> Link<L> {
             _ => false,
         };
         self.with(|i| {
-            // The code frame carries no provider. Only the Google flow takes input.
+            if subscription.is_some_and(|id| !i.ledger.independent_subscription(id)) {
+                return Err(Error::Untrusted);
+            }
             let vendor = match &command {
                 NativeLogout { logout, .. } => super::vendor(&logout.provider_id),
                 BeginNativeLogin { provider, .. } | QueryNativeProfile { provider, .. } => {
@@ -783,6 +824,7 @@ impl<L: Ledger> Link<L> {
                 {
                     Some(crate::Vendor::Google)
                 }
+                SubmitLoginCode { .. } if subscription.is_some() => Some(crate::Vendor::Anthropic),
                 SubmitLoginCode { .. } => Some(crate::Vendor::Google),
                 _ => None,
             };

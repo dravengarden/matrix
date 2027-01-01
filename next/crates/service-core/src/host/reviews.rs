@@ -66,11 +66,12 @@ pub(super) fn routes(cfg: &Config, root: Joined) -> Router {
                       Json(q): Json<ReviewRead>| async move {
                     let result = q.result.is_some();
                     let notes = crate::http::reads(&headers, "call_notes");
+                    let rounds = crate::http::reads(&headers, "call_rounds");
                     tokio::task::spawn_blocking(move || {
                         if !reader.owns_session(who, &q.session) {
                             return Err(Code::FORBIDDEN);
                         }
-                        calls::reviews(&reader, q)
+                        calls::reviews(&reader, q, rounds)
                             .map(|mut value| {
                                 if result && !notes {
                                     // A page from before refuses what it does not know.

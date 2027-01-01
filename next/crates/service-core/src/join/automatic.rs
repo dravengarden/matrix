@@ -102,38 +102,43 @@ impl Joined {
             Ok(q.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         for s in sessions {
-            if !self.owns(&s)? || !matches!((self.gate)(&s), StartGate::Open) || self.blocked(&s)? {
-                continue;
-            }
-            let reg = self.registration(&s)?;
-            if !self
-                .db
-                .read_with(|tx| Ok(self.update_plan(tx, &s, &reg)?.is_some()))?
-            {
-                continue;
-            }
-            let (rev, state) = self.latest(&s)?;
-            if state["cursor"]["phase"] != "ready" || state["cursor"]["queue"] != json!([]) {
-                continue;
-            }
-            let started=self.db.write_with(|tx|{
-                let Some(policy)=self.auto_policy(tx,&s,&reg)?.filter(|p|p.enabled) else{return Ok(false)};
-                let Some(plan)=self.update_plan(tx,&s,&reg)?.filter(|p|!p.scheduled) else{return Ok(false)};
-                if Self::check_revision(tx,&s,rev).is_err() || self.check_rest(tx,&s,&state["cursor"]).is_err(){return Ok(false)}
-                let op=format!("auto-{}-{}-{now}",plan.epoch,policy.revision);
-                let by=serde_json::to_vec(&reg.owner)?;
-                if tx.execute("INSERT INTO service_auto_hold VALUES(?,?,?,?,?) ON CONFLICT(machine,target)
-                  DO UPDATE SET session=excluded.session,epoch=excluded.epoch,until_ms=excluded.until_ms WHERE until_ms<=?",
-                  (machine,target,&s,plan.epoch,now.saturating_add(86400000),now))?==0{return Ok(false)}
-                tx.execute("INSERT INTO service_provider_updates VALUES(?,?,?,?,?,?,1)",(&s,plan.epoch,&op,&by,&plan.source,target))?;
-                self.begin_update(tx,&s,&state,&plan,&op,&by)?;
-                Ok(true)
-            })?;
-            if started {
+            let done = self.start_auto(&s, machine, target, now);
+            if self.apart(&s, "automatic", done) == Some(true) {
                 self.changed(&s);
                 break;
             }
         }
         Ok(())
+    }
+
+    /// Whether it took the one place of this Machine and release.
+    fn start_auto(&self, s: &str, machine: &str, target: &str, now: u64) -> Result<bool> {
+        if !self.owns(s)? || !matches!((self.gate)(s), StartGate::Open) || self.blocked(s)? {
+            return Ok(false);
+        }
+        let reg = self.registration(s)?;
+        if !self
+            .db
+            .read_with(|tx| Ok(self.update_plan(tx, s, &reg)?.is_some()))?
+        {
+            return Ok(false);
+        }
+        let (rev, state) = self.latest(s)?;
+        if state["cursor"]["phase"] != "ready" || state["cursor"]["queue"] != json!([]) {
+            return Ok(false);
+        }
+        self.db.write_with(|tx|{
+                let Some(policy)=self.auto_policy(tx,s,&reg)?.filter(|p|p.enabled) else{return Ok(false)};
+                let Some(plan)=self.update_plan(tx,s,&reg)?.filter(|p|!p.scheduled) else{return Ok(false)};
+                if Self::check_revision(tx,s,rev).is_err() || self.check_rest(tx,s,&state["cursor"]).is_err(){return Ok(false)}
+                let op=format!("auto-{}-{}-{now}",plan.epoch,policy.revision);
+                let by=serde_json::to_vec(&reg.owner)?;
+                if tx.execute("INSERT INTO service_auto_hold VALUES(?,?,?,?,?) ON CONFLICT(machine,target)
+                  DO UPDATE SET session=excluded.session,epoch=excluded.epoch,until_ms=excluded.until_ms WHERE until_ms<=?",
+                  (machine,target,s,plan.epoch,now.saturating_add(86400000),now))?==0{return Ok(false)}
+                tx.execute("INSERT INTO service_provider_updates VALUES(?,?,?,?,?,?,1)",(s,plan.epoch,&op,&by,&plan.source,target))?;
+                self.begin_update(tx,s,&state,&plan,&op,&by)?;
+                Ok(true)
+            })
     }
 }

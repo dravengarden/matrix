@@ -92,6 +92,7 @@ export interface Challenge {
 }
 /** The same addresses that the service lets through. */
 const ADDRESS = {
+  "claude-code": /^https:\/\/claude\.ai\/oauth\/authorize\?[!-~]+$/,
   grok: /^https:\/\/accounts\.x\.ai\/oauth2\/device$/,
   "matrix-pi-openai": /^https:\/\/platform\.openai\.com\/api-keys$/,
   "matrix-pi-deepseek": /^https:\/\/platform\.deepseek\.com\/api_keys$/,
@@ -106,10 +107,11 @@ export function challenge(
   provider: Account["provider"],
   login: T_LoginView | undefined,
   now: number,
+  freshBrowser = false,
 ): Challenge | undefined {
   const url = login?.verification_url;
   if (
-    provider === "claude-code" ||
+    !signsIn(provider, freshBrowser) ||
     login?.state !== "sent" ||
     url === undefined ||
     !ADDRESS[provider].test(url) ||
@@ -126,11 +128,9 @@ export function challenge(
   };
 }
 
-/**
- * Claude keeps the login it was moved with. Its card shows what holds the
- * account and lets a person release it, and never offers a sign-in.
- */
-export const signsIn = (provider: Account["provider"]): boolean => provider !== "claude-code";
+/** Moved subscriptions can only use the receipt of their handover. */
+export const signsIn = (provider: Account["provider"], freshBrowser = false): boolean =>
+  provider !== "claude-code" || freshBrowser;
 
 export const pending = (login: T_LoginView | undefined): boolean =>
   login?.state === "sending" || login?.state === "sent";
