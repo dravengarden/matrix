@@ -2283,3 +2283,38 @@ fn the_codex_question_passes_the_line_only_for_its_current_replica() -> Result<(
     assert_eq!(peer.sent().len(), before + 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn codex_after_37_replaces_place_generation_and_verifies_storage() -> Result<()> {
+    use super::super::super::dashboard::quotas::Answer;
+    let root = tempfile::tempdir()?;
+    let (w, reader, q) = codex_world(root.path())?;
+    assert_eq!(q.refresh("scope").await, Answer::Read);
+    let db = w.routes[NEAR].service.journal();
+    // A worker on 37 reported the place generation after a refresh.
+    db.write_with(|tx| {
+        tx.execute(
+            "UPDATE settings_quota SET generation=2 WHERE scope='scope'",
+            [],
+        )?;
+        Ok(())
+    })?;
+    assert_eq!(w.week(), None);
+    w.later(300_000);
+    reader.week(24);
+    assert_eq!(q.refresh("scope").await, Answer::Read);
+    assert_eq!(w.week(), Some(24));
+    // A concurrent, newer sample in the same sign-in must win.
+    db.write_with(|tx| {
+        tx.execute(
+            "UPDATE settings_quota SET at=at+100000 WHERE scope='scope'",
+            [],
+        )?;
+        Ok(())
+    })?;
+    w.later(300_000);
+    reader.week(25);
+    assert_eq!(q.refresh("scope").await, Answer::Failed("no_reading"));
+    assert_eq!(w.week(), Some(24));
+    Ok(())
+}

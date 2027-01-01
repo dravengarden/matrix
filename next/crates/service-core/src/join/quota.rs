@@ -28,24 +28,29 @@ pub(crate) fn latest(tx: &Transaction<'_>, scope: &str, generation: u64) -> Resu
     Ok(text.map(|s| serde_json::from_str(&s)).transpose()?)
 }
 
-fn save(tx: &Transaction<'_>, scope: &str, generation: u64, id: &str, q: &Quota) -> Result<()> {
+fn save(
+    tx: &Transaction<'_>,
+    scope: &str,
+    generation: u64,
+    id: &str,
+    q: &Quota,
+    legacy: Option<u64>,
+) -> Result<bool> {
     let present = q.short.is_some() || q.week.is_some() || q.limits.is_some();
-    if present {
-        tx.execute("INSERT INTO settings_quota(scope,generation,at,reading) VALUES(?,?,?,?)
+    let stored = present && tx.execute("INSERT INTO settings_quota(scope,generation,at,reading) VALUES(?,?,?,?)
           ON CONFLICT(scope) DO UPDATE SET generation=excluded.generation,at=excluded.at,reading=excluded.reading
-          WHERE generation IS NULL OR generation<excluded.generation OR (generation=excluded.generation AND at<=excluded.at)",
-          (scope,generation,q.read_ms,serde_json::to_string(q)?))?;
-    }
+          WHERE generation IS NULL OR generation<excluded.generation OR ((generation=excluded.generation OR generation=?) AND at<=excluded.at)",
+          (scope,generation,q.read_ms,serde_json::to_string(q)?,legacy))? == 1;
     if let Some(at) = id
         .strip_prefix("windows:")
         .and_then(|s| s.parse::<u64>().ok())
     {
         tx.execute(
             "UPDATE settings_quota SET reply=? WHERE scope=? AND attempted=?",
-            (present, scope, at),
+            (stored, scope, at),
         )?;
     }
-    Ok(())
+    Ok(stored)
 }
 
 /// The interval of the old service, for automatic and manual readings alike.
@@ -181,7 +186,7 @@ impl Joined {
     pub(crate) fn record_windows(
         &self,
         b: &Session,
-        (scope, login): (&str, u64),
+        (scope, login, legacy): (&str, u64, Option<u64>),
         id: &str,
         report: &str,
         now: u64,
@@ -205,7 +210,7 @@ impl Joined {
                 "INSERT OR REPLACE INTO settings_quota_worker VALUES(?,?)",
                 (&b.launch.session_id, epoch),
             )?;
-            save(tx, scope, login, id, &q)
+            save(tx, scope, login, id, &q, legacy).map(|_| ())
         })
     }
 
@@ -266,13 +271,36 @@ pub(crate) fn dispatch_limits(
     })
 }
 
+// Read before checking the current shared sign-in. Only this exact
+// pre-existing generation may be a place number written by service 37.
+// A different generation that races the check must not be overwritten.
+pub(crate) fn previous_generation(db: &ledger::Journal, scope: &str) -> Result<Option<u64>> {
+    db.read_with(|tx| {
+        Ok(tx
+            .query_row(
+                "SELECT generation FROM settings_quota WHERE scope=?",
+                [scope],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    })
+}
+
 pub(crate) fn record_limits(
     db: &ledger::Journal,
     scope: &str,
     generation: u64,
     q: &Quota,
+    legacy: Option<u64>,
 ) -> Result<()> {
-    db.write_with(|tx| save(tx, scope, generation, "limits", q))
+    db.write_with(|tx| {
+        anyhow::ensure!(
+            save(tx, scope, generation, "limits", q, legacy)?,
+            "quota reading not stored"
+        );
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -288,7 +316,7 @@ mod tests {
             let tx = c.transaction()?;
             install(&tx)?;
             let q = serde_json::from_str(r#"{"read_ms":50,"week":{"used":10}}"#)?;
-            save(&tx, "one", 3, "passive", &q)?;
+            save(&tx, "one", 3, "passive", &q, None)?;
             assert!(reserve(&tx, "one", 1000, false)?);
             tx.commit()?;
         }
@@ -302,6 +330,7 @@ mod tests {
             3,
             "windows:1000",
             &serde_json::from_str(r#"{"read_ms":1001}"#)?,
+            None,
         )?;
         save(
             &tx,
@@ -309,6 +338,7 @@ mod tests {
             3,
             "passive",
             &serde_json::from_str(r#"{"read_ms":49,"short":{"used":2}}"#)?,
+            None,
         )?;
         let q = latest(&tx, "one", 3)?.unwrap();
         assert!(q.short.is_none() && q.week.unwrap().reset.is_none());

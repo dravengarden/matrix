@@ -87,6 +87,12 @@ impl Ledger for Placed {
     }
     fn windows(&self, b: &Session, id: &str, report: &str) {
         if let Some(r) = self.routes.get(&b.account) {
+            let prior = r.login().and_then(|l| {
+                l.shared_codex()?;
+                crate::join::quota::previous_generation(r.service.journal(), l.stands_for()?)
+                    .ok()
+                    .flatten()
+            });
             let pin = b.launch.provider_auth_generation;
             let row = match (r.login(), pin) {
                 (Some(login), Some(pin)) => login.observed_for(&b.account, pin),
@@ -95,7 +101,7 @@ impl Ledger for Placed {
             if let Some((scope, login)) = row {
                 let _ = r
                     .service
-                    .record_windows(b, (&scope, login), id, report, now());
+                    .record_windows(b, (&scope, login, prior), id, report, now());
             }
         }
     }

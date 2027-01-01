@@ -325,6 +325,7 @@ impl Quotas {
     async fn limits(self: &Arc<Self>, route: Route, scope: String) -> Answer {
         let (this, label) = (self.clone(), scope.clone());
         let codex = shared_codex(&route);
+        let current = route.clone();
         let wait = if codex {
             Duration::from_millis(quota::ANSWER)
         } else {
@@ -355,7 +356,17 @@ impl Quotas {
             Ok(Ok(Ok(quota))) => {
                 let db = self.db.clone();
                 let saved = tokio::task::spawn_blocking(move || {
-                    quota::record_limits(&db, &scope, generation, &quota)
+                    let legacy = if codex {
+                        let prior = quota::previous_generation(&db, &scope)?;
+                        anyhow::ensure!(
+                            current.login().and_then(|l| l.usage_login()) == Some(generation),
+                            "sign-in changed"
+                        );
+                        prior
+                    } else {
+                        None
+                    };
+                    quota::record_limits(&db, &scope, generation, &quota, legacy)
                 })
                 .await;
                 if matches!(saved, Ok(Ok(()))) {
