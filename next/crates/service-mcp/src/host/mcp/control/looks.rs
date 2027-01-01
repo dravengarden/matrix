@@ -115,7 +115,7 @@ pub(super) const READS: &[(Operation, Read)] = &[
     looks!("projects.placements", "{machine:string}", placements),
     looks!(
         "configuration.service",
-        "{}; the values of the Service file and where each comes from. Only a deployment changes them",
+        "{}; persisted Service file: revision for configuration.service_set and its values; fields are the values in effect and where each comes from",
         service
     ),
     looks!(
@@ -519,7 +519,13 @@ async fn service(door: &Door, input: &Value) -> Result<Value, Error> {
     only_keys(input, &[])?;
     let ask = json!({"scope":"service","path":"/fields","limit":200});
     let now = through(door, &configuration::FAMILY, "configuration.read", ask).await?;
-    Ok(json!({"revision":now["revision"],"fields":now["page"]["data"]}))
+    let sources = door.sources.clone();
+    let file = tokio::task::spawn_blocking(move || sources.service_file())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or("unavailable")?;
+    Ok(json!({"revision":file["revision"],"values":file["values"],"fields":now["page"]["data"]}))
 }
 
 async fn activity(door: &Door, input: &Value) -> Result<Value, Error> {

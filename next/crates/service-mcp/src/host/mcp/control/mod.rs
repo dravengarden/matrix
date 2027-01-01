@@ -1,6 +1,7 @@
 //! control.apply {name, input}: the old catalogue of control operations.
 //! Each group of names is one part with its own file.
 mod accounts;
+mod configured;
 mod copies;
 mod create;
 mod delegate;
@@ -63,6 +64,7 @@ const PARTS: &[Part] = &[
     delegate::PART,
     accounts::PART,
     purge::PART,
+    configured::PART,
 ];
 
 pub(super) const FAMILY: Family = Family {

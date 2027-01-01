@@ -39,7 +39,6 @@ const ABSENT: &[(&str, &str)] = &[
     ("plugins.recovery_assessment", PLUGINS),
     ("commands.", "As in the old Matrix they are only for a session whose agent and files are on different Machines. They come with that placement (brain and hands), which is not here yet. Use the native shell tool of your agent."),
     ("tools.capabilities_set", "The switches of this operation belong to parts that the owner left out. tools.capabilities shows what a session has."),
-    ("configuration.service_set", DEPLOYED),
     ("machines.maintenance_set", DEPLOYED),
     ("projects.policy_set", DEPLOYED),
     ("usage.executor_set", DEPLOYED),

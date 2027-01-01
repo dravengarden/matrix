@@ -62,6 +62,64 @@ impl Rig {
 
 #[tokio::test]
 #[ignore = "staged service"]
+async fn the_service_file_changes_only_by_its_revision_and_within_reach() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path(), true).await?;
+    let set = |revision: &Value, changes: Value| {
+        on(
+            "configuration.service_set",
+            json!({"expected_revision":revision,"changes":changes}),
+        )
+    };
+    let before = r.seen("configuration.service", json!({})).await?;
+    let first = before["revision"].clone();
+    let good = set(&first, json!({"accounts.max_sessions_per_account":1}));
+    assert_eq!(r.code("s1", good.clone()).await?, "accepted");
+    // The same number again changes nothing and tells the same.
+    assert_eq!(r.code("s1", good).await?, "accepted");
+    let after = r.seen("configuration.service", json!({})).await?;
+    assert_eq!(
+        after["values"]["accounts"]["max_sessions_per_account"], 1,
+        "{after}"
+    );
+    assert_ne!(after["revision"], first);
+    let second = after["revision"].clone();
+    for (op, revision, changes, code) in [
+        ("s2", &first, json!({"calls.max_per_hour":4}), "rejected"),
+        ("s3", &second, json!({"calls.max_per_hour":"x"}), "rejected"),
+        ("s4", &second, json!({"evals.enabled":true}), "rejected"),
+        ("s5", &second, json!({}), "rejected"),
+        (
+            "s6",
+            &second,
+            json!({"accounts.hold_after_restore":null}),
+            "owner_only_preference",
+        ),
+        (
+            "s7",
+            &second,
+            json!({"capabilities.commands":["*:*"]}),
+            "tools_widening_denied",
+        ),
+    ] {
+        assert_eq!(r.code(op, set(revision, changes)).await?, code, "{op}");
+    }
+    let same = r.seen("configuration.service", json!({})).await?;
+    assert_eq!(same["revision"], second);
+    let reset = set(&second, json!({"accounts.max_sessions_per_account":null}));
+    assert_eq!(r.code("s8", reset).await?, "accepted");
+    r.host.stop().await?;
+
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path(), false).await?;
+    let now = r.seen("configuration.service", json!({})).await?;
+    let narrow = set(&now["revision"], json!({"calls.max_per_hour":4}));
+    assert_eq!(r.code("s1", narrow).await?, "machine_scope_denied");
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
 async fn the_other_reads_answer_from_what_the_page_shows() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut r = rig(root.path(), true).await?;
