@@ -1,12 +1,15 @@
 //! A single writer owns the database and an independent generation witness.
-use crate::{Journal, spent::Timed};
+use crate::{Journal, Shared, line::Turn, spent::Call};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::panic::Location;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::Duration;
 
 /// SQLite still has to grow the file after the witness names both sides.
 const FLOOR: u64 = 64 << 20;
@@ -23,12 +26,50 @@ fn room(at: &File) -> Result<u64> {
 pub(crate) struct Database {
     pub(crate) db: Connection,
     pub(crate) access: crate::attached::Access,
-    pub(crate) copying: Arc<Mutex<()>>,
     _dir: Held,
     witness: Witness,
     owners: crate::snapshots::Owners,
     pub(crate) blocked: bool,
     pub(crate) watched: crate::watch::Watched,
+    marks: Arc<RwLock<crate::watch::Marks>>,
+    touched: crate::watch::Touched,
+    review: Arc<AtomicBool>,
+    /// Pages in the log file after the last commit.
+    pub(crate) log: Arc<AtomicI32>,
+    owner: u32,
+}
+
+impl Drop for Database {
+    /// Back to one file in the form of every earlier release, so a tool, a cold
+    /// copy or an older service finds all of it there. After a kill the log
+    /// file stays beside it and belongs to it.
+    fn drop(&mut self) {
+        if self.owner == std::process::id() {
+            let _ = self.db.busy_timeout(Duration::from_millis(200));
+            let _ = self
+                .db
+                .query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()));
+        }
+    }
+}
+
+/// The writer's turn and the connection, given back in the other order.
+pub(crate) struct Writer<'a> {
+    db: MutexGuard<'a, Database>,
+    _turn: Turn<'a>,
+}
+
+impl std::ops::Deref for Writer<'_> {
+    type Target = Database;
+    fn deref(&self) -> &Database {
+        &self.db
+    }
+}
+
+impl std::ops::DerefMut for Writer<'_> {
+    fn deref_mut(&mut self) -> &mut Database {
+        &mut self.db
+    }
 }
 
 struct Witness {
@@ -193,6 +234,11 @@ impl Journal {
             // Check the on-disk marker before a missing witness can cause
             // normal startup to set it. Hold the directory lock throughout.
             let target = path.join("ledger.sqlite");
+            // Before anything reads the image or creates the witness.
+            ensure!(
+                !crate::upkeep::log_file(&target).try_exists()?,
+                "restore requires a directory without the log of another ledger"
+            );
             let staged = crate::packed::unpack(path)?;
             Self::check_backup(
                 staged.as_ref().map_or(target.as_path(), |f| f.path()),
@@ -212,17 +258,28 @@ impl Journal {
             }
         }
         let witness = Witness::outside(path, witness, create || restore)?;
-        // Shared only with the source of a backup.
-        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW
-            | OpenFlags::SQLITE_OPEN_SHARED_CACHE;
+        let file = path.join("ledger.sqlite");
+        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         if create {
             flags |= OpenFlags::SQLITE_OPEN_CREATE;
         }
-        let mut db = Connection::open_with_flags(path.join("ledger.sqlite"), flags)?;
+        let mut db = Connection::open_with_flags(&file, flags)?;
         db.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; PRAGMA temp_store=MEMORY; PRAGMA recursive_triggers=ON;",
+            "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY; PRAGMA recursive_triggers=ON;",
         )?;
+        // Readers and the writer do not exclude each other. With FULL each
+        // commit syncs the log, so what it accepted survives a power cut.
+        let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+        ensure!(mode == "wal", "the ledger needs a local disk");
+        db.execute_batch("PRAGMA wal_autocheckpoint=0; PRAGMA journal_size_limit=16777216;")?;
+        // What a killed service left, also text it was told to erase.
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        let log = Arc::new(AtomicI32::new(0));
+        let length = log.clone();
+        db.wal_hook(Some(move |_: &mut rusqlite::hooks::Wal, pages| {
+            length.store(pages, Ordering::Relaxed);
+            Ok(())
+        }))?;
         if create {
             let tx = db.transaction()?;
             tx.execute_batch(include_str!("schema.sql"))?;
@@ -234,11 +291,17 @@ impl Journal {
         let blocked = held || !witness.reconcile(&generation(&db)?)?;
         crate::hold::install(&db)?;
         let owners = crate::snapshots::Owners::default();
+        let marks = Arc::<RwLock<crate::watch::Marks>>::default();
+        let review = Arc::new(AtomicBool::new(blocked));
         let mut inner = Database {
+            marks: marks.clone(),
+            touched: crate::watch::touched(&mut db)?,
+            review: review.clone(),
+            log,
+            owner: std::process::id(),
             owners: owners.clone(),
             access: crate::attached::Access::install(&mut db)?,
             db,
-            copying: Arc::default(),
             _dir: dir,
             witness,
             blocked,
@@ -260,25 +323,37 @@ impl Journal {
         } else {
             inner.write(crate::attempts::recover)?;
         }
+        let line = Arc::<crate::line::Line>::default();
         Ok(Self(
-            Arc::new(Mutex::new(inner)),
+            Arc::new(Shared {
+                upkeep: crate::upkeep::Upkeep::start(&file, line.clone())?,
+                readers: crate::readers::Readers::new(file),
+                marks,
+                strain: Default::default(),
+                line,
+                review,
+                copying: Mutex::default(),
+                db: Mutex::new(inner),
+            }),
             owners,
             std::process::id(),
         ))
     }
 
     pub fn needs_review(&self) -> bool {
-        self.lock().map_or(true, |db| db.blocked)
+        self.0.db.is_poisoned() || self.0.review.load(Ordering::Acquire)
     }
 
     /// Only after authenticated human review. Supply a verified upper bound
     /// for numbers issued on all copies. Never re-enable old pending effects.
+    #[track_caller]
     pub fn release(&self, reviewer: &str, floor: u64) -> Result<()> {
         self.release_with(reviewer, floor, |_| Ok(()))
     }
 
     /// As above. In the same commit the callback closes what the attached
     /// tables hold. Its refusal leaves the ledger blocked and unchanged.
+    #[track_caller]
     pub fn release_with(
         &self,
         reviewer: &str,
@@ -287,54 +362,87 @@ impl Journal {
     ) -> Result<()> {
         crate::id(reviewer)?;
         ensure!(floor <= crate::MAX, "invalid floor");
-        let mut inner = self.lock()?;
-        ensure!(
-            inner.blocked
-                && inner
-                    .db
-                    .query_row("SELECT blocked FROM home", [], |r| r.get::<_, bool>(0))?,
-            "reopen before review"
-        );
-        let Database {
-            db,
-            witness,
-            access,
-            ..
-        } = &mut *inner;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ensure!(highest(&tx)?.0 <= floor, "low floor");
-        access.extension(|| close(&tx))?;
-        tx.execute(
-            "INSERT INTO reviews VALUES(randomblob(32),?1,?2)",
-            rusqlite::params![reviewer, floor],
-        )?;
-        crate::snapshots::restrict(&tx)?;
-        tx.execute("UPDATE home SET blocked=0,generation=randomblob(32)", [])?;
-        let stamp = generation(&tx)?;
-        // Do not publish a trusted witness for the old, unreviewed image.
-        tx.commit()?;
-        witness.publish(&stamp)?;
-        inner.blocked = false;
-        Ok(())
+        self.turn(Location::caller(), |inner| {
+            ensure!(
+                inner.blocked
+                    && inner
+                        .db
+                        .query_row("SELECT blocked FROM home", [], |r| r.get::<_, bool>(0))?,
+                "reopen before review"
+            );
+            let Database {
+                db,
+                witness,
+                access,
+                ..
+            } = &mut *inner;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            ensure!(highest(&tx)?.0 <= floor, "low floor");
+            access.extension(|| close(&tx))?;
+            tx.execute(
+                "INSERT INTO reviews VALUES(randomblob(32),?1,?2)",
+                rusqlite::params![reviewer, floor],
+            )?;
+            crate::snapshots::restrict(&tx)?;
+            tx.execute("UPDATE home SET blocked=0,generation=randomblob(32)", [])?;
+            let stamp = generation(&tx)?;
+            // Do not publish a trusted witness for the old, unreviewed image.
+            tx.commit()?;
+            witness.publish(&stamp)?;
+            inner.blocked = false;
+            inner.review.store(false, Ordering::Release);
+            Ok(())
+        })
     }
 
     /// The highest number that this copy knows of, whoever issued it. A lost
     /// service can have issued higher ones after the copy was made.
+    #[track_caller]
     pub fn highest(&self) -> Result<u64> {
-        let (last, hold) = highest(&self.lock()?.db)?;
-        Ok(last.max(hold))
+        self.look(Location::caller(), |db, _| {
+            let (last, hold) = highest(db)?;
+            Ok(last.max(hold))
+        })
     }
 
-    pub(crate) fn lock(&self) -> Result<Timed<MutexGuard<'_, Database>>> {
+    /// The one way to the writer. Before the next one comes in, the readers
+    /// know what this one committed.
+    pub(crate) fn turn<T>(
+        &self,
+        place: &'static Location<'static>,
+        work: impl FnOnce(&mut Database) -> Result<T>,
+    ) -> Result<T> {
+        crate::aside::aside(|| {
+            let mut db = self.enter(place)?;
+            let before = db.log.load(Ordering::Relaxed);
+            let value = work(&mut db);
+            let log = db.log.load(Ordering::Relaxed);
+            drop(db);
+            if log != before && log >= crate::upkeep::PAGES {
+                self.0.upkeep.fold();
+            }
+            value
+        })
+    }
+
+    #[cfg(test)]
+    #[track_caller]
+    pub(crate) fn lock(&self) -> Result<Call<'_, Writer<'_>>> {
+        self.enter(Location::caller())
+    }
+
+    fn enter(&self, place: &'static Location<'static>) -> Result<Call<'_, Writer<'_>>> {
         ensure!(
             !crate::attached::reentered(),
             "journal callback cannot re-enter"
         );
         ensure!(self.2 == std::process::id(), "process changed");
-        Timed::wait(|| {
-            self.0
+        Call::wait(&self.0.strain, place, true, || {
+            let _turn = self.0.line.enter();
+            let db = (self.0.db)
                 .lock()
-                .map_err(|_| anyhow::anyhow!("journal unavailable"))
+                .map_err(|_| anyhow::anyhow!("journal unavailable"))?;
+            Ok(Writer { db, _turn })
         })
     }
 }
@@ -372,6 +480,18 @@ fn generation(db: &Connection) -> Result<Vec<u8>> {
 }
 
 impl Database {
+    /// The readers' copy of the watcher's table, after the commit it came with.
+    fn tell(&self, anew: bool) {
+        let Some(table) = self.watched.table() else {
+            return;
+        };
+        let touched = std::mem::take(&mut *self.touched.lock().expect("touched rows"));
+        let mut marks = self.marks.write().expect("marks");
+        if marks.publish(&self.db, table, &touched, anew).is_err() {
+            marks.lose();
+        }
+    }
+
     // One byte of length per takeover in the external, exclusively locked
     // file. Sync before issuing a number, including after a directory restore.
     pub(crate) fn next_owner(&self) -> Result<u64> {
@@ -400,9 +520,11 @@ impl Database {
         change: impl FnOnce(&Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
         ensure!(!self.blocked, "review required");
+        self.touched.lock().expect("touched rows").clear();
         let result = self.apply_change(force, change);
         if self.blocked {
             self.owners.clear();
+            self.review.store(true, Ordering::Release);
         }
         result
     }
@@ -444,9 +566,11 @@ impl Database {
             #[cfg(test)]
             crate::tests::cut("after");
             self.blocked = false;
+            let anew = watched.is_some();
             if let Some(watched) = watched {
                 self.watched = watched;
             }
+            self.tell(anew);
         }
         Ok(value)
     }

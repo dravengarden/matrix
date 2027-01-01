@@ -3,17 +3,17 @@ use crate::packed;
 use crate::{BackupReader, Journal};
 use anyhow::{Result, ensure};
 use rusqlite::{
-    Connection, OpenFlags,
+    Connection,
     backup::{Backup, StepResult},
 };
 use std::fs::File;
+use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// The owner's connection opens the ledger with the same cache flag.
-const SOURCE: OpenFlags = OpenFlags::SQLITE_OPEN_READ_ONLY
-    .union(OpenFlags::SQLITE_OPEN_NOFOLLOW)
-    .union(OpenFlags::SQLITE_OPEN_SHARED_CACHE);
+/// A copy reads one committed state, so the log grows until it ends. A copy
+/// that would let it grow further gives up, and the next one tries again.
+const LOG: u64 = 1 << 30;
 /// 1 MiB, then a pause: at most 25 MiB a second.
 const PAGES: std::ffi::c_int = 256;
 const PAUSE: Duration = Duration::from_millis(40);
@@ -27,18 +27,19 @@ impl Journal {
 
     /// Last locally published copy, in Unix milliseconds. Never implies upload.
     pub fn last_backup_ms(&self) -> Result<Option<u64>> {
-        let db = self.lock()?;
-        let present: bool = db.db.query_row(
+        self.look(Location::caller(), |db, _| {
+        let present: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='backup_history')",
             [], |row| row.get(0))?;
         if !present {
             return Ok(None);
         }
-        Ok(Some(db.db.query_row(
+        Ok(Some(db.query_row(
             "SELECT completed_ms FROM backup_history WHERE singleton=1",
             [],
             |r| r.get(0),
         )?))
+        })
     }
 
     /// Invoke from a blocking thread of the running owner. Give only the
@@ -79,32 +80,30 @@ impl Journal {
         check: Option<fn(&Connection) -> Result<BackupReader>>,
     ) -> Result<PathBuf> {
         let directory = directory.canonicalize()?;
-        let (copying, path) = {
-            let db = self.lock()?;
-            ensure!(!db.blocked, BLOCKED);
-            let path = PathBuf::from(
-                db.db
-                    .path()
-                    .ok_or_else(|| anyhow::anyhow!("missing database path"))?,
-            );
-            ensure!(
-                !directory.starts_with(path.parent().unwrap()),
-                "choose a separate backup directory"
-            );
-            (db.copying.clone(), path)
-        };
-        let _guard = copying
+        ensure!(!self.needs_review(), BLOCKED);
+        let path = self.0.readers.path().to_owned();
+        ensure!(
+            !directory.starts_with(path.parent().unwrap()),
+            "choose a separate backup directory"
+        );
+        let _guard = (self.0.copying)
             .try_lock()
             .map_err(|_| anyhow::anyhow!("backup already running"))?;
-        // One cache with the owner's connection. Its commits then also reach the
-        // pages that are copied already. Beside a foreign connection every
-        // commit starts the copy again, and a slow one would never end.
-        let source = Connection::open_with_flags(path, SOURCE)?;
+        // One committed state for the whole copy. Without the open transaction
+        // every commit would start it again, and a slow one would never end.
+        let source = crate::readers::beside(&path)?;
+        source.execute_batch("BEGIN; SELECT count(*) FROM home;")?;
+        let log = crate::upkeep::log_file(&path);
+        let mut go_on = || go_on() && log.metadata().is_ok_and(|log| log.len() < LOG);
         let file = tempfile::NamedTempFile::new_in(&directory)?;
         let mut target = Connection::open(file.path())?;
         // A cut copy keeps its temporary name. Only the whole one is synced and named.
         target.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF")?;
-        self.copy_pages(&source, &mut target, file.as_file(), &mut go_on)?;
+        Self::copy_pages(&source, &mut target, file.as_file(), &mut go_on)?;
+        drop(source);
+        // The copy names its way of writing like the original. Every reader of
+        // copies, older ones too, expects a single plain file.
+        target.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA journal_mode=OFF")?;
         // Even the newest copy may replace the original before its next write.
         ensure!(
             target.execute(
@@ -164,25 +163,26 @@ impl Journal {
         file.persist_noclobber(&path)?;
         File::open(&directory)?.sync_all()?;
         let completed = now_ms()?;
-        self.lock()?.write(|tx| {
-            tx.execute_batch(
-                "CREATE TABLE IF NOT EXISTS backup_history (
+        self.turn(Location::caller(), |db| {
+            db.write(|tx| {
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS backup_history (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), completed_ms INTEGER NOT NULL
             ) STRICT",
-            )?;
-            tx.execute(
-                "INSERT OR REPLACE INTO backup_history VALUES(1,?)",
-                [completed],
-            )?;
-            Ok(())
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO backup_history VALUES(1,?)",
+                    [completed],
+                )?;
+                Ok(())
+            })
         })?;
         Ok(path)
     }
 
     /// Slow on purpose: a large copy shares the disk with other services and
-    /// the ledger with the running one. Neither waits for more than one step.
+    /// the commits of the running one. Neither waits for more than one step.
     fn copy_pages(
-        &self,
         source: &Connection,
         target: &mut Connection,
         file: &File,
@@ -191,11 +191,7 @@ impl Journal {
         let copy = Backup::new(source, target)?;
         let start = Instant::now();
         loop {
-            let step = {
-                let _writer = self.lock()?;
-                copy.step(PAGES)?
-            };
-            match step {
+            match copy.step(PAGES)? {
                 StepResult::Done => return Ok(()),
                 StepResult::More => {
                     ensure!(go_on(), "backup stopped");

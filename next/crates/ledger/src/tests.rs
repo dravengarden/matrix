@@ -2,6 +2,8 @@ mod backup;
 mod callbacks;
 mod erase;
 mod hold;
+mod load;
+mod log_file;
 mod recovery;
 use crate::{Item, Journal, Status};
 use account_authority::{State, Store};
@@ -284,10 +286,13 @@ fn old_copy_stays_closed_and_keeps_text() {
     let a = claim(&db);
     let file = path.join("ledger.sqlite");
     let saved = dir.path().join("saved");
+    // As a cold copy after a kill takes it: the log belongs to the file.
     fs::copy(&file, &saved).unwrap();
+    fs::copy(crate::upkeep::log_file(&file), dir.path().join("log")).unwrap();
     db.settle("s", &a, &written()).unwrap();
     drop(db);
-    fs::copy(saved, file).unwrap();
+    fs::copy(saved, &file).unwrap();
+    fs::copy(dir.path().join("log"), crate::upkeep::log_file(&file)).unwrap();
     for _ in 0..2 {
         let db = Journal::open(&path, &witness(&path)).unwrap();
         assert!(db.needs_review());

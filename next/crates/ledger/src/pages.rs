@@ -3,6 +3,7 @@ use crate::{Item, Journal, decode, id};
 use actor_contract::{Attempt, Effect, Input, Outcome};
 use anyhow::{Result, ensure};
 use rusqlite::params;
+use std::panic::Location;
 
 pub struct Pending {
     pub cursor: i64,
@@ -42,64 +43,70 @@ fn size(limit: u32) -> Result<u32> {
 }
 
 impl Journal {
+    #[track_caller]
     pub fn unclaimed(&self, after: i64, limit: u32) -> Result<Vec<Pending>> {
-        let db = self.lock()?;
-        ensure!(!db.blocked, "review required");
-        let mut stmt = db.db.prepare(
-            "SELECT e.cursor,l.actor,l.revision,d.input_id,e.payload,e.effect_id
+        // The set of these lives in the writer's connection.
+        self.turn(Location::caller(), |db| {
+            ensure!(!db.blocked, "review required");
+            let mut stmt = db.db.prepare(
+                "SELECT e.cursor,l.actor,l.revision,d.input_id,e.payload,e.effect_id
             FROM unclaimed_effects u CROSS JOIN dispatchable e ON e.cursor=u.cursor
             JOIN log l USING(receipt) JOIN deliveries d ON d.id=e.item
             WHERE u.cursor>? ORDER BY u.cursor LIMIT ?",
-        )?;
-        let mut rows = stmt.query(params![after, size(limit)?])?;
-        let mut page = Vec::new();
-        while let Some(row) = rows.next()? {
-            let effect: Effect = decode(&row.get::<_, Vec<u8>>(4)?)?;
-            ensure!(
-                effect.effect_id == row.get::<_, String>(5)?,
-                "invalid effect"
-            );
-            let actor: String = row.get(1)?;
-            let item: String = row.get(3)?;
-            id(&actor)?;
-            id(&item)?;
-            page.push(Pending {
-                cursor: row.get(0)?,
-                actor,
-                revision: row.get(2)?,
-                item,
-                effect,
-            });
-        }
-        Ok(page)
+            )?;
+            let mut rows = stmt.query(params![after, size(limit)?])?;
+            let mut page = Vec::new();
+            while let Some(row) = rows.next()? {
+                let effect: Effect = decode(&row.get::<_, Vec<u8>>(4)?)?;
+                ensure!(
+                    effect.effect_id == row.get::<_, String>(5)?,
+                    "invalid effect"
+                );
+                let actor: String = row.get(1)?;
+                let item: String = row.get(3)?;
+                id(&actor)?;
+                id(&item)?;
+                page.push(Pending {
+                    cursor: row.get(0)?,
+                    actor,
+                    revision: row.get(2)?,
+                    item,
+                    effect,
+                });
+            }
+            Ok(page)
+        })
     }
 
+    #[track_caller]
     pub fn unresolved(&self, after: i64, limit: u32) -> Result<Vec<Unresolved>> {
-        let db = self.lock()?;
-        let mut stmt = db.db.prepare(
-            "SELECT rowid,attempt_id FROM attempts WHERE rowid>? AND
+        self.look(Location::caller(), |db, _| {
+            let mut stmt = db.prepare(
+                "SELECT rowid,attempt_id FROM attempts WHERE rowid>? AND
             (outcome IS NULL OR outcome=?) ORDER BY rowid LIMIT ?",
-        )?;
-        let mut rows = stmt.query(params![after, crate::attempts::unknown()?, size(limit)?])?;
-        let mut page = Vec::new();
-        while let Some(row) = rows.next()? {
-            let (scope, attempt, outcome) =
-                crate::attempts::lookup(&db.db, &row.get::<_, String>(1)?)?
-                    .ok_or_else(|| anyhow::anyhow!("missing attempt"))?;
-            page.push(Unresolved {
-                cursor: row.get(0)?,
-                scope,
-                attempt,
-                outcome,
-            });
-        }
-        Ok(page)
+            )?;
+            let mut rows = stmt.query(params![after, crate::attempts::unknown()?, size(limit)?])?;
+            let mut page = Vec::new();
+            while let Some(row) = rows.next()? {
+                let (scope, attempt, outcome) =
+                    crate::attempts::lookup(db, &row.get::<_, String>(1)?)?
+                        .ok_or_else(|| anyhow::anyhow!("missing attempt"))?;
+                page.push(Unresolved {
+                    cursor: row.get(0)?,
+                    scope,
+                    attempt,
+                    outcome,
+                });
+            }
+            Ok(page)
+        })
     }
 
+    #[track_caller]
     pub fn due(&self, now_ms: u64, after_actor: &str, limit: u32) -> Result<Vec<String>> {
-        let db = self.lock()?;
-        ensure!(!db.blocked, "review required");
-        let mut stmt=db.db.prepare("SELECT DISTINCT recipient FROM deliveries d WHERE
+        self.look(Location::caller(), |db, _| {
+        ensure!(!self.needs_review(), "review required");
+        let mut stmt=db.prepare("SELECT DISTINCT recipient FROM deliveries d WHERE
             recipient>? AND consumed IS NULL AND parked=0 AND due_at_ms<=?
             AND NOT EXISTS(SELECT 1 FROM deliveries WHERE recipient=d.recipient AND parked=1 AND critical=1)
             ORDER BY recipient LIMIT ?")?;
@@ -111,19 +118,24 @@ impl Journal {
             page.push(actor);
         }
         Ok(page)
+})
     }
 
     /// Whether a critical input holds this actor.
+    #[track_caller]
     pub fn holds(&self, actor: &str) -> Result<bool> {
-        Ok(self.lock()?.db.query_row(
+        self.look(Location::caller(), |db, _| {
+            Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM deliveries WHERE recipient=? AND parked=1 AND critical=1)",
             [actor],
             |r| r.get(0),
         )?)
+        })
     }
 
     /// The inputs that hold their actor or carry the reason of a failure, in
     /// one pass over its inputs. Paging through `items` sorts them for each page.
+    #[track_caller]
     pub fn troubled(&self, actor: &str) -> Result<Vec<Entry>> {
         self.entries(
             "SELECT id,input_id,tries,critical AND parked,reason,raw FROM deliveries
@@ -133,6 +145,7 @@ impl Journal {
         )
     }
 
+    #[track_caller]
     pub fn items(&self, actor: &str, after: i64, limit: u32) -> Result<Vec<Entry>> {
         self.entries(
             "SELECT id,input_id,tries,critical AND parked,reason,raw FROM deliveries
@@ -142,36 +155,39 @@ impl Journal {
         )
     }
 
+    #[track_caller]
     fn entries(
         &self,
         sql: &str,
         actor: &str,
         values: &[&dyn rusqlite::ToSql],
     ) -> Result<Vec<Entry>> {
-        let db = self.lock()?;
-        let mut stmt = db.db.prepare(sql)?;
-        let mut rows = stmt.query(values)?;
-        let mut page = Vec::new();
-        while let Some(row) = rows.next()? {
-            let input_id: String = row.get(1)?;
-            id(&input_id)?;
-            let item = crate::attempts::item(&db, actor, &input_id)?
-                .ok_or_else(|| anyhow::anyhow!("missing input"))?;
-            page.push(Entry {
-                cursor: row.get(0)?,
-                input_id,
-                item,
-                tries: row.get(2)?,
-                blocks: row.get(3)?,
-                reason: row.get(4)?,
-                raw: row.get(5)?,
-            });
-        }
-        Ok(page)
+        self.look(Location::caller(), |db, _| {
+            let mut stmt = db.prepare(sql)?;
+            let mut rows = stmt.query(values)?;
+            let mut page = Vec::new();
+            while let Some(row) = rows.next()? {
+                let input_id: String = row.get(1)?;
+                id(&input_id)?;
+                let item = crate::attempts::item(db, self.needs_review(), actor, &input_id)?
+                    .ok_or_else(|| anyhow::anyhow!("missing input"))?;
+                page.push(Entry {
+                    cursor: row.get(0)?,
+                    input_id,
+                    item,
+                    tries: row.get(2)?,
+                    blocks: row.get(3)?,
+                    reason: row.get(4)?,
+                    raw: row.get(5)?,
+                });
+            }
+            Ok(page)
+        })
     }
 
     /// Keep private diagnostics with the exact input. Only a failure before
     /// evaluation may be retried automatically, at most twice.
+    #[track_caller]
     pub fn set_aside(
         &self,
         actor: &str,
@@ -195,7 +211,7 @@ impl Journal {
         } else {
             reason
         };
-        self.lock()?.write(|tx|{
+        self.turn(Location::caller(), |db| db.write(|tx|{
             let (payload,tries):(Vec<u8>,u32)=tx.query_row(
                 "SELECT payload,tries FROM deliveries WHERE recipient=?1 AND input_id=?2 AND consumed IS NULL AND parked=0
                  AND ?3=(SELECT coalesce(max(revision),0) FROM log WHERE actor=?1)",
@@ -208,16 +224,17 @@ impl Journal {
                 crate::hold::carry(tx, actor, input_id)?;
             }
             Ok(())
-        })
+        }))
     }
 
     /// Only on explicit review. No outgoing attempt is changed.
+    #[track_caller]
     pub fn resume(&self, actor: &str, input_id: &str) -> Result<()> {
-        self.lock()?.write(|tx|{
+        self.turn(Location::caller(), |db| db.write(|tx|{
             let changed=tx.execute("UPDATE deliveries SET parked=0,tries=0 WHERE recipient=? AND input_id=? AND parked=1 AND consumed IS NULL",
                 [actor,input_id])?;
             ensure!(changed==1,"no held input");
             Ok(())
-        })
+        }))
     }
 }
