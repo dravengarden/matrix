@@ -1,7 +1,20 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part7.generated.ts";
-import { Refusal, brand, record, refusal, newer, type T_CallFlag, decodeCallFlag, type T_PullAccount, decodePullAccount, type T_ResourceNumber, decodeResourceNumber, type T_ResourceName, decodeResourceName, type T_Id, decodeId, type T_ExtensionResource, decodeExtensionResource, type T_Editing, decodeEditing, type T_LeaseAction, decodeLeaseAction, type T_Count, decodeCount, type T_FileName, decodeFileName, type T_Detail, decodeDetail, type T_Body, decodeBody, array, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_FoundMessages, decodeFoundMessages, type T_UploadDigest, decodeUploadDigest, type T_AnswerInput, decodeAnswerInput, type T_PromptText, decodePromptText, type T_DraftMark, decodeDraftMark, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_TranscriptLimit, decodeTranscriptLimit, type T_Erase, decodeErase, type T_Erased, decodeErased, type T_KeepFor, decodeKeepFor, type T_Gone, decodeGone, type T_GoneItems, decodeGoneItems, type T_DraftsGone, decodeDraftsGone, type T_KeptItems, decodeKeptItems, type T_FilePath, decodeFilePath, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part7.generated.ts";
+import { Refusal, brand, record, refusal, newer, type T_CallFlag, decodeCallFlag, type T_ResourceNumber, decodeResourceNumber, type T_ResourceName, decodeResourceName, type T_Id, decodeId, type T_ExtensionResource, decodeExtensionResource, type T_Editing, decodeEditing, type T_LeaseAction, decodeLeaseAction, type T_Count, decodeCount, type T_FileName, decodeFileName, type T_Detail, decodeDetail, type T_Body, decodeBody, array, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_FoundMessages, decodeFoundMessages, type T_UploadDigest, decodeUploadDigest, type T_AnswerInput, decodeAnswerInput, type T_PromptText, decodePromptText, type T_DraftMark, decodeDraftMark, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_TranscriptLimit, decodeTranscriptLimit, type T_Erase, decodeErase, type T_Erased, decodeErased, type T_KeepFor, decodeKeepFor, type T_Gone, decodeGone, type T_GoneItems, decodeGoneItems, type T_DraftsGone, decodeDraftsGone, type T_KeptItems, decodeKeptItems, type T_FilePath, decodeFilePath, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part7.generated.ts";
 
+
+export type T_PullAccount = string & { readonly [brand]: "Service.PullAccount" };
+
+export function isPullAccount(raw: unknown): raw is T_PullAccount {
+  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 100;
+}
+export function makePullAccount(raw: unknown): T_PullAccount | Refusal {
+  return isPullAccount(raw) ? raw : new Refusal("", "PullAccount", raw);
+}
+
+export function decodePullAccount(raw: unknown): T_PullAccount | Refusal {
+  return makePullAccount(raw);
+}
 
 export type T_PullRelation = string & { readonly [brand]: "Service.PullRelation" };
 

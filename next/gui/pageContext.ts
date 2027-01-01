@@ -8,7 +8,6 @@ import type { Timings } from "./timings.ts";
 import type { TrashClock } from "./trashClock.ts";
 import type { Library } from "./library.ts";
 import type { SessionTools } from "./sessionTools.ts";
-import type { Reader } from "./blocks.ts";
 import type { Saved, Access } from "./shelf.ts";
 import type { Matrix } from "./line.ts";
 import type { Attachments } from "./uploads.ts";
@@ -43,7 +42,6 @@ export interface PageContext {
   readonly targetScreen: PromptTarget | undefined;
   readonly waiting: Waiting;
   readonly library: Library;
-  readonly docReader: Reader;
   readonly trashClock: TrashClock;
   readonly timingTrash: () => boolean;
   readonly state: Access | undefined;

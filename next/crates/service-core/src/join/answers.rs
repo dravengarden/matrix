@@ -60,7 +60,7 @@ pub(super) fn inventory(
     scope: &str,
     w: &machine_wire::WorkerSnapshot,
 ) -> Result<()> {
-    let Some(v) = machine::view(tx, &w.session_id)? else {
+    let Some(v) = machine::seen(tx, &w.session_id)? else {
         return Ok(());
     };
     if v.binding.account != scope || !v.accepts(w) || w.last_runtime_seq < v.cursor() || v.exited {

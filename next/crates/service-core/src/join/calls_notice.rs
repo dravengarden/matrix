@@ -30,9 +30,21 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
         "needs_person" => "a person must look",
         other => other,
     };
+    // The title the caller gave it, as in the old notice. Never words of its task.
+    let title: String = tx
+        .query_row(
+            "SELECT title FROM agent_calls c JOIN service_creation_titles t ON t.session=c.child
+             JOIN service_activity a ON a.session=c.child WHERE call=? AND title<>''",
+            [id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .map_or_else(String::new, |t| {
+            format!(" ({})", t.replace(['\n', '\r'], " "))
+        });
     let notice = |key: &str| {
         format!(
-            "Call {id} ended: {result}. Read it with matrix_execute, action calls.result and arguments {{\"{key}\":\"{id}\"}}."
+            "Call {id}{title} ended: {result}. Read it with matrix_execute, action calls.result and arguments {{\"{key}\":\"{id}\"}}."
         )
     };
     // The native result reader is also responsible for delivery of an image.
@@ -265,22 +277,28 @@ fn available(tx: &Transaction<'_>, parent: &str) -> Result<bool> {
     }))
 }
 
+/// What a notice is about, of a call or of a watched message. It is read from
+/// the stored operation, which stays when the call or the other session goes.
 pub(super) fn origin(tx: &Transaction<'_>, parent: &str, op: &str) -> Result<Option<CallOrigin>> {
     let Some(id) = op.strip_prefix("notice:") else {
         return Ok(None);
     };
-    Ok(tx
+    let by: Option<Vec<u8>> = tx
         .query_row(
-            "SELECT call,child FROM agent_calls WHERE caller=? AND call=? AND notice='queued'",
-            (parent, id),
-            |r| {
-                Ok(CallOrigin {
-                    call: r.get(0)?,
-                    child: r.get(1)?,
-                })
-            },
+            "SELECT principal FROM service_ops WHERE session=? AND id=?",
+            (parent, command(op)),
+            |r| r.get(0),
         )
-        .optional()?)
+        .optional()?;
+    Ok(
+        match by.as_deref().map(serde_json::from_slice).transpose()? {
+            Some(Principal::Agent(child)) => Some(CallOrigin {
+                call: id.into(),
+                child,
+            }),
+            _ => None,
+        },
+    )
 }
 
 impl Joined {
@@ -694,8 +712,10 @@ impl Joined {
             for (pos, id, child, prompt) in rows {
                 after = pos;
                 if let Ok(Some(state)) = self.resting(&id, &child, &prompt, now) {
-                    self.db.write_with(|tx| rest(tx, &id, state, now))?;
-                    self.changed(&child);
+                    let done = self.db.write_with(|tx| rest(tx, &id, state, now));
+                    if self.apart(&child, "notices", done).is_some() {
+                        self.changed(&child);
+                    }
                 }
             }
         }
@@ -717,7 +737,7 @@ impl Joined {
                 .collect::<rusqlite::Result<Vec<(String, String, String)>>>()?)
         })?;
         for (parent, call, child) in waiting {
-            if !self.owns(&parent)? {
+            if !self.mine(&parent, "notices") {
                 continue;
             }
             // A refusal leaves the queue as it is, for the next sweep.
@@ -745,12 +765,16 @@ impl Joined {
             }
             for (pos, id, parent, child, text) in rows {
                 after = pos;
-                if !self.owns(&parent)? {
+                if !self.mine(&parent, "notices") {
                     continue;
                 }
                 if table == "agent_watches" && self.offers.agent_create {
                     if !groups.contains_key(&parent) {
-                        groups.insert(parent.clone(), self.group_notices(&parent, (self.now)())?);
+                        let group = self.group_notices(&parent, (self.now)());
+                        let Some(group) = self.apart(&parent, "notices", group) else {
+                            continue;
+                        };
+                        groups.insert(parent.clone(), group);
                     }
                     if groups[&parent].contains(&id) {
                         continue;
@@ -795,33 +819,39 @@ impl Joined {
                 .collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         for (parent, call, id) in waiting {
-            if !self.owns(&parent)? || (self.notice_gate)(&parent) {
-                continue;
-            }
-            let Some(ticket) = self.reserve(&parent)? else {
-                continue;
-            };
-            let a = &ticket.request().attempt;
-            if ticket.by() != account_authority::By::Unasked || a.attempt_id != id {
-                continue;
-            }
-            let reference = a::AttemptRef {
-                session: parent.clone(),
-                epoch: a.epoch,
-                attempt_id: id.clone(),
-            };
-            let result=self.db.claim_with(&self.scope,&ticket.actor,Some(&ticket.item),&reference,|tx,_|{
-                ensure!(mark(tx,&call,&parent,"queued","owed")?,CHANGED);
+            let done = self.defer_notice(&parent, &call, &id);
+            self.apart(&parent, "notices", done);
+        }
+        Ok(())
+    }
+
+    fn defer_notice(&self, parent: &str, call: &str, id: &str) -> Result<()> {
+        if !self.owns(parent)? || (self.notice_gate)(parent) {
+            return Ok(());
+        }
+        let Some(ticket) = self.reserve(parent)? else {
+            return Ok(());
+        };
+        let a = &ticket.request().attempt;
+        if ticket.by() != account_authority::By::Unasked || a.attempt_id != id {
+            return Ok(());
+        }
+        let reference = a::AttemptRef {
+            session: parent.into(),
+            epoch: a.epoch,
+            attempt_id: id.into(),
+        };
+        let result=self.db.claim_with(&self.scope,&ticket.actor,Some(&ticket.item),&reference,|tx,_|{
+                ensure!(mark(tx,call,parent,"queued","owed")?,CHANGED);
                 let op=format!("command:notice:{call}");
-                ensure!(tx.execute("UPDATE service_ops SET attempt=NULL WHERE session=? AND id=? AND attempt=?",(&parent,&op,&id))?==1,CHANGED);
-                tx.execute("INSERT INTO service_retired VALUES(?,?,?,'notice-deferred',1)",(&id,&parent,&op))?;
+                ensure!(tx.execute("UPDATE service_ops SET attempt=NULL WHERE session=? AND id=? AND attempt=?",(parent,&op,id))?==1,CHANGED);
+                tx.execute("INSERT INTO service_retired VALUES(?,?,?,'notice-deferred',1)",(id,parent,&op))?;
                 Ok(())
             });
-            if result.is_ok() {
-                self.changed(&parent)
-            } else if self.db.attempt(&id)?.is_none() {
-                result?;
-            }
+        if result.is_ok() {
+            self.changed(parent)
+        } else if self.db.attempt(id)?.is_none() {
+            result?;
         }
         Ok(())
     }
@@ -903,7 +933,9 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
     let mut db = rusqlite::Connection::open_in_memory()?;
     let tx = db.transaction()?;
     tx.execute_batch(
-        "CREATE TABLE agent_calls(call,input_digest,state,ended_ms,notice_text,notice);",
+        "CREATE TABLE agent_calls(call,input_digest,state,ended_ms,notice_text,notice,child);
+         CREATE TABLE service_creation_titles(session); CREATE TABLE service_activity(session,title);
+         INSERT INTO service_creation_titles VALUES('named'); INSERT INTO service_activity VALUES('named','A (b)\nc'),('task','private words');",
     )?;
     for (tag, want) in [
         ("silent:analysis:abc", "dropped"),
@@ -913,8 +945,8 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
         ("abcdef", "owed"),
     ] {
         tx.execute(
-            "INSERT INTO agent_calls VALUES(?1,?1,'open',NULL,NULL,'none')",
-            [tag],
+            "INSERT INTO agent_calls VALUES(?1,?1,'open',NULL,NULL,'none',?2)",
+            (tag, if tag == "abcdef" { "named" } else { "task" }),
         )?;
         rest(&tx, tag, "finished", 1)?;
         rest(&tx, tag, "finished", 2)?;
@@ -923,6 +955,11 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
             [tag],
             |r| r.get(0),
         )?;
+        let name = if tag == "abcdef" { " (A (b) c)" } else { "" };
+        assert!(
+            text.starts_with(&format!("Call {tag}{name} ended: finished. ")),
+            "{text}"
+        );
         let arguments = text
             .split_once(" and arguments ")
             .unwrap()
