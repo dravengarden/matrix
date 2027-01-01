@@ -655,6 +655,8 @@ fn choices(
     }
     if cfg.timings.is_some() {
         list["timings"] = json!(true);
+        // This service also takes faults, smoothness and the purpose of a read.
+        list["timings_more"] = json!(true);
     }
     if cfg.settings_evals {
         list["settings_evals"] = json!(true);

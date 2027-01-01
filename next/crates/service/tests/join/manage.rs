@@ -185,5 +185,15 @@ async fn timings_are_taken_from_a_person_and_only_with_a_collector() -> Result<(
     let bearer = format!("Authorization: Bearer {token}\r\n");
     let (status, _) = host.request("/v1/timings", Some(&report), &bearer).await?;
     assert_eq!(status, 403);
+    // The page of settings asks whether records arrive. Here none can.
+    let (status, body) = host.request("/v1/timings", None, &headers).await?;
+    assert_eq!(status, 200);
+    let told: Value = serde_json::from_str(&body)?;
+    assert_eq!(
+        (&told["arrived"], &told["last_ms"]),
+        (&json!(0), &Value::Null)
+    );
+    let (status, _) = host.request("/v1/timings", None, &bearer).await?;
+    assert_eq!(status, 403);
     host.stop().await
 }
