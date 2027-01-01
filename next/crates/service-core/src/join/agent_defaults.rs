@@ -121,6 +121,13 @@ pub(crate) fn change(
     {
         return Ok(Err(Refused::Recent));
     }
+    let own = read(tx, owner, &row.provider)?;
+    (row.memory_tools, row.memory_recall) = memory.chosen(
+        owner,
+        &row.provider,
+        (own.memory_tools, own.memory_recall),
+        (row.memory_tools, row.memory_recall),
+    );
     row.revision += 1;
     tx.execute("INSERT INTO service_agent_defaults VALUES(?,?,?) ON CONFLICT(owner,provider) DO UPDATE SET policy=excluded.policy",(owner,&row.provider,serde_json::to_vec(&row)?))?;
     Ok(Ok(memory.fill(owner, row)))

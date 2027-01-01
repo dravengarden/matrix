@@ -48,7 +48,32 @@ impl Defaults {
         }
         row
     }
+
+    /// What to store of (tools, recall) as sent. The page sends both with every
+    /// edit, so an "on" which only repeats the operator's value is no choice.
+    /// Stored, it would outlive that value without any sign-in.
+    pub(super) fn chosen(
+        &self,
+        owner: &str,
+        provider: &str,
+        own: Switches,
+        sent: Switches,
+    ) -> Switches {
+        let Some(standing) = self.providers.get(provider).filter(|_| owner == self.owner) else {
+            return sent;
+        };
+        let keep = |own: Option<bool>, sent: Option<bool>, standing: bool| {
+            sent.filter(|on| !(*on && standing && own.is_none()))
+        };
+        (
+            keep(own.0, sent.0, standing.tools),
+            keep(own.1, sent.1, standing.recall),
+        )
+    }
 }
+
+/// Memory tools and automatic recall, where a person chose them.
+pub(super) type Switches = (Option<bool>, Option<bool>);
 
 pub(crate) struct Memory {
     defaults: Defaults,
@@ -63,6 +88,10 @@ impl Memory {
             installed: AtomicBool::default(),
             failures: Mutex::default(),
         }
+    }
+
+    pub(super) fn defaults(&self) -> &Defaults {
+        &self.defaults
     }
 }
 
@@ -287,8 +316,17 @@ mod tests {
         assert_eq!(both(&row), (Some(true), Some(true)));
         assert_eq!(both(&all.read(&tx, "other", "codex")?), (None, None));
         assert_eq!(both(&all.read(&tx, "owner", "antigravity")?), (None, None));
-        // Saving what already counts asks for nothing. Off is kept.
-        let mut row = save(row, false)?.unwrap();
+        // Saving what already counts asks for nothing, and is not kept as a
+        // choice: with the operator's setting gone, memory is off again.
+        let none = Defaults::default();
+        for recent in [false, true] {
+            let row = all.read(&tx, "owner", "codex")?;
+            let row = save(row, recent)?.unwrap();
+            assert_eq!(both(&row), (Some(true), Some(true)));
+            assert_eq!(both(&none.read(&tx, "owner", "codex")?), (None, None));
+        }
+        // Off is kept.
+        let mut row = all.read(&tx, "owner", "codex")?;
         row.memory_tools = Some(false);
         row.memory_recall = Some(false);
         let row = save(row, false)?.unwrap();
@@ -304,7 +342,18 @@ mod tests {
         reset.memory_tools = None;
         reset.memory_recall = None;
         assert!(save(reset.clone(), false)? == Err(Refused::Recent));
-        let row = save(reset, true)?.unwrap();
+        // Chosen with a sign-in after an own "off", it is the owner's and stays.
+        let mut mine = reset.clone();
+        mine.memory_tools = Some(true);
+        mine.memory_recall = Some(false);
+        let mut row = save(mine, true)?.unwrap();
+        assert_eq!(
+            both(&none.read(&tx, "owner", "codex")?),
+            (Some(true), Some(false))
+        );
+        row.memory_tools = None;
+        row.memory_recall = None;
+        let row = save(row, true)?.unwrap();
         assert_eq!(both(&row), (Some(true), Some(true)));
         Ok(())
     }

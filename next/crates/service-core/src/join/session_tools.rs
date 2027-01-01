@@ -169,6 +169,19 @@ fn policy(
     }
     call_presets::validate(&row, &next, root.session_tiers, recent)?;
     validate_change(&row, &next, &base, memory, recent)?;
+    if let (Some(all), Some(rules)) = (&root.memory, next.rules.as_mut()) {
+        let own = agent_defaults::read(tx, owner, &reg.provider)?;
+        let old = row.rules.as_ref();
+        (rules.memory_tools, rules.memory_recall) = all.defaults().chosen(
+            owner,
+            &reg.provider,
+            (
+                old.and_then(|r| r.memory_tools).or(own.memory_tools),
+                old.and_then(|r| r.memory_recall).or(own.memory_recall),
+            ),
+            (rules.memory_tools, rules.memory_recall),
+        );
+    }
     next.revision += 1;
     tx.execute("INSERT INTO service_session_tools VALUES(?,?) ON CONFLICT(session) DO UPDATE SET policy=excluded.policy",
         (session,serde_json::to_string(&next)?))?;
