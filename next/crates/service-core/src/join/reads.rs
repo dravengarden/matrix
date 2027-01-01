@@ -55,7 +55,8 @@ pub(super) fn index(
           WHEN 'error' THEN 'error'
           WHEN 'update' THEN CASE json_extract(frame,'$.frame.event.update.sessionUpdate')
             WHEN 'available_commands_update' THEN 'available_commands'
-            WHEN 'cowboy_worker_task_report' THEN 'worker_tasks' END END END
+            WHEN 'cowboy_worker_task_report' THEN 'worker_tasks'
+            WHEN 'compaction_update' THEN 'compaction' END END END
         FROM transcript_events WHERE session=?1 AND epoch=?2 AND seq=?3",
         (session,worker,seq,now))?;
     activity::index(tx, session, worker, seq)?;

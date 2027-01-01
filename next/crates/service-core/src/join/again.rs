@@ -16,6 +16,11 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The End that a Resume writes for a dead worker.
+pub(super) fn end_of_dead(epoch: u64) -> String {
+    format!("dead:{epoch}")
+}
+
 /// Neither a missing worker nor one whose identity is in doubt.
 pub(super) fn dead(v: &View) -> bool {
     v.crashed && !v.exited && !v.unreachable && !v.worker_fault && v.binding.worker.is_some()
@@ -248,7 +253,10 @@ impl Joined {
             return Ok(false);
         }
         let gate = (self.gate)(s);
-        if matches!(gate, StartGate::AccountHold | StartGate::LoginPending) {
+        if matches!(
+            gate,
+            StartGate::AccountHold | StartGate::LoginPending | StartGate::LoginLost
+        ) {
             return Ok(false);
         }
         if !v.exited {
@@ -296,7 +304,7 @@ impl Joined {
         else {
             return Ok(false);
         };
-        let operation = format!("dead:{}", v.binding.epoch);
+        let operation = end_of_dead(v.binding.epoch);
         let q = EndWorker {
             tag: EndWorkerTag::EndWorker,
             operation: operation.clone(),
@@ -415,7 +423,10 @@ impl Joined {
             Some(Again::Going)
         } else if !asks {
             None
-        } else if matches!(gate, Some(StartGate::AccountHold | StartGate::LoginPending)) {
+        } else if matches!(
+            gate,
+            Some(StartGate::AccountHold | StartGate::LoginPending | StartGate::LoginLost)
+        ) {
             Some(Again::Held)
         } else {
             Some(Again::Offered)

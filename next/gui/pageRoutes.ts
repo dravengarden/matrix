@@ -39,6 +39,7 @@ import { creationOpen, creationTitle } from "../install/session-menu-guard.ts";
 import { conversationPaint } from "../install/prompt-guard.ts";
 import { LATER } from "./held.ts";
 import { browserRequest, withBrowsers } from "./machineBrowser.ts";
+import { cachePath, sessionCache } from "./cacheRenewal.ts";
 import { keyEntry } from "./keyEntry.ts";
 import type { PageContext } from "./pageContext.ts";
 
@@ -130,19 +131,20 @@ export class PageRoutes {
 
   // The old service invalidates layout readers on a confirmed write. Keep
   // the notice data-free: each tab reads its own current layout.
-  layoutChanged(revision: unknown): void {
+  layoutChanged(revision: unknown, scope: unknown = "about"): void {
     if (this.app.state === "ready" && this.app.descriptor != null && Date.now() < this.app.expires &&
         typeof revision === "number" && Number.isSafeInteger(revision) && revision > 0)
-      globalThis.dispatchEvent(new CustomEvent("cowboy:preferences-changed", { detail: { about: revision } }));
+      globalThis.dispatchEvent(new CustomEvent("cowboy:preferences-changed", { detail: { [scope === "context_rollover" ? scope : "about"]: revision } }));
   }
 
   async confirmLayout(owner: Json, response: Response): Promise<void> {
     const body: unknown = await response.clone().json();
     if (owner !== this.app.descriptor || !record(body) || !record(body["preferences"])) return;
     const saved = body["preferences"];
-    if (saved["scope"] !== "about") return;
-    this.layoutChanged(saved["revision"]);
-    this.app.layouts?.postMessage({dataset: owner["dataset_id"], revision: saved["revision"]});
+    const scope = saved["scope"];
+    if (scope !== "about" && scope !== "context_rollover") return;
+    this.layoutChanged(saved["revision"], scope);
+    this.app.layouts?.postMessage({dataset: owner["dataset_id"], revision: saved["revision"], scope});
   }
 
   /** The answers of this page alone. */
@@ -610,6 +612,14 @@ export class PageRoutes {
       if (req.method === "GET") await this.waitForList(req.signal);
       if (!req.signal.aborted && record(this.app.choice) && this.app.choice["session_tools"] === true)
         return this.app.sessionTools.answer(req, url.pathname.split("/")[3] ?? "", this.app.call);
+    }
+    const cache = this.app.migrating ? null : cachePath.exec(url.pathname);
+    if (cache != null) {
+      // As above, a switch is never held or sent again over a reconnect.
+      // The list of offers can be late. Only one that says no is believed.
+      if (req.method === "GET") await this.waitForList(req.signal);
+      if (record(this.app.choice) && this.app.choice["cache_renewal"] !== true) return this.app.no("Cache view unavailable", 409);
+      return sessionCache(req, cache[1] ?? "", cache[2] ?? "", this.app.call).catch(() => this.app.no("Cache view unavailable", 503));
     }
     if (allowLinks && record(this.app.choice) && this.app.choice["session_replace"] === true && url.search === "") {
       const match = /^\/api\/sessions\/(n-[A-Za-z0-9_.:-]+)\/(context|context\/send|continue-here)$/.exec(url.pathname);
