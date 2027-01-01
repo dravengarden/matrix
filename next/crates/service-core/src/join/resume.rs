@@ -33,25 +33,28 @@ impl Joined {
                 |r| r.get::<_, bool>(0),
             )?)
         })?;
+        if pending {
+            return Ok(true);
+        }
         // A prompt that never left waits again. Its old write must be settled.
+        // Ask for the worker first: a list does this for each of its rows.
+        let exited = self
+            .db
+            .read_with(|tx| machine::view(tx, session))?
+            .is_some_and(|v| v.exited);
         let mut cursor = 0;
-        loop {
+        while exited {
             let page = self.db.unclaimed(cursor, 64)?;
             let Some(last) = page.last() else { break };
             cursor = last.cursor;
-            let unsent = page
+            if page
                 .iter()
-                .any(|p| p.actor == key(session) && p.effect.kind == "write_prompt");
-            if unsent
-                && self
-                    .db
-                    .read_with(|tx| machine::view(tx, session))?
-                    .is_some_and(|v| v.exited)
+                .any(|p| p.actor == key(session) && p.effect.kind == "write_prompt")
             {
                 return Ok(true);
             }
         }
-        Ok(pending || self.db.next(&key(session), (self.now)())?.is_some())
+        Ok(self.db.next(&key(session), (self.now)())?.is_some())
     }
 
     pub(super) fn resume_start(
