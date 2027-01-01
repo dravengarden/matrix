@@ -1077,6 +1077,8 @@ impl Joined {
                 .db
                 .read_with(|tx| planned(tx, who, operation, &digest))?
         {
+            // The service can have stopped between the decision and this.
+            self.overwrite();
             return Ok(Ok(done));
         }
         let mut kept = Vec::new();
@@ -1209,14 +1211,7 @@ impl Joined {
             };
         }
         let done = result?;
-        // Nobody can read it any more. The sweep goes on with what fails here.
-        if self
-            .settle_rest()
-            .and_then(|()| self.db.erase_with(&[], |_, _| Ok(())))
-            .is_err()
-        {
-            eprintln!("A deleted transcript is still to be overwritten, trying again later");
-        }
+        self.overwrite();
         let mut fresh = self.erased.lock().expect("fresh deletions");
         for s in &done.gone {
             fresh.insert(s.clone(), (std::time::Instant::now(), false));
@@ -1229,6 +1224,17 @@ impl Joined {
             self.changed("");
         }
         Ok(Ok(done))
+    }
+
+    /// Nobody can read it any more. The sweep goes on with what fails here.
+    fn overwrite(&self) {
+        if self
+            .settle_rest()
+            .and_then(|()| self.db.erase_with(&[], |_, _| Ok(())))
+            .is_err()
+        {
+            eprintln!("A deleted transcript is still to be overwritten, trying again later");
+        }
     }
 
     fn own_uploads(
@@ -3435,7 +3441,14 @@ pub(crate) mod tests {
         // Also one that only some releases install, straight from its source.
         let written = super::super::return_check::written()?;
         assert!(written.len() > 120, "{}", written.len());
-        for name in written {
+        let numbered = super::names(&db.unchecked_transaction()?)?;
+        for (name, numbered) in numbered.into_iter().chain(written.clone()) {
+            // `mentions` reads it by number, and would refuse every deletion.
+            if !numbered && refers(&name) && name != "service_link_uploads" {
+                open.push(format!("{name} may not be WITHOUT ROWID"));
+            }
+        }
+        for name in written.into_keys() {
             if !JOURNAL.contains(&name.as_str()) && !TABLES.iter().any(|(known, _)| *known == name)
             {
                 open.push(format!("say what {name} holds of a session"));

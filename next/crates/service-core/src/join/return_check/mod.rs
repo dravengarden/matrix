@@ -82,11 +82,11 @@ pub(super) fn sources() -> Result<Vec<std::path::PathBuf>> {
 }
 
 /// Every ledger table that the sources of this service create, also one that only
-/// some configurations or older releases install.
+/// some configurations or older releases install, and whether its rows have numbers.
 #[cfg(test)]
-pub(super) fn written() -> Result<std::collections::BTreeSet<String>> {
+pub(super) fn written() -> Result<std::collections::BTreeMap<String, bool>> {
     let mut left = sources()?;
-    let mut written = std::collections::BTreeSet::new();
+    let mut written = std::collections::BTreeMap::new();
     while let Some(path) = left.pop() {
         let name = path
             .file_name()
@@ -115,7 +115,9 @@ pub(super) fn written() -> Result<std::collections::BTreeSet<String>> {
                 if table == "ui" && path.ends_with("service-core/src/host/storage/ui_history.rs") {
                     continue;
                 }
-                written.insert(table.to_owned());
+                let whole = part.split(';').next().unwrap_or(part);
+                *written.entry(table.to_owned()).or_insert(true) &=
+                    !whole.contains("WITHOUT ROWID");
             }
         }
     }

@@ -499,7 +499,14 @@ async fn a_kill_during_the_deletion_leaves_all_or_nothing() -> Result<()> {
             assert!(mentions(l.root(), SECRET)?);
         } else {
             assert_eq!(left.1["gone"], json!([{"session":"n-a","archived":false}]));
-            assert!(!mentions(l.root(), SECRET)?, "after {wait} ms");
+            // The deletion was decided, but nobody was told yet. A new service
+            // overwrites what is left by itself.
+            let begun = std::time::Instant::now();
+            while mentions(l.root(), SECRET)? {
+                assert!(begun.elapsed() < Duration::from_secs(10), "after {wait} ms");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            eprintln!("after {wait} ms, overwritten {:?} later", begun.elapsed());
         }
         // The receipt says the same, and closes a plan that is still on its way.
         let receipt = trash_api(&l.host, &json!({"tag":"erased","operation":"one"})).await?;
