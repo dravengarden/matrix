@@ -84,8 +84,8 @@ to a new session.
 
 `next/tools/gap-audit/answers.json` holds one answer for every request, message,
 session field and kind of update of the legacy page: real, refused by a named
-decision, or a gap with what a person lacks. A test of `gui/` fails when one is
-missing. `CADDY=/path/to/caddy nix develop -c just -f next/justfile legacy-answers
+decision, or a gap with what a person lacks. A test of `gui/` reports
+what the legacy page gained since, and the run below fails until it has an answer. `CADDY=/path/to/caddy nix develop -c just -f next/justfile legacy-answers
 /fresh/directory` asks the page of the real service, with the functions that are
 live switched on. It fails for a refusal that nobody decided, for an empty list
 the page made up without asking the service, and for a gap that has closed. Run
