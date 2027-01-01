@@ -22,6 +22,14 @@ struct Lost {
 impl Lost {
     /// A session whose start was written. Nobody has answered it yet.
     async fn new(provider: &'static str) -> Result<(Self, Connection)> {
+        let (it, c, start) = Self::unsent(provider).await?;
+        unknown(start.send(&it.link).await?);
+        Ok((it, c))
+    }
+    /// The start of a new session, before its first byte.
+    async fn unsent(
+        provider: &'static str,
+    ) -> Result<(Self, Connection, service::join::Reservation)> {
         let root = tempfile::tempdir()?;
         let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
         Joined::install_events(&db)?;
@@ -45,7 +53,6 @@ impl Lost {
         call(&lab.service, json!({"tag":"create","provider":provider,"session":SESSION,"operation":"one","first":"first"})).await?;
         let start = lab.service.reserve(SESSION)?.unwrap();
         let id = start.request().attempt.attempt_id.clone();
-        unknown(start.send(&link).await?);
         let it = Self {
             lab,
             link,
@@ -55,7 +62,7 @@ impl Lost {
             provider,
             start: id,
         };
-        Ok((it, c))
+        Ok((it, c, start))
     }
     fn launch(lab: &Lab, provider: &str, epoch: u64) -> Session {
         let mut b = named(&lab.store);
@@ -130,7 +137,7 @@ impl Lost {
     fn settled(&self) -> bool {
         match self.lab.receipt(&self.start) {
             Some(Outcome::NotWritten(_)) => true,
-            Some(Outcome::Unknown(_)) => false,
+            Some(Outcome::Unknown(_)) | None => false,
             other => panic!("{other:?}"),
         }
     }
@@ -192,6 +199,9 @@ impl Lost {
         let mut w = worker(0);
         w["generation"] = json!("fixture");
         w["launch"] = serde_json::to_value(Self::launch(&it.lab, it.provider, 2).launch)?;
+        // A late worker may have begun the conversation that this one goes on with.
+        let ensured = it.peer.commands().pop().unwrap();
+        w["launch"]["agent_session_id"] = ensured["session"]["agent_session_id"].clone();
         it.peer
             .deliver(
                 &it.link,
@@ -319,6 +329,42 @@ async fn worker_or_launch_on_the_machine_keeps_the_start_open() -> Result<()> {
     Ok(())
 }
 
+/// The line is older than a minute while the start still waits for a byte.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn start_being_written_is_not_settled() -> Result<()> {
+    let (it, c, start) = Lost::unsent("antigravity").await?;
+    it.beat(c, LATER);
+    it.peer.stall_after(0);
+    let (sent, ()) = tokio::join!(start.send(&it.link), async {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        it.beat(c, 10_000);
+        assert!(!it.settled(), "its frame still goes out");
+        it.peer.resume();
+        it.beat(c, 0);
+    });
+    unknown(sent?);
+    let started = it.peer.commands();
+    assert_eq!(started.last().unwrap()["command"], "ensure_session");
+    let mut w = worker(0);
+    w["generation"] = json!("fixture");
+    w["launch"] = serde_json::to_value(Lost::launch(&it.lab, "antigravity", 1).launch)?;
+    for frame in [
+        frame(json!({"type":"snapshot","worker":w})),
+        event(0, json!({"event":"status","state":"running"})),
+    ] {
+        it.peer.deliver(&it.link, c, &frame, 11).unwrap();
+    }
+    it.lab.service.recover(12).await?;
+    let prompt = it.lab.service.reserve(SESSION)?.unwrap();
+    assert!(prompt.request().action == Action::Prompt("first".into()));
+    unknown(prompt.send(&it.link).await?);
+    assert_eq!(it.prompts(), 1);
+    Ok(())
+}
+
 /// The state of the session found on 2027-01-01: refused, line cut, End
 /// pressed and answered, service updated.
 #[tokio::test]
@@ -352,4 +398,128 @@ async fn stored_end_of_a_refused_start_heals() -> Result<()> {
     let c = open(&it.link, &it.peer, "updated", vec![]);
     it.beat(c, LATER);
     it.delivers_once().await
+}
+
+fn late(frame: String) -> String {
+    frame.replace("\"worker_epoch\":\"w\"", "\"worker_epoch\":\"late\"")
+}
+
+impl Lost {
+    fn worker(&self, c: Connection, state: &str, seq: u64) {
+        let mut w = worker(seq);
+        w["state"] = json!(state);
+        w["generation"] = json!("fixture");
+        w["launch"] =
+            serde_json::to_value(Self::launch(&self.lab, self.provider, 1).launch).unwrap();
+        self.peer
+            .deliver(
+                &self.link,
+                c,
+                &late(frame(json!({"type":"snapshot","worker":w}))),
+                30,
+            )
+            .unwrap();
+    }
+    /// The start is settled, then its worker attaches after all.
+    async fn late(provider: &'static str) -> Result<(Self, Connection)> {
+        let (it, c) = Self::new(provider).await?;
+        it.link.disconnect(c).unwrap();
+        let c = open(&it.link, &it.peer, "late", vec![]);
+        it.beat(c, LATER);
+        assert!(it.settled());
+        it.lab.service.recover(20).await?;
+        it.worker(c, "running", 0);
+        it.peer
+            .deliver(
+                &it.link,
+                c,
+                &late(event(0, json!({"event":"status","state":"running"}))),
+                31,
+            )
+            .unwrap();
+        it.lab.service.recover(32).await?;
+        assert!(it.lab.service.reserve(SESSION)?.is_none());
+        let row = history(&it.lab.service).await?["summary"].clone();
+        assert_eq!(
+            row["issue"]["input_id"],
+            format!("worker:late:{}", it.start),
+            "{row}"
+        );
+        assert_eq!(row["worker"]["state"], "available", "{row}");
+        assert_eq!(row["worker"]["attempt_id"], it.start, "{row}");
+        assert_eq!(row["start"]["tag"], "refused", "{row}");
+        assert_eq!(row["queued"], 1, "{row}");
+        let early = json!({"tag":"resume","operation":"early","session":SESSION});
+        let (_, no) = post_as::<Value>(&it.lab.service, early).await?;
+        assert!(
+            no["rule"].as_str().unwrap().contains("End it first"),
+            "{no}"
+        );
+        Ok((it, c))
+    }
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn late_worker_is_shown_and_ends_before_one_delivery() -> Result<()> {
+    for provider in ["codex", "antigravity"] {
+        for kill in [false, true] {
+            let (mut it, mut c) = Lost::late(provider).await?;
+            if kill {
+                it = it.restart();
+                c = open(&it.link, &it.peer, "killed", vec![]);
+                it.worker(c, "running", 0);
+                it.lab.service.recover(33).await?;
+            }
+            call(
+                &it.lab.service,
+                json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":it.start}),
+            )
+            .await?;
+            let end = it.lab.service.reserve(SESSION)?.unwrap();
+            assert!(end.request().action == Action::Hibernate);
+            unknown(end.send(&it.link).await?);
+            let sent = it.peer.commands().pop().unwrap();
+            assert_eq!(sent["expected_worker_epoch"], "late", "{sent}");
+            it.peer
+                .deliver(
+                    &it.link,
+                    c,
+                    &late(event(
+                        1,
+                        json!({"event":"status","state":"exited","detail":"hibernated"}),
+                    )),
+                    34,
+                )
+                .unwrap();
+            it.link.disconnect(c).unwrap();
+            it.delivers_once().await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn late_worker_that_is_gone_again_leaves_the_session_usable() -> Result<()> {
+    for asked in [false, true] {
+        let (it, c) = Lost::late("antigravity").await?;
+        if asked {
+            call(
+                &it.lab.service,
+                json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":it.start}),
+            )
+            .await?;
+            let end = it.lab.service.reserve(SESSION)?.unwrap();
+            unknown(end.send(&it.link).await?);
+        }
+        it.link.disconnect(c).unwrap();
+        let c = open(&it.link, &it.peer, "gone", vec![]);
+        it.beat(c, LATER - 1);
+        let row = history(&it.lab.service).await?["summary"].clone();
+        assert_eq!(row["worker"]["state"], "unknown", "{row}");
+        it.beat(c, 1);
+        it.delivers_once().await?;
+    }
+    Ok(())
 }

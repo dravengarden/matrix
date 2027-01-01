@@ -336,7 +336,9 @@ impl<L: Ledger> Inner<L> {
         let Some(mut stream) = self.ledger.view(session)? else {
             return Ok(Err(not_written("waiting-binding")));
         };
-        if stream.binding.epoch != req.attempt.epoch || stream.held || stream.worker_fault {
+        // A late worker takes no prompt, but a person may end it.
+        let held = stream.held && !(req.action == Action::Hibernate && self.was_late(&stream)?);
+        if stream.binding.epoch != req.attempt.epoch || held || stream.worker_fault {
             return Ok(Err(not_written("waiting-binding")));
         }
         if stream.unreachable && req.action != Action::Hibernate {

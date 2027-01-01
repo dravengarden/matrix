@@ -1343,6 +1343,13 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     }
                     if let Some(old) = view(tx, &a.session)?
                         && old.binding.epoch == a.epoch
+                        && !old.exited
+                        && let Some(id) = super::anyway::late_worker(tx, &old)?
+                        && old.unreachable
+                    {
+                        super::anyway::close(tx, &a.session, &id, &old, false)?;
+                    } else if let Some(old) = view(tx, &a.session)?
+                        && old.binding.epoch == a.epoch
                         && old.binding.worker.is_none()
                         && !old.exited
                     {

@@ -1,4 +1,6 @@
 """No live Machines, network, or release state."""
+import contextlib
+import io
 import json
 import os
 import runpy
@@ -59,7 +61,7 @@ class Portable(unittest.TestCase):
         from contextlib import closing
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "copy"
-            def check(code, change="", phase="uncertain", current=None, queue="p"):
+            def check(code, change="", phase="uncertain", current=None, queue="p", attempt=None):
                 p.unlink(missing_ok=True)
                 with closing(sqlite3.connect(p)) as db:
                     db.executescript("""
@@ -78,7 +80,7 @@ class Portable(unittest.TestCase):
                     """)
                     db.execute("UPDATE link_targets SET proof=? WHERE id='end'", (json.dumps(dict(type="runtime", frame=dict(
                         type="command_ack", session_id="s", accepted=False, reason="session has no live worker"))),))
-                    cursor = dict(phase=phase, queue=[queue], stopped=False, epoch=2, current=current)
+                    cursor = dict(phase=phase, queue=[queue] if queue else [], stopped=False, epoch=2, current=current, attempt_id=attempt)
                     db.execute("INSERT INTO log VALUES('session:s',1,?)", (json.dumps(dict(proposal=dict(
                         state=json.dumps(dict(cursor=cursor, decisions=[]))))),))
                     db.executescript(change)
@@ -88,19 +90,28 @@ class Portable(unittest.TestCase):
                     runpy.run_path(str(KIT / "quiet.py"))
                 self.assertEqual(out.exception.code, code, change)
             refused = "UPDATE attempts SET outcome='{\"tag\":\"not_written\"}' WHERE attempt_id='start';"
-            check(0)
+            check(0, refused)
             check(0, refused + "DELETE FROM service_ends", phase="cold")
             # Nobody knows whether a worker runs, or whether the prompt left.
-            check(3, "UPDATE link_targets SET proof=NULL")
+            # A Machine also answers End with "no live worker" while it still launches one.
+            check(3)
             check(3, "DELETE FROM service_ends")
-            check(3, "UPDATE link_targets SET proof=replace(proof,'session has no live worker','session is busy')")
-            check(3, "UPDATE service_ops SET attempt='a'")
-            check(3, "DELETE FROM service_ops")
+            check(3, refused + "UPDATE service_ops SET attempt='a'")
+            check(3, refused + "DELETE FROM service_ops")
             check(3, refused + "UPDATE service_runs SET worker='w'", phase="cold")
             check(3, refused + "UPDATE service_runs SET epoch=3", phase="cold")
-            check(3, current="p")
+            check(3, refused, current="p")
             check(3, refused, queue="notice:c")
             check(4, "UPDATE attempts SET outcome=NULL WHERE attempt_id='end'")
+            # Decided, but the account has no free place for it. It may go out at any second.
+            for queue in ("p", None):
+                with contextlib.redirect_stdout(io.StringIO()) as said:
+                    check(3, "DELETE FROM service_ends", queue=queue, attempt="never-claimed")
+                self.assertIn("start not sent, waits for a place", said.getvalue())
+                self.assertNotIn("unclear", said.getvalue())
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                check(3, "DELETE FROM service_ends", attempt="start")
+            self.assertIn("unclear", said.getvalue())
 
     def test_quiet(self):
         with tempfile.TemporaryDirectory() as tmp:

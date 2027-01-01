@@ -388,6 +388,9 @@ export abstract class LineState {
     if (gap !== undefined) {
       reasons.clear();
       reasons.add(startGapText(summary, gap));
+    } else if (summary.start.tag === "refused" && launchAction(summary) === "End") {
+      // The worker came after that.
+      reasons.delete(summary.start.reason);
     }
     return gap;
   }

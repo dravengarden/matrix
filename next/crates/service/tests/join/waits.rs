@@ -573,3 +573,67 @@ async fn sidebar_line_closed_forgets_background() -> Result<()> {
     }
     host.stop().await
 }
+
+/// Two places. A lost start has one, and the Machine has answered its End. An
+/// idle worker has the other one and gives it to the session that waits.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn answered_end_of_a_lost_start_lets_an_idle_worker_yield() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path(), None, 1)?;
+    let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    settings["account"]["policy"]["limits"]["sessions_at_once"] = json!(2);
+    fs::write(&cfg, settings.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    let new = |s: &str| {
+        let mut q = create(s);
+        q["operation"] = json!(format!("first-{s}"));
+        q
+    };
+    api(&host, &new("n-b")).await?;
+    workers::next(&mut ws, "ensure_session").await?;
+    drop(ws);
+    let lost = wait_start(&host, "n-b", "unknown").await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &json!({"tag":"end_worker","operation":"end","session":"n-b","attempt_id":lost["summary"]["start"]["attempt_id"]})).await?;
+    let end = workers::next(&mut ws, "hibernate_session").await?;
+    send(&mut ws,json!({"type":"command_ack","command_id":end["command_id"],"session_id":"n-b","accepted":false,"reason":"session has no live worker"})).await?;
+    api(&host, &new("n-a")).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    let prompt = workers::ready(&mut ws, &start, "w").await?;
+    let id = &prompt["command_id"];
+    for (seq, body) in [
+        (
+            2,
+            json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
+        ),
+        (
+            3,
+            json!({"event":"turn_started","command_id":id,"turn_id":id}),
+        ),
+        (
+            4,
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+        ),
+    ] {
+        event(&mut ws, seq, body).await?;
+    }
+    api(&host, &new("n-c")).await?;
+    let sleep = workers::next(&mut ws, "hibernate_session").await?;
+    assert_eq!(sleep["session_id"], "n-a");
+    let mut ended = snapshot(&start);
+    ended["state"] = json!("exited");
+    ended["exit_detail"] = json!("hibernated");
+    ended["last_runtime_seq"] = json!(4);
+    send(&mut ws, json!({"type":"snapshot","worker":ended})).await?;
+    let next = workers::next(&mut ws, "ensure_session").await?;
+    assert_eq!(next["session"]["session_id"], "n-c");
+    // The lost start is still unknown. Only its silence settles it.
+    assert_eq!(
+        history(&host, "n-b").await?["summary"]["start"]["tag"],
+        "unknown"
+    );
+    host.stop().await
+}

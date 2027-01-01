@@ -864,10 +864,10 @@ impl Joined {
                 if matches!(owner, Principal::Person(_))
                     && (summary.again.is_some()
                         || matches!(summary.start, Start::Unknown(_))
-                        || summary
-                            .issue
-                            .as_ref()
-                            .is_some_and(|i| i.input_id.starts_with("worker:returned:")))
+                        || summary.issue.as_ref().is_some_and(|i| {
+                            i.input_id.starts_with("worker:returned:")
+                                || i.input_id.starts_with("worker:late:")
+                        }))
                 {
                     summary.worker = service.shown_worker(&session)?;
                 } else if summary.activity == Activity::Idle && summary.queued == 0 {

@@ -89,11 +89,13 @@ impl Joined {
             .idle
             .retain(|s, (w, _, _)| candidates.iter().any(|(id, worker)| id == s && w == worker));
         // Wait for an End already in progress before asking for another place.
-        let mut pressure = !owners.is_empty() && !owners.iter().any(|s|{
-            self.db.read_with(|tx|Ok(tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM service_ends JOIN service_runs USING(session,epoch) WHERE session=?)",
-                [s],|r|r.get::<_,bool>(0))?)).unwrap_or(true)
-        });
+        // One that the Machine answered with "no live worker" ends nothing.
+        let mut pressure = !owners.is_empty()
+            && !owners.iter().any(|s| {
+                self.db
+                    .read_with(|tx| self.end_under_way(tx, s))
+                    .unwrap_or(true)
+            });
         // The dispatcher ends no crashed worker as an idle one.
         for s in &leaving {
             let _ = self.end_dead(s);

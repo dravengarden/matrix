@@ -57,14 +57,35 @@ fn missing_start(tx: &Transaction<'_>, v: &View) -> Result<bool> {
     Ok(false)
 }
 
+/// Every event of this worker that arrived is processed.
+fn drained(tx: &Transaction<'_>, s: &str, v: &View) -> Result<bool> {
+    let p = Stream::new(s, &v.end_epoch())?.position(tx)?;
+    Ok(p.received == v.position && p.through == v.position)
+}
+
+/// The start of a worker that attached after its launch was settled as not
+/// done. It was never given a prompt.
+pub(super) fn late_worker(tx: &Transaction<'_>, v: &View) -> Result<Option<String>> {
+    if v.exited || v.worker_fault || v.turn.is_some() || v.binding.worker.is_none() {
+        return Ok(None);
+    }
+    let Some(id) = machine::start_id(tx, &v.binding)? else {
+        return Ok(None);
+    };
+    Ok(machine::receipt(tx, &v.binding.account, &id)?
+        .is_some_and(|r| !r.reviewed && matches!(r.outcome, a::Outcome::NotWritten(_)))
+        .then_some(id))
+}
+
 impl Joined {
     /// Launches without a worker whose end nobody has told. The Machine may
     /// settle them, see `settle_absent`. A bound worker never belongs here,
-    /// and an End that waits for the Machine is answered first.
+    /// except a late one that is gone again. An End that waits for the Machine
+    /// is answered first.
     pub(super) fn lost_starts(&self) -> Result<Vec<String>> {
         self.db.read_with(|tx| {
             let mut stmt =
-                tx.prepare("SELECT session FROM service_runs r WHERE exited=0 AND worker IS NULL
+                tx.prepare("SELECT session FROM service_runs r WHERE exited=0
                  AND NOT EXISTS(SELECT 1 FROM service_ends e WHERE e.session=r.session AND e.epoch=r.epoch
                    AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=e.effect))")?;
             let mut lost = Vec::new();
@@ -72,15 +93,35 @@ impl Joined {
                 let s = s?;
                 if let Some(v) = machine::view(tx, &s)?
                     && v.binding.account == self.scope
-                    && v.binding.worker.is_none()
                     && !v.exited
                     && !v.worker_fault
-                    && missing_start(tx, &v)?
+                    && ((v.binding.worker.is_none() && missing_start(tx, &v)?)
+                        || (v.unreachable
+                            && late_worker(tx, &v)?.is_some()
+                            && drained(tx, &s, &v)?))
                 {
                     lost.push(s);
                 }
             }
             Ok(lost)
+        })
+    }
+
+    /// Whether an End of the current worker can still free its place.
+    pub(super) fn end_under_way(&self, tx: &Transaction<'_>, s: &str) -> Result<bool> {
+        let Some(v) = machine::view(tx, s)? else {
+            return Ok(false);
+        };
+        let end: Option<String> = tx
+            .query_row(
+                "SELECT effect FROM service_ends WHERE session=? AND epoch=? AND worker=?",
+                (s, v.binding.epoch, v.end_epoch()),
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(match end {
+            Some(id) => !acknowledged(tx, &self.scope, s, &id, &v)?,
+            None => false,
         })
     }
 
@@ -327,6 +368,10 @@ impl Joined {
                     ).optional()? {
                     return Ok(held(format!("worker:returned:{effect}"),
                         "The worker returned after End. The message is saved. Check the worker, then choose End again through Reload. Do not resend."));
+                }
+                if !v.unreachable && end.is_none() && let Some(id) = late_worker(tx, &v)? {
+                    return Ok(held(format!("worker:late:{id}"),
+                        "A worker started after all. It got no message. End it, then Resume sends the waiting messages."));
                 }
                 if (v.unreachable || end.is_some())
                     && let Some(issue) = self.recovery_end(tx,s,&v,end.as_ref())? {
@@ -618,6 +663,11 @@ pub(super) fn close(
     // acknowledged on the wire. Recovery drains it like an interrupted exit.
     let (state, detail) = if confirmed {
         ("exited", "hibernated".to_owned())
+    } else if late_worker(tx, v)?.as_deref() == Some(id) {
+        (
+            "crashed",
+            "The worker came late, got no message and is gone.".to_owned(),
+        )
     } else {
         (
             "crashed",

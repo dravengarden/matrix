@@ -84,6 +84,7 @@ declare global {
 type Summary = T_RecordPage["summary"];
 const FORCE = "worker:force:";
 const RETURNED = "worker:returned:";
+const LATE = "worker:late:";
 
 /** Reload is only the entry point. Each action requires a separate decision. */
 export function launchAction(row: Summary): "End" | "End again" | "End anyway" | "Resume" | "新建工作目录" | "重试准备" | undefined {
@@ -100,6 +101,8 @@ export function launchAction(row: Summary): "End" | "End again" | "End anyway" |
   const effect = "end:" + row.session + ":";
   if (key.startsWith(RETURNED + effect) &&
       (row.worker.state === "available" || row.worker.state === "unknown")) return "End again";
+  // A worker that attached after its start was settled as failed.
+  if (key === LATE + row.worker.attempt_id && row.worker.state === "available") return "End";
   if (row.start.tag !== "unknown" || row.worker.state !== "unknown" ||
       row.worker.attempt_id !== row.start.attempt_id) return;
   if (key === row.start.attempt_id) return "End";
@@ -109,10 +112,13 @@ export function launchAction(row: Summary): "End" | "End again" | "End anyway" |
 
 /** A start without a worker. Only a worker gets prompts, so none was sent.
  * "checking": nobody knows yet whether it runs. The service settles that when
- * the Machine is there. Reload still leads to End for a case it cannot settle. */
+ * the Machine is there. Reload still leads to End for a case it cannot settle.
+ * Only for the providers whose lost starts the service settles. */
 export function startGap(row: Summary): "failed" | "checking" | undefined {
-  if (row.trashed_ms !== undefined || isTruthy(row.holds?.length)) return;
-  if (row.start.tag === "refused") return "failed";
+  if (row.trashed_ms !== undefined || isTruthy(row.holds?.length) ||
+      (row.provider !== "codex" && row.provider !== "antigravity")) return;
+  if (row.start.tag === "refused")
+    return row.issue?.input_id.startsWith(LATE) === true || row.worker?.state === "ending" ? undefined : "failed";
   const action = launchAction(row);
   if (action === "Resume") return "failed";
   return action === "End" || action === "End anyway" ? "checking" : undefined;

@@ -106,7 +106,9 @@ impl<L: Ledger> Inner<L> {
     pub(super) fn settle_absent(&mut self) -> Result<(), Error> {
         let now = (self.clock)();
         for id in self.ledger.lost_starts()? {
-            if self.starts.contains_key(&id)
+            // `starts` and `starting` know a start only from its last byte on.
+            if self.pending.as_ref() == Some(&id)
+                || self.starts.contains_key(&id)
                 || self.starting.contains(&id)
                 || self.workers.contains_key(&id)
                 || !self.evidence.absent(&id, now)
@@ -120,13 +122,15 @@ impl<L: Ledger> Inner<L> {
                 continue;
             };
             let a = &start.request.attempt;
-            if v.binding.worker.is_some()
+            // A late worker got no prompt either. Its start is settled already.
+            let gone = v.unreachable && matches!(start.outcome, Outcome::NotWritten(_));
+            let lost = v.binding.worker.is_none() && matches!(start.outcome, Outcome::Unknown(_));
+            if !(gone || lost)
                 || v.exited
                 || v.worker_fault
                 || v.ready.is_some()
                 || start.reviewed
                 || start.worker.is_some()
-                || !matches!(start.outcome, Outcome::Unknown(_))
             {
                 continue;
             }
