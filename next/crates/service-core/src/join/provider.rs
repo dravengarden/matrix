@@ -253,6 +253,30 @@ impl Joined {
     /// `first` goes on; so does this session if it began with a native sign-in
     /// and the last one of those goes on.
     pub(crate) fn first_for(&self, session: &str, first: u64) -> Result<u64> {
+        if !self.vault {
+            // Admission is scoped to the session just bound, not the account.
+            // Keep the current credential as the ceiling. Only two completed
+            // local Google logins can name the same persistent home.
+            if first <= 1 {
+                return Ok(first);
+            }
+            return self.db.read_with(|tx| {
+                let Some(v) = machine::view(tx, session)? else {
+                    return Ok(first);
+                };
+                let b = v.binding;
+                if b.launch.provider == "antigravity"
+                    && b.account == self.scope
+                    && let Some(pin) = b.launch.provider_auth_generation
+                    && pin < first
+                    && self.completed_native(tx, pin)?
+                    && self.completed_native(tx, first)?
+                {
+                    return Ok(pin);
+                }
+                Ok(first)
+            });
+        }
         if self.native_numbers.is_empty() {
             return Ok(first);
         }
@@ -275,7 +299,8 @@ impl Joined {
         session: &str,
         reg: &Registration,
     ) -> Result<Option<u64>> {
-        if !self.vault || !self.pins_login(reg) {
+        let google = self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Antigravity);
+        if !self.vault && !google {
             return Ok(None);
         }
         let view = match machine::view(tx, session)? {
@@ -285,9 +310,107 @@ impl Joined {
                 None => None,
             },
         };
-        Ok(view
-            .filter(|v| self.login_reason(reg, &v.binding).is_none())
-            .and_then(|v| v.binding.launch.provider_auth_generation))
+        let Some(view) = view.filter(|v| self.login_reason(reg, &v.binding).is_none()) else {
+            return Ok(None);
+        };
+        let pin = view.binding.launch.provider_auth_generation;
+        if !self.vault {
+            // Read inside the launch transaction. Native sign-ins can finish
+            // long after startup, unlike the frozen list at shared cutover.
+            let Some(number) = pin else { return Ok(None) };
+            if !self.completed_native(tx, number)? {
+                ensure!(
+                    !self.shared_only(tx, number)?,
+                    "shared Google sign-in unavailable"
+                );
+                return Ok(None);
+            }
+        }
+        if google
+            && view.binding.launch.session_id == session
+            && let Some(original) = self.original_google(tx, &view)?
+        {
+            return Ok(Some(original));
+        }
+        Ok(pin)
+    }
+
+    // A pre-fix wake could replace a native number before the Machine
+    // rejected adoption. Trust only this session's immediately preceding
+    // exited worker. This selects a number for a subsequent authorized start;
+    // it never resolves a failed attempt or dispatches its prompt.
+    pub(super) fn original_google(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        view: &machine_link::View,
+    ) -> Result<Option<u64>> {
+        use rusqlite::OptionalExtension;
+        let binding = &view.binding;
+        let now = &binding.launch;
+        let (Some(worker), Some(pin)) = (&view.previous_worker, now.provider_auth_generation)
+        else {
+            return Ok(None);
+        };
+        if binding.account != self.scope || now.provider != "antigravity" {
+            return Ok(None);
+        }
+        let unbound = match &binding.worker {
+            None => view.start_failure.as_ref().is_some_and(|(_, reason)| {
+                reason == "session subscription cannot change through worker adoption"
+            }),
+            // A person's End seals an unbound attempt and clears the
+            // diagnostic. Its synthetic worker never superseded the real one.
+            Some(id) => {
+                view.exited
+                    && *id == format!("unbound-start-{}", binding.epoch)
+                    && super::anyway::closed(tx, &now.session_id, id)?
+            }
+        };
+        if !unbound || !self.completed_native(tx, pin)? {
+            return Ok(None);
+        }
+        let Some(body) = tx
+            .query_row(
+                "SELECT body FROM service_past_workers WHERE session=? AND worker=?",
+                (&now.session_id, worker),
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let past: machine_link::View = serde_json::from_slice(&body)?;
+        let old = &past.binding.launch;
+        let Some(number) = old.provider_auth_generation else {
+            return Ok(None);
+        };
+        Ok((past.exited
+            && past.binding.worker.as_ref() == Some(worker)
+            && past.binding.epoch < binding.epoch
+            && past.binding.account == binding.account
+            && old.session_id == now.session_id
+            && old.provider == now.provider
+            && old.provider_account_id == now.provider_account_id
+            && old.agent_no == now.agent_no
+            && number < pin
+            && self.completed_native(tx, number)?)
+        .then_some(number))
+    }
+
+    // A shared place records a failed native floor before delivery. Never
+    // move a shared thread below that floor into the native profile on back.
+    fn shared_only(&self, tx: &rusqlite::Transaction<'_>, pin: u64) -> Result<bool> {
+        Ok(tx.table_exists(None, "native_logins")? && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM native_logins WHERE scope=?1 AND generation>=?2
+            AND state='failed' AND substr(request, -length(?3))=?3)
+            AND NOT EXISTS(SELECT 1 FROM native_logins WHERE scope=?1 AND generation=?2 AND state='completed')",
+            (&self.scope, pin, format!(":control-back-{}",self.scope)), |r| r.get(0))?)
+    }
+
+    fn completed_native(&self, tx: &rusqlite::Transaction<'_>, number: u64) -> Result<bool> {
+        Ok(tx.table_exists(None, "native_logins")? && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM native_logins WHERE scope=? AND generation=? AND state='completed')",
+            (&self.scope, number), |r| r.get(0))?)
     }
 
     /// This session began with a sign-in that lives on its Machine only.
@@ -312,8 +435,16 @@ impl Joined {
         session: &str,
         reg: &Registration,
     ) -> Result<Option<&'static str>> {
-        let view = self.db.read_with(|tx| machine::view(tx, session))?;
-        Ok(view.and_then(|v| self.login_reason(reg, &v.binding)))
+        self.db.read_with(|tx| {
+            let Some(v) = machine::view(tx, session)? else { return Ok(None) };
+            if !self.vault && reg.provider == "antigravity"
+                && let Some(pin) = v.binding.launch.provider_auth_generation
+                && self.shared_only(tx, pin)?
+            {
+                return Ok(Some("This conversation needs its original shared Google sign-in. Its history stays readable."));
+            }
+            Ok(self.login_reason(reg, &v.binding))
+        })
     }
 
     pub(super) fn check_answer_login(&self, session: &str, reg: &Registration) -> Result<()> {
