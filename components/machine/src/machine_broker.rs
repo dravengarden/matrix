@@ -4370,6 +4370,7 @@ mod tests {
     mod account_refusal;
     mod deletion_process;
     mod hibernation_stop;
+    mod sleep_queue;
     mod incarnation_process;
     mod portable_launch;
 
