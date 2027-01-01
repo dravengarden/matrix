@@ -682,6 +682,27 @@ impl Joined {
         Ok(service)
     }
 
+    // Only open watches depend on the child's input count. Do not do
+    // ledger reads (or wake every sender) for ordinary text notifications.
+    pub(super) fn notify_watchers(&self, child: &str) {
+        let senders = self.db.read_with(|tx| {
+            let mut q = tx.prepare_cached(
+                "SELECT DISTINCT caller FROM agent_watches WHERE state='open' AND child=?",
+            )?;
+            Ok(q.query_map([child], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        });
+        match senders {
+            Ok(rows) => {
+                for id in rows {
+                    self.changed(&id);
+                }
+            }
+            // A failed lookup must not change the outcome of a committed action.
+            Err(_) => self.changed(""),
+        }
+    }
+
     /// Finds the watched messages that came to an end, and turns without
     /// any activity. The notice lane of the calls then tells the senders.
     pub(super) fn settle_watches(&self, now: u64) -> Result<()> {
@@ -711,6 +732,8 @@ impl Joined {
             // What cannot be read now is read again in the next sweep.
             if self.owns(&watch.child)? && self.settle_watch(&watch, now).unwrap_or(false) {
                 self.changed(&watch.child);
+                // This watch may no longer be open. A grouped notice can wait.
+                self.changed(&watch.caller);
             }
         }
         Ok(())

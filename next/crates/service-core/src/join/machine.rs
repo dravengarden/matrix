@@ -746,6 +746,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         Ok(())
     }
     fn line_closed(&self) -> Result<(), Error> {
+        // Each route owns its runtime. Placed closes only this line's routes.
+        let reports = std::mem::take(&mut self.service.runtime.lock().unwrap().background);
+        for id in reports.into_keys() {
+            self.service.changed(&id);
+        }
         if self.service.db.needs_review() {
             return Ok(());
         }
@@ -842,7 +847,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         self.service
             .db
             .write_with(|tx| super::answers::inventory(tx, &self.service.scope, w))
-            .map_err(storage)
+            .map_err(storage)?;
+        if !w.pending_permissions.is_empty() {
+            self.service.notify_watchers(&w.session_id);
+        }
+        Ok(())
     }
     fn authority(&self) -> Arc<ac::Authority<Journal, R::Time>> {
         self.authority.clone()

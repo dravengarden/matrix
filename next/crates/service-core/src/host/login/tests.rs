@@ -2073,3 +2073,12 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn sidebar_disconnect_clears_reports_and_announces_each_row_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (route, db) = fixture(dir.path())?;
+    Joined::install_events(&db)?;
+    route.service.check_sidebar_disconnect(route.journal());
+    Ok(())
+}

@@ -1234,3 +1234,58 @@ fn sidebar_open_watches_match_the_sender_only() -> Result<()> {
     assert!(read("n-2")?.get("watching").is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn sidebar_sender_sees_watched_resolution_and_end() -> Result<()> {
+    let (_dir, s) = fixture(3)?;
+    s.db.write_with(|tx| {
+        tx.execute_batch("INSERT INTO agent_watches(call,caller,child,prompt,created_ms) VALUES
+        ('a','n-1','n-0','p',40),('b','n-1','n-2','q',35);
+        INSERT INTO service_cursor VALUES('n-0',0,'t');
+        INSERT INTO service_begin VALUES('t','n-0','z',0);
+        INSERT INTO service_ops VALUES('n-0','command:p',x'00',NULL),('n-2','command:q',x'00',NULL);")?;
+        let mut frame:Value=serde_json::from_str(&raw("z",1))?;
+        frame["frame"]["event"]=json!({"event":"permission_resolved","request_id":"42","option_id":"yes"});
+        event(tx,1,frame.to_string())
+    })?;
+    let mut notices = s.notices.subscribe();
+    s.follow("n-0", "z", 50).await?;
+    let mut told = || {
+        std::iter::from_fn(|| notices.try_recv().ok())
+            .map(|n| n.0)
+            .collect::<Vec<_>>()
+    };
+    let resolution = told();
+    s.db.write_with(|tx| {
+        tx.execute(
+            "INSERT INTO service_dropped VALUES('n-0','command:p','drop')",
+            [],
+        )?;
+        Ok(())
+    })?;
+    s.settle_watches(100)?;
+    let end = told();
+    for rows in [&resolution, &end] {
+        assert!(
+            rows.contains(&"n-1".to_string()) && rows.contains(&"n-0".to_string()),
+            "resolution={resolution:?}, end={end:?}"
+        );
+    }
+    Ok(())
+}
+
+impl Joined {
+    pub(crate) fn check_sidebar_disconnect(&self, journal: impl machine_link::Ledger) {
+        self.runtime
+            .lock()
+            .unwrap()
+            .background
+            .insert("n-test".into(), ("epoch".into(), 2));
+        let mut notices = self.notices.subscribe();
+        journal.line_closed().unwrap();
+        assert!(self.runtime.lock().unwrap().background.is_empty());
+        assert_eq!(notices.try_recv().unwrap().0, "n-test");
+        journal.line_closed().unwrap();
+        assert!(notices.try_recv().is_err());
+    }
+}

@@ -527,3 +527,49 @@ async fn queued_end(restart: bool, next_session: &str) -> Result<()> {
     );
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn sidebar_line_closed_forgets_background() -> Result<()> {
+    let pressure = true;
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path(), (!pressure).then_some(100), 1)?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    let prompt = workers::ready(&mut ws, &start, "w").await?;
+    let id = &prompt["command_id"];
+    event(
+        &mut ws,
+        2,
+        json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
+    )
+    .await?;
+    event(
+        &mut ws,
+        3,
+        json!({"event":"turn_started","command_id":id,"turn_id":id}),
+    )
+    .await?;
+
+    event(&mut ws,4,json!({"event":"update","update":{"sessionUpdate":"cowboy_background_tasks","count":1,"workerPins":0}})).await?;
+    let ask = json!({"tag":"history","session":"n-a"});
+    for expected in [json!(1), Value::Null] {
+        timeout(Duration::from_secs(3), async {
+            loop {
+                if api_reading(&host, &ask, "sidebar").await?["summary"]["background"] == expected {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .context(format!("expected background {expected}"))??;
+        if expected == json!(1) {
+            ws.close(None).await?;
+        }
+    }
+    host.stop().await
+}
