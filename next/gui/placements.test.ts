@@ -349,7 +349,7 @@ test("an account whose Machine holds no project serves the projects of its hands
     side: () => "new",
     old: async () => new Response(),
     call: async (path, init) => {
-      if (init?.body !== undefined) sent.push([path, JSON.parse(String(init.body))]);
+      if (typeof init?.body === "string") sent.push([path, JSON.parse(init.body)]);
       return Response.json(raw);
     },
   });
