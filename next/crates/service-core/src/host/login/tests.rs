@@ -259,6 +259,7 @@ fn lost_line_queries_once_per_reconnect_and_requires_bound_evidence() -> Result<
     plugins[0].contract_fingerprint.push('0');
     assert!(!login.image_ready(machine, &launch, &plugins));
     login.live.lock().unwrap().installed = true;
+    login.installed.store(true, Ordering::Release);
     let view = op(
         &route,
         json!({"tag":"begin_login","operation":"second"}),

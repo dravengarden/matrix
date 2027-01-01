@@ -202,6 +202,24 @@ impl Timings {
         }
     }
 
+    /// A call of the ledger that waited or held it longer than it may.
+    pub fn ledger(&self, place: &str, writes: bool, waited: Duration, held: Duration) {
+        let mut attributes = Map::new();
+        attributes.insert("code.location".into(), json!(place));
+        attributes.insert("writes".into(), json!(writes));
+        attributes.insert("db_wait_ms".into(), ms(waited));
+        attributes.insert("db_ms".into(), ms(held));
+        self.out.put(Row {
+            service: "matrix-next",
+            event: "ledger.over_limit",
+            at_ms: now_ms(),
+            trace: None,
+            span: None,
+            bad: true,
+            attributes,
+        });
+    }
+
     /// Take over a report of a signed-in page.
     pub fn report(&self, body: &[u8]) -> StatusCode {
         page::take(&self.out, body)

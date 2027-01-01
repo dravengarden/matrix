@@ -32,7 +32,9 @@ mod page;
 mod proof;
 mod push;
 mod storage;
+mod strain;
 pub(crate) use storage::{ROUTES_SCHEMA, UPGRADE_SCHEMA, login::Binding};
+pub use strain::runtime;
 mod transfers;
 mod trust;
 mod updates;
@@ -191,6 +193,7 @@ async fn application(
         .timings
         .clone()
         .map(|socket| timings::Timings::start(socket, ledger::spent));
+    strain::tell(&db, timings.clone());
     let traces = timings.clone().map(crate::join::traces::Traces::new);
     let (service, peers, account) = storage::connect(
         (push.clone(), enter),
@@ -259,7 +262,8 @@ async fn application(
         let mut body = serde_json::json!({
             "blocked": blocked,
             "machine_away_since_ms": peers.away(),
-            "last_backup_ms": backup.ok().flatten()
+            "last_backup_ms": backup.ok().flatten(),
+            "ledger": strain::report(&db)
         });
         if room.low() {
             body["storage_low"] = true.into();

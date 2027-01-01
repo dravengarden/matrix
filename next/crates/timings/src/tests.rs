@@ -380,3 +380,21 @@ async fn runtime_rows_join_by_trace_and_exclude_free_text() {
     assert_eq!(field(r, "matrix.session.id"), "n-example");
     assert!(!r.to_string().contains("private"));
 }
+
+#[tokio::test]
+async fn a_ledger_call_over_its_limit_is_an_event_with_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("otlp.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let timings = Timings::start(socket, clock);
+    timings.ledger(
+        "join/purge.rs:7",
+        true,
+        Duration::from_millis(3),
+        Duration::from_millis(140),
+    );
+    let logs = collected(&listener).await;
+    assert_eq!(logs[0]["eventName"], "ledger.over_limit");
+    assert_eq!(field(&logs[0], "code.location"), "join/purge.rs:7");
+    assert!((number(&logs[0], "db_ms") - 140.0).abs() < 1.0);
+}
