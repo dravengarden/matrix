@@ -755,6 +755,21 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .map_err(storage)?;
         self.service.steer_offline().map_err(storage)
     }
+    fn background(&self, binding: &Session, worker: &str, count: Option<u32>) {
+        let id = &binding.launch.session_id;
+        let mut rt = self.service.runtime.lock().unwrap();
+        let next = count.filter(|&n| n > 0).map(|n| (worker.to_owned(), n));
+        if rt.background.get(id) == next.as_ref() {
+            return;
+        }
+        if let Some(value) = next {
+            rt.background.insert(id.clone(), value);
+        } else {
+            rt.background.remove(id);
+        }
+        drop(rt);
+        self.service.changed(id);
+    }
     fn worker_activity(&self, v: &View, working: bool) -> Result<(), Error> {
         let s = &v.binding.launch.session_id;
         let mut rt = self.service.runtime.lock().unwrap();

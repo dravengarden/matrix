@@ -163,11 +163,29 @@ async fn sleep_worker(pressure: bool, terminal: bool) -> Result<()> {
             .is_err(),
             "background task interrupted"
         );
+        let ask = json!({"tag":"history","session":"n-a"});
+        assert_eq!(
+            api_reading(&host, &ask, "sidebar").await?["summary"]["background"],
+            1
+        );
+        assert!(
+            history(&host, "n-a").await?["summary"]
+                .get("background")
+                .is_none()
+        );
         seq += 1;
         event(&mut ws,seq,json!({"event":"update","update":{"sessionUpdate":"cowboy_background_tasks","count":0,"workerPins":0}})).await?;
     }
     let sleep = workers::next(&mut ws, "hibernate_session").await?;
     assert_eq!(sleep["expected_worker_epoch"], "w");
+    if pressure {
+        let ask = json!({"tag":"history","session":"n-a"});
+        assert!(
+            api_reading(&host, &ask, "sidebar").await?["summary"]
+                .get("background")
+                .is_none()
+        );
+    }
     let db = rusqlite::Connection::open_with_flags(
         root.path().join("ledger/ledger.sqlite"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,

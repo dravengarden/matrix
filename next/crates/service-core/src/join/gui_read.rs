@@ -1213,3 +1213,24 @@ async fn a_widget_is_sent_at_its_first_and_latest_position() -> Result<()> {
     assert_eq!(full, [1, 200]);
     Ok(())
 }
+
+#[test]
+fn sidebar_open_watches_match_the_sender_only() -> Result<()> {
+    let (_dir, s) = fixture(3)?;
+    s.db.write_with(|tx| {
+        tx.execute_batch(
+            "INSERT INTO agent_watches(call,caller,child,prompt,created_ms) VALUES
+        ('a','n-0','n-1','p',40),('b','n-0','n-1','q',35),('c','n-1','n-0','p',10);
+        INSERT INTO agent_watches(call,caller,child,prompt,created_ms,state,notice)
+        VALUES('d','n-0','n-1','z',1,'ended','dropped');",
+        )?;
+        Ok(())
+    })?;
+    let read = |id: &str| -> Result<Value> {
+        Ok(serde_json::to_value(s.summary(id, &s.registration(id)?)?)?)
+    };
+    assert_eq!(read("n-0")?["watching"], json!({"count":2,"oldest":35}));
+    assert_eq!(read("n-1")?["watching"]["count"], 1);
+    assert!(read("n-2")?.get("watching").is_none());
+    Ok(())
+}

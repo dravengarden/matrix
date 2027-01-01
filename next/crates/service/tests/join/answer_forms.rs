@@ -230,3 +230,24 @@ async fn real_approval_options_arrive_unchanged() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn sidebar_tells_questions_from_approvals() -> Result<()> {
+    for (tool, question) in [
+        (form(single())["tool_call"].clone(), true),
+        (
+            json!({"title":"Choose","rawInput":{"question":"Which?","options":[]}}),
+            true,
+        ),
+        (json!({"title":"Approve"}), false),
+    ] {
+        let mut request = form(single());
+        request["tool_call"] = tool;
+        let (lab, _link, _peer) = asked(request).await?;
+        let row = &history(&lab.service).await?["summary"];
+        assert_eq!(row["questions"], u64::from(question));
+        assert_eq!(row["approvals"], u64::from(!question));
+    }
+    Ok(())
+}
