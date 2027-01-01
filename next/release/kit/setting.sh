@@ -15,7 +15,14 @@ if [[ $NAME = back-* && ${3:-} = --busy ]]; then
   python3 -IB -c 'import json,sys
 a,b=[json.load(open(name)) for name in sys.argv[1:]]
 sys.exit(dict(a,page=b["page"])!=b)' "$E/service.json" "$E/service.set-$NAME.json" || no "expected page-only return"
-  mode=return-page
+  mode=return
+elif [[ $NAME = off-* && ${3:-} = --busy ]]; then
+  python3 -IB -c 'import json,sys
+a,b=[json.load(open(name)) for name in sys.argv[1:]]
+def canonical(v): return json.dumps(v, sort_keys=True, allow_nan=False)
+sys.exit(not (b.keys() < a.keys() and canonical(b)==canonical({k:a[k] for k in b})))' \
+    "$E/service.json" "$E/service.set-$NAME.json" || no "off may only remove settings"
+  mode=return
 fi
 preflight "$(basename "$(readlink "$H/current")")" "$E/service.set-$NAME.json" "" "$mode"
 health || no "the service is not healthy"
