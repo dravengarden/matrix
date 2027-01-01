@@ -139,6 +139,9 @@ pub trait Ledger: Send {
         false
     }
     fn windows(&self, _binding: &Session, _id: &str, _report: &str) {}
+    fn independent_subscription(&self, _account: &machine_wire::ProviderAccountId) -> bool {
+        false
+    }
     /// The vault of the service holds the credential of this account.
     fn one_sign_in(&self, _provider: &str, _account: &machine_wire::ProviderAccountId) -> bool {
         false

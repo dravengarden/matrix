@@ -688,6 +688,21 @@ impl Config {
                 );
             }
             account.validate(&cfg)?;
+            if account.fresh() {
+                ensure!(
+                    cfg.offers().session_login
+                        && cfg
+                            .execution
+                            .as_ref()
+                            .is_some_and(|t| t.worker_service.is_none())
+                        && !scope.is_empty()
+                        && cfg
+                            .machine_browsers
+                            .get(scope)
+                            .is_some_and(|machine| machine == &account.place.machine),
+                    "fresh subscription requires a named account and its own service Machine with a browser"
+                );
+            }
             ensure!(
                 names.insert(account.uuid()) || account.another_place(scope),
                 "repeated named account"

@@ -70,6 +70,15 @@ impl Ledger for Placed {
             })
         })
     }
+    fn independent_subscription(&self, account: &machine_wire::ProviderAccountId) -> bool {
+        self.routes.values().any(|route| {
+            route.machine == self.machine
+                && route
+                    .account
+                    .as_ref()
+                    .is_some_and(|a| a.fresh() && a.browser_id() == account)
+        })
+    }
     fn one_sign_in(&self, provider: &str, account: &machine_wire::ProviderAccountId) -> bool {
         self.routes
             .values()

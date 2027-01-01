@@ -57,6 +57,8 @@ const HEARTBEAT: Duration = Duration::from_secs(25);
 const CLOSE: Duration = Duration::from_secs(2);
 
 struct Place {
+    scope: String,
+    subscription: bool,
     machine: String,
     account: ProviderAccountId,
     /// The sites of the vendor with a Machine floor stay closed there.
@@ -84,7 +86,14 @@ pub(super) fn routes(
         .browser_accounts()
         .filter(|(_, _, account)| !account.is_default())
         .map(|(scope, machine, account)| {
+            let configured = if scope == cfg.scope {
+                cfg.account.as_ref()
+            } else {
+                cfg.accounts.get(scope)
+            };
             let place = Place {
+                scope: scope.into(),
+                subscription: configured.is_some_and(|a| a.fresh()),
                 machine: machine.to_owned(),
                 account: account.clone(),
                 guarded: !cfg.floors.get(machine).is_some_and(|f| f.anthropic),
@@ -175,6 +184,10 @@ impl Door {
     }
 
     fn variant(&self, place: &Place) -> Result<Option<PolicyVariant>, Refused> {
+        if place.subscription {
+            self.machines.link(&place.machine).floor_reader()(machine_link::Vendor::Anthropic)
+                .map_err(|_| "browser_host_requirements")?;
+        }
         let capability = self.machines.browser_ready(&place.machine)?;
         match (place.guarded, capability.guarded_policy) {
             (false, _) => Ok(None),
@@ -247,7 +260,7 @@ impl Door {
         json!({"machine_id":seen.as_ref().map(|_| &place.machine),
             "state":seen.as_ref().map(|s| present(s, shown)),
             "placements":placements,"admission":admission,"choose_machine":false,
-            "capable_machines":capable,"pinned":false,"pinned_machine":null,
+            "capable_machines":capable,"pinned":place.subscription,"pinned_machine":place.subscription.then_some(&place.machine),
             "guarded_machines":if place.guarded {vec![&place.machine]} else {vec![]},
             "share":null,"browser_identity":"own","restricted_placements":[],
             "navigate_identity_fenced":true})
@@ -285,13 +298,10 @@ impl Door {
 
     fn remember(&self, place: &Place) -> Result<(), Refused> {
         let account = place.account.as_str();
-        let (scope, _) = (self.places.iter())
-            .find(|(_, p)| p.account == place.account)
-            .ok_or("account_unavailable")?;
         self.kept.add(Profile {
             machine_id: place.machine.clone(),
             account_id: account.to_owned(),
-            scope: scope.clone(),
+            scope: place.scope.clone(),
         })
     }
 
@@ -506,6 +516,17 @@ impl Door {
                 Ok(self.result(place, account, &event))
             }
             "reset" => {
+                let _reset = if place.subscription {
+                    Some(
+                        self.machines
+                            .browser_login(&place.machine, &place.account)
+                            .ok_or("account_unavailable")?
+                            .resetting()
+                            .map_err(|_| "browser_busy")?,
+                    )
+                } else {
+                    None
+                };
                 let q: Emptied = body(text)?;
                 here(&q.machine_id)?;
                 own(q.expected_browser.as_ref())?;

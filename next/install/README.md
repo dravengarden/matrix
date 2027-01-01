@@ -17,8 +17,9 @@ operator secrets. Test it with `import ./next/install/guest.nix { inherit pkgs i
 Here `installation` is the assembled output. The guest uses synthetic data.
 
 `claudeOpen = true` needs a `package` built the same way. It is a separate,
-reviewed release and never an ordinary one. It stays closed until the recorded
-handover is finished and the operator admits the account. Rehearse it with
+reviewed release and never an ordinary one. A moved account stays closed until
+its recorded handover is finished and the operator admits the account. For a
+new subscription see "Independent subscriptions" below. Rehearse it with
 `next/tests/claude/whole/run.sh` first. The Claude package itself is made from
 `next/plugins/claude-code/source.py`, which removes the automatic repeats.
 
@@ -804,3 +805,60 @@ metadata within the disposable overlay. Paths outside the checkout remain
 inaccessible, including external Git directories named by linked worktrees.
 All writes, including new repositories and build output, disappear on exit. Receipts and diagnostics live in the reader
 process. A restart invalidates old requests and never replays them.
+
+## Independent subscriptions
+
+For a new Claude Code subscription the owner must first verify that the old
+service does not use it. Independent services cannot compare their accounts.
+Use the handover procedure for an existing account. Never copy a browser
+profile, home, service identity or credential from the old service.
+
+Use the reviewed open package above. Enroll the new service's own Machine
+with its own user, state directory and enforced browser profiles. The signed
+browser and provider run there together. Use the same worker for the
+Anthropic floor and the execution route. Leave `execution.worker_service`
+unset. A worker enrolled by a different service cannot serve this mode.
+
+Enable `settings_providers`, `settings_login` and `session_login`. Give each
+subscription a distinct scope under `accounts`, a new named
+`provider_account_id`, and a `machine_browsers` entry for its own worker.
+Use the signed Claude package placement and its unchanged host policy with
+one place. Set `fresh_subscription` to true and `admitted` to false.
+Omit `one_sign_in`, `service_signer` and `claude_handover`.
+
+For each new scope the local operator sends one JSON request on the private
+`account-<scope>.sock` (the primary scope uses `account.sock`). Replace both
+placeholders with the configured account ID and Machine ID.
+
+```json
+{"tag":"open","number":1,"approval":"fresh:<provider_account_id>:<machine>"}
+```
+
+The owner starts sign-in from that account in Accounts and completes the
+official flow in its Machine browser. Check the receipt for that scope before
+setting `approved_generation` to its exact generation and `admitted` to true
+in the private configuration. Close admission and remove `approved_generation`
+before another login. A second scope cannot claim the
+same verified identity in this service. Check an uncertain operation by its
+original request ID. Do not retry automatically. Sign out only after all
+work has ended. Resetting a browser alone does not sign out the CLI.
+
+To withdraw access, close admission, end the work and confirm sign-out before
+removing the browser as described above. Keep the ledger. Do not convert
+a scope between independent and imported ownership or reuse it for another
+subscription. An older release cannot parse the new field.
+
+For a combined Machine use `NEXT_BROWSER=1` with the worker's floor, a new
+private home (mode 0700), and the service state path from the browser section.
+Generate the CLI file policy with the same user as the browser profiles.
+
+```sh
+python3 next/install/subscription-policy.py matrix-browser > "$profiles/matrix-next-claude-cli"
+apparmor_parser --skip-kernel-load --skip-cache "$profiles/matrix-next-claude-cli"
+```
+
+Verify attachment to the actual packaged CLI in an isolated host test before
+deployment. Require enforce mode and test denied reads of a dummy old home
+and a dummy browser snapshot. This file policy separates the CLI from the old
+home and browser files. Both native subscriptions still run under one OS
+user. The account checks do not sandbox arbitrary code running as that user.

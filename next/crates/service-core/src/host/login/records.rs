@@ -75,6 +75,7 @@ impl Row {
     }
 }
 struct Proof {
+    subscription: bool,
     id: String,
     generation: u64,
     hash: String,
@@ -118,6 +119,17 @@ impl Records {
             else {
                 return Ok(());
             };
+            // Serialize identity assignment with the receipt and authority update.
+            if p.subscription {
+                let conflict: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM native_logins WHERE state='completed'
+                     AND json_extract(binding,'$.provider')='claude-code'
+                     AND ((scope=?1 AND identity_hash<>?2) OR (scope<>?1 AND identity_hash=?2)))",
+                    params![scope, p.hash],
+                    |r| r.get(0),
+                )?;
+                ensure!(!conflict, "subscription identity conflict");
+            }
             let changed = tx.execute(
                 "UPDATE native_logins SET state='completed', identity_hash=?
                  WHERE scope=? AND request=? AND generation=? AND state IN ('sending','sent')",
@@ -131,6 +143,7 @@ impl Records {
     }
     pub fn complete(&self, authority: &Authority, row: &Row, hash: String) -> Result<()> {
         *self.proof.lock().unwrap() = Some(Proof {
+            subscription: protected::admits(&row.binding.provider),
             id: row.key.clone(),
             generation: row.generation,
             hash,

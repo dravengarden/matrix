@@ -244,6 +244,19 @@ impl Machines {
             })
     }
 
+    pub(super) fn browser_login(
+        &self,
+        machine: &str,
+        account: &machine_wire::ProviderAccountId,
+    ) -> Option<&super::storage::login::Login> {
+        self.peers
+            .get(machine)?
+            .routes
+            .iter()
+            .find(|r| r.subscription_id() == Some(account))?
+            .login()
+    }
+
     pub(super) fn login(
         &self,
         route: &Route,
@@ -255,19 +268,55 @@ impl Machines {
         let active = state
             .active
             .filter(|_| state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review());
-        // Do not reserve a Google login while its connection lacks evidence.
-        // Link checks again at the write itself. Status remains available.
+        // Check before reserving a generation and again at the write.
         use crate::account_client::generated::AccountCommand;
         let login = route.login().context("login unavailable")?;
-        let needs_floor = login.google()
-            && matches!(
+        let subscription = route.subscription_id();
+        if let Some(account) = subscription {
+            if matches!(
                 cmd,
                 AccountCommand::BeginLogin(_) | AccountCommand::SubmitLoginCode(_)
-            );
+            ) {
+                ensure!(
+                    self.browser_ready(&route.machine).is_ok(),
+                    "browser unavailable"
+                );
+            }
+            if matches!(cmd, AccountCommand::SubmitLoginCode(_)) {
+                ensure!(
+                    self.browser_seen(&route.machine, account.as_str())
+                        .is_some_and(|event| event.state.running()),
+                    "account browser closed"
+                );
+            }
+        }
+        let vendor = if subscription.is_some() {
+            Some(machine_link::Vendor::Anthropic)
+        } else {
+            login.google().then_some(machine_link::Vendor::Google)
+        };
         let online = active.is_some()
-            && (!needs_floor || peer.link.floor_reader()(machine_link::Vendor::Google).is_ok());
+            && (!matches!(
+                cmd,
+                AccountCommand::BeginLogin(_)
+                    | AccountCommand::SubmitLoginCode(_)
+                    | AccountCommand::Logout(_)
+            ) || vendor.is_none_or(|v| peer.link.floor_reader()(v).is_ok()));
         login.operate(route, cmd, who, online, &|c| {
-            active.is_some_and(|id| peer.link.login(id, c).is_ok())
+            active.is_some_and(|id| {
+                if let Some(a) = subscription
+                    && matches!(
+                        c,
+                        machine_wire::MachineCommand::BeginNativeLogin { .. }
+                            | machine_wire::MachineCommand::SubmitLoginCode { .. }
+                            | machine_wire::MachineCommand::NativeLogout { .. }
+                    )
+                {
+                    peer.link.subscription_login(id, a, c).is_ok()
+                } else {
+                    peer.link.login(id, c).is_ok()
+                }
+            })
         })
     }
     /// Send the current credential of an account to each Machine that is there
