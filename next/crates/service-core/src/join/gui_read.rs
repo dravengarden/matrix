@@ -973,15 +973,19 @@ async fn a_list_tells_which_changes_it_cannot_miss() -> Result<()> {
         let list = ask(crate::PATH, r#"{"tag":"list"}"#, known).await?;
         Ok(list.headers()["matrix-began"].to_str()?.parse()?)
     };
-    let before = began("began").await?;
-    let reply = ask("/v1/watch", "{}", "began").await?;
-    let mut watch = reply.into_body().into_data_stream();
-    let greeting: Value = serde_json::from_slice(&watch.next().await.unwrap()?)?;
-    let greeting = greeting["order"].as_u64().context("no order")?;
-    assert!(before < greeting && greeting < began("began").await?);
-    // A notice that comes later does not move the place of the greeting.
+    let greeting = async || -> Result<u64> {
+        let reply = ask("/v1/watch", "{}", "began").await?;
+        let mut watch = reply.into_body().into_data_stream();
+        let line: Value = serde_json::from_slice(&watch.next().await.unwrap()?)?;
+        line["order"].as_u64().context("no order")
+    };
+    // Both were asked for at once, and nothing changed between them.
+    let list = began("began").await?;
+    assert!(list > greeting().await?);
+    // This change is in neither.
     service.changed("n-0");
-    assert!(greeting < began("began").await?);
+    assert!(list < greeting().await?);
+    assert!(began("began").await? > greeting().await?);
     // An older page meets neither.
     let old = ask(crate::PATH, r#"{"tag":"list"}"#, "order").await?;
     assert!(!old.headers().contains_key("matrix-began"));

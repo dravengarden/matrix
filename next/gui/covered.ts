@@ -1,8 +1,8 @@
-// The service counts its notices. The greeting of the watch names the place
-// from which the page misses none of them, and a list or the folders name the
-// place at which the service began to read them. What was begun behind the
-// greeting needs no second reading. An older service names nothing, and then
-// nothing counts as covered.
+// The service counts its notices. The greeting of the watch names the last one
+// that the page does not get, and a list or the folders name the place at which
+// the service began to read them. What was begun behind that notice needs no
+// second reading. An older service names nothing, and then nothing counts as
+// covered.
 const at = (reply: Response): number => Number(reply.headers.get("matrix-began") ?? NaN);
 
 export class Covered {
