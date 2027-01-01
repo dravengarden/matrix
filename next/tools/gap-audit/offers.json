@@ -39,6 +39,7 @@
  "draft_order": true,
  "move_draft": true,
  "delivery_policy": true,
+ "supervisor": true,
  "queue_control": true,
  "send_first": true,
  "queue_lease": true,

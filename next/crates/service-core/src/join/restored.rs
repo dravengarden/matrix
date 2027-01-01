@@ -250,6 +250,8 @@ const QUIET: &[(&str, &[&str])] = &[
             "service_handoffs",
             "service_projects",
             "service_session_tools",
+            "service_supervised",
+            "service_supervised_told",
             "service_sessions",
             "service_tree_names",
             "service_worktrees",

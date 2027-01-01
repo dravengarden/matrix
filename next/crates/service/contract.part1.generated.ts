@@ -671,6 +671,34 @@ export function decodeAutomationResult(raw: unknown): T_AutomationResult | Refus
   return { ...(v_proposed_plan === undefined ? {} : { proposed_plan: v_proposed_plan }), ...(v_proposed_digest === undefined ? {} : { proposed_digest: v_proposed_digest }), rows: v_rows, runs: v_runs, ...(v_plan === undefined ? {} : { plan: v_plan }), ...(v_token === undefined ? {} : { token: v_token }), ...(v_digest === undefined ? {} : { digest: v_digest }), fresh: v_fresh };
 }
 
+export type T_BlockedAccount = { readonly account: T_Id; readonly group?: T_Id };
+
+export function decodeBlockedAccount(raw: unknown): T_BlockedAccount | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["account", "group"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "account")) return new Refusal("account", "required");
+  const v_account = decodeId(raw["account"]);
+  if (v_account instanceof Refusal) return v_account.at("account");
+  const v_group = Object.hasOwn(raw, "group") ? decodeId(raw["group"]) : undefined;
+  if (v_group instanceof Refusal) return v_group.at("group");
+  return { account: v_account, ...(v_group === undefined ? {} : { group: v_group }) };
+}
+
+export type T_BlockedAccounts = readonly T_BlockedAccount[];
+
+export function decodeBlockedAccounts(raw: unknown): T_BlockedAccounts | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 1024) return new Refusal("", "length <= 1024", raw.length);
+  const values = new Array<T_BlockedAccount>();
+  for (const item of raw) {
+    const value = decodeBlockedAccount(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
 export type T_Broken = "interrupted" | "failed_start";
 
 export function decodeBroken(raw: unknown): T_Broken | Refusal {
@@ -750,33 +778,4 @@ export type T_CallDomain = "calls";
 
 export function decodeCallDomain(raw: unknown): T_CallDomain | Refusal {
   return raw === "calls" ? raw : refusal;
-}
-
-export type T_CallGet = { readonly call: T_Id };
-
-export function decodeCallGet(raw: unknown): T_CallGet | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["call"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
-  const v_call = decodeId(raw["call"]);
-  if (v_call instanceof Refusal) return v_call.at("call");
-  return { call: v_call };
-}
-
-export type T_CallList = { readonly after?: T_Count };
-
-export function decodeCallList(raw: unknown): T_CallList | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["after"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  const v_after = Object.hasOwn(raw, "after") ? decodeCount(raw["after"]) : undefined;
-  if (v_after instanceof Refusal) return v_after.at("after");
-  return { ...(v_after === undefined ? {} : { after: v_after }) };
-}
-
-export type T_CallNotice = "none" | "owed" | "queued" | "dropped";
-
-export function decodeCallNotice(raw: unknown): T_CallNotice | Refusal {
-  return raw === "none" || raw === "owed" || raw === "queued" || raw === "dropped" ? raw : new Refusal("", "none | owed | queued | dropped", raw);
 }

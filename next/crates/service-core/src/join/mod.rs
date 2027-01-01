@@ -110,6 +110,7 @@ mod reads;
 mod search;
 mod steer;
 mod summary;
+mod supervisor;
 mod transfer;
 pub(crate) mod uploads;
 mod view;

@@ -1064,6 +1064,59 @@ impl<'de> serde::Deserialize<'de> for AutomationRun {
 
 pub type AutomationRuns = Vec<AutomationRun>;
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BlockedAccount {
+    pub account: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<Id>,
+}
+impl<'de> serde::Deserialize<'de> for BlockedAccount {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            account: Id,
+            #[serde(default, deserialize_with = "present")]
+            group: Option<Id>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.account.len() > 128
+            || !wire.account.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.account.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "BlockedAccount.account: expected Id token up to 128, got {:?}",
+                wire.account
+            )));
+        }
+        for value in wire.group.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "BlockedAccount.group: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            account: wire.account,
+            group: wire.group,
+        })
+    }
+}
+
+pub type BlockedAccounts = Vec<BlockedAccount>;
+
 pub type Body = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -13863,6 +13916,249 @@ impl<'de> serde::Deserialize<'de> for Summary {
             start: wire.start,
             issue: wire.issue,
             worker: wire.worker,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SupervisorAsk {
+    pub session: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<CallFlag>,
+}
+impl<'de> serde::Deserialize<'de> for SupervisorAsk {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            #[serde(default, deserialize_with = "present")]
+            enabled: Option<CallFlag>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SupervisorAsk.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            enabled: wire.enabled,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SupervisorChild {
+    pub session: Id,
+    pub title: Detail,
+    pub prompt: Id,
+    pub since: Count,
+    pub hold: SupervisorHold,
+}
+impl<'de> serde::Deserialize<'de> for SupervisorChild {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            title: Detail,
+            prompt: Id,
+            since: Count,
+            hold: SupervisorHold,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SupervisorChild.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.title.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "SupervisorChild.title: expected length <= 512, got {:?}",
+                wire.title.chars().count()
+            )));
+        }
+        if wire.prompt.len() > 128
+            || !wire.prompt.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.prompt.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SupervisorChild.prompt: expected Id token up to 128, got {:?}",
+                wire.prompt
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.since) {
+            return Err(serde::de::Error::custom(format!(
+                "SupervisorChild.since: expected 0..=9007199254740991, got {:?}",
+                wire.since
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            title: wire.title,
+            prompt: wire.prompt,
+            since: wire.since,
+            hold: wire.hold,
+        })
+    }
+}
+
+pub type SupervisorChildren = Vec<SupervisorChild>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SupervisorHold {
+    pub account: Id,
+    pub provider: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<Id>,
+    pub reason: Detail,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset: Option<Count>,
+}
+impl<'de> serde::Deserialize<'de> for SupervisorHold {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            account: Id,
+            provider: Id,
+            #[serde(default, deserialize_with = "present")]
+            group: Option<Id>,
+            reason: Detail,
+            #[serde(default, deserialize_with = "present")]
+            reset: Option<Count>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.account.len() > 128
+            || !wire.account.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.account.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SupervisorHold.account: expected Id token up to 128, got {:?}",
+                wire.account
+            )));
+        }
+        if wire.provider.len() > 128
+            || !wire.provider.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.provider.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SupervisorHold.provider: expected Id token up to 128, got {:?}",
+                wire.provider
+            )));
+        }
+        for value in wire.group.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "SupervisorHold.group: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        if wire.reason.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "SupervisorHold.reason: expected length <= 512, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        for value in wire.reset.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "SupervisorHold.reset: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            account: wire.account,
+            provider: wire.provider,
+            group: wire.group,
+            reason: wire.reason,
+            reset: wire.reset,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SupervisorView {
+    pub global: CallFlag,
+    pub enabled: CallFlag,
+    pub eligible: CallFlag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold: Option<SupervisorHold>,
+    pub children: SupervisorChildren,
+    pub blocked: BlockedAccounts,
+}
+impl<'de> serde::Deserialize<'de> for SupervisorView {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            global: CallFlag,
+            enabled: CallFlag,
+            eligible: CallFlag,
+            #[serde(default, deserialize_with = "present")]
+            hold: Option<SupervisorHold>,
+            children: SupervisorChildren,
+            blocked: BlockedAccounts,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.children.len() > 256 {
+            return Err(serde::de::Error::custom(format!(
+                "SupervisorView.children: expected length <= 256, got {:?}",
+                wire.children.len()
+            )));
+        }
+        if wire.blocked.len() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "SupervisorView.blocked: expected length <= 1024, got {:?}",
+                wire.blocked.len()
+            )));
+        }
+        Ok(Self {
+            global: wire.global,
+            enabled: wire.enabled,
+            eligible: wire.eligible,
+            hold: wire.hold,
+            children: wire.children,
+            blocked: wire.blocked,
         })
     }
 }

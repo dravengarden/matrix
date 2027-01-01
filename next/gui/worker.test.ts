@@ -94,6 +94,14 @@ test("one notice per session, without message text, and a count of what waits", 
   await push("n-one", "finished");
   expect(seen()).toEqual({ titles: ["Your answer is needed", "Turn finished"], badge: 1 });
 });
+test("a used-up limit does not take the place of a question", async () => {
+  const { push, click, seen, went } = device();
+  await push("n-one", "question");
+  await push("n-one", "limit");
+  expect(seen()).toEqual({ titles: ["Your answer is needed", "Session waiting on provider quota"], badge: 1 });
+  await click(1);
+  expect(went).toEqual(["navigate https://fixture.invalid/?session=n-one", "focus"]);
+});
 test("a press opens its session, also when the open page cannot be moved", async () => {
   for (const refuses of [false, true]) {
     const { push, click, went } = device(refuses);

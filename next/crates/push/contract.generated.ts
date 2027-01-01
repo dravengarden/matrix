@@ -177,10 +177,10 @@ export function decodeKeys(raw: unknown): T_Keys | Refusal {
   return { auth: v_auth, p256dh: v_p256dh };
 }
 
-export type T_Kind = "approval" | "question" | "finished" | "failed";
+export type T_Kind = "approval" | "question" | "finished" | "failed" | "limit";
 
 export function decodeKind(raw: unknown): T_Kind | Refusal {
-  return raw === "approval" || raw === "question" || raw === "finished" || raw === "failed" ? raw : new Refusal("", "approval | question | finished | failed", raw);
+  return raw === "approval" || raw === "question" || raw === "finished" || raw === "failed" || raw === "limit" ? raw : new Refusal("", "approval | question | finished | failed | limit", raw);
 }
 
 export type T_Notice = { readonly session: T_Id; readonly kind: T_Kind };

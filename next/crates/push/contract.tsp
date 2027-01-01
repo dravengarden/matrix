@@ -18,7 +18,7 @@ union Request { Subscribe, Remove, Choose, ReadChoices }
 alias StoredTag = "stored";
 model Stored { tag: StoredTag; operation: Id; }
 model ServerKey { public_key: Key; }
-enum Kind { approval, question, finished, failed }
+enum Kind { approval, question, finished, failed, limit }
 model Notice { session: Id; kind: Kind; }
 model Replies { stored: Stored; chosen: Chosen; key: ServerKey; }
 model Contract { command: Request; state: Replies; effects: Notice; }

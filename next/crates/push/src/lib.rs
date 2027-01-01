@@ -187,7 +187,7 @@ impl Push {
         let event = Sha256::digest(serde_json::to_vec(&(session, attempt, request))?);
         if tx.execute("INSERT OR IGNORE INTO push_seen VALUES(?)", [&event[..]])? == 1 && !muted {
             let choice = match kind {
-                Kind::Approval | Kind::Question => "input",
+                Kind::Approval | Kind::Question | Kind::Limit => "input",
                 Kind::Failed => "error",
                 Kind::Finished => "completed",
             };

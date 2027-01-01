@@ -829,6 +829,9 @@ fn choices(
     if cfg.delivery_policy {
         list["delivery_policy"] = json!(true);
     }
+    if cfg.supervisor {
+        list["supervisor"] = json!(true);
+    }
     if cfg.settings_automations && cfg.access_modes {
         list["settings_automations"] = json!(true);
     }

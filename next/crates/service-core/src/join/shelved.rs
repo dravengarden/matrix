@@ -358,6 +358,7 @@ mod tests {
         (Reads, "/v1/children/read", "join/observations.rs"),
         (Else, "/v1/context", "host/machine/memory.rs"),
         (Adds, "/v1/delivery-policy", "join/delivery_policy.rs"),
+        (Adds, "/v1/supervisor", "join/supervisor.rs"),
         (Reads, "/v1/diff", "host/checkout.rs"),
         (Reads, "/v1/documents", "join/documents.rs"),
         // Drafts of the library belong to a person and to no session.
@@ -592,6 +593,7 @@ mod tests {
             .merge(service.draft_order_routes(true))
             .merge(service.lease_routes(true))
             .merge(service.delivery_policy_routes(true))
+            .merge(service.supervisor_routes(true))
             .merge(service.pin_routes(true))
             .merge(service.visibility_routes(true))
             .merge(service.handoff_routes(true))
@@ -850,6 +852,7 @@ mod tests {
                 "/v1/delivery-policy",
                 json!({"policy":{"mode":"next_turn","revision":0}}),
             ),
+            ("/v1/supervisor", json!({"enabled":true})),
             ("/v1/pins", json!({"first":1,"last":1})),
             (
                 "/v1/calls/dismiss",

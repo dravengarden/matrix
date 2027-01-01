@@ -41,6 +41,11 @@
     "expected_revision": 0
    }
   },
+  "PUT /api/sessions/{}/supervisor": {
+   "body": {
+    "enabled": false
+   }
+  },
   "PUT /api/agent-tools/{}": {
    "url": "/api/agent-tools/codex"
   },

@@ -437,6 +437,14 @@ model VisibilityResult { call_ids: VisibilityIds; }
 enum DeliveryMode { steer, tool_boundary, next_turn }
 model DeliveryPolicy { mode: DeliveryMode; revision: Count; }
 model PolicyRequest { session: Id; policy?: DeliveryPolicy; }
+// A look at the limits that hold up a session its person wants watched.
+model SupervisorAsk { session: Id; enabled?: CallFlag; }
+model SupervisorHold { account: Id; provider: Id; group?: Id; reason: Detail; reset?: Count; }
+model SupervisorChild { session: Id; title: Detail; prompt: Id; since: Count; hold: SupervisorHold; }
+alias SupervisorChildren = List<SupervisorChild, 256>;
+model BlockedAccount { account: Id; group?: Id; }
+alias BlockedAccounts = List<BlockedAccount, 1024>;
+model SupervisorView { global: CallFlag; enabled: CallFlag; eligible: CallFlag; hold?: SupervisorHold; children: SupervisorChildren; blocked: BlockedAccounts; }
 alias DraftIds = List<Id, 100>;
 model DraftOrder { session: Id; expected: Count; order: DraftIds; }
 // A fixed-rate interval of zero is manual. A zero window skips missed slots.

@@ -26,6 +26,7 @@ pushWorker.addEventListener("push", (event) => {
     ["question", "Your answer is needed"],
     ["finished", "Turn finished"],
     ["failed", "Turn failed"],
+    ["limit", "Session waiting on provider quota"],
   ]);
   if (!noticeData(notice) || typeof notice["kind"]!=="string") return;
   const title = labels.get(notice["kind"]);
@@ -38,7 +39,8 @@ pushWorker.addEventListener("push", (event) => {
       .showNotification(title, {
         icon: "/matrix-app-icon-192-v1.png",
         // One notice per session: the end of a turn replaces its question.
-        tag: "matrix-" + sessionId,
+        // A limit replaces neither.
+        tag: "matrix-" + sessionId + (notice["kind"] === "limit" ? "-limit" : ""),
         ...{ renotify: true },
         data: { sessionId, waits },
       })

@@ -277,6 +277,8 @@ mod pausing;
 mod purge;
 #[path = "restored.rs"]
 mod restored;
+#[path = "supervisor.rs"]
+mod supervisor;
 #[path = "trash.rs"]
 pub(super) mod trash;
 pub(super) use idle_recovery::frames;

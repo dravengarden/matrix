@@ -203,6 +203,14 @@ async fn application(
     )?;
     let full = room.clone();
     let service = service.with_storage(move || full.low());
+    // The directory of all accounts has neither of these by itself.
+    let supervised = service
+        .clone()
+        .with_push(push.clone())
+        .with_everyday(cfg.everyday.handle());
+    if cfg.supervisor && push.is_some() && !db.needs_review() {
+        tokio::spawn(supervised.clone().watch_supervised(stop.clone()));
+    }
     let device = push.clone();
     let notifications = if let Some(sender) = push {
         let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone()).merge(
@@ -290,6 +298,7 @@ async fn application(
         .merge(service.widget_routes(widgets))
         .merge(service.lease_routes(cfg.queue_lease))
         .merge(service.delivery_policy_routes(cfg.delivery_policy))
+        .merge(supervised.supervisor_routes(cfg.supervisor))
         .merge(service.draft_order_routes(cfg.drafts && cfg.draft_order))
         .merge(service.transfer_routes(cfg.drafts && cfg.move_draft))
         .merge(service.timer_routes(cfg.drafts && cfg.schedule_draft))

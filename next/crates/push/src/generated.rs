@@ -224,6 +224,8 @@ pub enum Kind {
     Finished,
     #[serde(rename = "failed")]
     Failed,
+    #[serde(rename = "limit")]
+    Limit,
 }
 impl TryFrom<String> for Kind {
     type Error = String;
@@ -233,6 +235,7 @@ impl TryFrom<String> for Kind {
             "question" => Ok(Self::Question),
             "finished" => Ok(Self::Finished),
             "failed" => Ok(Self::Failed),
+            "limit" => Ok(Self::Limit),
             _ => Err(format!("expected Kind, got {:?}", value)),
         }
     }

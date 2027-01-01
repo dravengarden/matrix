@@ -214,6 +214,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_sessions", SESSION),
     ("service_skips", SESSION),
     ("service_steers", SESSION),
+    ("service_supervised", SESSION),
     ("service_trash", SESSION),
     ("service_trash_moves", SESSION),
     ("service_trash_children", SESSION),
@@ -254,6 +255,8 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("push_operations", Not),
     ("push_scope", Not),
     ("push_seen", Not),
+    // Limits of accounts.
+    ("service_supervised_told", Not),
     // Rows of the session go through `reader_sources`, before these links do.
     ("reader_cache", Apart("SELECT session FROM reader_sources WHERE owner=row.owner AND key=row.key")),
     ("reader_sources", SESSION),
