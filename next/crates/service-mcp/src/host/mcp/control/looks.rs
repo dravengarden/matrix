@@ -512,8 +512,8 @@ async fn history(door: &Door, input: &Value) -> Result<Value, Error> {
 async fn snapshot(door: &Door, input: &Value) -> Result<Value, Error> {
     only_keys(input, &["id", "revision"])?;
     let id = part(input, "id")?;
-    let revision: u64 = text(input, "revision")?
+    let rev: u64 = text(input, "revision")?
         .parse()
         .map_err(|_| argument("revision must be a number of documents.history, as a string"))?;
-    library(door, format!("/v1/drafts/library/{id}/history/{revision}")).await
+    library(door, format!("/v1/drafts/library/{id}/history/{rev}")).await
 }

@@ -520,12 +520,13 @@ mod tests {
     ];
     /// Parts of a path that a comparison uses, one of a test, and what the
     /// translator is asked, which is no route here.
-    const PARTS: [&str; 13] = [
+    const PARTS: [&str; 14] = [
         "/v1/",
         "/v1/../health",
         "/v1/account/",
         "/v1/account/{scope}",
         "/v1/settings/security",
+        "/v1/settings/{way}/{label}",
         "/v1/{}",
         "/v1/uploads/",
         "/v1/uploads/a",

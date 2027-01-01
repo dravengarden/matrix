@@ -1,9 +1,12 @@
 //! What the old Matrix had and this one has not, and why. An answer that
 //! refuses such a name says the reason, so nobody tries it again.
 
-/// The owner left these out (1 January 2027).
+/// The owner left these out (1 January 2027), with component updates.
 const LEFT_OUT: &str = "The owner left this out of the new Matrix.";
 const DEPLOYED: &str = "This is part of the deployed configuration here; a release changes it.";
+const COMPONENTS: &str =
+    "The release brings every component here; the owner left out updates of single ones.";
+const PLUGINS: &str = "The new Matrix has no registry of plugins for each Machine yet.";
 const RESETS: &str = "The new Matrix holds no right to spend a reset of an account.";
 const CACHE: &str = "The new Matrix does not measure the prompt cache of a turn.";
 const ADMISSION: &str = "The new Matrix has no admission profiles or budgets.";
@@ -15,7 +18,7 @@ const LINEAGE: &str =
     "Read the earlier session of sessions.lineage itself; there is no clamped copy of it here.";
 
 /// What the help says once, so that nobody looks for it.
-pub(super) const NAMES: &str = "code, superagent, experiments, workflows, swarm and plugins are not part of the new Matrix (owner's decision). Any other old name that is missing says why.";
+pub(super) const NAMES: &str = "code, superagent, experiments, workflows and swarm are not part of the new Matrix (owner's decision). Any other old name that is missing says why.";
 
 /// A name, or a whole namespace that ends with a point.
 #[rustfmt::skip]
@@ -25,8 +28,11 @@ const ABSENT: &[(&str, &str)] = &[
     ("experiments.", LEFT_OUT),
     ("workflows.", LEFT_OUT),
     ("swarm.", LEFT_OUT),
-    ("plugins.", LEFT_OUT),
-    ("commands.", "Matrix background commands are not part of it yet. Use the native shell tool of your agent."),
+    ("plugins.install", COMPONENTS),
+    ("plugins.uninstall", COMPONENTS),
+    ("plugins.uninstall_plan", COMPONENTS),
+    ("plugins.", PLUGINS),
+    ("commands.", "They exist only for an Antigravity session whose files are on another Machine, as in the old Matrix, and no such session runs here yet. Use the native shell tool of your agent."),
     ("tools.capabilities_set", "The switches of this operation belong to parts that the owner left out. tools.capabilities shows what a session has."),
     ("configuration.service_set", DEPLOYED),
     ("machines.maintenance_set", DEPLOYED),
