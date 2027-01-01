@@ -887,6 +887,9 @@ fn choices(
     if cfg.context {
         list["context"] = json!(true);
     }
+    if cfg.cache_renewal {
+        list["cache_renewal"] = json!(true);
+    }
     if cfg.compact && cfg.slash_commands {
         list["compact"] = json!(true);
         if cfg.settings_usage && cfg.settings_quota {

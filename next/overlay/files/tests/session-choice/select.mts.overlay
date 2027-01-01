@@ -115,6 +115,31 @@ const drafted = new Map<string, Map<string, string>>();
 const draftTexts = (id: string): string[] => [...(drafted.get(id)?.values() ?? [])];
 let pushChoices: Json = {};
 let sideRequest: Json | undefined;
+/** Whether a conversation with an expired cache starts afresh, here and for all. */
+let renews: { revision: number; values: Json; choice: boolean | null } = { revision: 0, values: {}, choice: null };
+const renewalValues = { enabled: true, min_context_tokens: 80000, idle_minutes: { antigravity: 60, codex: 240 } };
+const cacheView = (session: string, provider: string): Json => {
+  const usual = provider === "antigravity" ? 60 : 240;
+  const enabled = renews.choice ?? renews.values["enabled"] === true;
+  const idle = 5 * 3_600_000;
+  const turn = { turn_end_seq: 1, occurred_at_ms: Date.now() - idle, model: null, stop_reason: "end_turn", prompt_origin: "human", idle_gap_ms: null,
+    new_worker: false, renewed: false, compacted: false, usage_observed: true, inclusive_input_tokens: 90000, cached_read_tokens: 81000, cache_write_tokens: null,
+    uncached_input_tokens: 9000, other_uncached_input_tokens: null, output_tokens: 10, reasoning_tokens: null, cached_input_share: 0.9 };
+  const totals = { total_turns: 1, eligible_turns: 1, observed_usage_turns: 1, observed_cache_turns: 1, observed_cache_write_turns: 0, renewed_turns: 0, compacted_turns: 0,
+    inclusive_input_tokens: 90000, output_tokens: 10, reasoning_tokens: null, observed_cache_input_tokens: 90000, cached_read_tokens: 81000, uncached_input_tokens: 9000,
+    cache_write_tokens: null, other_uncached_input_tokens: null, cached_input_share: 0.9, uncached_input_share: 0.1 };
+  const policy = { enabled, idle_minutes: usual, min_context_tokens: 80000, session_override: renews.choice };
+  const coverage = { accounting_source: "worker", granularity: "turn", backfill_complete: true, oldest_fact_ms: turn.occurred_at_ms, newest_fact_ms: turn.occurred_at_ms, usage_coverage_ratio: 1, cache_coverage_ratio: 1 };
+  return {
+    metrics: { session_id: session, provider, provider_account_id: "fixture", totals, by_model: [], recent_turns: [turn], coverage,
+      capabilities: { telemetry_level: "turn", observed_cache_read: true, observed_cache_write: false, supports_idle_rollover: true, policy_restricted: false, supports_gateway_keepalive: false, keepalive_capability_status: "unsupported", rollover_restriction: null },
+      strategy: { effective_mode: enabled ? "rollover" : "off", rollover: { ...policy, availability: "available", supported: true, policy_restricted: false, inherited: renews.choice === null, recommended_idle_minutes: usual, due: enabled, restriction: null },
+        gateway_keepalive: { supported: false, enabled: false, handoff_supported: false } },
+      idle_ms: idle, model_idle_ms: idle, context_used: 90000, context_stale: false, active_turn: false, pending_work: false, dormant: true, cache_impact_policy: { preserving_options: [], breaking_options: [] } },
+    renewal: { policy, context_used: 90000, context_stale: false, idle_ms: idle, due: enabled, dormant: true, pending_work: false, keepalive_handoff_supported: false, recommended_idle_minutes: usual,
+      policy_restricted: false, restriction: null, cold_resume_estimate: { likely_cold: true, threshold_minutes: usual, context_tokens: 90000, context_stale: false }, renewal_blocked_by: enabled ? null : "disabled" },
+  };
+};
 let pushRefuses = false;
 /** The session with a running turn, which only a stop ends. */
 let running: string | undefined;
@@ -326,6 +351,10 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
       first: 1, last: events.length };
   }
   if (!copies.has(id) && !offers.has("emptied:" + id)) put(say("agent_message_chunk", offers.has("replaced:" + id) ? "Another history" : history(id)));
+  if (offers.has("cache") && id === "n-second") {
+    put({ event: "update", update: { sessionUpdate: "context_rolled_over", at, idleMs: 5 * 3_600_000, contextUsed: 90000 } });
+    put(say("agent_message_chunk", "After the rest"));
+  }
   if (offers.has("hiddenForm") && id === "n-second") put(hiddenForm);
   if (!copies.has(id) && !offers.has("emptied:" + id) && offers.has("presented") && id === presentation.session) {
     put({event:"presentation"});
@@ -866,6 +895,22 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       return json({ ...metadata, body: libraryText, attachments: [] });
     return json({}, 404);
   }
+  if (offers.has("cache") && path === "/v1/settings/cache") {
+    if (reply.req.method === "PUT") {
+      const edit = JSON.parse(body);
+      assert.equal(edit.expected_revision, renews.revision);
+      renews = { ...renews, revision: renews.revision + 1, values: { ...renews.values, ...edit.changes } };
+    }
+    return json({ preferences: { scope: "context_rollover", revision: renews.revision, values: renews.values },
+      providers: [["codex", "Codex", 240], ["antigravity", "Antigravity", 60]].map(([id, name, usual]) =>
+        ({ id, name, builtin_idle_minutes: usual, recommended_idle_minutes: usual, policy_restricted: false, restriction: null, keepalive_independent: false })) });
+  }
+  if (offers.has("cache") && (path === "/v1/cache" || path === "/v1/cache/choice")) {
+    const asked = JSON.parse(body);
+    if (path === "/v1/cache/choice") renews = { ...renews, choice: asked.enabled };
+    const view = cacheView(asked.session, offers.has("google") ? "antigravity" : gapProvider());
+    return json(path === "/v1/cache" ? view : view["renewal"]);
+  }
   if (offers.has("settings") && path.startsWith("/v1/settings/")) {
     if (offers.has("layout") && path === "/v1/settings/layout") {
       if (reply.req.method === "PUT") {
@@ -1013,6 +1058,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("apiKey") ? { settings_providers:true,settings_login:true } : {}),
       ...(offers.has("sharedCodex") ? { settings_providers:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
+      ...(offers.has("cache") ? { cache_renewal:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
       ...(offers.has("namedMachine") ? { display_names: { machines: { fixture: "Studio" } } } : {}),
       ...(offers.has("noHolds") ? {} : { prompt_holds: true }),
@@ -1720,6 +1766,57 @@ async function readPresented(context:BrowserContext,url:string,phone:boolean,bil
     assert.deepEqual(translated,[]);
   }
   await shot(page,bilingual?"presented-bilingual":"presented-english",phone);
+}
+
+/** The renewal settings that hold for all sessions. */
+async function renewalPanel(page: Page, phone: boolean) {
+  if (phone) {
+    await page.getByRole("button", { name: "Open sessions", exact: true }).first().tap();
+    await page.getByRole("button", { name: "Settings", exact: true }).last().click();
+    await page.locator("[data-mobile-settings-route=agent]").click();
+  } else {
+    await page.locator("[data-desktop-global-action=settings]").click();
+    await page.locator('[data-settings-section="4"]').click();
+    await page.getByText("Agent tools and context rollover", { exact: true }).click();
+  }
+  const panel = page.locator("[data-context-rollover-preferences]").filter({ visible: true }).first();
+  const toggle = panel.locator('input[type="checkbox"]').first();
+  await toggle.or(panel.getByText(/Could not load prompt-cache/)).first().waitFor({ state: "attached" });
+  assert(!/Could not load prompt-cache/.test(await panel.innerText()));
+  return { panel, toggle };
+}
+
+async function cacheCase(context: BrowserContext, url: string, phone: boolean, provider: string): Promise<void> {
+  const page = await openWorkSession(context, url, ["settings", "session_tools", "cache", ...(provider === "antigravity" ? ["google"] : [])]);
+  const mark = page.getByText(/Fresh context/).filter({ visible: true }).first();
+  await mark.waitFor();
+  if (!phone) {
+    const cue = page.locator("[data-composer-action=cache-glance]").filter({ visible: true }).first();
+    await cue.waitFor();
+    assert.equal(await cue.getAttribute("data-cache-glance-status"), "Cold");
+    await cue.click();
+  } else await settings(page, true);
+  const own = page.getByText("Fresh context after cache expiry", { exact: true }).first().locator("..").locator("input");
+  await own.waitFor({ state: "attached" });
+  await until("renews", () => own.isChecked());
+  await page.getByText(/your next message starts a fresh context/).first().waitFor({ state: "attached" });
+  if (results) await page.screenshot({ path: join(results, `cache-${provider}-${phone ? "phone" : "desktop"}.png`) });
+  await own.click();
+  await until("switched off", () => renews.choice === false);
+  await page.getByText(/your next message will re-send the full context uncached/).first().waitFor({ state: "attached" });
+  const inherit = page.getByRole("button", { name: "Use default" }).first();
+  await inherit.click();
+  await until("follows the settings", () => renews.choice === null);
+  await until("on again", () => own.isChecked());
+  await page.goto("about:blank");
+  await page.goto(url + "?session=n-second");
+  await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+  const { toggle } = await renewalPanel(page, phone);
+  assert.equal(await toggle.isChecked(), true);
+  await toggle.click();
+  await until("off for all", () => renews.values["enabled"] === false);
+  await until("shown as off", async () => !await toggle.isChecked());
+  assert.deepEqual(prompts(), []);
 }
 
 async function openWorkSession(context: BrowserContext, url: string, offered: readonly string[]): Promise<Page> {
@@ -3319,24 +3416,34 @@ const cases: Readonly<
     const page = context.pages()[0] ?? (await context.newPage());
     await page.goto(url + "?session=n-second");
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
-    if (phone) {
-      await page.getByRole("button", {name:"Open sessions",exact:true}).first().tap();
-      await page.getByRole("button", {name:"Settings",exact:true}).last().click();
-      await page.locator("[data-mobile-settings-route=agent]").click();
-    } else {
-      await page.locator("[data-desktop-global-action=settings]").click();
-      await page.locator('[data-settings-section="4"]').click();
-      await page.getByText("Agent tools and context rollover", { exact: true }).click();
-    }
-    const panel = page.locator("[data-context-rollover-preferences]").filter({ visible: true }).first();
-    const toggle = panel.locator('input[type="checkbox"]').first();
-    await toggle.or(panel.getByText(/Could not load prompt-cache/)).first().waitFor({state:"attached"});
-    assert(!/Could not load prompt-cache/.test(await panel.innerText()));
+    const { panel, toggle } = await renewalPanel(page, phone);
     assert.equal(await toggle.isChecked(), false);
     assert.equal(await toggle.isDisabled(), true);
     assert.equal(await panel.getByRole("button", { name: /reset defaults/i }).count(), 0);
     await panel.getByText("This service does not renew prompt caches.").waitFor();
     assert.equal(await toggle.isChecked(), false);
+  },
+  // Warm or cold, the line in the conversation, and both switches.
+  async cacheCodex(context, url, phone) {
+    await cacheCase(context, url, phone, "codex");
+  },
+  async cacheAntigravity(context, url, phone) {
+    await cacheCase(context, url, phone, "antigravity");
+  },
+  // A service whose list names no agent settings, on a slow line.
+  async cacheUnlisted(context, url, phone) {
+    for (const cache of [false, true]) {
+      start(["settings", ...(cache ? ["cache"] : [])]);
+      slow = () => 900;
+      const page = context.pages()[0] ?? (await context.newPage());
+      await page.goto(url + "?session=n-second");
+      await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+      const { toggle } = await renewalPanel(page, phone);
+      assert.equal(await toggle.isChecked(), cache);
+      assert.equal(await toggle.isDisabled(), !cache);
+      await page.goto("about:blank");
+    }
+    slow = undefined;
   },
   async editingRail(context, url, phone) {
     if (!phone) return;
@@ -9215,6 +9322,7 @@ async function stored(page: Page, id: string, text: string): Promise<boolean> {
 function start(offered: readonly string[]): void {
   layoutRevision = 0;
   layoutValues = {};
+  renews = { revision: 0, values: { ...renewalValues }, choice: null };
   uploadRefusal = undefined;
   projectsBad = 0;
   unsent.clear();
