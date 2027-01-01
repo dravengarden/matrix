@@ -516,6 +516,7 @@ impl Joined {
                     continue;
                 }
                 let moved = self.db.read_with(|tx| drafts::holds(tx, session, op))?;
+                let agent = self.db.read_with(|tx| queue::by_agent(tx, session, &id))?;
                 items.push(Entry {
                     moved: Some(moved),
                     content,
@@ -526,10 +527,11 @@ impl Joined {
                     text,
                     state: Visible::Kept(Kept {
                         tag: KeptTag::Kept,
-                        reason: if moved {
-                            "Moved to drafts by a person."
-                        } else {
-                            "Removed from the queue by a person."
+                        reason: match (moved, agent) {
+                            (true, false) => "Moved to drafts by a person.",
+                            (false, false) => "Removed from the queue by a person.",
+                            (true, true) => "Moved to drafts by an agent.",
+                            (false, true) => "Removed from the queue by an agent.",
                         }
                         .into(),
                     }),

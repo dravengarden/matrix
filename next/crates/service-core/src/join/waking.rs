@@ -89,7 +89,7 @@ impl Joined {
                 .collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         for (session, epoch) in queues {
-            if self.owns(&session)?
+            if self.mine(&session, "wake")
                 && let Err(error) = self.wake_queue(&session, epoch).await
                 && !matches!(error.to_string().as_str(), BUSY | CHANGED)
             {

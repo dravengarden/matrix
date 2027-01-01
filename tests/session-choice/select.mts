@@ -7021,14 +7021,13 @@ const cases: Readonly<
     await shot(page, "callWaits", phone);
     await page.reload();
     await waits("reload");
-    // Ten minutes without a start, and why it ended.
-    called.set("n-open", "failed");
-    tell();
-    await row.getByText(/Failed: launch timeout/).waitFor({ timeout: 25_000 });
-    called.set("n-open", "open");
     failedStart = undefined;
     tell();
     await row.getByText(/Working/).waitFor({ timeout: 25_000 });
+    // A call that never started says why.
+    called.set("n-open", "failed");
+    tell();
+    await row.getByText(/Failed: launch timeout/).waitFor({ timeout: 25_000 });
   },
   reviewPostEdited: (c, u, p) => reviewPost(c, u, p, "after", true, "edited"),
   reviewPostDeleted: (c, u, p) => reviewPost(c, u, p, "after", true, "deleted"),
