@@ -266,7 +266,8 @@ export abstract class Directory extends LineState {
     this.titles.clear();
     for (const row of rows) this.titles.set(row.session,row.title);
     this.trash.learn(rows);
-    send({ type: "sessions", sessions: rows.map((row) => this.meta(row)) });
+    const bySession = new Map(rows.map(row => [row.session, row]));
+    send({ type: "sessions", sessions: rows.map((row) => this.meta(row, bySession)) });
     this.contexts(rows, send);
     send({ type: "sync_patch", state: "title", version: 1, value: {}, confirmed: [], resync: true });
     for (const patch of arranged) send(patch);

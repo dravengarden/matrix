@@ -6,7 +6,7 @@ import { PaidReturns } from "./paid.ts";
 import { Presses } from "./pressed.ts";
 import { ReplyRanges } from "./documents.ts";
 import { ReviewState } from "./reviewState.ts";
-import { accountOf } from "./names.ts";
+import { accountOf, machineName } from "./names.ts";
 import { updateMeta } from "./providerUpdate.ts";
 import { deliveryAttempt, launchAction } from "./reload.ts";
 import { Actions, queuedEnd, status } from "./actions.ts";
@@ -25,6 +25,32 @@ import { CallChildren, newSession, Service, type Found } from "./service.ts";
 import { type Json, type Page, Projection } from "./wire.ts";
 
 import { type Send, NO_DRAFTS, type Known, older, type Growing, queued, unclear, NETWORK_WAIT, waitingReason, type Receipts, Pages } from "./lineShared.ts";
+
+// Managed calls are reached through the parent. Never hide a row whose
+// parent has no Calls entry, or which requires a direct person action.
+function sidebarFacts(summary: T_Summary, parent: T_Summary | undefined): Json {
+  const call = summary.call;
+  const managed = call !== undefined && parent?.calls === true && parent.session !== summary.session &&
+    parent.trashed_ms === undefined && summary.trashed_ms === undefined && summary.queued === 0 &&
+    summary.approvals + summary.questions === 0 && call.state !== "needs_person" &&
+    call.state !== "unclear" && call.notice !== "dropped" && summary.issue === undefined;
+
+  return {
+    ...(managed ? { execution_binding: {
+      schema: 1, phase: "managed_child", parent_session_id: parent.session,
+      cwd: summary.worktree ?? summary.project ?? "",
+    } } : {}),
+    ...(isTruthy(summary.background) ? { background_tasks: summary.background } : {}),
+    ...(summary.watching === undefined ? {} : {
+      awaiting: {
+        delegations: summary.watching.count,
+        oldest_started_at_ms: summary.watching.oldest,
+        inputs: summary.watching.inputs ?? 0,
+        needs_owner: (summary.watching.inputs ?? 0) > 0,
+      },
+    }),
+  };
+}
 
 export abstract class LineState {
   protected abstract placed(summary: T_Summary): Placed;
@@ -347,7 +373,16 @@ export abstract class LineState {
       }
     return named;
   }
-  protected meta(summary: T_Summary): Json {
+  #rowPlace(summary: T_Summary) {
+    const { id, name } = this.placed(summary);
+    const route = summary.split_place;
+    const machine = id ?? route?.runtime;
+    const label = route !== undefined && route.runtime === machine && route.files !== machine
+      ? machineName(this.choice, route.runtime) + " → " + machineName(this.choice, route.files)
+      : name;
+    return { id: machine, name: label };
+  }
+  protected meta(summary: T_Summary, listing?: ReadonlyMap<string, T_Summary>): Json {
     const prior = this.actions.row(summary.session)?.worker;
     if (prior?.state !== summary.worker?.state || prior?.attempt_id !== summary.worker?.attempt_id) {
       this.refreshMachines?.();
@@ -372,7 +407,7 @@ export abstract class LineState {
     const reload =
       summary.again === "offered" && !isTruthy(summary.holds?.length) && (!rests || summary.queued > 0);
     const needsPerson = call?.state === "unclear" || call?.state === "needs_person";
-    const { id: machine, name: label } = this.placed(summary);
+    const { id: machine, name: label } = this.#rowPlace(summary);
     const title: string = summary.title.length > 0 ? summary.title : summary.session;
     const known = this.sessions.get(summary.session);
     // An ordinary choice between turns needs no action until a prompt
@@ -459,6 +494,8 @@ export abstract class LineState {
       ...this.trash.show(summary, title),
       status: rests ? "exited" : status(summary),
       origin: "web",
+      ...sidebarFacts(summary, summary.parent === undefined ? undefined :
+        listing === undefined ? this.actions.row(summary.parent) : listing.get(summary.parent)),
       ...(summary.automation === undefined ? {} : {
         title: summary.automation + " · " + title,
         trigger: { kind: "automation", source: summary.automation, correlation_key: summary.session, outcome: approvals + questions > 0 ? "needs_approval"
