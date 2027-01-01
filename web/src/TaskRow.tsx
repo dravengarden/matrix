@@ -36,7 +36,6 @@ import {
   TOOL_STATUS_ICON_SX,
   TOOL_STATUS_SLOT_SX,
   TOOL_TRAILING_SX,
-  ToolStatusSlot,
 } from "./ToolStatusSlot";
 import { STOP_MESSAGE, type StopState } from "./useBackgroundTasks";
 import { useBoundStopConfirm } from "./tasks/useBoundStopConfirm";
