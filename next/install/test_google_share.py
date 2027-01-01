@@ -41,8 +41,9 @@ class Sharing(unittest.TestCase):
         self.assertEqual(a['policy']['places'], [a['place'], b['place']])
         self.assertEqual(a['one_sign_in'], 'main')
         self.assertEqual(b, {**a, 'place': self.cfg['accounts']['other']['place'], 'cwd': 'there'})
-        self.assertEqual(a['policy']['limits'], before['accounts']['main']['policy']['limits'])
-        self.assertEqual(a['plugin'], before['accounts']['main']['plugin'])
+        for source in ('policy', 'plugin'):
+            self.assertEqual(a[source]['limits'], dict(sessions_at_once=256, turns_at_once=256,
+                                                       starts_per_hour=1000, sessions_kept=200))
 
     def test_wrong_scope_or_route(self):
         for alias in ['first', 'main', 'other', 'primary']:

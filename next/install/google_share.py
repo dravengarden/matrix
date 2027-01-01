@@ -105,6 +105,11 @@ def switch(cfg, scope, alias, machines, target, digest, floor):
     a.update(one_sign_in=scope, service_signer=first['service_signer'],
              provider_directory=str(target / 'antigravity'),
              provider_policy=str(target / 'antigravity.grant.json'))
+    # Legacy admits concurrent Google work up to the two Machine ceilings
+    # (128 each), with no smaller per-account cap. This ONE shared budget
+    # does not increase either Machine's physical places or start rate.
+    for layer in ('policy', 'plugin'):
+        a[layer]['limits'].update(sessions_at_once=256, turns_at_once=256)
     a['policy']['places'] = [a['place'], other['place']]
     c['accounts'][alias] = {**copy.deepcopy(a), 'place': other['place'], 'cwd': other['cwd']}
     c['floors'][far] = {'path': str(floor), 'digest': hashlib.sha256(floor.read_bytes()).hexdigest()}
