@@ -65,3 +65,39 @@ loss and keep starts held for normal session reconciliation.
 
 Before any real use, connect every actual worker generation to the candidate
 in a guest. A worker rejected during handshake can exit permanently.
+
+## Worker registrations
+
+Collect the worker generation for the primary account and every additional
+account before closing admission. Include every Machine named by the placement,
+policy or plugin. Do this even with zero running workers. In each Machine's
+Evidence, supply the resulting names as `requested` and the two complete maps
+as sorted tuples of (generation, absolute executable) in `running_slots` and
+`candidate_slots`. The accepted set is the intersection at identical paths.
+Use the actual launch arguments and the exact package manifest for each
+side. A compile-time slot in a previous version says nothing about a new one.
+The same check applies to a return with the versions exchanged.
+
+The service release operator keeps `worker-pins.json` in the release state
+directory beside the page builds. Each key is a Machine ID. Its object contains
+`host` (an operator SSH alias, or `local`) and `approved` (generation to
+absolute Nix worker executable). Obtain these from the accepted packages,
+independently of the proposed service settings. Exclude browser-only hosts.
+Do not infer a new approval from a service request.
+
+Run `python3 next/release/service.py workers` for the read-only check.
+The Linux probe compares the running arguments, restart settings and worker
+pin and checks the same systemd invocation on both sides. This probe only
+credits an explicit command-line registration. A build-only slot needs
+separate manifest evidence before it can be used. A stopped resident can
+only be checked for a Machine return from a known stopped state. Its pin
+cannot satisfy the service's running check.
+
+Under the shared release lock, the ordinary service, page restart, settings
+and manual return commands send observations through standard input.
+The host checks both actual files before stopping, including for busy
+returns. A direct operator invocation of the kit must also pipe fresh
+observations to it. Missing evidence, a changed program or an observation
+older than 60 seconds refuses the switch. A lost link during emergency
+recovery must not prevent restarting the already checked predecessor.
+Keep the release tools and kit at the same revision.

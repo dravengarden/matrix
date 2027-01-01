@@ -85,6 +85,8 @@ def prepare(root, resident, registered, extra, named, observe, *, retire=False):
     enrolled(command)
     before = observe(invocation)
     inventory(before, named)
+    require(dict(before.running_slots).get(registered.generation) == str(registered.executable),
+            "wrong registered worker executable")
     require(before.config == fingerprint(original), "stale worker settings")
     args = command.split(b"\0")
     for flag, source, target in (("--worker-command=", old.executable, new.executable),
@@ -154,6 +156,9 @@ def select(pair, previous, target, evidence, change):
     """Change the service's new-start choice only, using its scoped compare-and-set."""
     accepted = {item.generation for item in pair}
     inventory(evidence, accepted)
+    for item in pair:
+        require(dict(evidence.running_slots).get(item.generation) == str(item.executable),
+                "wrong registered worker executable")
     require(previous != target, "unchanged selection")
     choose(pair, previous, target)
     for row in evidence.workers:

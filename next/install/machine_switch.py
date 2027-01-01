@@ -30,6 +30,11 @@ class Evidence:
     barrier: str
     link: str
     workers: tuple[Worker, ...]
+    # Service requirements and both manifests, even with zero active workers.
+    # A registration is a (generation, absolute executable) pair.
+    requested: tuple[str, ...]
+    running_slots: tuple[tuple[str, str], ...]
+    candidate_slots: tuple[tuple[str, str], ...]
     # Service receipts: session, epoch, collection, item, contiguous event number.
     completed: tuple = ()
 
@@ -42,6 +47,14 @@ def require(ok, reason):
 def inventory(snapshot, accepted):
     require(snapshot.machine and snapshot.config and snapshot.barrier and snapshot.link,
             "missing authenticated inventory or start barrier")
+    running = dict(snapshot.running_slots)
+    candidate = dict(snapshot.candidate_slots)
+    require(len(running) == len(snapshot.running_slots) and len(candidate) == len(snapshot.candidate_slots),
+            "ambiguous worker generation")
+    for generation in set(snapshot.requested) | set(accepted):
+        executable = running.get(generation)
+        require(generation in accepted and executable and Path(executable).is_absolute()
+                and candidate.get(generation) == executable, f"unregistered worker generation {generation}")
     rows = {}
     for row in snapshot.workers:
         require(row.session and row.session not in rows and row.epoch and row.generation in accepted

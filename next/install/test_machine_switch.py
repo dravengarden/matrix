@@ -11,8 +11,22 @@ from machine_switch import Evidence, Worker, compare
 class Transfer(unittest.TestCase):
     def setUp(self):
         self.worker = Worker("n-one", "epoch", "old", 123, "unit", 9, ("q",), ("task",), ())
-        self.before = Evidence("fixture", "config", "barrier", "link", (self.worker,))
+        slots = (("old", "/fixture/worker"),)
+        self.before = Evidence("fixture", "config", "barrier", "link", (self.worker,), ("old",), slots, slots)
         self.after = replace(self.before, link="next")
+
+    def test_empty_machine_cannot_drop_requested_generation(self):
+        empty = replace(self.before, workers=(), requested=("new",))
+        with self.assertRaisesRegex(ValueError, "generation"):
+            gate.inventory(empty, {"old"})
+
+    def test_check_both_manifests_before_forward_and_back(self):
+        empty = replace(self.before, workers=())
+        gate.inventory(empty, {"old"})
+        for field in ("running_slots", "candidate_slots"):
+            for bad in ((), (("old", "/other"),), empty.running_slots * 2):
+                with self.assertRaisesRegex(ValueError, "generation"):
+                    gate.inventory(replace(empty, **{field: bad}), {"old"})
 
     def test_advance(self):
         compare(self.before, replace(self.after, workers=(replace(self.worker, sequence=10),)), {"old"})
