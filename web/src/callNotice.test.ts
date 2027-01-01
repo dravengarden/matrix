@@ -19,6 +19,7 @@ test("a titled notice keeps nested parentheses in its title", () => {
 test("current and legacy completion envelopes parse identically", () => {
   expect(parseCallNotice(done.replace("[Cowboy]", "[Matrix]"))).toEqual(parseCallNotice(done));
   expect(parseCallNotice("[Matrix] Managed call call-7k3m9p2x finished: completed.")?.callId).toBe("call-7k3m9p2x");
+  expect(parseCallNotice("[Matrix] Managed call c-7k3m (Look) finished: completed.")?.callId).toBe("c-7k3m");
 });
 
 test("untitled and failed notices carry the error code", () => {

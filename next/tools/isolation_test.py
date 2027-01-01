@@ -50,6 +50,17 @@ edition = "2024"
         (self.root / "link").symlink_to("local.rs")
         self.verify()
 
+    def test_a_package_inside_names_its_own_imports(self):
+        self.put("next/package.json", '{"dependencies":{"outer":"1"}}')
+        self.put("next/part/package.json", '{"dependencies":{"inner":"1"}}')
+        self.put("next/part/deep/a.ts", 'import "inner/x"')
+        self.verify()
+        self.put("next/part/deep/a.ts", 'import "outer"')
+        self.verify("undeclared import")
+        self.put("next/part/deep/a.ts", "")
+        self.put("next/local.ts", 'import "inner"')
+        self.verify("undeclared import")
+
     def test_external_dependency(self):
         self.package("old", "outside")
         self.package("next", "demo", '[dependencies]\noutside = {path="../old"}')

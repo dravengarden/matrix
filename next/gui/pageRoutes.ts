@@ -1,3 +1,4 @@
+import { translationRequest } from "./translation.ts";
 import { isTruthy } from "./truth.ts";
 import { more } from "./more.ts";
 import { artifactPath, widgetPath, widgetRequest } from "./widgets.ts";
@@ -38,6 +39,7 @@ import { creationOpen, creationTitle } from "../install/session-menu-guard.ts";
 import { conversationPaint } from "../install/prompt-guard.ts";
 import { LATER } from "./held.ts";
 import { browserRequest, withBrowsers } from "./machineBrowser.ts";
+import { keyEntry } from "./keyEntry.ts";
 import type { PageContext } from "./pageContext.ts";
 
 export class PageRoutes {
@@ -244,10 +246,15 @@ export class PageRoutes {
       if (this.app.choice === undefined) await this.readChoice(req.signal).catch(() => false);
       const browser = isTruthy(this.app.descriptor) ? await browserRequest(req, path, this.app.choice, this.app.descriptor, this.app.call) : undefined;
       if (browser != null) return browser;
+      const key = isTruthy(this.app.descriptor) ? await keyEntry(req, this.app.choice, this.app.call) : undefined;
+      if (key != null) return key;
       const login = await sessionLogin(req,this.app.choice,this.app.descriptor,this.app.call,sessionStorage,showLoginSteps);
       if (login != null) return path === "/api/provider-accounts" ? withBrowsers(this.app.choice, login, this.app.call) : login;
     }
-    const translation = await this.app.docReader.request(req, path, () => this.app.choice, this.readChoice.bind(this), this.app.call, this.app.descriptor);
+    // A document can open before the first list.
+    if (path.startsWith("/api/doc-translation/") && this.app.choice === undefined)
+      await this.readChoice(req.signal).catch(() => false);
+    const translation = await translationRequest(req, path, this.app.choice, this.app.call, this.app.descriptor);
     if (translation !== undefined) return translation;
     const skill = await skillRequest(req, path, this.app.choice, this.app.call);
     if (skill != null) return skill;
@@ -591,7 +598,7 @@ export class PageRoutes {
       await this.waitForList(req.signal);
       if (req.signal.aborted || generation !== this.app.signOutGeneration) return this.app.no(away("new"));
     }
-    const document = await this.app.docReader.document(this.app.choice, documentRequest(req,this.app.call,this.app.choice,this.app.active?.connected()?.replies));
+    const document = await documentRequest(req,this.app.call,this.app.choice,this.app.active?.connected()?.replies);
     if (document !== undefined) return document;
     // A file name in a text to translate can look like a session of ours.
     if (!this.app.migrating && url.pathname.startsWith("/api/doc-translation/documents")) return this.old(req);
@@ -665,7 +672,7 @@ export class PageRoutes {
           return projectChecks(req, read.session, this.app.choice, this.app.call);
         }
         if (read !== undefined) {
-          return this.app.docReader.document(this.app.choice, matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal }), read.session);
+          return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
         }
         if (dismissPath(path)) return this.app.clearOffered ? dismissCalls(this.app.call, req) : this.app.no("Call dismissal unavailable", 409);
         if (called !== undefined && this.app.clearOffered)

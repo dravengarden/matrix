@@ -672,6 +672,73 @@ async fn a_whole_conversation_is_searched() -> Result<()> {
     Ok(())
 }
 
+/// What a person did not write is never told as theirs.
+#[tokio::test]
+async fn a_search_names_who_wrote_a_message() -> Result<()> {
+    let (_root, mut s) = fixture(1)?;
+    s.offers.transcript_search = true;
+    for (seq, op) in [(1, "mine"), (2, "agent-1"), (3, "notice:w")] {
+        let text = said(seq, chunk("user_message_chunk", op, "a pelican"));
+        s.db.write_with(|tx| {
+            let text = text.replace(r#""cmid":"attempt""#, &format!(r#""cmid":"{op}""#));
+            transcript::Stream::new("n-0", "z")?.receive(tx, text)?;
+            tx.execute(
+                "INSERT INTO service_ops VALUES('n-0',?,?,?)",
+                (format!("command:{op}"), b"{}".to_vec(), op),
+            )?;
+            tx.execute("INSERT INTO service_begin VALUES(?,'n-0','z',?)", (op, seq))?;
+            Ok(())
+        })?;
+        s.follow("n-0", "z", seq + 1).await?;
+    }
+    let ask = |reads: &'static str| {
+        let s = s.clone();
+        async move {
+            let r = s
+                .read_routes()
+                .layer(Extension(Caller::Person {
+                    subject: "reader".into(),
+                }))
+                .oneshot(
+                    HttpRequest::post("/v1/transcript/search")
+                        .header("content-type", "application/json")
+                        .header("matrix-reads", reads)
+                        .body(Body::from(
+                            json!({"session":"n-0","text":"pelican"}).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let found: Value = serde_json::from_slice(&to_bytes(r.into_body(), 1 << 20).await?)?;
+            let hits = found["found"].as_array().context("no hits")?.clone();
+            anyhow::Ok(
+                hits.iter()
+                    .map(|h| (h["person"] == true, h["by"].clone()))
+                    .collect::<Vec<_>>(),
+            )
+        }
+    };
+    assert_eq!(
+        ask("found_by").await?,
+        [
+            (false, json!("notice")),
+            (false, json!("session")),
+            (true, Value::Null)
+        ]
+    );
+    // An older page refuses a field it does not know.
+    assert_eq!(
+        ask("files").await?,
+        [
+            (false, Value::Null),
+            (false, Value::Null),
+            (true, Value::Null)
+        ]
+    );
+    Ok(())
+}
+
 /// The clear between two reads of one question.
 #[tokio::test]
 async fn a_clear_during_a_search_takes_back_what_was_found() -> Result<()> {

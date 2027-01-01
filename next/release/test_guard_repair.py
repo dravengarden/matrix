@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import service
 import workers
@@ -48,7 +48,7 @@ class GuardRepair(unittest.TestCase):
                         healthy=lambda *_: ["red"],
                         local=lambda _: None,
                         when_quiet=lambda change, _: change(),
-                        counts=lambda: {},
+                        before_change=Mock(),
                     ),
                     patch.multiple(
                         service,
@@ -141,6 +141,9 @@ check_places() { echo admitted; exit 0; }
                     service.page,
                     released=lambda: dict(commit="base"),
                     counts=counts,
+                    asked=lambda _: "5000",
+                    told=dict(blocked=False).copy,
+                    log=lambda _: [],
                     worker_proof=lambda *_: clock[0],
                 ),
                 patch.multiple(

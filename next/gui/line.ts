@@ -1,3 +1,4 @@
+import { isNotice } from "./notices.ts";
 import { UploadProgress } from "./uploadProgress.ts";
 import { isTruthy } from "./truth.ts";
 import { NEVER_READ, pressed, pressedAt } from "./pressed.ts";
@@ -12,7 +13,7 @@ import type { T_Draft, T_Response } from "../crates/service/contract.generated.t
 import { acknowledged, newSession, TRASHED } from "./service.ts";
 import { type Json } from "./wire.ts";
 
-import { WRONG_TARGET, promptMatches, type DraftSave, BUSY } from "./lineShared.ts";
+import { REMOVED, WRONG_TARGET, promptMatches, type DraftSave, BUSY } from "./lineShared.ts";
 import { Controls } from "./lineControls.ts";
 export { Pages,questionKey } from "./lineShared.ts";
 
@@ -190,8 +191,8 @@ export class Matrix extends Controls {
       // Only retire that rowless cleanup. Never settle a posted operation.
       if (!posted && message["type"] === "remove_draft" && typeof id === "string" &&
           !drafts.items.some(d => d.id === id) &&
-          (record?.items.some(item => item.prompt === id && item.origin === undefined && item.moved !== true &&
-            item.state.tag === "kept" && item.state.reason === "Removed from the queue by a person.")) === true) {
+          (record?.items.some(item => item.prompt === id && !isNotice(item) && item.moved !== true &&
+            item.state.tag === "kept" && REMOVED.includes(item.state.reason))) === true) {
         this.send?.({ type: "command_result", session_id: session, cmid, outcome: "stale",
           message: "The original is a retained queue message. There is no saved draft to remove." });
         return;

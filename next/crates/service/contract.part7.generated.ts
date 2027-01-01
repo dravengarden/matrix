@@ -313,11 +313,17 @@ export function decodeFollowed(raw: unknown): T_Followed | Refusal {
   return { page: v_page, ...(v_record === undefined ? {} : { record: v_record }), ...(v_order === undefined ? {} : { order: v_order }) };
 }
 
-export type T_FoundMessage = { readonly position: T_Count; readonly person: T_CallFlag; readonly text: T_Detail };
+export type T_FoundBy = "session" | "notice";
+
+export function decodeFoundBy(raw: unknown): T_FoundBy | Refusal {
+  return raw === "session" || raw === "notice" ? raw : new Refusal("", "session | notice", raw);
+}
+
+export type T_FoundMessage = { readonly position: T_Count; readonly person: T_CallFlag; readonly by?: T_FoundBy; readonly text: T_Detail };
 
 export function decodeFoundMessage(raw: unknown): T_FoundMessage | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["position", "person", "text"];
+  const keys: readonly string[] = ["position", "person", "by", "text"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "position")) return new Refusal("position", "required");
   const v_position = decodeCount(raw["position"]);
@@ -325,10 +331,12 @@ export function decodeFoundMessage(raw: unknown): T_FoundMessage | Refusal {
   if (!Object.hasOwn(raw, "person")) return new Refusal("person", "required");
   const v_person = decodeCallFlag(raw["person"]);
   if (v_person instanceof Refusal) return v_person.at("person");
+  const v_by = Object.hasOwn(raw, "by") ? decodeFoundBy(raw["by"]) : undefined;
+  if (v_by instanceof Refusal) return v_by.at("by");
   if (!Object.hasOwn(raw, "text")) return new Refusal("text", "required");
   const v_text = decodeDetail(raw["text"]);
   if (v_text instanceof Refusal) return v_text.at("text");
-  return { position: v_position, person: v_person, text: v_text };
+  return { position: v_position, person: v_person, ...(v_by === undefined ? {} : { by: v_by }), text: v_text };
 }
 
 export type T_FoundMessages = readonly T_FoundMessage[];

@@ -1,0 +1,59 @@
+[Unit]
+Description=Matrix document translator
+Requires=matrix-next-translator.socket
+After=matrix-next-translator.socket network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=matrix-next-translator
+Group=matrix-next-translator
+UMask=0077
+LoadCredential=settings.json:/etc/matrix-next-translator/settings.json
+# Without the key nothing is translated, and deleted texts still go.
+LoadCredential=openai.key:/etc/matrix-next-translator/openai.key
+SetCredential=openai.key:missing
+# The second one has what was spent. Nobody makes that file but the operator.
+StateDirectory=matrix-next-translator matrix-next-translator-spent
+StateDirectoryMode=0700
+Environment=NODE_OPTIONS=--max-old-space-size=224
+ExecStart=@node@/bin/node @out@/lib/translator/main.js %d/settings.json
+Restart=on-failure
+RestartSec=10s
+# An answer under way is paid for, so it is stored before the end.
+TimeoutStopSec=120s
+# Out to the provider over TLS, and to the resolver of this host. Nothing else
+# on this host or in a private network.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+IPAddressAllow=127.0.0.53 127.0.0.54
+SocketBindDeny=any
+CapabilityBoundingSet=
+LockPersonality=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+InaccessiblePaths=-/var/lib/matrix-next -/etc/matrix-next
+MemoryHigh=320M
+MemoryMax=448M
+MemorySwapMax=0
+TasksMax=64
+CPUQuota=100%
+OOMScoreAdjust=600
+LimitCORE=0
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=200

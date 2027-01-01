@@ -134,6 +134,21 @@ export interface DocTranslationStats {
   account_degraded_reason?: string | null;
   last_machine_id?: string | null;
   choices?: DocTranslationChoices;
+  /** The new service: the host that gets the text, and what that cost. */
+  destination?: string;
+  spending?: DocTranslationSpending | null;
+}
+
+/** In millionths of a dollar. */
+export interface DocTranslationSpending {
+  destination: string;
+  model_name: string;
+  /** Why nothing new is translated now. */
+  stopped?: string;
+  day_micros: number;
+  day_limit_micros: number;
+  month_micros: number;
+  month_limit_micros: number;
 }
 
 export interface DocTranslationAccountChoice {

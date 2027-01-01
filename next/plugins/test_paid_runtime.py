@@ -2,6 +2,9 @@
 from pathlib import Path
 import sys
 
+# One and the same client, bound to one provider by its signed contract.
+PI = ("matrix-pi-openai", "matrix-pi-deepseek")
+
 
 def bundle(dist):
     candidates = [p for p in (dist / "bundle/chunks").glob("*.js")
@@ -16,7 +19,7 @@ def check(provider, root):
     if provider == "deepseek-harness":
         source = (app / "cowboy-launch.mjs").read_text()
         assert '- id: llm-retry\n  disabled: true\n- id: acp' in source
-    elif provider == "matrix-pi-openai":
+    elif provider in PI:
         source = (app / "node_modules/@earendil-works/pi-coding-agent/dist/core/settings-manager.js").read_text()
         assert "getRetrySettings() {\n        return {\n            enabled: false,\n            maxRetries: 0," in source
         assert "getProviderRetrySettings() {" in source

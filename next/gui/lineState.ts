@@ -1,3 +1,4 @@
+import { isNotice } from "./notices.ts";
 import type { UploadProgress } from "./uploadProgress.ts";
 import { validMark } from "./holds.ts";
 import { isTruthy, nonEmpty } from "./truth.ts";
@@ -306,7 +307,7 @@ export abstract class LineState {
     for (const steer of complete.items.flatMap((item) => item.steers ?? []))
       if (steer.from_session !== undefined) known.added.add(steer.operation);
     for (const item of complete.items)
-      if (item.origin !== undefined || item.from_session !== undefined) known.notices.set(item.prompt, item);
+      if (isNotice(item) || item.from_session !== undefined) known.notices.set(item.prompt, item);
     return complete;
   }
   // Older Stop commands held the queue independently of Pause drain.

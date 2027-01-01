@@ -190,6 +190,7 @@ export class Line extends EventTarget {
   }
 
   #emit(message: Json): void {
+    if (message["type"] === "event") this.#app.timings.moves("stream");
     if (this.#app.timingTrash()) message = this.#app.trashClock.patch(message);
     if (this.readyState === Line.CONNECTING) {
       this.readyState = Line.OPEN;
@@ -295,7 +296,7 @@ export class Line extends EventTarget {
           this.#app.clearOffered = told["call_clear"] === true;
           Object.assign(globalThis, { matrixOffers: { ...told, ...settingsOffers(list) } });
           this.#app.offerRead(list);
-          if (!this.#app.migrating && record(list)) this.#app.timings.offer(list["timings"] === true);
+          if (!this.#app.migrating && record(list)) this.#app.timings.offer(list["timings"] === true, list["timings_more"] === true);
           return list;
         });
       const watched = Promise.resolve(first ?? watch.next()).then(result => {

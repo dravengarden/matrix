@@ -1,6 +1,7 @@
 //! One authenticated socket per Machine. Resolve sessions through committed
 //! placement before exposing a view, acknowledgement, signal or write guard.
 use super::*;
+use crate::join::machine_storage as storage;
 use actor_contract::{Attempt, Outcome, Page};
 use machine_link::{CheckGone, Ledger, PendingReport, Receipt, Source, View};
 use machine_wire::{Frame, MachineFrame, WorkerSnapshot};
@@ -23,9 +24,7 @@ impl Placed {
             .ok_or(Error::Untrusted)
     }
     fn lookup(&self, s: &str) -> Result<Option<Lane>, Error> {
-        let Some(scope) =
-            Joined::account_of(&self.db, s, &self.original).map_err(|_| Error::Storage)?
-        else {
+        let Some(scope) = Joined::account_of(&self.db, s, &self.original).map_err(storage)? else {
             return Ok(None);
         };
         Ok(self.routes.get(&scope).map(Route::journal))
@@ -38,10 +37,7 @@ impl Placed {
         let a = route.account.as_ref().ok_or(Error::Account)?;
         if a.provider_account_id != b.launch.provider_account_id
             || a.provider != b.launch.provider
-            || !route
-                .service
-                .owns(&b.launch.session_id)
-                .map_err(|_| Error::Storage)?
+            || !route.service.owns(&b.launch.session_id).map_err(storage)?
         {
             return Err(Error::Untrusted);
         }
@@ -68,6 +64,15 @@ impl Ledger for Placed {
                     route.service.retained_gateway(launch)
                 })
             })
+        })
+    }
+    fn independent_subscription(&self, account: &machine_wire::ProviderAccountId) -> bool {
+        self.routes.values().any(|route| {
+            route.machine == self.machine
+                && route
+                    .account
+                    .as_ref()
+                    .is_some_and(|a| a.fresh() && a.browser_id() == account)
         })
     }
     fn one_sign_in(&self, provider: &str, account: &machine_wire::ProviderAccountId) -> bool {
@@ -271,7 +276,11 @@ impl Ledger for Placed {
                 let mut reports = Vec::new();
                 for w in workers {
                     if w.state == machine_wire::WorkerState::Crashed
-                        && let Some(l) = self.lookup(&w.session_id)?
+                        // An unreadable one says nothing about its account.
+                        && let Some(l) = match self.lookup(&w.session_id) {
+                            Err(Error::Conflict) => None,
+                            other => other?,
+                        }
                     {
                         let snapshot = MachineFrame::Runtime {
                             frame: Frame::Snapshot {
@@ -311,6 +320,13 @@ impl Ledger for Placed {
         p: Option<PendingReport>,
     ) -> Result<(), Error> {
         self.target(&v.binding)?.bind(v, old, p)
+    }
+    fn unreadable(&self, s: &str) {
+        // Without its registration nobody knows the account. Any one shows it.
+        let own = self.lookup(s).ok().flatten();
+        if let Some(l) = own.or_else(|| self.routes.values().next().map(Route::journal)) {
+            l.unreadable(s);
+        }
     }
     fn view(&self, s: &str) -> Result<Option<View>, Error> {
         let Some(l) = self.lookup(s)? else {
