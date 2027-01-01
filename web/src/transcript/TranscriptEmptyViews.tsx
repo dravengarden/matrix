@@ -243,7 +243,7 @@ export function ScrollbackLoadingSkeleton({
           turns={SCROLLBACK_SKELETON_TURNS}
           compact
           fadeEdge="top"
-          paused={!loading}
+          paused
           sx={{ height: "100%", py: 0.75 }}
         />
       )}

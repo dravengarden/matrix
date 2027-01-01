@@ -1,5 +1,5 @@
 import { isTruthy } from "./truth.ts";
-import { savedTail } from "./tail.ts";
+import { expandPieces, savedTail } from "./tail.ts";
 import type { OpenFirst } from "./openFirst.ts";
 import { confirmedTakeBack } from "./dispatch.ts";
 import { type Hold, type Observed, validMark, receipt } from "./holds.ts";
@@ -314,7 +314,7 @@ export class Service {
       return this.#priority.background(signal => this.#readBody(path, request, brief, call, signal));
     }
     cancel?.throwIfAborted();
-    const reads = brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent,choices_once" : READS;
+    const reads = path === "/v1/transcript" ? READS + ",text_runs" : brief ? READS + ",brief,queue_only,versions" : list ? READS + ",versions,recent,choices_once" : READS;
     const tail = this.tailScope != null && path === "/v1/transcript" && record(request) &&
       request["before"] === undefined && request["after"] === undefined && typeof request["session"] === "string"
       ? await savedTail(request["session"],this.tailScope()) : undefined;
@@ -617,7 +617,7 @@ export class Service {
     const { reply, text, tail } = await this.#take("/v1/transcript" + JSON.stringify(ask)) ??
       await this.#readBody("/v1/transcript", ask, false, this.#call, cancel);
     if (!reply.ok) throw new Error(`transcript ${String(reply.status)}`);
-    const raw = strictJson(text, 2 ** 27, 8);
+    const raw = expandPieces(strictJson(text, 2 ** 27, 8));
     const rawPage = tail != null ? tail.expand(raw) : raw;
     const page = fromService(() => decodeTranscript(rawPage));
     if (

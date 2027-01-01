@@ -64,3 +64,35 @@ export async function savedTail(session: string, scope: string | undefined): Pro
     },
   };
 }
+
+// Expand only within the existing page limits. Literal events and rebuilt
+// chunks go through the same contract, position checks and tab-cache digest.
+export function expandPieces(raw: unknown): unknown {
+  if (!record(raw) || !("pieces" in raw)) return raw;
+  const { pieces, ...page } = raw;
+  if (!Array.isArray(pieces) || pieces.length > 128 || "events" in page || "reuse" in page)
+    throw new Error("Invalid transcript pieces");
+  const events: unknown[] = [];
+  const parts: unknown[] = pieces;
+  for (const part of parts) {
+    if (!record(part) || !("texts" in part)) {
+      events.push(part);
+      continue;
+    }
+    const { position, seq, left, middle, right, text_first: reversed, texts } = part;
+    if (typeof position !== "number" || typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0 ||
+        typeof left !== "string" || typeof middle !== "string" || typeof right !== "string" ||
+        typeof reversed !== "boolean" || !Array.isArray(texts) || texts.length < 2 ||
+        events.length + texts.length > 128 || !Number.isSafeInteger(seq + texts.length - 1))
+      throw new Error("Invalid transcript run");
+    const literals: unknown[] = texts;
+    for (const [i, text] of literals.entries()) {
+      const number = String(seq + i);
+      if (typeof text !== "string" || left.length + middle.length + right.length + text.length + number.length > 4096)
+        throw new Error("Invalid transcript chunk");
+      const frame = reversed ? left + text + middle + number + right : left + number + middle + text + right;
+      events.push({ position: position + i, frame });
+    }
+  }
+  return { ...page, events };
+}

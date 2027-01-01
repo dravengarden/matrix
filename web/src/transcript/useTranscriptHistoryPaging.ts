@@ -109,7 +109,9 @@ function useVisibleScrollbackBoundary(args: {
               currentPaging.loadingOlder,
             reachedStart: currentPaging.reachedStart,
             beforeSeq: currentPaging.beforeSeq,
-            viewportTop: viewportRect.top,
+            // Start before the quiet boundary enters the viewport. Use the
+            // measured band on mount as well as after each prefix arrives.
+            viewportTop: viewportRect.top - (refs.workingRef.current ? 0 : 3 * el.clientHeight),
             viewportBottom: viewportRect.bottom,
             boundaryTop: boundaryRect.top,
             boundaryBottom: boundaryRect.bottom,
