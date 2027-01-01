@@ -174,8 +174,22 @@ impl Joined {
         })
     }
 
+    /// The worker may report while this is decided. Nothing is stored then,
+    /// and it is decided again on what is true now.
     pub(super) fn end_worker(&self, owner: &Principal, q: &EndWorker) -> Result<Response> {
         ensure!(matches!(owner, Principal::Person(_)), "person required");
+        let now = || self.db.read_with(|tx| machine::view(tx, &q.session));
+        for _ in 0..8 {
+            let seen = now()?;
+            match self.end_once(owner, q) {
+                Err(e) if !e.to_string().starts_with("not accepted") && now()? != seen => {}
+                done => return done,
+            }
+        }
+        anyhow::bail!("not accepted: the worker changed meanwhile, end it again")
+    }
+
+    fn end_once(&self, owner: &Principal, q: &EndWorker) -> Result<Response> {
         let s = &q.session;
         let reg = self.registration(s)?;
         let principal = receipt::Control::EndWorker.encode(owner)?;
@@ -302,7 +316,14 @@ impl Joined {
                 payload: input,
             }),
             |tx| {
-                ensure!(machine::view(tx, s)?.as_ref() == Some(v), "worker changed");
+                let now = machine::view(tx, s)?.context("worker changed")?;
+                // More output of the same turn does not change what a person decided.
+                let mut more = v.clone();
+                if personal {
+                    more.position = now.position;
+                }
+                ensure!(now == more, "worker changed");
+                let v = &now;
                 check(tx)?;
                 // Repoint only after the prior control has a durable attempt.
                 // Its receipt remains available under the original operation.
