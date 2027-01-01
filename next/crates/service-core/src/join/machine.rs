@@ -919,9 +919,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         Ok(())
     }
     fn questions_ended(&self, v: &View, requests: &[String]) -> Result<bool, Error> {
-        self.db()
-            .read_with(|tx| super::answers::ended(tx, v, requests))
-            .map_err(storage)
+        self.service.questions_ended(v, requests).map_err(storage)
     }
     fn rolled(&self, v: &View, exit: Option<u64>) -> Result<(), Error> {
         self.db()
