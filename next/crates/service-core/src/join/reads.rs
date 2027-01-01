@@ -282,8 +282,38 @@ fn tail_bytes(
     answers: bool,
     hint: Option<&str>,
     runs: bool,
+    opening: Option<u64>,
 ) -> Result<Vec<u8>> {
-    let mut page = transcript_page(tx, q, answers)?;
+    // Only the unhinted phone opening can negotiate extra frames.
+    let wide = opening.is_some()
+        && runs
+        && hint.is_none()
+        && q.limit == Some(32)
+        && q.before.is_none()
+        && q.after.is_none();
+    let mut page = if wide {
+        transcript_page(
+            tx,
+            &TranscriptAsk {
+                session: q.session.clone(),
+                before: None,
+                after: None,
+                limit: opening,
+            },
+            answers,
+        )?
+    } else {
+        transcript_page(tx, q, answers)?
+    };
+    if wide
+        && opening == Some(160)
+        && let Some(bytes) = phone_screen(&mut page)
+    {
+        return Ok(bytes);
+    }
+    if wide && let Some(bytes) = complete_opening(&mut page) {
+        return Ok(bytes);
+    }
     if q.after.is_none() {
         align_reply(&mut page);
     }
@@ -322,10 +352,21 @@ fn tail_bytes(
         if prefix.len() as u64 == end - start + 1
             && format!("{:x}", Sha256::digest(serde_json::to_vec(prefix)?)) == digest
         {
-            return Ok(serde_json::to_vec(
-                &json!({"first":page.first,"last":page.last,
-                "reuse":take,"events":&page.events[take..]}),
-            )?);
+            // Even a partial hit becomes the next saved tail. Keep Event's
+            // wire order for the suffix as well as the hashed prefix.
+            #[derive(serde::Serialize)]
+            struct Overlap<'a> {
+                events: &'a [Event],
+                first: u64,
+                last: u64,
+                reuse: usize,
+            }
+            return Ok(serde_json::to_vec(&Overlap {
+                events: &page.events[take..],
+                first: page.first,
+                last: page.last,
+                reuse: take,
+            })?);
         }
     }
     if runs
@@ -335,6 +376,100 @@ fn tail_bytes(
         return Ok(bytes);
     }
     Ok(serde_json::to_vec(&page)?)
+}
+
+// 13 short exchanges give the 736px phone reader at least 1.5 screens
+// even when each prompt has its own receipt (about 89px per pair).
+fn phone_screen(page: &mut Transcript) -> Option<Vec<u8>> {
+    let mut starts = Vec::new();
+    let mut in_prompt = false;
+    let mut ended = false;
+    for (i, event) in page.events.iter().enumerate() {
+        let raw = (event.frame.len() <= 4096
+            && (event.frame.contains("user_message_chunk") || event.frame.contains("turn_ended")))
+        .then(|| serde_json::from_str::<Value>(&event.frame).ok())
+        .flatten();
+        let prompt = raw.as_ref().is_some_and(|v| {
+            v["frame"]["event"]["update"]["sessionUpdate"] == "user_message_chunk"
+        });
+        if prompt && !in_prompt && (i > 0 || event.position == page.first) {
+            // The adapter needs the phase edge preceding a turn_started.
+            // Include it so priorEdges never needs to guess or reread it.
+            starts.push(i - usize::from(ended));
+        }
+        in_prompt = prompt;
+        ended = raw.is_some_and(|v| v["frame"]["event"]["event"] == "turn_ended");
+    }
+    if starts.len() >= 3 {
+        for count in [13, 11] {
+            let start = starts[starts.len().saturating_sub(count)];
+            let events = &page.events[start..];
+            if events.len() <= 32 {
+                break;
+            }
+            if events.iter().all(|e| {
+                e.frame.len() <= 4096
+                    && e.card.is_none()
+                    && e.answer.is_none()
+                    && e.prompt.as_ref().is_none_or(|id| id.len() <= 512)
+            }) && let Some(bytes) = screen_bytes(page, events)
+                && bytes.len() <= 12 * 1024
+            {
+                return Some(bytes);
+            }
+            if starts.len() <= 11 {
+                break;
+            }
+        }
+    }
+    // Reuse the normal completion path without a second database read.
+    page.events.drain(..page.events.len().saturating_sub(64));
+    None
+}
+
+// Keep each packet within the existing 128-event contract. The page checks
+// both packets and their joint continuity before publishing either of them.
+fn screen_bytes(page: &Transcript, events: &[Event]) -> Option<Vec<u8>> {
+    #[derive(serde::Serialize)]
+    struct Screen {
+        screen: [Packet; 2],
+    }
+    let packet = |rows: &[Event]| {
+        let part = Transcript {
+            first: page.first,
+            last: page.last,
+            events: rows.to_vec(),
+        };
+        run_parts(&part, true).unwrap_or(Packet::Plain(part))
+    };
+    if events.len() <= 128 {
+        return serde_json::to_vec(&packet(events)).ok();
+    }
+    let (older, latest) = events.split_at(events.len() - 128);
+    serde_json::to_vec(&Screen {
+        screen: [packet(older), packet(latest)],
+    })
+    .ok()
+}
+
+fn complete_opening(page: &mut Transcript) -> Option<Vec<u8>> {
+    align_reply(page);
+    if page.events.len() <= 32 {
+        return None;
+    }
+    // Longer single answers, tools and expensive pages keep the original
+    // phone budget. The next cursor still names the first returned event.
+    if let Some(first) = page.events.first()
+        && first.frame.len() <= 4096
+        && let Ok(raw) = serde_json::from_str::<Value>(&first.frame)
+        && raw["frame"]["event"]["update"]["sessionUpdate"] == "user_message_chunk"
+        && let Some(bytes) = text_runs(page)
+        && bytes.len() <= 12 * 1024
+    {
+        return Some(bytes);
+    }
+    page.events.drain(..page.events.len() - 32);
+    None
 }
 
 // Factor out only the identical framing of consecutive plain text chunks.
@@ -386,13 +521,54 @@ fn piece(event: &Event) -> Option<(Shell<'_>, u64, &str)> {
 }
 
 fn text_runs(page: &Transcript) -> Option<Vec<u8>> {
+    serde_json::to_vec(&run_parts(page, false)?).ok()
+}
+
+// Only the fixed worker envelope, ending before the sequence and event.
+// Never compare message bodies or depend on the order of stored JSON keys.
+fn worker_prefix(page: &Transcript) -> Option<&str> {
+    let raw = &page.events.first()?.frame;
+    let key = "\"runtime_seq\":";
+    let prefix = raw.get(..raw.find(key)? + key.len())?;
+    (prefix.len() <= 512
+        && prefix.contains("\"type\":\"worker_event\"")
+        && !prefix.contains("\"event\":")
+        && page.events.iter().all(|e| e.frame.starts_with(prefix)))
+    .then_some(prefix)
+}
+
+// Page 36 hashes JSON.stringify(events). Passing an Event through Value
+// sorts its keys and breaks that digest, even when the frame is identical.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Part {
+    Literal(Box<Event>),
+    Run(Value),
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Packet {
+    Plain(Transcript),
+    Packed {
+        first: u64,
+        last: u64,
+        pieces: Vec<Part>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        worker: Option<String>,
+    },
+}
+
+fn run_parts(page: &Transcript, screen: bool) -> Option<Packet> {
     // Never duplicate a large image or tool response to try a text saving.
     if page.events.len() < 2 || page.events.iter().any(|event| event.frame.len() > 4096) {
         return None;
     }
     let mut events = page.events.as_slice();
     let mut pieces = Vec::new();
-    let mut saved = false;
+    let prefix = if screen { worker_prefix(page) } else { None };
+    let mut saved = prefix.is_some();
+    let prefix = prefix.unwrap_or_default();
     while let Some((first, rest)) = events.split_first() {
         events = rest;
         if let Some((shell, seq, text)) = piece(first) {
@@ -409,18 +585,24 @@ fn text_runs(page: &Transcript) -> Option<Vec<u8>> {
                 events = tail;
             }
             if texts.len() > 1 {
-                pieces.push(json!({"position":first.position,"seq":seq,"texts":texts,
-                    "left":shell.left,"middle":shell.middle,"right":shell.right,"text_first":shell.text_first}));
+                pieces.push(Part::Run(json!({"position":first.position,"seq":seq,"texts":texts,
+                    "left":shell.left.strip_prefix(prefix)?,"middle":shell.middle,"right":shell.right,"text_first":shell.text_first})));
                 saved = true;
                 continue;
             }
         }
-        pieces.push(serde_json::to_value(first).ok()?);
+        let mut literal = Box::new(first.clone());
+        if !prefix.is_empty() {
+            literal.frame = first.frame.strip_prefix(prefix)?.into();
+        }
+        pieces.push(Part::Literal(literal));
     }
-    if !saved {
-        return None;
-    }
-    serde_json::to_vec(&json!({"first":page.first,"last":page.last,"pieces":pieces})).ok()
+    saved.then(|| Packet::Packed {
+        first: page.first,
+        last: page.last,
+        pieces,
+        worker: (!prefix.is_empty()).then(|| prefix.to_owned()),
+    })
 }
 
 fn within_page_limit(bytes: usize) -> bool {
@@ -471,7 +653,16 @@ impl Joined {
             self.check_read(identity.as_deref(), &q.session)?;
             let hint = headers.get("matrix-tail").and_then(|v| v.to_str().ok());
             let runs = crate::http::reads(&headers, "text_runs");
-            self.read_open(&q.session, |tx| tail_bytes(tx, &q, answers, hint, runs))
+            let opening = crate::http::reads(&headers, "complete64").then(|| {
+                if crate::http::reads(&headers, "screen160") {
+                    160
+                } else {
+                    64
+                }
+            });
+            self.read_open(&q.session, |tx| {
+                tail_bytes(tx, &q, answers, hint, runs, opening)
+            })
         }))
         .await;
         match result {
