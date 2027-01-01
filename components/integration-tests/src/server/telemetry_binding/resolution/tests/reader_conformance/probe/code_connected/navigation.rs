@@ -217,8 +217,15 @@ pub(super) async fn prepare(
                     .call(Method::PUT, &execute_endpoint, Some(json!({})));
                 tokio::pin!(call);
                 tokio::select! { held = gate.held() => held?, _ = &mut call => return Err(Failure::WrongObservation) }
+                let started = std::time::Instant::now();
                 gate.discard();
-                check(call.await?.status == StatusCode::BAD_GATEWAY)?;
+                let status = call.await?.status;
+                eprintln!(
+                    "stage=navigation_lost_execute_reply status={} elapsed_ms={}",
+                    status.as_u16(),
+                    started.elapsed().as_millis()
+                );
+                check(status == StatusCode::BAD_GATEWAY)?;
             }
             operation(pair, &id, Method::PUT, "unknown").await?;
             let denied = pair
@@ -371,8 +378,15 @@ pub(super) async fn handoff(
         .call(Method::DELETE, &release_endpoint, Some(json!({})));
     tokio::pin!(call);
     tokio::select! { held = gate.held() => held?, _ = &mut call => return Err(Failure::WrongObservation) }
+    let started = std::time::Instant::now();
     gate.discard();
-    check(call.await?.status == StatusCode::BAD_GATEWAY)?;
+    let status = call.await?.status;
+    eprintln!(
+        "stage=navigation_lost_release_reply status={} elapsed_ms={}",
+        status.as_u16(),
+        started.elapsed().as_millis()
+    );
+    check(status == StatusCode::BAD_GATEWAY)?;
     operation(pair, &retained.group, Method::DELETE, "release_unknown").await?;
     settled(pair, &retained.group, "released").await?;
     operation(pair, &retained.group, Method::DELETE, "released").await?;

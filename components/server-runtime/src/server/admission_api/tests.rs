@@ -1032,10 +1032,19 @@ async fn an_owner_without_an_app_passkey_is_told_to_add_one() {
 
 #[tokio::test]
 async fn cardea_v4_step_up_names_its_protocol_and_validates_v4_inputs() {
+    let root = tempfile::tempdir().unwrap();
+    check_review_offer(crate::oidc::cardea_v4::cardea_v4_provider(root.path())).await;
+}
+
+#[tokio::test]
+async fn cardea_v1_step_up_keeps_the_browser_review_protocol() {
+    let root = tempfile::tempdir().unwrap();
+    check_review_offer(crate::cardea_fixture::v1_provider(root.path(), 1)).await;
+}
+
+async fn check_review_offer(provider: Arc<crate::oidc::OidcProvider>) {
     use crate::server::capability_exposure::test_support::OWNER_ID;
     let mut fixture = peer_notices::tests::fixture().await;
-    let root = tempfile::tempdir().unwrap();
-    let provider = crate::oidc::cardea_v4::cardea_v4_provider(root.path());
     let issuer = provider.issuer().to_owned();
     Arc::get_mut(&mut fixture.state)
         .expect("unique AppState")
@@ -1088,7 +1097,7 @@ async fn cardea_v4_step_up_names_its_protocol_and_validates_v4_inputs() {
     )
     .await;
     let Ok(preferences::step_up::Proof::Challenge(offer)) = legacy_begin else {
-        panic!("a v4 profile must name its protocol");
+        panic!("a Principal profile must offer the browser review protocol");
     };
     assert_eq!(offer["protocol"], "v4");
     assert!(offer.get("publicKey").is_none() && offer.get("request_id").is_none());
