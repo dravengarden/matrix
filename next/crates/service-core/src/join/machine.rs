@@ -194,9 +194,14 @@ impl std::fmt::Display for Changed {
 }
 impl std::error::Error for Changed {}
 
-fn storage(error: anyhow::Error) -> Error {
+pub(crate) fn storage(error: anyhow::Error) -> Error {
     if error.is::<Changed>() {
         return Error::Busy;
+    }
+    // A row that cannot be read belongs to one session, like a bad stream.
+    // The line goes on for all others of its Machine.
+    if error.is::<serde_json::Error>() {
+        return Error::Conflict;
     }
     // A conflicting replay or a full transcript belongs to one stream.
     match error.downcast_ref::<transcript::Error>() {
@@ -214,6 +219,13 @@ pub(super) fn view(tx: &Transaction<'_>, session: &str) -> Result<Option<View>> 
         )
         .optional()?;
     raw.map(|b| Ok(serde_json::from_slice(&b)?)).transpose()
+}
+/// For a look at many sessions: one that cannot be read is not there.
+pub(super) fn seen(tx: &Transaction<'_>, session: &str) -> Result<Option<View>> {
+    match view(tx, session) {
+        Err(error) if error.is::<serde_json::Error>() => Ok(None),
+        other => other,
+    }
 }
 pub(super) fn save(tx: &Transaction<'_>, prior: Option<&View>, next: &View) -> Result<()> {
     let id = &next.binding.launch.session_id;
@@ -828,7 +840,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             if let Some(id) = self
                 .db()
                 .read_with(|tx| {
-                    let Some(v) = view(tx, s)? else {
+                    let Some(v) = seen(tx, s)? else {
                         return Ok(None);
                     };
                     if v.binding.account != self.service.scope
@@ -1118,6 +1130,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         }
         self.service.wake_dispatch();
         Ok(())
+    }
+    fn unreadable(&self, session: &str) {
+        self.service.refused_by_line(session);
     }
     fn view(&self, session: &str) -> Result<Option<View>, Error> {
         if self.route.policy().is_none() {

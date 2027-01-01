@@ -1,3 +1,4 @@
+import { isNotice } from "./notices.ts";
 import { isTruthy } from "./truth.ts";
 // Legacy delivery endpoints. A POST accepts an instruction. Only the
 // worker's receipt can say it was injected into the target turn.
@@ -35,7 +36,7 @@ function sourceOf(saved: Saved | undefined, raw: unknown, text: unknown): T_Stee
   const id = raw["id"];
   if (raw["kind"] === "queued") {
     const row = saved.history?.items.find((item) => item.prompt === id);
-    if (row != null && row.text === text && row.origin == null && !isTruthy(row.content?.length) && saved.history?.queue?.prompts.includes(row.prompt) === true)
+    if (row != null && row.text === text && !isNotice(row) && !isTruthy(row.content?.length) && saved.history?.queue?.prompts.includes(row.prompt) === true)
       return { kind: "queued", id: row.prompt };
   }
   if (raw["kind"] === "draft") {

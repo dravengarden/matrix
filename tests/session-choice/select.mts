@@ -18,6 +18,7 @@ import { chromium, webkit, type BrowserContext, type Locator, type Page } from "
 import { answerAll, asking, freeText, Questions, readWhole, starts } from "./answers.mts";
 import { gaps, gap as deliveryGap, pending as pendingPrompts } from "./gap.mts";
 import { Arrangement } from "./folders.mts";
+import { lastParagraph, longText, Translator } from "./translator.mts";
 
 type Json = Readonly<Record<string, unknown>>;
 const record = (value: unknown): value is Json =>
@@ -224,7 +225,7 @@ function summary(id: string): Json {
     ...(offers.has("quota") ? { login_scope:"fixture", context:{used:29621,size:258400,observed_at_ms:at} } : {}),
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
-    provider: unsent.has(id) ? "claude-code" : offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : gapProvider(),
+    provider: unsent.has(id) ? "claude-code" : offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : offers.has("apiKey") ? "matrix-pi-deepseek" : gapProvider(),
     ...(offers.has("unplaced") ? {} : { project: "demo" }),
     created_ms: at + (offers.has("replaced:" + id) ? 1000 : 0) + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
@@ -288,7 +289,7 @@ const presentation = {
   id:"n-pin-example",session:"n-second",first:2,last:2,created:1,title:"Workspace plan",digest:"a".repeat(64),
   presentation:{path:"notes/plan.md",agent_title:true,feedback:true,revision:"Snapshot",summary:"Please review"},
 };
-const snapshotText = "# Reading plan\n\nFirst paragraph";
+let snapshotText = "# Reading plan\n\nFirst paragraph";
 function transcript(id: string, after = 0, limit = 128, before = Infinity): Json {
   const events: Json[] = [];
   function put(event: unknown, prompt?: string): void {
@@ -437,6 +438,8 @@ function page(id: string): Json {
 /** The translator behind the service: it answers, or fails in one way. */
 let translator: "works" | "cut" | "budget" | "refused" | "away" | "busy" | "silent" = "works";
 const translated: string[] = [];
+/** The real companion, in the case that has it. */
+let companion: Translator | undefined;
 const documentId = "00112233445566778899aabbccddeeff";
 /** The answer of the service, with one unit for each paragraph. */
 function translation(path: string, body: string, reply: ServerResponse, stopped: () => boolean): void {
@@ -908,6 +911,26 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (offers.has("session_login") && path === "/v1/settings/providers")
     return json({providers:[{label:"fixture",provider:signIn.provider,primary:true,...(offers.has("sharedCodex") ? {sign_out:{}} : {}),signed_in:signIn.state==="completed",generation:signIn.state==="completed"?1:0,holds:[],pending:signIn.state==="sent",can_login:true,can_logout:false,uncertain:false}]});
+  if (offers.has("apiKey") && path === "/v1/settings/providers") {
+    const saved = signIn.state === "completed";
+    return json({providers:[{label:"fixture",provider:signIn.provider,primary:true,signed_in:saved,generation:saved ? 1 : 0,holds:[],pending:false,can_login:true,can_logout:false,uncertain:false}]});
+  }
+  if (offers.has("apiKey") && path === "/v1/account/fixture") {
+    const cmd: unknown = JSON.parse(body);
+    assert(record(cmd));
+    assert.equal(reply.req.headers["x-matrix-account"], "fixture");
+    commands.push(cmd);
+    if (cmd["tag"] === "begin_login") Object.assign(signIn, { id: String(cmd["operation"]), state: "sent", code: "" });
+    if (cmd["tag"] === "submit_login_code") {
+      Object.assign(signIn, { code: String(cmd["code"]), state: signIn.verdict });
+      // The key arrived, its answer does not.
+      if (offers.has("lostKey")) return void reply.destroy();
+    }
+    const open = signIn.state === "sent" && !signIn.code;
+    return json({owner:"new",login_confirmed:false,brake_unseen:false,holds:[],
+      ...(signIn.id ? { login:{request_id:signIn.id,state:signIn.state,generation:1,expires_at_ms:open ? Date.now() + 600_000 : 0,
+        ...(open ? { input_required:true,verification_url:"https://platform.deepseek.com/api_keys" } : {})} } : {})});
+  }
   if (offers.has("session_login") && (path === "/v1/account/fixture" || (offers.has("multi") && path === "/v1/account/second"))) {
     if(offers.has("multi") && (signIn.id || path === "/v1/account/second")) {
       reply.setHeader("x-matrix-login-machine","remote");
@@ -969,8 +992,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       accounts: [
         {
           machine: "fixture",
-          provider: offers.has("google") ? "antigravity" : gapProvider(),
+          provider: offers.has("google") ? "antigravity" : offers.has("apiKey") ? "matrix-pi-deepseek" : gapProvider(),
           scope: "fixture",
+          ...(offers.has("apiKey") ? { ready: signIn.state === "completed" } : {}),
           ...(offers.has("session_login") ? { version:"1",digest:"release" } : {}),
           ...(offers.has("sharedCodex") || offers.has("picker") ? { machine_browser:true } : {}),
           ...(offers.has("mode") ? { access_modes: modes } : {}),
@@ -986,12 +1010,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("picker") ? { settings_providers:true,settings_machines:true } : {}),
+      ...(offers.has("apiKey") ? { settings_providers:true,settings_login:true } : {}),
       ...(offers.has("sharedCodex") ? { settings_providers:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
       ...(offers.has("namedMachine") ? { display_names: { machines: { fixture: "Studio" } } } : {}),
       ...(offers.has("noHolds") ? {} : { prompt_holds: true }),
-      ...(offers.has("blocks") ? { translation_blocks: true } : {}),
       ...(offers.has("translation") ? { settings_translation: true } : {}),
       ...(offers.has("manageExtensions") ? { settings_extension_management: true } : {}),
       ...(offers.has("experiments") ? { settings_experiments: true } : {}),
@@ -1285,22 +1309,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     ];
     return json({ entries, truncated: false, hidden: 1, base: true, revision: "v-1" });
   }
-  if (offers.has("blocks") && path.startsWith("/v1/translation/")) {
-    translated.push(path);
-    const { blocks } = JSON.parse(body);
-    const results = [];
-    for (const b of blocks) {
-      assert.deepEqual(b.sessions, [presentation.session]);
-      assert.equal(b.block_hash, createHash("sha256").update(b.en_markdown).digest("hex"));
-      assert(!b.en_markdown.includes("\n\n"));
-      if (path.endsWith("/blocks"))
-        results.push({id:b.id,block_hash:b.block_hash,status:"verified",
-          translated_md:b.en_markdown.includes("First paragraph")?"译文1":"译文0"});
-    }
-    return json({ provider_model: "codex/fixture:low", results });
-  }
   if (offers.has("translation") && path === "/v1/settings/translation")
-    return json({ dataset: "a".repeat(64), revision: 1, values: { enabled: true, default_mode: "en" } });
+    return json({ dataset: "a".repeat(64), revision: 1, values: { enabled: true, default_mode: "en" }, destination: companion?.destination ?? "provider.invalid" });
+  if (companion !== undefined && path.startsWith("/v1/translation/"))
+    return companion.answer(String(reply.req.method), String(reply.req.url), body, reply);
   if (offers.has("translation") && path.startsWith("/v1/translation/documents"))
     return translation(path, body, reply, () => translated.filter((one) => one.endsWith("/events")).length > 1);
   if (path === "/v1/tree" || path === "/v1/file") {
@@ -1681,10 +1693,10 @@ const comesBack = (page: Page): Promise<boolean> =>
 
 // The original page opens an explicit session from the URL. These cases
 // start on its rendered transcript, independent of offline cache timing.
-async function readPresented(context:BrowserContext,url:string,phone:boolean,bilingual:boolean,blocks=false) {
+async function readPresented(context:BrowserContext,url:string,phone:boolean,bilingual:boolean) {
   translator="works";
   translated.length=0;
-  const page=await openWorkSession(context,url,["message_pins",blocks?"blocks":"translation"]);
+  const page=await openWorkSession(context,url,["message_pins","translation"]);
   const card=page.locator('[data-pinned-doc-card="n-pin-example"]').filter({visible:true}).first();
   await until("watching the session",async()=>pages.size>0);
   assert.equal(await card.count(),0);
@@ -1702,10 +1714,7 @@ async function readPresented(context:BrowserContext,url:string,phone:boolean,bil
     await visible("译文0").waitFor({timeout:8000});
     await visible("译文1").waitFor({timeout:8000});
     assert(await visible("First paragraph").isVisible());
-    if (blocks) {
-      assert(translated.includes("/v1/translation/blocks"));
-      assert(translated.every(p=>["/v1/translation/blocks","/v1/translation/cached"].includes(p)));
-    } else assert(translated.includes("open/"));
+    assert(translated.includes("open/"));
   } else {
     await pause(500);
     assert.deepEqual(translated,[]);
@@ -4283,6 +4292,62 @@ const cases: Readonly<
     await panel.waitFor({ state: "detached" });
     assert.equal(await page.getByText("TEST-ONLY").count(), 0);
   },
+  /** A person enters the key of an account once, and the page keeps nothing of it. */
+  async apiKey(context, url, phone) {
+    for (const mode of ["saved", "refused", "lost"] as const) {
+      const page = await opened(context, url, phone, ["apiKey", ...(mode === "lost" ? ["lostKey"] : [])]);
+      signIn.verdict = mode === "refused" ? "failed" : "completed";
+      if (phone) {
+        await page.getByRole("button", { name: "Open sessions", exact: true }).first().tap();
+        await page.getByRole("button", { name: "Settings", exact: true }).last().click();
+        await page.locator("[data-mobile-settings-route=providers]").click();
+      } else {
+        await page.locator("[data-desktop-global-action=settings]").click();
+        await page.locator('[data-settings-section="5"]').click();
+      }
+      await page.getByText("No API key", { exact: true }).waitFor();
+      const field = page.getByLabel("DeepSeek API key");
+      if (!(await field.isVisible())) await page.getByRole("button", { name: "Manage", exact: true }).filter({ visible: true }).last().click();
+      assert.equal(await field.getAttribute("type"), "password");
+      await pictures(page, phone, "api-key");
+      await field.fill("synthetic-key");
+      await page.getByRole("button", { name: "Save key", exact: true }).click();
+      if (mode === "refused") await page.getByText("The key was not saved. Try again.").waitFor();
+      else {
+        await page.getByText("API key saved", { exact: true }).waitFor();
+        assert.equal(await page.getByText("synthetic-key").count(), 0);
+      }
+      await pictures(page, phone, "api-key-" + mode);
+      assert.deepEqual(commands.filter((c) => c["tag"] === "submit_login_code").map((c) => c["code"]), ["synthetic-key"]);
+      assert.equal(commands.filter((c) => c["tag"] === "begin_login").length, 1);
+      await unkept(page, "synthetic-key");
+      await page.goto("about:blank");
+    }
+  },
+  /** A session of a key provider: created once, and each prompt leaves once. */
+  async keySession(context, url, phone) {
+    const page = await opened(context, url, phone, ["apiKey"]);
+    const offered = () => page.evaluate(async () => (await fetch("/api/agents")).status);
+    assert.equal(await offered(), 503, "offered without a key");
+    signIn.state = "completed";
+    await page.reload();
+    await until("the account with its key", async () => await offered() === 200);
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    commands = [];
+    const form = await creation(page, phone);
+    await pictures(page, phone, "key-create");
+    await form.getByRole("button", { name: START }).click();
+    await until("creation", () => commands.some((row) => row["tag"] === "create"));
+    assert.deepEqual(commands.filter((row) => row["tag"] === "create").map((row) => row["provider"]), ["matrix-pi-deepseek"]);
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    await type(page, phone, "Question for the key");
+    await send(page, phone, 5000);
+    await until("prompt", () => prompts().length > 0);
+    await pause(1500);
+    assert.deepEqual(prompts().map((row) => [row["session"], row["text"]]), [["n-first", "Question for the key"]]);
+    await pictures(page, phone, "key-session");
+  },
   async sessionLogin(context, url, phone) {
     const page = await opened(context,url,phone,["session_login"]);
     await settings(page,phone);
@@ -6712,8 +6777,105 @@ const cases: Readonly<
   // A file read in two languages. Whatever the translator does, the original
   // stays, and only a quiet line says that something is missing.
   presentedEnglish: (context,url,phone) => readPresented(context,url,phone,false),
-  presentedBlocks: (context,url,phone) => readPresented(context,url,phone,true,true),
   presentedBilingual: (context,url,phone) => readPresented(context,url,phone,true),
+  // A long document with the real companion, over 10 KB in a second.
+  async companion(context, url, phone) {
+    const usual = snapshotText;
+    snapshotText = longText;
+    companion = await Translator.start();
+    try {
+      const { fake } = companion;
+      const reader = (page: Page) => phone ? page.locator('[data-mobile-pinned-doc="n-pin-example"]') : page.locator("body");
+      const shown = (page: Page, text: string) => reader(page).getByText(text).filter({ visible: true }).first();
+      const open = async (): Promise<Page> => {
+        start(["message_pins", "translation", "presented"]);
+        // A new page each time, which has nothing but what the service stores.
+        const page = await context.newPage();
+        for (const old of context.pages()) if (old !== page) await old.close();
+        await page.goto(url + "?session=n-second");
+        if (await shown(page, "keeps").waitFor({ timeout: 4000 }).then(() => true, () => false)) return page;
+        await page.locator('[data-pinned-doc-card="n-pin-example"]').filter({ visible: true }).first()
+          .getByText("Bilingual", { exact: true }).click();
+        return page;
+      };
+      companion.rate = 10_000;
+      let page = await open();
+      await shown(page, "Paragraph 0 keeps").waitFor();
+      const begun = Date.now();
+      await shown(page, "译文：Paragraph 0 keeps").waitFor();
+      console.log(`first translated block after ${String(Date.now() - begun)} ms at 10 KB/s`);
+      assert(Date.now() - begun < 20_000);
+      await shown(page, "译文：Paragraph 1 keeps").waitFor();
+      // Both are there, with the same code, link and number.
+      const both = reader(page).locator("code").filter({ hasText: /^code --flag-1$/ });
+      await until("the checked translation", async () => await both.count() === 2);
+      assert.equal(await reader(page).locator('a[href="https://docs.example.invalid/1"]').count(), 2);
+      assert(await shown(page, "Paragraph 1 keeps").isVisible());
+      assert.equal(await reader(page).getByText("run --this 42").filter({ visible: true }).count(), 1, "code is not translated");
+      if (phone) assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scrolling");
+      await shot(page, "companion", phone);
+      const asked = (): string[] => fake.asked.flatMap((one) => one.blocks);
+      for (let seen = -1; seen !== asked().length; await pause(1500)) seen = asked().length;
+      const first = asked();
+      assert(first.length < 150, `${String(first.length)} blocks for one screen`);
+      assert(!first.some((text) => text.includes(lastParagraph)));
+
+      // What is stored comes back after a crash and costs nothing.
+      await companion.kill();
+      await companion.run();
+      page = await open();
+      await shown(page, "译文：Paragraph 1 keeps").waitFor();
+      const again = asked();
+      assert.equal(new Set(again).size, again.length, "no block is paid for twice");
+
+      // The reader goes to the end, past everything between.
+      companion.rate = Infinity;
+      await until("the end of the document", async () => {
+        await shown(page, "keeps").evaluate((node) => {
+          let box = node.parentElement;
+          while (box && box.scrollHeight <= box.clientHeight + 50) box = box.parentElement;
+          box?.scrollTo(0, box.scrollHeight);
+        });
+        return shown(page, "译文：" + lastParagraph).isVisible();
+      }, 30_000);
+      assert(asked().length < 300, "what was passed over is not translated");
+
+      // A key that is refused: the original stays, and nobody asks on and on.
+      fake.refuse = 401;
+      snapshotText = longText.replaceAll("Paragraph", "Section");
+      page = await open();
+      await shown(page, "Section 0 keeps").waitFor();
+      const before = fake.asked.length;
+      await pause(3000);
+      assert(fake.asked.length <= before + 4, "the provider is left alone");
+      assert(await shown(page, "Section 0 keeps").isVisible());
+      // At most the last version's translation stands there, marked as that.
+      assert.equal(await reader(page).getByText("译文：Section").count(), 0);
+      await shown(page, "must sign in to its model provider again").waitFor();
+      // Without the companion it is no different.
+      await companion.kill();
+      page = await open();
+      await shown(page, "Section 1 keeps").waitFor();
+      fake.refuse = undefined;
+      await companion.run();
+      await shown(page, "译文：Section 1 keeps").waitFor({ timeout: 45_000 });
+
+      if (!phone) {
+        await page.goto(url + "?session=n-second");
+        await page.locator("[data-desktop-global-action=settings]").click();
+        await page.locator('[data-settings-section][aria-label^="Editor"]').click();
+        await page.getByText("Document translation", { exact: true }).filter({ visible: true }).first().click();
+        await page.getByText(`are sent to ${companion.destination}.`).filter({ visible: true }).first().waitFor();
+        const budget = await page.locator("[data-doc-translation-budget]").innerText();
+        assert.match(budget, /\$0\.\d\d of \$1\.00 today · \$0\.\d\d of \$5\.00 this month · stand-in/);
+        await shot(page, "companion-settings", phone);
+      }
+    } finally {
+      snapshotText = usual;
+      await companion.close();
+      companion = undefined;
+    }
+  },
   async bilingual(context, url, phone) {
     translator = "works";
     translated.length = 0;
@@ -9040,7 +9202,7 @@ function start(offered: readonly string[]): void {
   gap = undefined;
   offers = new Set(offered);
   installedExtension = false;
-  Object.assign(signIn, { provider: offers.has("google") ? "antigravity" : "codex", id: "", state: "", code: "", until: 0, slow: 0, polls: 0, verdict: "" });
+  Object.assign(signIn, { provider: offers.has("google") ? "antigravity" : offers.has("apiKey") ? "matrix-pi-deepseek" : "codex", id: "", state: "", code: "", until: 0, slow: 0, polls: 0, verdict: "" });
   chosenModes.clear();
   titles.clear();
   trashed.clear();

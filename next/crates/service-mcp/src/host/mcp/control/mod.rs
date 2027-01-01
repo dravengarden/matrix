@@ -5,6 +5,7 @@ mod delegate;
 mod errors;
 mod inline;
 mod queue;
+mod reads;
 mod select;
 mod sessions;
 
@@ -39,15 +40,6 @@ struct Part {
 }
 
 const PARTS: &[Part] = &[queue::PART, sessions::PART, create::PART, delegate::PART];
-
-const READS: &[Operation] = &[
-    Operation {
-        name: "operations.receipt",
-        write: false,
-        input: "{operation:string}; full durable result for this parent; select/paginate large results",
-    },
-    queue::OPTIONS,
-];
 
 pub(super) const FAMILY: Family = Family {
     operations: &[
@@ -388,16 +380,7 @@ fn read(door: &Door, op: &str, args: &Value) -> Result<Value, Error> {
             if op.write {
                 return Err("read_only".into());
             }
-            let input = &args["input"];
-            let value = if op.name == queue::OPTIONS.name {
-                queue::options(door, input)?
-            } else {
-                errors::only_keys(input, &["operation"])?;
-                door.root
-                    .operation(caller, errors::text(input, "operation")?)
-                    .map_err(|_| Error::from("unavailable"))?
-                    .map_or_else(unknown, |(_, receipt)| receipt)
-            };
+            let value = reads::answer(door, op.name, &args["input"])?;
             let all = json!({"describe":true});
             if args.get("selection").is_some_and(|s| !s.is_object()) {
                 return Err(errors::argument("selection must be an object"));
@@ -408,15 +391,17 @@ fn read(door: &Door, op: &str, args: &Value) -> Result<Value, Error> {
     }
 }
 
+fn readable() -> impl Iterator<Item = &'static Operation> {
+    reads::ALL.iter().map(|(op, _)| op)
+}
+
 fn catalogue() -> impl Iterator<Item = &'static Operation> {
-    READS
-        .iter()
-        .chain(PARTS.iter().flat_map(|part| part.operations))
+    readable().chain(PARTS.iter().flat_map(|part| part.operations))
 }
 
 /// What this session can use now.
 fn open(door: &Door) -> impl Iterator<Item = &'static Operation> {
-    READS.iter().chain(
+    readable().chain(
         PARTS
             .iter()
             .filter(|part| (part.open)(door))
@@ -465,6 +450,7 @@ fn describe(op: &Operation) -> Value {
         "receipt":if op.write {Some("matrix_receipt({domain:'control',operation}); accepted is submission, not completion. Pending/unknown is not safe to replay under a new id.")} else {None}})
 }
 
+/// Every domain of the old catalogue.
 const DOMAINS: &[&str] = &[
     "sessions",
     "queue",
@@ -478,6 +464,14 @@ const DOMAINS: &[&str] = &[
     "plugins",
     "diagnostics",
     "sync",
+    "agents",
+    "operations",
+    "accounts",
+    "admission",
+    "cache",
+    "documents",
+    "evals",
+    "experiments",
 ];
 
 pub(super) const TOPIC: Topic = Topic {

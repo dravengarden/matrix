@@ -199,6 +199,7 @@ fn project_models_belong_to_the_named_provider_account() {
         "grok",
         "codex-deepseek",
         "deepseek-harness",
+        "matrix-pi-deepseek",
         "claude-deepseek",
     ] {
         let mut reg = Registration {

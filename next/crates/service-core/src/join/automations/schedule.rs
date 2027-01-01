@@ -72,8 +72,11 @@ fn stop_failing(tx: &Transaction<'_>, session: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn tick(tx: &Transaction<'_>, account: &str, now: u64) -> Result<()> {
-    let mut stmt=tx.prepare("SELECT owner,id,due,every_ms,window_ms FROM automations WHERE account=? AND state='active' AND due<=? ORDER BY due LIMIT 4")?;
+/// One whose row makes no sense is left as it is, and the others go on. The
+/// answer names those.
+pub(super) fn tick(tx: &Transaction<'_>, account: &str, now: u64) -> Result<Vec<String>> {
+    let mut odd = Vec::new();
+    let mut stmt=tx.prepare("SELECT owner,id,due,every_ms,window_ms FROM automations WHERE account=? AND state='active' AND due<=? ORDER BY due LIMIT 32")?;
     let due = stmt
         .query_map((account, now), |r| {
             Ok((
@@ -86,7 +89,10 @@ pub(super) fn tick(tx: &Transaction<'_>, account: &str, now: u64) -> Result<()> 
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (owner, id, at, every, window) in due {
-        let (next, slot) = advance(at, every, window, now).context("invalid cursor")?;
+        let Some((next, slot)) = advance(at, every, window, now) else {
+            odd.push(id);
+            continue;
+        };
         if let Some(slot) = slot {
             enqueue(tx, &owner, &id, now, Some(slot))?;
         }
@@ -95,7 +101,7 @@ pub(super) fn tick(tx: &Transaction<'_>, account: &str, now: u64) -> Result<()> 
             (next, owner, id),
         )?;
     }
-    Ok(())
+    Ok(odd)
 }
 
 // The definition can change while a worker or checkout is pending. The
@@ -192,39 +198,40 @@ impl Joined {
             Ok(stmt.query_map([&self.scope],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         for (session, state) in rows {
-            let next = self.run_status(&session)?;
-            if next != state {
-                self.set_run(&session, &state, next)?
+            let done = self.run_status(&session).and_then(|next| {
+                if next != state {
+                    self.set_run(&session, &state, next)?;
+                }
+                Ok(())
+            });
+            self.apart(&session, "automations", done);
+        }
+        for id in self.db.write_with(|tx| tick(tx, &self.scope, now))? {
+            let odd = Err(anyhow::anyhow!("impossible interval"));
+            self.apart::<()>(&format!("{}{id}", apart::SCHEDULE), "automations", odd);
+        }
+        let queued = self.db.read_with(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT owner,session FROM automation_runs
+                 WHERE account=? AND state='queued' ORDER BY rowid LIMIT 32",
+            )?;
+            Ok(stmt
+                .query_map([&self.scope], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<(String, String)>>>()?)
+        })?;
+        let mut job = None;
+        for (owner, s) in queued {
+            // One that cannot be taken never holds up the next.
+            let taken = self.take_run(&s);
+            match self.apart(&s, "automations", taken) {
+                Some(Some(plan)) => {
+                    job = Some((owner, s, plan));
+                    break;
+                }
+                Some(None) => break,
+                None => {}
             }
         }
-        let job = self.db.write_with(|tx| {
-            tick(tx, &self.scope, now)?;
-            let row = tx
-                .query_row(
-                    "SELECT owner,session FROM automation_runs
-                 WHERE account=? AND state='queued' ORDER BY rowid LIMIT 1",
-                    [&self.scope],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                )
-                .optional()?;
-            let Some((owner, s)) = row else {
-                return Ok(None);
-            };
-            let taken = tx.execute(
-                "UPDATE automation_runs SET state='starting' WHERE session=? AND state='queued'",
-                [&s],
-            )?;
-            ensure!(taken == 1, "already taken");
-            let approval = self.automation_approval(tx, &s)?;
-            if let Some(reason) = approval.refusal {
-                tx.execute(
-                    "UPDATE automation_runs SET state=? WHERE session=?",
-                    (reason, &s),
-                )?;
-                return Ok(None);
-            }
-            Ok(Some((owner, s, approval.plan)))
-        })?;
         if let Some((owner, s, plan)) = job {
             if self
                 .automation_account
@@ -269,6 +276,26 @@ impl Joined {
         }
         Ok(())
     }
+    /// The plan of a queued run, or none if it may not start any more.
+    fn take_run(&self, s: &str) -> Result<Option<AutomationPlan>> {
+        self.db.write_with(|tx| {
+            let taken = tx.execute(
+                "UPDATE automation_runs SET state='starting' WHERE session=? AND state='queued'",
+                [s],
+            )?;
+            ensure!(taken == 1, "already taken");
+            let approval = self.automation_approval(tx, s)?;
+            if let Some(reason) = approval.refusal {
+                tx.execute(
+                    "UPDATE automation_runs SET state=? WHERE session=?",
+                    (reason, s),
+                )?;
+                return Ok(None);
+            }
+            Ok(Some(approval.plan))
+        })
+    }
+
     pub(super) fn set_run(&self, s: &str, old: &str, new: &str) -> Result<()> {
         let failed = matches!(new, "failed" | "ended" | "launch_unknown");
         let start = if failed {

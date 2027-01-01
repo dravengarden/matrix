@@ -73,19 +73,26 @@ pub(super) async fn pack(response: Response) -> Response {
     let version = parts.headers.get("matrix-version").cloned();
     #[cfg(test)]
     let probe = parts.extensions.remove::<Probe>();
-    let Ok(Some(packed)) = tokio::task::spawn_blocking(move || {
+    let Ok(Some((packed, cost))) = tokio::task::spawn_blocking(move || {
         // Cancelling the HTTP future does not cancel blocking work.
         let _slot = slot;
         #[cfg(test)]
         if let Some(probe) = probe {
             (probe.0)();
         }
-        squeeze(&plain, version.as_ref())
+        let since = std::time::Instant::now();
+        let packed = squeeze(&plain, version.as_ref())?;
+        let cost = timings::Packed {
+            raw: plain.len() as u64,
+            took: since.elapsed(),
+        };
+        Some((packed, cost))
     })
     .await
     else {
         return failed();
     };
+    parts.extensions.insert(cost);
     parts
         .headers
         .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));

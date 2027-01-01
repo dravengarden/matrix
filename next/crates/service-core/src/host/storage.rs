@@ -3,7 +3,6 @@
 mod admin;
 mod agents;
 mod dashboard;
-pub(super) mod document;
 pub(super) use dashboard::quotas::Quotas;
 pub(super) mod layout;
 #[path = "login.rs"]
@@ -31,7 +30,7 @@ use tokio::sync::watch;
 pub(super) struct Account {
     policy: ac::Policy,
     plugin: ac::Extra,
-    place: ac::Place,
+    pub(super) place: ac::Place,
     provider_directory: std::path::PathBuf,
     service_signer: Option<std::path::PathBuf>,
     provider_policy: std::path::PathBuf,
@@ -47,6 +46,10 @@ pub(super) struct Account {
     one_sign_in: Option<String>,
     /// The one handover this operator approval is for.
     claude_handover: Option<u64>,
+    /// Operator declaration for a new, independently owned subscription.
+    #[serde(default)]
+    fresh_subscription: bool,
+    approved_generation: Option<u64>,
     provider: String,
     provider_account_id: machine_wire::ProviderAccountId,
     provider_version: String,
@@ -58,6 +61,13 @@ pub(super) struct Account {
 // first authenticated snapshot arrives after the refusal.
 const END_WORKERS: &str = "end_account_workers";
 impl Account {
+    pub(super) fn fresh(&self) -> bool {
+        self.fresh_subscription
+            && protected::admits(&self.provider)
+            && self.claude_handover.is_none()
+            && self.one_sign_in.is_none()
+            && self.service_signer.is_none()
+    }
     pub(super) fn public_state(&self) -> (&str, bool) {
         (&self.provider, self.admitted)
     }
@@ -107,7 +117,7 @@ impl Account {
             &self.plugin,
             Some(join::PrivatePlacement {
                 places: self.policy.places.clone(),
-                own_login_allowed: self.policy.own_login_allowed,
+                own_login_allowed: self.policy.own_login_allowed || self.fresh(),
             }),
         )
         .map_err(anyhow::Error::msg)?;
@@ -130,10 +140,10 @@ impl Account {
         policy.check().map_err(anyhow::Error::msg)?;
         if matches!(
             self.provider.as_str(),
-            "matrix-pi-openai" | "matrix-pi-anthropic"
+            "matrix-pi-openai" | "matrix-pi-anthropic" | "matrix-pi-deepseek"
         ) {
             ensure!(
-                ((self.provider == "matrix-pi-openai" && self.one_sign_in.is_some())
+                ((self.provider != "matrix-pi-anthropic" && self.one_sign_in.is_some())
                     || (policy.limits.turns_at_once <= 1 && policy.limits.sessions_at_once <= 1))
                     && policy.limits.starts_per_hour <= 6
                     && policy.alone.restarts == 0
@@ -150,6 +160,22 @@ impl Account {
         Ok(policy)
     }
     pub fn validate(&self, cfg: &Config) -> Result<()> {
+        ensure!(
+            !self.fresh_subscription || self.fresh(),
+            "invalid fresh subscription"
+        );
+        ensure!(
+            if self.fresh() {
+                if self.admitted {
+                    self.approved_generation.is_some_and(|n| n > 0)
+                } else {
+                    self.approved_generation.is_none()
+                }
+            } else {
+                self.approved_generation.is_none()
+            },
+            "invalid subscription admission"
+        );
         if self.provider == "claude-deepseek" {
             ensure!(
                 self.one_sign_in.is_some()
@@ -163,7 +189,7 @@ impl Account {
                 "Anthropic Machine mismatch"
             );
             ensure!(
-                !self.admitted || self.claude_handover.is_some_and(|n| n > 0),
+                self.fresh() || !self.admitted || self.claude_handover.is_some_and(|n| n > 0),
                 "missing approved handover"
             );
             protected::policy(&self.policy)?;
@@ -184,6 +210,7 @@ impl Account {
                     "matrix-pi-openai"
                         | "codex-deepseek"
                         | "deepseek-harness"
+                        | "matrix-pi-deepseek"
                         | "claude-deepseek"
                         | "grok"
                         | "codex"
@@ -258,7 +285,10 @@ impl Account {
                 // omitted. Pin it at launch so snapshot equality stays exact.
                 cache_protection: matches!(
                     self.provider.as_str(),
-                    "codex-deepseek" | "deepseek-harness" | "claude-deepseek"
+                    "codex-deepseek"
+                        | "deepseek-harness"
+                        | "matrix-pi-deepseek"
+                        | "claude-deepseek"
                 )
                 .then_some(false),
                 cwd: self.cwd.clone(),
@@ -324,6 +354,12 @@ pub(super) struct Route {
     places: Arc<std::sync::OnceLock<Vec<Joined>>>,
 }
 impl Route {
+    pub(super) fn subscription_id(&self) -> Option<&machine_wire::ProviderAccountId> {
+        self.account
+            .as_ref()
+            .filter(|a| a.fresh())
+            .map(|a| a.browser_id())
+    }
     pub(super) fn current_login(&self) -> Option<std::sync::Weak<login::Login>> {
         self.account.as_ref()?.native.as_ref().map(Arc::downgrade)
     }
@@ -421,7 +457,7 @@ impl MachineRoute for Route {
             .ok_or(Error::Unclaimed)?;
         if matches!(
             a.provider.as_str(),
-            "matrix-pi-openai" | "matrix-pi-anthropic" | "claude-deepseek"
+            "matrix-pi-openai" | "matrix-pi-anthropic" | "matrix-pi-deepseek" | "claude-deepseek"
         ) && (!matches!(ticket.by(), ac::By::Person) || !a.paid_ready())
         {
             return Err(Error::Account);
@@ -506,6 +542,7 @@ pub(super) fn one_sign_in(cfg: &Config) -> Result<()> {
                             | "matrix-pi-openai"
                             | "codex-deepseek"
                             | "deepseek-harness"
+                            | "matrix-pi-deepseek"
                             | "claude-deepseek"
                     ) && cfg.shared_provider_machines.contains(&a.place.machine)))
                 && a.service_signer.is_some()
@@ -534,7 +571,6 @@ fn choices(
     db: Journal,
     routes: &std::collections::BTreeMap<String, Route>,
     translation: bool,
-    blocks: bool,
 ) -> axum::Router {
     use axum::{Extension, Json, http::StatusCode, routing::get};
     use serde_json::json;
@@ -563,6 +599,9 @@ fn choices(
             }
             if browsers && cfg.machine_browsers.contains_key(&r.scope) {
                 row["machine_browser"] = json!(true);
+                if a.fresh() {
+                    row["fresh_subscription"] = json!(true);
+                }
             }
             if cfg.access_modes
                 && let Some(modes) = crate::join::modes::offer(&a.provider)
@@ -573,8 +612,10 @@ fn choices(
                 portable.push((
                     r.scope.clone(),
                     login.clone(),
-                    !matches!(a.provider.as_str(), "matrix-pi-openai" | "claude-deepseek")
-                        || a.admitted,
+                    !matches!(
+                        a.provider.as_str(),
+                        "matrix-pi-openai" | "matrix-pi-deepseek" | "claude-deepseek"
+                    ) || a.admitted,
                     (a.provider == "matrix-pi-openai").then(|| r.service.clone()),
                 ));
             }
@@ -614,6 +655,8 @@ fn choices(
     }
     if cfg.timings.is_some() {
         list["timings"] = json!(true);
+        // This service also takes faults, smoothness and the purpose of a read.
+        list["timings_more"] = json!(true);
     }
     if cfg.settings_evals {
         list["settings_evals"] = json!(true);
@@ -637,9 +680,6 @@ fn choices(
         if cfg.session_memory {
             list["session_memory"] = json!(true);
         }
-    }
-    if blocks {
-        list["translation_blocks"] = json!(true);
     }
     if translation {
         list["settings_translation"] = json!(true);
@@ -986,7 +1026,6 @@ pub(super) fn connect(
         configured.insert(cfg.scope.clone(), a.clone());
     }
     let mut shared = Vec::new();
-    let mut reader_vault = None;
     if !db.needs_review() {
         let mut prepared = Vec::new();
         let matched = pin_routes(&db, cfg, &configured)?;
@@ -1000,7 +1039,7 @@ pub(super) fn connect(
                 Err(_) => eprintln!("Account placement unavailable"),
             }
         }
-        (shared, reader_vault) = share(cfg, &configured, &mut prepared, &db)?;
+        shared = share(cfg, &configured, &mut prepared, &db)?;
         for (scope, native) in prepared {
             if let Some(a) = configured.get_mut(&scope) {
                 a.native = Some(Arc::new(native));
@@ -1134,8 +1173,10 @@ pub(super) fn connect(
                 };
                 if !gate.valid()
                     || !a.admitted
-                    || (matches!(a.provider.as_str(), "matrix-pi-openai" | "claude-deepseek")
-                        && !a.paid_ready())
+                    || (matches!(
+                        a.provider.as_str(),
+                        "matrix-pi-openai" | "matrix-pi-deepseek" | "claude-deepseek"
+                    ) && !a.paid_ready())
                     || state.admitted == Some(false)
                     || state.owner != ac::Owner::New
                     || !protected::moved(a, &state)
@@ -1332,28 +1373,7 @@ pub(super) fn connect(
         )?;
     }
     let translation = super::translation::routes(cfg, db.clone(), stop.clone())?;
-    let blocks = if cfg.translation_blocks.is_some() && cfg.settings_translation.is_none() {
-        match document::binding(cfg, &routes, machines.clone(), reader_vault) {
-            Ok(settings) => super::blocks::routes(Some(settings), db.clone())?,
-            Err(_) => {
-                eprintln!("Block translation unavailable: check the named Codex account and vault");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let mut controls = choices(
-        pins,
-        cfg,
-        db.clone(),
-        &routes,
-        translation.is_some(),
-        blocks.is_some(),
-    );
-    if let Some(blocks) = blocks {
-        controls = controls.merge(blocks);
-    }
+    let mut controls = choices(pins, cfg, db.clone(), &routes, translation.is_some());
     controls = controls.merge(dashboard::fleet::routes(cfg, &routes, machines.clone()));
     if cfg.settings_observability {
         controls = controls.merge(ui_history::routes(cfg));
@@ -1560,7 +1580,7 @@ fn prepare(
         join::ProviderKind::PiOpenAi
     } else if matches!(
         a.provider.as_str(),
-        "codex-deepseek" | "deepseek-harness" | "claude-deepseek"
+        "codex-deepseek" | "deepseek-harness" | "matrix-pi-deepseek" | "claude-deepseek"
     ) {
         join::ProviderKind::DeepSeek
     } else if matches!(a.provider.as_str(), "grok") {
@@ -1586,6 +1606,14 @@ fn prepare(
     );
     a.policy = a.effective()?;
     let login = login::Login::open(a, db.clone(), scope)?;
+    if a.fresh() && a.admitted {
+        ensure!(
+            login.current().is_some()
+                && login.current() == a.approved_generation
+                && matches!(login.status()?, (_, false, false)),
+            "unapproved subscription generation"
+        );
+    }
     ensure!(
         cfg.settings_logout.is_empty(),
         "Account logout is unavailable"
@@ -1594,16 +1622,15 @@ fn prepare(
 }
 /// Give every place of an account with one sign-in the same vault entry. A
 /// place whose account is not there has no sign-in at all.
-type SharedAccounts = (Vec<Arc<login::Shared>>, Option<Arc<account_vault::Vault>>);
 fn share(
     cfg: &Config,
     accounts: &std::collections::BTreeMap<String, Account>,
     prepared: &mut Vec<(String, login::Login)>,
     db: &Journal,
-) -> Result<SharedAccounts> {
+) -> Result<Vec<Arc<login::Shared>>> {
     let mut found: Vec<Arc<login::Shared>> = Vec::new();
     if !accounts.values().any(|a| a.one_sign_in.is_some()) {
-        return Ok((found, None));
+        return Ok(found);
     }
     let vault = cfg
         .account_vault
@@ -1648,7 +1675,7 @@ fn share(
         ready.push((scope, login));
     }
     *prepared = ready;
-    Ok((found, vault.map(Arc::new)))
+    Ok(found)
 }
 fn pin_routes(
     db: &Journal,

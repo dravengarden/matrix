@@ -342,13 +342,14 @@ test("a cut followed by replay only looks up the queue mutation", async () => {
   expect(messages.at(-1)).toMatchObject({ confirmed: ["c-1"] });
 });
 
-test("queue commands cannot drop attachments, target call rows or invent offers", async () => {
+test("queue commands cannot drop attachments, change a notice or invent offers", async () => {
   const items = [waiting("a", { origin: { call: "o-1", child: "n-child" } }), waiting("b")];
   const { line, sent, messages, ready } = open(items, { prompts: ["a","b"] }, accept, {});
   await ready;
   for (const message of [
     { type: "request_send_queued", id: "b" },
-    { type: "remove_queued", id: "a" },
+    { type: "edit_queued", id: "a", text: "changed", content: [] },
+    { type: "queued_to_draft", id: "a" },
     { type: "remove_queued", id: "gone" },
     { type: "edit_queued", id: "b", text: "changed", content: [{type:"image"}] },
     { type: "force_push_queued", id: "b" },

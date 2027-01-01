@@ -1,3 +1,4 @@
+import { isNotice } from "./notices.ts";
 import { isTruthy } from "./truth.ts";
 import { completionUpdate } from "./commands.ts";
 import { record } from "../crates/service/contract.generated.ts";
@@ -409,9 +410,9 @@ export abstract class Following extends Directory {
     const result = shown(
       session,
       event,
-      entry?.origin === undefined
+      entry === undefined || !isNotice(entry)
         ? undefined
-        : { entry, href: this.callChildren.link(session, entry.origin.child) },
+        : { entry, title: this.titles.get(entry.origin?.child ?? "") },
       entry?.from_session !== undefined ||
         (event.prompt !== undefined && this.sessions.get(session)?.added.has(event.prompt) === true),
     );
@@ -581,6 +582,6 @@ export abstract class Following extends Directory {
   protected ahead(session: string, before: number, count: number, cancel?: AbortSignal): void {
     if (this.service.adaptive) return;
     for (let i = 0; i < count && before - i * 128 > 1; i++)
-      this.service.early("/v1/transcript", { session, limit: 128, before: before - i * 128 }, false, undefined, cancel)?.catch(() => undefined);
+      this.service.early("/v1/transcript", { session, limit: 128, before: before - i * 128 }, false, undefined, cancel, "ahead")?.catch(() => undefined);
   }
 }

@@ -150,7 +150,8 @@ model Transcript { events: Events; first: Count; last: Count; }
 // part of a very long one ended.
 alias SearchText = NonBlankText<256>;
 model TranscriptSearch { session: Id; text: SearchText; before?: Count; }
-model FoundMessage { position: Count; person: CallFlag; text: Detail; }
+enum FoundBy { session, notice }
+model FoundMessage { position: Count; person: CallFlag; by?: FoundBy; text: Detail; }
 alias FoundMessages = List<FoundMessage, 30>;
 model SearchResult { found: FoundMessages; before?: Count; }
 // The open conversation as it grows: one line for every change, with the
