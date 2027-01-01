@@ -2,8 +2,8 @@ import { nonEmpty } from "./truth.ts";
 // The calls a session made, in the shape the present views read. Each one is
 // the session it runs in, so everything here comes from the list the page has
 // already. Nothing stops or removes a call.
-import { array, record, type T_RecordPage, type T_Summary } from "../crates/service/contract.generated.ts";
-import { selectionResult } from "./selection.ts";
+import { array, record, Refusal, decodeCallPage, decodeReviewRead, type T_Call, type T_RecordPage, type T_Summary } from "../crates/service/contract.generated.ts";
+import { exactResult, selectionResult } from "./selection.ts";
 import type { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
@@ -100,6 +100,58 @@ function unread(result: Json): string {
   return "Its answer could not be read as findings. It is shown as text." + more;
 }
 
+/** The earlier rounds of continued calls, as read for the calls named in `of`. */
+interface Rounds { readonly of: string; readonly calls: ReadonlyMap<string, T_Call> }
+const roundsRead = new WeakMap<Service, Map<string, Rounds>>();
+
+/** A summary names only the last call of its session. A continued call is a new
+ * call, so the rounds before it come from the service. They have ended, so one
+ * read holds until the session makes another call. A service from before names
+ * only reviews here. */
+async function rounds(service: Service, session: string, calls: readonly Called[]): Promise<ReadonlyMap<string, T_Call>> {
+  const known = roundsRead.get(service) ?? new Map<string, Rounds>();
+  roundsRead.set(service, known);
+  const before = known.get(session);
+  const of = calls.map(({ call }) => call.id).sort().join();
+  if (of === "" || before?.of === of) return before?.calls ?? new Map();
+  // One that was open when it was read and is not the last any more has ended since.
+  const last = new Set(calls.map(({ call }) => call.id));
+  const ended = [...before?.calls.values() ?? []].every((one) => one.state !== "open" || last.has(one.call));
+  const all = new Map(ended ? before?.calls : undefined);
+  let from: number | undefined;
+  for (;;) {
+    const ask = decodeReviewRead({ session, ...(from === undefined ? {} : { before: from }) });
+    if (ask instanceof Refusal) return all;
+    const page = await service.read("/v1/reviews/read", ask, decodeCallPage);
+    if (page.tag !== "ok") {
+      // Lost: the next look at the list asks again. Refused: there are none.
+      if (page.status < 500) known.set(session, { of, calls: all });
+      return all;
+    }
+    const fresh = page.value.calls.filter((one) => !all.has(one.call));
+    for (const one of page.value.calls) all.set(one.call, one);
+    const { next } = page.value;
+    if (next === undefined || next === 0 || fresh.length === 0 || (from !== undefined && next >= from)) break;
+    from = next;
+  }
+  known.set(session, { of, calls: all });
+  return all;
+}
+
+/** An earlier round: the session it ran in, with its own id, state and times. */
+function earlier(row: Called, round: T_Call): Called {
+  const { preset } = row.call;
+  const at = round.created_ms ?? row.created_ms;
+  return {
+    ...row,
+    approvals: 0,
+    questions: 0,
+    created_ms: at,
+    changed_ms: round.ended_ms ?? at,
+    call: { id: round.call, purpose: round.purpose, state: round.state, notice: "none", ...(preset == null ? {} : { preset }) },
+  };
+}
+
 /** Answers one of the reads. `reply` reads the last answer of the session a call runs in. */
 export async function answerCalls(
   asked: { readonly session: string; readonly call?: string },
@@ -114,12 +166,27 @@ export async function answerCalls(
   const calls = rows.filter(
     (row): row is Called => row.call !== undefined && row.parent === session && row.session !== session,
   );
-  if (call === undefined)
-    return Response.json({
-      calls: calls.sort((a, b) => b.created_ms - a.created_ms).map((row) => shown(row, machine(row))),
-    });
-  const row = calls.find((one) => one.call.id === call);
-  if (row === undefined) return refuse(404, "This call is not in the list");
+  let row = calls.find((one) => one.call.id === call);
+  if (row === undefined) {
+    const made = await rounds(service, session, calls);
+    const all = calls.flatMap((last) => [
+      last,
+      ...[...made.values()].filter((one) => one.child === last.session && one.call !== last.call.id).map((one) => earlier(last, one)),
+    ]);
+    if (call === undefined)
+      return Response.json({
+        calls: all.sort((a, b) => b.created_ms - a.created_ms).map((one) => shown(one, machine(one))),
+      });
+    row = all.find((one) => one.call.id === call);
+    if (row === undefined) return refuse(404, "This call is not in the list");
+    // The last answer of its session is of a later round.
+    try {
+      const result = row.call.state === "finished" ? await exactResult(service, session, call) : null;
+      return Response.json({ call: { ...shown(row, machine(row)), result } });
+    } catch {
+      return refuse(503, "Call result unavailable");
+    }
+  }
   if (row.call.selection != null && row.call.state === "finished") {
     try {
       const result = await selectionResult(service, session, row.call.id, row.call.selection.captured.path);

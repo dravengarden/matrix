@@ -381,6 +381,15 @@ impl Row {
         Ok(value)
     }
 
+    fn times(&self, s: &Joined) -> Result<(u64, Option<u64>)> {
+        s.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT created_ms,ended_ms FROM agent_calls WHERE call=?",
+                [&self.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
+    }
     fn attempt(&self, s: &Joined) -> Result<Option<String>> {
         s.db.read_with(|tx| {
             Ok(tx.query_row(
@@ -977,28 +986,42 @@ fn result(s: &Joined, row: &Row, attempt: &str, query: &CallResult) -> Result<Op
 
 // A person can still read the result after the source worker has exited.
 // Scope by parent and by the exact attempt, even after a continuation.
-pub(crate) fn reviews(root: &Joined, query: ReviewRead) -> Result<Value> {
+/// The reviews of a session. With `rounds` every call it made, each with its
+/// times: a continued call is a round of its own, and a summary names only the last.
+pub(crate) fn reviews(root: &Joined, query: ReviewRead, rounds: bool) -> Result<Value> {
     let parent = &query.session;
     if let Some(result) = query.result {
         let row = lookup(root, parent, &result.call)?.context("missing review")?;
-        ensure!(row.purpose == "review", "wrong purpose");
+        ensure!(rounds || row.purpose == "review", "wrong purpose");
         let id = row.attempt(root)?.context("no review attempt")?;
         return Ok(json!(
             self::result(root, &row, &id, &result)?.context("no answer")?
         ));
     }
+    let most = if rounds { 64 } else { 16 };
     let mut rows = root.db.read_with(|tx| {
         let mut q = tx.prepare(&format!(
-            "{SELECT}AND purpose='review' AND rowid<? ORDER BY rowid DESC LIMIT 17"
+            "{SELECT}AND (? OR purpose='review') AND rowid<? ORDER BY rowid DESC LIMIT ?"
         ))?;
-        Ok(
-            q.query_map((parent, query.before.unwrap_or(i64::MAX as u64)), Row::read)?
-                .collect::<rusqlite::Result<Vec<_>>>()?,
-        )
+        let before = query.before.unwrap_or(i64::MAX as u64);
+        Ok(q.query_map((parent, rounds, before, most + 1), Row::read)?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     })?;
-    let next = (rows.len() > 16).then(|| rows[15].position);
-    rows.truncate(16);
-    let mut value = json!({"calls":rows.iter().map(|r|r.view(root)).collect::<Result<Vec<_>>>()?});
+    let next = (rows.len() > most).then(|| rows[most - 1].position);
+    rows.truncate(most);
+    let mut calls = Vec::new();
+    for row in &rows {
+        let mut call = row.view(root)?;
+        if rounds {
+            let (created, ended) = row.times(root)?;
+            call["created_ms"] = json!(created);
+            if let Some(ended) = ended {
+                call["ended_ms"] = json!(ended);
+            }
+        }
+        calls.push(call);
+    }
+    let mut value = json!({"calls":calls});
     if let Some(n) = next {
         value["next"] = json!(n);
     }

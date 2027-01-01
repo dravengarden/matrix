@@ -458,6 +458,8 @@ async fn continuation(purpose: &str) -> Result<()> {
     // Simulate the first call at rest, as in the call budget fixture.
     Journal::open(&root.path().join("ledger"),&root.path().join("witness"))?.write_with(|tx|{
         assert_eq!(tx.execute("UPDATE agent_calls SET state='finished',ended_ms=1,notice='queued',notice_text='done' WHERE call=?",[id.as_str().unwrap()])?,1);
+        // Its turn had begun, so its own answer can be asked for.
+        assert_eq!(tx.execute("UPDATE service_ops SET attempt='first' WHERE session=? AND attempt IS NULL",[result["value"]["child"].as_str().unwrap()])?,1);
         Ok(())
     })?;
     let mut worker = snapshot(&start);
@@ -467,6 +469,7 @@ async fn continuation(purpose: &str) -> Result<()> {
     for mode in ["tasks", "reviews"] {
         let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
         v["agent_calls"]["mode"] = json!(mode);
+        v["reviews"] = json!(mode == "reviews");
         fs::write(&cfg, v.to_string())?;
         let host = Process::start(&cfg).await?;
         let mut ws = workers::inventory(&host, &key, &enc, worker.clone()).await?;
@@ -480,11 +483,133 @@ async fn continuation(purpose: &str) -> Result<()> {
         } else {
             assert_eq!(answer["value"]["purpose"], purpose, "{answer}");
             assert_eq!(answer["value"]["child"], result["value"]["child"]);
+            if mode == "reviews" {
+                let rounds = [
+                    id.as_str().unwrap(),
+                    answer["value"]["call"].as_str().unwrap(),
+                ];
+                every_round(&host, purpose, rounds).await?;
+            }
         }
         drop(ws);
         host.stop().await?;
     }
+    if let Some(bin) = std::env::var_os("RETURN_SERVICE") {
+        anchors_survive_return(root.path(), &cfg, Path::new(&bin)).await?;
+    }
     Ok(())
+}
+
+/// Each round of a continued call has its own place, state and times.
+async fn every_round(host: &Process, purpose: &str, [first, second]: [&str; 2]) -> Result<()> {
+    let plain = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let reading = format!("{plain}{}: call_rounds\r\n", service::http::READS);
+    let path = "/v1/reviews/read";
+    let list = async |headers: &str| -> Result<Value> {
+        let (status, page) = host
+            .request(path, Some(r#"{"session":"n-a"}"#), headers)
+            .await?;
+        ensure!(status == 200, "{status} {page}");
+        Ok(serde_json::from_str::<Value>(&page)?["calls"].take())
+    };
+    let rounds = list(&reading).await?;
+    assert_eq!(rounds.as_array().map(Vec::len), Some(2), "{rounds}");
+    assert_eq!(rounds[0]["call"], second);
+    assert_eq!(rounds[0]["state"], "open");
+    assert!(rounds[0]["created_ms"].is_u64() && rounds[0]["ended_ms"].is_null());
+    assert_eq!(rounds[1]["call"], first);
+    assert_eq!(rounds[1]["state"], "finished");
+    assert_eq!(rounds[1]["ended_ms"], 1);
+    assert_eq!(rounds[0]["child"], rounds[1]["child"]);
+    // A page from before gets reviews only, and no field it does not know.
+    let before = list(&plain).await?;
+    let count = if purpose == "review" { 2 } else { 0 };
+    assert_eq!(before.as_array().map(Vec::len), Some(count), "{before}");
+    assert!(!before.to_string().contains("_ms"), "{before}");
+    let own = json!({"session":"n-a","result":{"call":first}}).to_string();
+    assert_eq!(host.request(path, Some(&own), &reading).await?.0, 200);
+    if purpose == "task" {
+        assert_eq!(host.request(path, Some(&own), &plain).await?.0, 409);
+    }
+    let anchors = anchored(host).await?;
+    let ids: Vec<_> = anchors.iter().map(|(_, id)| id.as_str()).collect();
+    assert_eq!(ids, [Some(first), Some(second)]);
+    Ok(())
+}
+
+/// The started calls in the transcript of the parent, with their positions.
+async fn anchored(host: &Process) -> Result<Vec<(u64, Value)>> {
+    Ok(events_of(host)
+        .await?
+        .into_iter()
+        .filter(|(_, event)| event["update"]["sessionUpdate"] == "cowboy_call_anchor")
+        .map(|(at, event)| (at, event["update"]["callId"].clone()))
+        .collect())
+}
+
+async fn events_of(host: &Process) -> Result<Vec<(u64, Value)>> {
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (status, page) = host
+        .request("/v1/transcript", Some(r#"{"session":"n-a"}"#), &headers)
+        .await?;
+    ensure!(status == 200, "{status} {page}");
+    let page: Value = serde_json::from_str(&page)?;
+    page["events"]
+        .as_array()
+        .context("events")?
+        .iter()
+        .map(|event| {
+            let frame: Value = serde_json::from_str(event["frame"].as_str().context("frame")?)?;
+            Ok((
+                event["position"].as_u64().context("position")?,
+                frame["frame"]["event"].clone(),
+            ))
+        })
+        .collect()
+}
+
+/// An older service keeps the positions of the anchors, shows nothing there,
+/// and this one finds them again afterwards.
+async fn anchors_survive_return(root: &Path, cfg: &Path, older: &Path) -> Result<()> {
+    let host = Process::start(cfg).await?;
+    let (all, anchors) = (events_of(&host).await?, anchored(&host).await?);
+    ensure!(anchors.len() == 2, "no anchors to return with");
+    host.stop().await?;
+    // The layout that next/install/rollback.py hands to the older reader.
+    let copy = tempfile::tempdir()?;
+    fs::create_dir(copy.path().join("ledger"))?;
+    for file in fs::read_dir(root.join("ledger"))? {
+        let file = file?;
+        fs::copy(
+            file.path(),
+            copy.path().join("ledger").join(file.file_name()),
+        )?;
+    }
+    fs::copy(cfg, copy.path().join("config"))?;
+    fs::copy(root.join("witness"), copy.path().join("generation"))?;
+    fs::copy(
+        root.join("witness.lock"),
+        copy.path().join("generation.lock"),
+    )?;
+    let check = std::process::Command::new(older)
+        .arg("--check-return")
+        .arg(copy.path())
+        .status()?;
+    ensure!(check.success(), "the older service refused the ledger");
+    let host = Process::start_with(cfg, older).await?;
+    let seen = events_of(&host).await?;
+    ensure!(anchored(&host).await?.is_empty(), "{seen:?}");
+    let positions = |rows: &[(u64, Value)]| rows.iter().map(|(at, _)| *at).collect::<Vec<_>>();
+    assert_eq!(positions(&seen), positions(&all));
+    for (at, _) in &anchors {
+        let (_, event) = seen.iter().find(|(p, _)| p == at).context("place")?;
+        assert_eq!(event, &json!({"event":"presentation"}));
+    }
+    host.stop().await?;
+    let host = Process::start(cfg).await?;
+    assert_eq!(anchored(&host).await?, anchors);
+    eprintln!("returned and came back with {} anchors", anchors.len());
+    host.stop().await
 }
 
 #[path = "notice_limits.rs"]

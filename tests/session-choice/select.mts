@@ -132,11 +132,12 @@ const named = new Set<string>();
 /** Sessions that are calls of the first one, and how each stands. */
 const called = new Map<string, string>();
 /** A call carries the service's own number where a transcript names it. */
-const callNumber = (id: string): string => "c-" + (offers.has("callRows") && id === "n-open" ? "d5".repeat(32) : id);
+const callNumber = (id: string): string => "c-" + (offers.has("callRows") && id === "n-open" ? (offers.has("callRounds") ? "e6" : "d5").repeat(32) : id);
+const firstRound = "c-" + "d5".repeat(32);
 /** What a session records while it starts a call and reads it too early. */
 function startedCall(): Json[] {
   const answer = (value: unknown): Json => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: null, _meta: null }, error: null });
-  const call = callNumber("n-open");
+  const call = firstRound;
   const tool = (id: string, name: string, args: Json): Json => ({ sessionUpdate: "tool_call", toolCallId: id, title: "mcp.matrix." + name,
     kind: "execute", status: "in_progress", rawInput: { server: "matrix", tool: name, arguments: args } });
   return [
@@ -147,6 +148,12 @@ function startedCall(): Json[] {
     tool("read", "matrix_read", { code: `return await matrix.calls.result("${call}", {chars: 12000});` }),
     { sessionUpdate: "tool_call_update", toolCallId: "read", status: "failed",
       rawOutput: answer({ state: "error", error: { code: "not_ready", message: "the call is still running or queued" } }) },
+    ...(offers.has("callRounds") ? [
+      tool("again", "matrix_execute", { action: "calls.continue", operation: "op-again", arguments: { call, text: "Once more" } }),
+      ...(offers.has("callAnchor") ? [{ sessionUpdate: "cowboy_call_anchor", callId: callNumber("n-open"), requestId: callNumber("n-open"),
+        origin: { kind: "mcp", action: "calls.continue", operation: "op-again" } }] : []),
+      { sessionUpdate: "tool_call_update", toolCallId: "again", status: "completed", rawOutput: answer({ state: "ok", value: { call_id: callNumber("n-open"), state: "running" } }) },
+    ] : []),
   ];
 }
 /** Every file search, and what the Machine does with it. */
@@ -1079,6 +1086,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       plan, digest:"a".repeat(64), ...(action === "challenge" ? {token:"proof"} : {}),
       runs:[{session:"n-second",revision:2,title:"Morning",created:1,state:"completed",position:1,
         ...(asked["action"]==="seen"?{seen:2}:{})}]});
+  }
+  if (offers.has("callRounds") && path === "/v1/reviews/read") {
+    assert.equal(asked["session"], "n-first");
+    if (record(asked["result"])) return json({ text: "Answer of the first round", state: "finished" });
+    return json({ calls: [callNumber("n-open"), firstRound].map((call) => ({ call, child: "n-open", purpose: "review",
+      state: call === firstRound ? "finished" : called.get("n-open"), approval_waiting: false })) });
   }
   if (offers.has("inspectorResult") && path === "/v1/reviews/read")
     return json({text:"I read the file.\n"+JSON.stringify({review_complete:true,verdict:"approve",summary:"No issues",findings:[]}),state:"finished"});
@@ -8929,6 +8942,30 @@ async function callRows(context: BrowserContext, url: string, phone: boolean, an
   await once("ended");
   await page.reload();
   await once("ended and reload");
+  // The same call goes on: a new round, and the one before stays where it was.
+  offers.add("callRounds");
+  called.set("n-open", "open");
+  tell("n-open");
+  tell("n-first");
+  const both = async (when: string, last: RegExp): Promise<void> => {
+    await rows.nth(1).waitFor({ timeout: 8000 });
+    await pause(300);
+    assert.deepEqual(await rows.evaluateAll((all) => all.map((row) => row.getAttribute("data-call-row"))), [firstRound, callNumber("n-open")], when);
+    assert.match(await rows.first().innerText(), /Completed/i, when);
+    assert.match(await rows.nth(1).innerText(), last, when);
+    const tops = await Promise.all([page.getByText(/review\.start/), rows.first(), page.getByText(/not finished yet/), page.getByText(/calls\.continue/), rows.nth(1)]
+      .map(async (found) => (await found.filter({ visible: true }).first().boundingBox())?.y ?? Number.NaN));
+    assert(tops.every((top, n) => n === 0 || top > tops[n - 1]!), `${when}: ${tops.join(" ")}`);
+  };
+  await both("continued", /Running/i);
+  await page.reload();
+  await both("continued and reload", /Running/i);
+  if (results !== undefined) await page.screenshot({ path: join(results, `callRounds-${phone ? "phone" : "desktop"}-${anchored ? "anchor" : "old"}.png`) });
+  called.set("n-open", "finished");
+  tell("n-open");
+  tell("n-first");
+  await until("both ended", async () => /Completed/i.test(await rows.nth(1).innerText()));
+  await both("both ended", /Completed/i);
 }
 async function opened(
   context: BrowserContext,
