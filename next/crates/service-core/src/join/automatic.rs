@@ -2,7 +2,7 @@
 //! Reserve the Machine/release pair before ending a worker. A missing proof
 //! of successful restart blocks another unattended attempt for a full day.
 use super::*;
-use ledger::Kept;
+use ledger::Kept as _;
 use rusqlite::{OptionalExtension, Transaction};
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {

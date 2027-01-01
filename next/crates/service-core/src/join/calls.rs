@@ -1,6 +1,6 @@
 //! Native call receipts for the gateway and authenticated review requests.
 use super::*;
-use ledger::Kept;
+use ledger::Kept as _;
 pub mod images;
 pub mod managed;
 pub mod selection;

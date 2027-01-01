@@ -1,7 +1,7 @@
 //! What a person does with a session as a whole. No Pack takes part, so the
 //! receipt and the change are one write of this service.
 use super::*;
-use ledger::Kept;
+use ledger::Kept as _;
 use rusqlite::{OptionalExtension, Transaction};
 use std::collections::BTreeSet;
 

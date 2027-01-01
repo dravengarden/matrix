@@ -1,7 +1,7 @@
 //! Evaluate Resume and Start against one revision. Only the combined decision
 //! reaches the journal. Losing a proposal leaves the old hold intact.
 use super::*;
-use ledger::Kept;
+use ledger::Kept as _;
 use std::sync::Mutex;
 
 #[derive(Clone)]
