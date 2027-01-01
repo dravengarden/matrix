@@ -43,8 +43,28 @@ impl Running {
 
 /// As many programs as that admission lets run and wait.
 const PROGRAMS: usize = 12;
+/// Image preparations the Machine has not answered. It works on requests side
+/// by side, so a removal sent meanwhile could find nothing and leave behind
+/// what the preparation creates. A lost line keeps them, as the Machine goes on.
+#[derive(Default)]
+struct Preparing(BTreeMap<String, (String, Instant)>);
+impl Preparing {
+    /// After this an answer is not expected any more.
+    const LIMIT: Duration = Duration::from_secs(120);
+    fn begin(&mut self, id: &str, child: &str) {
+        self.0.insert(id.into(), (child.into(), Instant::now()));
+    }
+    fn answered(&mut self, id: &str) {
+        self.0.remove(id);
+    }
+    fn holds(&mut self, child: &str) -> bool {
+        self.0.retain(|_, (_, since)| since.elapsed() < Self::LIMIT);
+        self.0.values().any(|(held, _)| held == child)
+    }
+}
 #[derive(Default)]
 pub(super) struct Calls {
+    preparing: Preparing,
     images: BTreeMap<String, tokio::sync::oneshot::Sender<ex::Response>>,
     service: String,
     spawn: Option<Box<dyn Fn(Job) -> AbortHandle + Send>>,
@@ -316,6 +336,7 @@ impl<L: Ledger> Inner<L> {
             return false;
         };
         if request_id.starts_with("img-") {
+            self.calls.preparing.answered(request_id);
             if let Some(tx) = self.calls.images.remove(request_id) {
                 let _ = tx.send((**response).clone());
             }
@@ -510,6 +531,10 @@ impl<L: Ledger + 'static> Link<L> {
             if i.calls.images.len() >= 4 {
                 return Err(Error::Busy);
             }
+            let prepared = match &action {
+                ex::Action::PrepareManagedRound { round } => Some(round.child_session_id.clone()),
+                _ => None,
+            };
             let packet = ex::Frame::Command {
                 command: ex::Control::Execution {
                     request_id: id.clone(),
@@ -520,7 +545,12 @@ impl<L: Ledger + 'static> Link<L> {
                     }),
                 },
             };
-            i.write(&packet.encode().map_err(|_| Error::Protocol)?)?;
+            let packet = packet.encode().map_err(|_| Error::Protocol)?;
+            // Before the write: a failed write may still have reached the Machine.
+            if let Some(child) = prepared {
+                i.calls.preparing.begin(&id, &child);
+            }
+            i.write(&packet)?;
             i.calls.images.insert(id, send);
             Ok(())
         })?;
@@ -533,6 +563,7 @@ impl<L: Ledger + 'static> Link<L> {
 
 impl<L: Ledger> Link<L> {
     /// Only for a retired image round whose worker has already been forgotten.
+    /// Busy while its preparation is unanswered; the caller asks again.
     pub fn close_image(
         &self,
         conn: Connection,
@@ -554,6 +585,9 @@ impl<L: Ledger> Link<L> {
                 || i.ledger.view(child)?.is_some()
             {
                 return Err(Error::Conflict);
+            }
+            if i.calls.preparing.holds(child) {
+                return Err(Error::Busy);
             }
             let packet = ex::Frame::Command {
                 command: ex::Control::Execution {
@@ -599,4 +633,17 @@ fn stop_poll_pause_releases_shutdown_but_never_a_write() {
             assert!(job.drain());
             task.abort();
         });
+}
+
+#[test]
+fn image_removal_waits_for_the_answer_of_its_preparation() {
+    let mut preparing = Preparing::default();
+    preparing.begin("img-1", "child");
+    assert!(preparing.holds("child"));
+    assert!(!preparing.holds("other"));
+    preparing.answered("img-1");
+    assert!(!preparing.holds("child"));
+    preparing.begin("img-2", "child");
+    preparing.0.get_mut("img-2").unwrap().1 -= Preparing::LIMIT;
+    assert!(!preparing.holds("child"));
 }

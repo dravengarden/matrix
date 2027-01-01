@@ -318,7 +318,7 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             assert!(types.contains(&format!("\n    {method}(")), "{method}");
         }
     }
-    for missing in ["review.start", "swarm", "docs", "calls,code"] {
+    for missing in ["review.start", "swarm", "docs", "calls,docs"] {
         let answer = help(&mut ws, &g, missing).await?;
         assert_eq!(answer["error"]["code"], "capability_disabled", "{answer}");
         assert!(
@@ -327,7 +327,15 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
                 .is_some_and(|s| s.contains("is not available in the new Matrix"))
         );
     }
-    for (name, code) in [("process.run", "unknown_operation")] {
+    // The new Matrix has no code queries, so it does not know their names.
+    for dropped in ["code.search", "calls,code"] {
+        let answer = help(&mut ws, &g, dropped).await?;
+        assert_eq!(answer["error"]["code"], "invalid_help", "{answer}");
+    }
+    for (name, code) in [
+        ("process.run", "unknown_operation"),
+        ("code.search", "unknown_operation"),
+    ] {
         let answer = ask(&mut ws, &g, invoke(name, json!({}))).await?;
         assert_eq!(answer["error"]["code"], code);
         assert_eq!(answer["error"]["admission"], "not_submitted");
@@ -1902,6 +1910,8 @@ async fn docs_present_uses_only_the_granted_checkout_and_one_durable_card() -> R
 
 #[path = "call_placement.rs"]
 mod call_placement;
+#[path = "images.rs"]
+mod images;
 
 #[tokio::test]
 #[ignore = "staged Pack"]

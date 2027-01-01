@@ -431,7 +431,23 @@ async fn prove_roots(
     build: &str,
     roots: &[&str],
 ) -> Result<Socket> {
-    let (mut socket, challenge) = challenge(process).await?;
+    let challenge = challenge(process).await?;
+    prove_to(
+        process, challenge, key, encryption, large, machine, build, roots,
+    )
+    .await
+}
+#[allow(clippy::too_many_arguments)]
+async fn prove_to(
+    process: &Process,
+    (mut socket, challenge): (Socket, Value),
+    key: &Path,
+    encryption: &str,
+    large: bool,
+    machine: &str,
+    build: &str,
+    roots: &[&str],
+) -> Result<Socket> {
     let id = challenge["challenge_id"].as_str().unwrap();
     let nonce = challenge["nonce"].as_str().unwrap();
     let expiry = challenge["expires_at_ms"].to_string();

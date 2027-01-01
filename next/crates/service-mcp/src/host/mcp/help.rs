@@ -19,7 +19,8 @@ use sha2::{Digest as _, Sha256};
 const API_VERSION: &str = "cowboy-ts-v1";
 const PROFILE: &str = "v2_compact";
 
-/// Every read of the old Matrix, in its order.
+/// Every read of the old Matrix, in its order, without the code queries:
+/// the new Matrix does not have them (owner, 1 January 2027).
 #[rustfmt::skip]
 pub(super) const READ_OPERATIONS: &[&str] = &[
     "control.list",
@@ -86,13 +87,6 @@ pub(super) const READ_OPERATIONS: &[&str] = &[
     "superagent.catalog",
     "superagent.document",
     "superagent.context",
-    "code.search",
-    "code.outline",
-    "code.symbols",
-    "code.diagnostics",
-    "code.hover",
-    "code.summary",
-    "code.checks",
     "accounts.list",
     "accounts.usage",
     "accounts.login_options",
@@ -104,15 +98,13 @@ pub(super) const READ_OPERATIONS: &[&str] = &[
     "browsers.list",
 ];
 
-/// Every action of the old Matrix, in its order.
+/// Every action of the old Matrix, in its order, without the code queries.
 #[rustfmt::skip]
 const INVOKE_OPERATIONS: &[&str] = &[
     "control.apply",
     "calls.start",
     "calls.cancel",
     "review.start",
-    "code.check",
-    "code.post_edit",
     "documents.mutate",
     "docs.present",
     "widgets.publish",
@@ -153,7 +145,7 @@ const INVOKE_OPERATIONS: &[&str] = &[
     "receipts.get",
 ];
 
-/// Every topic of the old Matrix.
+/// Every topic of the old Matrix but `code`.
 #[rustfmt::skip]
 pub(super) const HELP_TOPICS: &[&str] = &[
     "query",
@@ -176,7 +168,6 @@ pub(super) const HELP_TOPICS: &[&str] = &[
     "preferences",
     "skills",
     "superagent",
-    "code",
     "control",
     "accounts",
     "read",
@@ -597,6 +588,9 @@ mod tests {
         }
         assert!(known_before("widgets.publish") && known_before("swarm"));
         assert!(!known_before("process.run"));
+        for dropped in ["code", "code.search", "code.checks", "code.check"] {
+            assert!(!known_before(dropped), "{dropped}");
+        }
     }
 
     #[test]
