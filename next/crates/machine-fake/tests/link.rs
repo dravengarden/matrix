@@ -1794,6 +1794,52 @@ mod recovery {
     fn a_missing_event_before_the_first_byte_refuses_the_prompt() {
         t2(&[usage(3)], 0, true);
     }
+    /// The trace is no part of the question whether the prompt may leave.
+    #[test]
+    fn a_trace_that_is_read_once_does_not_refuse_the_prompt() {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("t".into()));
+        let context = json!({"traceparent":"parent","correlation_id":"one"});
+        store.carry_once(serde_json::from_value(json!({"context":context})).unwrap());
+        peer.stall_after(0);
+        unknown(run(async {
+            let mut p = std::pin::pin!(link.write(&a, "t"));
+            stalled(p.as_mut(), &peer, 0).await;
+            peer.deliver(&link, c, &usage(1), 3).unwrap();
+            peer.resume();
+            p.await
+        }));
+        assert_eq!(peer.commands()[0]["trace"]["context"], context);
+    }
+    /// The ledger walks the turns of a worker for its old questions. Frames
+    /// that arrive while the prompt waits must not repeat that.
+    #[test]
+    fn old_questions_are_asked_once_for_one_prompt() {
+        let (store, link) = setup(Some("w"));
+        store.questions_over();
+        let peer = Machine::new(&store, None);
+        let mut listed = worker(0);
+        listed["pending_permissions"] = json!(["old"]);
+        let c = open(&link, &peer, "x", vec![listed]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("t".into()));
+        store.questions_over();
+        peer.stall_after(0);
+        unknown(run(async {
+            let mut p = std::pin::pin!(link.write(&a, "t"));
+            stalled(p.as_mut(), &peer, 0).await;
+            for n in 1..=5 {
+                peer.deliver(&link, c, &usage(n), 3).unwrap();
+                stalled(p.as_mut(), &peer, 0).await;
+            }
+            peer.resume();
+            p.await
+        }));
+        assert_eq!(peer.commands().len(), 1);
+        // Once for the prompt and once by the intake of each event.
+        assert_eq!(store.questions_over(), 1 + 5);
+    }
     /// A worker reports one change of its options twice in a row.
     #[test]
     fn repeated_options_before_the_first_byte() {

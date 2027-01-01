@@ -84,7 +84,7 @@ pub(super) struct Inner<L> {
     pending: Option<String>,
     controls: std::collections::VecDeque<delivery::Control>,
     changed: bool,
-    /// Its cause was a frame of the worker. Such a claim is looked at again.
+    /// A frame of its worker arrived. The claim is looked at again.
     moved: bool,
 }
 
@@ -328,7 +328,6 @@ impl<L: Ledger> Inner<L> {
     }
     fn invalidate(&mut self, id: &str) {
         if self.pending.as_deref() == Some(id) {
-            self.changed = true;
             self.moved = true;
         }
     }
