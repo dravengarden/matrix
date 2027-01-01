@@ -16,6 +16,7 @@ const CLOSED = "Agents cannot use this provider in the new Matrix. Only a person
 const SET_UP = "Accounts are set up with the service in the new Matrix. This change was not made.";
 const NO_SHARES = "The new Matrix has no shared browsers. Each account keeps its own.";
 const NO_RESET = "Resets cannot be used in the new Matrix. Nothing was sent to the provider.";
+const NO_TIMER = "Resets cannot be scheduled in the new Matrix. Only a person uses one, at once.";
 const NO_GENERAL = "The new Matrix has only the browsers of accounts.";
 
 const offers = (raw: unknown, name: string): boolean => record(raw) && raw[name] === true;
@@ -82,11 +83,13 @@ export interface Ask {
 
 const REVOKE = /^\/api\/provider-accounts\/bound-[\w-]{1,48}\/revocation(?:\/reconcile)?$/;
 const RESET = /^\/api\/(?:usage\/[\w-]+|provider-accounts\/bound-[\w-]{1,48}\/usage)\/reset$/;
+const OWN_RESET = /^\/api\/provider-accounts\/bound-([\w-]{1,48})\/usage\/reset$/;
+const TIMER = /^\/api\/(?:usage\/[\w-]+|provider-accounts\/bound-[\w-]{1,48}\/usage)\/reset\/schedule$/;
 const GENERAL = /^\/api\/browsers(?:\/|$)/;
 const INDEX = "/api/browser-index";
 
 export const rightsPath = (path: string): boolean => path === "/api/provider-accounts" ||
-  path === INDEX || REVOKE.test(path) || RESET.test(path) || GENERAL.test(path);
+  path === INDEX || REVOKE.test(path) || RESET.test(path) || TIMER.test(path) || GENERAL.test(path);
 
 export async function accountRights(ask: Ask): Promise<Response | undefined> {
   const { req, path } = ask;
@@ -97,12 +100,77 @@ export async function accountRights(ask: Ask): Promise<Response | undefined> {
   if (path === "/api/provider-accounts") return req.method === "PUT" ? change(ask, refuse) : undefined;
   if (REVOKE.test(path)) return refuse(409, "account_removal_unavailable", NO_REMOVAL);
   // This code alone tells the page that nothing was spent.
-  if (RESET.test(path)) return req.method === "POST" ? refuse(409, "reset_failed", NO_RESET) : undefined;
+  if (RESET.test(path)) {
+    if (req.method !== "POST") return undefined;
+    const label = OWN_RESET.exec(path)?.[1];
+    return label !== undefined && offers(ask.raw, "settings_reset")
+      ? spend(ask, label, refuse) : refuse(409, "reset_failed", NO_RESET);
+  }
+  if (TIMER.test(path)) return refuse(409, "reset_schedule_unavailable", NO_TIMER);
   if (path === INDEX) return req.method === "GET" ? index(ask) : undefined;
   if (path !== "/api/browsers" || req.method !== "GET") return refuse(409, "standalone_browser_disabled", NO_GENERAL);
   return offers(ask.raw, "machine_browser_index")
     ? fresh({ gate: "not_enabled", limit: 0, default_machine: null, capable_machines: [], browsers: [] })
     : undefined;
+}
+
+// Why surely nothing was spent, in the words of the old service.
+const UNSPENT: Readonly<Record<string, string>> = {
+  reset_confirmation_required: "Type confirm to use this reset.",
+  reset_credit_invalid: "The available reset changed. Refresh usage and confirm again.",
+  reset_credit_changed: "The available reset changed. Refresh usage and confirm again.",
+  reset_unavailable: "No reset is available for this account.",
+  reset_refused: "The reset was refused before it was sent.",
+  reset_expired: "The reset was not started in time. Nothing was sent.",
+  reset_authentication_required: "This account's sign-in needs renewal before a reset.",
+  account_reset_unsupported: "This account cannot use its resets here.",
+  account_binding_changed: "The sign-in of this account changed. Refresh usage and confirm again.",
+  account_busy: "The account is busy on its Machine. Try again shortly.",
+  account_unavailable: "This account is not available.",
+  machine_unavailable: "No Machine of this account could be asked. Nothing was sent.",
+  unavailable: "The reset could not be recorded. Nothing was sent.",
+};
+
+/** One reset that the person has just confirmed by hand. What is not surely
+ * unspent is passed on as unknown, and nothing is sent a second time. */
+async function spend(ask: Ask, label: string, refuse: Refuse): Promise<Response> {
+  const unknown = () => fresh({ error: { code: "reset_outcome_unknown" } }, 409);
+  const input: unknown = await ask.req.json().catch(() => undefined);
+  if (!record(input)) return refuse(409, "reset_failed", UNSPENT["reset_credit_invalid"] ?? "");
+  // No signal of the page: to leave it does not take back a reset.
+  const reply = await ask.call("/v1/settings/resets/" + label, {
+    method: "POST", cache: "no-store", redirect: "error",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ confirm: input["confirm"] ?? "", expected_credit_id: input["expected_credit_id"] ?? "" }),
+  });
+  const data: unknown = await reply.json().catch(() => undefined);
+  const error = record(data) && record(data["error"]) ? data["error"] : undefined;
+  const code = error?.["code"];
+  if (reply.status === 200 || (reply.status === 429 && code === "usage_reset_paced"))
+    return fresh(data, reply.status);
+  if (reply.status === 401 || reply.status === 403) return fresh({ error: { code: "unauthorized" } }, reply.status);
+  const reason = reply.status === 422 && typeof code === "string" && Object.hasOwn(UNSPENT, code)
+    ? UNSPENT[code] : undefined;
+  return reason === undefined ? unknown() : fresh({ error: { code: "reset_failed", message: reason } }, 409);
+}
+
+interface Left { readonly credits: unknown; readonly why: string | undefined }
+/** What each Codex account has left, as its last reading said. */
+export async function resets(raw: unknown, call: Call, signal: AbortSignal): Promise<ReadonlyMap<string, Left>> {
+  const all = new Map<string, Left>();
+  if (!offers(raw, "settings_reset")) return all;
+  try {
+    const reply = await call("/v1/settings/resets", { cache: "no-store", redirect: "error", signal });
+    const data: unknown = reply.ok ? await reply.json() : undefined;
+    if (!record(data) || !record(data["accounts"])) return all;
+    for (const [scope, row] of Object.entries(data["accounts"])) {
+      if (!record(row)) continue;
+      const code = row["why"];
+      all.set(scope, { credits: record(row["left"]) ? row["left"] : undefined,
+        why: typeof code === "string" ? UNSPENT[code] ?? NO_RESET : undefined });
+    }
+  } catch { /* The quota is shown without them. */ }
+  return all;
 }
 
 type Refuse = (status: number, code: string, reason: string) => Response;

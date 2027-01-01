@@ -2004,6 +2004,158 @@ impl CodexReader {
             Box::new(|_, _, _| Ok(false)),
         ))
     }
+    /// The same accounts, and a provider that spends a reset as told.
+    fn spender(self: &Arc<Self>, w: &World, said: &Arc<std::sync::Mutex<Value>>) -> CodexQuotas {
+        use super::super::super::dashboard::quotas::Quotas;
+        let routes = w.routes.iter().map(|r| (r.scope.clone(), r.clone()));
+        let (reader, reset, said) = (self.clone(), self.clone(), said.clone());
+        Joined::install_events(w.routes[NEAR].service.journal()).unwrap();
+        Quotas::build(
+            &routes.collect(),
+            w.routes[NEAR].service.journal().clone(),
+            Box::new(move |place, at, reserve| reader.read(place, at, reserve)),
+            Box::new(|_, _, _| Ok(false)),
+            Box::new(|_| 0),
+            Box::new(move |place, order| {
+                anyhow::ensure!(!reset.away.lock().unwrap().contains(&place.machine), "away");
+                let login = place.login().unwrap();
+                let seen = std::cell::RefCell::new(Value::Null);
+                let answer = login.spend_reset(order, &|frame| {
+                    *seen.borrow_mut() = serde_json::to_value(frame).unwrap();
+                    true
+                })?;
+                let frame = seen.into_inner();
+                let mut event = said.lock().unwrap().clone();
+                event["event"] = json!("plugin_host_response");
+                event["request_id"] = frame["request_id"].clone();
+                let mut asked = reset.asked.lock().unwrap();
+                asked.push((place.machine.clone(), frame));
+                drop(asked);
+                if event["silent"] == true {
+                    // The line ends and its answer never comes.
+                    login.drop_reset();
+                    return Ok(answer);
+                }
+                let raw = json!({"type":"event","event":event}).to_string();
+                let Ok(MachineFrame::Event { event }) = machine_wire::decode(&raw) else {
+                    panic!("bad event")
+                };
+                login.receive(place, &event, &raw, &|_| panic!("a second question"))?;
+                Ok(answer)
+            }),
+        )
+    }
+    fn spare(&self) {
+        let mut answer = self.answer.lock().unwrap();
+        answer["payload"]["rate_limits"]["rateLimitResetCredits"] = json!({"availableCount":2,
+            "nearestCreditId":"c-1","credits":[
+                {"id":"c-1","status":"available","expiresAt":1900000000,"title":"private"},
+                {"id":"c-2","status":"available"},{"id":"not one","status":"available"}]});
+    }
+    fn resets(&self) -> usize {
+        let asked = self.asked.lock().unwrap();
+        let reset = |(_, frame): &&(String, Value)| frame["command"] == "consume_portable_reset";
+        asked.iter().filter(reset).count()
+    }
+}
+impl World {
+    /// What is kept of the resets: the grant and how it ended.
+    fn kept(&self) -> Vec<(String, String)> {
+        let db = self.routes[NEAR].service.journal();
+        db.read_with(|tx| {
+            let mut rows = tx.prepare(
+                "SELECT body FROM service_about_layout WHERE owner GLOB 'usage-reset*' ORDER BY rowid",
+            )?;
+            let rows = rows.query_map([], |r| r.get::<_, String>(0))?;
+            rows.map(|body| {
+                let body: Value = serde_json::from_str(&body?)?;
+                let word = |name: &str| body[name].as_str().unwrap().to_owned();
+                Ok((word("credit"), word("state")))
+            })
+            .collect()
+        })
+        .unwrap()
+    }
+}
+
+/// One confirmed reset is one frame to one Machine, recorded before it
+/// leaves. Its end is never called "not spent" unless that is certain.
+#[tokio::test]
+async fn a_confirmed_reset_is_sent_once_and_never_again_by_itself() -> Result<()> {
+    use super::super::super::dashboard::quotas::{Answer, resets::Reset};
+    let root = tempfile::tempdir()?;
+    let (w, reader, _) = codex_world(root.path())?;
+    let said = Arc::new(std::sync::Mutex::new(Value::Null));
+    let q = reader.spender(&w, &said);
+    let say = |v: Value| *said.lock().unwrap() = v;
+    let left = |q: &CodexQuotas| q.resets()["accounts"]["scope"]["left"].clone();
+    reader.spare();
+    assert_eq!(q.refresh("scope").await, Answer::Read);
+    let shown = left(&q);
+    assert_eq!(shown["availableCount"], 2);
+    assert_eq!(shown["nearestCreditId"], "c-1");
+    assert_eq!(shown["credits"].as_array().unwrap().len(), 2);
+    assert!(!shown.to_string().contains("private"));
+    assert_eq!(reader.resets(), 0, "a reading spends nothing");
+
+    // The account was asked a moment ago. This does not hold a person up.
+    say(json!({"accepted":true,"started":true,"payload":{"outcome":"reset","credit_id":"c-1"}}));
+    assert_eq!(
+        q.reset("scope-far", "c-1".into()).await,
+        Reset::Ended(Spent::Reset)
+    );
+    assert_eq!(reader.resets(), 1);
+    let frame = reader.asked.lock().unwrap().last().unwrap().1.clone();
+    let request = &frame["request"];
+    assert_eq!(request["plugin_id"], "codex");
+    assert_eq!(request["auth_generation"], 1);
+    assert_eq!(request["reset"]["provider"], "openai");
+    assert_eq!(request["reset"]["expected_credit_id"], "c-1");
+    let keys = request["reset"]["idempotency_key"].as_str().unwrap();
+    assert!(keys.starts_with("matrix-reset-"), "{keys}");
+    assert_eq!(w.kept(), [("c-1".to_owned(), "reset".to_owned())]);
+    // What is left is unknown until the next reading.
+    assert_eq!(left(&q), Value::Null);
+
+    // Certain refusals, and ends that nobody knows.
+    let refused = json!({"accepted":false,"started":false,"detail":"portable_usage_busy"});
+    let late = json!({"accepted":false,"started":true,"detail":"portable_usage_busy"});
+    let other = json!({"accepted":true,"started":true,
+        "payload":{"outcome":"reset","credit_id":"c-9"}});
+    for (answer, end) in [
+        (refused, Spent::Unsent("account_busy")),
+        (late, Spent::Unknown),
+        (other, Spent::Unknown),
+        (json!({"silent":true}), Spent::Unknown),
+    ] {
+        let before = reader.resets();
+        say(answer);
+        assert_eq!(q.reset("scope", "c-2".into()).await, Reset::Ended(end));
+        assert_eq!(reader.resets(), before + 1);
+    }
+    let ends: Vec<_> = w.kept().into_iter().map(|(_, end)| end).collect();
+    assert_eq!(
+        ends,
+        ["reset", "account_busy", "unknown", "unknown", "unknown"]
+    );
+
+    // No Machine: nothing leaves, and it says so.
+    *reader.away.lock().unwrap() = vec!["node".into(), "far".into()];
+    let before = reader.resets();
+    assert_eq!(
+        q.reset("scope", "c-2".into()).await,
+        Reset::Ended(Spent::Unsent("machine_unavailable"))
+    );
+    // Without its record nothing leaves either.
+    reader.away.lock().unwrap().clear();
+    rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?
+        .execute_batch("ALTER TABLE service_about_layout RENAME TO gone")?;
+    assert_eq!(
+        q.reset("scope", "c-2".into()).await,
+        Reset::Ended(Spent::Unsent("unavailable"))
+    );
+    assert_eq!(reader.resets(), before);
+    Ok(())
 }
 impl World {
     /// The week that the page reads now. Both places give the same one.
@@ -2130,6 +2282,7 @@ async fn codex_asks_the_machine_with_the_most_live_sessions() -> Result<()> {
             Box::new(move |place, at, reserve| ask.read(place, at, reserve)),
             Box::new(|_, _, _| panic!("a worker was asked")),
             Box::new(move |r| if r.machine == "node" { near } else { far }),
+            Box::new(|_, _| panic!("a reset")),
         );
         assert_eq!(q.refresh("scope").await, Answer::Read);
         assert_eq!(reader.places().last().unwrap(), asked);
@@ -2279,11 +2432,23 @@ fn the_codex_question_passes_the_line_only_for_its_current_replica() -> Result<(
     assert!(!route.send_login(&link, conn, question(1, false)));
     route.authority.admission("scope", Some(true)).unwrap();
     assert_eq!(peer.sent().len(), before);
+    // A reset passes the same gates: the limit that it ends, and no other.
+    let reset = |generation: u64| Out::ConsumePortableReset {
+        request_id: "reset".into(),
+        request: serde_json::from_value(json!({"account_id":UUID,"plugin_id":"codex",
+            "plugin_version":"1","generation_digest":"digest","auth_generation":generation,
+            "reset":{"provider":"openai","idempotency_key":"k","expected_credit_id":"c-1"},
+            "expires_at_ms":1}))
+        .unwrap(),
+    };
+    assert!(!route.send_login(&link, conn, reset(2)));
     route.authority.hold("scope", "usage_limit").unwrap();
     assert!(route.send_login(&link, conn, question(1, false)));
+    assert!(route.send_login(&link, conn, reset(1)));
     route.authority.hold("scope", "suspended").unwrap();
     assert!(!route.send_login(&link, conn, question(1, false)));
-    assert_eq!(peer.sent().len(), before + 1);
+    assert!(!route.send_login(&link, conn, reset(1)));
+    assert_eq!(peer.sent().len(), before + 2);
     Ok(())
 }
 

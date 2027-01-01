@@ -536,3 +536,31 @@ test("Status Bar choices match named quota accounts, not additional placements",
   ]);
   expect(objects(fieldAt(await get(false), "choices", "usage_order")).some(item => item["identity_id"] !== undefined)).toBe(false);
 });
+
+test("the resets left stand beside the quota of their account, without a timer", async () => {
+  const left = { availableCount: 2, nearestCreditId: "c-1", credits: [{ id: "c-1", status: "available" }] };
+  const read = async (offer: object, why: string | null) => {
+    const called: string[] = [];
+    const call = async (path: string) => {
+      called.push(path);
+      if (path === "/v1/settings/providers") return Response.json({ providers: [row] });
+      if (path === "/v1/settings/usage") return Response.json({ usage: [{ label: "personal",
+        quota: { read_ms: 1000, week: { used: 99, reset: 1900000000 } } }] });
+      if (path === "/v1/settings/resets") return Response.json({ accounts: { personal: { left, why } } });
+      throw Error(path);
+    };
+    const path = api + "/usage";
+    const reply = await dashboard(new Request("https://example.test" + path), path,
+      { ...raw, settings_quota: true, ...offer }, dataset, call);
+    return { called, account: objects(fieldAt(await reply?.json(), "accounts"))[0] };
+  };
+  const on = await read({ settings_reset: true }, null);
+  expect(on.account).toMatchObject({ resets_supported: true, reset_scheduling: false,
+    usage: { provider: "openai", rate_limits: { rateLimits: { secondary: { usedPercent: 99 } }, rateLimitResetCredits: left } } });
+  const off = await read({ settings_reset: true }, "account_reset_unsupported");
+  expect(off.account).toMatchObject({ resets_supported: false,
+    reset_unavailable_message: "This account cannot use its resets here." });
+  const old = await read({}, null);
+  expect(old.called).not.toContain("/v1/settings/resets");
+  expect(JSON.stringify(old.account)).not.toContain("reset_scheduling");
+});

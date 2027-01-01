@@ -257,6 +257,9 @@ pub struct Config {
     pub(super) settings_usage: bool,
     #[serde(default)]
     pub(super) settings_quota: bool,
+    /// A person can spend a banked reset of a Codex account.
+    #[serde(default)]
+    pub(super) settings_reset: bool,
     /// The calls of a session are shown beside it.
     #[serde(default)]
     pub(super) call_view: bool,

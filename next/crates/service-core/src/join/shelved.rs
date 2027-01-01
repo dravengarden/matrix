@@ -470,6 +470,12 @@ mod tests {
             "/v1/settings/limits/{label}",
             "host/storage/dashboard.rs",
         ),
+        (Else, "/v1/settings/resets", "host/storage/resets.rs"),
+        (
+            Else,
+            "/v1/settings/resets/{label}",
+            "host/storage/resets.rs",
+        ),
         (Else, "/v1/settings/usage", "host/storage/dashboard.rs"),
         (
             Else,

@@ -710,6 +710,9 @@ fn choices(
         if cfg.settings_quota {
             list["settings_quota"] = json!(true);
             list["settings_limits"] = json!(true);
+            if cfg.settings_reset && !db.needs_review() {
+                list["settings_reset"] = json!(true);
+            }
         }
     }
     if cfg.message_document {

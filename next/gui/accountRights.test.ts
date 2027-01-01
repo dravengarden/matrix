@@ -68,6 +68,38 @@ test("what the service has no notion of is refused with its reason and never sen
   expect(rightsPath("/api/provider-accounts/bound-one/browser/open")).toBe(false);
 });
 
+const SPENT = "/api/provider-accounts/bound-one/usage/reset";
+const sure = { confirm: "confirm", expected_credit_id: "c-1" };
+const able = { ...raw, settings_reset: true };
+
+test("a confirmed reset is sent once to its own account and only its exact end is passed on", async () => {
+  const replies: [number, unknown, number, string][] = [
+    [200, { outcome: "reset", credit_id: "c-1" }, 200, "reset"],
+    [429, { error: { code: "usage_reset_paced", retry_after_ms: 5000 } }, 429, "usage_reset_paced"],
+    [422, { error: { code: "reset_credit_changed" } }, 409, "reset_failed"],
+    // A word that this page does not know proves nothing.
+    [422, { error: { code: "something_new" } }, 409, "reset_outcome_unknown"],
+    [409, { error: { code: "reset_outcome_unknown" } }, 409, "reset_outcome_unknown"],
+    [503, {}, 409, "reset_outcome_unknown"],
+  ];
+  for (const [status, body, shown, word] of replies) {
+    const { sent, ask } = page(() => Response.json(body, { status }), able);
+    const reply = await ask(SPENT, "POST", sure);
+    expect(reply?.[0]).toBe(shown);
+    expect(JSON.stringify(reply)).toContain(word);
+    expect(sent).toEqual([["/v1/settings/resets/one", JSON.stringify(sure)]]);
+  }
+});
+
+test("a reset of no account and a timer for one are refused and never sent", async () => {
+  const { sent, told, ask } = page(() => Response.json({}), able);
+  expect(JSON.stringify(await ask("/api/usage/openai/reset", "POST", sure))).toContain("reset_failed");
+  for (const method of ["PUT", "DELETE"])
+    expect(JSON.stringify(await ask(SPENT + "/schedule", method, {}))).toContain("reset_schedule_unavailable");
+  expect(sent).toEqual([]);
+  expect(told).toHaveLength(3);
+});
+
 test("the sidebar lists the browsers of accounts and offers no general one", async () => {
   const id = "11111111-1111-4111-8111-111111111111";
   const { ask, told } = page(() => Response.json({ browsers: [{ id, account: "bound-one", machines: [], state: null }] }));

@@ -400,6 +400,21 @@ impl Machines {
             route.send_login(&peer.link, active, c)
         })
     }
+    /// Send the one reset that a person confirmed to this Machine, or nothing.
+    pub(super) fn spend_reset(
+        &self,
+        route: &Route,
+        order: &super::storage::login::ResetOrder,
+    ) -> Result<tokio::sync::oneshot::Receiver<super::storage::login::Spent>> {
+        let peer = self.peers.get(&route.machine).context("unknown Machine")?;
+        let state = peer.presence.lock().unwrap();
+        let active = state
+            .active
+            .filter(|_| state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review())
+            .context("Machine offline")?;
+        let login = route.login().context("login unavailable")?;
+        login.spend_reset(order, &|c| route.send_login(&peer.link, active, c))
+    }
     pub(super) fn inventory(&self, generation: bool) -> Vec<crate::account_contract::MachineRow> {
         self.peers
             .iter()
