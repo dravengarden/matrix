@@ -54,7 +54,6 @@ pub mod liveness;
 mod liveness_counters;
 pub(crate) mod mcp_launch;
 mod namespace;
-mod pauses;
 mod post_edit;
 mod provider_roll;
 mod readmission;
@@ -512,7 +511,6 @@ struct Broker {
     deleted_session_owner_collected: AtomicBool,
     next_connection: AtomicU64,
     liveness: liveness::Hub,
-    pauses: pauses::Pauses,
     next_lease: AtomicU64,
 }
 
@@ -582,7 +580,6 @@ impl Broker {
             deleted_session_owner_collected: AtomicBool::new(false),
             next_connection: AtomicU64::new(1),
             liveness: liveness::Hub::default(),
-            pauses: pauses::Pauses::default(),
             next_lease: AtomicU64::new(1),
         }
     }
@@ -2334,7 +2331,7 @@ impl Broker {
         }
         let broker = Arc::clone(self);
         tokio::spawn(async move {
-            broker.pauses.sleep(WORKER_HEARTBEAT_TIMEOUT).await;
+            tokio::time::sleep(WORKER_HEARTBEAT_TIMEOUT).await;
             if !broker.awaiting_reconnect.lock().remove(&session_id)
                 || broker.workers.lock().contains_key(&session_id)
                 || !broker.sessions.lock().contains_key(&session_id)
@@ -3442,8 +3439,6 @@ async fn run_broker_with_runtime_cleanup(
     // A cancelled server must not retain the durable namespace's owner lock
     // through an orphaned monitor task.
     let _monitor = BrokerMonitor(tokio::spawn(monitor_workers(Arc::clone(&broker))));
-    let beat = Arc::clone(&broker);
-    let _pauses = BrokerMonitor(tokio::spawn(async move { beat.pauses.run().await }));
     let sampler = Arc::clone(&broker);
     let _liveness = BrokerMonitor(tokio::spawn(async move { sampler.liveness.run().await }));
     let _admission_recovery = BrokerMonitor(tokio::spawn(account_unit::reconcile_admissions(
@@ -5466,38 +5461,6 @@ mod tests {
         ])
         .await;
         assert_eq!(resume.as_deref(), Some("thread-used"));
-    }
-
-    #[tokio::test]
-    async fn a_worker_gets_its_full_time_again_after_the_whole_machine_paused() {
-        let (broker, _session, _commands) = reconnecting_worker_fixture();
-        let isolated = || {
-            let deferred = heartbeat_sweep::DEFERRED_ISOLATION_LIMIT;
-            let sweep = broker.take_stale_workers(WORKER_HEARTBEAT_TIMEOUT, deferred);
-            sweep.isolated.len()
-        };
-        let silent_for = |seconds| {
-            broker.workers.lock().values_mut().for_each(|worker| {
-                worker.last_seen = Instant::now()
-                    .checked_sub(Duration::from_secs(seconds))
-                    .expect("monotonic clock origin");
-            });
-        };
-        // Machine and worker stood still for 50 s. The sweep is due at once and
-        // can run before the worker is back.
-        broker.pauses.beat_at(Duration::from_secs(50));
-        silent_for(50);
-        assert_eq!(isolated(), 0, "a paused worker was judged lost");
-        assert_eq!(broker.workers.lock().len(), 1);
-
-        // It stays silent while the Machine runs on: it is lost.
-        broker.pauses.resumed_at(Duration::from_secs(44));
-        silent_for(94);
-        assert_eq!(isolated(), 0);
-        broker.pauses.resumed_at(Duration::from_secs(45));
-        silent_for(95);
-        assert_eq!(isolated(), 1);
-        assert!(broker.workers.lock().is_empty());
     }
 
     #[tokio::test]

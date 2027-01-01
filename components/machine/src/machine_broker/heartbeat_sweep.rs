@@ -49,7 +49,7 @@ impl Broker {
         let mut sweep = StaleWorkers::default();
         let mut stale = Vec::new();
         for (session_id, worker) in workers.iter() {
-            let silent = self.pauses.limit(now.duration_since(worker.last_seen));
+            let silent = now.duration_since(worker.last_seen);
             if silent < timeout {
                 continue;
             }
