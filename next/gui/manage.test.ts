@@ -26,7 +26,7 @@ const summary: Json = {
 const stored = (asked: Json): Response =>
   Response.json({ tag: "stored", session: SESSION, operation: asked["operation"] });
 /** A stand-in that answers each change with the next reply. */
-function service(replies: ((asked: Json) => Response)[], row: () => Json = () => summary) {
+function service(replies: ((asked: Json) => Response)[], row: () => Json = () => summary, items: Json[] = []) {
   const asked: Json[] = [];
   const it = new Service((path, init) => {
     if (path === "/v1/transcript")
@@ -35,7 +35,7 @@ function service(replies: ((asked: Json) => Response)[], row: () => Json = () =>
     if (body["tag"] === "list")
       return Promise.resolve(Response.json({ tag: "listing", sessions: [row()] }));
     if (body["tag"] === "history")
-      return Promise.resolve(Response.json({ tag: "record", summary: row(), items: [] }));
+      return Promise.resolve(Response.json({ tag: "record", summary: row(), items }));
     asked.push(body);
     const reply = replies.shift();
     if (reply === undefined) return Promise.reject(new Error("cut"));
@@ -588,7 +588,7 @@ test("a queued End leaves task controls available and does not claim a turn is r
   line.close();
 });
 
-test("Reload of a lost start needs separate, current End, End anyway and Resume decisions", async () => {
+test("Reload of a lost start needs separate, current End and End anyway decisions, then resumes", async () => {
   const attempt = "a".repeat(64);
   const end = "end:" + SESSION + ":1";
   const previous = globalThis.matrixLaunchAsk;
@@ -628,7 +628,8 @@ test("Reload of a lost start needs separate, current End, End anyway and Resume 
       row={...summary,provider,start:lost.start,again:"offered",queued:1};
       await refresh();
       expect((await press()).status).toBe(202);
-      expect(labels.at(-1)).toBe("Resume");
+      // The Reload dialog was the only question.
+      expect(labels.at(-1)).toBe("End anyway");
       expect(asked.map(q=>q["tag"])).toEqual(["end_worker","end_anyway","resume"]);
       line.close();
     }
@@ -688,7 +689,8 @@ test("Reload rechecks each condition after confirmation", async () => {
       const response = await recoverLaunch(it, readSummary(before),
         async () => ({summary:readSummary(after)}),
         async () => { throw Error("unexpected Resume"); }, controller.signal);
-      expect(confirmed).toBeTrue();
+      // Resume sends nothing twice and ends nothing, so it asks nothing more.
+      expect(confirmed).toBe(launchAction(readSummary(before)) !== "Resume");
       expect(response.status).toBe(409);
     }
     await stale(row,row,true);

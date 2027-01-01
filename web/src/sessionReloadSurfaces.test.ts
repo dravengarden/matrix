@@ -82,6 +82,13 @@ test("crashed status bar offers confirmed Reload only for non-recoverable crashe
       createElement(BrowserProductTheme, null, createElement(SessionStatusBarView, props)),
     );
 
+  const start = { status: "crashed", crashDetail: null, crashKey: null, onReload: noop } as const;
+  const failedStart = render({ ...start, start: "failed" });
+  assert(failedStart.includes("The session did not start — reload or send a message to start it."));
+  const checkedStart = render({ ...start, start: "checking" });
+  assert(checkedStart.includes("Checking whether the session started."));
+  assertEquals(checkedStart.includes("send a message"), false);
+
   const genericCrash = render({
     status: "crashed",
     desktop: true,

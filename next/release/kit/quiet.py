@@ -15,6 +15,35 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from snapshot import latest
 from availability import sleeping
+
+
+def unsent(db, name, state):
+    """Every waiting prompt is known not to be sent, and the service has settled its start as not done. Nothing runs and
+    nothing starts by itself. An unclear start always counts as work, also when the Machine knows no worker: it says that
+    too while it still launches one."""
+    c = state["cursor"]
+    if (c["phase"] not in ("cold", "uncertain") or c.get("current") or state["decisions"] or not c["queue"]
+            or any(prompt.startswith("notice:") for prompt in c["queue"])):
+        return False
+    run = db.execute("SELECT epoch FROM service_runs WHERE session=? AND worker IS NULL AND exited=0", (name,)).fetchone()
+    if run is None or run[0] != c["epoch"]:
+        return False
+    for prompt in c["queue"]:
+        if db.execute("SELECT attempt FROM service_ops WHERE session=? AND id=?",
+                      (name, "command:" + prompt)).fetchone() != (None,):
+            return False
+    start = db.execute("SELECT outcome FROM attempts JOIN link_targets ON id=attempt_id WHERE destination=? AND epoch=? "
+                       "AND action=? ORDER BY number DESC LIMIT 1", (name, run[0], b'"Start"')).fetchone()
+    return bool(start and start[0]) and json.loads(start[0])["tag"] == "not_written"
+
+
+def waits_for_place(db, c):
+    """Its start was decided and never taken for sending: the account has no free place, or another rule holds starts back.
+    It is sent without a person as soon as it may, so the session is busy."""
+    return (c["phase"] in ("starting", "uncertain") and not c.get("current") and bool(c.get("attempt_id"))
+            and db.execute("SELECT 1 FROM attempts WHERE attempt_id=?", (c["attempt_id"],)).fetchone() is None)
+
+
 try:
     with latest() as (stamp, path), closing(
         sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True)
@@ -77,10 +106,14 @@ try:
                 says.append("turn or start in progress")
             if questions:
                 says.append(f"{questions} open question(s)")
-            if name in ending:
-                says.append("End requested")
+            held_start = waits_for_place(db, c)
+            if held_start:
+                says.append("start not sent, waits for a place")
             waits = [p for p in c["queue"]]
-            if waits and not c["stopped"]:
+            kept = not says and not c["stopped"] and unsent(db, name, state)
+            if name in ending and not kept:
+                says.append("End requested")
+            if waits and not c["stopped"] and not kept:
                 says.append(f"{len(waits)} prompt(s) wait")
             if name in away and says and not unsettled.get(name):
                 says.append("portable offline, retain its version")
@@ -88,7 +121,9 @@ try:
                 busy |= bool(says)
             if waits and c["stopped"]:
                 says.append(f"{len(waits)} prompt(s) kept until a person presses Resume (no reason to wait)")
-            if c["phase"] == "uncertain":
+            if kept:
+                says.append(f"{len(waits)} prompt(s) not sent, no worker, kept until a person presses Reload (no reason to wait)")
+            elif c["phase"] == "uncertain" and not held_start:
                 says.append("an unclear prompt, a person must look (no reason to wait)")
             print(f"  {name}: {', '.join(says) or 'idle'}")
         if (ended | ending | set(unsettled)) - known:

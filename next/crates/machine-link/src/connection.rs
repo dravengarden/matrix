@@ -431,10 +431,36 @@ impl<L: Ledger> Inner<L> {
             && self.ledger.questions_ended(v, &w.pending_permissions)?)
     }
 
+    /// A worker of the launch that was settled as not done.
+    fn late(&self, v: &crate::View, w: &WorkerSnapshot) -> Result<bool, Error> {
+        let launch = &v.binding.launch;
+        Ok(wire::live(w)
+            && v.exited
+            && v.held
+            && v.binding.worker.is_none()
+            && matches!(launch.provider.as_str(), "codex" | "antigravity")
+            && v.matches_launch(w)
+            && self.undone(v)?)
+    }
+    fn was_late(&self, v: &crate::View) -> Result<bool, Error> {
+        Ok(!v.exited
+            && v.binding.worker.is_some()
+            && v.ready.is_none()
+            && v.turn.is_none()
+            && self.undone(v)?)
+    }
+    fn undone(&self, v: &crate::View) -> Result<bool, Error> {
+        Ok(self
+            .ledger
+            .start_for(&v.binding)?
+            .is_some_and(|r| !r.reviewed && matches!(r.outcome, Outcome::NotWritten(_))))
+    }
+
     fn snapshot(&mut self, worker: WorkerSnapshot, initial: bool) -> Result<(), Error> {
         self.evidence.snapshot(&worker);
         let id = worker.session_id.clone();
         if worker.worker_epoch == format!("broker-{id}") {
+            self.evidence.placeholder(&worker, (self.clock)());
             if worker.state == machine_wire::WorkerState::Crashed
                 && let Some(detail) = &worker.exit_detail
             {
@@ -513,7 +539,8 @@ impl<L: Ledger> Inner<L> {
         let mut bound = old.clone();
         bound.worker_limit = false;
         if bound.binding.worker.is_none() {
-            if !wire::live(&worker) || bound.exited {
+            let late = self.late(&bound, &worker)?;
+            if !wire::live(&worker) || (bound.exited && !late) {
                 bound.retired_through = Some(worker.last_runtime_seq);
                 if bound != old {
                     self.ledger.bind(&bound, Some(&old), None)?;
@@ -521,7 +548,10 @@ impl<L: Ledger> Inner<L> {
                 self.retire(&id);
                 return Ok(());
             }
-            if !self
+            if late {
+                // Listed again, so that a person can end it. It stays held.
+                bound.exited = false;
+            } else if !self
                 .ledger
                 .start_for(&bound.binding)?
                 .is_some_and(|r| !r.reviewed && !matches!(r.outcome, Outcome::NotWritten(_)))
@@ -709,7 +739,10 @@ impl<L: Ledger> Inner<L> {
             Ok(MachineFrame::Runtime {
                 frame: Frame::Heartbeat {},
             }) => Ok(()),
-            Ok(MachineFrame::Heartbeat { .. }) if self.phase == Phase::Online => self.retry_rolls(),
+            Ok(MachineFrame::Heartbeat { .. }) if self.phase == Phase::Online => {
+                self.settle_absent()?;
+                self.retry_rolls()
+            }
             Ok(MachineFrame::Heartbeat { .. }) => Ok(()),
             Ok(MachineFrame::Runtime {
                 frame: Frame::WorkerEvent { .. },

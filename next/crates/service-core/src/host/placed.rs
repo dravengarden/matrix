@@ -172,6 +172,13 @@ impl Ledger for Placed {
         }
         Ok(())
     }
+    fn lost_starts(&self) -> Result<Vec<String>, Error> {
+        let mut all = Vec::new();
+        for r in self.routes.values() {
+            all.extend(r.journal().lost_starts()?);
+        }
+        Ok(all)
+    }
     fn rejoined(&self, w: &WorkerSnapshot) -> Result<(), Error> {
         self.lookup(&w.session_id)?
             .map_or(Ok(()), |l| l.rejoined(w))

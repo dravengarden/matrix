@@ -3,6 +3,7 @@
 //! a gateway's usage spool identify neither the current host nor its boot.
 use super::*;
 use crate::InventoryCheck::{Finished, Waiting};
+use account_authority::Reported;
 use std::{collections::BTreeSet, time::Duration};
 
 #[derive(Default)]
@@ -12,16 +13,48 @@ pub(super) struct Evidence {
     stops: BTreeMap<String, (String, Instant, Connection)>,
     detached: BTreeMap<String, (String, Connection)>,
     opened: Option<Instant>,
+    /// Launches the Machine still works on.
+    launching: BTreeSet<String>,
+    /// Its last word about a session that has no worker.
+    spoke: BTreeMap<String, Instant>,
 }
+
+/// A worker that outlived a restart of its Machine reports within this time.
+const SETTLE: Duration = Duration::from_secs(60);
 
 impl Evidence {
     pub(super) fn inventory(&mut self, at: Instant, workers: &[WorkerSnapshot]) {
         self.welcome = Some(at);
         self.live.clear();
         self.detached.clear();
+        self.launching.clear();
+        self.spoke.clear();
         for w in workers {
             self.snapshot(w);
         }
+    }
+    pub(super) fn placeholder(&mut self, w: &WorkerSnapshot, now: Instant) {
+        use machine_wire::WorkerState::{Crashed, Exited};
+        if matches!(w.state, Crashed | Exited) {
+            self.answered(&w.session_id, now);
+        } else {
+            self.launching.insert(w.session_id.clone());
+        }
+    }
+    pub(super) fn answered(&mut self, id: &str, now: Instant) {
+        self.launching.remove(id);
+        self.spoke.insert(id.to_owned(), now);
+    }
+    /// This line listed every worker, and for the whole time since then, and
+    /// since the last word about this session, none of them was its own.
+    fn absent(&self, id: &str, now: Instant) -> bool {
+        let Some(listed) = self.welcome else {
+            return false;
+        };
+        let since = self.spoke.get(id).map_or(listed, |at| listed.max(*at));
+        now.saturating_duration_since(since) >= SETTLE
+            && !self.live.contains(id)
+            && !self.launching.contains(id)
     }
     pub(super) fn snapshot(&mut self, w: &WorkerSnapshot) {
         if wire::live(w) {
@@ -62,6 +95,53 @@ impl Evidence {
                 .stops
                 .get(session)
                 .is_none_or(|(_, _, conn)| *conn != line)
+    }
+}
+
+impl<L: Ledger> Inner<L> {
+    /// A launch without a worker is over. Its prompt was never written,
+    /// because only a bound worker gets one. So the start is settled as not
+    /// done and the prompt waits for the next one. Runs on a heartbeat, which
+    /// is the proof that the Machine is there now.
+    pub(super) fn settle_absent(&mut self) -> Result<(), Error> {
+        let now = (self.clock)();
+        for id in self.ledger.lost_starts()? {
+            // `starts` and `starting` know a start only from its last byte on.
+            if self.pending.as_ref() == Some(&id)
+                || self.starts.contains_key(&id)
+                || self.starting.contains(&id)
+                || self.workers.contains_key(&id)
+                || !self.evidence.absent(&id, now)
+            {
+                continue;
+            }
+            let Some(v) = self.ledger.view(&id)? else {
+                continue;
+            };
+            let Some(start) = self.ledger.start_for(&v.binding)? else {
+                continue;
+            };
+            let a = &start.request.attempt;
+            // A late worker got no prompt either. Its start is settled already.
+            let gone = v.unreachable && matches!(start.outcome, Outcome::NotWritten(_));
+            let lost = v.binding.worker.is_none() && matches!(start.outcome, Outcome::Unknown(_));
+            if !(gone || lost)
+                || v.exited
+                || v.worker_fault
+                || v.ready.is_some()
+                || start.reviewed
+                || start.worker.is_some()
+            {
+                continue;
+            }
+            self.ledger.settle(
+                a,
+                &super::delivery::not_written(&a.attempt_id),
+                "no worker",
+                Some(Self::report(&v, a, Reported::NotWritten)),
+            )?;
+        }
+        self.retry_reports()
     }
 }
 

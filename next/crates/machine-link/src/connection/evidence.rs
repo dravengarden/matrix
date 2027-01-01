@@ -94,7 +94,7 @@ impl<L: Ledger> Inner<L> {
         self.replay_bound(&id, &next)
     }
 
-    fn report(view: &View, a: &Attempt, what: Reported) -> PendingReport {
+    pub(super) fn report(view: &View, a: &Attempt, what: Reported) -> PendingReport {
         (
             view.binding.account.clone(),
             Report {
@@ -264,6 +264,7 @@ impl<L: Ledger> Inner<L> {
     ) -> Result<(), Error> {
         if ack.is_some() {
             self.starting.remove(session);
+            self.evidence.answered(session, (self.clock)());
         }
         let sent = ack.and_then(|_| self.starts.remove(session));
         let Some(v) = self.ledger.view(session)? else {
@@ -309,13 +310,18 @@ impl<L: Ledger> Inner<L> {
                 ("codex", "session Provider auth replica is missing")
                     | ("antigravity", "machine_floor_missing_policy")
             );
+        // The Machine looks up its worker program before any launch and has
+        // no other one for a session bound to a named account.
+        let program = !launch.provider_account_id.is_default()
+            && reason.strip_prefix(crate::NO_WORKER_PROGRAM) == Some(launch.generation.as_str())
+            && self.ledger.lost_starts()?.iter().any(|id| id == session);
         if let Some(raw) = ack
             && sent.is_some_and(|start| !start.saw_worker)
             && v.binding.worker.is_none()
             && !v.exited
             && !self.workers.get(session).is_some_and(super::wire::live)
             && self.tested_build
-            && (workspace || provider)
+            && (workspace || provider || program)
         {
             self.ledger.settle(
                 a,

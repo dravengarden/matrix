@@ -648,6 +648,16 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             *slot = Some(check);
         }
     }
+    fn lost_starts(&self) -> Result<Vec<String>, Error> {
+        if self.db().needs_review()
+            || self
+                .execution()
+                .is_some_and(|r| r.code_only(self.route.machine()))
+        {
+            return Ok(Vec::new());
+        }
+        self.service.lost_starts().map_err(storage)
+    }
     fn late(&self, session: &str, worker: &str, raw: &str) -> Result<bool, Error> {
         self.service.late(session, worker, raw).map_err(storage)
     }
@@ -1333,6 +1343,13 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     }
                     if let Some(old) = view(tx, &a.session)?
                         && old.binding.epoch == a.epoch
+                        && !old.exited
+                        && let Some(id) = super::anyway::late_worker(tx, &old)?
+                        && old.unreachable
+                    {
+                        super::anyway::close(tx, &a.session, &id, &old, false)?;
+                    } else if let Some(old) = view(tx, &a.session)?
+                        && old.binding.epoch == a.epoch
                         && old.binding.worker.is_none()
                         && !old.exited
                     {
@@ -1340,6 +1357,13 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         next.exited = true;
                         next.held = true;
                         save(tx, Some(&old), &next)?;
+                        // Nothing is left to end. An asked End must not keep
+                        // the next start waiting.
+                        tx.execute(
+                            "DELETE FROM service_ends WHERE session=? AND epoch=?
+                             AND EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)",
+                            (&a.session, a.epoch),
+                        )?;
                     }
                 }
                 // The first proof and report commit together. The authority

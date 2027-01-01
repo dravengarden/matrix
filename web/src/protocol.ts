@@ -335,6 +335,8 @@ export interface SessionMeta extends AgentBinding {
   provider_update_available?: ProviderUpdateAvailable;
   resource_wait?: string;
   next_wait_step?: string;
+  /** No worker came of the last start, or nobody knows yet. Nothing was sent. */
+  next_start?: "failed" | "checking";
   /** What that wait is for: `start_turn` another session of the account just
    *  started, `transient` a Machine, memory, a workspace or a record being
    *  written. Both end by themselves. `stopped`: the session was interrupted

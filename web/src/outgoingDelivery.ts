@@ -23,6 +23,7 @@ export type OutgoingSession = Pick<
   | "resource_wait"
   | "resource_wait_kind"
   | "resource_wait_action"
+  | "next_start"
   | "history_unavailable"
 >;
 

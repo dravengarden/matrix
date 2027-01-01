@@ -257,6 +257,11 @@ pub trait Ledger: Send {
     fn receipt(&self, id: &str) -> Result<Option<Receipt>, Error>;
     /// The unique latest claimed start in this binding, including a ready worker.
     fn start_for(&self, binding: &Session) -> Result<Option<Receipt>, Error>;
+    /// Sessions of this line whose launch got no answer that names a worker.
+    /// Only those a fresh look at the Machine may settle.
+    fn lost_starts(&self) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
+    }
     /// Validate the committed payload, epoch, open attempts and permission
     /// uniqueness. Only a fresh exclusive claim can return a write guard.
     fn claim(&mut self, req: &Request, view: &View) -> Result<Self::Guard, Error>;
@@ -443,6 +448,8 @@ impl<L: Ledger> WorkerLink for Link<L> {
 
 /// Protocol 81 rejects the exact EnsureSession cwd before calling the broker.
 pub const UNTRUSTED_WORKSPACE: &str = "session workspace is outside this Machine's trusted roots: ";
+/// Followed by the generation that the launch asked for.
+pub const NO_WORKER_PROGRAM: &str = "no worker executable registered for generation ";
 
 /// Only gateway actions that can resume without repeating an effect.
 /// Keep this closed list aligned with managed_calls/host/resume.rs.

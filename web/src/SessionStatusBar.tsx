@@ -8,6 +8,7 @@ import {
   useRecoverableLiveWorker,
   useSessionById,
 } from "./useSessionMetaStore";
+import { useHasOutgoingHead } from "./useOutgoingQueue";
 import { TURN_CONTINUATION_PROMPT } from "./turnRecovery";
 
 export function SessionStatusBar({
@@ -28,6 +29,7 @@ export function SessionStatusBar({
   const recoverableLiveWorker = useRecoverableLiveWorker(sessionId);
   const session = useSessionById(sessionId);
   const queued = useHasQueuedPrompts(sessionId);
+  const outgoing = useHasOutgoingHead(sessionId);
   const [continuing, setContinuing] = useState(false);
   const [reloadOpen, setReloadOpen] = useState(false);
   useEffect(() => {
@@ -40,9 +42,13 @@ export function SessionStatusBar({
     !session.closing &&
     session.trashed_at_ms === undefined;
 
+  // The waiting message already carries the reason and the button.
+  if (session?.next_start !== undefined && outgoing) return null;
+
   return (
     <>
       <SessionStatusBarView
+        start={session?.next_start}
         status={status}
         desktop={desktop}
         queued={queued}

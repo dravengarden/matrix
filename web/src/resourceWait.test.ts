@@ -88,3 +88,17 @@ test("the session list names the wait without calling it a resource problem", ()
     assert.doesNotMatch(html, /resources|any words/);
   }
 });
+
+test("a failed start and one still being checked say one thing each", () => {
+  const failed = {
+    resource_wait: "Not sent. The session did not start",
+    resource_wait_action: "reload",
+    next_start: "failed",
+  } as const;
+  assert.equal(
+    resourceWaitReason(failed),
+    `Not sent. The session did not start. ${RELOAD_HELP}`,
+  );
+  const checking = { ...failed, resource_wait: "Checking", next_start: "checking" } as const;
+  assert.equal(resourceWaitReason(checking), "Checking.");
+});

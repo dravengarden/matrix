@@ -76,7 +76,8 @@ for (const engine of [chromium, webkit]) {
         for (const action of actions) {
           await button("Reload session runtime").click();
           await page.getByRole("dialog").filter({hasText:"Reload this session?"}).getByRole("button", { name:/^Reload$/i }).click();
-          await button(new RegExp("^" + action + "$")).click();
+          // Once no worker is left, Reload is the whole answer.
+          if (action !== "Resume") await button(new RegExp("^" + action + "$")).click();
           await page.getByText("Reload this session?", {exact:true}).waitFor({state:"hidden"});
         }
         assert.deepEqual(commands.map(c => c.tag), returned ? ["end_worker","end_worker"] : ["end_worker","end_anyway","resume"]);

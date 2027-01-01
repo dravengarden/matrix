@@ -209,6 +209,11 @@ export function useVisibleQueueRows(
   );
 }
 
+/** The conversation itself says why its next message waits. */
+export function useHasOutgoingHead(sessionId: string): boolean {
+  return useQueueProjection(sessionId, (projection) => projection.current.length > 0);
+}
+
 /** The outgoing queue head, plus any row that just left for the agent and
  *  whose echo the presented timeline does not hold yet. */
 export function useOutgoingTranscriptRows(
