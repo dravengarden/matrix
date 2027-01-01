@@ -281,6 +281,28 @@ fn native_google_wake_keeps_the_machine_binding_after_two_logins_and_sharing() -
         route.launch_settings("n-old", &mut wake)?;
         assert_eq!(wake.provider_auth_generation, Some(1));
     }
+    // End anyway seals an unbound attempt under a synthetic worker ID.
+    // A later Resume must still see the last *real* worker.
+    failed.binding.worker = Some(failed.end_epoch());
+    failed.start_failure = None;
+    native.db.write_with(|tx| {
+        tx.execute(
+            "UPDATE link_views SET body=?",
+            [serde_json::to_vec(&failed)?],
+        )?;
+        Ok(())
+    })?;
+    native.launch_settings("n-old", &mut wake)?;
+    assert_eq!(wake.provider_auth_generation, Some(2));
+    native.db.write_with(|tx| {
+        tx.execute(
+            "INSERT INTO service_forced_ends VALUES('n-old','unbound-start-2',2,'choice')",
+            [],
+        )?;
+        Ok(())
+    })?;
+    native.launch_settings("n-old", &mut wake)?;
+    assert_eq!(wake.provider_auth_generation, Some(1));
     for bad in 0..5 {
         let mut prior = view.clone();
         match bad {

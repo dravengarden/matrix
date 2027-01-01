@@ -323,14 +323,22 @@ impl Joined {
         else {
             return Ok(None);
         };
-        if binding.account != self.scope
-            || binding.worker.is_some()
-            || now.provider != "antigravity"
-            || view.start_failure.as_ref().is_none_or(|(_, reason)| {
-                reason != "session subscription cannot change through worker adoption"
-            })
-            || !self.completed_native(tx, pin)?
-        {
+        if binding.account != self.scope || now.provider != "antigravity" {
+            return Ok(None);
+        }
+        let unbound = match &binding.worker {
+            None => view.start_failure.as_ref().is_some_and(|(_, reason)| {
+                reason == "session subscription cannot change through worker adoption"
+            }),
+            // A person's End seals an unbound attempt and clears the
+            // diagnostic. Its synthetic worker never superseded the real one.
+            Some(id) => {
+                view.exited
+                    && *id == format!("unbound-start-{}", binding.epoch)
+                    && super::anyway::closed(tx, &now.session_id, id)?
+            }
+        };
+        if !unbound || !self.completed_native(tx, pin)? {
             return Ok(None);
         }
         let Some(body) = tx
