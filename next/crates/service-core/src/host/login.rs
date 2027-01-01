@@ -290,7 +290,12 @@ impl Login {
             !self.records.read(None)?.is_some_and(|r| r.open()),
             "login pending"
         );
+        // Keep an uncertain reset across cancellation, timeout and restart.
+        self.records.browser_reset(true)?;
         Ok(guard)
+    }
+    pub(in crate::host) fn reset_confirmed(&self) -> Result<()> {
+        self.records.browser_reset(false)
     }
     fn returned(&self, state: &ac::State, generation: u64) -> bool {
         protected::covers(&self.binding.provider)
@@ -789,7 +794,18 @@ impl Login {
                         || old.is_some_and(|it| it.identity == hash),
                     "another identity"
                 );
-                self.records.complete(&route.authority, &row, hash)?;
+                if let Err(error) = self.records.complete(&route.authority, &row, hash) {
+                    if !error.is::<records::IdentityConflict>() {
+                        return Err(error);
+                    }
+                    self.records.mark(&row, "failed")?;
+                    live.reason = Some((row.id, error.to_string()));
+                    live.challenge = None;
+                    live.awaiting_browser = None;
+                    live.query = None;
+                    live.cancel = None;
+                    return Ok(());
+                }
                 #[cfg(test)]
                 tests::cut("recorded");
                 // logged_in clears the previous admission. Startup reapplies the

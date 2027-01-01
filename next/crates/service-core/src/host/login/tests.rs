@@ -2150,6 +2150,11 @@ fn fresh_subscription_requires_own_login_and_bound_browser_evidence() -> Result<
     let reset = route.login().unwrap().resetting()?;
     assert!(op(&route, begin(), &send).is_err());
     drop(reset);
+    assert!(op(&route, begin(), &send).is_err());
+    let login = route.login().unwrap();
+    let _retry = login.resetting()?;
+    login.reset_confirmed()?;
+    drop(_retry);
     assert_eq!(op(&route, begin(), &send)?.state, "sent");
     assert!(route.login().unwrap().resetting().is_err());
     assert_eq!(frames.borrow()[0]["command"], "begin_native_login");
@@ -2177,6 +2182,10 @@ fn fresh_subscription_requires_own_login_and_bound_browser_evidence() -> Result<
     let state = route.authority.state("scope").unwrap();
     assert!(protected::moved(route.account.as_ref().unwrap(), &state));
     let account = Arc::make_mut(route.account.as_mut().unwrap());
+    let machine = account.place.machine.clone();
+    account.place.machine.push_str("-other");
+    assert!(!protected::independent(account, &state));
+    account.place.machine = machine;
     account.claude_handover = Some(1);
     assert!(!protected::moved(account, &state));
     Ok(())
@@ -2219,8 +2228,22 @@ fn fresh_subscriptions_cannot_claim_the_same_identity() -> Result<()> {
         tx.execute("INSERT INTO native_logins SELECT 'other','other-request',1,binding,who,created,'completed',? FROM native_logins WHERE scope='scope'",[hash])?;
         Ok(())
     })?;
-    assert!(event(&route, reply).is_err());
+    event(&route, reply)?;
     assert_eq!(login.current(), None);
     assert!(route.authority.state("scope").unwrap().logins.is_empty());
+    let status = op(&route, json!({"tag":"login_status"}), &|_| false)?;
+    assert_eq!(status.state, "failed");
+    assert!(status.detail.unwrap().contains("identity conflicts"));
+    drop(login.resetting()?);
+    login.reset_confirmed()?;
+    assert_eq!(
+        op(
+            &route,
+            json!({"tag":"begin_login","operation":"second"}),
+            &|_| true
+        )?
+        .generation,
+        2
+    );
     Ok(())
 }

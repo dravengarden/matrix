@@ -154,6 +154,7 @@ struct Peer {
     presence: Mutex<Presence>,
 }
 pub struct Machines {
+    browser_owner: String,
     traces: Option<crate::join::traces::Traces>,
     service_id: String,
     memory: Arc<memory::Relay>,
@@ -213,6 +214,7 @@ impl Machines {
             .collect();
         Ok(Arc::new(Self {
             traces,
+            browser_owner: cfg.signin.owner.clone(),
             service_id: cfg.service_id.clone(),
             memory: Arc::default(),
             memory_home: cfg.memory_home.clone().filter(|_| cfg.session_memory),
@@ -283,11 +285,18 @@ impl Machines {
                 );
             }
             if matches!(cmd, AccountCommand::SubmitLoginCode(_)) {
-                ensure!(
-                    self.browser_seen(&route.machine, account.as_str())
-                        .is_some_and(|event| event.state.running()),
-                    "account browser closed"
-                );
+                let seen = self
+                    .browser_seen(&route.machine, account.as_str())
+                    .context("account browser closed")?;
+                ensure!(seen.state.running(), "account browser closed");
+                super::browser::verify_instance(
+                    self,
+                    &self.browser_owner,
+                    &route.machine,
+                    account,
+                    &seen,
+                )
+                .map_err(anyhow::Error::msg)?;
             }
         }
         let vendor = if subscription.is_some() {
