@@ -81,17 +81,34 @@ class Portable(unittest.TestCase):
                 self.assertEqual(out.exception.code, code)
             check(status(12), 0)
             check(status(None), 3)
+            for actor, body, expected in [
+                ("aside:s", "{}", 0), ("aside:s", "[]", 1),
+                ("aside:other", "{}", 1), ("unknown:s", "{}", 1),
+            ]:
+                with self.subTest(actor=actor, state=body):
+                    db.execute("INSERT INTO log VALUES(?,1,?)",
+                               (actor, json.dumps(dict(actor=actor, proposal=dict(state=body)))))
+                    check(status(12), expected)
+                    if expected == 0:
+                        db.execute("INSERT INTO attempts VALUES('s',NULL)")
+                        check(status(12), 4)
+                        db.execute("DELETE FROM attempts")
+                db.execute("DELETE FROM log WHERE actor=?", (actor,))
             # Permanent deletion empties retained effect receipts. This must
             # never hide another session or turn damaged input into permission.
             db.execute("CREATE TABLE service_tree_names(name PRIMARY KEY)")
             db.execute("INSERT INTO service_tree_names VALUES('gone')")
             blank = dict(state="", log=[], messages=[], timers=[], effects=[])
-            for kind in ("session", "steer", "end"):
+            for kind in ("session", "steer", "end", "aside"):
                 actor = kind + ":gone"
                 db.execute("INSERT INTO log VALUES(?,1,?)",
                            (actor, json.dumps(dict(actor=actor, proposal=blank))))
             check(status(12), 0)
             check(status(None), 3)
+            db.execute("INSERT INTO log VALUES('unknown:gone',1,?)",
+                       (json.dumps(dict(actor="unknown:gone", proposal=blank)),))
+            check(status(12), 1)
+            db.execute("DELETE FROM log WHERE actor='unknown:gone'")
             for stmt, undo in [
                 ("INSERT INTO service_sessions VALUES('gone','{}')", "DELETE FROM service_sessions WHERE session='gone'"),
                 ("DELETE FROM service_tree_names", "INSERT INTO service_tree_names VALUES('gone')"),
