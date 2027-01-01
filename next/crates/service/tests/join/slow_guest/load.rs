@@ -40,12 +40,16 @@ async fn until<T>(host: &Process, s: &str, of: impl Fn(&Value) -> Option<T>) -> 
         {
             return Ok(found);
         }
-        ensure!(Instant::now() < end, "the session does not go on");
+        ensure!(
+            Instant::now() < end,
+            "the session does not go on: {:?}",
+            summary(host, s).await
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 fn idle(page: &Value) -> Option<()> {
-    (page["summary"]["phase"] == "idle").then_some(())
+    (page["summary"]["activity"] == "idle").then_some(())
 }
 fn approval(page: &Value) -> Option<Value> {
     page["items"]

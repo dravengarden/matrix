@@ -11,7 +11,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 KNOWN = ROOT / "tools/ledger-calls.txt"
-CRATES = ("account-authority", "ledger", "push", "service", "service-core", "service-mcp", "signin", "transcript")
+CRATES = ("account-authority", "ledger", "machine-link", "push", "service", "service-core", "service-mcp", "signin", "transcript")
 
 # A closure given to one of these runs with the turn to write or a snapshot.
 CALL = re.compile(r"\.(?:read|write|secure_write|erase|settle|command|accept|backup)_with(?:::<[^;{]*?>)?\(")
@@ -30,6 +30,12 @@ SLOW = {
 SLOW = {name: re.compile(rule) for name, rule in SLOW.items()}
 TEXT = re.compile(r'r#"(.*?)"#|"((?:[^"\\]|\\.)*)"', re.S)
 WHOLE = re.compile(r"(?<!EXISTS\()(?<!EXISTS \()\bSELECT\b(?!\s+EXISTS\b)", re.I)
+# The wait for a lock of std holds the network thread. `aside::Mutex` leaves it.
+PLAIN = re.compile(r"\bstd::sync::(?:\{[^;]*?)?\bMutex\b(?!Guard)|\buse std::\{[^;]*?(?<!tokio::)\bsync::(?:\{[^;]*?)?\bMutex\b(?!Guard)")
+GUARD = re.compile(r"\blet\s+(?:Ok\(|Some\()?(?:mut\s+)?(\w+)\)?\s*(?::[^=;{]+)?=\s*([^;{]*?\.(?:lock|try_lock)\(\)[^;{]*?)(?:;|\belse\b)")
+# What may follow `lock()` while the value still is the guard.
+SAME = re.compile(r"\.(?:unwrap|expect|unwrap_or_else|map_err|context|ok|await|ok_or\w*)\b(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?|\?|\s")
+LEDGER = re.compile(CALL.pattern + r"|\b(?:db|journal)\s*\.\s*(?!clone\b|needs_review\b|strain\b)\w+\(")
 # Each of these opens the database without the crate and its rules.
 OPEN = re.compile(r"\bConnection::open\w*\(")
 
@@ -81,6 +87,15 @@ def close(text, at):
     return len(text)
 
 
+def block_end(text, at):
+    depth = 0
+    for i in range(at, len(text)):
+        depth += (text[i] in "([{") - (text[i] in ")]}")
+        if depth < 0:
+            return i
+    return len(text)
+
+
 def name_at(text, at):
     names = re.findall(r"\bfn\s+(\w+)", text[:at])
     return names[-1] if names else "-"
@@ -99,7 +114,8 @@ def found_in(text, name):
     spans = []
     for call in CALL.finditer(text):
         spans.append((call.end() - 1, close(text, call.end() - 1)))
-    for function in INSIDE.finditer(text):
+    # Only who is given the change itself, not who takes a closure for it.
+    for function in INSIDE.finditer(re.sub(r"\bFn(?:Once|Mut)?\([^()]*\)", blank, text)):
         spans.append((function.end() - 1, close(text, function.end() - 1)))
     finds = set()
     bare = TEXT.sub(blank, text)
@@ -110,12 +126,28 @@ def found_in(text, name):
         slow[function[1]] = {kind for kind, rule in SLOW.items() if rule.search(body)}
     for start, end in spans:
         body = bare[start:end]
-        for call in re.finditer(r"(?<![.\w])(?:self\.|Self::)?(\w+)\(", body):
+        for call in re.finditer(r"(?:\bself\.|\bSelf::|(?<![.:\w]))([a-z_]\w*)\(", body):
+            # A closure that the function got or made under this name.
+            own = text[text.rfind("fn ", 0, start + call.start()):start + call.start()]
+            if re.search(r"\b(?:let\s+(?:mut\s+)?" + call[1] + r"\b|" + call[1] + r"\s*:)", own):
+                continue
             for kind in slow.get(call[1], ()):
                 finds.add((kind, name_at(text, start + call.start())))
         for kind, rule in SLOW.items():
             for hit in rule.finditer(body):
                 finds.add((kind, name_at(text, start + hit.start())))
+    # Who needs this lock waits as long as its holder does. Only what the block
+    # itself says is seen, not what a function that it calls does.
+    for guard in GUARD.finditer(bare):
+        if SAME.sub("", re.split(r"\.(?:lock|try_lock)\(\)", guard[2], maxsplit=1)[1]):
+            continue
+        rest = bare[guard.end():block_end(bare, guard.end())]
+        rest = re.split(r"\bdrop\(\s*" + guard[1] + r"\s*\)", rest, maxsplit=1)[0]
+        if LEDGER.search(rest) or any(SLOW[k].search(rest) for k in SLOW if k != "lock"):
+            finds.add(("held", name_at(text, guard.start())))
+    if not name.startswith("crates/ledger/"):
+        for lock in PLAIN.finditer(text):
+            finds.add(("plain-lock", name_at(text, lock.start())))
     for sql in TEXT.finditer(text):
         if whole_table(sql[1] or sql[2] or ""):
             finds.add(("whole-table", name_at(text, sql.start())))

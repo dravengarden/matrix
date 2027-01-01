@@ -22,11 +22,25 @@ class Finds(unittest.TestCase):
             for call in ("db.write_with(|tx| { %s Ok(()) })", "self.db.read_with::<()>(|tx| { %s Ok(()) })"):
                 self.assertEqual(kinds("fn f() { " + call % line + " }"), {kind}, line)
             self.assertEqual(kinds("fn f(tx: &Transaction<'_>) -> Result<()> { %s Ok(()) }" % line), {kind})
+            self.assertEqual(kinds("fn f(g: impl FnOnce(&Transaction<'_>)) { %s db.write_with(g) }" % line), set(), line)
             self.assertEqual(kinds("fn f() { %s db.write_with(|tx| Ok(())) }" % line), set(), line)
 
     def test_one_call_deeper(self):
         text = "fn save(p: &Path) { std::fs::write(p, b).ok(); } fn f() { db.write_with(|tx| { save(p); Ok(()) }) }"
         self.assertEqual(found_in(text, "a.rs"), {("file", "f")})
+        given = text.replace("fn f()", "fn f(save: impl Fn(&Path))")
+        self.assertEqual(found_in(given, "a.rs"), set())
+
+    def test_locks(self):
+        for line in ("use std::sync::Mutex;", "use std::sync::{Arc, Mutex};", "use std::{\n fs,\n sync::{Arc, Mutex},\n};", "struct A(std::sync::Mutex<u8>);"):
+            self.assertEqual(kinds(line), {"plain-lock"}, line)
+        for line in ("use aside::Mutex;", "use tokio::sync::{Mutex, oneshot};", "use std::sync::MutexGuard;"):
+            self.assertEqual(kinds(line), set(), line)
+        held = "fn f() { let mut on = self.on.lock().unwrap_or_else(|e| e.into_inner()); on.remove(a); %s }"
+        for work in ("db.write_with(|tx| Ok(()))?;", "self.db.attempt(id)?;", "std::fs::write(a, b)?;", "file.sync_all()?;", "ask().await;"):
+            self.assertEqual(kinds(held % work), {"held"}, work)
+            self.assertEqual(kinds(held % ("drop(on); " + work)), set(), work)
+        self.assertEqual(kinds("fn f() { let n = self.on.lock().unwrap().len(); db.write_with(|tx| Ok(())) }"), set())
 
     def test_whole_tables(self):
         read = 'fn f() { db.read_with(|tx| tx.prepare("%s")) }'
