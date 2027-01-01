@@ -22,6 +22,8 @@ bindings flag="":
 isolation:
     tools/check-isolation
     python3 -B tools/isolation_test.py
+    python3 -B tools/ledger_calls.py
+    python3 -B tools/ledger_calls_test.py
 
 build:
     bash tools/with-c-cache cargo build --locked --workspace

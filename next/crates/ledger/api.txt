@@ -52,7 +52,6 @@ pub fn settle(&self, scope: &str, attempt: &Attempt, outcome: &Outcome) -> Resul
 pub fn settle_with( &self, scope: &str, attempt: &Attempt, outcome: &Outcome, apply: impl FnOnce(&rusqlite::Transaction, &Attempt) -> Result<()>, ) -> Result<()>
 pub fn share(&self, scope: &str, account: &str) -> Result<()>
 pub fn spent() -> (Duration, Duration)
-pub fn step_aside(with: Aside)
 pub fn strain(&self) -> Strain
 pub fn troubled(&self, actor: &str) -> Result<Vec<Entry>>
 pub fn unclaimed(&self, after: i64, limit: u32) -> Result<Vec<Pending>>
@@ -69,9 +68,7 @@ pub struct Slowest { pub place: Option<&'static Location<'static>>, pub took: Du
 pub struct Strain { /// For a turn to write, or for a free connection to read. pub wait: Slowest, pub write: Slowest, pub read: Slowest, /// Calls that were over a limit. pub over: u64, }
 pub struct Table { pub name: String, pub columns: Vec<String>, }
 pub struct Unresolved { pub cursor: i64, pub scope: String, pub attempt: Attempt, pub outcome: Option<Outcome>, }
-pub type Aside = fn(&mut dyn FnMut());
 pub type Watch = fn(&[Table]) -> String;
-pub use aside::{Aside, step_aside};
 pub use attempts::{Item, Status};
 pub use erase::{ERASED, Table};
 pub use packed::packed_bound;

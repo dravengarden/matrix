@@ -188,7 +188,7 @@ def main():
     bad += [f"gone, take it out of the list: {key}" for key in sorted(set(old) - now)]
     if bad:
         print("\n".join(bad), file=sys.stderr)
-        sys.exit("A ledger call may not wait, work on files or read without a bound. See AGENTS.md and tools/ledger_calls.py.")
+        sys.exit("A ledger call may not wait, work on files or read without a bound. See crates/AGENTS.md and tools/ledger_calls.py.")
 
 
 if __name__ == "__main__":
