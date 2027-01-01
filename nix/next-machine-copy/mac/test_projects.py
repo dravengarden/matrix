@@ -382,11 +382,13 @@ class Commands(unittest.TestCase):
         source = self.top / "s.c"
         source.write_text("#include <unistd.h>\nint main(void){for(;;)pause();}\n")
         subprocess.run(["cc", "-o", folder / "cowboy-machine", source], check=True)
-        earlier = subprocess.Popen([folder / "cowboy-machine"])
-        self.addCleanup(earlier.wait)
-        self.addCleanup(earlier.kill)
+        earlier, second = (subprocess.Popen([folder / "cowboy-machine"]) for _ in range(2))
+        for process in (earlier, second):
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
         self.assertEqual(self.install(self.first), 0)
-        self.assertEqual(list(self.report.get("legacy", [])), ["bootstrap/cowboy-machine"])
+        self.assertEqual(sorted(row[:2] for row in self.report.get("legacy", [])),
+                         sorted(["bootstrap/cowboy-machine", p.pid] for p in (earlier, second)))
 
         def start(laptop):
             earlier.kill()

@@ -568,7 +568,7 @@ def main(argv, extra=None):
     # By process ID and start time. New ones may appear, earlier ones must stay.
     now = table()
     report["others_changed"] = sorted(name for key, name in others.items() if key not in now)
-    report["legacy"] = {name: list(key) for key, name in others.items() if "/" in name}
+    report["legacy"] = sorted([name, *key] for key, name in others.items() if "/" in name)
     healthy = report["running"] and report["registered"] and not report["token_waiting"]
     if args.command == "off":
         healthy = not laptop.loaded() and not laptop.machines() and not laptop.workers()
