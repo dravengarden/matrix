@@ -3,7 +3,7 @@
 //! began is in it.
 use crate::{Journal, attached::Access, spent, watch::Seen};
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, OpenFlags, Transaction};
+use rusqlite::{Connection, OpenFlags, Transaction, config::DbConfig};
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::panic::Location;
@@ -211,6 +211,8 @@ impl Readers {
             let access = Access::install(&mut db)?;
             // See `kept`. This one never writes, so no right can be passed on.
             db.set_prepared_statement_cache_capacity(STATEMENTS);
+            // Otherwise a new value for a parameter plans a kept statement again.
+            db.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
             let since = Arc::new(AtomicU64::new(0));
             let (clock, most, begun) = (self.clock, self.most.clone(), since.clone());
             // Each few thousand steps. What a read does outside SQL is not seen.
