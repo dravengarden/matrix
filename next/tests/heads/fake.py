@@ -19,8 +19,9 @@ if "--version" in sys.argv[1:]:
     print("fixture")
     sys.exit(0)
 assert __debug__ and os.getuid() == 1000 and Path("/run/real-program-guest").is_file()
-assert Path(sys.argv[0]).name == "codex-acp", "unexpected call of the official program"
+assert Path(sys.argv[0]).name in ("codex-acp", "agy-launch"), "unexpected call of the official program"
 root = Path("/run/user/1000/story")
+MODE = "agent-full-access" if Path(sys.argv[0]).name == "codex-acp" else "full-access"
 frames = queue.Queue()
 stopped = threading.Event()
 
@@ -144,7 +145,7 @@ def work(text):
         return f"exit {code}: {place.read(name).split()}" if code == 0 else "cancelled"
     assert verb == "bench"
     place.run("printf x >sample")
-    result = dict(command=timed(lambda: place.run("true"), 60), read=timed(lambda: place.read("sample"), 60))
+    result = dict(command=timed(lambda: place.run("true"), 30), read=timed(lambda: place.read("sample"), 30))
     (root / name).write_text(json.dumps(result))
     return "measured"
 
@@ -169,8 +170,7 @@ def main():
             send(id=ident, result=dict(protocolVersion=1, agentCapabilities=dict(loadSession=True), authMethods=[]))
         elif method in ("session/new", "session/load", "session/resume"):
             send(id=ident, result=dict(sessionId=session, configOptions=[], modes=dict(
-                currentModeId="agent-full-access",
-                availableModes=[dict(id="agent-full-access", name="Full access")])))
+                currentModeId=MODE, availableModes=[dict(id=MODE, name="Full access")])))
         elif method == "session/prompt":
             text, = [part["text"] for part in params["prompt"] if part["type"] == "text"]
             note(text)

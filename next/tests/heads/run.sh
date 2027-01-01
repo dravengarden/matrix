@@ -2,12 +2,12 @@
 # built release inputs (pkgs, previous, machine, worker, workerd, executor). The service is built
 # from this checkout, `previous` is the release before it. Nothing runs on this host.
 set -euo pipefail
-export INPUTS=$(realpath "$1")
+export INPUTS=$(realpath "$1") PROVIDER=${2:-codex}
 here=next/tests/heads
 work=$(mktemp -d -p "$(bash tools/gate-tmpdir.sh)")
 trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
 cargo build --quiet --locked -p cowboy-plugin-sdk --bin cowboy-plugin-pack
-python3 "$here/content.py" "${CARGO_TARGET_DIR:-target}/debug/cowboy-plugin-pack" "$work/package"
+python3 "$here/content.py" "${CARGO_TARGET_DIR:-target}/debug/cowboy-plugin-pack" "$work/package" "$PROVIDER"
 (
   cd next
   cargo build --quiet --locked -p service --bin service
@@ -23,7 +23,8 @@ nix build --impure --no-link --print-out-paths -L --expr '
     inputs = import (builtins.toPath (env "INPUTS"));
     file = name: variable: builtins.path { path = builtins.toPath (env variable); inherit name; };
   in import (builtins.toPath (env "PWD" + "/next/tests/heads/guest.nix")) (inputs // {
-    content = file "codex-content" "CONTENT";
+    content = file "provider-content" "CONTENT";
     session = file "session-pack" "SESSION";
     service = file "service" "SERVICE";
+    provider = env "PROVIDER";
   })'

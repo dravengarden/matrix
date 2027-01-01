@@ -22,6 +22,8 @@ from driver import (NAME, SERVICE, Line, USER, World, directory, done, install, 
 FAR, NEAR = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
 content, pack = Path(paths["content"]), Path(paths["session"])
 HEAD, ONE, TWO = "head", "one", "two"
+PROVIDER = paths["provider"]
+GOOGLE = PROVIDER == "antigravity"
 
 
 def tree(path):
@@ -84,7 +86,7 @@ class Heads(World):
                  "release.json": json.dumps(dict(
                      release=release, publisher_public_key=key, package_base64=encoded("package.cowboy-plugin"),
                      host_bundle_base64=encoded("plugin-hostbundle.json"))).encode()}
-        grant = dict(id="codex", publisher=release["publisher"], public_key=key, rights=["start_worker", "login"])
+        grant = dict(id=PROVIDER, publisher=release["publisher"], public_key=key, rights=["start_worker", "login"])
         for name, data in files.items():
             write(root / "provider" / name, data)
             grant[name.replace(".json", "_sha256")] = "sha256:" + sha(data)
@@ -106,22 +108,23 @@ class Heads(World):
                                   answer_permission="never_repeat", notify="never_repeat")),
                 dict(directory=str(root / "manifest"), digest=digests[1],
                      effects=dict(start_worker="lookup", login="never_repeat"))],
-            provider_kinds={digests[1]: "codex"},
+            provider_kinds={digests[1]: PROVIDER},
             machines={name: sha((name + "-token").encode()) for name in self.lines},
             projects=[dict(name="alpha", machine=ONE, source_path=str(root / "source/alpha")),
                       dict(name="beta", machine=TWO, source_path=str(root / "source/beta"))],
-            heads={HEAD: dict(providers=["codex"], hands={ONE: executor, TWO: executor})},
+            heads={HEAD: dict(providers=[PROVIDER], hands={ONE: executor, TWO: executor})},
+            floors={HEAD: dict(path="/etc/guest-floor", digest=sha(Path("/etc/guest-floor").read_bytes()))},
             accounts=dict(far=self.account_on(HEAD, FAR)))
         self.save()
 
     def account_on(self, machine, account):
         place = dict(machine=machine, exit="192.0.2.10", network="ipv4_only_v1")
-        policy = json.loads(Path("/etc/codex.json").read_text())
+        policy = json.loads(Path("/etc/policy.json").read_text())
         policy.update(places=[place], own_login_allowed=True)
         policy["limits"].update(sessions_at_once=4, turns_at_once=4)
         return dict(
             policy=policy, plugin=json.loads(Path("/etc/account.json").read_text()) | dict(limits=policy["limits"]),
-            place=place, admitted=True, provider="codex",
+            place=place, admitted=True, provider=PROVIDER,
             provider_account_id=account, provider_version=self.release["plugin_version"],
             provider_generation_digest=self.release["artifact_digest"], generation="fixture",
             cwd=str(root / "workspace"), provider_directory=str(root / "provider"),
@@ -133,24 +136,29 @@ class Heads(World):
         state = root / machine / "state"
         if not state.exists():
             directory(state)
+        if machine == HEAD:
+            for name in ("identity_ed25519", "identity_ed25519.pub"):
+                write(state / name, Path("/run/fixture-identity", name).read_bytes())
         digest = self.release["artifact_digest"]
-        package = state / "plugins/codex"
+        package = state / "plugins" / PROVIDER
         generation = "generations/" + digest.removeprefix("sha256:")
         user("mkdir", "-p", package / generation)
         user("ln", "-s", content, package / generation / "content")
         user("ln", "-s", generation, package / "active")
-        native = state / "provider-auth/accounts" / account / "providers/codex/native"
+        native = state / "provider-auth/accounts" / account / "providers" / PROVIDER / "native"
         home = native / "generations/1"
-        user("mkdir", "-p", "-m", "700", home / "home")
+        user("mkdir", "-p", "-m", "700", home)
+        place = native if GOOGLE else home
+        user("mkdir", "-m", "700", place / "home")
         for credential in self.contract["authentication"]["credential_files"]:
-            user("mkdir", "-p", (home / "home" / credential["relative_path"]).parent)
-            write(home / "home" / credential["relative_path"], b"{}")
+            user("mkdir", "-p", (place / "home" / credential["relative_path"]).parent)
+            write(place / "home" / credential["relative_path"], b"{}")
         identity = dict(authority="fixture", subject=account, tenant=None)
         write(native / "identity.json", identity)
         write(home / "profile.json", dict(
-            schema=1, account=account, provider="codex", generation=1, request="login-1", identity=identity,
+            schema=1, account=account, provider=PROVIDER, generation=1, request="login-1", identity=identity,
             contract=self.contract["compatibility"]["auth_contract_fingerprint"], version=self.release["plugin_version"],
-            digest=digest, method="chatgpt-subscription", leader_exited=True, process_tree_exited=True,
+            digest=digest, method="google-subscription" if GOOGLE else "chatgpt-subscription", leader_exited=True, process_tree_exited=True,
             login_succeeded=True))
         user("chmod", "-R", "go-rwx", state / "provider-auth")
 
@@ -166,7 +174,7 @@ class Heads(World):
                 "--worker-command", paths["worker"], "--max-sessions", 4,
                 "--controller-url", f"http://127.0.0.1:{self.lines[name].port}"]
         if name == HEAD:
-            args += ["--workspace", f"fixture={root}/workspace"]
+            args += ["--workspace", f"fixture={root}/workspace", "--machine-floor", "/etc/guest-floor"]
         else:
             # Files for the head and workers of its own, in one program.
             source = str(root / "source" / ("alpha" if name == ONE else "beta"))
@@ -201,7 +209,7 @@ class Heads(World):
         assert not ask(tag="status")["holds"], ask(tag="status")
 
     def begin(self, session, project, text, scope="far"):
-        body = self.command("create", session, provider="codex", project=project, first=text)
+        body = self.command("create", session, provider=PROVIDER, project=project, first=text)
         status, data = self.ask(f"/accounts/{scope}/v1/commands", body)
         assert status == 200 and json.loads(data)["tag"] == "accepted", (status, data)
 
@@ -314,7 +322,8 @@ def lost(w):
         print("issue:", issue, flush=True)
         if issue["input_id"].startswith("recover:"):
             if prompt:
-                w.do("stop", "n-alpha", prompt=prompt)
+                # Refused where the program already ended its turn itself.
+                w.ask("/v1/commands", w.command("stop", "n-alpha", prompt=prompt))
                 prompt = None
             leave(w, "n-alpha")
             w.do("reevaluate", "n-alpha", input_id=issue["input_id"])
@@ -322,6 +331,13 @@ def lost(w):
             w.ask("/v1/commands", w.command("dismiss", "n-alpha", input_id=issue["input_id"]))
         time.sleep(4)
     w.ask("/v1/commands", w.command("resume", "n-alpha"))
+    # The worker of Google also keeps the lost command in a record of its own.
+    until(lambda: (w.page("n-alpha")["summary"].get("worker") or {}).get("state") == "available", 60, lambda: w.raw("n-alpha")[-1500:])
+    time.sleep(5)
+    if (w.issue("n-alpha").get("input_id") or "").startswith("uncertain:"):
+        print("issue:", w.issue("n-alpha"), flush=True)
+        leave(w, "n-alpha")
+        w.ask("/v1/commands", w.command("resume", "n-alpha"))
     still_works(w, "n-alpha", "after-loss", ONE)
     assert marks(ONE, "lost") == ["begin\n"] and marks(ONE, "proof-a") == ["x"]
     done("after a person looked, the session goes on in the same worktree")
@@ -330,8 +346,17 @@ def lost(w):
 def leave(w, session):
     worker = lambda: w.page(session)["summary"].get("worker") or {}
     if worker().get("state") == "available":
-        w.do("end_worker", session, attempt_id=worker()["attempt_id"])
-        until(lambda: worker().get("state", "ended") == "ended", 60, lambda: w.raw(session)[-3000:])
+        for _ in range(4):
+            # A command whose end nobody saw becomes uncertain a few seconds
+            # after the turn. The person then decides once more, as in the page.
+            w.do("end_worker", session, attempt_id=worker()["attempt_id"])
+            end = time.monotonic() + 15
+            while worker().get("state", "ended") != "ended" and time.monotonic() < end:
+                time.sleep(.2)
+            if worker().get("state", "ended") == "ended":
+                return
+            print("still ending:", w.page(session)["summary"].get("worker"), flush=True)
+        raise AssertionError(w.raw(session)[-3000:])
 
 
 def slept(w):
@@ -359,7 +384,8 @@ def back(w):
     print("previous release:", status, data[:300], flush=True)
     time.sleep(8)
     assert not any(marks(machine, "proof-old") for machine in w.lines), "ran somewhere else"
-    still_works(w, "n-near", "proof-previous", TWO)
+    if not GOOGLE:
+        still_works(w, "n-near", "proof-previous", TWO)
     w.stop()
     w.config = settings
     w.save()
@@ -389,7 +415,7 @@ def both(w):
 
 
 def measure(w):
-    for ms in (0, 30):
+    for ms in (0, 30, 180):
         # A whole round trip between the service and a Machine with files. The
         # head stands beside the service.
         for name in (ONE, TWO):
@@ -400,6 +426,14 @@ def measure(w):
         w.do("prompt", "n-alpha", text=f"bench far-{ms}.json")
         until(lambda: (root / f"far-{ms}.json").exists(), 120, lambda: w.raw("n-alpha")[-1500:])
         print("MEASURE round trip", ms, "ms:", (root / f"far-{ms}.json").read_text(), flush=True)
+    for name in (ONE, TWO):
+        w.lines[name].delay = 0
+        w.lines[name].cut()
+    time.sleep(2)
+    w.connected()
+    until(lambda: not w.issue("n-alpha"), 60, lambda: w.view("n-alpha"))
+    if GOOGLE:
+        return
     w.do("prompt", "n-near", text="bench near.json")
     until(lambda: (root / "near.json").exists(), 60, lambda: w.raw("n-near")[-1500:])
     print("MEASURE without a relay:", (root / "near.json").read_text(), flush=True)
@@ -426,7 +460,9 @@ def main():
         held(w)
         stop(w)
         slept(w)
-        both(w)
+        if not GOOGLE:
+            # The network rule of this guest names one Machine, the head.
+            both(w)
         measure(w)
         lost(w)
         back(w)

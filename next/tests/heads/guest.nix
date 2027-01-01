@@ -1,6 +1,6 @@
 # One disposable VM without a network card. It holds the service, a worker
 # Machine without files and two Machines with files, each enrolled by itself.
-{ pkgs, service, previous, machine, worker, workerd, executor, content, session }:
+{ pkgs, service, previous, machine, worker, workerd, executor, content, session, provider }:
 let
   python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
   program = pkgs.runCommand "guest-service" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
@@ -11,7 +11,7 @@ let
       --set-rpath ${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib pkgs.glibc pkgs.sqlite pkgs.openssl ]} "$out/bin/service"
   '';
 in pkgs.testers.runNixOSTest {
-  name = "heads";
+  name = "heads-${provider}";
   nodes.guest = {
     virtualisation.vlans = [ ];
     virtualisation.qemu.networkingOptions = pkgs.lib.mkForce [ "-nic none" ];
@@ -32,10 +32,10 @@ in pkgs.testers.runNixOSTest {
       "driver.py".source = ../claude/whole/driver.py;
       "floor.sh".source = ../claude/whole/floor.sh;
       "client.json".source = ../../crates/signin/testdata/client.json;
-      "codex.json".source = ../../host/accounts/codex.json;
-      "account.json".source = ../../plugins/codex/account.json;
-      "manifest.json".source = ../../plugins/codex/manifest.json;
-      "program.json".source = ../../plugins/codex/program.json;
+      "policy.json".source = ../../host/accounts + "/${provider}.json";
+      "account.json".source = ../../plugins + "/${provider}/account.json";
+      "manifest.json".source = ../../plugins + "/${provider}/manifest.json";
+      "program.json".source = ../../plugins + "/${provider}/program.json";
       "replay.jsonl".source = ../../crates/service/tests/join/replay.jsonl;
       "execution.json".source = executor;
       "guest.json".text = builtins.toJSON {
@@ -44,6 +44,7 @@ in pkgs.testers.runNixOSTest {
         worker = "${worker}/bin/matrix-acp-worker";
         content = "${content}";
         session = "${session}";
+        inherit provider;
         previous = "${previous}";
       };
     };
@@ -53,7 +54,7 @@ in pkgs.testers.runNixOSTest {
     guest.wait_for_unit("user@1000.service")
     guest.succeed("touch /run/real-program-guest", "test \"$(ls /sys/class/net)\" = lo",
                   "test -z \"$(ip -4 route show)\"", "test -z \"$(ip -6 route show default)\"")
-    guest.succeed("bash /etc/floor.sh")
+    guest.succeed("VENDORS='anthropic google' bash /etc/floor.sh")
     status, output = guest.execute("${python}/bin/python3 -u /etc/heads.py 2>&1", timeout=1500)
     print(output)
     assert status == 0
