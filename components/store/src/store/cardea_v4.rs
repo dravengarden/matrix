@@ -125,18 +125,25 @@ impl Store {
 }
 
 impl Store {
-    pub fn select_cardea_profile(&mut self, subject: Option<&str>) {
-        self.cardea_v4_subject = subject.map(Into::into);
+    pub fn select_cardea_profile(&mut self, profile: Option<(&str, &str)>) {
+        self.cardea_profile =
+            profile.map(|(issuer, subject)| (issuer.to_owned(), subject.to_owned()).into());
     }
 
     fn accepts_cardea_session(&self, s: &super::ProductUserSession) -> bool {
-        let v4 = s.auth_issuer.as_deref() == Some("https://cardea.stormbird.xyz/oauth2/v4");
+        let protected = matches!(
+            s.auth_issuer.as_deref(),
+            Some("https://cardea.stormbird.xyz/oauth2/v4" | "https://cardea.stormbird.xyz/oidc/v1")
+        );
         if s.auth_provider_id.as_deref() != Some("cardea") {
-            return !v4;
+            return !protected;
         }
-        match self.cardea_v4_subject.as_deref() {
-            Some(subject) => v4 && s.auth_subject.as_deref() == Some(subject),
-            None => !v4,
+        match self.cardea_profile.as_deref() {
+            Some((issuer, subject)) => {
+                s.auth_issuer.as_deref() == Some(issuer.as_str())
+                    && s.auth_subject.as_deref() == Some(subject.as_str())
+            }
+            None => !protected,
         }
     }
 
