@@ -26,6 +26,9 @@ const LONGEST: Duration = Duration::from_secs(3600);
 const DAY: Duration = Duration::from_secs(86_400);
 const WEEK_MS: u64 = 7 * 86_400_000;
 
+/// Rows of one read, well below a millisecond.
+const PAGE: i64 = 1000;
+
 /// A row without a session is an erase, open until it has the time of the first
 /// one that was done. It holds hashes only. The place
 /// is the store beside this service. A copy of the ledger that was brought back
@@ -142,16 +145,31 @@ impl Reading {
         })
     }
 
-    fn erases(&self) -> Result<Vec<Erase>> {
-        self.db.read_with(|tx| {
-            Ok(tx
-                .prepare(
-                    "SELECT id,person,library FROM reader_sent
-                     WHERE session IS NULL AND place=? ORDER BY id",
-                )?
-                .query_map([PLACE], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<rusqlite::Result<_>>()?)
-        })
+    /// Reads at most `PAGE` rows at a time. Other work gets the ledger between.
+    pub(super) fn erases(&self) -> Result<Vec<Erase>> {
+        let (mut open, mut after) = (Vec::new(), 0);
+        loop {
+            let rows: Vec<(i64, Option<(String, String)>)> = self.db.read_with(|tx| {
+                // Every row counts, or one page could look at the whole table.
+                let sql = "SELECT id,session IS NULL AND place=?,person,library
+                     FROM reader_sent WHERE id>? ORDER BY id LIMIT ?";
+                let mut rows = tx.prepare(sql)?;
+                let rows = rows.query_map((PLACE, after, PAGE), |r| {
+                    let named = r.get(1)?;
+                    let names = || Ok::<_, rusqlite::Error>((r.get(2)?, r.get(3)?));
+                    Ok((r.get(0)?, if named { Some(names()?) } else { None }))
+                })?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })?;
+            let Some((last, _)) = rows.last() else {
+                return Ok(open);
+            };
+            after = *last;
+            let erase = |(id, names): (i64, Option<(String, String)>)| {
+                names.map(|(person, library)| (id, person, library))
+            };
+            open.extend(rows.into_iter().filter_map(erase));
+        }
     }
 
     fn erased(&self, id: i64) -> Result<()> {

@@ -1123,3 +1123,21 @@ async fn an_older_answer_of_the_ledger_never_hides_a_newer_change() -> Result<()
     assert_eq!(r.known("a"), Some(true));
     Ok(())
 }
+
+#[test]
+fn erases_are_found_page_by_page() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+    let _inside = runtime.enter();
+    let (reading, _stop) = reading(root.path())?;
+    assert!(reading.erases()?.is_empty());
+    // Every thousandth is open, also the first and the last one of a page.
+    let fill = "INSERT INTO reader_sent(id,person,library,place,session)
+        SELECT value*2,'p','l'||value,'here',iif(value%1000<2,NULL,'n-other')
+        FROM json_each((SELECT json_group_array(n) FROM (
+          WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n<3500) SELECT n FROM c)))";
+    (reading.db).write_with(|tx| Ok(tx.execute(fill, [])?))?;
+    let found: Vec<i64> = reading.erases()?.iter().map(|(id, ..)| id / 2).collect();
+    assert_eq!(found, [1, 1000, 1001, 2000, 2001, 3000, 3001]);
+    Ok(())
+}
