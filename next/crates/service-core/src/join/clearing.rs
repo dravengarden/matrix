@@ -2,7 +2,6 @@
 //! Codex worker cannot forget by itself, so the idle worker ends first, the
 //! way automatic hibernation does. Nothing reaches it from the clear on.
 use super::*;
-use ledger::Kept as _;
 use rusqlite::{OptionalExtension, Transaction};
 
 pub(super) const WAIT: &str =

@@ -1,6 +1,5 @@
 //! A worker's ordinary status text is never evidence of planned shutdown.
 use super::*;
-use ledger::Kept as _;
 use rusqlite::{OptionalExtension, Transaction};
 use transcript::Stream;
 

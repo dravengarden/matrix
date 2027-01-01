@@ -2,7 +2,6 @@
 //! thread of the source up to one finished turn, on the same account, Machine
 //! and project, in its own worktree. Nothing here ever starts a turn.
 use super::*;
-use ledger::Kept as _;
 use rusqlite::{OptionalExtension, Transaction};
 
 const MARK: &str = "(fork)";

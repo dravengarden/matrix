@@ -1,6 +1,5 @@
 //! Confirm a selected mode before a prompt, including after restart.
 use super::*;
-use ledger::Kept as _;
 use rusqlite::{OptionalExtension, Transaction};
 
 /// The modes of a released worker with its own names, narrowest first. The
