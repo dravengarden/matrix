@@ -39,6 +39,7 @@ typescript: setup
     tools/check-ts
     bun web/build.ts
     bun test ./contract ./packs ./web
+    translator/check.sh
 
 # Fake-only feature tests, including the staged fork and handoff and the
 # whole claude_safety_tests suite.

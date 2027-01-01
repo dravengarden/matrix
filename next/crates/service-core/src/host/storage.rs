@@ -3,7 +3,6 @@
 mod admin;
 mod agents;
 mod dashboard;
-pub(super) mod document;
 pub(super) use dashboard::quotas::Quotas;
 pub(super) mod layout;
 #[path = "login.rs"]
@@ -567,7 +566,6 @@ fn choices(
     db: Journal,
     routes: &std::collections::BTreeMap<String, Route>,
     translation: bool,
-    blocks: bool,
 ) -> axum::Router {
     use axum::{Extension, Json, http::StatusCode, routing::get};
     use serde_json::json;
@@ -650,6 +648,8 @@ fn choices(
     }
     if cfg.timings.is_some() {
         list["timings"] = json!(true);
+        // This service also takes faults, smoothness and the purpose of a read.
+        list["timings_more"] = json!(true);
     }
     if cfg.settings_evals {
         list["settings_evals"] = json!(true);
@@ -673,9 +673,6 @@ fn choices(
         if cfg.session_memory {
             list["session_memory"] = json!(true);
         }
-    }
-    if blocks {
-        list["translation_blocks"] = json!(true);
     }
     if translation {
         list["settings_translation"] = json!(true);
@@ -1020,7 +1017,6 @@ pub(super) fn connect(
         configured.insert(cfg.scope.clone(), a.clone());
     }
     let mut shared = Vec::new();
-    let mut reader_vault = None;
     if !db.needs_review() {
         let mut prepared = Vec::new();
         let matched = pin_routes(&db, cfg, &configured)?;
@@ -1034,7 +1030,7 @@ pub(super) fn connect(
                 Err(_) => eprintln!("Account placement unavailable"),
             }
         }
-        (shared, reader_vault) = share(cfg, &configured, &mut prepared, &db)?;
+        shared = share(cfg, &configured, &mut prepared, &db)?;
         for (scope, native) in prepared {
             if let Some(a) = configured.get_mut(&scope) {
                 a.native = Some(Arc::new(native));
@@ -1366,28 +1362,7 @@ pub(super) fn connect(
         )?;
     }
     let translation = super::translation::routes(cfg, db.clone(), stop.clone())?;
-    let blocks = if cfg.translation_blocks.is_some() && cfg.settings_translation.is_none() {
-        match document::binding(cfg, &routes, machines.clone(), reader_vault) {
-            Ok(settings) => super::blocks::routes(Some(settings), db.clone())?,
-            Err(_) => {
-                eprintln!("Block translation unavailable: check the named Codex account and vault");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let mut controls = choices(
-        pins,
-        cfg,
-        db.clone(),
-        &routes,
-        translation.is_some(),
-        blocks.is_some(),
-    );
-    if let Some(blocks) = blocks {
-        controls = controls.merge(blocks);
-    }
+    let mut controls = choices(pins, cfg, db.clone(), &routes, translation.is_some());
     controls = controls.merge(dashboard::fleet::routes(cfg, &routes, machines.clone()));
     if cfg.settings_observability {
         controls = controls.merge(ui_history::routes(cfg));
@@ -1636,16 +1611,15 @@ fn prepare(
 }
 /// Give every place of an account with one sign-in the same vault entry. A
 /// place whose account is not there has no sign-in at all.
-type SharedAccounts = (Vec<Arc<login::Shared>>, Option<Arc<account_vault::Vault>>);
 fn share(
     cfg: &Config,
     accounts: &std::collections::BTreeMap<String, Account>,
     prepared: &mut Vec<(String, login::Login)>,
     db: &Journal,
-) -> Result<SharedAccounts> {
+) -> Result<Vec<Arc<login::Shared>>> {
     let mut found: Vec<Arc<login::Shared>> = Vec::new();
     if !accounts.values().any(|a| a.one_sign_in.is_some()) {
-        return Ok((found, None));
+        return Ok(found);
     }
     let vault = cfg
         .account_vault
@@ -1690,7 +1664,7 @@ fn share(
         ready.push((scope, login));
     }
     *prepared = ready;
-    Ok((found, vault.map(Arc::new)))
+    Ok(found)
 }
 fn pin_routes(
     db: &Journal,

@@ -58,6 +58,7 @@ fn number(log: &Value, name: &str) -> f64 {
 
 const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
 const SPAN: &str = "b7ad6b7169203331";
+const SESSION: &str = "n-2f1c9a52-7a1e-4d0b-9f63-0c5d8be1a7f4";
 
 fn ask(path: &str) -> Request {
     Request::get(path)
@@ -232,11 +233,11 @@ async fn what_was_lost_is_counted_once_the_collector_is_back() {
 
 fn report(extra: Value) -> Vec<u8> {
     let mut event = json!({"tag":"asked","n":1,"at":1000,"trace":TRACE,"span":SPAN,
-        "route":"transcript","session":"n-1","ms":40,"outcome":"ok"});
+        "route":"transcript","session":SESSION,"ms":40,"outcome":"ok"});
     for (name, value) in extra.as_object().unwrap() {
         event[name] = value.clone();
     }
-    json!({"page":SPAN,"sent":6000,"build":"abc","engine":"webkit","platform":"ios",
+    json!({"page":SPAN,"sent":6000,"build":"0123456789ab","engine":"webkit","platform":"ios",
         "dropped":0,"events":[event]})
     .to_string()
     .into_bytes()
@@ -256,11 +257,17 @@ async fn a_page_reports_ids_and_numbers_but_no_text() {
         json!({"text": "private"}),
         json!({"ms": -1}),
     ] {
-        assert_eq!(timings.report(&report(bad)), 422);
+        assert_eq!(timings.report(None, &HeaderMap::new(), &report(bad)), 422);
     }
-    assert_eq!(timings.report(&vec![b' '; LIMIT + 1]), 413);
+    assert_eq!(
+        timings.report(None, &HeaderMap::new(), &vec![b' '; LIMIT + 1]),
+        413
+    );
     let before = now_ms();
-    assert_eq!(timings.report(&report(json!({}))), 204);
+    assert_eq!(
+        timings.report(None, &HeaderMap::new(), &report(json!({}))),
+        204
+    );
     let logs = collected(&listener).await;
     assert_eq!(logs.len(), 1);
     let log = &logs[0];
@@ -270,6 +277,126 @@ async fn a_page_reports_ids_and_numbers_but_no_text() {
     assert_eq!(log["eventName"], "network.http_completed");
     assert_eq!(field(log, "http.route"), "/v1/transcript");
     assert_eq!(field(log, "vela.key"), format!("{SPAN}.1"));
+}
+
+fn attribute(log: &Value, name: &str) -> Option<Value> {
+    let all = log["attributes"].as_array().unwrap();
+    all.iter()
+        .any(|a| a["key"] == name)
+        .then(|| field(log, name))
+}
+
+/// A forged report of the signed-in person. Its numbers stay, its words do not.
+#[tokio::test]
+async fn an_id_field_keeps_only_what_the_page_and_the_service_make() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("in.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let timings = Timings::start(socket, clock);
+    let uuid = &SESSION[2..];
+    let sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    let forged = [
+        "10.1.2.3",
+        "n-10.1.2.3",
+        "fd7a::1",
+        "report.pdf",
+        "sk-live-4eC39HqLyjWDarjtT1zdp7dc",
+        "c-sk-live-4eC39HqLyjWDarjtT1zdp7dc",
+        "n-holiday-in-rome",
+        "2130706433",
+        &format!("meyer-{uuid}"),
+        &format!("c-{uuid}-meyer"),
+        &format!("c-{uuid}-"),
+        &format!("n-{uuid}.pdf"),
+    ]
+    .map(str::to_owned);
+    for id in &forged {
+        let bad = report(json!({"session": id, "operation": id}));
+        assert_eq!(timings.report(None, &HeaderMap::new(), &bad), 204, "{id}");
+    }
+    let sessions = [
+        SESSION.to_owned(),
+        format!("n-{TRACE}"),
+        format!("n-auto-{TRACE}"),
+        format!("n-tree-{TRACE}"),
+        format!("n-c-{sha}"),
+    ];
+    for id in &sessions {
+        let good = report(json!({ "session": id }));
+        assert_eq!(timings.report(None, &HeaderMap::new(), &good), 204);
+    }
+    let operations = [
+        uuid.to_owned(),
+        format!("c-{uuid}"),
+        format!("s-c-{uuid}"),
+        format!("end-{sha}-2"),
+        format!("paid-{sha}"),
+        format!("agent-{uuid}"),
+    ];
+    for id in &operations {
+        let good = report(json!({ "operation": id }));
+        assert_eq!(timings.report(None, &HeaderMap::new(), &good), 204);
+    }
+    let logs = collected(&listener).await;
+    let (bad, good) = logs.split_at(forged.len());
+    for log in bad {
+        assert_eq!(number(log, "duration_ms"), 40.0);
+        assert_eq!(attribute(log, "matrix.session.id"), None, "{log}");
+        assert_eq!(attribute(log, "matrix.operation.id"), None, "{log}");
+    }
+    let (first, second) = good.split_at(sessions.len());
+    for (log, id) in first.iter().zip(&sessions) {
+        assert_eq!(attribute(log, "matrix.session.id"), Some(json!(id)));
+    }
+    for (log, id) in second.iter().zip(&operations) {
+        assert_eq!(attribute(log, "matrix.operation.id"), Some(json!(id)));
+    }
+}
+
+#[tokio::test]
+async fn the_build_of_a_page_is_the_one_of_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("in.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let timings = Timings::start(socket, clock);
+    let own = String::from_utf8(report(json!({}))).unwrap();
+    let forged = own.replace("0123456789ab", "10.1.2.3");
+    for body in [own, forged] {
+        assert_eq!(
+            timings.report(None, &HeaderMap::new(), body.as_bytes()),
+            204
+        );
+    }
+    let logs = collected(&listener).await;
+    assert_eq!(field(&logs[0], "build"), "0123456789ab");
+    assert_eq!(field(&logs[1], "build"), "unknown");
+}
+
+/// The way of a report on a slow line, its body above all, is not in the rows.
+#[tokio::test]
+async fn a_slow_body_does_not_move_what_the_page_measured() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("in.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let timings = Timings::start(socket, clock);
+    let told = timings.clone();
+    let take = move |arrived: Option<axum::Extension<Arrived>>,
+                     headers: HeaderMap,
+                     body: axum::body::Bytes| {
+        std::future::ready(told.report(arrived.map(|at| at.0), &headers, &body))
+    };
+    let app = timings.watch(Router::new().route(PATH, axum::routing::post(take)));
+    let slow = futures_util::stream::once(async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        Ok::<_, std::io::Error>(report(json!({})))
+    });
+    let before = now_ms();
+    let sent = Request::post(PATH).body(Body::from_stream(slow)).unwrap();
+    assert_eq!(app.oneshot(sent).await.unwrap().status(), 204);
+    let logs = collected(&listener).await;
+    let at: u64 = logs[0]["timeUnixNano"].as_str().unwrap().parse().unwrap();
+    let late = at / 1_000_000 - (before - 5000);
+    assert!(late < 200, "{late} ms late");
 }
 
 #[tokio::test]
@@ -397,4 +524,104 @@ async fn a_ledger_call_over_its_limit_is_an_event_with_its_place() {
     assert_eq!(logs[0]["eventName"], "ledger.over_limit");
     assert_eq!(field(&logs[0], "code.location"), "join/purge.rs:7");
     assert!((number(&logs[0], "db_ms") - 140.0).abs() < 1.0);
+}
+
+#[tokio::test]
+async fn faults_and_smoothness_of_a_page_arrive_without_any_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("in.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let timings = Timings::start(socket, clock);
+    let of = |event: Value| {
+        json!({"page":SPAN,"sent":6000,"build":"0123456789ab","engine":"webkit","platform":"ios",
+            "dropped":0,"events":[event]})
+        .to_string()
+        .into_bytes()
+    };
+    let fault = |code: &str| json!({"tag":"fault","n":1,"at":1,"trace":TRACE,"code":code,"level":"error","count":2});
+    for bad in ["Cannot read title", "a/file.ts", "Secret"] {
+        assert_eq!(
+            timings.report(None, &HeaderMap::new(), &of(fault(bad))),
+            422,
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        timings.report(None, &HeaderMap::new(), &of(fault("asset.script_failed"))),
+        204
+    );
+    let smooth = json!({"tag":"smooth","n":2,"at":1,"trace":TRACE,"during":"scroll","ms":4000,
+        "worst":180,"frames":230,"late":4,"input":90});
+    assert_eq!(timings.report(None, &HeaderMap::new(), &of(smooth)), 204);
+    let logs = collected(&listener).await;
+    assert_eq!(logs[0]["eventName"], "page.fault");
+    assert_eq!(logs[0]["severityNumber"], 17);
+    assert_eq!(field(&logs[0], "code"), "asset.script_failed");
+    assert_eq!(logs[1]["eventName"], "page.smooth");
+    assert_eq!(number(&logs[1], "late_frames"), 4.0);
+    // The sender reads the answer of the collector first.
+    while timings.status()["arrived"] == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(timings.status()["arrived"], 2);
+    assert_eq!(timings.status()["lost"], 0);
+}
+
+#[tokio::test]
+async fn a_compressed_answer_tells_its_size_before_and_the_time_it_took() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("in.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let answer = || async {
+        let took = Duration::from_millis(3);
+        (axum::Extension(Packed { raw: 900, took }), "packed")
+    };
+    let app = Timings::start(socket, clock).watch(Router::new().route("/v1/x", get(answer)));
+    let reply = app.oneshot(ask("/v1/x")).await.unwrap();
+    axum::body::to_bytes(reply.into_body(), 10).await.unwrap();
+    let logs = collected(&listener).await;
+    assert_eq!(number(&logs[0], "raw_bytes"), 900.0);
+    assert_eq!(number(&logs[0], "bytes"), 6.0);
+    assert_eq!(number(&logs[0], "pack_ms"), 3.0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_service_samples_itself_once_a_minute() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("in.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let timings = Timings::start(socket, clock);
+    timings.sample(|| vec![("ledger_bytes", 42)]);
+    let logs = collected(&listener).await;
+    assert_eq!(logs[0]["eventName"], "service.sample");
+    assert_eq!(number(&logs[0], "ledger_bytes"), 42.0);
+    for name in ["memory_bytes", "cpu_ms", "thread_late_ms"] {
+        assert!(number(&logs[0], name) >= 0.0);
+    }
+}
+
+#[tokio::test]
+async fn a_packed_report_is_read_and_cannot_grow_past_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("in.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let timings = Timings::start(socket, clock);
+    let gzip = |data: &[u8]| {
+        let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        std::io::Write::write_all(&mut out, data).unwrap();
+        out.finish().unwrap()
+    };
+    let of = |name: &'static str| {
+        HeaderMap::from_iter([(header::CONTENT_ENCODING, name.parse().unwrap())])
+    };
+    assert_eq!(
+        timings.report(None, &of("gzip"), &gzip(&report(json!({})))),
+        204
+    );
+    let bomb = gzip(&vec![b' '; 50 << 20]);
+    assert!(bomb.len() < 65_536);
+    assert_eq!(timings.report(None, &of("gzip"), &bomb), 413);
+    assert_eq!(timings.report(None, &of("gzip"), b"plain"), 400);
+    assert_eq!(timings.report(None, &of("br"), b"plain"), 415);
+    assert_eq!(collected(&listener).await.len(), 1);
 }

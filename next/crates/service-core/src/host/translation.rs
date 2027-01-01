@@ -1,6 +1,7 @@
-//! Reading help from the translation service that the release names. Only a
-//! signed-in person who turned it on sends text there. The page never learns
-//! the address, the token or the name under which its text is kept. Nothing
+//! Reading help from the translator that runs beside this service and holds the
+//! Torres SDK (`next/translator`). Only a signed-in person who turned it on
+//! sends text there, and each agrees to one destination. The page never learns
+//! the name under which its text is kept. Nothing
 //! here stores a text, and nothing else of the service waits for it.
 mod answer;
 mod client;
@@ -33,21 +34,22 @@ use std::{
 use tokio::sync::watch;
 
 pub(super) const DOCUMENTS: &str = "/v1/translation/documents";
+/// The same at the translator.
+const THERE: &str = "/v1/translations";
 const SOURCE_LIMIT: usize = 1024 * 1024;
 /// JSON escapes can double ordinary text.
 pub(super) const DOCUMENT_LIMIT: usize = 2 * SOURCE_LIMIT + 65536;
 
 #[derive(Clone)]
 pub(super) struct Settings {
-    address: String,
-    /// The private network's interface. Only an address of this host has none.
-    interface: Option<String>,
-    token_file: PathBuf,
+    socket: PathBuf,
+    /// The host that the translator sends text to, as the person agreed.
+    destination: String,
 }
 impl Settings {
     /// A fault is named by its field, never by what somebody wrote there.
     pub(super) fn read(raw: &serde_json::Value) -> Result<Self> {
-        const FIELDS: [&str; 3] = ["address", "interface", "token_file"];
+        const FIELDS: [&str; 2] = ["socket", "destination"];
         let given = raw.as_object();
         let given = given.ok_or_else(|| anyhow!("settings_translation is no object"))?;
         ensure!(
@@ -55,17 +57,15 @@ impl Settings {
             "settings_translation has an unknown field"
         );
         let text = |name: &str| match given.get(name) {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
+            None | Some(serde_json::Value::Null) => {
+                Err(anyhow!("settings_translation.{name} is missing"))
+            }
+            Some(serde_json::Value::String(text)) => Ok(text.clone()),
             Some(_) => Err(anyhow!("settings_translation.{name} is no text")),
         };
-        let needed = |name: &str| {
-            text(name)?.ok_or_else(|| anyhow!("settings_translation.{name} is missing"))
-        };
         let settings = Self {
-            address: needed("address")?,
-            interface: text("interface")?,
-            token_file: needed("token_file")?.into(),
+            socket: text("socket")?.into(),
+            destination: text("destination")?,
         };
         client::check(&settings)?;
         Ok(settings)
@@ -82,6 +82,15 @@ fn person(c: Caller) -> Result<String, Code> {
     }
 }
 
+/// What is known of one person's switch.
+#[derive(Default)]
+struct Choice {
+    /// Counts when a change begins and when it ends. An answer of the ledger
+    /// counts only when nothing changed since it was asked.
+    changes: u64,
+    on: Option<bool>,
+}
+
 #[derive(Clone)]
 struct Reading {
     settings: Settings,
@@ -89,11 +98,12 @@ struct Reading {
     db: Journal,
     client: Client,
     /// Who turned translation on. Streams and scrolling ask this, not the
-    /// ledger. The lock is held through a change, so both always agree.
-    on: Arc<Mutex<BTreeMap<String, bool>>>,
+    /// ledger. The network thread takes this lock, so nobody holds it while the
+    /// ledger works.
+    on: Arc<Mutex<BTreeMap<String, Choice>>>,
 }
 
-/// None when translation is off, also for want of usable settings or a token.
+/// None when translation is off, also for want of usable settings.
 pub(super) fn routes(
     cfg: &super::Config,
     db: Journal,
@@ -116,7 +126,7 @@ pub(super) fn routes(
             return Ok(None);
         }
     };
-    db.write_with(settings::install)?;
+    settings::prepare(&db)?;
     let reading = Reading {
         settings,
         service: cfg.service_id.clone(),
@@ -137,6 +147,7 @@ fn router(reading: Reading) -> Router {
     let state = reading;
     Router::new()
         .route("/v1/settings/translation", get(read).put(write))
+        .route("/v1/translation/usage", get(usage))
         .route(
             "/v1/translation/documents",
             post(document).layer(DefaultBodyLimit::max(DOCUMENT_LIMIT)),
@@ -175,6 +186,16 @@ async fn read(Extension(r): Extension<Reading>, Extension(c): Extension<Caller>)
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(view)).into_response())
 }
 
+/// What this service spent on translation and may spend, for everybody in it.
+async fn usage(Extension(r): Extension<Reading>, Extension(c): Extension<Caller>) -> Answer {
+    let owner = r.hidden("person", &person(c)?);
+    let reply = (r.client)
+        .ask(Work::Usage, Method::GET, "/v1/usage", &owner, None)
+        .await?;
+    let usage: ReaderUsage = serde_json::from_slice(&reply).map_err(|_| r.client.unreadable())?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(usage)).into_response())
+}
+
 async fn write(
     Extension(r): Extension<Reading>,
     Extension(c): Extension<Caller>,
@@ -194,17 +215,44 @@ async fn write(
 
 impl Reading {
     fn edit(&self, owner: &str, q: ReaderWrite, recent: bool) -> Result<(Code, ReaderView)> {
-        let mut on = self.on.lock().unwrap_or_else(PoisonError::into_inner);
         // Until the change is known to be stored, ask the ledger again.
-        on.remove(owner);
-        let (code, view) =
-            (self.db).write_with(|tx| settings::edit(tx, &self.settings, owner, q, recent))?;
-        on.insert(owner.into(), view.values.enabled);
-        Ok((code, view))
+        let begun = self.choice(owner, |choice| {
+            choice.changes += 1;
+            choice.on = None;
+            choice.changes
+        });
+        let edited =
+            (self.db).write_with(|tx| settings::edit(tx, &self.settings, owner, q, recent));
+        self.choice(owner, |choice| {
+            // Of two changes at once nobody knows here which one was last.
+            let alone = choice.changes == begun;
+            let stored = edited.as_ref().ok().filter(|_| alone);
+            choice.on = stored.map(|(_, view)| view.values.enabled);
+            choice.changes += 1;
+        });
+        edited
+    }
+    /// Asks the ledger. Only for a thread that may wait.
+    fn look(&self, owner: &str) -> Result<bool> {
+        let begun = self.choice(owner, |choice| choice.changes);
+        let view = (self.db).read_with(|tx| settings::view(tx, &self.settings, owner))?;
+        self.keep(owner, begun, view.values.enabled);
+        Ok(view.values.enabled)
+    }
+    fn keep(&self, owner: &str, begun: u64, on: bool) {
+        self.choice(owner, |choice| {
+            if choice.changes == begun {
+                choice.on = Some(on);
+            }
+        });
+    }
+    fn choice<T>(&self, owner: &str, with: impl FnOnce(&mut Choice) -> T) -> T {
+        let mut on = self.on.lock().unwrap_or_else(PoisonError::into_inner);
+        with(on.entry(owner.to_owned()).or_default())
     }
     fn known(&self, owner: &str) -> Option<bool> {
         let on = self.on.lock().unwrap_or_else(PoisonError::into_inner);
-        on.get(owner).copied()
+        on.get(owner)?.on
     }
     /// No text leaves for a person who has translation off.
     async fn admit(&self, owner: &str) -> Result<(), Code> {
@@ -212,13 +260,7 @@ impl Reading {
             Some(on) => on,
             None => {
                 let (r, owner) = (self.clone(), owner.to_owned());
-                blocking(move || {
-                    let mut on = r.on.lock().unwrap_or_else(PoisonError::into_inner);
-                    let view = (r.db).read_with(|tx| settings::view(tx, &r.settings, &owner))?;
-                    on.insert(owner, view.values.enabled);
-                    Ok(view.values.enabled)
-                })
-                .await?
+                blocking(move || r.look(&owner)).await?
             }
         };
         // Final for the page, which a 403 is as well, but this is no matter of rights.
@@ -241,7 +283,7 @@ impl Reading {
 
 fn place(id: &str, rest: &str) -> Result<String, Code> {
     if answer::id(id) {
-        Ok(format!("/{id}{rest}"))
+        Ok(format!("{THERE}/{id}{rest}"))
     } else {
         Err(Code::NOT_FOUND)
     }
@@ -292,7 +334,7 @@ async fn document(
     })
     .await??;
     let reply = (r.client)
-        .ask(Work::Document, Method::POST, "", &person, Some(body))
+        .ask(Work::Document, Method::POST, THERE, &person, Some(body))
         .await?;
     let opened = blocking(move || Ok(answer::opened(&reply, &source).ok())).await?;
     let opened = opened.ok_or_else(|| r.client.unreadable())?;

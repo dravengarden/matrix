@@ -183,6 +183,8 @@ pub enum ActionName {
     LineOpen,
     #[serde(rename = "session_switch")]
     SessionSwitch,
+    #[serde(rename = "scrollback")]
+    Scrollback,
 }
 impl TryFrom<String> for ActionName {
     type Error = String;
@@ -191,6 +193,7 @@ impl TryFrom<String> for ActionName {
             "app_open" => Ok(Self::AppOpen),
             "line_open" => Ok(Self::LineOpen),
             "session_switch" => Ok(Self::SessionSwitch),
+            "scrollback" => Ok(Self::Scrollback),
             _ => Err(format!("expected ActionName, got {:?}", value)),
         }
     }
@@ -244,6 +247,8 @@ pub struct Asked {
     pub outcome: Word,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<Word>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<Word>,
 }
 impl<'de> serde::Deserialize<'de> for Asked {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -280,6 +285,8 @@ impl<'de> serde::Deserialize<'de> for Asked {
             outcome: Word,
             #[serde(default, deserialize_with = "present")]
             reason: Option<Word>,
+            #[serde(default, deserialize_with = "present")]
+            purpose: Option<Word>,
         }
         let wire: Wire = object(d)?;
 
@@ -475,6 +482,20 @@ impl<'de> serde::Deserialize<'de> for Asked {
                 )));
             }
         }
+        for value in wire.purpose.as_slice() {
+            if value.len() > 32
+                || !value.starts_with(|c: char| "abcdefghijklmnopqrstuvwxyz".contains(c))
+                || !value
+                    .chars()
+                    .skip(1)
+                    .all(|c| "abcdefghijklmnopqrstuvwxyz_".contains(c))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Asked.purpose: expected Word token up to 32, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             tag: wire.tag,
             n: wire.n,
@@ -495,6 +516,7 @@ impl<'de> serde::Deserialize<'de> for Asked {
             status: wire.status,
             outcome: wire.outcome,
             reason: wire.reason,
+            purpose: wire.purpose,
         })
     }
 }
@@ -739,6 +761,8 @@ impl TryFrom<String> for ChangeTag {
     }
 }
 
+pub type Code = String;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Contract {
     pub command: Batch,
@@ -790,9 +814,127 @@ pub enum Event {
     Asked(Asked),
     Action(Action),
     Change(Change),
+    Fault(Fault),
+    Smooth(Smooth),
 }
 
 pub type Events = Vec<Event>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Fault {
+    pub tag: FaultTag,
+    pub n: Count,
+    pub at: Time,
+    pub trace: Trace,
+    pub code: Code,
+    pub level: Word,
+    pub count: Count,
+}
+impl<'de> serde::Deserialize<'de> for Fault {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: FaultTag,
+            n: Count,
+            at: Time,
+            trace: Trace,
+            code: Code,
+            level: Word,
+            count: Count,
+        }
+        let wire: Wire = object(d)?;
+
+        if !(0..=1000000).contains(&wire.n) {
+            return Err(serde::de::Error::custom(format!(
+                "Fault.n: expected 0..=1000000, got {:?}",
+                wire.n
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.at) {
+            return Err(serde::de::Error::custom(format!(
+                "Fault.at: expected 0..=9007199254740991, got {:?}",
+                wire.at
+            )));
+        }
+        if wire.trace.len() > 32
+            || !wire
+                .trace
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .trace
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Fault.trace: expected Trace token up to 32, got {:?}",
+                wire.trace
+            )));
+        }
+        if wire.code.len() > 64
+            || !wire
+                .code
+                .starts_with(|c: char| "abcdefghijklmnopqrstuvwxyz".contains(c))
+            || !wire
+                .code
+                .chars()
+                .skip(1)
+                .all(|c| "abcdefghijklmnopqrstuvwxyz0123456789_.".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Fault.code: expected Code token up to 64, got {:?}",
+                wire.code
+            )));
+        }
+        if wire.level.len() > 32
+            || !wire
+                .level
+                .starts_with(|c: char| "abcdefghijklmnopqrstuvwxyz".contains(c))
+            || !wire
+                .level
+                .chars()
+                .skip(1)
+                .all(|c| "abcdefghijklmnopqrstuvwxyz_".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Fault.level: expected Word token up to 32, got {:?}",
+                wire.level
+            )));
+        }
+        if !(0..=1000000).contains(&wire.count) {
+            return Err(serde::de::Error::custom(format!(
+                "Fault.count: expected 0..=1000000, got {:?}",
+                wire.count
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            n: wire.n,
+            at: wire.at,
+            trace: wire.trace,
+            code: wire.code,
+            level: wire.level,
+            count: wire.count,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum FaultTag {
+    #[serde(rename = "fault")]
+    Fault,
+}
+impl TryFrom<String> for FaultTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "fault" => Ok(Self::Fault),
+            _ => Err(format!("expected FaultTag, got {:?}", value)),
+        }
+    }
+}
 
 pub type Id = String;
 
@@ -821,6 +963,178 @@ impl TryFrom<String> for Platform {
 }
 
 pub type Route = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Smooth {
+    pub tag: SmoothTag,
+    pub n: Count,
+    pub at: Time,
+    pub trace: Trace,
+    pub during: Word,
+    pub ms: Ms,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<Ms>,
+    pub worst: Ms,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frames: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub late: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<Ms>,
+}
+impl<'de> serde::Deserialize<'de> for Smooth {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: SmoothTag,
+            n: Count,
+            at: Time,
+            trace: Trace,
+            during: Word,
+            ms: Ms,
+            #[serde(default, deserialize_with = "present")]
+            tasks: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            blocked: Option<Ms>,
+            worst: Ms,
+            #[serde(default, deserialize_with = "present")]
+            frames: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            late: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            input: Option<Ms>,
+        }
+        let wire: Wire = object(d)?;
+
+        if !(0..=1000000).contains(&wire.n) {
+            return Err(serde::de::Error::custom(format!(
+                "Smooth.n: expected 0..=1000000, got {:?}",
+                wire.n
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.at) {
+            return Err(serde::de::Error::custom(format!(
+                "Smooth.at: expected 0..=9007199254740991, got {:?}",
+                wire.at
+            )));
+        }
+        if wire.trace.len() > 32
+            || !wire
+                .trace
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .trace
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Smooth.trace: expected Trace token up to 32, got {:?}",
+                wire.trace
+            )));
+        }
+        if wire.during.len() > 32
+            || !wire
+                .during
+                .starts_with(|c: char| "abcdefghijklmnopqrstuvwxyz".contains(c))
+            || !wire
+                .during
+                .chars()
+                .skip(1)
+                .all(|c| "abcdefghijklmnopqrstuvwxyz_".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Smooth.during: expected Word token up to 32, got {:?}",
+                wire.during
+            )));
+        }
+        if !(0..=86400000).contains(&wire.ms) {
+            return Err(serde::de::Error::custom(format!(
+                "Smooth.ms: expected 0..=86400000, got {:?}",
+                wire.ms
+            )));
+        }
+        for value in wire.tasks.as_slice() {
+            if !(0..=1000000).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Smooth.tasks: expected 0..=1000000, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.blocked.as_slice() {
+            if !(0..=86400000).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Smooth.blocked: expected 0..=86400000, got {:?}",
+                    value
+                )));
+            }
+        }
+        if !(0..=86400000).contains(&wire.worst) {
+            return Err(serde::de::Error::custom(format!(
+                "Smooth.worst: expected 0..=86400000, got {:?}",
+                wire.worst
+            )));
+        }
+        for value in wire.frames.as_slice() {
+            if !(0..=1000000).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Smooth.frames: expected 0..=1000000, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.late.as_slice() {
+            if !(0..=1000000).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Smooth.late: expected 0..=1000000, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.input.as_slice() {
+            if !(0..=86400000).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Smooth.input: expected 0..=86400000, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            tag: wire.tag,
+            n: wire.n,
+            at: wire.at,
+            trace: wire.trace,
+            during: wire.during,
+            ms: wire.ms,
+            tasks: wire.tasks,
+            blocked: wire.blocked,
+            worst: wire.worst,
+            frames: wire.frames,
+            late: wire.late,
+            input: wire.input,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum SmoothTag {
+    #[serde(rename = "smooth")]
+    Smooth,
+}
+impl TryFrom<String> for SmoothTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "smooth" => Ok(Self::Smooth),
+            _ => Err(format!("expected SmoothTag, got {:?}", value)),
+        }
+    }
+}
 
 pub type Span = String;
 

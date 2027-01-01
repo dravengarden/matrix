@@ -5,10 +5,7 @@ held crates/service-core/src/execution/network.rs place  one workspace's state a
 held crates/service-core/src/execution/network.rs state  one workspace's state and its row change together; one short commit, only calls of workspaces wait
 held crates/service-core/src/execution/network/reconnect.rs acknowledge  one workspace's state and its row change together; one short commit, only calls of workspaces wait
 held crates/service-core/src/execution/network/recover.rs recover_workspace  one workspace's state and its row change together; one short commit, only calls of workspaces wait
-held crates/service-core/src/host/blocks.rs routes  a lock of tokio that is only tried; a second check is refused, not queued
 held crates/service-core/src/host/login/shared.rs take  the shared sign-in and its row change together; one short commit
-held crates/service-core/src/host/translation.rs admit  VIOLATION, repaired on its own branch: readers of the settings wait for a commit
-held crates/service-core/src/host/translation.rs edit  VIOLATION, repaired on its own branch: readers of the settings wait for a commit
 held crates/service-core/src/host/trust.rs add  one enrolment at a time writes the file of trusted keys; readers take no lock
 held crates/service-mcp/src/host/mcp/calls/images.rs start  a lock of tokio for one image call at a time; only a second image call waits
 lock crates/ledger/src/snapshots.rs next_number  a number in memory, never held across work
@@ -38,7 +35,6 @@ whole-table crates/ledger/src/snapshots.rs highest  one row for each account
 whole-table crates/ledger/src/snapshots.rs restrict  one row for each account, at a restore
 whole-table crates/push/src/lib.rs edit  at most the allowed devices
 whole-table crates/service-core/src/execution/network.rs new  at start, before anyone is served
-whole-table crates/service-core/src/host/blocks/cache.rs view  one row
 whole-table crates/service-core/src/host/storage/dashboard.rs routes  VIOLATION of a read only: counts every frame for the storage page, in a snapshot of its own
 whole-table crates/service-core/src/host/translation/settings.rs view  one row
 whole-table crates/service-core/src/join/again.rs start_again  starts that wait, at most one for each session
