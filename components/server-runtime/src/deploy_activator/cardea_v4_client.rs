@@ -96,7 +96,16 @@ impl DeployConsumeClient for CardeaV4DeployConsumeClient {
             .ok_or(DeployApprovalError::InvalidRequest)?;
         tokio::runtime::Handle::current()
             .block_on(profile.preflight_deploy())
-            .map_err(|_| DeployApprovalError::PersistenceFailed)
+            .map_err(|error| {
+                // The error chain can include details from the remote response.
+                let reason = if error.is::<reqwest::Error>() {
+                    "jwks_transport_failed"
+                } else {
+                    "jwks_check_failed"
+                };
+                tracing::warn!(reason, "Cardea deployment preflight failed");
+                DeployApprovalError::PersistenceFailed
+            })
     }
 
     fn consume(&self, c: &Consumption) -> AuthorizationResult<ConsumptionConfirmation> {
