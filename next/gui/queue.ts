@@ -1,5 +1,5 @@
 // Changes to accepted queue entries name the exact prompt or revision.
-import type { T_Draft, T_DraftMark, T_RecordPage } from "../crates/service/contract.generated.ts";
+import type { T_DeliveryTarget, T_Draft, T_DraftMark, T_RecordPage } from "../crates/service/contract.generated.ts";
 import { isNotice } from "./notices.ts";
 import { LATER } from "./held.ts";
 import { acknowledged, type Service } from "./service.ts";
@@ -14,7 +14,7 @@ export type Edit =
       readonly prompts: readonly string[];
     }
   /** Goes before every other one, also while the queue is paused. */
-  | { readonly kind: "send_now"; readonly prompt: string }
+  | { readonly kind: "send_now"; readonly prompt: string; readonly wrap?: T_DeliveryTarget }
   | { readonly kind: "clear"; readonly expected: readonly string[] }
   | { readonly kind: "pause"; readonly paused: boolean }
   /** The prompt leaves the queue and is a draft in one step. */
@@ -30,6 +30,7 @@ export type DraftEdit =
       readonly draft: T_DraftMark;
       readonly text: string;
       readonly front?: true;
+      readonly wrap?: T_DeliveryTarget;
     };
 export interface Edited {
   readonly dispatched?: true;

@@ -603,6 +603,24 @@ test("an opened busy picker only offers Steer on its own turn "+provider+" stale
   line.close();
 });
 
+test("an opened busy picker offers Wrap up though the list never names the turn", async () => {
+  const wrap = {worker_epoch:"w",turn_id:"live"};
+  const busy = {...summary,provider:"antigravity",activity:"busy"};
+  const line = new Matrix(new Service(async (path,init)=>{
+    if (path==="/v1/transcript") return Response.json({events:[],first:0,last:0});
+    if (parse(init.body)["tag"]==="list") return Response.json({tag:"listing",sessions:[busy]});
+    return Response.json({...history,summary:{...busy,wrap}});
+  }));
+  const events:Json[]=[];
+  await line.connect(m=>events.push(m));
+  await line.bootstrap(session);
+  await line.refresh(new AbortController().signal);
+  expect(events.findLast(m=>m["type"]==="sessions")?.["sessions"]).toMatchObject([{wrap_up_steering:true}]);
+  const read = await line.delivery(session,"delivery-options",undefined,new Request("https://fixture.invalid"));
+  expect(await read.json()).toMatchObject({steer:false,target:wrap,wrap_up_steering:true});
+  line.close();
+});
+
 test("a recovery draft uses only its own Steer refusal, including after reload", async () => {
   const messages: Json[] = [];
   const row = {...summary,drafts:4};
