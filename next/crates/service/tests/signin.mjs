@@ -128,7 +128,7 @@ async function batch(cases) {
                 assert.equal(start.status, 503);
                 continue;
             }
-            assert.equal(start.status, 303);
+            assert.equal(start.status, 303, scenario);
             const url = new URL(start.location);
             assert.equal(url.origin + url.pathname, issuer + "/authorize");
             assert.equal(url.searchParams.get("request_uri"), uri);
@@ -163,10 +163,11 @@ async function batch(cases) {
     }
 }
 try {
-    // The service admits four starts per window.
-    await batch(["valid", "missing", "wrong", "duplicate"]);
-    await batch(["aud", "iss", "nonce", "algorithm"]);
-    await batch(["sub", "expired", "stale", "html"]);
+    // One of the four starts is reserved for an already signed-in browser.
+    await batch(["valid", "missing", "wrong"]);
+    await batch(["duplicate", "aud", "iss"]);
+    await batch(["nonce", "algorithm", "sub"]);
+    await batch(["expired", "stale", "html"]);
 } finally {
     proxy.close();
 }
