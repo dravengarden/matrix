@@ -289,14 +289,28 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
             _ => "waiting_input",
         };
         if state != "running"
-            || tokio::time::Instant::now() >= deadline
-            || door.peers.upgrade().is_some_and(|p| p.stopping())
+            || !poll_again(deadline, door.peers.upgrade().is_some_and(|p| p.stopping())).await
         {
             return json!({"schema":1,"state":state,"call_id":value["call"],"value":value});
         }
-        tokio::time::sleep_until(
-            deadline.min(tokio::time::Instant::now() + Duration::from_millis(500)),
-        )
-        .await;
     }
+}
+
+async fn poll_again(deadline: tokio::time::Instant, stopping: bool) -> bool {
+    let now = tokio::time::Instant::now();
+    if now >= deadline || stopping {
+        return false;
+    }
+    tokio::time::sleep_until(deadline.min(now + Duration::from_millis(500))).await;
+    true
+}
+
+#[tokio::test]
+async fn stop_poll_does_not_spin_on_a_running_call() {
+    let start = tokio::time::Instant::now();
+    for _ in 0..3 {
+        let end = tokio::time::Instant::now() + Duration::from_secs(7);
+        assert!(!poll_again(end, true).await);
+    }
+    assert!(start.elapsed() >= Duration::from_millis(600), "three running replies in {:?}", start.elapsed());
 }

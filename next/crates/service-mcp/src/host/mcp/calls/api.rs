@@ -189,15 +189,10 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
         }
         if value["state"] != "open"
             || value["approval_waiting"] == true
-            || door.peers.upgrade().is_some_and(|p| p.stopping())
-            || tokio::time::Instant::now() >= deadline
+            || !poll_again(deadline, door.peers.upgrade().is_some_and(|p| p.stopping())).await
         {
             return finish(&door, Ok(value));
         }
-        tokio::time::sleep_until(
-            deadline.min(tokio::time::Instant::now() + Duration::from_millis(500)),
-        )
-        .await;
     }
 }
 
