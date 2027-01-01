@@ -3,7 +3,7 @@ use super::machine::{Machines, Refusal};
 use crate::{
     generated::{Files, FilesAsk},
     http::Caller,
-    join::Joined,
+    join::manage::Checkouts,
 };
 use axum::{
     Extension, Json, Router,
@@ -14,7 +14,7 @@ use axum::{
 };
 use std::sync::Arc;
 
-pub(super) fn routes(service: Joined, machines: Arc<Machines>) -> Router {
+pub(super) fn routes(service: Checkouts, machines: Arc<Machines>) -> Router {
     Router::new().route(
         "/v1/files",
         post(
@@ -35,7 +35,7 @@ fn refused(status: StatusCode, reason: &str) -> Response {
 }
 
 async fn search(
-    service: Joined,
+    service: Checkouts,
     machines: Arc<Machines>,
     caller: Option<Extension<Caller>>,
     body: &[u8],
@@ -47,17 +47,15 @@ async fn search(
     let ask: FilesAsk = serde_json::from_slice(body)
         .map_err(|_| (StatusCode::UNPROCESSABLE_ENTITY, "invalid file search"))?;
     let session = ask.session.clone();
-    let place = tokio::task::spawn_blocking(move || {
-        service.place(caller, &session, |offers| &offers.files)
-    })
-    .await
-    .ok()
-    .and_then(Result::ok)
-    .ok_or(forbidden)?
-    .ok_or((
-        StatusCode::CONFLICT,
-        "File search is not available for this session",
-    ))?;
+    let place = tokio::task::spawn_blocking(move || service.files(caller, &session))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(forbidden)?
+        .ok_or((
+            StatusCode::CONFLICT,
+            "File search is not available for this session",
+        ))?;
     machines
         .search(place.machine, ask.session, place.root, ask.query)
         .await

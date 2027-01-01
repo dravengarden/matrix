@@ -231,9 +231,9 @@ async fn application(
     let cfg_uploads = cfg.uploads;
     let blocked = db.needs_review();
     let routes = peers.clone().routes();
-    let files = files::routes(service.clone(), peers.clone())
-        .merge(checkout::routes(service.clone(), peers.clone()))
-        .merge(checks::routes(service.clone(), peers.clone())?);
+    let files = files::routes(service.checkouts(), peers.clone())
+        .merge(checkout::routes(service.checkouts(), peers.clone()))
+        .merge(checks::routes(service.checkouts(), peers.clone())?);
     let widgets = cfg.agent_widgets && cfg.agent_calls.is_some_and(|p| p.mode != calls::Mode::List);
     let (browser, pictures) = if blocked {
         Default::default()

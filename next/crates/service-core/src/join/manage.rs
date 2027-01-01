@@ -152,7 +152,55 @@ impl Place {
     }
 }
 
+/// Only expose authorized checkout reads to the three route groups.
+#[derive(Clone)]
+pub(crate) struct Checkouts(Joined);
+
+impl Checkouts {
+    pub(crate) fn files(&self, caller: Caller, session: &str) -> Result<Option<Place>> {
+        self.0.place(caller, session, |offers| &offers.files)
+    }
+
+    pub(crate) fn checks(
+        &self,
+        who: Caller,
+        session: &str,
+    ) -> Result<Option<(Place, Option<String>)>> {
+        let Some(place) = self.0.place(who.clone(), session, |o| &o.project_checks)? else {
+            return Ok(None);
+        };
+        let worker = self.0.check_worker(&who, session)?;
+        Ok(Some((place, worker)))
+    }
+
+    pub(crate) fn view(
+        &self,
+        caller: Caller,
+        name: &str,
+        offered: fn(&Offers) -> &BTreeSet<String>,
+        extension: fn() -> bool,
+        siblings: bool,
+    ) -> Result<Option<(Place, Vec<String>)>> {
+        let Some(place) = self.0.place(caller.clone(), name, offered)? else {
+            return Ok(None);
+        };
+        if extension() && self.0.automation_session(name)? {
+            return Ok(None);
+        }
+        let paths = if siblings {
+            self.0.worktrees(&caller, name, &place)?
+        } else {
+            Vec::new()
+        };
+        Ok(Some((place, paths)))
+    }
+}
+
 impl Joined {
+    pub(crate) fn checkouts(&self) -> Checkouts {
+        Checkouts(self.clone())
+    }
+
     pub(crate) fn owns_session(&self, who: Caller, session: &str) -> bool {
         matches!(who, Caller::Person { subject } if self.check_person(&Principal::Person(subject.clone()), session).is_ok())
     }
@@ -263,12 +311,7 @@ impl Joined {
 
     /// Paths come only from successful preparations for this person on
     /// this Machine and this source, never from a repository's own list.
-    pub(crate) fn worktrees(
-        &self,
-        caller: &Caller,
-        session: &str,
-        place: &Place,
-    ) -> Result<Vec<String>> {
+    fn worktrees(&self, caller: &Caller, session: &str, place: &Place) -> Result<Vec<String>> {
         if !self.offers.worktrees.contains(&place.machine) {
             return Ok(Vec::new());
         }
@@ -295,7 +338,7 @@ impl Joined {
     }
 
     /// The Machine and checkout this person may look into.
-    pub(crate) fn place(
+    pub(super) fn place(
         &self,
         who: Caller,
         session: &str,
@@ -683,7 +726,7 @@ impl Joined {
 
 impl Joined {
     /// A worker replacement, hold or end invalidates the permission to continue.
-    pub(crate) fn check_worker(&self, who: &Caller, s: &str) -> Result<Option<String>> {
+    fn check_worker(&self, who: &Caller, s: &str) -> Result<Option<String>> {
         let Caller::Person { subject } = who else {
             return Ok(None);
         };

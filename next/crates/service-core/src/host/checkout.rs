@@ -4,7 +4,7 @@ use super::machine::{Machines, Refusal};
 use crate::{
     generated::{Changes, ChangesAsk, DiffAsk, FileAsk, FileDiff, FilePart, Tree, TreeAsk},
     http::Caller,
-    join::{Joined, manage::Offers},
+    join::manage::{Checkouts, Offers},
 };
 use axum::{
     Extension, Json, Router,
@@ -305,7 +305,7 @@ impl Ask for crate::generated::PatchAsk {
     }
 }
 
-pub(super) fn routes(service: Joined, machines: Arc<Machines>) -> Router {
+pub(super) fn routes(service: Checkouts, machines: Arc<Machines>) -> Router {
     Router::new()
         .route(
             "/v1/repository/file-blob",
@@ -337,7 +337,7 @@ pub(super) fn routes(service: Joined, machines: Arc<Machines>) -> Router {
         .route("/v1/diff", route::<DiffAsk>(&service, &machines))
 }
 
-fn route<A: Ask>(service: &Joined, machines: &Arc<Machines>) -> axum::routing::MethodRouter {
+fn route<A: Ask>(service: &Checkouts, machines: &Arc<Machines>) -> axum::routing::MethodRouter {
     let (service, machines) = (service.clone(), machines.clone());
     post(
         move |caller: Option<Extension<Caller>>, body: Bytes| async move {
@@ -359,7 +359,7 @@ fn refused(status: StatusCode, reason: &str) -> Response {
 }
 
 async fn show<A: Ask>(
-    service: Joined,
+    service: Checkouts,
     machines: Arc<Machines>,
     caller: Option<Extension<Caller>>,
     body: &[u8],
@@ -377,19 +377,8 @@ async fn show<A: Ask>(
     let session = ask.session();
     let name = session.clone();
     let siblings = ask.siblings();
-    let prepared = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let Some(place) = service.place(caller.clone(), &name, A::offered)? else {
-            return Ok(None);
-        };
-        if A::extension() && service.automation_session(&name)? {
-            return Ok(None);
-        }
-        let paths = if siblings {
-            service.worktrees(&caller, &name, &place)?
-        } else {
-            Vec::new()
-        };
-        Ok(Some((place, paths)))
+    let prepared = tokio::task::spawn_blocking(move || {
+        service.view(caller, &name, A::offered, A::extension, siblings)
     })
     .await
     .ok()

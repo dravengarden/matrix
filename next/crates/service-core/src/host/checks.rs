@@ -3,7 +3,7 @@
 use super::machine::Machines;
 use crate::{
     http::Caller,
-    join::{Joined, manage::Place},
+    join::manage::{Checkouts, Place},
 };
 use axum::{Extension, Json, Router, extract::Path, http::StatusCode as Code, routing::get};
 use machine_wire::{CheckAction, CheckoutView};
@@ -22,7 +22,7 @@ struct Start {
 
 #[derive(Clone)]
 struct Client {
-    service: Joined,
+    service: Checkouts,
     peers: Arc<Machines>,
     boot: [u8; 16],
     session: String,
@@ -30,7 +30,7 @@ struct Client {
 }
 type Reply = Result<Json<Value>, Code>;
 
-pub(super) fn routes(service: Joined, peers: Arc<Machines>) -> anyhow::Result<Router> {
+pub(super) fn routes(service: Checkouts, peers: Arc<Machines>) -> anyhow::Result<Router> {
     let mut boot = [0; 16];
     getrandom::fill(&mut boot).map_err(|_| anyhow::anyhow!("check epoch unavailable"))?;
     let client = move |session: String, who: Caller| Client {
@@ -71,14 +71,10 @@ impl Client {
             if !matches!(who, Caller::Person { .. }) {
                 return Err(Code::FORBIDDEN);
             }
-            let place = service
-                .place(who.clone(), &session, |o| &o.project_checks)
+            service
+                .checks(who, &session)
                 .map_err(|_| Code::FORBIDDEN)?
-                .ok_or(Code::NOT_FOUND)?;
-            let worker = service
-                .check_worker(&who, &session)
-                .map_err(|_| Code::FORBIDDEN)?;
-            Ok((place, worker))
+                .ok_or(Code::NOT_FOUND)
         })
         .await
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?
