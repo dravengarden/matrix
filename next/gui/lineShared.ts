@@ -212,6 +212,9 @@ const MOVED = ["Moved to drafts by a person.", "Moved to drafts by an agent."];
 // beside the warning without making it available to the queue dispatcher.
 export function waitingReason(item: T_Entry): string[] {
   const { state, text } = item;
+  // A completed withdrawal is history, not a resource wait. The retained
+  // text and its reason still belong in Drafts. Preserve all other holds.
+  if (state.tag === "kept" && (REMOVED.includes(state.reason) || MOVED.includes(state.reason))) return [];
   if (isNotice(item) && state.tag === "kept")
     return [(source(item.prompt, text) === "managed_call" ? "Call notice" : "Session notice") + " retained. " + state.reason + " " + text];
   const evidence = state.tag === "waiting" ? state.reason : state;
@@ -219,10 +222,7 @@ export function waitingReason(item: T_Entry): string[] {
     case "unknown":
       return ["Delivery unconfirmed. Check before sending again. " + text];
     case "kept":
-      // A completed withdrawal is history, not a resource wait. The retained
-      // text and its reason still belong in Drafts. Preserve all other holds.
-      return evidence.reason === "Paid prompt handled by a person." || evidence.reason === "Paid prompt not sent." ||
-        REMOVED.includes(evidence.reason) || MOVED.includes(evidence.reason) ? [] : [evidence.reason];
+      return evidence.reason === "Paid prompt handled by a person." || evidence.reason === "Paid prompt not sent." ? [] : [evidence.reason];
     case "held":
     case "unavailable":
       return [evidence.reason];
