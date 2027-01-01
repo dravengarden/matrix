@@ -4,11 +4,12 @@
 //! with a higher number than a notice has seen what the notice is about.
 //! Nothing of this is stored. The count begins at the time of the start, so it
 //! goes on over a restart.
+use aside::Mutex;
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
 };

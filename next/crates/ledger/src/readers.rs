@@ -114,7 +114,7 @@ impl Journal {
         );
         ensure!(self.2 == std::process::id(), "process changed");
         ensure!(!self.0.db.is_poisoned(), "journal unavailable");
-        crate::aside::aside(|| {
+        aside::aside(|| {
             let _seen = Seen::before(&self.0.marks);
             let mut place =
                 spent::Call::wait(&self.0.strain, site, false, || self.0.readers.take())?;

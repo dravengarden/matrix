@@ -2,6 +2,7 @@
 //! Taken over from the browser coordinator of the old service. Nothing of it
 //! is stored: a new line starts from nothing and is asked again.
 use super::{Connection, Machines, Peer};
+use aside::Mutex;
 use axum::extract::ws::WebSocket;
 use machine_link::Error;
 use machine_wire::{
@@ -10,7 +11,7 @@ use machine_wire::{
 };
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::sync::{oneshot, watch};

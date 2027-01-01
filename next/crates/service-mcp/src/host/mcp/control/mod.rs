@@ -14,15 +14,12 @@ use super::{
     help::{Topic, declared, missing},
 };
 use crate::join::control::{Order, busy, domain_operation};
+use aside::Mutex;
 use errors::Error;
 pub(super) use inline::{LIMIT_MS as WAIT_LIMIT_MS, handed_over};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeSet,
-    sync::{Mutex, PoisonError},
-    time::Duration,
-};
+use std::{collections::BTreeSet, sync::PoisonError, time::Duration};
 
 /// One name of the old catalogue, with its old input text.
 struct Operation {

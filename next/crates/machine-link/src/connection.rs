@@ -11,12 +11,13 @@ mod silence;
 mod snapshot;
 use super::{Channel, Error, Ledger, wire};
 use actor_contract::Outcome;
+use aside::Mutex;
 use machine_wire::{
     ConnectionMode, Frame, MACHINE_PROTOCOL_VERSION as VERSION, MAX_FRAME_BYTES,
     MachineEnrollRequest, MachineEnrollResponse, MachineFrame, MachineHello, WorkerSnapshot,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 #[derive(Clone)]

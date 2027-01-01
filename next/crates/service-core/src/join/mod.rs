@@ -182,7 +182,7 @@ pub struct Joined {
     idle_delay: Option<std::time::Duration>,
     everyday: matrix_config::Handle,
     person_window: std::time::Duration,
-    runtime: Arc<std::sync::Mutex<wait::Runtime>>,
+    runtime: Arc<aside::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
     confirmed_credential: Arc<renewed::Confirmed>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
@@ -195,8 +195,8 @@ pub struct Joined {
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     recovered: Option<Arc<tokio::sync::Notify>>,
     pub(crate) floor: Arc<std::sync::OnceLock<machine_link::FloorCheck>>,
-    paid_ready: Arc<std::sync::Mutex<Option<machine_link::CheckReady>>>,
-    absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
+    paid_ready: Arc<aside::Mutex<Option<machine_link::CheckReady>>>,
+    absence: Arc<aside::Mutex<Option<machine_link::CheckGone>>>,
     pub(crate) notices: order::Notices,
     dispatch: Arc<tokio::sync::Notify>,
     chunks: Arc<tokio::sync::Notify>,
@@ -466,7 +466,11 @@ impl Joined {
                 if head.replace(id.clone()).is_some_and(|last| last != id) {
                     self.wake_dispatch();
                 }
-                next.await;
+                // A pass does not see what came after it began.
+                let pass = std::time::Duration::from_millis(25);
+                if tokio::time::timeout(pass, next).await.is_err() {
+                    self.wake_dispatch();
+                }
             }
         };
         tokio::time::timeout(std::time::Duration::from_secs(1), drain)
@@ -1108,7 +1112,7 @@ impl Joined {
 
 // Cover preparation as well as the actor lane. Only the ledger answers
 // completed operations, including after restart.
-type Active = std::sync::Mutex<BTreeMap<(String, String), Principal>>;
+type Active = aside::Mutex<BTreeMap<(String, String), Principal>>;
 
 struct Submission<'a> {
     active: &'a Active,

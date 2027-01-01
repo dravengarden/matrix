@@ -2,6 +2,7 @@
 //! proxy, no repetition and no queue: a request that finds no room is refused.
 use super::{Settings, answer::Events};
 use anyhow::{Context, Result, ensure};
+use aside::Mutex;
 use axum::{
     body::{Body, Bytes},
     http::{HeaderValue, Method, StatusCode as Code, header},
@@ -11,7 +12,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     os::unix::fs::MetadataExt,
     path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, MutexGuard, PoisonError},
     time::Duration,
 };
 use tokio::{

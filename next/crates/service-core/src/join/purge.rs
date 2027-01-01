@@ -699,7 +699,7 @@ pub(crate) struct Remains {
 }
 
 /// Deletions of the last minutes, and whether they were looked at again.
-pub(super) type Fresh = Arc<std::sync::Mutex<BTreeMap<String, (std::time::Instant, bool)>>>;
+pub(super) type Fresh = Arc<aside::Mutex<BTreeMap<String, (std::time::Instant, bool)>>>;
 /// No request that began before the deletion takes this long.
 const LATE: std::time::Duration = std::time::Duration::from_secs(600);
 
@@ -713,7 +713,7 @@ pub(super) struct Looks {
     /// What was due at the last look.
     due: (Plan, Held),
 }
-pub(super) type Observed = Arc<std::sync::Mutex<Looks>>;
+pub(super) type Observed = Arc<aside::Mutex<Looks>>;
 
 /// A checked plan: each session with the number of its move to the Trash, and
 /// what a person saw of its content.

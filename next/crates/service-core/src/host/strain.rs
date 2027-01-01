@@ -8,7 +8,7 @@ use tokio::runtime::{Builder, Handle, Runtime, RuntimeFlavor};
 /// One thread polls all tasks, as the code expects. While a ledger call runs
 /// on it, another takes over the rest. Tasks overlap there only.
 pub fn runtime() -> std::io::Result<Runtime> {
-    ledger::step_aside(aside);
+    aside::step_aside(leave);
     Builder::new_multi_thread()
         .worker_threads(1)
         // As much as the first thread of a process has.
@@ -19,7 +19,7 @@ pub fn runtime() -> std::io::Result<Runtime> {
         .build()
 }
 
-fn aside(work: &mut dyn FnMut()) {
+fn leave(work: &mut dyn FnMut()) {
     match Handle::try_current() {
         Ok(now) if now.runtime_flavor() == RuntimeFlavor::MultiThread => {
             tokio::task::block_in_place(work);
@@ -119,6 +119,41 @@ mod tests {
         runtime.block_on(waits).unwrap();
         holder.join().unwrap();
         on_time.expect("the network thread waited for the ledger");
+    }
+
+    /// A lock that is held across a ledger call stops only who needs it.
+    #[test]
+    fn the_network_goes_on_while_a_lock_waits_for_the_ledger() {
+        let (_dir, db) = ledger();
+        let runtime = runtime().unwrap();
+        let state = std::sync::Arc::new(aside::Mutex::new(0));
+        let (inside, is_inside) = mpsc::channel();
+        let (let_go, go) = mpsc::channel::<()>();
+        let holder = {
+            let (db, state) = (db.clone(), state.clone());
+            std::thread::spawn(move || {
+                let mut held = state.lock().unwrap();
+                db.write_with(|_| {
+                    inside.send(()).unwrap();
+                    Ok(go.recv()?)
+                })
+                .unwrap();
+                *held += 1;
+            })
+        };
+        is_inside.recv().unwrap();
+        let waits = runtime.spawn(async move { *state.lock().unwrap() });
+        let (answer, answered) = mpsc::channel();
+        runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            answer.send(()).unwrap();
+        });
+        let on_time = answered.recv_timeout(Duration::from_secs(20));
+        assert!(!waits.is_finished());
+        let_go.send(()).unwrap();
+        assert_eq!(runtime.block_on(waits).unwrap(), 1);
+        holder.join().unwrap();
+        on_time.expect("the network thread waited for the lock");
     }
 
     #[test]

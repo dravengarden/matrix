@@ -505,7 +505,7 @@ async fn linked_creation_uses_one_frozen_reply() -> Result<()> {
 async fn reply_chunk(ws: &mut Socket, seq: u64, text: &str) -> Result<()> {
     event(ws, seq, json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}})).await
 }
-async fn wait_for_position(host: &Process, session: &str, n: u64) -> Result<()> {
+pub(super) async fn wait_for_position(host: &Process, session: &str, n: u64) -> Result<()> {
     timeout(Duration::from_secs(5), async {
         while api(host, &json!({"tag":"history","session":session}))
             .await

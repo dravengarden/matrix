@@ -412,7 +412,7 @@ impl Journal {
         place: &'static Location<'static>,
         work: impl FnOnce(&mut Database) -> Result<T>,
     ) -> Result<T> {
-        crate::aside::aside(|| {
+        aside::aside(|| {
             let mut db = self.enter(place)?;
             let before = db.log.load(Ordering::Relaxed);
             let value = work(&mut db);
