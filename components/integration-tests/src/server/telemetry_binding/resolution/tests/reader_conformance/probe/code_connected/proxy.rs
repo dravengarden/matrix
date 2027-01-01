@@ -829,8 +829,10 @@ fn relay_only_accepts_an_empty_correlated_worktree_inventory() {
         root_identity: "fixture".into(),
         journaled: true,
     };
-    let mut record = Record::default();
-    record.negotiated_protocol = Some(WORKTREE_CLEANUP_PROTOCOL - 1);
+    let mut record = Record {
+        negotiated_protocol: Some(WORKTREE_CLEANUP_PROTOCOL - 1),
+        ..Default::default()
+    };
     assert!(command_frame(command(SERVICE, MACHINE, inspect_all()), &mut record).is_err());
     record.negotiated_protocol = Some(WORKTREE_CLEANUP_PROTOCOL);
     for invalid in [
