@@ -1,5 +1,6 @@
-//! A host can dedicate one joined account to one cross-Machine route.
-//! The session and the worker cannot choose or override that route.
+//! Routes of sessions whose program runs on one Machine and whose files and
+//! commands are on another. The route is committed with the session. Neither
+//! the session nor its worker can choose or override it later.
 mod reconnect;
 mod recover;
 use super::*;
@@ -33,10 +34,13 @@ impl Target {
     pub(crate) fn routes(&self, machine: &str, provider: &str) -> bool {
         machine == self.worker && matches!(provider, "codex" | "claude-code")
     }
-    pub(crate) fn service_of(&self, machine: &str) -> Option<&str> {
-        self.worker_service
-            .as_deref()
-            .filter(|_| machine == self.worker)
+    /// The same place, whatever executor serves new sessions there now. A
+    /// session keeps the executor of its own workspace.
+    fn same_place(&self, other: &Self) -> bool {
+        Self {
+            executor_digest: other.executor_digest.clone(),
+            ..self.clone()
+        } == *other
     }
     pub(crate) fn valid(&self) -> bool {
         PreparationV1 {
@@ -85,6 +89,7 @@ impl Lines for Ports {
 }
 enum Entry {
     Runtime {
+        target: Box<Target>,
         line: Line,
         id: String,
         since: Instant,
@@ -101,18 +106,40 @@ struct Table {
 }
 pub(crate) struct Network {
     db: Journal,
-    target: Target,
+    /// Never empty.
+    targets: Vec<Target>,
+    /// The only target is a code Machine that runs no worker at all.
+    dedicated: bool,
     table: Mutex<Table>,
     original: String,
-    /// Counts every line that came or went. See `lines`.
+    /// Counts every line that came or went. See `changes()`.
     changes: AtomicU64,
 }
 type Checked<T> = std::result::Result<T, Error>;
 
 impl Network {
     pub(crate) fn new(db: Journal, target: Target, original: String) -> Result<Self> {
+        Self::open(db, vec![target], true, original)
+    }
+    /// Every project of these targets, on Machines that run workers as well.
+    pub(crate) fn heads(db: Journal, targets: Vec<Target>, original: String) -> Result<Self> {
+        Self::open(db, targets, false, original)
+    }
+    fn open(db: Journal, targets: Vec<Target>, dedicated: bool, original: String) -> Result<Self> {
+        let places: std::collections::BTreeSet<_> = targets
+            .iter()
+            .map(|t| (&t.worker, &t.code, &t.source_path))
+            .collect();
         ensure!(
-            target.valid() && !target.service.is_empty(),
+            !targets.is_empty()
+                && (!dedicated || targets.len() == 1)
+                && places.len() == targets.len()
+                && targets.iter().all(|t| {
+                    t.valid()
+                        && !t.service.is_empty()
+                        && t.worker != t.code
+                        && targets.iter().all(|o| o.code != t.worker)
+                }),
             "invalid execution placement"
         );
         db.write_with(|tx|{
@@ -126,27 +153,95 @@ impl Network {
         })?;
         Ok(Self {
             db,
-            target,
+            targets,
+            dedicated,
             table: Mutex::default(),
             original,
             changes: AtomicU64::new(0),
         })
     }
-    pub(crate) fn workspace(&self) -> &str {
-        &self.target.workspace
+    /// The name of the only project, where the code Machine serves nothing else.
+    pub(crate) fn workspace(&self) -> Option<&str> {
+        self.dedicated.then(|| self.targets[0].workspace.as_str())
     }
-    /// A number that never stays the same across a lost line of either Machine,
-    /// and whether both are there now.
-    pub(crate) fn lines(&self) -> (u64, bool) {
-        let both = self.lock().is_ok_and(|t| {
-            [&self.target.worker, &self.target.code]
-                .iter()
-                .all(|m| t.lines.current(m).is_some())
-        });
-        (self.changes.load(Ordering::SeqCst), both)
+    pub(crate) fn dedicated(&self) -> bool {
+        self.dedicated
+    }
+    pub(crate) fn serves(&self, worker: &str, code: &str, source: &str) -> bool {
+        !self.dedicated && self.route(worker, code, source).is_some()
+    }
+    fn route(&self, worker: &str, code: &str, source: &str) -> Option<&Target> {
+        self.targets
+            .iter()
+            .find(|t| t.worker == worker && t.code == code && t.source_path == source)
+    }
+    /// Commit the route of a new session together with its registration.
+    pub(crate) fn choose(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        s: &str,
+        worker: &str,
+        code: &str,
+        source: &str,
+    ) -> Result<()> {
+        let target = self
+            .route(worker, code, source)
+            .ok_or_else(|| anyhow::anyhow!("no execution placement"))?;
+        // Without a request ID nothing was asked of a Machine yet.
+        tx.execute(
+            "INSERT INTO execution_routes(session,target,request) VALUES(?,?,'')",
+            rusqlite::params![s, serde_json::to_vec(target)?],
+        )?;
+        Ok(())
+    }
+    /// The committed route, if its place is still configured.
+    fn target(&self, s: &str) -> Result<Option<Target>> {
+        use rusqlite::OptionalExtension;
+        let stored = self.db.read_with(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT target FROM execution_routes WHERE session=?",
+                    [s],
+                    |r| r.get::<_, Vec<u8>>(0),
+                )
+                .optional()?)
+        })?;
+        let Some(stored) = stored else {
+            return Ok(self.dedicated.then(|| self.targets[0].clone()));
+        };
+        let stored: Target = serde_json::from_slice(&stored)?;
+        Ok(self.configured(&stored).then_some(stored))
+    }
+    fn configured(&self, stored: &Target) -> bool {
+        self.targets.iter().any(|t| {
+            if self.dedicated {
+                t == stored
+            } else {
+                t.same_place(stored)
+            }
+        })
+    }
+    fn works(&self, machine: &str) -> bool {
+        self.targets.iter().any(|t| t.worker == machine)
+    }
+    /// A number that never stays the same across a lost line of any Machine.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes.load(Ordering::SeqCst)
+    }
+    /// Whether both Machines of this session are there now.
+    pub(crate) fn both_online(&self, s: &str) -> bool {
+        self.target(s).ok().flatten().is_some_and(|target| {
+            self.lock().is_ok_and(|t| {
+                [&target.worker, &target.code]
+                    .iter()
+                    .all(|m| t.lines.current(m).is_some())
+            })
+        })
     }
     pub(crate) fn participates(&self, machine: &str) -> bool {
-        machine == self.target.worker || machine == self.target.code
+        self.targets
+            .iter()
+            .any(|t| machine == t.worker || machine == t.code)
     }
 
     pub(crate) fn register(
@@ -187,7 +282,10 @@ impl Network {
 
     pub(crate) fn place(&self, machine: &str, launch: &mut StartSession) -> Checked<()> {
         let s = &launch.session_id;
-        if machine != self.target.worker
+        let Some(target) = self.target(s).map_err(|_| Error::Storage)? else {
+            return Err(Error::Untrusted);
+        };
+        if machine != target.worker
             || !s.starts_with("n-")
             || s.len() <= 2
             || !p::valid_operation_id(s)
@@ -247,10 +345,10 @@ impl Network {
                 r.worker = Some((line, String::new()));
                 r.verify(&mut table.lines)?;
             } else {
-                if table.lines.current(&self.target.code).is_none() {
+                if table.lines.current(&target.code).is_none() {
                     return Err(Error::Busy);
                 }
-                r.code = table.lines.current(&self.target.code);
+                r.code = table.lines.current(&target.code);
                 r.state = State::Preparing;
                 r.dispatch(
                     &mut table.lines,
@@ -276,13 +374,13 @@ impl Network {
                     "INSERT INTO execution_routes(session,target,request) VALUES(?,?,?)
                      ON CONFLICT(session) DO UPDATE SET request=excluded.request,reason=NULL
                      WHERE target=excluded.target",
-                    rusqlite::params![s, serde_json::to_vec(&self.target)?, id],
+                    rusqlite::params![s, serde_json::to_vec(&target)?, id],
                 )?;
                 ensure!(count == 1, "execution placement changed");
                 Ok(id)
             })
             .map_err(|_| Error::Storage)?;
-        let entry = if table.lines.current(&self.target.code).is_none() {
+        let entry = if table.lines.current(&target.code).is_none() {
             self.failed(s, Reason::CodeOffline)?;
             return Err(Error::Busy);
         } else if table.lines.send(
@@ -291,11 +389,11 @@ impl Network {
                 command: Control::Execution {
                     request_id: id.clone(),
                     request: Box::new(Request {
-                        service_id: self
-                            .target
-                            .service_of(machine)
-                            .unwrap_or(&self.target.service)
-                            .into(),
+                        service_id: target
+                            .worker_service
+                            .as_ref()
+                            .unwrap_or(&target.service)
+                            .clone(),
                         machine_id: machine.into(),
                         action: Action::PrepareRuntime {
                             session_id: s.clone(),
@@ -305,13 +403,14 @@ impl Network {
             },
         ) {
             Entry::Runtime {
+                target: Box::new(target),
                 line,
                 id,
                 since: Instant::now(),
-                kind: if launch.provider == "claude-code" {
-                    ProviderKind::Claude
-                } else {
-                    ProviderKind::Codex
+                kind: match launch.provider.as_str() {
+                    "claude-code" => ProviderKind::Claude,
+                    "antigravity" => ProviderKind::Antigravity,
+                    _ => ProviderKind::Codex,
                 },
             }
         } else {
@@ -334,6 +433,10 @@ impl Network {
         Ok(Entry::Held(why))
     }
     pub(crate) fn state(&self, s: &str) -> Result<Option<State>> {
+        // The place of this session was taken out of the configuration.
+        if !self.dedicated && reserved(&self.db, s)? && self.target(s)?.is_none() {
+            return Ok(Some(State::Held(Reason::InvalidBinding)));
+        }
         let table = self
             .table
             .lock()
@@ -364,7 +467,7 @@ impl Network {
         let prior = self.db.read_with(|tx| {
             Ok(tx
                 .query_row(
-                    "SELECT reason FROM execution_routes WHERE session=?",
+                    "SELECT reason FROM execution_routes WHERE session=? AND (request<>'' OR reason IS NOT NULL)",
                     [s],
                     |r| r.get::<_, Option<Vec<u8>>>(0),
                 )
@@ -383,7 +486,7 @@ impl Network {
         let now = Instant::now();
         for (s, entry) in &mut table.sessions {
             match entry {
-                Entry::Runtime { .. } if table.lines.current(&self.target.code).is_none() => {
+                Entry::Runtime { target, .. } if table.lines.current(&target.code).is_none() => {
                     *entry = self.failed(s, Reason::CodeOffline)?;
                 }
                 Entry::Runtime { line, since, .. }
@@ -397,7 +500,7 @@ impl Network {
                         r.state,
                         State::Held(Reason::CodeOffline | Reason::Interrupted)
                     ) && r.binding.is_some()
-                        && table.lines.current(&self.target.code).is_some()
+                        && table.lines.current(&r.intent.machine_id).is_some()
                     {
                         r.verify(&mut table.lines)?;
                     }
@@ -426,13 +529,14 @@ impl Network {
         for (s, entry) in &mut table.sessions {
             match entry {
                 Entry::Runtime {
+                    target,
                     line: from,
                     id,
                     kind,
                     ..
                 } if from == line && id == request_id => {
                     owner = Some(s.clone());
-                    let t = &self.target;
+                    let t = target.as_ref();
                     let Response::RuntimePrepared { runtime } = response.as_ref() else {
                         *entry = self.failed(s, Reason::InvalidBinding)?;
                         break;
@@ -498,7 +602,7 @@ impl Table {
 
 impl Execution for Network {
     fn code_only(&self, machine: &str) -> bool {
-        machine == self.target.code
+        self.dedicated && machine == self.targets[0].code
     }
     fn online(&self, line: Line, wake: SyncSender<()>) -> Checked<()> {
         let mut t = self.lock()?;
@@ -526,9 +630,12 @@ impl Execution for Network {
             self.changes.fetch_add(1, Ordering::SeqCst);
             t.lines.0.remove(&line.machine);
             let _ = self.tick(&mut t);
-            if line.machine == self.target.worker {
-                t.sessions.clear();
-            }
+            // Sessions of other worker Machines go on.
+            t.sessions.retain(|_, entry| match entry {
+                Entry::Runtime { line: l, .. } => l.machine != line.machine,
+                Entry::Active(r) => r.intent.runtime.machine_id != line.machine,
+                Entry::Held(_) => true,
+            });
             for dispatch in t.dispatch.values() {
                 dispatch.notify_one();
             }

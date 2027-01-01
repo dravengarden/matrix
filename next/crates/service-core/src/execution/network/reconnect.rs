@@ -25,7 +25,8 @@ impl Network {
                     .transpose()?;
                 let epoch: String = row.get::<_, Option<String>>(5)?.unwrap_or_default();
                 ensure!(
-                    target == self.target
+                    self.configured(&target)
+                        && target.worker == line.machine
                         && service == target.service
                         && intent.runtime.machine_id == target.worker
                         && intent.machine_id == target.code
@@ -54,6 +55,10 @@ impl Network {
     }
 
     pub(super) fn capacity(&self, s: &str) -> Checked<()> {
+        let target = self
+            .target(s)
+            .map_err(|_| Error::Storage)?
+            .ok_or(Error::Untrusted)?;
         self.db
             .write_with(|tx| {
                 tx.execute(
@@ -62,7 +67,7 @@ impl Network {
                  ON CONFLICT(session) DO UPDATE SET reason=excluded.reason",
                     params![
                         s,
-                        serde_json::to_vec(&self.target)?,
+                        serde_json::to_vec(&target)?,
                         serde_json::to_vec(&Reason::Capacity)?
                     ],
                 )?;
@@ -127,7 +132,10 @@ impl Network {
         };
         let s = &v.binding.launch.session_id;
         let mut t = self.lock()?;
-        let Some(line) = t.lines.current(&self.target.worker) else {
+        let Some(target) = self.target(s).map_err(|_| Error::Storage)? else {
+            return Ok(());
+        };
+        let Some(line) = t.lines.current(&target.worker) else {
             return Err(Error::Closed);
         };
         let Some(r) = self.saved(s, &line)? else {
@@ -144,7 +152,7 @@ impl Network {
     }
 
     pub(super) fn observe(&self, t: &mut Table, line: &Line, v: &View) -> Checked<()> {
-        if line.machine != self.target.worker || !current(&t.lines, line) {
+        if !self.works(&line.machine) || !current(&t.lines, line) {
             return Err(Error::Stale);
         }
         let s = &v.binding.launch.session_id;
@@ -178,7 +186,8 @@ impl Network {
         if r.state == State::Recovering {
             return if v.exited { Ok(()) } else { Err(Error::Stale) };
         }
-        if r.binding.as_ref() != v.binding.launch.split_binding()
+        if r.intent.runtime.machine_id != line.machine
+            || r.binding.as_ref() != v.binding.launch.split_binding()
             || r.binding.is_none()
             || epoch.is_empty()
             || epoch.len() > 256

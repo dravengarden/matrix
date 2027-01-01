@@ -80,6 +80,11 @@ impl Relay {
                 )? == 1,
                 "missing execution owner"
             );
+            if state == State::Prepared
+                && let Some(b) = &self.binding
+            {
+                show_worktree(tx, &self.session, b)?;
+            }
             Ok(())
         })?;
         self.state = state;
@@ -177,4 +182,24 @@ impl Relay {
             _ => Ok(None),
         }
     }
+}
+
+/// The worktree is the session's checkout for everything that looks at files.
+/// A dedicated code Machine has no project row and nothing is shown.
+fn show_worktree(tx: &rusqlite::Transaction<'_>, session: &str, binding: &BindingV1) -> Result<()> {
+    if tx
+        .prepare("SELECT 1 FROM sqlite_master WHERE name='service_projects'")?
+        .exists([])?
+    {
+        tx.execute(
+            "UPDATE service_projects SET cwd=? WHERE session=? AND machine=? AND root=? AND cwd IS NULL",
+            params![
+                binding.workspace.cwd,
+                session,
+                binding.environment.machine_id,
+                binding.workspace.source_path
+            ],
+        )?;
+    }
+    Ok(())
 }

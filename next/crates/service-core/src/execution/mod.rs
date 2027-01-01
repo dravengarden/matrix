@@ -103,7 +103,7 @@ impl Relay {
         lines: &mut impl Lines,
     ) -> Result<Self> {
         ensure!(
-            provider == ProviderKind::Codex
+            matches!(provider, ProviderKind::Codex | ProviderKind::Antigravity)
                 || cfg!(feature = "claude-open") && provider == ProviderKind::Claude,
             "unsupported execution provider"
         );

@@ -172,7 +172,7 @@ fn preparation_matches_before_start() {
     let dir = tempfile::tempdir().unwrap();
     let mut pair = Pair::new();
     let db = database(&dir);
-    assert!(prepare(db.clone(), &mut pair, ProviderKind::Antigravity).is_err());
+    assert!(prepare(db.clone(), &mut pair, ProviderKind::Grok).is_err());
     #[cfg(not(feature = "claude-open"))]
     assert!(prepare(db.clone(), &mut pair, ProviderKind::Claude).is_err());
     assert!(pair.sent.is_empty());
@@ -570,11 +570,12 @@ fn every_line_that_comes_or_goes_counts() {
     let root = tempfile::tempdir().unwrap();
     let n = network(database(&root));
     let (wake, _woken) = std::sync::mpsc::sync_channel(1);
-    let mut before = n.lines();
+    let lines = || (n.changes(), n.both_online("n-test"));
+    let mut before = lines();
     assert!(!before.1);
     let mut moved = |both: bool, change: &dyn Fn()| {
         change();
-        let now = n.lines();
+        let now = lines();
         assert!(now.0 > before.0 && now.1 == both, "{before:?} {now:?}");
         before = now;
     };
@@ -1270,4 +1271,152 @@ fn a_full_line_keeps_its_frames_in_order() {
         .unwrap();
     }
     assert_eq!(seen, ["a", "b", "c"]);
+}
+
+fn to(code: &str, digest: char) -> Target {
+    Target {
+        service: "service".into(),
+        worker: "worker".into(),
+        code: code.into(),
+        workspace: "project".into(),
+        source_path: "/source".into(),
+        executor_digest: format!("sha256:{}", digest.to_string().repeat(64)),
+        worker_service: None,
+    }
+}
+fn two_hands(db: Journal, digest: char) -> Network {
+    let all = vec![to("code", digest), to("far", digest)];
+    Network::heads(db, all, Default::default()).unwrap()
+}
+fn up(n: &Network, machine: &str, generation: u64) {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::mem::forget(rx);
+    let machine = machine.to_owned();
+    n.online(
+        Line {
+            machine,
+            generation,
+        },
+        tx,
+    )
+    .unwrap();
+}
+fn on(code: &str, s: &str) -> BindingV1 {
+    let mut b = binding();
+    b.environment.machine_id = code.into();
+    b.workspace.worktree_id = s.into();
+    b
+}
+/// Runs the session up to its first worker.
+fn start_on(n: &Network, db: &Journal, s: &str, code: &str) -> machine_link::View {
+    db.write_with(|tx| n.choose(tx, s, "worker", code, "/source"))
+        .unwrap();
+    assert!(reserved(db, s).unwrap(), "no release may start it locally");
+    assert_eq!(n.state(s).unwrap(), None, "nothing was asked yet");
+    let mut launch = StartSession {
+        session_id: s.into(),
+        ..launch()
+    };
+    assert!(n.place("worker", &mut launch).is_err());
+    let runtime = intent().runtime;
+    reply_to(n, "worker", Response::RuntimePrepared { runtime });
+    let binding = Box::new(on(code, s));
+    assert!(n.place("worker", &mut launch).is_err());
+    let asked = reply_to(n, code, Response::Prepared { binding });
+    assert!(matches!(asked, Action::Prepare { .. }));
+    n.place("worker", &mut launch).unwrap();
+    let view = machine_link::View::new(machine_link::Session {
+        account: "fixture".into(),
+        epoch: 1,
+        worker: Some("current".into()),
+        launch,
+    })
+    .unwrap();
+    n.worker(&line("worker"), &view).unwrap();
+    assert!(n.allowed(s, false));
+    view
+}
+
+#[test]
+fn sessions_of_one_head_keep_their_own_hands() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = two_hands(db.clone(), 'a');
+    for m in ["worker", "code", "far"] {
+        up(&n, m, 1);
+        assert!(!n.code_only(m), "a Machine with files also runs workers");
+    }
+    start_on(&n, &db, "n-one", "code");
+    start_on(&n, &db, "n-two", "far");
+    n.offline(&line("far"));
+    assert!(n.allowed("n-one", false), "the other Machine is there");
+    assert!(!n.allowed("n-two", false));
+    assert_eq!(
+        n.state("n-two").unwrap(),
+        Some(State::Held(Reason::CodeOffline))
+    );
+    assert!(n.both_online("n-one") && !n.both_online("n-two"));
+}
+
+#[test]
+fn hands_keep_the_executor_of_their_workspace() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = two_hands(db.clone(), 'a');
+    for m in ["worker", "code", "far"] {
+        up(&n, m, 1);
+    }
+    let mut view = start_on(&n, &db, "n-one", "code");
+    view.exited = true;
+    n.worker(&line("worker"), &view).unwrap();
+    drop(n);
+    // A later release of the Machine brings another executor.
+    let n = two_hands(db.clone(), 'b');
+    for m in ["worker", "code", "far"] {
+        up(&n, m, 1);
+    }
+    let mut launch = StartSession {
+        session_id: "n-one".into(),
+        ..launch()
+    };
+    assert!(n.place("worker", &mut launch).is_err());
+    let scope = Scope::from_binding(&on("code", "n-one"));
+    let ready = Response::Call {
+        response: p::Response::Ready {
+            scope,
+            initialization: json!({}),
+            event_cursor: 0,
+        },
+    };
+    let asked = reply_to(&n, "code", ready);
+    assert!(matches!(asked, Action::Call { binding, .. } if *binding == on("code", "n-one")));
+    n.place("worker", &mut launch).unwrap();
+    assert_eq!(launch.split_binding(), Some(&on("code", "n-one")));
+    drop(n);
+    // Without its Machine the session is held, and never placed elsewhere.
+    let n = Network::heads(db, vec![to("far", 'b')], Default::default()).unwrap();
+    for m in ["worker", "far"] {
+        up(&n, m, 1);
+    }
+    assert!(n.place("worker", &mut launch).is_err());
+    assert_eq!(
+        n.state("n-one").unwrap(),
+        Some(State::Held(Reason::InvalidBinding))
+    );
+}
+
+#[test]
+fn a_head_is_never_a_place_for_files() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let good = [to("code", 'a'), to("far", 'a')];
+    let mut turned = good[1].clone();
+    (turned.worker, turned.code) = ("far".into(), "worker".into());
+    for targets in [
+        vec![],
+        vec![good[0].clone(), good[0].clone()],
+        vec![good[0].clone(), turned],
+    ] {
+        assert!(Network::heads(db.clone(), targets, Default::default()).is_err());
+    }
 }
