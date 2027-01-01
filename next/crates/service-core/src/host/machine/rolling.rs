@@ -135,10 +135,7 @@ impl Machines {
             stable &= state
                 .stable_since
                 .is_some_and(|s| s.elapsed() >= Duration::from_secs(31));
-            if !state.preparing.is_empty()
-                || state.translation.is_some()
-                || peer.link.gateway_writing()
-            {
+            if !state.preparing.is_empty() || peer.link.gateway_writing() {
                 blocked.push("machine work");
             }
             let Ok(rows) = peer.link.rolling_workers() else {

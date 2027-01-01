@@ -52,7 +52,6 @@ pub(super) fn reference() -> Result<(tempfile::TempDir, Connection)> {
     fresh.write_with(super::transfer::install)?;
     fresh.write_with(super::project::install_cleanup)?;
     fresh.write_with(crate::host::install_reader_schema)?;
-    fresh.write_with(crate::host::install_block_schema)?;
     fresh.backup(tmp.path())?;
     drop(fresh);
     let expected = Connection::open(dir.join("ledger.sqlite"))?;

@@ -745,8 +745,8 @@ async fn no_recorded_route_holds_a_name_of_the_configuration() -> Result<()> {
     cfg["settings_logout"] = json!([]);
     cfg["link"] = json!({});
     cfg["projects"] = json!([{"name":"demo","machine":"fixture","source_path":"/source"}]);
-    cfg["settings_translation"] = json!({"address":"http://127.0.0.1:9",
-        "token_file":secret("torres-token", "0123456789abcdef".repeat(4).as_bytes())?});
+    cfg["settings_translation"] = json!({"socket":root.path().join("nobody-translates.sock"),
+        "destination":"provider.invalid"});
     cfg["agent_calls"] = json!({"mode":"reviews"});
     cfg["memory_home"] = json!("fixture");
     cfg["push"] = json!({"private_key_file":secret("push-key", &[9; 32])?,

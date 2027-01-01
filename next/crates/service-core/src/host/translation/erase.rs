@@ -2,7 +2,7 @@
 //! It erases whole libraries, so each document is a library of its own. Deleting
 //! a pin or a session never waits for the translator: the commit only turns the
 //! rows here into open erases, which are repeated until they are done.
-use super::{Reading, blocking, digest};
+use super::{Reading, blocking};
 use crate::join::Joined;
 use anyhow::Result;
 use rusqlite::{OptionalExtension, Transaction};
@@ -26,12 +26,23 @@ const LONGEST: Duration = Duration::from_secs(3600);
 const DAY: Duration = Duration::from_secs(86_400);
 const WEEK_MS: u64 = 7 * 86_400_000;
 
+/// Rows of one read, well below a millisecond.
+const PAGE: i64 = 1000;
+
 /// A row without a session is an erase, open until it has the time of the first
 /// one that was done. It holds hashes only. The place
-/// is the translator's address: another one cannot erase what this one has.
+/// is the store beside this service. A copy of the ledger that was brought back
+/// names another one, so it erases nothing by itself.
 pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS reader_sent(
   id INTEGER PRIMARY KEY,person TEXT NOT NULL,library TEXT NOT NULL,place TEXT NOT NULL,
   session TEXT,pin TEXT,erased INTEGER,UNIQUE(person,library,place)) STRICT;";
+
+/// A deletion looks for its rows inside the ledger's write. Older releases look
+/// at tables only, so the way back stays open.
+pub(super) const INDEXES: [&str; 2] = [
+    "CREATE INDEX IF NOT EXISTS reader_sent_session ON reader_sent(session)",
+    "CREATE INDEX IF NOT EXISTS reader_sent_pin ON reader_sent(pin)",
+];
 
 fn has(tx: &Transaction<'_>, table: &str) -> Result<bool> {
     let sql = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)";
@@ -97,11 +108,9 @@ pub(crate) fn forget_pin(tx: &Transaction<'_>, pin: &str) -> Result<()> {
     Ok(())
 }
 
-impl Reading {
-    fn place(&self) -> String {
-        digest(&self.settings.address)
-    }
+const PLACE: &str = "here";
 
+impl Reading {
     /// The library of this document, noted before its first text leaves. None
     /// when no session has the document: nobody could ever erase it.
     pub(super) fn library(
@@ -111,7 +120,6 @@ impl Reading {
         path: &str,
     ) -> Result<Option<String>> {
         let person = &self.hidden("person", subject);
-        let place = self.place();
         let find = |tx: &Transaction<'_>| -> Result<_> {
             let Some(document) = document(tx, subject, library, path)? else {
                 return Ok(None);
@@ -120,7 +128,7 @@ impl Reading {
             let hidden = self.hidden("document", &name.to_string());
             let known: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM reader_sent WHERE person=? AND library=? AND place=?)",
-                (person, &hidden, &place),
+                (person, &hidden, PLACE),
                 |r| r.get(0),
             )?;
             Ok(Some((document, hidden, known)))
@@ -137,23 +145,38 @@ impl Reading {
             if !known {
                 tx.execute(
                     "INSERT INTO reader_sent(person,library,place,session,pin) VALUES(?,?,?,?,?)",
-                    (person, &hidden, &place, document.session, document.pin),
+                    (person, &hidden, PLACE, document.session, document.pin),
                 )?;
             }
             Ok(Some(hidden))
         })
     }
 
-    fn erases(&self) -> Result<Vec<Erase>> {
-        self.db.read_with(|tx| {
-            Ok(tx
-                .prepare(
-                    "SELECT id,person,library FROM reader_sent
-                     WHERE session IS NULL AND place=? ORDER BY id",
-                )?
-                .query_map([self.place()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<rusqlite::Result<_>>()?)
-        })
+    /// Reads at most `PAGE` rows at a time. Other work gets the ledger between.
+    pub(super) fn erases(&self) -> Result<Vec<Erase>> {
+        let (mut open, mut after) = (Vec::new(), 0);
+        loop {
+            let rows: Vec<(i64, Option<(String, String)>)> = self.db.read_with(|tx| {
+                // Every row counts, or one page could look at the whole table.
+                let sql = "SELECT id,session IS NULL AND place=?,person,library
+                     FROM reader_sent WHERE id>? ORDER BY id LIMIT ?";
+                let mut rows = tx.prepare(sql)?;
+                let rows = rows.query_map((PLACE, after, PAGE), |r| {
+                    let named = r.get(1)?;
+                    let names = || Ok::<_, rusqlite::Error>((r.get(2)?, r.get(3)?));
+                    Ok((r.get(0)?, if named { Some(names()?) } else { None }))
+                })?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })?;
+            let Some((last, _)) = rows.last() else {
+                return Ok(open);
+            };
+            after = *last;
+            let erase = |(id, names): (i64, Option<(String, String)>)| {
+                names.map(|(person, library)| (id, person, library))
+            };
+            open.extend(rows.into_iter().filter_map(erase));
+        }
     }
 
     fn erased(&self, id: i64) -> Result<()> {
