@@ -13,6 +13,8 @@ tokio::task_local! {
 pub async fn pause_wait_reply(until: tokio::time::Instant) {
     let _ = WAIT_PAUSED.try_with(|paused| paused.store(true, std::sync::atomic::Ordering::Release));
     tokio::time::sleep_until(until).await;
+    let _ =
+        WAIT_PAUSED.try_with(|paused| paused.store(false, std::sync::atomic::Ordering::Release));
 }
 
 mod view;
