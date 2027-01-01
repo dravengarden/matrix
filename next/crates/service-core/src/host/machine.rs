@@ -460,6 +460,9 @@ impl Machines {
                     r.clear_line();
                 }
             }
+            for route in &peer.routes {
+                route.announce(0);
+            }
             let id = peer
                 .link
                 .connect(
@@ -477,6 +480,7 @@ impl Machines {
                 .receive(id, &text, now() as i64)
                 .map_err(|_| anyhow::anyhow!("proof refused"))?;
             for route in &peer.routes {
+                route.announce(hello.capacity.max_sessions);
                 route.workspaces(&hello.workspaces);
                 if let Some(m) = route.memory_service().and_then(|s| s.memory.as_ref()) {
                     m.installed.store(

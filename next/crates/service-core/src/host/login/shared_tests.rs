@@ -152,6 +152,7 @@ impl World {
             a.native = Some(Arc::new(login));
             let (_, stop) = tokio::sync::watch::channel(false);
             routes.push(Route {
+                announced: Default::default(),
                 machine: a.place.machine.clone(),
                 service: Joined::new(db.clone(), Arc::default(), scope.clone()),
                 scope,
