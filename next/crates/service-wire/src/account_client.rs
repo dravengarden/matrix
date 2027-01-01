@@ -74,3 +74,14 @@ fn local_release_reports_a_definite_person_only_refusal() {
     peer.join().unwrap();
     assert_eq!(error.to_string(), "not accepted: signed-in person required");
 }
+
+#[test]
+fn a_submitted_key_is_never_printed() {
+    let key = "synthetic-key-never-a-real-one";
+    let text = json!({"tag":"submit_login_code","request_id":"first","code":key}).to_string();
+    let command: AccountCommand = serde_json::from_str(&text).unwrap();
+    for shown in [format!("{command:?}"), format!("{command:#?}")] {
+        assert!(!shown.contains(key) && shown.contains("first"), "{shown}");
+    }
+    assert!(serde_json::to_string(&command).unwrap().contains(key));
+}
