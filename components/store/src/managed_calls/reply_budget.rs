@@ -35,6 +35,12 @@ fn action_wait_ms(action: &Action) -> u64 {
     {
         let seconds = arguments["wait_seconds"].as_u64();
         match name.as_str() {
+            "calls.wait" => {
+                return arguments["timeout_ms"]
+                    .as_u64()
+                    .unwrap_or(30_000)
+                    .min(60_000);
+            }
             "commands.read" => {
                 let wait = seconds.map_or_else(
                     || arguments["wait_ms"].as_u64().unwrap_or(0),
@@ -70,6 +76,10 @@ mod tests {
     #[test]
     fn agent_read_reply_budgets_outlast_controller_waits() {
         for (name, args, controller_ms) in [
+            ("calls.wait", json!({}), 30_000),
+            ("calls.wait", json!({"timeout_ms": 350}), 350),
+            ("calls.wait", json!({"timeout_ms": 60_000}), 60_000),
+            ("calls.wait", json!({"timeout_ms": u64::MAX}), 60_000),
             ("commands.read", json!({}), 10_000),
             ("commands.read", json!({"wait_seconds": 20}), 30_000),
             ("commands.read", json!({"wait_seconds": 60}), 40_000),

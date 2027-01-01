@@ -743,6 +743,10 @@ async fn run_args(mut args: Args) -> anyhow::Result<()> {
                 code_adapter_socket.clone(),
             ],
         })?;
+    let read_stops = execution
+        .calls()
+        .map(|host| host.read_stops())
+        .unwrap_or_default();
     let deletion_service_id = args.service_id.clone();
     let controller = reconnect::run(ControllerConfig {
         memory_relay,
@@ -798,7 +802,7 @@ async fn run_args(mut args: Args) -> anyhow::Result<()> {
                 machine_id,
                 service_id: deletion_service_id,
             },
-            durable_state,
+            (durable_state, read_stops),
         ),
         controller,
         provider_usage_listener,
