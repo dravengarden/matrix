@@ -136,7 +136,7 @@ impl Broker {
         session: &StartSession,
         mut worker_exit: WorkerExit,
     ) -> Result<()> {
-        let deadline = tokio::time::Instant::now() + self.args.worker_ready_timeout;
+        let started = tokio::time::Instant::now();
         loop {
             if self.cancelled_sessions.lock().contains(&session.session_id) {
                 self.force_recycle_failed_start(&session.session_id).await;
@@ -169,7 +169,7 @@ impl Broker {
                 }
                 Some(WorkerState::Starting) | None => {}
             }
-            if tokio::time::Instant::now() >= deadline {
+            if self.pauses.limit(started.elapsed()) >= self.args.worker_ready_timeout {
                 self.force_recycle_failed_start(&session.session_id).await;
                 anyhow::bail!(
                     "worker {} did not become ready within {:?}",
