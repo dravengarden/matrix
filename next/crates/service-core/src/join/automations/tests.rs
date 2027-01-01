@@ -604,3 +604,41 @@ fn pause_invalidates_proposal_confirmation_and_approval_does_not_resume() -> Res
     assert!(after.proposed_plan.is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_run_or_a_schedule_that_cannot_be_read_holds_up_no_other_one() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    let hour = 3_600_000;
+    let mut service =
+        Joined::new(db.clone(), Arc::default(), "one".into()).with_clock(move || 49 * hour);
+    db.write_with(|tx| {
+        for id in ["bad", "good", "odd"] {
+            stage(tx, id, hour)?;
+        }
+        tx.execute("UPDATE automations SET every_ms=0,due=0 WHERE id='odd'", [])?;
+        assert!(schedule::enqueue(tx, "owner", "bad", 0, Some(1))?);
+        assert!(schedule::enqueue(tx, "owner", "good", 48 * hour, Some(2))?);
+        tx.execute(
+            "UPDATE automation_runs SET plan=CAST('x' AS BLOB) WHERE id='bad'",
+            [],
+        )?;
+        Ok(())
+    })?;
+    service.offers.automations = true;
+    service.automation_tick().await?;
+    let states = db.read_with(|tx| {
+        let mut q = tx.prepare("SELECT id,state FROM automation_runs ORDER BY id")?;
+        Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(String, String)>>>()?)
+    })?;
+    assert_eq!(states[0], ("bad".into(), "queued".into()));
+    assert!(
+        states[1].0 == "good" && states[1].1 != "queued",
+        "{states:?}"
+    );
+    let faults = service.dispatch_faults().context("not shown")?;
+    assert_eq!(faults, json!({"sessions":1,"steps":["automations"]}));
+    Ok(())
+}
