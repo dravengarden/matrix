@@ -1428,15 +1428,64 @@ pub(super) fn connect(
             }));
         }
     }
-    tokio::spawn(async move {
-        for t in tasks {
-            let _ = t.await;
-        }
+    tokio::spawn(close_last(tasks, stop, move || {
         if authority.close().is_err() {
             eprintln!("account close incomplete")
         }
-    });
+    }));
     Ok((service, machines, controls))
+}
+/// A planned stop must never count as a crash: two of those hold every start
+/// for minutes. The process waits for `held` before it exits, and a stuck task
+/// leaves the close enough of the ten seconds of `drain`.
+async fn close_last(
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+    mut held: watch::Receiver<bool>,
+    close: impl FnOnce(),
+) {
+    let all = async {
+        for t in tasks {
+            let _ = t.await;
+        }
+    };
+    tokio::pin!(all);
+    let done = tokio::select! {
+        () = &mut all => true,
+        _ = held.changed() => {
+            tokio::time::timeout(Duration::from_secs(8), all).await.is_ok()
+        }
+    };
+    if !done {
+        eprintln!("account close did not wait for every task");
+    }
+    close();
+    drop(held);
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn a_planned_stop_closes_the_accounts_before_the_exit() {
+    for stuck in [false, true] {
+        let (signal, stop) = watch::channel(false);
+        let mut own = stop.clone();
+        let task = tokio::spawn(async move {
+            let _ = own.changed().await;
+            drop(own);
+            if stuck {
+                std::future::pending::<()>().await;
+            }
+        });
+        let (closed, seen) = tokio::sync::oneshot::channel();
+        tokio::spawn(close_last(vec![task], stop, move || {
+            let _ = closed.send(());
+        }));
+        tokio::task::yield_now().await;
+        let start = tokio::time::Instant::now();
+        super::drain(signal).await;
+        assert!(start.elapsed() < Duration::from_secs(10));
+        let mut seen = seen;
+        assert!(seen.try_recv().is_ok(), "left before the close");
+    }
 }
 /// An edit of the everyday file reaches the authority without a restart.
 async fn follow_limits(
