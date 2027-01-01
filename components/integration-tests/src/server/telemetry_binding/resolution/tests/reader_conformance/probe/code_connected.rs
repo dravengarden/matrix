@@ -87,10 +87,12 @@ struct Receipt {
     not_checked: [&'static str; 7],
 }
 
+#[track_caller]
 fn check(value: bool) -> Result<(), Failure> {
     if value {
         Ok(())
     } else {
+        eprintln!("Code check failed at {}", std::panic::Location::caller());
         Err(Failure::WrongObservation)
     }
 }

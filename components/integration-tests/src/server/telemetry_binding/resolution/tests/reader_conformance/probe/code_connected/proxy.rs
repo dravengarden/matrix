@@ -199,6 +199,17 @@ impl Proxy {
                     let decision = inspect(&message, from_machine, &mut observed.lock());
                     match decision {
                         Err(error) => {
+                            eprintln!("Code relay rejection from_machine={from_machine} {error:?}");
+                            if let Message::Text(text) = &message
+                                && let Ok(frame) = serde_json::from_str::<MachineFrame>(text)
+                            {
+                                match frame {
+                                    MachineFrame::Command { command } => eprintln!("command {:?}", std::mem::discriminant(&command)),
+                                    MachineFrame::Event { event } => eprintln!("event {:?}", std::mem::discriminant(&event)),
+                                    MachineFrame::Runtime { frame } => eprintln!("runtime {:?}", std::mem::discriminant(&frame)),
+                                    _ => eprintln!("handshake"),
+                                }
+                            }
                             observed.lock().failure = Some(error);
                             break;
                         }
