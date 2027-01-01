@@ -130,6 +130,26 @@ pub async fn release_restored(cfg: &Config) -> Result<String> {
     newest(&db)
 }
 
+/// Takes over what the old Matrix knew of agents, folders and the usage bar. The
+/// service is stopped for it, because only one process may write the ledger.
+pub fn carry(cfg: &Config, step: &str, plan: &Path) -> Result<Vec<String>> {
+    use crate::join::profiles::carry::{Step, run};
+    let step = match step {
+        "check" => Step::Check,
+        "apply" => Step::Apply,
+        "back" => Step::Back,
+        _ => anyhow::bail!("expected check, apply or back"),
+    };
+    let plan = serde_json::from_slice(&fs::read(plan)?).context("invalid plan")?;
+    let db = Journal::open(&cfg.ledger, &cfg.witness)?;
+    ensure!(!db.needs_review(), "the ledger is blocked");
+    if step == Step::Check {
+        db.read_with(|tx| run(tx, &cfg.signin.owner, &plan, step))
+    } else {
+        db.write_with(|tx| run(tx, &cfg.signin.owner, &plan, step))
+    }
+}
+
 fn newest(db: &Journal) -> Result<String> {
     let known = db.read_with(|tx| {
         Ok(tx.query_row(
