@@ -99,28 +99,3 @@ model ReaderDocument {
   mode: Id;
   focus: ReaderFocus;
 }
-
-alias Source = NonBlankText<65536>;
-alias SourceBlocks = List<BlockInput, 512>;
-alias BlockSessions = List<Id, 16>;
-model BlockInput { id: Id; block_hash: Id; en_markdown: Source; sessions?: BlockSessions; }
-model Documents { retry?: Id; target_lang: Id; blocks: SourceBlocks; }
-model BlockReader { enabled: Flag; default_mode: Id; target_lang: Id; reasoning_effort: Id; model_name: Id; }
-model BlockReaderWrite { dataset: Id; operation: Id; expected_revision: Count; values: BlockReader; }
-model BlockReaderView {
-    account_id: Id;
-    account_label: Description;
-    account_available: Flag;
-    dataset: Id;
-    revision: Count;
-    values: BlockReader;
-    route_hash: Id;
-    daily_tokens_used: Count;
-    daily_token_budget: Count;
-    total_rows: Count;
-    total_bytes: Count;
-    deleted_rows?: Count;
-}
-model BlockResult { id: Id; block_hash: Id; status: Id; translated_md?: Source; unverified_reason?: Description; failure_code?: Id; }
-alias BlockResults = List<BlockResult, 512>;
-model DocumentReply { provider_model: Description; degraded_reason?: Id; degraded_message?: Description; results: BlockResults; }

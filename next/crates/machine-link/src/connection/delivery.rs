@@ -540,51 +540,6 @@ impl<L: Ledger> Link<L> {
         })
     }
 
-    /// A translation must not sit on a control queue past its approval.
-    /// Once a write is attempted, a transport error is not proof of non-start.
-    pub fn translate_blocks(
-        &self,
-        conn: Connection,
-        id: String,
-        request: machine_wire::translation::PortableTranslationRequest,
-        gate: impl FnOnce(&mut dyn FnMut() -> Result<bool, Error>) -> Option<Result<bool, Error>>,
-    ) -> Result<(), Error> {
-        if !request.valid()
-            || request.plugin_id != "codex"
-            || request.account_id.is_default()
-            || request.auth_generation == 0
-        {
-            return Err(Error::Protocol);
-        }
-        let account = request.account_id.clone();
-        let command = machine_wire::MachineCommand::TranslatePortableBlocks {
-            request_id: id,
-            request: Box::new(request),
-        };
-        let text = wire::encode(&machine_wire::MachineFrame::Command { command })?;
-        self.with(|i| {
-            if i.connection != conn || i.phase != Phase::Online {
-                return Err(Error::Stale);
-            }
-            if !i.ledger.one_sign_in("codex", &account) {
-                return Err(Error::Conflict);
-            }
-            if i.pending.is_some() {
-                return Err(Error::Busy);
-            }
-            let socket = i.socket.as_mut().ok_or(Error::Stale)?;
-            match gate(&mut || socket.attempt(&text)) {
-                None => Err(Error::Conflict),
-                Some(Ok(true)) => Ok(()),
-                Some(Ok(false)) => Err(Error::Busy),
-                Some(Err(_)) => {
-                    let _ = i.close();
-                    Err(Error::Closed)
-                }
-            }
-        })
-    }
-
     /// The question for the limits of a Google account: one attempt, never
     /// queued. `gate` is the last look, it runs when everything else is right.
     /// It calls `send` at most once and returns its result, or none to refuse.
