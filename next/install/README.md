@@ -298,7 +298,17 @@ this service**. Erases need `settings_translation`, so finish them before you
 remove it (`SELECT count(*) FROM reader_sent WHERE session IS NULL AND erased
 IS NULL`).
 
-To switch it off, remove the setting and restart. Open erases then wait. A
+Switch it on with the release tool, never by hand with `setting.sh`. The tool
+notes the setting, so `service.py back` takes it out again. Service 40 and older
+know another form of it and refuse this one, and the way back with it:
+
+```sh
+next/release/service.py on \
+  'settings_translation={"socket":"/run/matrix-next-translator.sock","destination":"api.openai.com"}'
+```
+
+To switch it off, use `service.py off settings_translation`. Open erases then
+wait. A
 release from before `reader_sent` refuses a ledger with notes in it, also with
 those of finished erases, which stay for a week.
 
