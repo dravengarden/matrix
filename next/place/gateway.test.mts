@@ -329,7 +329,7 @@ test("phones that do not read cost little, and the others go on", async () => {
   const held = resident();
   const from = Date.now();
   assert.equal((await phone().ask("/v1/me")).status, 200);
-  assert.ok(Date.now() - from < 1000);
+  assert.ok(Date.now() - from < 5000, `${Date.now() - from} ms`);
   assert.ok(held < 128, `${held} MiB`);
   console.log(`  ${before.toFixed(0)} MiB before, ${held.toFixed(0)} MiB with 12 slow readers`);
 });

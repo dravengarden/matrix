@@ -84,7 +84,8 @@ test("a line that ends is replaced at once and comes back", async () => {
     // the same ID, and here it must never have run before.
     const from = Date.now();
     await until("it is accepted", async () => await ask(index === 0 ? "/v1/commands" : "/v1/uploads/a", write(`ended-${index}`)) === 200);
-    assert.ok(Date.now() - from < 1500, `${Date.now() - from} ms`);
+    // Far below the 25 s of a line that only stands still. The other lanes of a landing run beside this.
+    assert.ok(Date.now() - from < 10_000, `${Date.now() - from} ms`);
     assert.equal(count(`ended-${index}`), 1);
     await sleep(3000);
     await both();

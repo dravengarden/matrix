@@ -104,7 +104,7 @@ class Watched {
     let chain = 0;
     let end = -Infinity;
     for (const row of rows) if (row.from >= end && row.to <= to + 50) { chain++; end = row.to; }
-    return { requests: rows.length, place: rows.filter((row) => row.place).length, chain, paths: rows.sort((a, b) => a.from - b.from).map((row) => `${row.from - from}-${row.to === Infinity ? "" : row.to - from} ${row.path}`) };
+    return { requests: rows.length, place: rows.filter((row) => row.place).length, chain, paths: rows.sort((a, b) => a.from - b.from).map((row) => `${row.from - from}-${row.to === Infinity ? "" : row.to - from} ${row.place ? "place " : ""}${row.path}`) };
   }
 }
 
@@ -149,7 +149,8 @@ async function start(kind: Kind, dir: string): Promise<{ context: BrowserContext
   const context = await engine.launchPersistentContext(dir, {
     args: kind === "webkit" ? [] : ["--no-sandbox", `--ignore-certificate-errors-spki-list=${SPKI}`],
     ...(kind === "webkit" ? { ignoreHTTPSErrors: true } : {}),
-    bypassCSP: true, isMobile: phone, hasTouch: phone,
+    // KEEP_POLICY=1 measures with the page's own policy, as a person has it.
+    bypassCSP: process.env["KEEP_POLICY"] === undefined, isMobile: phone, hasTouch: phone,
     viewport: phone ? { width: 390, height: 844 } : { width: 1400, height: 920 },
   });
   context.setDefaultTimeout(45_000);
