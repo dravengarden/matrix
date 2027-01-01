@@ -615,7 +615,8 @@ export function callAnchorsOf(
     if (item.kind === "call") {
       anchors.set(item.callId, {
         key: item.key,
-        seq: Number(item.key),
+        // A row placed behind its tool card has that card's position and a half.
+        seq: Math.floor(Number(item.key)),
         requestId: item.requestId,
         operation: item.origin.kind === "mcp" ? item.origin.operation : null,
       });

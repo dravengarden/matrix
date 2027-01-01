@@ -182,8 +182,24 @@ export function toolContent(update: Record<string, unknown>): unknown {
   return content;
 }
 
-export function resultStatus(status: string, content: unknown): string {
-  return status === "completed" && hasToolError(content) ? "failed" : status;
+type ToolIdentity = Pick<import("./presentation").McpIdentity, "server" | "tool">;
+
+/** Only a complete Matrix error reply can turn a failure into a wait. */
+export function resultNotReady(content: unknown, mcp: ToolIdentity | null): boolean {
+  if (!mcp || !["matrix", "cowboy"].includes(mcp.server) ||
+    !/^(matrix|cowboy)_(read|execute|receipt|status)$/u.test(mcp.tool)) return false;
+  const blocks = toolResult(content).blocks;
+  const block = blocks[0];
+  if (blocks.length !== 1 || !block) return false;
+  const value = record(block.kind === "data" ? block.value :
+    block.kind === "text" && block.text.length <= 2048 ? parsedData(block.text) : undefined);
+  return value?.state === "error" && record(value.error)?.code === "not_ready";
+}
+
+export function resultStatus(status: string, content: unknown, identity?: () => ToolIdentity | null): string {
+  if (status === "failed" || (status === "completed" && hasToolError(content)))
+    return resultNotReady(content, identity?.() ?? null) ? "completed" : "failed";
+  return status;
 }
 
 function hasToolError(content: unknown, depth = 0): boolean {

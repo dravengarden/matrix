@@ -2,7 +2,7 @@
 // tool payload. The expanded inspector retains the original, unabridged data.
 import type { RenderItem } from "../deriveChunks";
 import { mcpHeading, mcpIdentity, mcpPresentationIdentity, type McpIdentity } from "./presentation";
-import { record } from "./result";
+import { record, resultNotReady } from "./result";
 import { extractRawShellCommand } from "./shellPreview";
 import { unifiedDiff } from "./diff";
 import {
@@ -369,7 +369,7 @@ export function summarizeToolRow(item: Tool) {
     mcp,
     input,
     shell,
-    result: evidenceSummary(evidence, mcp ? "mcp" : item.toolKind),
+    result: resultNotReady(item.content, mcp) ? "not finished yet" : evidenceSummary(evidence, mcp ? "mcp" : item.toolKind),
     error: item.status === "failed" ? errorLine(evidence) : "",
   };
 }
