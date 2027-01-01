@@ -1391,25 +1391,75 @@ async fn picker_confirms_the_sign_in_after_an_intervening_refresh() -> Result<()
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_recovers_plain_auth_failure() -> Result<()> {
-    recover_auth(false, false).await
+    recover_auth(false, false, Cut::None).await
 }
 
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_recovers_structured_auth_failure() -> Result<()> {
-    recover_auth(true, false).await
+    recover_auth(true, false, Cut::None).await
 }
 
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_clears_only_the_old_warning_before_the_next_message() -> Result<()> {
-    recover_auth(true, true).await
+    recover_auth(true, true, Cut::None).await
 }
 
-async fn recover_auth(structured: bool, later: bool) -> Result<()> {
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    None,
+    Held,
+    BeforeReplay,
+    Confirmed,
+    Missing,
+    Uncommitted,
+    Wrong,
+    Same,
+    Unclear,
+    Released,
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn newer_credential_after_restart_with_stored_refusal() -> Result<()> {
+    recover_auth(true, false, Cut::Held).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn newer_credential_restart_before_refusal_replay() -> Result<()> {
+    recover_auth(true, false, Cut::BeforeReplay).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn newer_credential_restart_after_confirmation() -> Result<()> {
+    recover_auth(false, true, Cut::Confirmed).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn newer_credential_restart_after_release_before_exit_report() -> Result<()> {
+    recover_auth(true, false, Cut::Released).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn newer_credential_requires_proof_for_this_account_and_attempt() -> Result<()> {
+    for cut in [
+        Cut::Missing,
+        Cut::Uncommitted,
+        Cut::Wrong,
+        Cut::Same,
+        Cut::Unclear,
+    ] {
+        recover_auth(true, false, cut).await?;
+    }
+    Ok(())
+}
+
+async fn recover_auth(structured: bool, later: bool, cut: Cut) -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = config(root.path())?;
-    let host = Process::start(&path).await?;
+    let mut host = Process::start(&path).await?;
     let (key, enc) = enroll(&host, root.path()).await?;
     let mut near = online(&host, &key, &enc).await?;
     let mut far = second_line(&host, root.path()).await?;
@@ -1440,6 +1490,19 @@ async fn recover_auth(structured: bool, later: bool) -> Result<()> {
     if structured && !later {
         soon(&host, &two).await?;
     }
+    if cut == Cut::BeforeReplay {
+        assert!(waits::frames(&mut near, 350).await?.is_empty());
+        host.child.kill().await?;
+        host = Process::start(&path).await?;
+        let mut running = old.clone();
+        running["state"] = json!("busy");
+        running["current_turn_id"] = id.clone();
+        running["last_runtime_seq"] = json!(3);
+        near = workers::inventory(&host, &key, &enc, running).await?;
+        installed(&mut near).await?;
+        far = second_again(&host, root.path()).await?;
+        installed(&mut far).await?;
+    }
     let why = if structured {
         r#"Internal error: {"codexErrorInfo":"unauthorized"}"#
     } else {
@@ -1457,7 +1520,7 @@ async fn recover_auth(structured: bool, later: bool) -> Result<()> {
         json!({"event":"status","state":"crashed","detail":why}),
     )
     .await?;
-    if !structured {
+    if !structured && !later {
         soon(&host, &two).await?;
     }
     // Same credential: no release even after another input.
@@ -1476,11 +1539,51 @@ async fn recover_auth(structured: bool, later: bool) -> Result<()> {
     draining["drain_requested"] = json!(true);
     draining["exit_detail"] = json!(why);
     send(&mut near, json!({"type":"snapshot","worker":draining})).await?;
+    let negative = matches!(
+        cut,
+        Cut::Missing | Cut::Uncommitted | Cut::Wrong | Cut::Same | Cut::Unclear
+    );
+    if cut == Cut::Held || negative {
+        asked(&mut near, "apply_provider_auth").await?;
+        host.child.kill().await?;
+        if negative {
+            let db = rusqlite::Connection::open(&host.ledger)?;
+            let sql = match cut {
+                Cut::Missing => "DELETE FROM service_reviews",
+                Cut::Uncommitted => {
+                    "UPDATE service_reviews SET input_id=replace(input_id,'codex-held:','codex-sent:')"
+                }
+                Cut::Wrong => r#"UPDATE service_reviews SET input_id='codex-held:["default",2]'"#,
+                Cut::Same => "UPDATE service_reviews SET input_id=replace(input_id,',2]',',3]')",
+                Cut::Unclear => "UPDATE service_reviews SET input_id='codex-held:unknown'",
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                db.execute(&format!("{sql} WHERE input_id GLOB 'codex-held:*'"), [])?,
+                1
+            );
+        }
+        host = Process::start(&path).await?;
+        near = workers::inventory(&host, &key, &enc, draining.clone()).await?;
+        installed(&mut near).await?;
+    }
     assert_eq!(applied(&mut near).await?, 3);
+    if negative {
+        assert!(waits::frames(&mut near, 1400).await?.is_empty());
+        let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
+        assert_eq!(page["items"][1]["state"]["tag"], "held");
+        return host.stop().await;
+    }
     if later {
         // A confirmed credential clears the old 401. It cannot by itself
         // start a turn, and the next message needs no manual dismissal.
         assert!(waits::frames(&mut near, 350).await?.is_empty());
+        if cut == Cut::Confirmed {
+            host.child.kill().await?;
+            host = Process::start(&path).await?;
+            near = workers::inventory(&host, &key, &enc, draining).await?;
+            installed(&mut near).await?;
+        }
         soon(&host, &two).await?;
     }
     let drain = workers::next(&mut near, "drain_crashed_worker").await?;
@@ -1489,14 +1592,41 @@ async fn recover_auth(structured: bool, later: bool) -> Result<()> {
     gone["last_runtime_seq"] = json!(5);
     gone["state"] = json!("exited");
     gone["exit_detail"] = json!("hibernated");
-    send(&mut near, json!({"type":"snapshot","worker":gone})).await?;
+    if cut == Cut::Released {
+        host.child.kill().await?;
+        host = Process::start(&path).await?;
+        near = workers::inventory(&host, &key, &enc, gone).await?;
+        installed(&mut near).await?;
+    } else {
+        send(&mut near, json!({"type":"snapshot","worker":gone})).await?;
+    }
     let next = workers::next(&mut near, "ensure_session").await?;
     assert_eq!(next["session"]["agent_session_id"], "thread");
     let prompt = workers::ready(&mut near, &next, "fresh").await?;
     assert_eq!(prompt["content"][0]["text"], "two");
     assert!(waits::frames(&mut near, 350).await?.is_empty());
-    // A second failure must leave queued work held, even if this worker
-    // refreshed in the meantime. Only a new person submission can proceed.
+    if cut == Cut::Released {
+        // The release limit must survive the crash between drain and exit.
+        far = second_again(&host, root.path()).await?;
+        installed(&mut far).await?;
+    } else if cut != Cut::None {
+        return host.stop().await;
+    }
+    second_failure(host, near, far, next, prompt, structured, later).await
+}
+
+// A second failure must leave queued work held, even if this worker
+// refreshed in the meantime. Only a new person submission can proceed.
+async fn second_failure(
+    host: Process,
+    mut near: Socket,
+    mut far: Socket,
+    next: Value,
+    prompt: Value,
+    structured: bool,
+    later: bool,
+) -> Result<()> {
+    let (version, digest) = release();
     let send_fresh = |seq: u64, body: Value| json!({"type":"worker_event","session_id":"n-a","worker_epoch":"fresh","runtime_seq":seq,"event":body});
     let id = &prompt["command_id"];
     send(

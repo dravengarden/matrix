@@ -405,3 +405,33 @@ fn unbound_waits_without_writes_and_only_success_restores_release() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn refusal_evidence_rolls_back_with_the_turn() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE service_reviews(session TEXT,operation TEXT,input_id TEXT,principal BLOB);
+        INSERT INTO service_reviews VALUES('n-test','codex-proof/a','codex-sent:[\"default\",2]',NULL);")?;
+    let raw = json!({"type":"runtime","frame":{"type":"worker_event","session_id":"n-test","worker_epoch":"worker-1","runtime_seq":3,"event":{"event":"turn_ended","turn_id":"a","stop_reason":"error: Authentication required"}}});
+    let pos = events::Position {
+        input_id: "end".into(),
+        worker: "worker-1".into(),
+        event: transcript::Stream::new("n-test", "worker-1")?.decode(raw.to_string())?,
+        payload: json!({"tag":"finished"}),
+        sequence: 3,
+        ended: Some("a".into()),
+    };
+    for commit in [false, true] {
+        let tx = db.transaction()?;
+        completed(&tx, "n-test", &pos)?;
+        if commit {
+            tx.commit()?;
+        } else {
+            tx.rollback()?;
+        }
+        let input: String =
+            db.query_row("SELECT input_id FROM service_reviews", [], |r| r.get(0))?;
+        let phase = if commit { "held" } else { "sent" };
+        assert_eq!(input, format!("codex-{phase}:[\"default\",2]"));
+    }
+    Ok(())
+}
