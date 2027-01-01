@@ -604,6 +604,11 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
         _ => return,
     };
     for row in rows {
+        if !reads("sidebar") {
+            row.split_place = None;
+            row.background = None;
+            row.watching = None;
+        }
         if row.call.is_none() && !reads("planner") {
             row.parent = None;
         }

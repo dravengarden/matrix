@@ -746,6 +746,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         Ok(())
     }
     fn line_closed(&self) -> Result<(), Error> {
+        // Each route owns its runtime. Placed closes only this line's routes.
+        let reports = std::mem::take(&mut self.service.runtime.lock().unwrap().background);
+        for id in reports.into_keys() {
+            self.service.changed(&id);
+        }
         if self.service.db.needs_review() {
             return Ok(());
         }
@@ -754,6 +759,21 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .write_with(|tx| super::side::offline(tx, Some(&self.service.scope), None))
             .map_err(storage)?;
         self.service.steer_offline().map_err(storage)
+    }
+    fn background(&self, binding: &Session, worker: &str, count: Option<u32>) {
+        let id = &binding.launch.session_id;
+        let mut rt = self.service.runtime.lock().unwrap();
+        let next = count.filter(|&n| n > 0).map(|n| (worker.to_owned(), n));
+        if rt.background.get(id) == next.as_ref() {
+            return;
+        }
+        if let Some(value) = next {
+            rt.background.insert(id.clone(), value);
+        } else {
+            rt.background.remove(id);
+        }
+        drop(rt);
+        self.service.changed(id);
     }
     fn worker_activity(&self, v: &View, working: bool) -> Result<(), Error> {
         let s = &v.binding.launch.session_id;
@@ -827,7 +847,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         self.service
             .db
             .write_with(|tx| super::answers::inventory(tx, &self.service.scope, w))
-            .map_err(storage)
+            .map_err(storage)?;
+        if !w.pending_permissions.is_empty() {
+            self.service.notify_watchers(&w.session_id);
+        }
+        Ok(())
     }
     fn authority(&self) -> Arc<ac::Authority<Journal, R::Time>> {
         self.authority.clone()

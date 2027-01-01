@@ -143,6 +143,11 @@ impl Ledger for Placed {
         }
         Ok(())
     }
+    fn background(&self, binding: &Session, worker: &str, count: Option<u32>) {
+        if let Some(route) = self.routes.get(&binding.account) {
+            route.journal().background(binding, worker, count);
+        }
+    }
     fn worker_activity(&self, v: &View, working: bool) -> Result<(), Error> {
         self.target(&v.binding)?.worker_activity(v, working)
     }

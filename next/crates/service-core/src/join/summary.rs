@@ -105,6 +105,68 @@ fn latest_after(
 }
 
 impl Joined {
+    // Same presentation rule as session-rules/attention. Look up only the
+    // numbered event of an open decision. This never changes its reply path.
+    fn sidebar_question(&self, session: &str, decision: &Value) -> Result<bool> {
+        let Some(number) = decision["question"]["source"]["sequence"].as_u64() else {
+            return Ok(false);
+        };
+        self.db.read_with(|tx| {
+            let frame: Option<String> = tx.query_row(
+                "SELECT e.frame FROM transcript_numbers n JOIN transcript_events e USING(session,epoch,seq)
+                 WHERE n.session=? AND n.number=?", (session,number), |r|r.get(0)
+            ).optional()?;
+            let Some(event) = frame.and_then(|s|serde_json::from_str::<Value>(&s).ok()) else {
+                return Ok(false);
+            };
+            let tool = &event["frame"]["event"]["tool_call"];
+            let raw = &tool["rawInput"];
+            Ok(tool.pointer("/_cowboy/elicitation").is_some() ||
+                (raw["question"].is_string() && raw["options"].is_array()))
+        })
+    }
+
+    // A watch is a notice requested by the sender, not a child relationship.
+    // Count each open watch, but each watched session's inputs only once.
+    fn sidebar_watches(&self, sender: &str, reg: &Registration) -> Result<Option<Watching>> {
+        let watched = self.db.read_with(|tx| {
+            let mut q = tx.prepare_cached("SELECT child,count(*),min(created_ms) FROM agent_watches INDEXED BY agent_watch_caller WHERE caller=? AND state='open' GROUP BY child")?;
+            let mut rows = q.query([sender])?;
+            let mut watched = Vec::new();
+            while let Some(r) = rows.next()? {
+                let child: String = r.get(0)?;
+                if manage::trashed(tx,&child)?.is_some() || !Self::registration_in(tx,&child)?.is_some_and(|target| target.owner == reg.owner) {continue;}
+                let active: Option<String> = tx.query_row("SELECT active FROM service_cursor WHERE session=?", [&child], |r| r.get(0)).optional()?.flatten();
+                watched.push((child,r.get::<_,u64>(1)?,r.get::<_,u64>(2)?,active));
+            }
+            Ok(watched)
+        })?;
+        let mut count = 0;
+        let mut oldest = u64::MAX;
+        let mut inputs = 0;
+        for (child, n, since, active) in watched {
+            count += n;
+            oldest = oldest.min(since);
+            if let Some(id) = active
+                && let Some(state) = self
+                    .db
+                    .read(&key(&child), None)?
+                    .and_then(|t| serde_json::from_str::<Value>(&t.proposal.state).ok())
+            {
+                for decision in state["decisions"].as_array().into_iter().flatten() {
+                    if self.open_question(&child, &id, decision)? {
+                        inputs += 1;
+                    }
+                }
+            }
+        }
+        Ok((count > 0).then_some(Watching {
+            count,
+            oldest,
+            inputs: (inputs > 0).then_some(inputs),
+        }))
+    }
+
     pub(super) fn describe(
         &self,
         row: &mut Summary,
@@ -113,6 +175,22 @@ impl Joined {
     ) -> Result<()> {
         self.db.read_with(|tx| {
             calls::describe(tx, row)?;
+            if self.execution.is_some()
+                && let Some(view) = machine::view(tx,&row.session)?
+                && view.binding.account == self.scope
+                && let Some(binding) = view.binding.launch.split_binding()
+            {
+                row.split_place = Some(SplitPlace {
+                    runtime: binding.runtime.machine_id.clone(),
+                    files: binding.environment.machine_id.clone(),
+                });
+            }
+            let work = self.runtime.lock().unwrap().background.get(&row.session).cloned();
+            if let Some((worker, count)) = work
+                && tx.query_row("SELECT EXISTS(SELECT 1 FROM service_runs WHERE session=? AND worker=? AND exited=0)", (&row.session, worker), |r| r.get::<_,bool>(0))?
+            {
+                row.background = Some(count.into());
+            }
             if let Some(task) = &reg.delegation
                 && row.call.is_none()
                 && Self::registration_in(tx, &task.planner)?.is_some_and(|p| p.owner == reg.owner)
@@ -170,6 +248,7 @@ impl Joined {
             self.describe_commands(tx, row, reg)?;
             self.describe_mode(tx, row, reg)
         })?;
+        row.watching = self.sidebar_watches(&row.session, reg)?;
         let session = &row.session;
         let active = self.db.read_with(|tx| {
             let activity = tx.query_row(
@@ -286,12 +365,14 @@ impl Joined {
         } else {
             Activity::Idle
         };
-        // The service currently has permission requests only. Separate user
-        // questions are not a supported input.
         if let Some(id) = active {
             for decision in state["decisions"].as_array().into_iter().flatten() {
                 if self.open_question(session, &id, decision)? {
-                    row.approvals += 1;
+                    if self.sidebar_question(session, decision)? {
+                        row.questions += 1;
+                    } else {
+                        row.approvals += 1;
+                    }
                 }
             }
         }
