@@ -274,9 +274,16 @@ async fn a_session_is_cleared_repeated_and_narrowed() -> Result<()> {
     r.says(TARGET, "done").await?;
     r.finish(TARGET, "EndTurn").await?;
     r.pump(1000).await?;
-    let none = r
-        .bad("none", on("sessions.retry", TARGET, json!({})))
-        .await?;
+    // Until the end of the turn is settled it may still be of unknown outcome.
+    let mut none = Value::Null;
+    for n in 0..20 {
+        let retry = on("sessions.retry", TARGET, json!({}));
+        none = r.bad(&format!("none{n}"), retry).await?;
+        if none.to_string().contains("no failed prompt") {
+            break;
+        }
+        r.pump(500).await?;
+    }
     ensure!(none.to_string().contains("no failed prompt"), "{none}");
     let wide = json!({"body":{"calls":{"max_per_turn":1000}}});
     let wide = r
