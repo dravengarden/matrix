@@ -51,10 +51,10 @@ async fn old_client_leaves_after_fifteen_seconds() {
     host.install_on(&parent(), &tx).unwrap();
     let path = host.context_path("n-parent").unwrap();
     let client = tokio::spawn(async move {
-        tokio::time::timeout(Duration::from_secs(15),request(&path,json!({"kind":"agent_invoke","action":"calls.wait","arguments":{"timeout_ms":60000}}))).await
+        tokio::time::timeout(Duration::from_secs(15),request(&path,json!({"kind":"agent_invoke","action":"calls.wait","operation":"oldwait","arguments":{"timeout_ms":60000}}))).await
     });
     assert!(matches!(
-        rx.recv().await,
+        tokio::time::timeout(Duration::from_secs(2),rx.recv()).await.unwrap(),
         Some(MachineEvent::ManagedCall { .. })
     ));
     drop(line);
