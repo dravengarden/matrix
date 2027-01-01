@@ -38,12 +38,7 @@ async fn a_waiting_message_is_taken_back_or_kept_as_a_draft() -> Result<()> {
     let mut waits = Vec::new();
     for text in ["one", "two", "three"] {
         let sent = r.apply(text, submit(TARGET, text, json!({}))).await?;
-        waits.push(
-            sent["value"]["prompt"]
-                .as_str()
-                .context("no id")?
-                .to_owned(),
-        );
+        waits.push(sent["value"]["prompt"].clone());
     }
     let drop = on("queue.remove", TARGET, json!({"id":waits[0]}));
     let gone = r.apply("drop", drop.clone()).await?;
@@ -68,6 +63,25 @@ async fn a_waiting_message_is_taken_back_or_kept_as_a_draft() -> Result<()> {
     ensure!(r.drafts(TARGET).await? == 1);
     let acts = r.acts(TARGET)?;
     ensure!(acts == ["withdraw", "withdraw"], "{acts:?}");
+    // The history names who did it.
+    let mine = json!({"tag":"prompt","session":TARGET,"operation":"mine","text":"mine"});
+    r.person(mine).await?;
+    r.person(json!({"tag":"withdraw","session":TARGET,"operation":"back","prompt":"mine"}))
+        .await?;
+    let items = r.hist(TARGET).await?["items"].clone();
+    let why = |id: &Value| {
+        let mut items = items.as_array().into_iter().flatten();
+        items
+            .find(|i| i["prompt"] == *id)
+            .map(|i| i["state"]["reason"].clone())
+    };
+    assert_eq!(
+        why(&waits[0]),
+        Some(json!("Removed from the queue by an agent."))
+    );
+    assert_eq!(why(&waits[1]), Some(json!("Moved to drafts by an agent.")));
+    let mine = why(&json!("mine"));
+    assert_eq!(mine, Some(json!("Removed from the queue by a person.")));
     // The receipt of a message, by the session that it went to.
     let read = json!({"session_id":TARGET,"operation":"three"});
     let read = r.lookup("queue.delivery_receipt", read).await?;
@@ -101,7 +115,7 @@ async fn a_session_pauses_a_queue_and_only_a_person_resumes_it() -> Result<()> {
     let go = r.apply("go", go).await?;
     assert_eq!(go["value"]["status"], "rejected", "{go}");
     let said = go["value"]["error"].as_str().context("no reason")?;
-    ensure!(said.contains("A person must look at it"), "{said}");
+    ensure!(said.contains("only a person resumes a queue"), "{said}");
     let bad = on("sessions.pause", TARGET, json!({"paused":"yes"}));
     let bad = r.apply("bad", bad).await?;
     assert_eq!(bad["value"]["status"], "rejected", "{bad}");
@@ -136,6 +150,19 @@ async fn a_session_gets_a_new_worker_a_title_and_its_model() -> Result<()> {
         }
     })
     .await?;
+    let help = r
+        .ask(
+            "n-a",
+            "",
+            "control.describe",
+            json!({"name":"sessions.reload"}),
+        )
+        .await?
+        .to_string();
+    ensure!(
+        help.contains("While a newer provider release is installed"),
+        "{help}"
+    );
     let fresh = on("sessions.reload", TARGET, json!({}));
     let busy = r.apply("busy", fresh.clone()).await?;
     assert_eq!(busy["value"]["http_status"], 409, "{busy}");
@@ -164,6 +191,13 @@ async fn a_session_gets_a_new_worker_a_title_and_its_model() -> Result<()> {
     let empty = on("sessions.rename", TARGET, json!({"title":" "}));
     let empty = r.apply("empty", empty).await?;
     assert_eq!(empty["value"]["status"], "rejected", "{empty}");
+    let broken = on("sessions.rename", TARGET, json!({"title":"two\nlines"}));
+    let broken = r.apply("broken", broken).await?;
+    let said = broken["value"]["error"].as_str().unwrap_or_default();
+    ensure!(
+        said.starts_with("invalid_argument") && said.contains("line break"),
+        "{broken}"
+    );
 
     let effort = |value: &str| {
         let more = json!({"config_id":"reasoning_effort","value":value});
@@ -173,6 +207,17 @@ async fn a_session_gets_a_new_worker_a_title_and_its_model() -> Result<()> {
     assert_eq!(set["value"]["status"], "accepted", "{set}");
     // What costs more than high is for a person, as for a new session.
     let most = r.apply("most", effort("max")).await?;
+    assert_eq!(
+        most["error"]["code"], "astra_max_approval_required",
+        "{most}"
+    );
+    // The size of the context in the name of the model changes nothing.
+    let wide = json!({"config_id":"model","value":"gpt-6.3-astra[1m]"});
+    let wide = r
+        .apply("wide", on("sessions.configure", TARGET, wide))
+        .await?;
+    assert_eq!(wide["value"]["status"], "accepted", "{wide}");
+    let most = r.apply("most-wide", effort("xhigh")).await?;
     assert_eq!(
         most["error"]["code"], "astra_max_approval_required",
         "{most}"
@@ -189,7 +234,7 @@ async fn a_session_gets_a_new_worker_a_title_and_its_model() -> Result<()> {
     assert_eq!(mode["value"]["status"], "rejected", "{mode}");
     let acts = r.acts(TARGET)?;
     ensure!(
-        acts == ["hibernate", "rename", "resume", "set_option"],
+        acts == ["hibernate", "rename", "resume", "set_option", "set_option"],
         "{acts:?}"
     );
     r.host.stop().await

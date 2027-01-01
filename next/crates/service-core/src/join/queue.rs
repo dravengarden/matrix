@@ -81,6 +81,19 @@ pub(super) fn save(
     Ok(())
 }
 
+/// Whether another session took this prompt out of the queue.
+pub(super) fn by_agent(tx: &Transaction<'_>, session: &str, id: &str) -> Result<bool> {
+    let by: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT o.principal FROM service_dropped d JOIN service_ops o
+             ON o.session=d.session AND o.id=d.decision WHERE d.session=? AND d.id=?",
+            (session, id),
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(by.is_some_and(|by| matches!(apart::read_principal(&by), Ok(Principal::Agent(_)))))
+}
+
 impl Joined {
     /// The prompt as it would be sent now.
     pub(super) fn prompt_body(

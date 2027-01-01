@@ -258,6 +258,24 @@ impl<L: Ledger> Link<L> {
     }
 }
 
+/// The one session that this frame is about.
+fn about(frame: &Frame) -> Option<&str> {
+    match frame {
+        Frame::Snapshot { worker } => Some(&worker.session_id),
+        Frame::CrashedWorkerDrained { session_id, .. }
+        | Frame::CommandAck { session_id, .. }
+        | Frame::WorkerEvent { session_id, .. } => Some(session_id),
+        _ => None,
+    }
+}
+
+fn session_of(frame: &MachineFrame) -> Option<&str> {
+    match frame {
+        MachineFrame::Runtime { frame } => about(frame),
+        _ => None,
+    }
+}
+
 impl<L: Ledger> Inner<L> {
     fn recover(&self) -> Result<(), Error> {
         let accounts = self.ledger.accounts(&self.machine)?;
@@ -405,7 +423,12 @@ impl<L: Ledger> Inner<L> {
         self.invalidate(id);
         self.workers.remove(id);
         self.calls.remove(id);
-        if let Some(old) = self.ledger.view(id)?
+        let old = match self.ledger.view(id) {
+            // Its own record cannot be read, so there is none to mark.
+            Err(Error::Conflict) => return Ok(()),
+            old => old?,
+        };
+        if let Some(old) = old
             && !old.worker_fault
         {
             let mut held = old.clone();
@@ -692,7 +715,14 @@ impl<L: Ledger> Inner<L> {
         // Even a sealed epoch can report a refusal. Fence the account before
         // consuming the event as late evidence or advancing its stream.
         if let Ok(ref decoded) = frame {
-            for (account, signal) in self.ledger.refusals(&self.machine, decoded)? {
+            let refusals = match (
+                self.ledger.refusals(&self.machine, decoded),
+                session_of(decoded),
+            ) {
+                (Err(Error::Conflict), Some(id)) => return self.isolate(id),
+                (refusals, _) => refusals?,
+            };
+            for (account, signal) in refusals {
                 self.ledger
                     .authority()
                     .signal(&account, signal)
@@ -709,8 +739,11 @@ impl<L: Ledger> Inner<L> {
         }) = &frame
         {
             self.evidence.seen(session_id);
-            if self.ledger.late(session_id, worker_epoch, text)? {
-                return Ok(());
+            match self.ledger.late(session_id, worker_epoch, text) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(Error::Conflict) => return self.isolate(session_id),
+                Err(error) => return Err(error),
             }
         }
         match frame {
@@ -757,7 +790,11 @@ impl<L: Ledger> Inner<L> {
         }
     }
 
-    fn session_result(&mut self, id: &str, result: Result<(), Error>) -> Result<(), Error> {
+    pub(super) fn session_result(
+        &mut self,
+        id: &str,
+        result: Result<(), Error>,
+    ) -> Result<(), Error> {
         match result {
             Err(Error::Conflict | Error::Stale | Error::Limit | Error::Cursor)
                 if self.phase != Phase::Closed =>
@@ -769,12 +806,8 @@ impl<L: Ledger> Inner<L> {
     }
 
     fn runtime(&mut self, frame: Frame, text: &str) -> Result<(), Error> {
-        let id = match &frame {
-            Frame::Snapshot { worker } => worker.session_id.clone(),
-            Frame::CrashedWorkerDrained { session_id, .. }
-            | Frame::CommandAck { session_id, .. }
-            | Frame::WorkerEvent { session_id, .. } => session_id.clone(),
-            _ => return self.handle(frame, text),
+        let Some(id) = about(&frame).map(str::to_owned) else {
+            return self.handle(frame, text);
         };
         let result = self.handle(frame, text);
         self.session_result(&id, result)

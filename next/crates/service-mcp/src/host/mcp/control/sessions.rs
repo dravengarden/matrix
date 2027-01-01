@@ -4,7 +4,7 @@ use super::{
     errors::{self, Error, argument, only_keys, text},
     patient, protected,
 };
-use crate::join::control::{Target, acts, again, past};
+use crate::join::control::{INVALID, Target, acts, again};
 use serde_json::{Value, json};
 
 pub(super) const PART: Part = Part {
@@ -23,7 +23,7 @@ pub(super) const PART: Part = Part {
         Operation {
             name: "sessions.reload",
             write: true,
-            input: "{session_id:string}; a new worker of the same provider version continues the conversation. Only a person moves it to another version",
+            input: "{session_id:string}; a new worker of the same provider version continues the conversation. While a newer provider release is installed it is refused (confirm the installed release): only a person moves a session to another version",
         },
         Operation {
             name: "sessions.pause",
@@ -131,7 +131,11 @@ fn act(write: &Write) -> Result<Act, Error> {
         }
         "sessions.pause" => match &input["paused"] {
             Value::Bool(true) => Act::Pause,
-            Value::Bool(false) => return Err(past::NEEDS_PERSON.into()),
+            Value::Bool(false) => {
+                return Err(argument(
+                    "only a person resumes a queue here, in the app; paused takes true",
+                ));
+            }
             _ => return Err(argument("paused must be a boolean")),
         },
         "sessions.rename" => match input["title"].as_str().map(str::trim) {
@@ -224,6 +228,15 @@ pub(super) fn settle(write: &Write, done: anyhow::Result<()>, no: impl Fn(&str) 
         return write.settled(None);
     };
     let said = error.to_string();
+    // The request itself was wrong, and stays so.
+    if said == INVALID {
+        return wrong(
+            write,
+            argument(
+                "a text is too long or has characters that are not allowed, such as a line break",
+            ),
+        );
+    }
     if again(&said) {
         return write.settled(Some(error));
     }

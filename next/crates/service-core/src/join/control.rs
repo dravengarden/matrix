@@ -409,7 +409,7 @@ fn notice_text(target: &str, title: &str, prompt: &str, outcome: &Outcome) -> St
         ),
         Outcome::Drafted => format!(
             "[Matrix] Your message {prompt} to session {target}{title} did not run. It is held as \
-             a draft there, after a restore from the Trash or because a person moved it. Only a \
+             a draft there, after a restore from the Trash or because somebody moved it there. Only a \
              person can send it: do not send it again. {read}"
         ),
     }
@@ -765,7 +765,8 @@ impl Joined {
             .retain(|id, _| ids.contains(id));
         for watch in open {
             // What cannot be read now is read again in the next sweep.
-            if self.owns(&watch.child)? && self.settle_watch(&watch, now).unwrap_or(false) {
+            if self.mine(&watch.child, "notices") && self.settle_watch(&watch, now).unwrap_or(false)
+            {
                 self.changed(&watch.child);
                 // This watch may no longer be open. A grouped notice can wait.
                 self.changed(&watch.caller);

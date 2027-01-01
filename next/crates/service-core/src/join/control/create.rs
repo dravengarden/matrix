@@ -176,7 +176,11 @@ fn allowed(choice: &Choice) -> Result<()> {
     if choice.provider != "codex" {
         return Ok(());
     }
-    let model = choice.model.as_deref();
+    // The size of the context follows the name, as in the old rule.
+    let model = choice
+        .model
+        .as_deref()
+        .map(|m| m.split('[').next().unwrap_or(m));
     if model.is_some_and(|m| m.starts_with("gpt-6.2-")) {
         return Err(No("model_retired", None).into());
     }
