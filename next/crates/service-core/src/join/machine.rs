@@ -4,6 +4,7 @@ use super::{Joined, a};
 use account_authority as ac;
 use anyhow::{Context, Result, ensure};
 use ledger::Journal;
+use ledger::Kept as _;
 use machine_link::{
     Action, Admission, Error, Ledger, PendingReport, Receipt, Request, Session, Source, View,
 };
