@@ -163,7 +163,8 @@ def table():
 class Laptop:
     def __init__(self, home):
         self.home = home.resolve(strict=True)
-        self.root = self.home / ".local/state/matrix-next"
+        # The kernel reports real paths, and ~/.local may be a link.
+        self.root = (self.home / ".local/state/matrix-next").resolve()
         self.plist = self.home / "Library/LaunchAgents" / (LABEL + ".plist")
         gui = "gui/" + str(os.getuid())
         self.domain = gui if not run("launchctl", "print", gui, check=False).returncode \

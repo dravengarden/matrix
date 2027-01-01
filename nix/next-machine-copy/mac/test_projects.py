@@ -367,6 +367,14 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.install(self.first, "--codex-from", source, codex=later), 0)
         self.assertEqual(self.report["codex"], dict(digest=later, version="2.0"))
 
+    def test_sessions_are_seen_behind_a_linked_directory(self):
+        (self.top / "elsewhere").mkdir()
+        (self.home / ".local").symlink_to(self.top / "elsewhere")
+        self.assertEqual(self.install(self.first), 0)
+        worker, _ = self.session()
+        self.assertIn("session workers are running", str(self.command("off")))
+        self.assertTrue(alive(worker))
+
 
 if __name__ == "__main__":
     unittest.main()
