@@ -1,6 +1,6 @@
 //! Readers and the writer beside each other, and what the log file may keep.
 use super::*;
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const SECRET: &[u8] = b"a text that a person deleted";
@@ -318,4 +318,121 @@ fn closing_leaves_one_file_although_something_still_holds_the_ledger() {
             .unwrap()
             .needs_review()
     );
+}
+
+/// Writes until `enough`, and gives the largest log that it saw.
+fn write_on(db: &Journal, mut enough: impl FnMut(usize) -> bool) -> u64 {
+    let mut most = 0;
+    for n in 0.. {
+        if enough(n) {
+            break;
+        }
+        add(db, &[7; 200_000]);
+        most = most.max(db.log().bytes);
+    }
+    most
+}
+
+#[test]
+fn reads_that_always_overlap_do_not_make_the_log_grow() {
+    let (_dir, _, db) = fixture();
+    notes(&db);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let most = std::thread::scope(|all| {
+        for late in [0, 15] {
+            let (db, stop) = (&db, &stop);
+            all.spawn(move || {
+                std::thread::sleep(Duration::from_millis(late));
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    db.read_with(|tx| {
+                        tx.query_row("SELECT body FROM notes LIMIT 1", [], |_| Ok(()))?;
+                        std::thread::sleep(Duration::from_millis(30));
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+            });
+        }
+        let most = write_on(&db, |n| n == 1000);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        most
+    });
+    // 200 MB were written.
+    assert!(most < 128 << 20, "{most}");
+}
+
+#[test]
+fn a_read_without_an_end_is_ended() {
+    let (_dir, _, db) = fixture();
+    notes(&db);
+    let (ended, has_ended) = mpsc::channel();
+    let other = db.clone();
+    let reads = std::thread::spawn(move || {
+        let read = other.read_with(|tx| {
+            tx.query_row("SELECT body FROM notes LIMIT 1", [], |_| Ok(()))?;
+            Ok(tx.query_row(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) SELECT max(i) FROM n",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?)
+        });
+        ended.send(()).unwrap();
+        read.unwrap_err().to_string()
+    });
+    let begun = Instant::now();
+    write_on(&db, |_| {
+        assert!(begun.elapsed() < SOON, "it reads for ever");
+        has_ended.try_recv().is_ok()
+    });
+    assert_eq!(reads.join().unwrap(), "interrupted");
+    shrinks(&db);
+}
+
+/// The log is small again some time after nothing holds it.
+fn shrinks(db: &Journal) {
+    let begun = Instant::now();
+    while db.log().bytes > 32 << 20 {
+        assert!(begun.elapsed() < 2 * SOON, "the log stays long");
+        add(db, b"on");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Nothing can end code that holds a read and does not come back. It stops no
+/// writer, and its place in the source is told.
+#[test]
+fn a_hung_reader_stops_no_writer_and_is_named() {
+    let (_dir, _, db) = fixture();
+    notes(&db);
+    let told = std::sync::Arc::new(Mutex::new(None));
+    let hears = told.clone();
+    db.on_strain(move |over| {
+        if !over.writes {
+            *hears.lock().unwrap() = Some(over.place.line());
+        }
+    });
+    let (inside, is_inside) = mpsc::channel();
+    let (let_go, go) = mpsc::channel::<()>();
+    let other = db.clone();
+    let hangs = std::thread::spawn(move || {
+        other.read_with(|tx| {
+            tx.query_row("SELECT body FROM notes LIMIT 1", [], |_| Ok(()))?;
+            inside.send(()).unwrap();
+            Ok(go.recv()?)
+        })
+    });
+    is_inside.recv().unwrap();
+    let begun = Instant::now();
+    write_on(&db, |_| {
+        assert!(begun.elapsed() < SOON, "nobody was told");
+        told.lock().unwrap().is_some()
+    });
+    let now = db.log();
+    assert!(now.bytes >= 64 << 20, "{now:?}");
+    assert_eq!(now.read.place.map(|at| at.line()), *told.lock().unwrap());
+    // Others read on beside it, after a short wait at most.
+    count(&db);
+    let_go.send(()).unwrap();
+    hangs.join().unwrap().unwrap();
+    shrinks(&db);
 }

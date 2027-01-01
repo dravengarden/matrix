@@ -35,7 +35,8 @@ pub use attempts::{Item, Status};
 use database::Database;
 pub use erase::{ERASED, OWN, Table};
 pub use follow::{Follow, Rows};
-pub use spent::{LIMIT, LONG_READ, Over, Slowest, Strain, spent};
+pub use readers::HOLD;
+pub use spent::{LIMIT, LONG_READ, Log, Over, Slowest, Strain, spent};
 pub use watch::{Watch, mark};
 
 #[derive(Clone)]
@@ -45,9 +46,9 @@ pub struct Journal(Arc<Shared>, snapshots::Owners, u32);
 /// writer, which leaves one plain file as every earlier release had it.
 struct Shared {
     upkeep: upkeep::Upkeep,
-    readers: readers::Readers,
+    readers: Arc<readers::Readers>,
     marks: Arc<RwLock<watch::Marks>>,
-    strain: spent::Record,
+    strain: Arc<spent::Record>,
     line: Arc<line::Line>,
     /// What `Database::blocked` was when the last writer left.
     review: Arc<AtomicBool>,

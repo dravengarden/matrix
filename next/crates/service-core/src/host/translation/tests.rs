@@ -1137,7 +1137,8 @@ async fn a_change_that_waits_for_the_ledger_holds_nobody_else_up() -> Result<()>
     }
     let took = begun.elapsed();
     assert!(took < Duration::from_secs(1), "{took:?}");
-    assert!(!change.is_finished() && !first.is_finished());
+    // A read does not even wait for the writer.
+    assert!(!change.is_finished() && first.is_finished());
     assert_eq!(lab.reading.known("a"), None);
     drop(free);
     change.await??;

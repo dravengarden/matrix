@@ -66,12 +66,15 @@ pub(super) fn tell(db: &Journal, timings: Option<timings::Timings>) {
 /// For health: the longest since the start, and how many were too long.
 pub(super) fn report(db: &Journal) -> serde_json::Value {
     let all = db.strain();
+    let log = db.log();
     let one = |of: Slowest| serde_json::json!({"ms": ms(of.took), "at": of.place.map(place)});
     serde_json::json!({
         "over_limit": all.over,
         "longest_wait": one(all.wait),
         "longest_write": one(all.write),
         "longest_read": one(all.read),
+        "log_bytes": log.bytes,
+        "running_read": one(log.read),
     })
 }
 

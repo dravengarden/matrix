@@ -344,12 +344,19 @@ impl Journal {
             inner.write(crate::attempts::recover)?;
             inner.prepare(generation(&inner.db)?);
         }
+        let readers = Arc::new(crate::readers::Readers::new(file.clone()));
+        let strain = Arc::<crate::spent::Record>::default();
         Ok(Self(
             Arc::new(Shared {
-                upkeep: crate::upkeep::Upkeep::start(&file, line.clone())?,
-                readers: crate::readers::Readers::new(file),
+                upkeep: crate::upkeep::Upkeep::start(
+                    &file,
+                    line.clone(),
+                    readers.clone(),
+                    strain.clone(),
+                )?,
+                readers,
                 marks,
-                strain: Default::default(),
+                strain,
                 line,
                 review,
                 copying: Mutex::default(),

@@ -75,19 +75,43 @@ impl Record {
             all.over += u64::from(slow);
         }
         if slow {
-            let tell = self
-                .tell
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
-            if let Some(tell) = tell {
-                tell(over);
-            }
+            self.tell(over);
+        }
+    }
+
+    pub(crate) fn tell(&self, over: &Over) {
+        let tell = self
+            .tell
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(tell) = tell {
+            tell(over);
         }
     }
 }
 
+/// What keeps the log from starting again.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Log {
+    pub bytes: u64,
+    /// The read that runs longest now, if any.
+    pub read: Slowest,
+}
+
 impl crate::Journal {
+    pub fn log(&self) -> Log {
+        let file = crate::upkeep::log_file(self.0.readers.path());
+        let read = self.0.readers.oldest();
+        Log {
+            bytes: file.metadata().map_or(0, |file| file.len()),
+            read: read.map_or_else(Slowest::default, |(place, took)| Slowest {
+                place: Some(place),
+                took,
+            }),
+        }
+    }
+
     pub fn strain(&self) -> Strain {
         *self
             .0

@@ -11,9 +11,6 @@ use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// A copy reads one committed state, so the log grows until it ends. A copy
-/// that would let it grow further gives up, and the next one tries again.
-const LOG: u64 = 1 << 30;
 /// 1 MiB, then a pause: at most 25 MiB a second.
 const PAGES: std::ffi::c_int = 256;
 const PAUSE: Duration = Duration::from_millis(40);
@@ -93,8 +90,15 @@ impl Journal {
         // every commit would start it again, and a slow one would never end.
         let source = crate::readers::beside(&path)?;
         source.execute_batch("BEGIN; SELECT count(*) FROM home;")?;
+        // The log grows until the copy ends. One that would let it grow further
+        // gives up, and the next one tries again.
         let log = crate::upkeep::log_file(&path);
-        let mut go_on = || go_on() && log.metadata().is_ok_and(|log| log.len() < LOG);
+        let mut go_on = || {
+            go_on()
+                && log
+                    .metadata()
+                    .is_ok_and(|log| log.len() < crate::upkeep::COPY)
+        };
         let file = tempfile::NamedTempFile::new_in(&directory)?;
         let mut target = Connection::open(file.path())?;
         // A cut copy keeps its temporary name. Only the whole one is synced and named.

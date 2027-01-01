@@ -2,6 +2,8 @@
 //! thread and a connection of its own. A commit only appends and never pays
 //! for this.
 use crate::line::Line;
+use crate::readers::{HOLD, Readers};
+use crate::spent::{LONG_READ, Over, Record};
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
@@ -11,13 +13,28 @@ use std::time::{Duration, Instant};
 
 /// 4 MiB of log. So much is moved and synced at once.
 pub(crate) const PAGES: i32 = 1024;
-/// 32 MiB. Readers that overlap without a gap keep the log from starting again
-/// at its beginning. From here on a writer's turn is used for that.
+/// 32 MiB. Reads that overlap without a gap keep the log from starting again at
+/// its beginning. From here on new reads wait until the running ones are done.
 const LONG: i64 = 8192;
+/// 64 MiB. A read may now hold its state for `LONG_READ` only, and this is told.
+const FAR: i64 = 2 * LONG;
+/// 128 MiB. New reads wait as long as a running one may still take. A copy ends.
+pub(crate) const FULL: i64 = 4 * LONG;
+const PAGE: u64 = 4096;
+/// How long new reads wait for a gap at each of these.
+const GAPS: [(i64, Duration); 3] = [
+    (FULL, Duration::from_millis(1100)),
+    (FAR, Duration::from_millis(200)),
+    (0, Duration::from_millis(50)),
+];
+const TOLD: Duration = Duration::from_secs(60);
 /// What is left to move may not take longer than one short commit.
 const REST: i64 = 256;
 const PAUSE: Duration = Duration::from_millis(20);
 const AGAIN: Duration = Duration::from_millis(200);
+
+/// Bytes that the log may have before the copy for a backup gives up.
+pub(crate) const COPY: u64 = FULL.unsigned_abs() * PAGE;
 
 #[derive(Default)]
 struct Wish {
@@ -61,7 +78,12 @@ fn checkpoint(db: &Connection, mode: &str) -> Result<(bool, i64, i64)> {
 }
 
 impl Upkeep {
-    pub(crate) fn start(ledger: &Path, line: Arc<Line>) -> Result<Self> {
+    pub(crate) fn start(
+        ledger: &Path,
+        line: Arc<Line>,
+        readers: Arc<Readers>,
+        strain: Arc<Record>,
+    ) -> Result<Self> {
         let db = Connection::open_with_flags(
             ledger,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -72,7 +94,7 @@ impl Upkeep {
         let hears = bell.clone();
         let thread = std::thread::Builder::new()
             .name("ledger-upkeep".into())
-            .spawn(move || run(&db, &line, &hears))?;
+            .spawn(move || run(&db, &line, &readers, &strain, &hears))?;
         Ok(Self {
             bell,
             thread: Mutex::new(Some(thread)),
@@ -126,22 +148,23 @@ impl Drop for Upkeep {
     }
 }
 
-fn run(db: &Connection, line: &Line, bell: &Bell) {
-    let mut again = false;
+fn run(db: &Connection, line: &Line, readers: &Readers, strain: &Record, bell: &Bell) {
+    // When to try again what a read stopped.
+    let mut again: Option<Duration> = None;
+    let mut told: Option<Instant> = None;
     loop {
         let asked = {
             let mut wish = bell.wish();
-            while !wish.stop && !wish.fold && (again || wish.gone == wish.asked) {
-                if again {
-                    again = false;
+            while !wish.stop && !wish.fold && (again.is_some() || wish.gone == wish.asked) {
+                if let Some(pause) = again.take() {
                     wish = bell
                         .ring
-                        .wait_timeout(wish, AGAIN)
+                        .wait_timeout(wish, pause)
                         .unwrap_or_else(PoisonError::into_inner)
                         .0;
-                } else {
-                    wish = bell.ring.wait(wish).unwrap_or_else(PoisonError::into_inner);
+                    break;
                 }
+                wish = bell.ring.wait(wish).unwrap_or_else(PoisonError::into_inner);
             }
             if wish.stop {
                 return;
@@ -151,25 +174,50 @@ fn run(db: &Connection, line: &Line, bell: &Bell) {
         };
         // Beside the writer and the readers. Nobody waits for it.
         let move_all = || checkpoint(db, "PASSIVE").unwrap_or((true, 0, i64::MIN));
-        let (_, mut log, mut done) = move_all();
+        let (_, mut log, _) = move_all();
+        readers.hold_at_most(if log >= FAR { LONG_READ } else { HOLD });
+        if log >= FAR && told.is_none_or(|at| at.elapsed() >= TOLD) {
+            told = Some(Instant::now());
+            // The one that stands in the way, also when it never ends.
+            if let Some((place, held)) = readers.oldest() {
+                strain.tell(&Over {
+                    place,
+                    writes: false,
+                    waited: Duration::ZERO,
+                    held,
+                });
+            }
+        }
         if asked.is_some() || log >= LONG {
             // What came during the first pass must not be moved inside the turn.
+            let mut done;
             (_, log, done) = move_all();
-        }
-        let short = log.saturating_sub(done) <= REST;
-        if asked.is_some() && !short {
-            // A reader holds it. A turn would only make the writers wait.
-            again = true;
-        } else if asked.is_some() || (log >= LONG && short) {
-            let turn = line.enter();
-            let cut = matches!(checkpoint(db, "TRUNCATE"), Ok((false, ..)));
-            drop(turn);
-            if let Some(asked) = asked {
-                if cut {
+            let short = |log: i64, done: i64| log.saturating_sub(done) <= REST;
+            let cut = || {
+                let _turn = line.enter();
+                matches!(checkpoint(db, "TRUNCATE"), Ok((false, ..)))
+            };
+            let mut is_cut = short(log, done) && cut();
+            if !is_cut {
+                let wait = GAPS
+                    .iter()
+                    .find(|(from, _)| log >= *from)
+                    .map_or(AGAIN, |(_, wait)| *wait);
+                let gap = readers.gap(wait);
+                if gap.1 {
+                    (_, log, done) = move_all();
+                    is_cut = short(log, done) && cut();
+                }
+                drop(gap);
+                // Reads are held up for a tenth of the time at most.
+                again = (!is_cut).then_some(AGAIN.max(wait * 10));
+            }
+            if is_cut {
+                readers.hold_at_most(HOLD);
+                if let Some(asked) = asked {
                     bell.wish().gone = asked;
                     bell.ring.notify_all();
                 }
-                again = !cut;
             }
         }
         std::thread::sleep(PAUSE);

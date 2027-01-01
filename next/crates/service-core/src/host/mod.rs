@@ -211,6 +211,12 @@ async fn application(
                 ("machines", away.len() as u64),
                 ("machines_online", online as u64),
             ];
+            let log = journal.log();
+            all.push(("ledger_log_bytes", log.bytes));
+            all.push((
+                "ledger_read_ms",
+                u64::try_from(log.read.took.as_millis()).unwrap_or(u64::MAX),
+            ));
             if let Ok(Some(at)) = journal.last_backup_ms() {
                 all.push(("backup_age_ms", timings::now_ms().saturating_sub(at)));
             }
