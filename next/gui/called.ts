@@ -144,8 +144,6 @@ function earlier(row: Called, round: T_Call): Called {
   const at = round.created_ms ?? row.created_ms;
   return {
     ...row,
-    approvals: 0,
-    questions: 0,
     created_ms: at,
     changed_ms: round.ended_ms ?? at,
     call: { id: round.call, purpose: round.purpose, state: round.state, notice: "none", ...(preset == null ? {} : { preset }) },
