@@ -123,9 +123,8 @@ async fn operation(
     let value = pair
         .http
         .call(method, &endpoint(id), Some(json!({})))
-        .await?;
-    eprintln!("navigation operation status {}", value.status);
-    let value = value.ok()?;
+        .await?
+        .ok()?;
     check(value["navigationId"] == id && value["state"] == state && value["pending"] == false)?;
     Ok(value)
 }
@@ -219,9 +218,7 @@ pub(super) async fn prepare(
                 tokio::pin!(call);
                 tokio::select! { held = gate.held() => held?, _ = &mut call => return Err(Failure::WrongObservation) }
                 gate.discard();
-                let status = call.await?.status;
-                eprintln!("lost execute status {status}");
-                check(status == StatusCode::BAD_GATEWAY)?;
+                check(call.await?.status == StatusCode::BAD_GATEWAY)?;
             }
             operation(pair, &id, Method::PUT, "unknown").await?;
             let denied = pair

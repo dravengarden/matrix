@@ -2,7 +2,7 @@
 use super::*;
 use crate::egress_observation::{GOOGLE_REFRESH_CAP, PREFIX};
 use crate::machine_protocol::{
-    BACKGROUND_COMMANDS_PROTOCOL_VERSION, WORKFLOWS_PROTOCOL_VERSION, background_command,
+    BACKGROUND_COMMANDS_PROTOCOL_VERSION, WORKFLOWS_PROTOCOL_VERSION, background_command, execution,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +11,7 @@ use tokio::sync::{Notify, watch};
 // Includes the bounded 256 KiB core file page and its JSON/frame envelope.
 // Fixture text is explicit ASCII plus one non-BMP scalar, not arbitrary input.
 const MAX_FRAME_BYTES: usize = 512 * 1024;
+const WORKTREE_INSPECT: &str = "worktreeInspect";
 const BACKGROUND_RECONCILE: &str = "backgroundReconcile";
 
 #[derive(Clone, Default, Serialize)]
@@ -28,6 +29,8 @@ pub(super) struct Counts {
     /// Connection maintenance must not satisfy any Code command-count assertion.
     pub background_reconcile_requests: u32,
     pub background_reconcile_replies: u32,
+    pub worktree_inspections: u32,
+    pub worktree_inspection_replies: u32,
     /// Correlated Code, installation and Session-root replies; excludes maintenance.
     pub replies: u32,
     pub held_replies: u32,
@@ -79,7 +82,10 @@ impl Record {
         self.negotiated_protocol = None;
         self.awaiting_invalidation = false;
         // An outstanding sweep cannot be answered on a different connection.
-        check(self.counts.background_reconcile_requests == self.counts.background_reconcile_replies)
+        check(
+            self.counts.background_reconcile_requests == self.counts.background_reconcile_replies
+                && self.counts.worktree_inspections == self.counts.worktree_inspection_replies,
+        )
     }
 
     fn command(&mut self, id: String, kind: &str) -> Result<(), Failure> {
@@ -88,6 +94,7 @@ impl Record {
         match kind {
             "sessionRootObserve" => self.counts.session_root_observations += 1,
             "sessionRootVerify" => self.counts.session_root_verifications += 1,
+            WORKTREE_INSPECT => self.counts.worktree_inspections += 1,
             BACKGROUND_RECONCILE => self.counts.background_reconcile_requests += 1,
             _ => *self.counts.commands.entry(kind.into()).or_default() += 1,
         }
@@ -98,7 +105,7 @@ impl Record {
         check(
             self.pending
                 .get(id)
-                .is_some_and(|kind| kind != BACKGROUND_RECONCILE),
+                .is_some_and(|kind| kind != BACKGROUND_RECONCILE && kind != WORKTREE_INSPECT),
         )?;
         let kind = self.pending.remove(id).ok_or(Failure::WrongObservation)?;
         self.counts.replies += 1;
@@ -199,17 +206,6 @@ impl Proxy {
                     let decision = inspect(&message, from_machine, &mut observed.lock());
                     match decision {
                         Err(error) => {
-                            eprintln!("Code relay rejection from_machine={from_machine} {error:?}");
-                            if let Message::Text(text) = &message
-                                && let Ok(frame) = serde_json::from_str::<MachineFrame>(text)
-                            {
-                                match frame {
-                                    MachineFrame::Command { command } => eprintln!("command {:?}", std::mem::discriminant(&command)),
-                                    MachineFrame::Event { event } => eprintln!("event {:?}", std::mem::discriminant(&event)),
-                                    MachineFrame::Runtime { frame } => eprintln!("runtime {:?}", std::mem::discriminant(&frame)),
-                                    _ => eprintln!("handshake"),
-                                }
-                            }
                             observed.lock().failure = Some(error);
                             break;
                         }
@@ -371,6 +367,21 @@ fn inspect(
                 if record.supports(BACKGROUND_COMMANDS_PROTOCOL_VERSION) => {}
             MachineEvent::WorkflowCapability { .. }
                 if record.supports(WORKFLOWS_PROTOCOL_VERSION) => {}
+            MachineEvent::ExecutionResponse {
+                request_id,
+                response,
+            } => {
+                check(
+                    record.supports(execution::WORKTREE_CLEANUP_PROTOCOL)
+                        && record
+                            .pending
+                            .get(&request_id)
+                            .is_some_and(|kind| kind == WORKTREE_INSPECT)
+                        && matches!(response.as_ref(), execution::Response::Worktrees { candidates } if candidates.is_empty()),
+                )?;
+                record.pending.remove(&request_id);
+                record.counts.worktree_inspection_replies += 1;
+            }
             MachineEvent::BackgroundCommandResponse {
                 request_id,
                 response,
@@ -386,6 +397,23 @@ fn inspect(
 
 fn command_frame(command: MachineCommand, record: &mut Record) -> Result<(), Failure> {
     match command {
+        // The Controller inventories worktrees after its initial purge grace.
+        // This fixture has no published Session worktrees and never reclaims any.
+        MachineCommand::Execution {
+            request_id,
+            request,
+        } if record.supports(execution::WORKTREE_CLEANUP_PROTOCOL)
+            && request.service_id == SERVICE
+            && request.machine_id == MACHINE
+            && matches!(
+                request.action,
+                execution::Action::WorktreeCleanup {
+                    operation: execution::CleanupOperation::Inspect { session_id: None }
+                }
+            ) =>
+        {
+            record.command(request_id, WORKTREE_INSPECT)
+        }
         // Protocol 57+ Controllers sweep manifests on every connection.
         // Our private fixture has no background jobs: admit only the empty
         // expected set (no tombstoning) and require an empty inventory reply.
@@ -728,6 +756,104 @@ async fn relay_only_forwards_a_challenged_empty_machine_invalidation() {
     inspect(&challenge, false, &mut record).unwrap();
     record.reset_negotiation().unwrap();
     assert!(inspect(&invalidation, true, &mut record).is_err());
+}
+
+#[test]
+fn relay_only_accepts_an_empty_correlated_worktree_inventory() {
+    use execution::{Action, CleanupOperation, Response, WORKTREE_CLEANUP_PROTOCOL};
+    let inspect_all = || Action::WorktreeCleanup {
+        operation: CleanupOperation::Inspect { session_id: None },
+    };
+    let command = |service: &str, machine: &str, action| MachineCommand::Execution {
+        request_id: "inspect".into(),
+        request: Box::new(execution::Request {
+            service_id: service.into(),
+            machine_id: machine.into(),
+            action,
+        }),
+    };
+    let event = |id: &str, response| {
+        Message::text(
+            serde_json::to_string(&MachineFrame::Event {
+                event: MachineEvent::ExecutionResponse {
+                    request_id: id.into(),
+                    response: Box::new(response),
+                },
+            })
+            .unwrap(),
+        )
+    };
+    let empty = || Response::Worktrees { candidates: vec![] };
+    let candidate = execution::WorktreeCandidate {
+        session_id: SESSION.into(),
+        runtime: "fixture".into(),
+        incarnation: "fixture".into(),
+        root_identity: "fixture".into(),
+        journaled: true,
+    };
+    let mut record = Record::default();
+    record.negotiated_protocol = Some(WORKTREE_CLEANUP_PROTOCOL - 1);
+    assert!(command_frame(command(SERVICE, MACHINE, inspect_all()), &mut record).is_err());
+    record.negotiated_protocol = Some(WORKTREE_CLEANUP_PROTOCOL);
+    for invalid in [
+        command("other", MACHINE, inspect_all()),
+        command(SERVICE, "other", inspect_all()),
+        command(SERVICE, MACHINE, Action::Inventory),
+        command(
+            SERVICE,
+            MACHINE,
+            Action::WorktreeCleanup {
+                operation: CleanupOperation::Inspect {
+                    session_id: Some(SESSION.into()),
+                },
+            },
+        ),
+        command(
+            SERVICE,
+            MACHINE,
+            Action::WorktreeCleanup {
+                operation: CleanupOperation::Reclaim {
+                    candidate: candidate.clone(),
+                },
+            },
+        ),
+    ] {
+        assert!(command_frame(invalid, &mut record).is_err());
+    }
+    let reply = event("inspect", empty());
+    assert!(inspect(&reply, true, &mut record).is_err());
+    command_frame(command(SERVICE, MACHINE, inspect_all()), &mut record).unwrap();
+    assert!(record.reply("inspect").is_err());
+    assert!(inspect(&reply, false, &mut record).is_err());
+    assert!(inspect(&event("other", empty()), true, &mut record).is_err());
+    assert!(
+        inspect(
+            &event("inspect", Response::CleanupAccepted),
+            true,
+            &mut record
+        )
+        .is_err()
+    );
+    assert!(
+        inspect(
+            &event(
+                "inspect",
+                Response::Worktrees {
+                    candidates: vec![candidate]
+                }
+            ),
+            true,
+            &mut record
+        )
+        .is_err()
+    );
+    assert!(inspect(&reply, true, &mut record).unwrap().is_none());
+    assert!(inspect(&reply, true, &mut record).is_err());
+    assert!(record.pending.is_empty());
+    assert!(record.counts.commands.is_empty());
+    assert_eq!(record.counts.replies, 0);
+    assert_eq!(record.counts.worktree_inspections, 1);
+    assert_eq!(record.counts.worktree_inspection_replies, 1);
 }
 
 #[test]
