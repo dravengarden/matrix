@@ -252,12 +252,19 @@ window() {
 check_workers() {
   timeout 5 python3 -IB "$HERE/worker_guard.py" "$E/service.json" "$1" || no "worker registration missing or incompatible"
 }
+warn_workers() {
+  (check_workers "$1") >&2 || echo "WARNING: cannot verify workers, continuing return" >&2
+}
 check_places() { python3 -IB "$HERE/check_places.py" "$1" "$E/approved-provider-machines.json" || no "provider placement rejected"; }
 warn_places() { (check_places "$1") >&2 || echo "warning: provider placement check failed, continuing rollback" >&2; }
 
 preflight() { # preflight ID CONFIGURATION [UNIT]: the units and the edge are those that run now, but for the one UNIT that was read, and the program accepts the configuration
   local d="$H/releases/$1" file=$2 name
-  check_workers "$file"
+  if [ "${4:-}" = return-page ]; then
+    warn_workers "$file"
+  else
+    check_workers "$file"
+  fi
   check_places "$file"
   [ -z "${3:-}" ] || systemd-analyze verify "$d/host/$3" || no "$3 is not a good unit"
   for name in Caddyfile matrix-next-edge.service matrixnext.slice matrix-next-upload.service matrix-next-upload.timer matrix-next-backup.timer; do

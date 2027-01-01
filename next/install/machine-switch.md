@@ -68,36 +68,46 @@ in a guest. A worker rejected during handshake can exit permanently.
 
 ## Worker registrations
 
-Collect the worker generation for the primary account and every additional
-account before closing admission. Include every Machine named by the placement,
-policy or plugin. Do this even with zero running workers. In each Machine's
-Evidence, supply the resulting names as `requested` and the two complete maps
-as sorted tuples of (generation, absolute executable) in `running_slots` and
-`candidate_slots`. The accepted set is the intersection at identical paths.
-Use the actual launch arguments and the exact package manifest for each
-side. A compile-time slot in a previous version says nothing about a new one.
-The same check applies to a return with the versions exchanged.
+Read the primary account and every additional account in the current service
+settings, including every Machine in a placement, policy or plugin. Before a
+Machine change call `workers.machine_change(routes, requests, candidates)`
+under the release lock. Use `worker_guard.required(config)` for requests
+and the candidate's actual package and launch settings for its registration
+map. Pass the proof into `Evidence.from_registration(requests, proof, ...)`
+alongside the fenced inventory. Re-read the running registrations after
+restart. Repeat even for an empty inventory. A worker already running must
+keep its generation at the identical executable. A missing slot with no such
+worker may be repaired by an approved candidate.
 
-The service release operator keeps `worker-pins.json` in the release state
-directory beside the page builds. Each key is a Machine ID. Its object contains
-`host` (an operator SSH alias, or `local`) and `approved` (generation to
-absolute Nix worker executable). Obtain these from the accepted packages,
-independently of the proposed service settings. Exclude browser-only hosts.
-Do not infer a new approval from a service request.
+Keep the reviewed `worker-pins.json` on the operator host beside the page
+builds. Each Machine ID maps to an object with `host` (SSH alias or `local`)
+and `approved` (generation to absolute worker executable). The optional
+`embedded` map keys a single extra registration by the exact Nix path of
+the wrapped resident executable, from its reviewed build receipt. Never
+derive this map from service requests. The probe checks the running executable,
+worker pin, arguments, restart settings and stable systemd invocation. The
+command-line registration wins for duplicate names, as in the broker.
 
-Run `python3 next/release/service.py workers` for the read-only check.
-The Linux probe compares the running arguments, restart settings and worker
-pin and checks the same systemd invocation on both sides. This probe only
-credits an explicit command-line registration. A build-only slot needs
-separate manifest evidence before it can be used. A stopped resident can
-only be checked for a Machine return from a known stopped state. Its pin
-cannot satisfy the service's running check.
+For a generation change, install the resident with the previous slot built
+in and the new slot explicit. Check both before selecting the new generation
+in settings. On return restore settings before retiring a slot. Retain both
+until the return window closes and old workers have ended.
 
-Under the shared release lock, the ordinary service, page restart, settings
-and manual return commands send observations through standard input.
-The host checks both actual files before stopping, including for busy
-returns. A direct operator invocation of the kit must also pipe fresh
-observations to it. Missing evidence, a changed program or an observation
-older than 60 seconds refuses the switch. A lost link during emergency
-recovery must not prevent restarting the already checked predecessor.
-Keep the release tools and kit at the same revision.
+Run `python3 next/release/service.py workers` for a strict read-only check.
+Forward changes compare missing registrations per Machine and generation.
+An unchanged shortfall warns. A new shortfall refuses. A forward change
+requires fresh observations even when repairing settings. If explicitly
+authorized, `service.py live ID --worker-override MACHINE=GENERATION` permits
+only the named shortfall for that release. Each use is recorded before
+proceeding in `worker-overrides.jsonl` in the operator release directory.
+The override cannot replace missing or stale observations.
+
+Use the same tool and host kit revision. The wrapper sends observations
+on stdin. Direct kit calls must also supply fresh evidence. The host compares
+both actual files before stopping. On a service or page return, missing or
+failed worker checks warn and continue. Automatic recovery uses the saved
+pair without requiring a fresh Machine connection. Keep the original lock,
+ledger compatibility, session and process checks in place.
+
+Run `nix develop -c bash next/release/test-workers.sh` from the repository
+root for focused tests with SSH replaced.

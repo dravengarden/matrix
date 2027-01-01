@@ -10,7 +10,14 @@ lock; page_pending && no "recover pending page first"; [ ! -e "$MARK" ] || no "a
 [ "$(sha256sum < $E/service.json | cut -c1-64)" = "$WAS" ] || no "service.json is not the file this change was made from"
 [ "$(stat -c %a:%u "$E/service.set-$NAME.json")" = 600:0 ] || no "service.set-$NAME.json is missing or open"
 [ ! -e "$E/service.before-$NAME.json" ] || no "service.before-$NAME.json exists, choose another name"
-preflight "$(basename "$(readlink "$H/current")")" "$E/service.set-$NAME.json"
+mode=
+if [[ $NAME = back-* && ${3:-} = --busy ]]; then
+  python3 -IB -c 'import json,sys
+a,b=[json.load(open(name)) for name in sys.argv[1:]]
+sys.exit(dict(a,page=b["page"])!=b)' "$E/service.json" "$E/service.set-$NAME.json" || no "expected page-only return"
+  mode=return-page
+fi
+preflight "$(basename "$(readlink "$H/current")")" "$E/service.set-$NAME.json" "" "$mode"
 health || no "the service is not healthy"
 quiet "${3:-}"
 has() { python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get(sys.argv[2]) is not True)' "$1" "$2"; }
@@ -24,6 +31,7 @@ put "$E/service.set-$NAME.json" $E/service.json
 systemctl restart matrix-next.service
 if steady; then finish; machine_back; echo "SET $NAME"; exit 0; fi
 echo "not accepted; the present configuration goes back into place"
+echo "WARNING: automatic return uses the saved settings without a fresh worker check" >&2
 put "$E/service.before-$NAME.json" $E/service.json; mv "$E/service.before-$NAME.json" "$E/service.refused-$NAME.$(date +%s).json"
 systemctl reset-failed matrix-next.service; systemctl restart matrix-next.service
 if steady; then finish; machine_back; echo "UNCHANGED, the service answers with the configuration it had"; exit 1; fi

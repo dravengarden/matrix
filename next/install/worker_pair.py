@@ -144,7 +144,7 @@ def recover_preparation(root, resident, registered, extra, named, observe, befor
     except (ValueError, ProcessLookupError, FileNotFoundError):
         current = restart(returning=True)
     after = observed(current, observe)
-    compare(before, after, named, unchanged=current == record["invocation"])
+    compare(before, after, named, returning=True, unchanged=current == record["invocation"])
     inv, args = running(resident)
     require(inv == current and fingerprint(args) == record["command"] and env.read_bytes() == original
             and pin.readlink() == old.package, "unconfirmed preparation return")

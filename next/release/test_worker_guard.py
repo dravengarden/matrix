@@ -12,6 +12,49 @@ import service
 
 
 class ServiceGuard(unittest.TestCase):
+    def test_confirmed_pair_across_machine_then_service(self):
+        import workers
+        from kit.worker_guard import required, verify
+        now = self.proof()["machines"]
+        routes = {m: dict(host=m, approved=row["approved"]) for m, row in now.items()}
+        both = dict(now["m"]["running"], alternate=self.program.replace("b"*32, "c"*32))
+        routes["m"]["approved"] = both
+        changed = copy.deepcopy(self.config)
+        changed["account"]["generation"] = "alternate"
+        def read(machine, embedded):
+            return machine, now[machine]["running"]
+        with patch.object(workers, "observe", read):
+            workers.machine_change(routes, required(self.config), {"m": both})
+            with self.assertRaisesRegex(ValueError, "alternate"):
+                verify(workers.collect(routes), self.config, changed)
+            now["m"]["running"] = both
+            verify(workers.collect(routes), self.config, changed)
+            verify(workers.collect(routes), changed, self.config)
+            with self.assertRaisesRegex(ValueError, "worker-old"):
+                workers.machine_change(routes, required(self.config), {"m": {"alternate": both["alternate"]}})
+
+    def test_build_slot_belongs_to_exact_program_and_cli_wins(self):
+        import resident_probe
+        with tempfile.TemporaryDirectory() as tmp, patch("os.access", return_value=True):
+            proc = Path(tmp)
+            binary = "/nix/store/" + "a"*32 + "-resident/bin/.wrapped"
+            other = self.program.replace("b"*32, "c"*32)
+            (proc / "exe").symlink_to(binary)
+            records = {binary: {"old": self.program}}
+            slots = resident_probe.registrations(proc, "new", other, records)
+            self.assertEqual(slots, {"old": self.program, "new": other})
+            self.assertEqual(resident_probe.registrations(proc, "old", other, records), {"old": other})
+            (proc / "exe").unlink()
+            (proc / "exe").symlink_to(binary + ".new")
+            self.assertEqual(resident_probe.registrations(proc, "new", other, records), {"new": other})
+
+    def test_host_return_warns_even_without_evidence(self):
+        kit = Path(__file__).resolve().parent / "kit"
+        result = subprocess.run(["bash", "-ec", 'source "$1/common.sh"; HERE=$1; warn_workers absent; echo returned',
+                                 "fixture", kit], input="", text=True, capture_output=True)
+        self.assertIn("returned", result.stdout)
+        self.assertIn("WARNING", result.stderr)
+
     def test_page_missing_worker_proof_leaves_no_staged_setting(self):
         with patch.object(service.page, "worker_proof", side_effect=ValueError("offline")), \
                 patch.object(service.page, "asked") as stage:
@@ -45,7 +88,7 @@ class ServiceGuard(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing"):
                 verify(self.proof(), bad)
 
-    def test_rehearsal_checks_the_second_config_before_touching_copies(self):
+    def test_rehearsal_refuses_new_shortfall_before_touching_copies(self):
         import io
         from kit import rehearse
         kit = Path(__file__).resolve().parent / "kit"
@@ -53,9 +96,9 @@ class ServiceGuard(unittest.TestCase):
                 patch.object(sys, "stdin", io.StringIO(json.dumps(self.proof()))), \
                 patch("snapshot.latest", side_effect=AssertionError("attempted a rehearsal")):
             candidate, old = Path(tmp) / "new", Path(tmp) / "old"
-            candidate.write_text(json.dumps(self.config))
-            self.config["account"]["generation"] = "worker-missing"
             old.write_text(json.dumps(self.config))
+            self.config["account"]["generation"] = "worker-missing"
+            candidate.write_text(json.dumps(self.config))
             with self.assertRaisesRegex(ValueError, "worker-missing"):
                 rehearse.main("new", "old", candidate, old)
 
@@ -72,18 +115,85 @@ class ServiceGuard(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "generation"):
                     service.live("release", 1)
 
-    def test_back_refuses_a_predecessor_requiring_another_generation(self):
+    def test_back_goes_ahead_with_missing_generation_or_offline_host(self):
         cfg = dict(self.config, page="/page", plugins=[])
         state = dict(new="new", old="old", before="base", values={"account.generation": "worker-gone"})
         from kit.worker_guard import verify
         with patch.multiple(service, current=lambda:"new", live_config=lambda:cfg,
                             manifest=lambda name: {"service":"/"+name}), \
                 patch.object(service.page, "released", return_value={"kind":"service"}), \
-                patch.object(service.page, "worker_proof", create=True, side_effect=lambda *cfg: verify(self.proof(), *cfg)), \
-                patch.object(service, "put", side_effect=AssertionError("changed return file")), \
-                patch.object(service, "remote", return_value=(1, "")):
-            with self.assertRaisesRegex(ValueError, "worker-gone"):
-                service.back(state)
+                patch.object(service.page, "worker_proof", side_effect=OSError("offline")), \
+                patch.object(service.page, "remember"), patch.object(service, "put"), \
+                patch.object(service, "remote", side_effect=[(1, ""), (0, "")]) as remote:
+            service.back(state)
+            self.assertIn("back.sh", remote.call_args.args[0])
+
+    def test_today_install_and_repair(self):
+        from kit.worker_guard import transition, required
+        wanted = required(self.config)
+        m = self.proof()["machines"]
+        old = {"fallback": "/fallback"}
+        # 04:40. The earlier resident also has the requested built-in slot.
+        m["m"]["running"].update(old)
+        m["m"]["candidate"] = old
+        with self.assertRaisesRegex(ValueError, "worker-old"):
+            transition(wanted, wanted, m)
+        # 07:04. Swap the bad and good registrations.
+        m["m"]["candidate"], m["m"]["running"] = m["m"]["running"], old
+        transition(wanted, wanted, m)
+        m["m"]["candidate"] = old
+        transition(wanted, wanted, m)
+        m["other"]["candidate"] = {}
+        with self.assertRaisesRegex(ValueError, "other"):
+            transition(wanted, wanted, m)
+
+    def test_settings_repair_and_dual_registration(self):
+        from kit.worker_guard import verify
+        new = copy.deepcopy(self.config)
+        new["account"]["generation"] = "worker-new"
+        verify(self.proof(), new, self.config)
+        with self.assertRaisesRegex(ValueError, "worker-new"):
+            verify(self.proof(), self.config, new)
+        proof = self.proof()
+        for side in proof["machines"]["m"].values():
+            side["worker-new"] = self.program.replace("b"*32, "c"*32)
+        verify(proof, self.config, new)
+        verify(proof, new, self.config)
+
+    def test_cli_missing_pins_before_transport(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run([sys.executable, "-IB", service.__file__, "workers"],
+                                    env=dict(os.environ, HOME=tmp, PATH=tmp), text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("worker-pins.json", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_missing_file_and_logged_override(self):
+        import workers
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "worker-pins.json"):
+                workers.check(root, self.config)
+            (root / "worker-pins.json").write_text("{}")
+            bad = copy.deepcopy(self.config)
+            bad["account"]["generation"] = "worker-new"
+            with patch.object(workers, "collect", return_value=self.proof()):
+                with self.assertRaisesRegex(ValueError, "worker-new"):
+                    workers.check(root, self.config, bad, override="other=worker-new")
+                workers.check(root, self.config, bad, override="m=worker-new", label="example")
+            record = json.loads((root / "worker-overrides.jsonl").read_text())
+            self.assertEqual((record["release"], record["override"]), ("example", "m=worker-new"))
+
+    def test_page_auto_return_with_offline_machine(self):
+        page = service.page
+        with patch.multiple(page, healthy=lambda *a, **kw: ["failed"], released=lambda:dict(kind="page"),
+                            live_page=lambda:"old", beside=lambda *a:"old", remember=lambda _:None,
+                            worker_proof=lambda *a: (_ for _ in ()).throw(TimeoutError("away")),
+                            asked=lambda *a:"digest"), patch.object(page, "remote", return_value=(0,"")) as remote:
+            with self.assertRaises(SystemExit):
+                page.check_or_back(None, {})
+            self.assertIn("setting.sh", remote.call_args.args[0])
 
     def setUp(self):
         self.config = dict(account=dict(place=dict(machine="m"), generation="worker-old"),
@@ -115,8 +225,8 @@ class ServiceGuard(unittest.TestCase):
                     echo passed
                 """, "fixture", kit, root], text=True, capture_output=True,
                     input="" if bad == "missing" else json.dumps(proof))
-                self.assertEqual(result.returncode, 0 if bad == "valid" else 2, (bad, result))
-                self.assertEqual("passed" in result.stdout, bad == "valid")
+                self.assertEqual(result.returncode, 0 if bad in ("valid", "service.json") else 2, (bad, result))
+                self.assertEqual("passed" in result.stdout, bad in ("valid", "service.json"))
 
     def test_operator_fails_closed_for_missing_or_wrong_host(self):
         import workers
