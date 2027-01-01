@@ -4,7 +4,10 @@ use super::{Decision, RuntimeEvent, UNKNOWN};
 use machine_wire::WorkerState;
 
 pub(super) fn matches(provider: &str) -> bool {
-    matches!(provider, "matrix-pi-openai" | "matrix-pi-anthropic")
+    matches!(
+        provider,
+        "matrix-pi-openai" | "matrix-pi-anthropic" | "matrix-pi-deepseek"
+    )
 }
 
 pub(super) fn event(event: &RuntimeEvent) -> Option<Decision> {
@@ -24,7 +27,11 @@ pub(super) fn event(event: &RuntimeEvent) -> Option<Decision> {
 
 #[test]
 fn pi_failures_hold_the_account() {
-    for provider in ["matrix-pi-openai", "matrix-pi-anthropic"] {
+    for provider in [
+        "matrix-pi-openai",
+        "matrix-pi-anthropic",
+        "matrix-pi-deepseek",
+    ] {
         assert_eq!(super::failure(provider, None), Some(UNKNOWN));
         for reason in [
             "401",
