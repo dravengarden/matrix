@@ -114,6 +114,13 @@ impl Inner {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn record_test_approval(&self, token: &str) {
+        self.starts()
+            .approvals
+            .insert(browser_key("", token), (self.clock)());
+    }
+
     fn starts(&self) -> std::sync::MutexGuard<'_, Starts> {
         self.starts.lock().unwrap_or_else(PoisonError::into_inner)
     }

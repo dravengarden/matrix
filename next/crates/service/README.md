@@ -112,6 +112,9 @@ The `signin` object requires `public_origin`, `owner`, `session_seconds` and
 an absolute private `state_dir`. Set `signin.protocol` to `v4` (the default
 when absent) or `v1`. Both registrations can be staged. Only the selected
 one is loaded. Sessions remain bound to their original issuer and owner.
+The security inventory shows only sessions of the active issuer. Signing out
+of all browsers also ends this owner's sessions under the other protocol
+at the same Cardea origin, even if the service later switches back.
 
 - v4 requires `issuer` in the form `https://name/oauth2/v4`, `client_id`,
   `account_epoch`, `key_generation`, `capability_generation` and the absolute

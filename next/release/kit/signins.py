@@ -9,7 +9,9 @@ from urllib.parse import urlsplit
 
 
 def main():
-    issuer = json.load(open("/etc/matrix-next/service.json"))["signin"]["issuer"]
+    with open("/etc/matrix-next/service.json") as config:
+        signin = json.load(config)["signin"]
+    issuer = signin["v1_profile"]["issuer"] if signin.get("protocol") == "v1" else signin["issuer"]
     there = {a[4][0] for a in socket.getaddrinfo(urlsplit(issuer).hostname, 443, type=socket.SOCK_STREAM)}
     group = subprocess.check_output(["systemctl", "show", "matrix-next", "-p", "ControlGroup", "--value"], text=True).strip()
     ours = set(open(f"/sys/fs/cgroup{group}/cgroup.procs").read().split())
