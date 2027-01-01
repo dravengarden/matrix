@@ -48,6 +48,7 @@ pub(crate) mod manage;
 pub(crate) mod models;
 pub(crate) mod modes;
 pub(crate) mod quota;
+mod renewed;
 pub(crate) mod traces;
 mod usage;
 pub(crate) mod usage_totals;
@@ -181,6 +182,7 @@ pub struct Joined {
     person_window: std::time::Duration,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
+    confirmed_credential: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
     first_login: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
     vault: bool,
@@ -390,6 +392,7 @@ impl Joined {
             person_window: person_send::WINDOW,
             runtime: Default::default(),
             idle_plugins: Default::default(),
+            confirmed_credential: Arc::new(|| None),
             login_generation: Arc::new(|| None),
             first_login: Arc::new(|| None),
             vault: false,

@@ -1387,3 +1387,142 @@ async fn picker_confirms_the_sign_in_after_an_intervening_refresh() -> Result<()
     confirmed_places(&host, "fixture,second").await?;
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn newer_credential_recovers_plain_auth_failure() -> Result<()> {
+    recover_auth(false, false).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn newer_credential_recovers_structured_auth_failure() -> Result<()> {
+    recover_auth(true, false).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn newer_credential_clears_only_the_old_warning_before_the_next_message() -> Result<()> {
+    recover_auth(true, true).await
+}
+
+async fn recover_auth(structured: bool, later: bool) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    let mut far = second_line(&host, root.path()).await?;
+    installed(&mut near).await?;
+    installed(&mut far).await?;
+    sign_in(&host, &mut near, "all", "one").await?;
+    applied(&mut near).await?;
+    applied(&mut far).await?;
+    let start = create(&host, &mut near, "fixture", "n-a").await?;
+    let old = snapshot(&start);
+    send(&mut near, json!({"type":"snapshot","worker":old})).await?;
+    event(&mut near, 1, json!({"event":"ready"})).await?;
+    event(
+        &mut near,
+        2,
+        json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
+    )
+    .await?;
+    let id = prompted(&host, &mut near, "n-a", "one").await?;
+    event(
+        &mut near,
+        3,
+        json!({"event":"turn_started","turn_id":id,"command_id":id}),
+    )
+    .await?;
+
+    let two = json!({"tag":"prompt","session":"n-a","operation":"two","text":"two"});
+    if structured && !later {
+        soon(&host, &two).await?;
+    }
+    let why = if structured {
+        r#"Internal error: {"codexErrorInfo":"unauthorized"}"#
+    } else {
+        "Authentication required"
+    };
+    event(
+        &mut near,
+        4,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":format!("error: {why}")}),
+    )
+    .await?;
+    event(
+        &mut near,
+        5,
+        json!({"event":"status","state":"crashed","detail":why}),
+    )
+    .await?;
+    if !structured {
+        soon(&host, &two).await?;
+    }
+    // Same credential: no release even after another input.
+    assert!(waits::frames(&mut near, 350).await?.is_empty());
+    let (version, digest) = release();
+    say(&mut far, json!({"event":"provider_auth_refresh_candidate","request_id":"r","provider_id":"codex",
+        "account_id":UUID,"expected_generation":2,"provider_version":version,"generation_digest":digest,
+        "auth_contract_fingerprint":"native","portable_schema":"codex-auth-v1","auth_method":"chatgpt",
+        "native_identity":identity("someone"),"bundle":credential("two")})).await?;
+    assert_eq!(applied(&mut far).await?, 3);
+
+    // Real Machines flag even a crashed worker for credential rollout.
+    let mut draining = old.clone();
+    draining["last_runtime_seq"] = json!(5);
+    draining["state"] = json!("crashed");
+    draining["drain_requested"] = json!(true);
+    draining["exit_detail"] = json!(why);
+    send(&mut near, json!({"type":"snapshot","worker":draining})).await?;
+    assert_eq!(applied(&mut near).await?, 3);
+    if later {
+        // A confirmed credential clears the old 401. It cannot by itself
+        // start a turn, and the next message needs no manual dismissal.
+        assert!(waits::frames(&mut near, 350).await?.is_empty());
+        soon(&host, &two).await?;
+    }
+    let drain = workers::next(&mut near, "drain_crashed_worker").await?;
+    assert_eq!(drain["worker_epoch"], "w");
+    let mut gone = old;
+    gone["last_runtime_seq"] = json!(5);
+    gone["state"] = json!("exited");
+    gone["exit_detail"] = json!("hibernated");
+    send(&mut near, json!({"type":"snapshot","worker":gone})).await?;
+    let next = workers::next(&mut near, "ensure_session").await?;
+    assert_eq!(next["session"]["agent_session_id"], "thread");
+    let prompt = workers::ready(&mut near, &next, "fresh").await?;
+    assert_eq!(prompt["content"][0]["text"], "two");
+    assert!(waits::frames(&mut near, 350).await?.is_empty());
+    // The replacement still has the original conversation home. A second
+    // failure with the same credential must stay held.
+    let send_fresh = |seq: u64, body: Value| json!({"type":"worker_event","session_id":"n-a","worker_epoch":"fresh","runtime_seq":seq,"event":body});
+    let id = &prompt["command_id"];
+    send(
+        &mut near,
+        send_fresh(
+            2,
+            json!({"event":"turn_started","turn_id":id,"command_id":id}),
+        ),
+    )
+    .await?;
+    soon(
+        &host,
+        &json!({"tag":"prompt","session":"n-a","operation":"three","text":"three"}),
+    )
+    .await?;
+    send(&mut near,send_fresh(3,json!({"event":"turn_ended","turn_id":id,"stop_reason":"error: Authentication required"}))).await?;
+    send(
+        &mut near,
+        send_fresh(
+            4,
+            json!({"event":"status","state":"crashed","detail":"Authentication required"}),
+        ),
+    )
+    .await?;
+    assert!(waits::frames(&mut near, 1250).await?.is_empty());
+    let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
+    assert_eq!(page["items"][2]["state"]["tag"], "held");
+    host.stop().await
+}
