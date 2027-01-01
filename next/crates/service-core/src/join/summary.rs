@@ -190,6 +190,7 @@ impl Joined {
                 && tx.query_row("SELECT EXISTS(SELECT 1 FROM service_runs WHERE session=? AND worker=? AND exited=0)", (&row.session, worker), |r| r.get::<_,bool>(0))?
             {
                 row.background = Some(count.into());
+                row.passive = states::daemons(tx, &row.session, count)?;
             }
             if let Some(task) = &reg.delegation
                 && row.call.is_none()
@@ -248,6 +249,7 @@ impl Joined {
             self.describe_commands(tx, row, reg)?;
             self.describe_mode(tx, row, reg)
         })?;
+        row.task = self.task_name(row, reg)?;
         row.watching = self.sidebar_watches(&row.session, reg)?;
         let session = &row.session;
         let active = self.db.read_with(|tx| {
