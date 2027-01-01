@@ -117,13 +117,14 @@ async function checkSilence(open:()=>Opened,has:(opened:Opened,type:string)=>boo
   expect(said.join("\n")).not.toMatch(/old matrix|across services/i);
   drop();
   expect(await last.closed).toBe(1012);
-  // After the unclean close the watch opens first. Headers, greeting
+  // A cut line leaves no dead connection, so the next attempt asks for all at
+  // once. Once that one stays silent, the watch opens first. Headers, greeting
   // and sign-in are individually within budget but together exceed it.
   silent = undefined;
   greeting = 10_000;
   delay = 12_000;
   // No first byte yet. Widen the retry budget until even this line
-  // gets through, without starting any of the other reads in parallel.
+  // gets through, without starting any of the other reads beside the watch.
   for (const budget of [2500, 5000, 10_000]) {
     const start = Date.now();
     const retry = open();
@@ -131,7 +132,8 @@ async function checkSilence(open:()=>Opened,has:(opened:Opened,type:string)=>boo
     const elapsed = (Date.now() - start) * FASTER;
     expect(elapsed).toBeGreaterThan(budget - 300);
     expect(elapsed).toBeLessThan(budget + 1000);
-    expect(asked).toEqual(["/v1/watch"]);
+    if (budget === 2500) expect(asked).toContain("/v1/commands");
+    else expect(asked).toEqual(["/v1/watch"]);
   }
   const slow = open();
   let ended = false;

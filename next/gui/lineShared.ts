@@ -237,8 +237,9 @@ export const ECHO_MS = 8000;
 export class DraftRevisionChanged extends Error {}
 
 
-/** Requests for the list at one time. */
-export const AT_ONCE = 6;
+/** Requests for the list at one time: the whole list of about 140 sessions.
+ *  They share one connection, so more of them cost no more waits. */
+export const AT_ONCE = 12;
 /** Numbers only. The store is the device's, or none. */
 export class Pages {
   #last: readonly number[] = [];

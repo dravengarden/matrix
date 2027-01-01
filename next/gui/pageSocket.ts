@@ -13,6 +13,9 @@ import { untilOffered } from "./offers.ts";
 import { offered } from "./manage.ts";
 import { deviceRows } from "./off.ts";
 import type { PageContext } from "./pageContext.ts";
+/** The ends of a line on which an answer was missing, not refused or cut. */
+const SILENT = new Set(["no_answer", "slept", "silent_return", "silent", "probe_failed"]);
+
 export class Line extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -48,6 +51,8 @@ export class Line extends EventTarget {
     try { this.#app.same(reply); } catch (error) { this.#finish(1012, false, "restored"); throw error; }
   }
   #readable = false;
+  /** The sign-in this line waits for. */
+  #signed: Promise<boolean> = Promise.resolve(false);
   reading(): Matrix | undefined {
     return this.#readable && !this.#end.signal.aborted && this.#app.state === "ready" &&
       Date.now() < this.#app.expires && !this.#app.page.left ? this.#matrix : undefined;
@@ -66,7 +71,11 @@ export class Line extends EventTarget {
     this.#both = new Both(this.#app.migrating ? this.#app.saved() : this.#app.page.shelf, (message) => this.#emit(message));
     this.#matrix = new Matrix(
       new Service(async (path, init) => {
-        const reply = await this.#app.call(path, init);
+        // The watch of a page that is away starts beside the sign-in. Nothing
+        // of it is used before that answer, see below.
+        const ahead = path === "/v1/watch" && !this.#app.migrating && this.#app.state === "away";
+        const reply = await (ahead ? this.#app.network(path, init) : this.#app.call(path, init));
+        if (ahead && !await this.#signed) throw new Error("Not signed in.");
         this.#same(reply);
         if (reply.ok) this.#answered();
         return reply;
@@ -162,6 +171,7 @@ export class Line extends EventTarget {
     clearInterval(this.#alive);
     if (!this.#both.up.has("new")) return;
     this.#app.watchFirst = false;
+    this.#app.silent = false;
     this.#app.silentAttempts = 0;
     this.#app.confirmed = 0;
     if (!this.#app.migrating) this.#app.timings.lineOpened();
@@ -255,23 +265,21 @@ export class Line extends EventTarget {
   async #newSide(): Promise<void> {
     try {
       const watch = this.#matrix.watch(this.#end.signal);
-      if (!this.#app.migrating) {
-        if (this.#app.identity !== undefined) this.#remember();
-        // The service checks the sign-in of each of these. Nobody takes an
-        // answer before the page has confirmed it as well. A line that broke
-        // is proved first, see above.
-        if (!this.#app.watchFirst && (this.#app.firstSession == null || this.#app.firstSession === "")) {
-          this.#matrix.early(this.#app.network, this.#app.prepared);
-          this.#app.prepared = undefined;
-        }
-      }
-      const first = this.#app.watchFirst && this.#app.state === "ready" && Date.now() < this.#app.expires
+      if (!this.#app.migrating && this.#app.identity !== undefined) this.#remember();
+      // The service checks the sign-in of each of these. Nobody takes an
+      // answer before the page has confirmed it as well.
+      const ask = (): void => {
+        this.#matrix.early(this.#app.network, this.#app.prepared);
+        this.#app.prepared = undefined;
+      };
+      // A line that fell silent can leave dead connections behind, and WebKit
+      // gives them to parallel reads. One answer proves the new line first.
+      // A line that was refused or cut leaves none: then all start at once.
+      const silent = !this.#app.migrating && this.#app.silent;
+      const first = silent && this.#app.state === "ready" && Date.now() < this.#app.expires
         ? await watch.next() : undefined;
       if (first?.done === true || this.#end.signal.aborted) return this.#lost("new");
-      if (first != null) {
-        this.#answered();
-        if ((this.#app.firstSession == null || this.#app.firstSession === "")) this.#matrix.early(this.#app.network);
-      }
+      if (first != null) this.#answered();
       // Normally both checks run in parallel. In either order the list
       // and the outbox still wait for both answers.
       const kept = !this.#app.migrating && Date.now() < Math.min(this.#app.expires, this.#app.confirmed + this.#app.KEPT_MS);
@@ -280,7 +288,17 @@ export class Line extends EventTarget {
       // The page has asked already when it opens from the copy on this device.
       const early = this.#app.opening?.then(() => this.#app.state === "ready");
       const signed = kept ? Promise.resolve(true) : (early ?? this.#app.check(this.#end.signal));
-      if (!open && !(await signed)) return this.#lost("new");
+      this.#signed = signed;
+      // The first line of a page leaves the way to the conversation it opens with.
+      const asks = !this.#app.migrating && (this.#app.watchFirst || this.#app.firstSession == null || this.#app.firstSession === "");
+      const together = open || (!this.#app.migrating && !silent && this.#app.state === "away");
+      if (!together) {
+        if (asks && !silent) ask();
+        if (!(await signed)) return this.#lost("new");
+      }
+      // The watch goes first: what is read behind its greeting misses nothing.
+      const greeting = first ?? watch.next();
+      if (asks && (together || silent)) ask();
       this.#matrix.loginOwner = () => this.#app.descriptor?.["user_id"];
       const offers = this.#offers()
         .catch(() => undefined)
@@ -295,7 +313,7 @@ export class Line extends EventTarget {
           if (!this.#app.migrating && record(list)) this.#app.timings.offer(list["timings"] === true, list["timings_more"] === true);
           return list;
         });
-      const watched = Promise.resolve(first ?? watch.next()).then(result => {
+      const watched = Promise.resolve(greeting).then(result => {
         if (result.done === true || this.#end.signal.aborted) throw new Error("watch");
       });
       watched.catch(() => undefined);
@@ -386,7 +404,7 @@ export class Line extends EventTarget {
   }
   /** Reads the conversation the page asked for while the line still opens. */
   prepare(session: string, cancel: AbortSignal): void {
-    if (this.reading() == null && !this.#app.watchFirst) this.#matrix.earlyConversation(session, this.#app.network, cancel);
+    if (this.reading() == null && !this.#app.silent) this.#matrix.earlyConversation(session, this.#app.network, cancel);
   }
 
   /** `why` is one of a few fixed words, for the timings. */
@@ -404,7 +422,10 @@ export class Line extends EventTarget {
     clearTimeout(this.#silence);
     clearInterval(this.#alive);
     if (this.#app.active === this) {
-      if (!this.#app.migrating && !wasClean) this.#app.watchFirst = true;
+      if (!this.#app.migrating && !wasClean) {
+        this.#app.watchFirst = true;
+        this.#app.silent = SILENT.has(why);
+      }
       this.#app.active = undefined;
       this.#app.targetScreen?.reset();
       clearTimeout(this.#app.timer);

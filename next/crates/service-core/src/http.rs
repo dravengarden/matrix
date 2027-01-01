@@ -40,6 +40,8 @@ pub(crate) fn reads(headers: &HeaderMap, field: &str) -> bool {
     let named = headers.get(READS).and_then(|v| v.to_str().ok());
     named.is_some_and(|v| v.split(',').any(|name| name == field))
 }
+/// The number of the count of notices at which the read of a list began.
+pub(crate) const BEGAN: &str = "matrix-began";
 pub(crate) const LEDGER_HEADER: &str = "matrix-ledger";
 pub(crate) const IN_PROGRESS: &str = "still in progress";
 
@@ -320,6 +322,10 @@ async fn command<B: Backend>(
                     .unwrap_or_default()
                     .to_owned()
             });
+            // Before the list is read: it has all that was changed until then.
+            let began = (matches!(input, Request::ListSessions(_)) && reads(&headers, "began"))
+                .then(|| backend.order())
+                .flatten();
             let outcome = BROWSER
                 .scope(
                     browser.map(|Extension(b)| (b, request.clone())),
@@ -375,6 +381,9 @@ async fn command<B: Backend>(
             }
             if let Some(order) = order {
                 response.headers_mut().insert("matrix-order", order.into());
+            }
+            if let Some(began) = began.filter(|_| response.status().is_success()) {
+                response.headers_mut().insert(BEGAN, began.into());
             }
             if allowed {
                 response.extensions_mut().insert(ReadOnly);

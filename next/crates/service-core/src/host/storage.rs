@@ -902,11 +902,12 @@ fn choices(
     axum::Router::new().route(
         "/v1/projects",
         get(
-            move |Extension(caller): Extension<crate::http::Caller>| async move {
+            move |Extension(caller): Extension<crate::http::Caller>, headers: axum::http::HeaderMap| async move {
                 let mut list = list;
-                if !matches!(caller, crate::http::Caller::Person { .. }) {
+                let crate::http::Caller::Person { subject: person } = &caller else {
                     return Err(StatusCode::FORBIDDEN);
-                }
+                };
+                let person = person.clone();
                 // A Machine is offered once it has the credential of the account.
                 for (scope, login) in further {
                     if let Some(row) = list["accounts"]
@@ -996,10 +997,34 @@ fn choices(
                         list["memory_configured"] = json!(origin);
                     }
                 }
-                Ok(Json(list))
+                Ok(unchanged(&person, list, &headers))
             },
         ),
     )
+}
+
+/// The list, or only that the one the page still has is the same. The mark
+/// names the person too. A page that does not know this gets the plain list.
+fn unchanged(
+    person: &str,
+    list: serde_json::Value,
+    headers: &axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::{Json, http::StatusCode, response::IntoResponse};
+    let mark = crate::http::reads(headers, "versions")
+        .then(|| crate::http::version(&(person, &list)))
+        .flatten()
+        .and_then(|v| axum::http::HeaderValue::from_str(&v).ok());
+    let Some(mark) = mark else {
+        return Json(list).into_response();
+    };
+    let mut answer = if headers.get("matrix-known") == Some(&mark) {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        Json(list).into_response()
+    };
+    answer.headers_mut().insert("matrix-version", mark);
+    answer
 }
 
 pub(super) fn connect(

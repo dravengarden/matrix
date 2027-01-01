@@ -1331,9 +1331,24 @@ impl Joined {
             self.reevaluate(&owner, q).await
         } else if request.key().is_some() {
             self.accept(owner, request).await
+        } else if let Request::ListSessions(_) = request {
+            // Many short reads, one page after the other. Not on the thread
+            // that carries every other answer and the notices.
+            let (service, request) = (self.clone(), request.clone());
+            let recent = crate::http::RECENT
+                .try_with(Clone::clone)
+                .unwrap_or_default();
+            tokio::task::spawn_blocking(timings::carry_call(move || {
+                crate::http::RECENT.sync_scope(recent, || service.read(&owner, &request))
+            }))
+            .await?
         } else {
             self.read(&owner, request)
         }
+    }
+    /// See `order::Notices::next`.
+    pub(crate) fn began(&self) -> u64 {
+        self.notices.next()
     }
     fn command_problem(request: &Request, err: anyhow::Error) -> Problem {
         let reason = err.to_string();
