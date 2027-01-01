@@ -5,9 +5,9 @@
 //! what a page was shown before that is no longer good for a deletion.
 //! The same write begins the waiting time in the Trash again, in one commit
 //! with it, so no restart and no sweep can come between the two.
-use ledger::Kept;
 use super::purge::{QUIET, Rule, TABLES};
 use super::*;
+use ledger::Kept;
 use rusqlite::{OptionalExtension, Transaction};
 
 /// The journal's own tables, and whose rows they are.

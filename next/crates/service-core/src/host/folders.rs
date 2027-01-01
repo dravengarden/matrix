@@ -35,14 +35,12 @@ pub(super) fn routes(service: Joined, offered: bool) -> Router {
                 response
             },
         )
-        .post(
-            move |caller: Extension<Caller>, body: Bytes| async move {
-                match serde_json::from_slice(&body) {
-                    Ok(ask) => answer(service, caller, Some(ask)).await,
-                    Err(_) => refused(StatusCode::UNPROCESSABLE_ENTITY, "invalid folder change"),
-                }
-            },
-        ),
+        .post(move |caller: Extension<Caller>, body: Bytes| async move {
+            match serde_json::from_slice(&body) {
+                Ok(ask) => answer(service, caller, Some(ask)).await,
+                Err(_) => refused(StatusCode::UNPROCESSABLE_ENTITY, "invalid folder change"),
+            }
+        }),
     )
 }
 

@@ -1,8 +1,8 @@
 //! The arrangement of the session list: folders, which session is in which,
 //! and both orders. One for the person, the same on every device. An older
 //! release ignores these tables and shows all sessions at the top.
-use ledger::Kept;
 use super::*;
+use ledger::Kept;
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 

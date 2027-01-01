@@ -1,7 +1,7 @@
 //! A picker preference only. Saving never edits the queue or wakes a worker.
-use ledger::Kept;
 use super::*;
 use axum::{Extension, Json, Router, http::StatusCode, routing::post};
+use ledger::Kept;
 use rusqlite::{OptionalExtension, Transaction};
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {

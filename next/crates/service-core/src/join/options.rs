@@ -1,7 +1,7 @@
 //! Preferences survive workers. Only the current worker's configuration
 //! proves what a prompt will use. A command ACK means queued.
-use ledger::Kept;
 use super::*;
+use ledger::Kept;
 use machine_link::View;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::Map;

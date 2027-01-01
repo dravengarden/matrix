@@ -2,8 +2,8 @@
 //! crash, but its process still runs and keeps its place. The wish is stored
 //! first, then the worker ends with its proof, then the ordinary Resume runs.
 //! A kill between two steps repeats none of them.
-use ledger::Kept;
 use super::*;
+use ledger::Kept;
 use machine_link::View;
 use rusqlite::{OptionalExtension, Transaction};
 

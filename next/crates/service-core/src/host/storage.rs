@@ -902,7 +902,8 @@ fn choices(
     axum::Router::new().route(
         "/v1/projects",
         get(
-            move |Extension(caller): Extension<crate::http::Caller>, headers: axum::http::HeaderMap| async move {
+            move |Extension(caller): Extension<crate::http::Caller>,
+                  headers: axum::http::HeaderMap| async move {
                 let mut list = list;
                 let crate::http::Caller::Person { subject: person } = &caller else {
                     return Err(StatusCode::FORBIDDEN);

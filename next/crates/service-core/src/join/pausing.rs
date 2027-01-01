@@ -1,8 +1,8 @@
 //! A person's pause of the queue. The Pack knows a hold only as `stopped`,
 //! which also refuses answers, so the hold enters its state just before a
 //! step which could send the next prompt.
-use ledger::Kept;
 use super::*;
+use ledger::Kept;
 use rusqlite::{OptionalExtension, Transaction};
 
 #[derive(PartialEq)]

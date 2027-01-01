@@ -1,7 +1,7 @@
 //! Terminal evidence is positive and scoped. An absent snapshot, gap or
 //! missing binding can never prove a command obsolete.
-use ledger::Kept;
 use super::*;
+use ledger::Kept;
 use ledger::Pending;
 use rusqlite::{OptionalExtension, Transaction};
 

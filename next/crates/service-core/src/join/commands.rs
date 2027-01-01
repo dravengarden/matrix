@@ -1,7 +1,7 @@
 //! The commands a worker names by itself. A person sends one as an
 //! ordinary prompt, so the service only keeps where the newest list stands.
-use ledger::Kept;
 use super::*;
+use ledger::Kept;
 use rusqlite::Transaction;
 
 pub(super) const KIND: &str = "available_commands";
