@@ -282,11 +282,10 @@ fn tail_bytes(
     answers: bool,
     hint: Option<&str>,
     runs: bool,
-    complete: bool,
+    opening: Option<u64>,
 ) -> Result<Vec<u8>> {
-    // A 32-event phone opening can accept up to 64 when that completes
-    // the exchange cheaply. Never change the overlap used by a saved tail.
-    let wide = complete
+    // Only the unhinted phone opening can negotiate extra frames.
+    let wide = opening.is_some()
         && runs
         && hint.is_none()
         && q.limit == Some(32)
@@ -299,13 +298,19 @@ fn tail_bytes(
                 session: q.session.clone(),
                 before: None,
                 after: None,
-                limit: Some(64),
+                limit: opening,
             },
             answers,
         )?
     } else {
         transcript_page(tx, q, answers)?
     };
+    if wide
+        && opening == Some(160)
+        && let Some(bytes) = phone_screen(&mut page)
+    {
+        return Ok(bytes);
+    }
     if wide && let Some(bytes) = complete_opening(&mut page) {
         return Ok(bytes);
     }
@@ -360,6 +365,75 @@ fn tail_bytes(
         return Ok(bytes);
     }
     Ok(serde_json::to_vec(&page)?)
+}
+
+// 13 short exchanges give the 736px phone reader at least 1.5 screens
+// even when each prompt has its own receipt (about 89px per pair).
+fn phone_screen(page: &mut Transcript) -> Option<Vec<u8>> {
+    let mut starts = Vec::new();
+    let mut in_prompt = false;
+    let mut ended = false;
+    for (i, event) in page.events.iter().enumerate() {
+        let raw = (event.frame.len() <= 4096
+            && (event.frame.contains("user_message_chunk") || event.frame.contains("turn_ended")))
+        .then(|| serde_json::from_str::<Value>(&event.frame).ok())
+        .flatten();
+        let prompt = raw.as_ref().is_some_and(|v| {
+            v["frame"]["event"]["update"]["sessionUpdate"] == "user_message_chunk"
+        });
+        if prompt && !in_prompt && (i > 0 || event.position == page.first) {
+            // The adapter needs the phase edge preceding a turn_started.
+            // Include it so priorEdges never needs to guess or reread it.
+            starts.push(i - usize::from(ended));
+        }
+        in_prompt = prompt;
+        ended = raw.is_some_and(|v| v["frame"]["event"]["event"] == "turn_ended");
+    }
+    if starts.len() >= 3 {
+        for count in [13, 11] {
+            let start = starts[starts.len().saturating_sub(count)];
+            let events = &page.events[start..];
+            if events.len() <= 32 {
+                break;
+            }
+            if events.iter().all(|e| {
+                e.frame.len() <= 4096
+                    && e.card.is_none()
+                    && e.answer.is_none()
+                    && e.prompt.as_ref().is_none_or(|id| id.len() <= 512)
+            }) && let Some(bytes) = screen_bytes(page, events)
+                && bytes.len() <= 12 * 1024
+            {
+                return Some(bytes);
+            }
+            if starts.len() <= 11 {
+                break;
+            }
+        }
+    }
+    // Reuse the normal completion path without a second database read.
+    page.events.drain(..page.events.len().saturating_sub(64));
+    None
+}
+
+// Keep each packet within the existing 128-event contract. The page checks
+// both packets and their joint continuity before publishing either of them.
+fn screen_bytes(page: &Transcript, events: &[Event]) -> Option<Vec<u8>> {
+    let packet = |rows: &[Event]| {
+        let part = Transcript {
+            first: page.first,
+            last: page.last,
+            events: rows.to_vec(),
+        };
+        run_parts(&part, true).or_else(|| serde_json::to_value(part).ok())
+    };
+    let body = if events.len() <= 128 {
+        packet(events)?
+    } else {
+        let (older, latest) = events.split_at(events.len() - 128);
+        json!({"screen":[packet(older)?, packet(latest)?]})
+    };
+    serde_json::to_vec(&body).ok()
 }
 
 fn complete_opening(page: &mut Transcript) -> Option<Vec<u8>> {
@@ -431,13 +505,32 @@ fn piece(event: &Event) -> Option<(Shell<'_>, u64, &str)> {
 }
 
 fn text_runs(page: &Transcript) -> Option<Vec<u8>> {
+    serde_json::to_vec(&run_parts(page, false)?).ok()
+}
+
+// Only the fixed worker envelope, ending before the sequence and event.
+// Never compare message bodies or depend on the order of stored JSON keys.
+fn worker_prefix(page: &Transcript) -> Option<&str> {
+    let raw = &page.events.first()?.frame;
+    let key = "\"runtime_seq\":";
+    let prefix = raw.get(..raw.find(key)? + key.len())?;
+    (prefix.len() <= 512
+        && prefix.contains("\"type\":\"worker_event\"")
+        && !prefix.contains("\"event\":")
+        && page.events.iter().all(|e| e.frame.starts_with(prefix)))
+    .then_some(prefix)
+}
+
+fn run_parts(page: &Transcript, screen: bool) -> Option<Value> {
     // Never duplicate a large image or tool response to try a text saving.
     if page.events.len() < 2 || page.events.iter().any(|event| event.frame.len() > 4096) {
         return None;
     }
     let mut events = page.events.as_slice();
     let mut pieces = Vec::new();
-    let mut saved = false;
+    let prefix = if screen { worker_prefix(page) } else { None };
+    let mut saved = prefix.is_some();
+    let prefix = prefix.unwrap_or_default();
     while let Some((first, rest)) = events.split_first() {
         events = rest;
         if let Some((shell, seq, text)) = piece(first) {
@@ -455,17 +548,25 @@ fn text_runs(page: &Transcript) -> Option<Vec<u8>> {
             }
             if texts.len() > 1 {
                 pieces.push(json!({"position":first.position,"seq":seq,"texts":texts,
-                    "left":shell.left,"middle":shell.middle,"right":shell.right,"text_first":shell.text_first}));
+                    "left":shell.left.strip_prefix(prefix)?,"middle":shell.middle,"right":shell.right,"text_first":shell.text_first}));
                 saved = true;
                 continue;
             }
         }
-        pieces.push(serde_json::to_value(first).ok()?);
+        let mut literal = serde_json::to_value(first).ok()?;
+        if !prefix.is_empty() {
+            literal["frame"] = Value::String(first.frame.strip_prefix(prefix)?.into());
+        }
+        pieces.push(literal);
     }
     if !saved {
         return None;
     }
-    serde_json::to_vec(&json!({"first":page.first,"last":page.last,"pieces":pieces})).ok()
+    let mut reply = json!({"first":page.first,"last":page.last,"pieces":pieces});
+    if !prefix.is_empty() {
+        reply["worker"] = Value::String(prefix.into());
+    }
+    Some(reply)
 }
 
 fn within_page_limit(bytes: usize) -> bool {
@@ -516,9 +617,15 @@ impl Joined {
             self.check_read(identity.as_deref(), &q.session)?;
             let hint = headers.get("matrix-tail").and_then(|v| v.to_str().ok());
             let runs = crate::http::reads(&headers, "text_runs");
-            let complete = crate::http::reads(&headers, "complete64");
+            let opening = crate::http::reads(&headers, "complete64").then(|| {
+                if crate::http::reads(&headers, "screen160") {
+                    160
+                } else {
+                    64
+                }
+            });
             self.read_open(&q.session, |tx| {
-                tail_bytes(tx, &q, answers, hint, runs, complete)
+                tail_bytes(tx, &q, answers, hint, runs, opening)
             })
         }))
         .await;
