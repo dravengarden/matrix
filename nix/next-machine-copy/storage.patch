@@ -1,0 +1,25 @@
+--- a/components/store/src/session_workspace.rs
++++ b/components/store/src/session_workspace.rs
+@@ -123,4 +123,22 @@
+     pub fn for_source(&self, session_id: &str, source: &Path) -> Result<&Path> {
+         validate_session_id(session_id)?;
++        // The project list can change on reconnect. Storage routes can only
++        // change at process start. Check before even reusing an existing tree.
++        let canonical = source.canonicalize().context("reading project storage path")?;
++        if let Some(parent) = canonical.parent()
++            && (canonical.ends_with("development/checkout")
++                || !matches!(parent.join(".cowboy-storage").symlink_metadata(),
++                    Err(e) if e.kind() == std::io::ErrorKind::NotFound))
++        {
++            let expected = parent.join("worktrees/sessions");
++            let route = self.storage.iter()
++                .find(|r| r.serves(&canonical) && r.worktrees() == expected)
++                .context("project storage is not registered on this Machine")?;
++            if self.existing_session(session_id).is_some_and(|root| root != expected) {
++                bail!("session already exists outside its project storage");
++            }
++            route.prepare_worktrees()?;
++            return Ok(route.worktrees());
++        }
+         if let Some(root) = self.existing_session(session_id) {
+             if let Some(route) = self.storage.iter().find(|route| route.worktrees() == root) {
