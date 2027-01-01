@@ -4,7 +4,7 @@ import sys
 
 
 def check(provider, environment):
-    assert provider in ("matrix-pi-openai", "codex-deepseek", "deepseek-harness", "grok")
+    assert provider in ("matrix-pi-openai", "matrix-pi-deepseek", "codex-deepseek", "deepseek-harness", "grok")
     for name in ("MATRIX_CALL_CONTEXT", "COWBOY_CALL_CONTEXT"):
         if name in environment:
             raise AssertionError(f"{provider} was given {name}")

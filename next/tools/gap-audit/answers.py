@@ -8,15 +8,19 @@ knows has one answer in answers.json:
            show it: route (only the refusal of that very action), empty (the
            stand has nothing to list), code (the adapter names it, no session
            was in that state), worker (handed on as the worker sends it).
+           `expect` belongs to route: the 404 or 5xx with its text that is the
+           right answer to what answers.mts asks. Any other one is a fault.
            `instead` names the other way the page gets it.
   refused  Left out on purpose. `decision` names an entry of `decisions`. One
            with `each` covers many things, so every use says why in `note`.
   gap      Missing. `note` says what a person lacks. With a `decision` it is to
            be built; without one nobody decided it yet.
 
-Without OBSERVED this compares the list with the source of the legacy page.
-OBSERVED is what answers.mts saw in the page of the real new service. Then a
-refusal without an answer fails, and so does an answer that is no longer true.
+Without OBSERVED this compares the list with the source of the legacy page. What
+legacy gained or lost since then is only reported, so that it never stops the
+landing of somebody else. OBSERVED is what answers.mts saw in the page of the
+real new service. Then that fails too, like a refusal without an answer and an
+answer that is no longer true.
 """
 import collections
 import json
@@ -38,16 +42,20 @@ def known(inventory):
     return names
 
 
-def listed(answers, names, adapter):
+def moved(answers, names):
+    """What the legacy page gained or lost since the list was made."""
+    for part, want in names.items():
+        for name in sorted(want - answers[part].keys()):
+            yield f"{part}: no answer for {name}"
+        for name in sorted(answers[part].keys() - want):
+            yield f"{part}: legacy has no {name}"
+
+
+def listed(answers, adapter):
     """Faults of the list itself."""
     used = set()
-    for part, want in names.items():
-        have = answers[part]
-        for name in sorted(want - have.keys()):
-            yield f"{part}: no answer for {name}"
-        for name in sorted(have.keys() - want):
-            yield f"{part}: legacy has no {name}"
-        for name, row in have.items():
+    for part in PARTS:
+        for name, row in answers[part].items():
             kind, extra = row["answer"], row.keys() - {"answer"}
             decision = answers["decisions"].get(row.get("decision"))
             if "decision" in row:
@@ -63,7 +71,7 @@ def listed(answers, names, adapter):
             elif kind == "gap":
                 if extra - {"decision", "note"} or not row.get("note", "").strip():
                     yield f"{part}: the gap {name} does not say what is missing"
-            elif kind != "real" or extra - {"shown", "instead"} or len(extra) > 1:
+            elif kind != "real" or extra - {"shown", "instead"} - ({"expect"} if row.get("shown") == "route" else set()) or len(extra - {"expect"}) > 1:
                 yield f"{part}: {name} has no clear answer"
             elif row.get("shown", "route") not in SHOWN[part] | {"route"}:
                 yield f"{part}: {name} is shown in an unknown way"
@@ -78,6 +86,10 @@ def refusal(reply):
     if reply["text"].startswith(GENERAL) or reply["status"] == 0:
         return "refused"
     return "made up" if reply["bare"] and not reply["asked"] else ""
+
+
+def said(reply):
+    return f"{reply['status']} {reply['text']}".strip()
 
 
 def contradicted(answers, observed):
@@ -96,6 +108,8 @@ def contradicted(answers, observed):
             yield f"requests: {name} is {no} ({reply['status']}) without a decision"
         elif not no and not 200 <= reply["status"] < 300 and row.get("shown") != "route":
             yield f"requests: {name} only refuses ({reply['status']}), the list does not say so"
+        elif not no and (reply["status"] == 404 or reply["status"] >= 500 or "expect" in row) and said(reply) != row.get("expect"):
+            yield f"requests: {name} fails with {said(reply)}, expected is {row.get('expect', 'neither 404 nor 5xx')}"
         elif not no and 200 <= reply["status"] < 300 and "shown" in row:
             yield f"requests: {name} answers now, take its `shown` away"
     for part in ("messages", "session_fields", "update_kinds"):
@@ -111,9 +125,12 @@ def main(repo, observed=None):
     answers = json.loads((HERE / "answers.json").read_text())
     inventory = json.loads(subprocess.check_output([sys.executable, "-B", HERE / "inventory.py", repo]))
     adapter = "\n".join(p.read_text() for p in (HERE.parents[1] / "gui").glob("*.ts") if not p.name.endswith(".test.ts"))
-    faults = list(listed(answers, known(inventory), adapter))
+    faults, news = list(listed(answers, adapter)), list(moved(answers, known(inventory)))
     if observed:
-        faults += contradicted(answers, json.loads(Path(observed).read_text()))
+        faults += news + list(contradicted(answers, json.loads(Path(observed).read_text())))
+    elif news:
+        print("The legacy page changed. This stops no landing. Whoever changed it, or the next one who\n"
+              "prepares a release, adds the answer to next/tools/gap-audit/answers.json:\n  " + "\n  ".join(news))
     if faults:
         sys.exit("\n".join(faults))
     for part in PARTS:

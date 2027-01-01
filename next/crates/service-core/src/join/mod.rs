@@ -38,6 +38,7 @@ mod actor;
 mod again;
 mod answers;
 mod anyway;
+mod apart;
 mod body;
 mod check_policy;
 mod commands;
@@ -52,8 +53,8 @@ mod renewed;
 pub(crate) mod traces;
 mod usage;
 pub(crate) mod usage_totals;
-pub(crate) use machine::forget_load_readings;
 pub use machine::{MachineJournal, MachineRoute};
+pub(crate) use machine::{forget_load_readings, storage as machine_storage};
 mod content;
 mod end;
 mod events;
@@ -185,6 +186,8 @@ pub struct Joined {
     everyday: matrix_config::Handle,
     person_window: std::time::Duration,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
+    /// What the last pass of this account left out.
+    faults: apart::Faults,
     idle_plugins: std::collections::BTreeSet<String>,
     confirmed_credential: Arc<renewed::Confirmed>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
@@ -354,6 +357,7 @@ impl Joined {
             paid_ready: Default::default(),
             absence: Default::default(),
             notices: order::Notices::new(),
+            faults: Default::default(),
             dispatch: Arc::default(),
             chunks: Arc::default(),
             recovered: None,
@@ -1269,9 +1273,13 @@ impl Backend for Joined {
             {
                 bail!(shelved::FULL);
             }
-            let service = self
-                .select_account(&request)
-                .context("not accepted: account unavailable or ambiguous")?;
+            let service = match self.select_account(&request) {
+                // Without its record it has no account, but it can be shown.
+                Err(_) if matches!(&request, Request::History(q) if self.unreadable(&q.session)) => {
+                    self.clone()
+                }
+                other => other.context("not accepted: account unavailable or ambiguous")?,
+            };
             let result = service.execute_here(owner.clone(), &request).await;
             // An internal writer or a simultaneous close can win during admission.
             if result.is_err()

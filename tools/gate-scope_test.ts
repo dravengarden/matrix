@@ -38,6 +38,7 @@ const START: Record<string, string> = {
     '["W2-client","web/src/App.tsx",{"x":1}]\n["W1","src/lib.rs",{"x":1}]\n',
   // `check-gate` sources it.
   "tools/gate-memory.sh": readFileSync(join(import.meta.dir, "gate-memory.sh"), "utf8"),
+  "tools/gate-parts.sh": readFileSync(join(import.meta.dir, "gate-parts.sh"), "utf8"),
 };
 
 function repository(more: Record<string, string> = {}) {
@@ -427,6 +428,41 @@ test("a gate that asks for web-only is full, and says why, for any other change"
   assert.match(dirty.end, /^GATE END: full gate passed, .*; not recorded; nothing skipped$/);
   assert.ok(dirty.called.includes("just test-rust-main"));
 }, 60_000);
+
+test("the parts together run what the full gate runs, and none is recorded", async () => {
+  const PARTS = ["tests", "rust", "checks"];
+  for (const size of [{}, { MEMORY_GIB: "20" }]) {
+    const r = repository();
+    r.write("src/a.rs", "new\n");
+    r.commit();
+    // `steps` may start fewer recipes at once, so compare the single ones.
+    const single = (calls: string[]) =>
+      calls.flatMap((call) =>
+        call.startsWith("just ") ? call.split(" ").slice(1) : call === "" ? [] : [call],
+      );
+    const together: string[] = [];
+    for (const part of PARTS) {
+      const run = await gate(r, { ...size, MATRIX_GATE_PART: part });
+      assert.equal(run.status, 0, run.out);
+      assert.match(run.start, new RegExp(`^GATE START: part ${part} of the full gate of `));
+      assert.match(run.end, new RegExp(`^GATE END: part-${part} gate passed, .*; NOT a full gate`));
+      assert.equal(run.recorded, false, part);
+      const calls = single(run.called);
+      // No part may leave out the failure signals.
+      assert.ok(calls.includes("failure-signals-check"), part);
+      assert.ok(calls.includes("failure-signals-approval-check"), part);
+      together.push(...calls);
+    }
+    const full = await gate(r, size);
+    assert.equal(full.recorded, true);
+    assert.deepEqual([...new Set(together)].sort(), [...new Set(single(full.called))].sort());
+    for (const name of ["test-graph-build", "test-rust-main", "clippy", "test-web"]) {
+      assert.equal(together.filter((call) => call === name).length, 1, name);
+    }
+    const failed = await gate(r, { ...size, MATRIX_GATE_PART: "tests", FAIL: "test-rust-main" });
+    assert.equal(failed.status, 1);
+  }
+}, 120_000);
 
 test("a gate on a small slice keeps its form, shows its lanes and stops its monitor", async () => {
   const r = repository();

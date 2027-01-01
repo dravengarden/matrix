@@ -113,6 +113,7 @@
    }
   },
   "GET /api/drafts/{}/history": {
+   "url": "/api/drafts/x/history/index",
    "headers": {
     "x-cowboy-dataset": "$DATASET"
    }
@@ -123,6 +124,7 @@
    }
   },
   "GET /api/drafts/{}/history/{}": {
+   "url": "/api/drafts/x/history/0",
    "headers": {
     "x-cowboy-dataset": "$DATASET"
    }

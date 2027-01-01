@@ -460,7 +460,7 @@ impl Joined {
     pub async fn recover(&self, now: u64) -> Result<Vec<String>> {
         let mut pending = Vec::new();
         if !self.db.needs_review() {
-            self.defer_notices()?;
+            self.whole("notices", &self.defer_notices());
             self.finish_retirements(&mut pending)?;
         }
         let mut work = BTreeMap::<String, Vec<String>>::new();
@@ -472,7 +472,7 @@ impl Joined {
             }
             for actor in actors {
                 if let Some(session) = actor.strip_prefix("session:")
-                    && self.owns(session)?
+                    && self.mine(session, "recover")
                 {
                     work.entry(session.into()).or_default();
                 }
@@ -480,7 +480,7 @@ impl Joined {
                     .strip_prefix("end:")
                     .or_else(|| actor.strip_prefix("steer:"))
                     .or_else(|| actor.strip_prefix("aside:"))
-                    && self.owns(session)?
+                    && self.mine(session, "recover")
                     && self.drain_control(&actor, now).is_err()
                 {
                     self.dispatch_status(session, true)?;
@@ -504,22 +504,26 @@ impl Joined {
             }
             for entry in page {
                 cursor = entry.ordinal;
-                if !self.owns(&entry.session)? {
+                if !self.mine(&entry.session, "recover") {
                     continue;
                 }
                 work.entry(entry.session).or_default().push(entry.epoch);
             }
         }
         let mut jobs = tokio::task::JoinSet::new();
+        let mut names = std::collections::HashMap::new();
         for (session, workers) in work {
-            let s = self.clone();
-            jobs.spawn(async move {
-                let result = s.drain(&session, workers, now).await;
-                result.err().map(|_| session)
-            });
+            let (s, name) = (self.clone(), session.clone());
+            let job = jobs.spawn(async move { s.drain(&session, workers, now).await.is_ok() });
+            names.insert(job.id(), name);
         }
-        while let Some(job) = jobs.join_next().await {
-            if let Some(session) = job? {
+        while let Some(job) = jobs.join_next_with_id().await {
+            let (id, drained) = match job {
+                Ok(done) => done,
+                // One that panicked is as little drained as one that failed.
+                Err(error) => (error.id(), false),
+            };
+            if !drained && let Some(session) = names.remove(&id) {
                 pending.push(session)
             }
         }
@@ -527,9 +531,9 @@ impl Joined {
             self.retire_closed(now, &mut pending).await?;
             self.end_account_workers(&mut pending)?;
             self.continue_ends(&mut pending)?;
-            self.recover_steers(now)?;
-            self.push_rest().await?;
-            self.call_notices(now).await?;
+            self.recover_steers(now, &mut pending)?;
+            self.whole("messages", &self.push_rest().await);
+            self.whole("notices", &self.call_notices(now).await);
         }
         pending.sort();
         pending.dedup();

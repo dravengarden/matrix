@@ -1,5 +1,6 @@
 import { nonEmpty } from "./truth.ts";
-// Same projection as src/ui_logs/read.rs. The adapter has no Vela store.
+// Same projection as src/ui_logs/read.rs. This history is of the page and the service;
+// Vela gets only the code and the count of a report (timings.ts).
 // Forward only catalogued anomalies. An older service keeps page-local reports.
 import { decodeUiBatch, decodeUiHistory, Refusal } from "../crates/service/account/contract.generated.ts";
 import type { Call } from "./service.ts";
@@ -43,6 +44,9 @@ function project(event: unknown, surface: string, build: string, now: number): A
 }
 
 export class UiLogs {
+  /** Names of the anomalies that are new here. */
+  readonly #told: ((code: string, level: string) => void) | undefined;
+  constructor(told?: (code: string, level: string) => void) { this.#told = told; }
   readonly #items = new Map<string, Anomaly>();
   #limited = false;
   #shared = false;
@@ -88,6 +92,7 @@ export class UiLogs {
     const items = events.flatMap((item, index) => {
       const row = project(item, screen, version, Date.now());
       if (row == null) return [];
+      if (!this.#items.has(digest + ":" + index)) this.#told?.(row.code, row.level);
       this.#items.set(digest + ":" + index, row);
       const {ts_ms, level, code, trace_id} = row;
       return [{index, ts_ms, level, code:code.replaceAll(".", "_dot_"), ...((trace_id != null && trace_id !== "") ? {trace_id} : {})}];

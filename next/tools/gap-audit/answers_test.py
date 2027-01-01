@@ -2,7 +2,7 @@
 import copy
 import unittest
 
-from answers import contradicted, listed
+from answers import contradicted, listed, moved
 
 GUI = "forked_from"
 LIST = {
@@ -31,7 +31,7 @@ class Answers(unittest.TestCase):
 
     def faults(self):
         names = {part: set(LIST[part]) for part in LIST if part != "decisions"}
-        return [*listed(self.list, names, GUI), *contradicted(self.list, self.seen)]
+        return [*moved(self.list, names), *listed(self.list, GUI), *contradicted(self.list, self.seen)]
 
     def expect(self, text):
         faults = self.faults()
@@ -48,6 +48,17 @@ class Answers(unittest.TestCase):
     def test_a_specific_action_that_falls_back_to_the_general_refusal(self):
         self.seen["requests"]["POST /api/fork"] = NO
         self.expect("POST /api/fork is refused")
+
+    def test_an_action_that_is_not_found_or_breaks(self):
+        for status in (404, 500):
+            self.seen["requests"]["POST /api/fork"] = {**NO, "status": status, "text": ""}
+            self.expect(f"POST /api/fork fails with {status}")
+
+    def test_the_one_expected_not_found(self):
+        self.list["requests"]["POST /api/fork"]["expect"] = "404 No such session."
+        self.expect("fails with 409 Invalid fork.")
+        self.seen["requests"]["POST /api/fork"].update(status=404, text="No such session.")
+        self.assertEqual(self.faults(), [])
 
     def test_an_empty_list_the_page_made_up(self):
         self.seen["requests"]["GET /api/info"] = {**OK, "bare": True, "asked": False}
@@ -86,7 +97,7 @@ class Answers(unittest.TestCase):
 
     def test_a_field_the_adapter_never_names(self):
         self.list["session_fields"]["forked_from"]["shown"] = "code"
-        self.assertIn("the adapter never names it", [*listed(self.list, {p: set(LIST[p]) for p in LIST if p != "decisions"}, "")][0])
+        self.assertIn("the adapter never names it", [*listed(self.list, "")][0])
 
 
 if __name__ == "__main__":

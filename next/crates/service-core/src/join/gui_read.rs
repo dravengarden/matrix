@@ -1580,6 +1580,38 @@ async fn daemons_are_counted_apart_from_other_work() -> Result<()> {
     Ok(())
 }
 
+/// The reports of earlier workers are never searched for those of this one.
+#[tokio::test]
+async fn old_reports_do_not_make_the_daemons_dearer() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    s.db.write_with(|tx| {
+        tx.execute_batch(
+            "INSERT INTO service_runs(session,revision,epoch,worker) VALUES('n-0',1,1,'now')",
+        )?;
+        Ok(())
+    })?;
+    let mut steps = Vec::new();
+    for (from, to) in [(1, 100), (101, 100_000)] {
+        s.db.write_with(|tx| {
+            tx.execute(
+                "WITH RECURSIVE n(i) AS (SELECT ?1 UNION ALL SELECT i+1 FROM n WHERE i<?2)
+                 INSERT INTO service_frames SELECT 'n-0',i,'old',i,0,'worker_tasks' FROM n",
+                (from, to),
+            )?;
+            Ok(())
+        })?;
+        let begun = std::time::Instant::now();
+        steps.push(s.db.read_with(|tx| {
+            let mut q = tx.prepare(states::REPORTED)?;
+            assert!(q.query(("n-0", states::REPORTS))?.next()?.is_none());
+            Ok(q.get_status(rusqlite::StatementStatus::VmStep))
+        })?);
+        println!("{to} reports: {steps:?} steps, {:?}", begun.elapsed());
+    }
+    assert_eq!(steps[0], steps[1]);
+    Ok(())
+}
+
 /// Nothing was ever begun: the child never started. A call has its own row.
 #[tokio::test]
 async fn a_child_that_never_worked_failed_to_start() -> Result<()> {

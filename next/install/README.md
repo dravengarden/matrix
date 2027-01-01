@@ -17,8 +17,9 @@ operator secrets. Test it with `import ./next/install/guest.nix { inherit pkgs i
 Here `installation` is the assembled output. The guest uses synthetic data.
 
 `claudeOpen = true` needs a `package` built the same way. It is a separate,
-reviewed release and never an ordinary one. It stays closed until the recorded
-handover is finished and the operator admits the account. Rehearse it with
+reviewed release and never an ordinary one. A moved account stays closed until
+its recorded handover is finished and the operator admits the account. For a
+new subscription see "Independent subscriptions" below. Rehearse it with
 `next/tests/claude/whole/run.sh` first. The Claude package itself is made from
 `next/plugins/claude-code/source.py`, which removes the automatic repeats.
 
@@ -55,6 +56,23 @@ throughout. `matrix-next-backup.service` requests a copy and waits for the resul
 
 `/healthz` then also holds `"storage_low": true` and still answers 200, because a
 restart does not help. The limits are constants, so no setting closes a way back.
+
+`dispatch_faults` in the same answer, also with 200, says what the dispatcher
+leaves out: how many `sessions`, a `mark` for each (the first 8 hex digits of the
+SHA-256 of its ID), the failing `steps`, and in `whole` those that fail for every
+session of an account, in `stopped` with a mark of the account. The log names the
+session once. `records_checked` is false until every stored session record was
+read once after the start, also of sessions at rest. All of this comes from
+memory: `/healthz` needs no sign-in and never waits for the ledger. If nobody
+could read the ledger for 30 seconds, it answers 503.
+
+`release/page.py` and `release/service.py` compare this with the time right
+before the change. What is still broken after a short time and was not broken
+before sends the release back. A log line alone does not: it only makes them look
+for the whole time. If the log or `/healthz` cannot be read, the release stays
+and the tool ends with an error. A watch after a release uses the same rules from
+`release/kit/faults.py`: `settled`, or the command with the answer of `/healthz`
+before and after and the log.
 
 ### Daily ledger growth
 
@@ -256,60 +274,60 @@ It cannot recover anything already deleted.
 
 ## Translation
 
-Before carrying translation forward, identify the previous translator and
-the store holding its results. The old Matrix `doc_translation` preference
-alone is insufficient. Its block API can use a named account or a provider
-endpoint and cache verified blocks in the Matrix Store or Home. Enabling
-Torres would send the document to a different service in that case. Leave
-`settings_translation` absent. No block cache is imported by this setting.
-
-For an existing Torres installation, retain the original service ID, owner,
-Torres address and client identity. Changing the address does not carry
-over a person's consent. Torres retains the results. The local ledger stores
-the preference, receipts and references used for erasure.
-
 Off unless `service.json` has `settings_translation`. English text of an
-opened document then goes to the [Torres](https://github.com/dravengarden/torres)
-service named there, for each person who turned translation on, and from there
-to its model provider. Nothing is translated here.
+opened document then goes, for each person who turned translation on, to the
+program beside this service and from there to the model provider it is set up
+with. That program, its settings, limits and units are in
+[`next/translator`](../translator/README.md). It is installed apart from a
+release of this service.
 
 ```json
 "settings_translation": {
-  "address": "http://<private-name>:<port>",
-  "interface": "<private-network-interface>",
-  "token_file": "/run/credentials/matrix-next.service/torres-token"
+  "socket": "/run/matrix-next-translator.sock",
+  "destination": "api.openai.com"
 }
 ```
 
-The connection is plain HTTP. The service therefore reaches only addresses in
-100.64.0.0/10 through that interface, follows no redirect and uses no proxy.
-The other side needs an entry with `namesOwners`.
+`destination` is the host of the translator's `provider`. People agree to that
+host. The translator refuses a text when the two differ, and another
+destination asks everybody again. The socket belongs to this service's user, so
+there is no token.
 
-Put the token alone in `/etc/matrix-next/torres-token` (root, 0600). To change
-it, replace the file by a rename and restart the service. Without a usable
-file, or with a fault in these settings, the service runs, writes one journal
-line and offers no translation. So before a switch, let the new installation
-read the new configuration. This names such a fault too, but not one of the
-token file:
+With a fault in these settings the service runs, writes one journal line and
+offers no translation. Let the new installation read a new configuration before
+a switch. This names such a fault:
 
 ```sh
 "$installation/bin/service" --check-config service.json
 ```
 
-A pinned document that is deleted, and every document of a session deleted for
-good, is erased there too, with `DELETE /v1/documents?library=` (Torres
-`8a94bd3` or later). Each document is a library of its own there. The deletion
-here does not wait for it. The ledger notes in `reader_sent` which documents of
-which session were sent, by hashes only once they are deleted. An erase goes out after a minute and is
-repeated until it answers 204. A copy of the translator's disk can still have
-the text, so each erase is sent again every day for a week, and at every start:
-**after restoring that disk, restart this service**. Erases need translation
-configured with the same address, so finish them before changing either
-(`SELECT count(*) FROM reader_sent WHERE session IS NULL AND erased IS NULL`).
+Without the translator, translation is offered and every document stays in its
+original.
 
-To switch it off, remove the setting and restart. Open erases then wait. A
-release from before this one refuses a ledger with notes in `reader_sent`, also
-with those of finished erases, which stay for a week.
+A pinned document that is deleted, and every document of a session deleted for
+good, is erased there too. Each document is a library of its own there. The
+deletion here does not wait for it. The ledger notes in `reader_sent` which
+documents of which session were sent, by hashes only once they are deleted. An
+erase goes out after a minute and is repeated until it answers 204. A copy of
+the translator's disk can still have the text, so each erase is sent again
+every day for a week, and at every start: **after restoring that disk, restart
+this service**. Erases need `settings_translation`, so finish them before you
+remove it (`SELECT count(*) FROM reader_sent WHERE session IS NULL AND erased
+IS NULL`).
+
+Switch it on with the release tool, never by hand with `setting.sh`. The tool
+notes the setting, so `service.py back` takes it out again. Service 40 and older
+know another form of it and refuse this one, and the way back with it:
+
+```sh
+next/release/service.py on \
+  'settings_translation={"socket":"/run/matrix-next-translator.sock","destination":"api.openai.com"}'
+```
+
+To switch it off, use `service.py off settings_translation`. Open erases then
+wait. A
+release from before `reader_sent` refuses a ledger with notes in it, also with
+those of finished erases, which stay for a week.
 
 ## Shared memory
 
@@ -555,8 +573,8 @@ service user, with the unit stopped.
    generation of the copy is used again, also not after a second restore, and
    everything that could act by itself is closed in the same step.
    Translation erasures from the copy stay on hold for manual reconciliation
-   with the translation service. In `reader_sent`, a detached library keeps
-   its original destination digest after `held:<row id>:`. Check the current
+   with the translator. In `reader_sent`, such a row has the place
+   `held:<row id>:here`. Check the current
    library before erasing anything. A later deletion has its own record.
 3. Start the unit, sign in and enrol every Machine again.
 4. Each account waits with the hold `older_copy` and belongs to nobody. Take
@@ -865,3 +883,60 @@ metadata within the disposable overlay. Paths outside the checkout remain
 inaccessible, including external Git directories named by linked worktrees.
 All writes, including new repositories and build output, disappear on exit. Receipts and diagnostics live in the reader
 process. A restart invalidates old requests and never replays them.
+
+## Independent subscriptions
+
+For a new Claude Code subscription the owner must first verify that the old
+service does not use it. Independent services cannot compare their accounts.
+Use the handover procedure for an existing account. Never copy a browser
+profile, home, service identity or credential from the old service.
+
+Use the reviewed open package above. Enroll the new service's own Machine
+with its own user, state directory and enforced browser profiles. The signed
+browser and provider run there together. Use the same worker for the
+Anthropic floor and the execution route. Leave `execution.worker_service`
+unset. A worker enrolled by a different service cannot serve this mode.
+
+Enable `settings_providers`, `settings_login` and `session_login`. Give each
+subscription a distinct scope under `accounts`, a new named
+`provider_account_id`, and a `machine_browsers` entry for its own worker.
+Use the signed Claude package placement and its unchanged host policy with
+one place. Set `fresh_subscription` to true and `admitted` to false.
+Omit `one_sign_in`, `service_signer` and `claude_handover`.
+
+For each new scope the local operator sends one JSON request on the private
+`account-<scope>.sock` (the primary scope uses `account.sock`). Replace both
+placeholders with the configured account ID and Machine ID.
+
+```json
+{"tag":"open","number":1,"approval":"fresh:<provider_account_id>:<machine>"}
+```
+
+The owner starts sign-in from that account in Accounts and completes the
+official flow in its Machine browser. Check the receipt for that scope before
+setting `approved_generation` to its exact generation and `admitted` to true
+in the private configuration. Close admission and remove `approved_generation`
+before another login. A second scope cannot claim the
+same verified identity in this service. Check an uncertain operation by its
+original request ID. Do not retry automatically. Sign out only after all
+work has ended. Resetting a browser alone does not sign out the CLI.
+
+To withdraw access, close admission, end the work and confirm sign-out before
+removing the browser as described above. Keep the ledger. Do not convert
+a scope between independent and imported ownership or reuse it for another
+subscription. An older release cannot parse the new field.
+
+For a combined Machine use `NEXT_BROWSER=1` with the worker's floor, a new
+private home (mode 0700), and the service state path from the browser section.
+Generate the CLI file policy with the same user as the browser profiles.
+
+```sh
+python3 next/install/subscription-policy.py matrix-browser > "$profiles/matrix-next-claude-cli"
+apparmor_parser --skip-kernel-load --skip-cache "$profiles/matrix-next-claude-cli"
+```
+
+Verify attachment to the actual packaged CLI in an isolated host test before
+deployment. Require enforce mode and test denied reads of a dummy old home
+and a dummy browser snapshot. This file policy separates the CLI from the old
+home and browser files. Both native subscriptions still run under one OS
+user. The account checks do not sandbox arbitrary code running as that user.

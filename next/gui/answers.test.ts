@@ -15,5 +15,7 @@ test("the check of the legacy answers finds each kind of hidden gap", () => {
 test.if(existsSync(next + "../web/src/protocol.ts"))("every legacy request and field has one answer", () => {
   const { code, said } = run("tools/gap-audit/answers.py", "..");
   expect(said).toContain("requests: ");
+  // A change of the legacy page is told, and is no fault of whoever lands now.
+  if (said.includes("The legacy page changed")) console.warn(said);
   expect(code).toBe(0);
 }, 60_000);
