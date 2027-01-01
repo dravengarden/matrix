@@ -7,7 +7,7 @@ use axum::http::Method;
 /// The reads that carry their question in a body. A route that is not named
 /// here counts as a write, because a lost write is worse than a late read.
 /// `/v1/commands` tells its own reads apart.
-const READS: [&str; 25] = [
+const READS: [&str; 27] = [
     "/v1/activity",
     "/v1/cache",
     "/v1/calls/hidden",
@@ -31,6 +31,8 @@ const READS: [&str; 25] = [
     "/v1/reviews/read",
     "/v1/side/read",
     "/v1/transcript",
+    "/v1/transcript/follow",
+    "/v1/transcript/search",
     "/v1/tree",
     "/v1/watch",
 ];
@@ -42,5 +44,5 @@ pub(super) fn ends_with_client(method: &Method, path: &str) -> bool {
         .and_then(|rest| rest.find('/').map(|at| &rest[at..]))
         .unwrap_or(path);
     // Every upgrade is a GET.
-    method.is_safe() || READS.contains(&path) || path.starts_with("/v1/transcript/")
+    method.is_safe() || READS.contains(&path)
 }
