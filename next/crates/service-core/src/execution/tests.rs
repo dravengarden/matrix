@@ -338,9 +338,17 @@ fn same_transport_retry_and_missing_result() {
     let (mut r, mut pair) = running(&dir);
     r.request(&mut pair, &line("worker"), request()).unwrap();
     let id = pair.last();
-    r.tick(&mut pair, Instant::now() + Duration::from_secs(30))
-        .unwrap();
+    // A replay of the worker repeats the request at once. A lookup could
+    // overtake the command on its way and find nothing.
     r.request(&mut pair, &line("worker"), request()).unwrap();
+    assert_eq!(pair.last(), id);
+    assert!(pair.replies.is_empty());
+    for slot in r.pending.values_mut() {
+        slot.since -= Duration::from_secs(30);
+    }
+    r.tick(&mut pair, Instant::now()).unwrap();
+    r.request(&mut pair, &line("worker"), request()).unwrap();
+    assert_ne!(pair.last(), id);
     assert_eq!(pair.effects, 1);
     assert!(
         !r.response(

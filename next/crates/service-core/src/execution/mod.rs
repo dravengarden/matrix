@@ -58,6 +58,8 @@ pub enum Reason {
 
 const LIMIT: usize = 24;
 const DEADLINE: Duration = Duration::from_secs(60);
+/// Longer than the code Machine waits with an answer.
+const REPEAT: Duration = Duration::from_millis(p::MAX_WAIT_MS + 5_000);
 // Workspace adapter budget plus 30 seconds for the response.
 const PREPARE_DEADLINE: Duration = Duration::from_secs(360);
 
@@ -196,13 +198,24 @@ impl Relay {
             } => Some(operation_id.clone()),
             _ => None,
         };
-        // A worker repeats the same transport request at 30 seconds. Retire
-        // the old correlation only after the journal has admitted the lookup.
+        // A worker repeats the same transport request at 30 seconds, and at
+        // once when its Machine replays events. The first one is still on its
+        // way then, and a lookup could overtake it and find nothing.
+        // Retire the old correlation only after the longest wait is over and
+        // the journal has admitted the lookup.
         if let Kind::Call(reply, _) = &kind {
-            self.pending.retain(|_, slot| {
-                !(slot.operation == operation
-                    && matches!(&slot.kind,Kind::Call(old,_) if old.request_id==reply.request_id))
-            });
+            let same = |slot: &Pending| {
+                slot.operation == operation
+                    && matches!(&slot.kind,Kind::Call(old,_) if old.request_id==reply.request_id)
+            };
+            if self
+                .pending
+                .values()
+                .any(|slot| same(slot) && slot.since.elapsed() < REPEAT)
+            {
+                return Ok(());
+            }
+            self.pending.retain(|_, slot| !same(slot));
         }
         let frame = Frame::Command {
             command: Control::Execution {
