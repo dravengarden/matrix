@@ -308,6 +308,9 @@ function useAnchoredCalls(
   }, [known, missing]);
 }
 
+/** When the list is read again for a started call it does not name yet. */
+const UNLISTED_READS_MS = [0, 1_000, 3_000];
+
 export function useBackgroundTasks(
   sessionId: string,
   providedItems?: RenderItem[],
@@ -339,6 +342,16 @@ export function useBackgroundTasks(
   const pending = useMemo(() => pendingPermissions(timeline.permissions), [timeline.permissions]);
   const anchors = useMemo(() => callAnchorsOf(items), [items]);
   const { calls: listedCalls, observedAt, error, refresh } = useManagedCalls(sessionId, anchors.size > 0);
+  // A settled list is read slowly. A call that just started is not in it yet,
+  // so its row would be missing until the next read.
+  const newest = [...anchors.keys()].at(-1);
+  const unlisted = newest !== undefined && observedAt !== null &&
+    !listedCalls.some((call) => call.call_id === newest);
+  useEffect(() => {
+    if (!unlisted) return undefined;
+    const timers = UNLISTED_READS_MS.map((ms) => globalThis.setTimeout(refresh, ms));
+    return () => { for (const timer of timers) globalThis.clearTimeout(timer); };
+  }, [newest, unlisted, refresh]);
   // Task subtitles name a Provider from the Catalog; re-derive them when it loads.
   const catalog = useProviderLabels();
   const anchored = useAnchoredCalls(sessionId, items, listedCalls, observedAt);

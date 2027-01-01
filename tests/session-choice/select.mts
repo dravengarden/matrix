@@ -18,6 +18,7 @@ import { chromium, webkit, type BrowserContext, type Locator, type Page } from "
 import { answerAll, asking, freeText, Questions, readWhole, starts } from "./answers.mts";
 import { gaps, gap as deliveryGap, pending as pendingPrompts } from "./gap.mts";
 import { Arrangement } from "./folders.mts";
+import { lastParagraph, longText, Translator } from "./translator.mts";
 
 type Json = Readonly<Record<string, unknown>>;
 const record = (value: unknown): value is Json =>
@@ -133,6 +134,31 @@ const moved = new Set<string>();
 const named = new Set<string>();
 /** Sessions that are calls of the first one, and how each stands. */
 const called = new Map<string, string>();
+/** A call carries the service's own number where a transcript names it. */
+const callNumber = (id: string): string => "c-" + (offers.has("callRows") && id === "n-open" ? (offers.has("callRounds") ? "e6" : "d5").repeat(32) : id);
+const firstRound = "c-" + "d5".repeat(32);
+/** What a session records while it starts a call and reads it too early. */
+function startedCall(): Json[] {
+  const answer = (value: unknown): Json => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: null, _meta: null }, error: null });
+  const call = firstRound;
+  const tool = (id: string, name: string, args: Json): Json => ({ sessionUpdate: "tool_call", toolCallId: id, title: "mcp.matrix." + name,
+    kind: "execute", status: "in_progress", rawInput: { server: "matrix", tool: name, arguments: args } });
+  return [
+    tool("start", "matrix_execute", { action: "review.start", operation: "op-review", arguments: { focus: "Check" } }),
+    ...(offers.has("callAnchor") ? [{ sessionUpdate: "cowboy_call_anchor", callId: call, requestId: call,
+      origin: { kind: "mcp", action: "review.start", operation: "op-review" } }] : []),
+    { sessionUpdate: "tool_call_update", toolCallId: "start", status: "completed", rawOutput: answer({ state: "ok", value: { call_id: call, state: "running" } }) },
+    tool("read", "matrix_read", { code: `return await matrix.calls.result("${call}", {chars: 12000});` }),
+    { sessionUpdate: "tool_call_update", toolCallId: "read", status: "failed",
+      rawOutput: answer({ state: "error", error: { code: "not_ready", message: "the call is still running or queued" } }) },
+    ...(offers.has("callRounds") ? [
+      tool("again", "matrix_execute", { action: "calls.continue", operation: "op-again", arguments: { call, text: "Once more" } }),
+      ...(offers.has("callAnchor") ? [{ sessionUpdate: "cowboy_call_anchor", callId: callNumber("n-open"), requestId: callNumber("n-open"),
+        origin: { kind: "mcp", action: "calls.continue", operation: "op-again" } }] : []),
+      { sessionUpdate: "tool_call_update", toolCallId: "again", status: "completed", rawOutput: answer({ state: "ok", value: { call_id: callNumber("n-open"), state: "running" } }) },
+    ] : []),
+  ];
+}
 /** Every file search, and what the Machine does with it. */
 let searches: Json[] = [];
 /** Every look at a checkout: [address, path]. */
@@ -219,7 +245,7 @@ function summary(id: string): Json {
     } : recovering === "ended" ? { again: "offered", worker: {state:"ended",attempt_id:lostAttempt} } : {}),
     ...(offers.has("confirmModel") ? { issue:{input_id:"options",state:"waiting",reason:"Waiting for the worker to confirm model and effort before the next prompt."} } : {}),
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
-    last: id === failedStart?.id || copies.has(id) || offers.has("emptied:" + id) ? 3 * prompts.length : 1 + (offers.has("presented") && id === presentation.session ? 1 : 0) + (offers.has("addresses") ? 6 : 0) + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
+    last: id === failedStart?.id || copies.has(id) || offers.has("emptied:" + id) ? 3 * prompts.length : 1 + (offers.has("presented") && id === presentation.session ? 1 : 0) + (offers.has("addresses") ? 6 : 0) + (offers.has("links") ? 1 : 0) + (offers.has("callRows") && id === "n-first" ? startedCall().length : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
     ...(offers.has("drafts") || drafted.has(id) ? { drafts: draftTexts(id).length } : {}),
     ...(offers.has("files") ? { files: true } : {}),
@@ -231,7 +257,7 @@ function summary(id: string): Json {
     ...(offers.has("inspectorResult") && id === "n-done" ? {parent:"n-first",call:{
       id:"c-n-done",purpose:"review",state:"finished",notice:"none",
       selection:{task:"desktop-review-fixture",captured:{path:"src/main.rs",blob:"a".repeat(40),base:"b".repeat(40),commit:"c".repeat(40)}}
-    }} : called.has(id) ? { parent: "n-first", call: { id: "c-" + id, ...(reviewerRead && id === "n-done" ? {purpose:"review",preset:"astra-6-3-low"} : {purpose:"task"}), state: called.get(id), notice: "none" } } : {}),
+    }} : called.has(id) ? { parent: "n-first", call: { id: callNumber(id), ...(reviewerRead && id === "n-done" ? {purpose:"review",preset:"astra-6-3-low"} : {purpose:"task"}), state: called.get(id), notice: "none" } } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id==="n-second" && recovering==="ended" && offers.has("queuedEnd") ? "stopping" : id === running ? "busy" : offers.has("preparing") ? "starting" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id), trash_content: 1 + (contents.get(id) ?? 0) } : {}),
@@ -266,7 +292,7 @@ const presentation = {
   id:"n-pin-example",session:"n-second",first:2,last:2,created:1,title:"Workspace plan",digest:"a".repeat(64),
   presentation:{path:"notes/plan.md",agent_title:true,feedback:true,revision:"Snapshot",summary:"Please review"},
 };
-const snapshotText = "# Reading plan\n\nFirst paragraph";
+let snapshotText = "# Reading plan\n\nFirst paragraph";
 function transcript(id: string, after = 0, limit = 128, before = Infinity): Json {
   const events: Json[] = [];
   function put(event: unknown, prompt?: string): void {
@@ -347,6 +373,8 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
       rawOutput: { formatted_output: "See https://docs.example.invalid/" + "long-part/".repeat(12) + "\n/work/src/main.rs:12:3 error\n", exit_code: 0 } } });
     put({ event: "turn_ended", turn_id: "tool", stop_reason: "end_turn" });
   }
+  if (offers.has("callRows") && id === "n-first")
+    for (const update of startedCall()) put({ event: "update", update });
   if (id === asking) asks.play(put);
   for (const { operation, text } of sessions.get(id) ?? []) {
     put({ event: "turn_started", turn_id: operation, command_id: operation });
@@ -413,6 +441,8 @@ function page(id: string): Json {
 /** The translator behind the service: it answers, or fails in one way. */
 let translator: "works" | "cut" | "budget" | "refused" | "away" | "busy" | "silent" = "works";
 const translated: string[] = [];
+/** The real companion, in the case that has it. */
+let companion: Translator | undefined;
 const documentId = "00112233445566778899aabbccddeeff";
 /** The answer of the service, with one unit for each paragraph. */
 function translation(path: string, body: string, reply: ServerResponse, stopped: () => boolean): void {
@@ -971,7 +1001,6 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("head") ? { display_names: { machines: { fixture: "hawk", far: "ovh-us" } } } : {}),
       ...(offers.has("namedMachine") ? { display_names: { machines: { fixture: "Studio" } } } : {}),
       ...(offers.has("noHolds") ? {} : { prompt_holds: true }),
-      ...(offers.has("blocks") ? { translation_blocks: true } : {}),
       ...(offers.has("translation") ? { settings_translation: true } : {}),
       ...(offers.has("manageExtensions") ? { settings_extension_management: true } : {}),
       ...(offers.has("experiments") ? { settings_experiments: true } : {}),
@@ -1066,6 +1095,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       plan, digest:"a".repeat(64), ...(action === "challenge" ? {token:"proof"} : {}),
       runs:[{session:"n-second",revision:2,title:"Morning",created:1,state:"completed",position:1,
         ...(asked["action"]==="seen"?{seen:2}:{})}]});
+  }
+  if (offers.has("callRounds") && path === "/v1/reviews/read") {
+    assert.equal(asked["session"], "n-first");
+    if (record(asked["result"])) return json({ text: "Answer of the first round", state: "finished" });
+    return json({ calls: [callNumber("n-open"), firstRound].map((call) => ({ call, child: "n-open", purpose: "review",
+      state: call === firstRound ? "finished" : called.get("n-open"), approval_waiting: false })) });
   }
   if (offers.has("inspectorResult") && path === "/v1/reviews/read")
     return json({text:"I read the file.\n"+JSON.stringify({review_complete:true,verdict:"approve",summary:"No issues",findings:[]}),state:"finished"});
@@ -1259,22 +1294,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     ];
     return json({ entries, truncated: false, hidden: 1, base: true, revision: "v-1" });
   }
-  if (offers.has("blocks") && path.startsWith("/v1/translation/")) {
-    translated.push(path);
-    const { blocks } = JSON.parse(body);
-    const results = [];
-    for (const b of blocks) {
-      assert.deepEqual(b.sessions, [presentation.session]);
-      assert.equal(b.block_hash, createHash("sha256").update(b.en_markdown).digest("hex"));
-      assert(!b.en_markdown.includes("\n\n"));
-      if (path.endsWith("/blocks"))
-        results.push({id:b.id,block_hash:b.block_hash,status:"verified",
-          translated_md:b.en_markdown.includes("First paragraph")?"译文1":"译文0"});
-    }
-    return json({ provider_model: "codex/fixture:low", results });
-  }
   if (offers.has("translation") && path === "/v1/settings/translation")
-    return json({ dataset: "a".repeat(64), revision: 1, values: { enabled: true, default_mode: "en" } });
+    return json({ dataset: "a".repeat(64), revision: 1, values: { enabled: true, default_mode: "en" }, destination: companion?.destination ?? "provider.invalid" });
+  if (companion !== undefined && path.startsWith("/v1/translation/"))
+    return companion.answer(String(reply.req.method), String(reply.req.url), body, reply);
   if (offers.has("translation") && path.startsWith("/v1/translation/documents"))
     return translation(path, body, reply, () => translated.filter((one) => one.endsWith("/events")).length > 1);
   if (path === "/v1/tree" || path === "/v1/file") {
@@ -1655,10 +1678,10 @@ const comesBack = (page: Page): Promise<boolean> =>
 
 // The original page opens an explicit session from the URL. These cases
 // start on its rendered transcript, independent of offline cache timing.
-async function readPresented(context:BrowserContext,url:string,phone:boolean,bilingual:boolean,blocks=false) {
+async function readPresented(context:BrowserContext,url:string,phone:boolean,bilingual:boolean) {
   translator="works";
   translated.length=0;
-  const page=await openWorkSession(context,url,["message_pins",blocks?"blocks":"translation"]);
+  const page=await openWorkSession(context,url,["message_pins","translation"]);
   const card=page.locator('[data-pinned-doc-card="n-pin-example"]').filter({visible:true}).first();
   await until("watching the session",async()=>pages.size>0);
   assert.equal(await card.count(),0);
@@ -1676,10 +1699,7 @@ async function readPresented(context:BrowserContext,url:string,phone:boolean,bil
     await visible("译文0").waitFor({timeout:8000});
     await visible("译文1").waitFor({timeout:8000});
     assert(await visible("First paragraph").isVisible());
-    if (blocks) {
-      assert(translated.includes("/v1/translation/blocks"));
-      assert(translated.every(p=>["/v1/translation/blocks","/v1/translation/cached"].includes(p)));
-    } else assert(translated.includes("open/"));
+    assert(translated.includes("open/"));
   } else {
     await pause(500);
     assert.deepEqual(translated,[]);
@@ -6713,8 +6733,105 @@ const cases: Readonly<
   // A file read in two languages. Whatever the translator does, the original
   // stays, and only a quiet line says that something is missing.
   presentedEnglish: (context,url,phone) => readPresented(context,url,phone,false),
-  presentedBlocks: (context,url,phone) => readPresented(context,url,phone,true,true),
   presentedBilingual: (context,url,phone) => readPresented(context,url,phone,true),
+  // A long document with the real companion, over 10 KB in a second.
+  async companion(context, url, phone) {
+    const usual = snapshotText;
+    snapshotText = longText;
+    companion = await Translator.start();
+    try {
+      const { fake } = companion;
+      const reader = (page: Page) => phone ? page.locator('[data-mobile-pinned-doc="n-pin-example"]') : page.locator("body");
+      const shown = (page: Page, text: string) => reader(page).getByText(text).filter({ visible: true }).first();
+      const open = async (): Promise<Page> => {
+        start(["message_pins", "translation", "presented"]);
+        // A new page each time, which has nothing but what the service stores.
+        const page = await context.newPage();
+        for (const old of context.pages()) if (old !== page) await old.close();
+        await page.goto(url + "?session=n-second");
+        if (await shown(page, "keeps").waitFor({ timeout: 4000 }).then(() => true, () => false)) return page;
+        await page.locator('[data-pinned-doc-card="n-pin-example"]').filter({ visible: true }).first()
+          .getByText("Bilingual", { exact: true }).click();
+        return page;
+      };
+      companion.rate = 10_000;
+      let page = await open();
+      await shown(page, "Paragraph 0 keeps").waitFor();
+      const begun = Date.now();
+      await shown(page, "译文：Paragraph 0 keeps").waitFor();
+      console.log(`first translated block after ${String(Date.now() - begun)} ms at 10 KB/s`);
+      assert(Date.now() - begun < 20_000);
+      await shown(page, "译文：Paragraph 1 keeps").waitFor();
+      // Both are there, with the same code, link and number.
+      const both = reader(page).locator("code").filter({ hasText: /^code --flag-1$/ });
+      await until("the checked translation", async () => await both.count() === 2);
+      assert.equal(await reader(page).locator('a[href="https://docs.example.invalid/1"]').count(), 2);
+      assert(await shown(page, "Paragraph 1 keeps").isVisible());
+      assert.equal(await reader(page).getByText("run --this 42").filter({ visible: true }).count(), 1, "code is not translated");
+      if (phone) assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scrolling");
+      await shot(page, "companion", phone);
+      const asked = (): string[] => fake.asked.flatMap((one) => one.blocks);
+      for (let seen = -1; seen !== asked().length; await pause(1500)) seen = asked().length;
+      const first = asked();
+      assert(first.length < 150, `${String(first.length)} blocks for one screen`);
+      assert(!first.some((text) => text.includes(lastParagraph)));
+
+      // What is stored comes back after a crash and costs nothing.
+      await companion.kill();
+      await companion.run();
+      page = await open();
+      await shown(page, "译文：Paragraph 1 keeps").waitFor();
+      const again = asked();
+      assert.equal(new Set(again).size, again.length, "no block is paid for twice");
+
+      // The reader goes to the end, past everything between.
+      companion.rate = Infinity;
+      await until("the end of the document", async () => {
+        await shown(page, "keeps").evaluate((node) => {
+          let box = node.parentElement;
+          while (box && box.scrollHeight <= box.clientHeight + 50) box = box.parentElement;
+          box?.scrollTo(0, box.scrollHeight);
+        });
+        return shown(page, "译文：" + lastParagraph).isVisible();
+      }, 30_000);
+      assert(asked().length < 300, "what was passed over is not translated");
+
+      // A key that is refused: the original stays, and nobody asks on and on.
+      fake.refuse = 401;
+      snapshotText = longText.replaceAll("Paragraph", "Section");
+      page = await open();
+      await shown(page, "Section 0 keeps").waitFor();
+      const before = fake.asked.length;
+      await pause(3000);
+      assert(fake.asked.length <= before + 4, "the provider is left alone");
+      assert(await shown(page, "Section 0 keeps").isVisible());
+      // At most the last version's translation stands there, marked as that.
+      assert.equal(await reader(page).getByText("译文：Section").count(), 0);
+      await shown(page, "must sign in to its model provider again").waitFor();
+      // Without the companion it is no different.
+      await companion.kill();
+      page = await open();
+      await shown(page, "Section 1 keeps").waitFor();
+      fake.refuse = undefined;
+      await companion.run();
+      await shown(page, "译文：Section 1 keeps").waitFor({ timeout: 45_000 });
+
+      if (!phone) {
+        await page.goto(url + "?session=n-second");
+        await page.locator("[data-desktop-global-action=settings]").click();
+        await page.locator('[data-settings-section][aria-label^="Editor"]').click();
+        await page.getByText("Document translation", { exact: true }).filter({ visible: true }).first().click();
+        await page.getByText(`are sent to ${companion.destination}.`).filter({ visible: true }).first().waitFor();
+        const budget = await page.locator("[data-doc-translation-budget]").innerText();
+        assert.match(budget, /\$0\.\d\d of \$1\.00 today · \$0\.\d\d of \$5\.00 this month · stand-in/);
+        await shot(page, "companion-settings", phone);
+      }
+    } finally {
+      snapshotText = usual;
+      await companion.close();
+      companion = undefined;
+    }
+  },
   async bilingual(context, url, phone) {
     translator = "works";
     translated.length = 0;
@@ -6974,6 +7091,7 @@ const cases: Readonly<
     const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
     // The original page has no service offer controls. The adapter must
     // refuse both actions before they can reach the service.
+    assert.equal(await page.evaluate(async () => (await fetch("/api/sessions/n-first/calls")).status), 200);
     const held = await page.evaluate(async () => {
       const post = async (suffix: string, body: unknown) =>
         (await fetch("/api/sessions/n-first/calls/" + suffix, {
@@ -6999,6 +7117,8 @@ const cases: Readonly<
     if (!phone) await clear().waitFor();
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
   },
+  callRows: (c, u, p) => callRows(c, u, p, false),
+  callRowsAnchor: (c, u, p) => callRows(c, u, p, true),
   reviewPostEdited: (c, u, p) => reviewPost(c, u, p, "after", true, "edited"),
   reviewPostDeleted: (c, u, p) => reviewPost(c, u, p, "after", true, "deleted"),
   reviewPostBefore: (c, u, p) => reviewPost(c, u, p, "before", false),
@@ -8907,6 +9027,75 @@ async function creation(page: Page, phone: boolean) {
   const form = page.getByRole("dialog", { name: "Create" });
   await until("choices", () => form.getByRole("button", { name: START }).isEnabled());
   return form;
+}
+/** A started call stands where it was started, live and after a reload. Older
+ *  sessions have no anchor, only the card of the tool that started it. */
+async function callRows(context: BrowserContext, url: string, phone: boolean, anchored: boolean): Promise<void> {
+  const page = await opened(context, url, phone, ["calls", ...(anchored ? ["callAnchor"] : [])]);
+  const rows = page.locator("[data-call-row]").filter({ visible: true });
+  const tell = (id: string): void => {
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+  };
+  assert.equal(await rows.count(), 0);
+  offers.add("callRows");
+  tell("n-open");
+  tell("n-first");
+  const once = async (when: string): Promise<void> => {
+    await rows.first().waitFor({ timeout: 8000 });
+    await pause(300);
+    assert.equal(await rows.count(), 1, when);
+    assert.equal(await rows.first().getAttribute("data-call-row"), callNumber("n-open"), when);
+    assert.match(await rows.first().innerText(), /Check n-open/, when);
+    const [start, row, read] = await Promise.all([page.getByText(/review\.start/), rows, page.getByText(/not finished yet/)]
+      .map(async (found) => (await found.filter({ visible: true }).first().boundingBox())?.y ?? Number.NaN));
+    assert(start! < row! && row! < read!, `${when}: ${String(start)} ${String(row)} ${String(read)}`);
+    assert.equal(await page.locator('[data-tool-status="failed"]').count(), 0, when);
+  };
+  await once("live");
+  if (results !== undefined) await page.screenshot({ path: join(results, `callRows-${phone ? "phone" : "desktop"}-${anchored ? "anchor" : "old"}.png`) });
+  await page.reload();
+  await once("reload");
+  called.set("n-open", "finished");
+  tell("n-open");
+  tell("n-first");
+  await once("ended");
+  await page.reload();
+  await once("ended and reload");
+  // The same call goes on: a new round, and the one before stays where it was.
+  offers.add("callRounds");
+  called.set("n-open", "open");
+  tell("n-open");
+  tell("n-first");
+  // The list is virtual: its order in the page is not the order on the screen.
+  const one = (id: string) => page.locator(`[data-call-row="${id}"]`).filter({ visible: true });
+  const both = async (when: string, last: RegExp): Promise<void> => {
+    await rows.nth(1).waitFor({ timeout: 8000 });
+    await pause(300);
+    assert.equal(await rows.count(), 2, when);
+    assert.match(await one(firstRound).innerText(), /Done/, when);
+    assert.match(await one(callNumber("n-open")).innerText(), last, when);
+    const tops = await Promise.all([page.getByText(/review\.start/), one(firstRound), page.getByText(/not finished yet/), page.getByText(/calls\.continue/), one(callNumber("n-open"))]
+      .map(async (found) => (await found.filter({ visible: true }).first().boundingBox())?.y ?? Number.NaN));
+    assert(tops.every((top, n) => n === 0 || top > tops[n - 1]!), `${when}: ${tops.join(" ")}`);
+  };
+  await both("continued", /Working/);
+  await page.reload();
+  await both("continued and reload", /Working/);
+  if (results !== undefined) await page.screenshot({ path: join(results, `callRounds-${phone ? "phone" : "desktop"}-${anchored ? "anchor" : "old"}.png`) });
+  called.set("n-open", "finished");
+  tell("n-open");
+  tell("n-first");
+  await until("both ended", async () => /Done/.test(await one(callNumber("n-open")).innerText()));
+  await both("both ended", /Done/);
+  unreachable = true;
+  for (const line of lines) line.destroy();
+  await page.reload({ waitUntil: "commit" });
+  const pending = page.locator("[data-call-row-pending]");
+  await pending.first().waitFor({ timeout: 10000 });
+  assert.equal(await pending.count(), 2);
+  assert.deepEqual(await pending.evaluateAll(nodes => nodes.flatMap(node =>
+    node.getAnimations({ subtree: true }).filter(a => a.effect?.getTiming().iterations === Infinity)
+      .map(a => a.id))), []);
 }
 async function opened(
   context: BrowserContext,

@@ -480,9 +480,12 @@ impl Joined {
                 },
             )? {
                 let entry = row?;
-                if machine::view(tx, &entry.0)?
-                    .is_some_and(|v| !v.exited && (v.turn.is_none() || v.unreachable || v.crashed))
-                {
+                // A view that cannot be read fails below, for this one only.
+                if machine::view(tx, &entry.0).map_or(true, |v| {
+                    v.is_some_and(|v| {
+                        !v.exited && (v.turn.is_none() || v.unreachable || v.crashed)
+                    })
+                }) {
                     controls.push(entry);
                 }
             }

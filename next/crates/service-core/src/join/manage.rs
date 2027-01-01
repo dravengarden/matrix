@@ -364,6 +364,16 @@ impl Joined {
     }
 
     pub(super) fn rename(&self, caller: &Principal, q: &Rename) -> Result<Response> {
+        self.rename_with(caller, q, None)
+    }
+
+    /// With the receipt of the session that asked for it.
+    pub(super) fn rename_with(
+        &self,
+        caller: &Principal,
+        q: &Rename,
+        order: Option<&control::Order>,
+    ) -> Result<Response> {
         self.check_person(caller, &q.session)?;
         ensure!(
             self.offers.rename,
@@ -373,14 +383,18 @@ impl Joined {
             readable(&q.title),
             "not accepted: the title has hidden characters only, or changes the text direction"
         );
-        self.store_once(caller, ("rename", &q.operation, &q.session), q, |tx| {
+        let agent = order.map(control::Order::by);
+        let by = agent.as_ref().unwrap_or(caller);
+        self.store_once(by, ("rename", &q.operation, &q.session), q, |tx| {
             // The first prompt gives a title only to a session without one.
             tx.execute(
                 "INSERT INTO service_activity(session,created,changed,title) VALUES(?,0,0,?)
  ON CONFLICT(session) DO UPDATE SET title=excluded.title",
                 (&q.session, &q.title),
             )?;
-            Ok(())
+            order.map_or(Ok(()), |order| {
+                order.save(tx, self, &q.session, &q.operation, (self.now)())
+            })
         })
     }
 
@@ -433,7 +447,7 @@ impl Joined {
         let (revision, state) = self.latest(s)?;
         let cursor = &state["cursor"];
         let admitted = q.reload != Some(true) || matches!((self.gate)(s), StartGate::Open);
-        let agent = order.map(|order| Principal::Agent(order.caller.clone()));
+        let agent = order.map(control::Order::by);
         let by = agent.as_ref().unwrap_or(caller);
         self.store_once(by, ("hibernate", &q.operation, s), q, |tx| {
             Self::check_revision(tx, s, revision)?;
@@ -464,7 +478,7 @@ impl Joined {
                 );
                 tx.execute(
                     "INSERT INTO service_reloads VALUES(?,?,?,?)",
-                    (s, epoch, &q.operation, serde_json::to_vec(caller)?),
+                    (s, epoch, &q.operation, serde_json::to_vec(by)?),
                 )?;
             }
             tx.execute(
@@ -580,37 +594,50 @@ impl Joined {
             version: None,
         };
         self.store_once(caller, ("restore", operation, session), &plain, |tx| {
-            let intent = if let Some(version) = wanted {
-                Request::Restore(Restore {
-                    version: Some(version),
-                    ..plain.clone()
-                })
-            } else {
-                Request::RestoreShown(RestoreShown {
-                    tag: RestoreShownTag::RestoreShown,
-                    operation: operation.clone(),
-                    session: session.clone(),
-                })
-            };
-            delivery::bind(tx, session, operation, &delivery::digest(&intent)?, caller)?;
-            // Remember this operation so its replay cannot restore a later
-            // move. Only a session actually in Trash has anything to undo.
-            if trashed(tx, session)?.is_none() {
-                return Ok(());
-            }
-            if let (Some(wanted), Some(now)) = (wanted, purge::version(tx, session)?) {
-                ensure!(
-                    wanted == now,
-                    "not accepted: it was moved to Trash again since then, restore it from there"
-                );
-            }
-            let now = (self.now)();
-            trash_family::restore(tx, caller, session, now)?;
-            folder_trash::restore_one(tx, session)?;
-            tx.execute("DELETE FROM service_trash WHERE session=?", [session])?;
-            purge::back(tx, session, now)
+            self.back_in(tx, caller, caller, &plain, wanted)
         })
         .inspect(|_| self.changed(""))
+    }
+
+    /// As a part of a larger write, for `owner` and asked for by `by`.
+    pub(super) fn back_in(
+        &self,
+        tx: &Transaction<'_>,
+        owner: &Principal,
+        by: &Principal,
+        plain: &Restore,
+        wanted: Option<u64>,
+    ) -> Result<()> {
+        let (operation, session) = (&plain.operation, &plain.session);
+        let intent = if let Some(version) = wanted {
+            Request::Restore(Restore {
+                version: Some(version),
+                ..plain.clone()
+            })
+        } else {
+            Request::RestoreShown(RestoreShown {
+                tag: RestoreShownTag::RestoreShown,
+                operation: operation.clone(),
+                session: session.clone(),
+            })
+        };
+        delivery::bind(tx, session, operation, &delivery::digest(&intent)?, by)?;
+        // Remember this operation so its replay cannot restore a later
+        // move. Only a session actually in Trash has anything to undo.
+        if trashed(tx, session)?.is_none() {
+            return Ok(());
+        }
+        if let (Some(wanted), Some(now)) = (wanted, purge::version(tx, session)?) {
+            ensure!(
+                wanted == now,
+                "not accepted: it was moved to Trash again since then, restore it from there"
+            );
+        }
+        let now = (self.now)();
+        trash_family::restore(tx, owner, session, now)?;
+        folder_trash::restore_one(tx, session)?;
+        tx.execute("DELETE FROM service_trash WHERE session=?", [session])?;
+        purge::back(tx, session, now)
     }
 
     /// Refuses what the end of the worker could interrupt or leave unclear.

@@ -200,7 +200,7 @@ class Heads(World):
     def signed_in(self, scope, account):
         """Take over the synthetic sign-in of the Machine and lift the first hold."""
         ask = lambda **body: self.request(f"/v1/account/{scope}", body)
-        user(install / "bin/service", "account", root / "settings.json", "--scope", scope, "open", 1, "guest")
+        user(install / "bin/service", "account", root / "service.json", "--scope", scope, "open", 1, "guest")
         until(lambda: self.ask(f"/v1/account/{scope}", dict(tag="adopt", account_id=account, generation=1, request_id="login-1"))[0] == 200,
               15, lambda: (ask(tag="status"), ask(tag="login_status")))
         until(lambda: ask(tag="login_status")["login_confirmed"], 20, lambda: ask(tag="login_status"))
@@ -443,7 +443,7 @@ def main():
     w = Heads()
     w.configure()
     w.installed(HEAD, FAR)
-    user(install / "bin/service", "--init", root / "settings.json")
+    user(install / "bin/service", "--init", root / "service.json")
     w.start()
     try:
         for name in w.lines:

@@ -272,6 +272,13 @@ impl Record {
         let id = call_id(caller, &self.operation)?;
         tx.execute("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?1,?8,?9)",
             (&id,caller,&self.operation,&self.input_digest,&self.purpose,scope,child,&self.text_digest,now))?;
+        // The caller's transcript shows the call where it was accepted.
+        // A reader that does not know this frame shows nothing.
+        tx.execute(
+            "INSERT INTO service_frames SELECT ?1,coalesce(max(position),0)+1,'call:'||?2,1,?3,'presentation'
+             FROM service_frames WHERE session=?1",
+            (caller, &id, now),
+        )?;
         if let Some(pin) = &self.image {
             images::save(tx, pin, scope, caller, child, &id, create)?;
         } else if !create {
@@ -303,6 +310,34 @@ impl Record {
         }
         Ok(())
     }
+}
+
+/// The event at the position where a session started this call. The page reads
+/// its state from the list of calls.
+pub(super) fn anchor(tx: &Transaction<'_>, caller: &str, id: &str) -> Result<String> {
+    let found: Option<(String, String)> = tx
+        .query_row(
+            "SELECT operation,purpose FROM agent_calls WHERE call=? AND caller=?",
+            (id, caller),
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let event = match found {
+        Some((operation, purpose)) => {
+            let action = if purpose == "review" {
+                "review.start"
+            } else {
+                "calls.start"
+            };
+            json!({"event":"update","update":{"sessionUpdate":"cowboy_call_anchor","callId":id,
+                "requestId":id,"origin":{"kind":"mcp","action":action,"operation":operation}}})
+        }
+        None => json!({"event":"presentation"}),
+    };
+    Ok(
+        json!({"type":"runtime","frame":{"type":"worker_event","session_id":caller,"event":event}})
+            .to_string(),
+    )
 }
 
 struct Row {
@@ -350,6 +385,15 @@ impl Row {
         Ok(value)
     }
 
+    fn times(&self, s: &Joined) -> Result<(u64, Option<u64>)> {
+        s.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT created_ms,ended_ms FROM agent_calls WHERE call=?",
+                [&self.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
+    }
     fn attempt(&self, s: &Joined) -> Result<Option<String>> {
         s.db.read_with(|tx| {
             Ok(tx.query_row(
@@ -865,6 +909,7 @@ async fn invoke_as(
         .await;
     if let Some(row) = receipt(root, &parent, &op)? {
         ensure!(row.digest == input_digest, "operation conflict");
+        root.changed(&parent);
         return row.view(root);
     }
     result?;
@@ -947,28 +992,42 @@ fn result(s: &Joined, row: &Row, attempt: &str, query: &CallResult) -> Result<Op
 
 // A person can still read the result after the source worker has exited.
 // Scope by parent and by the exact attempt, even after a continuation.
-pub(crate) fn reviews(root: &Joined, query: ReviewRead) -> Result<Value> {
+/// The reviews of a session. With `rounds` every call it made, each with its
+/// times: a continued call is a round of its own, and a summary names only the last.
+pub(crate) fn reviews(root: &Joined, query: ReviewRead, rounds: bool) -> Result<Value> {
     let parent = &query.session;
     if let Some(result) = query.result {
         let row = lookup(root, parent, &result.call)?.context("missing review")?;
-        ensure!(row.purpose == "review", "wrong purpose");
+        ensure!(rounds || row.purpose == "review", "wrong purpose");
         let id = row.attempt(root)?.context("no review attempt")?;
         return Ok(json!(
             self::result(root, &row, &id, &result)?.context("no answer")?
         ));
     }
+    let most = if rounds { 64 } else { 16 };
     let mut rows = root.db.read_with(|tx| {
         let mut q = tx.prepare(&format!(
-            "{SELECT}AND purpose='review' AND rowid<? ORDER BY rowid DESC LIMIT 17"
+            "{SELECT}AND (? OR purpose='review') AND rowid<? ORDER BY rowid DESC LIMIT ?"
         ))?;
-        Ok(
-            q.query_map((parent, query.before.unwrap_or(i64::MAX as u64)), Row::read)?
-                .collect::<rusqlite::Result<Vec<_>>>()?,
-        )
+        let before = query.before.unwrap_or(i64::MAX as u64);
+        Ok(q.query_map((parent, rounds, before, most + 1), Row::read)?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     })?;
-    let next = (rows.len() > 16).then(|| rows[15].position);
-    rows.truncate(16);
-    let mut value = json!({"calls":rows.iter().map(|r|r.view(root)).collect::<Result<Vec<_>>>()?});
+    let next = (rows.len() > most).then(|| rows[most - 1].position);
+    rows.truncate(most);
+    let mut calls = Vec::new();
+    for row in &rows {
+        let mut call = row.view(root)?;
+        if rounds {
+            let (created, ended) = row.times(root)?;
+            call["created_ms"] = json!(created);
+            if let Some(ended) = ended {
+                call["ended_ms"] = json!(ended);
+            }
+        }
+        calls.push(call);
+    }
+    let mut value = json!({"calls":calls});
     if let Some(n) = next {
         value["next"] = json!(n);
     }

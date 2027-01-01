@@ -19,7 +19,9 @@ export function retainedEventCountForRows(
   const items = derive(timeline);
   const firstRetained = items[Math.max(0, items.length - minimumRows)];
   if (!firstRetained) return minimumEvents;
-  const firstIndex = timeline.findIndex((event) => String(event.seq) === firstRetained.key);
+  // A synthesized call follows its tool at seq + 0.5. Retain that tool too.
+  const seq = Math.floor(Number(firstRetained.key));
+  const firstIndex = timeline.findIndex((event) => event.seq === seq);
   if (firstIndex < 0) return minimumEvents;
   return Math.max(minimumEvents, timeline.length - firstIndex);
 }
