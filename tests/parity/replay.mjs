@@ -658,6 +658,13 @@ export function serve(dist, modern, earlier = false, delayMs = 0) {
           if (query.ref) return json(Object.values(cards).flat().find((c) => c.ref === query.ref) ?? { error: "not_found" });
           return json({ items: cards[query.from] ?? [] });
         }
+        if (p === "/api/history/n-long") {
+          const before = Number(new URL(req.url).searchParams.get("before_seq"));
+          const older = sessions.get("n-long").bootstrap.messages[0].events.filter(e => e.seq < before);
+          const events = older.slice(-128);
+          const reached = events.length === older.length;
+          return json({ events, reached_start: reached, next_before_seq: reached ? null : events[0].seq });
+        }
         if (p.endsWith("/calls")) return json({ calls: [] });
         if (p.endsWith("/bootstrap")) return json(sessions.get(p.split("/")[3]).bootstrap);
         if (p.endsWith("/artifacts/tree"))
