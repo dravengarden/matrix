@@ -1,4 +1,5 @@
 import { isTruthy } from "./truth.ts";
+import { more } from "./more.ts";
 import { artifactPath, widgetPath, widgetRequest } from "./widgets.ts";
 import { showLoginSteps } from "../install/login-guard.ts";
 import { catalog, hosts } from "./providerMarks.ts";
@@ -609,6 +610,8 @@ export class PageRoutes {
     }
     if (allowLinks && req.method === "GET" && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/context$/.test(url.pathname) && url.search === "")
       return linked(this.app.call, url.pathname.split("/")[3] ?? "", req.signal);
+    const own = more({ req, url, app: this.app, ready: () => this.waitForList(req.signal) });
+    if (own !== undefined) return own;
     return this.sessionRoute(req,url,allowLinks,formText);
   }
 
