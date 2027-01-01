@@ -14,7 +14,7 @@ tar --exclude='./.git' --exclude='./target' --exclude='node_modules' -cf - . |
 cp -R "$scratch/src/." "$scratch/worker/"
 cd "$scratch/src"
 delta=nix/next-machine-copy
-for change in copy questions checkout person-only; do
+for change in copy questions checkout person-only pauses; do
     if [[ $change == checkout ]]; then
         # BSD patch treats a hunk with no leading context as a file-start edit.
         # Anchor it to the function entry, not the identical later cleanup check.
