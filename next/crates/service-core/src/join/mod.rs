@@ -38,6 +38,7 @@ mod actor;
 mod again;
 mod answers;
 mod anyway;
+mod apart;
 mod body;
 mod check_policy;
 mod commands;
@@ -52,8 +53,8 @@ mod renewed;
 pub(crate) mod traces;
 mod usage;
 pub(crate) mod usage_totals;
-pub(crate) use machine::forget_load_readings;
 pub use machine::{MachineJournal, MachineRoute};
+pub(crate) use machine::{forget_load_readings, storage as machine_storage};
 mod content;
 mod end;
 mod events;
@@ -183,6 +184,8 @@ pub struct Joined {
     everyday: matrix_config::Handle,
     person_window: std::time::Duration,
     runtime: Arc<aside::Mutex<wait::Runtime>>,
+    /// What the last pass of this account left out.
+    faults: apart::Faults,
     idle_plugins: std::collections::BTreeSet<String>,
     confirmed_credential: Arc<renewed::Confirmed>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
@@ -352,6 +355,7 @@ impl Joined {
             paid_ready: Default::default(),
             absence: Default::default(),
             notices: order::Notices::new(),
+            faults: Default::default(),
             dispatch: Arc::default(),
             chunks: Arc::default(),
             recovered: None,

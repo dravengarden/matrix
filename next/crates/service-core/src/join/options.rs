@@ -73,7 +73,7 @@ pub(super) fn stored(name: &str, text: &str) -> Result<Value> {
     Ok(value)
 }
 
-fn desired(
+pub(super) fn desired(
     tx: &Transaction<'_>,
     session: &str,
     initial: bool,
@@ -217,13 +217,28 @@ impl Joined {
         Ok(map)
     }
     pub(super) fn store_option(&self, caller: &Principal, q: &SetOption) -> Result<Response> {
+        self.store_option_with(caller, q, None)
+    }
+
+    /// With the receipt of the session that asked for it.
+    pub(super) fn store_option_with(
+        &self,
+        caller: &Principal,
+        q: &SetOption,
+        order: Option<&control::Order>,
+    ) -> Result<Response> {
         let s = &q.session;
         let reg = self.registration(s)?;
         self.check_person(caller, s)?;
         self.still_open(s, &q.operation)?;
         let name = self.option_name(caller, &reg, &q.option)?;
         ensure!(valid(&q.value), "not accepted: invalid option value");
-        self.store_once(caller, ("set_option", &q.operation, s), q, |tx| {
+        let agent = order.map(control::Order::by);
+        let by = agent.as_ref().unwrap_or(caller);
+        self.store_once(by, ("set_option", &q.operation, s), q, |tx| {
+            if order.is_some() {
+                control::create::may_choose(tx, &reg.provider, s, &name, &q.value)?;
+            }
             if name != modes::OPTION {
                 ensure!(
                     profiles::allows_override(tx, s)?,
@@ -245,7 +260,10 @@ impl Joined {
                 ),
                 (s, &name, q.value.to_string()),
             )?;
-            summary::record(tx, s, (self.now)(), None)
+            summary::record(tx, s, (self.now)(), None)?;
+            order.map_or(Ok(()), |order| {
+                order.save(tx, self, s, &q.operation, (self.now)())
+            })
         })
     }
     // The worker only receives stored choices before a prompt. Keep its

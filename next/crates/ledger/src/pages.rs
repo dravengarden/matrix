@@ -1,6 +1,6 @@
 //! Bounded recovery reads. Cursors are exclusive. Start each new sweep at zero.
 use crate::{Item, Journal, decode, id};
-use actor_contract::{Attempt, Effect, Input, Outcome};
+use actor_contract::{Attempt, Effect, EffectClass, Input, Outcome};
 use anyhow::{Result, ensure};
 use rusqlite::params;
 use std::panic::Location;
@@ -37,6 +37,9 @@ pub enum Cause {
     AnswerRefused,
 }
 
+/// The kind of an effect whose row cannot be read.
+const UNREADABLE: &str = "unreadable";
+
 fn size(limit: u32) -> Result<u32> {
     ensure!((1..=128).contains(&limit), "invalid page size");
     Ok(limit)
@@ -57,15 +60,22 @@ impl Journal {
             let mut rows = stmt.query(params![after, size(limit)?])?;
             let mut page = Vec::new();
             while let Some(row) = rows.next()? {
-                let effect: Effect = decode(&row.get::<_, Vec<u8>>(4)?)?;
-                ensure!(
-                    effect.effect_id == row.get::<_, String>(5)?,
-                    "invalid effect"
-                );
+                let effect_id: String = row.get(5)?;
                 let actor: String = row.get(1)?;
                 let item: String = row.get(3)?;
-                id(&actor)?;
-                id(&item)?;
+                // One that cannot be read holds its own actor and nobody else. No
+                // caller knows this kind, and it differs from the stored turn.
+                let effect = decode(&row.get::<_, Vec<u8>>(4)?)
+                    .ok()
+                    .filter(|effect: &Effect| {
+                        effect.effect_id == effect_id && id(&actor).is_ok() && id(&item).is_ok()
+                    })
+                    .unwrap_or_else(|| Effect {
+                        effect_id,
+                        kind: UNREADABLE.into(),
+                        class: EffectClass::NeverRepeat,
+                        payload: String::new(),
+                    });
                 page.push(Pending {
                     cursor: row.get(0)?,
                     actor,
@@ -114,7 +124,6 @@ impl Journal {
         let mut page = Vec::new();
         while let Some(row) = rows.next()? {
             let actor: String = row.get(0)?;
-            id(&actor)?;
             page.push(actor);
         }
         Ok(page)

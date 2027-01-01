@@ -201,15 +201,18 @@ impl Joined {
             .collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         for (s, epoch, op, caller) in wishes {
-            if !self.owns(&s)? {
+            if !self.mine(&s, "again") {
                 continue;
             }
-            let caller = serde_json::from_slice(&caller)?;
+            let Some(caller) = self.apart(&s, "again", apart::read_principal(&caller)) else {
+                continue;
+            };
             match self.again(&s, epoch, &op, caller).await {
                 Ok(true) => {}
                 Err(e) if matches!(e.to_string().as_str(), BUSY | CHANGED) => {}
                 Ok(false) | Err(_) => {
-                    self.db.write_with(|tx| drop_wish(tx, &s))?;
+                    let dropped = self.db.write_with(|tx| drop_wish(tx, &s));
+                    self.apart(&s, "again", dropped);
                     self.changed(&s);
                 }
             }

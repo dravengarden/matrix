@@ -35,6 +35,17 @@ fn provider_fixture(root: &Path, provider: &str) -> Result<(Route, Journal)> {
         "admitted":true,"provider":provider,"provider_account_id":UUID,"provider_version":version,
         "provider_generation_digest":digest,"generation":"build","cwd":"/"}),
     )?;
+    if provider == "claude-code" {
+        a.fresh_subscription = true;
+        a.admitted = false;
+        a.service_signer = None;
+        a.policy = serde_json::from_str(include_str!(
+            "../../../../../host/accounts/claude-code.json"
+        ))?;
+        a.policy.places.insert(settings::place());
+        protected::policy(&a.policy)?;
+        policy = a.effective()?;
+    }
     let path = root.join("ledger");
     let witness = root.join("witness");
     let db = if path.exists() {
@@ -44,7 +55,7 @@ fn provider_fixture(root: &Path, provider: &str) -> Result<(Route, Journal)> {
     };
     let enabled = root.join("allow-logout").exists();
     let mut native = Login::open(&a, db.clone(), "scope")?;
-    native.allow_logout = enabled;
+    native.allow_logout |= enabled;
     let login = Arc::new(native);
     let time = Time::new();
     let auth = Arc::new(Authority::new(
@@ -52,7 +63,7 @@ fn provider_fixture(root: &Path, provider: &str) -> Result<(Route, Journal)> {
         time.clone(),
     ));
     auth.open("scope", policy, &[], None).unwrap();
-    if auth.state("scope").unwrap().owner != ac::Owner::New {
+    if provider != "claude-code" && auth.state("scope").unwrap().owner != ac::Owner::New {
         auth.handover(
             "scope",
             1,
@@ -2101,5 +2112,141 @@ fn sidebar_disconnect_clears_reports_and_announces_each_row_once() -> Result<()>
     let (route, db) = fixture(dir.path())?;
     Joined::install_events(&db)?;
     route.service.check_sidebar_disconnect(route.journal());
+    Ok(())
+}
+
+#[cfg(feature = "claude-open")]
+#[test]
+fn fresh_subscription_requires_own_login_and_bound_browser_evidence() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut route, _) = provider_fixture(root.path(), "claude-code")?;
+    let frames = RefCell::new(Vec::new());
+    let send = |frame| {
+        frames
+            .borrow_mut()
+            .push(serde_json::to_value(frame).unwrap());
+        true
+    };
+    assert!(op(&route, begin(), &send).is_err());
+    let account = route.account.as_ref().unwrap();
+    let (_keep, stop) = tokio::sync::watch::channel(false);
+    route.guard = Guard { stop };
+    let open = |who: &str, approval: &str| {
+        route.operate(
+            who,
+            serde_json::from_value(json!({"tag":"open","number":1,"approval":approval})).unwrap(),
+            false,
+            |_| unreachable!(),
+        )
+    };
+    assert!(open("local", "unrelated").is_err());
+    assert!(open("person:owner", &protected::approval(account)).is_err());
+    open("local", &protected::approval(account)).unwrap();
+    assert!(
+        op(
+            &route,
+            json!({"tag":"adopt","account_id":UUID,"generation":1,"request_id":"old"}),
+            &send
+        )
+        .is_err()
+    );
+    let reset = route.login().unwrap().resetting()?;
+    assert!(op(&route, begin(), &send).is_err());
+    drop(reset);
+    assert!(op(&route, begin(), &send).is_err());
+    let login = route.login().unwrap();
+    let _retry = login.resetting()?;
+    login.reset_confirmed()?;
+    drop(_retry);
+    assert_eq!(op(&route, begin(), &send)?.state, "sent");
+    assert!(route.login().unwrap().resetting().is_err());
+    assert_eq!(frames.borrow()[0]["command"], "begin_native_login");
+    let challenge = |url: &str| json!({"event":"login_challenge","request_id":"first","provider":"claude-code","verification_url":url,"input_required":true,"secret_input":false,"expires_at_ms":now()+30000});
+    let code = json!({"tag":"submit_login_code","request_id":"first","code":"synthetic"});
+    event(
+        &route,
+        challenge("https://claude.ai.invalid/oauth/authorize?state=x"),
+    )?;
+    assert!(op(&route, code.clone(), &send).is_err());
+    event(
+        &route,
+        challenge("https://claude.ai/oauth/authorize?state=x"),
+    )?;
+    op(&route, code.clone(), &send)?;
+    assert!(op(&route, code, &send).is_err());
+    let mut evidence = profile(&route);
+    evidence["provider_id"] = json!("claude-code");
+    evidence["method"] = json!("claude-subscription");
+    event(
+        &route,
+        json!({"event":"native_profile_completed","profile":evidence}),
+    )?;
+    assert_eq!(route.login().unwrap().current(), Some(1));
+    let state = route.authority.state("scope").unwrap();
+    assert!(protected::moved(route.account.as_ref().unwrap(), &state));
+    let account = Arc::make_mut(route.account.as_mut().unwrap());
+    let machine = account.place.machine.clone();
+    account.place.machine.push_str("-other");
+    assert!(!protected::independent(account, &state));
+    account.place.machine = machine;
+    account.claude_handover = Some(1);
+    assert!(!protected::moved(account, &state));
+    Ok(())
+}
+
+#[cfg(feature = "claude-open")]
+#[test]
+fn fresh_subscriptions_cannot_claim_the_same_identity() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut route, db) = provider_fixture(root.path(), "claude-code")?;
+    let (_keep, stop) = tokio::sync::watch::channel(false);
+    route.guard = Guard { stop };
+    let account = route.account.as_ref().unwrap();
+    route
+        .operate(
+            "local",
+            serde_json::from_value(
+                json!({"tag":"open","number":1,"approval":protected::approval(account)}),
+            )?,
+            false,
+            |_| unreachable!(),
+        )
+        .unwrap();
+    op(&route, begin(), &|_| true)?;
+    let mut evidence = profile(&route);
+    evidence["provider_id"] = json!("claude-code");
+    evidence["method"] = json!("claude-subscription");
+    let login = route.login().unwrap();
+    let reply = json!({"event":"native_profile_completed","profile":evidence});
+    let raw = json!({"type":"event","event":reply}).to_string();
+    let proof = login
+        .native(&login.records.read(None)?.unwrap())?
+        .track(route.machine.clone(), "native".into())
+        .map_err(anyhow::Error::msg)?;
+    let identity = proof
+        .evidence(&route.machine, raw.as_bytes(), None)
+        .map_err(anyhow::Error::msg)?;
+    let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&identity)?));
+    db.write_with(|tx| {
+        tx.execute("INSERT INTO native_logins SELECT 'other','other-request',1,binding,who,created,'completed',? FROM native_logins WHERE scope='scope'",[hash])?;
+        Ok(())
+    })?;
+    event(&route, reply)?;
+    assert_eq!(login.current(), None);
+    assert!(route.authority.state("scope").unwrap().logins.is_empty());
+    let status = op(&route, json!({"tag":"login_status"}), &|_| false)?;
+    assert_eq!(status.state, "failed");
+    assert!(status.detail.unwrap().contains("identity conflicts"));
+    drop(login.resetting()?);
+    login.reset_confirmed()?;
+    assert_eq!(
+        op(
+            &route,
+            json!({"tag":"begin_login","operation":"second"}),
+            &|_| true
+        )?
+        .generation,
+        2
+    );
     Ok(())
 }
