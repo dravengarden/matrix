@@ -54,7 +54,9 @@ async fn old_client_leaves_after_fifteen_seconds() {
         tokio::time::timeout(Duration::from_secs(15),request(&path,json!({"kind":"agent_invoke","action":"calls.wait","operation":"oldwait","arguments":{"timeout_ms":60000}}))).await
     });
     assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(2),rx.recv()).await.unwrap(),
+        tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap(),
         Some(MachineEvent::ManagedCall { .. })
     ));
     drop(line);
@@ -109,4 +111,41 @@ async fn cut_limits_only_waiters_and_releases_places() {
     drop(new);
     assert!(host.reads.empty());
     assert!(host.pending.lock().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn machine_budget_recovers_after_a_client_drops_its_wait() {
+    let root = tempfile::tempdir().unwrap();
+    let host = CallHost::new(root.path()).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let line = host.attach(tx.clone());
+    let parents = [1, 2, 3].map(|i| Grant {
+        parent_session_id: format!("n-parent-{i}"),
+        grant_id: format!("g-{i:064x}-{:032x}", 2),
+        ..parent()
+    });
+    for g in &parents {
+        host.install_on(g, &tx).unwrap();
+    }
+    drop(line);
+    let mut jobs = tokio::task::JoinSet::new();
+    let wait = |g: Grant| {
+        let h = host.clone();
+        async move { h.forward(g, Action::AgentStatus {}).await }
+    };
+    for g in &parents[..2] {
+        for _ in 0..16 {
+            jobs.spawn(wait(g.clone()));
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let excess = wait(parents[2].clone()).await;
+    assert_eq!(excess["error"]["code"], "read_resume_limit");
+    assert_eq!(excess["error"]["admission"], "not_submitted");
+    jobs.shutdown().await;
+    let new = tokio::spawn(wait(parents[2].clone()));
+    tokio::task::yield_now().await;
+    assert!(!new.is_finished());
+    host.read_stops().cancel("n-parent-3");
+    assert_eq!(new.await.unwrap()["error"]["code"], "gateway_unavailable");
 }

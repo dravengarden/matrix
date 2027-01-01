@@ -52,6 +52,7 @@ mod live_grant;
 mod resume;
 pub use live_grant::LiveGrant;
 pub use resume::ReadStops;
+pub(super) use resume::pure_read;
 
 struct Connection {
     id: u64,

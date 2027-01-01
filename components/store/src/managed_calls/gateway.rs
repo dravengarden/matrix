@@ -162,7 +162,18 @@ where
             refusal("permission_denied", "not_submitted")
         } else {
             let timeout = Duration::from_millis(super::reply_budget::gateway_ms(&request.action));
-            match tokio::time::timeout(timeout, dispatch(request.action)).await {
+            // The local protocol has one request per socket. Dropping the
+            // read future releases its ticket. Never cancel a submitted write.
+            #[cfg(feature = "machine-host")]
+            let read = super::host::pure_read(&request.action);
+            #[cfg(not(feature = "machine-host"))]
+            let read = false;
+            let reply = tokio::select! {
+                biased;
+                _ = reader.fill_buf(), if read => return Ok(()),
+                result = tokio::time::timeout(timeout, dispatch(request.action)) => result,
+            };
+            match reply {
                 Ok(value) if value.get("schema").and_then(Value::as_u64) == Some(1) => value,
                 _ => refusal("outcome_unknown", "unknown"),
             }
