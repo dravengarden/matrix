@@ -560,9 +560,7 @@ async fn a_started_call_stands_once_in_the_callers_transcript() -> Result<()> {
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
     let rows = async |host: &Process, session: &str| -> Result<Vec<(u64, Value)>> {
         let ask = json!({"session":session}).to_string();
-        let (status, page) = host
-            .request("/v1/transcript", Some(&ask), &headers)
-            .await?;
+        let (status, page) = host.request("/v1/transcript", Some(&ask), &headers).await?;
         ensure!(status == 200, "{page}");
         let page: Value = serde_json::from_str(&page)?;
         let events = page["events"].as_array().context("events")?;
