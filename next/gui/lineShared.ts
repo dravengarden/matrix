@@ -198,6 +198,10 @@ export const NETWORK_WAIT: ReadonlyMap<string, string> = new Map([
   ["The floor observation is stale or the clocks disagree", "waiting for the Machine network check"],
 ]);
 
+// Who took a prompt out of the queue, in the words of the service.
+export const REMOVED: string[] = ["Removed from the queue by a person.", "Removed from the queue by an agent."];
+const MOVED = ["Moved to drafts by a person.", "Moved to drafts by an agent."];
+
 // A doubtful send is neither a draft nor a queued prompt. Keep its text
 // beside the warning without making it available to the queue dispatcher.
 export function waitingReason({ state, text, origin }: T_Entry): string[] {
@@ -211,8 +215,7 @@ export function waitingReason({ state, text, origin }: T_Entry): string[] {
       // A completed withdrawal is history, not a resource wait. The retained
       // text and its reason still belong in Drafts. Preserve all other holds.
       return evidence.reason === "Paid prompt handled by a person." || evidence.reason === "Paid prompt not sent." ||
-        evidence.reason === "Removed from the queue by a person." ||
-        evidence.reason === "Moved to drafts by a person." ? [] : [evidence.reason];
+        REMOVED.includes(evidence.reason) || MOVED.includes(evidence.reason) ? [] : [evidence.reason];
     case "held":
     case "unavailable":
       return [evidence.reason];

@@ -179,7 +179,7 @@ class Commands(unittest.TestCase):
         (self.root / "go").touch()
         for _ in range(100):
             found = [int(p.name) for p in Path("/proc").iterdir() if p.name.isdigit()
-                     and executable(int(p.name)).startswith(str(self.root))
+                     and executable(int(p.name)).startswith(str(self.root.resolve()))
                      and executable(int(p.name)).endswith("/matrix-acp-worker")]
             if found:
                 children = Path("/proc/%d/task/%d/children" % (found[0], found[0])).read_text().split()
@@ -263,6 +263,140 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.report["codex"], dict(digest=new, version="2.0"))
         self.assertEqual(self.command("check", "--codex", new), 0)
         self.assertEqual(self.command("check", "--codex", old), 1)
+
+    def patch(self, place, name, value):
+        kept = getattr(place, name)
+        self.addCleanup(setattr, place, name, kept)
+        setattr(place, name, value)
+        return kept
+
+    def test_full_disk_brings_everything_back(self):
+        before, full = self.ready(), []
+
+        def opened(path, flags, *mode, **more):
+            if str(path).endswith("matrix-next-machine.part"):
+                full.append(path)
+            if full and flags & os.O_CREAT:
+                raise OSError(28, "No space left on device")
+            return real(path, flags, *mode, **more)
+        real = self.patch(os, "open", opened)
+        answer = self.install(self.package("c"), "--url", "http://localhost:2", named=("one", "two"))
+        self.assertTrue(full)
+        self.assertEqual(self.state(), before)
+        self.assertIn("Everything earlier is back", answer)
+
+    def test_launchctl_without_an_answer_brings_everything_back(self):
+        before, hung = self.ready(), []
+
+        def run(command, **more):
+            # Once for the new version, and once on the way back.
+            if command[:2] == ("launchctl", ["bootstrap", "print", ""][len(hung)]):
+                hung.append(command)
+                raise subprocess.TimeoutExpired(command, 60)
+            return real(command, **more)
+        real = self.patch(subprocess, "run", run)
+        answer = self.install(self.package("c"), named=("one", "two"))
+        self.assertEqual(len(hung), 2)
+        self.assertEqual(self.state(), before)
+        self.assertIn("Everything earlier is back", answer)
+
+    def test_a_new_program_that_cannot_be_stopped_is_named(self):
+        self.ready()
+        calls = []
+
+        def stop(laptop, end_sessions):
+            calls.append("stop")
+            if len(calls) == 3:
+                raise SystemExit("the Machine did not stop")
+            return real_stop(laptop, end_sessions)
+
+        def start(laptop):
+            calls.append("start")
+            return real_start(laptop) and calls.count("start") > 1
+        real_stop = self.patch(projects.Laptop, "stop", stop)
+        real_start = self.patch(projects.Laptop, "start", start)
+        answer = self.install(self.package("c"))
+        self.assertIn("STILL RUNS", answer)
+        self.assertNotIn("Everything earlier is back", answer)
+
+    def test_a_failed_update_after_off_says_off(self):
+        self.ready()
+        self.assertEqual(self.command("off"), 0)
+        self.patch(projects.Laptop, "start", lambda laptop: False)
+        answer = self.install(self.package("c"))
+        self.assertIn("OFF, as before", answer)
+        self.assertNotIn("Everything earlier is back", answer)
+
+    def test_start_when_only_the_program_is_gone(self):
+        before = self.ready()
+        os.kill(projects.Laptop(self.home).pid(), signal.SIGKILL)
+        self.assertFalse(self.state()["running"])
+        self.assertEqual(self.command("start"), 0)
+        self.assertEqual(self.state(), before)
+
+    def test_the_way_back_accepts_the_words_of_check(self):
+        self.ready()
+        for word in ("previous", "off", "start", "off"):
+            self.assertEqual(self.command(word, "--codex", "none"), 0, word)
+        self.assertFalse(self.state()["running"])
+
+    def read_only(self, release):
+        for folder in (release / "content/runtime", release / "content"):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "part").write_text("x")
+            folder.chmod(0o500)
+            self.addCleanup(lambda f=folder: f.exists() and f.chmod(0o700))
+
+    def test_an_interrupted_codex_copy_is_made_again(self):
+        digest, later = "a" * 64, "b" * 64
+        self.ready()
+        source = self.codex(digest, "1.0")
+        kept = self.root / "state/plugins/codex/generations"
+        active = self.root / "state/plugins/codex/active"
+        # Cut off in the middle, by this version and by the one before.
+        self.read_only(source / "codex/generations" / digest)
+        self.read_only(kept / (digest + ".part"))
+        for folder in (kept / digest / "content", kept / digest / "content/runtime"):
+            self.addCleanup(lambda f=folder: f.exists() and f.chmod(0o700))
+        self.assertEqual(self.install(self.second, "--codex-from", source, codex=digest), 0)
+        self.assertTrue((active / "content/plugin-release.json").is_file(), "the wrong tree became the release")
+        self.assertEqual([p.name for p in kept.iterdir()], [digest])
+        # Damage that is already in place is repaired too.
+        source = self.codex(later, "2.0")
+        self.read_only(kept / later)
+        self.assertEqual(self.install(self.first, "--codex-from", source, codex=later), 0)
+        self.assertEqual(self.report["codex"], dict(digest=later, version="2.0"))
+
+    def test_sessions_are_seen_behind_a_linked_directory(self):
+        (self.top / "elsewhere").mkdir()
+        (self.home / ".local").symlink_to(self.top / "elsewhere")
+        self.assertEqual(self.install(self.first), 0)
+        worker, _ = self.session()
+        self.assertIn("session workers are running", str(self.command("off")))
+        self.assertTrue(alive(worker))
+
+    def test_an_earlier_machine_that_ends_is_noticed_without_launchctl(self):
+        """The stand-in's list is empty, as it may be over SSH."""
+        folder = self.home / ".local/state/cowboy-machine/bootstrap"
+        folder.mkdir(parents=True)
+        source = self.top / "s.c"
+        source.write_text("#include <unistd.h>\nint main(void){for(;;)pause();}\n")
+        subprocess.run(["cc", "-o", folder / "cowboy-machine", source], check=True)
+        earlier, second = (subprocess.Popen([folder / "cowboy-machine"]) for _ in range(2))
+        for process in (earlier, second):
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
+        self.assertEqual(self.install(self.first), 0)
+        self.assertEqual(sorted(row[:2] for row in self.report.get("legacy", [])),
+                         sorted(["bootstrap/cowboy-machine", p.pid] for p in (earlier, second)))
+
+        def start(laptop):
+            earlier.kill()
+            earlier.wait()
+            return real(laptop)
+        real = self.patch(projects.Laptop, "start", start)
+        self.assertEqual(self.install(self.second), 1)
+        self.assertEqual(self.report["others_changed"], ["bootstrap/cowboy-machine"])
 
 
 if __name__ == "__main__":

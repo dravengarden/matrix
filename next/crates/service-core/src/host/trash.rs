@@ -143,21 +143,29 @@ pub(super) fn run(
             let (service, peers, auth) = (service.clone(), peers.clone(), auth.clone());
             let done = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
                 let fresh = service.fresh_deletions(sweep);
+                // No step and no session waits for one that fails.
+                let mut done: Vec<anyhow::Result<()>> = Vec::new();
                 for session in &fresh {
                     // Its own programs can no longer ask for anything.
-                    auth.credentials().revoke(session)?;
+                    done.push(
+                        auth.credentials()
+                            .revoke(session)
+                            .map(drop)
+                            .map_err(Into::into),
+                    );
                 }
                 if sweep {
-                    service.erase_late(&fresh)?;
+                    done.push(service.erase_late(&fresh));
                 }
-                peers.reclaim(&service)?;
+                done.push(peers.reclaim(&service));
                 if sweep {
                     // Stands still while the system sleeps, and never jumps.
-                    service.expire_trash(|| {
+                    let expired = service.expire_trash(|| {
                         u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
-                    })?;
+                    });
+                    done.push(expired.map(drop));
                 }
-                Ok(())
+                done.into_iter().collect()
             })
             .await;
             if !matches!(done, Ok(Ok(()))) {

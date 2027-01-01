@@ -282,7 +282,7 @@ class Life:
         self.home = root / "home"
         self.repo = self.home / "repo"
         self.laptop = projects.Laptop(self.home)
-        self.base = self.laptop.root
+        self.base = self.laptop.root.resolve()
         adapter = root / "npx"
         adapter.write_text("#!" + sys.executable + " -I\n" + ADAPTER)
         adapter.chmod(0o700)
@@ -551,7 +551,8 @@ def bystander(life):
         pair = list(map(int, (life.root / "started").read_text().splitlines()[-1].split()))
         before = life.state(), life.laptop.pid()
         for words in (["off"], ["previous"]):
-            assert "session workers are running" in str(life.operator(*words))
+            answer = str(life.operator(*words))
+            assert "session workers are running" in answer, ("sessions not seen", words, answer)
         assert (life.state(), life.laptop.pid()) == before and all(map(alive, pair))
         assert life.operator("off", "--end-sessions") == 0
         assert not any(map(alive, pair)), "worker or its program survived"
@@ -585,12 +586,27 @@ def returned(life):
         print(name, str(code)[:200], flush=True)
         if code == 0 or life.state() != before:
             wrong.append((name, life.state()))
+    full = []
+
+    def opened(path, flags, *mode, **more):
+        full.extend([path] if str(path).endswith("matrix-next-machine.part") else [])
+        if full and flags & os.O_CREAT:
+            raise OSError(28, "No space left on device")
+        return opens(path, flags, *mode, **more)
+    opens, os.open = os.open, opened
+    try:  # another address, so that the launcher has to be written
+        code = life.update(life.variant("v-full"), "--url", "http://127.0.0.1:1", repos=[extra])
+    finally:
+        os.open = opens
+    print("v-full", str(code)[:200], flush=True)
+    if code == 0 or not full or life.state() != before:
+        wrong.append(("full disk", life.state()))
     code = life.update(life.variant("v-copy"), "--codex-from", str(life.root / "absent"))
     if code == 0 or life.state() != before:
         wrong.append(("codex copy", life.state()))
     assert not wrong, (before, wrong)
     life.latest()
-    passed("refused start, stopping program and failed copy: program, previous one and projects are back")
+    passed("refused start, stopping program, full disk and failed copy: program, previous one and projects are back")
 
 
 def renewed(life):
@@ -601,14 +617,22 @@ def renewed(life):
         content = source / "codex/generations" / digest / "content"
         content.mkdir(parents=True)
         (content / "plugin-release.json").write_text(json.dumps(dict(plugin_version=version)))
+        # Releases are read-only, and an earlier copy was cut off in the middle.
+        cut = life.base / "state/plugins/codex/generations" / (digest + ".part/content")
+        cut.mkdir(parents=True)
+        (cut / "host").write_text("half")
+        for folder in (cut, content):
+            folder.chmod(0o500)
         (source / "codex/active").unlink(missing_ok=True)
         (source / "codex/active").symlink_to("generations/" + digest)
         code = life.update(life.newer, "--codex-from", str(source), codex=digest)
         active = life.base / "state/plugins/codex/active"
         assert code == 0 and active.resolve().name == digest, ("old Codex kept", code, active.resolve().name)
-    assert life.laptop.report()["codex"] == dict(digest="b" * 64, version="2.0")
+    found = life.laptop.report()["codex"]
+    assert found == dict(digest="b" * 64, version="2.0"), ("wrong Codex", found)
     assert "the service expects" in life.update(life.newer, codex="c" * 64)
-    assert life.operator("off") == 0
+    code = life.operator("off", "--codex", "b" * 64)
+    assert code == 0, ("off refused", code)
     passed("an update renews Codex, names it and refuses another than the service expects")
 
 
@@ -640,6 +664,8 @@ def check(root, binary, part=None):
     for words in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "first"]):
         subprocess.run(git + words, check=True)
     os.environ["HOME"] = str(home)
+    (root / "elsewhere").mkdir()
+    (home / ".local").symlink_to(root / "elsewhere")  # the kernel reports the real path
     # launchctl as it is, but able to refuse the start of a new version once.
     shim = root / "bin/launchctl"
     shim.parent.mkdir()
@@ -654,15 +680,23 @@ def check(root, binary, part=None):
     register.keys = []
     threading.Thread(target=register.serve_forever, daemon=True).start()
     life = Life(root, binary, road, register.keys)
+    earlier = home / ".local/state/cowboy-machine/bootstrap/cowboy-machine"
+    earlier.parent.mkdir(parents=True)
+    (root / "wait.c").write_text("#include <unistd.h>\nint main(void){for(;;)pause();}\n")
+    subprocess.run(["cc", "-arch", "arm64", "-o", str(earlier), str(root / "wait.c")], check=True)
     legacy = root / "legacy.plist"
     legacy.write_bytes(plistlib.dumps(dict(
-        Label=LEGACY, ProgramArguments=["/bin/sleep", "3600"], RunAtLoad=True)))
+        Label=LEGACY, ProgramArguments=[str(earlier)], RunAtLoad=True)))
     domain = life.laptop.domain
     print("launchd domain", domain.split("/")[0], flush=True)
     subprocess.run(["launchctl", "bootstrap", domain, str(legacy)], check=True)
     try:
         other = life.laptop.neighbours()[LEGACY]
         assert other != "-"
+        if hasattr(life.laptop, "standing"):
+            standing = life.laptop.standing()
+            assert [(str(pid), name) for (pid, _), name in standing.items()] == [
+                (other, "bootstrap/cowboy-machine")], standing
         with serve(controller, "127.0.0.1", 0, ping_interval=None, close_timeout=2) as server:
             road.ports = {True: register.server_port, False: server.socket.getsockname()[1]}
             threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -693,6 +727,7 @@ def check(root, binary, part=None):
         peers = [int(p.name[5:]) for p in root.glob("peer-*")]
         until(lambda: not any(map(alive, peers)), "ACP negotiation child survived")
         assert life.laptop.neighbours()[LEGACY] == other
+        assert not hasattr(life.laptop, "standing") or life.laptop.standing() == standing
         passed("no leftover process; the connection in use kept its process throughout")
     except BaseException:
         log = life.base / "logs/machine.log"

@@ -115,33 +115,38 @@ impl<L: Ledger> Inner<L> {
             {
                 continue;
             }
-            let Some(v) = self.ledger.view(&id)? else {
-                continue;
-            };
-            let Some(start) = self.ledger.start_for(&v.binding)? else {
-                continue;
-            };
-            let a = &start.request.attempt;
-            // A late worker got no prompt either. Its start is settled already.
-            let gone = v.unreachable && matches!(start.outcome, Outcome::NotWritten(_));
-            let lost = v.binding.worker.is_none() && matches!(start.outcome, Outcome::Unknown(_));
-            if !(gone || lost)
-                || v.exited
-                || v.worker_fault
-                || v.ready.is_some()
-                || start.reviewed
-                || start.worker.is_some()
-            {
-                continue;
-            }
-            self.ledger.settle(
-                a,
-                &super::delivery::not_written(&a.attempt_id),
-                "no worker",
-                Some(Self::report(&v, a, Reported::NotWritten)),
-            )?;
+            let settled = self.settle_lost(&id);
+            self.session_result(&id, settled)?;
         }
         self.retry_reports()
+    }
+
+    fn settle_lost(&mut self, id: &str) -> Result<(), Error> {
+        let Some(v) = self.ledger.view(id)? else {
+            return Ok(());
+        };
+        let Some(start) = self.ledger.start_for(&v.binding)? else {
+            return Ok(());
+        };
+        let a = &start.request.attempt;
+        // A late worker got no prompt either. Its start is settled already.
+        let gone = v.unreachable && matches!(start.outcome, Outcome::NotWritten(_));
+        let lost = v.binding.worker.is_none() && matches!(start.outcome, Outcome::Unknown(_));
+        if !(gone || lost)
+            || v.exited
+            || v.worker_fault
+            || v.ready.is_some()
+            || start.reviewed
+            || start.worker.is_some()
+        {
+            return Ok(());
+        }
+        self.ledger.settle(
+            a,
+            &super::delivery::not_written(&a.attempt_id),
+            "no worker",
+            Some(Self::report(&v, a, Reported::NotWritten)),
+        )
     }
 }
 

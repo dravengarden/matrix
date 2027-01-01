@@ -1,7 +1,6 @@
 //! Process boundary. The join owns all session decisions.
 mod access;
 mod activity;
-mod blocks;
 mod browser;
 mod call_stop;
 pub mod mcp;
@@ -19,7 +18,6 @@ mod reviews;
 mod side;
 mod skills;
 mod translation;
-pub(crate) use blocks::install as install_block_schema;
 mod trash;
 pub use access::credential;
 #[cfg(any(test, feature = "claude-open"))]
@@ -248,6 +246,7 @@ async fn application(
     }
     let extensions = extension::routes(cfg, peers.clone(), auth.clone(), db.clone(), pins)?;
     let machines = peers.clone();
+    let faults = service.clone();
     let health = move || async move {
         let blocked = db.needs_review();
         let backup = db.last_backup_ms();
@@ -263,6 +262,10 @@ async fn application(
         });
         if room.low() {
             body["storage_low"] = true.into();
+        }
+        // The others go on, so this service still answers as healthy.
+        if let Some(faults) = faults.dispatch_faults() {
+            body["dispatch_faults"] = faults;
         }
         (status, Json(body))
     };
@@ -407,10 +410,7 @@ fn requests(
                 "/v1/drafts/library/mutations" | "/v1/drafts/library/session/change"
             ) {
                 16 * 1024 * 1024
-            } else if matches!(
-                path,
-                "/v1/drafts/library/purge" | "/v1/translation/blocks" | "/v1/translation/cached"
-            ) {
+            } else if path == "/v1/drafts/library/purge" {
                 256 * 1024
             } else if path == translation::DOCUMENTS {
                 translation::DOCUMENT_LIMIT
