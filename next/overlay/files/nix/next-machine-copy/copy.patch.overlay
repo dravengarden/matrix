@@ -175,14 +175,14 @@
          None,
 -        None,
 +        (None, listener),
-         durable_state,
+         (durable_state, Default::default()),
      )
 @@ -3374,5 +3375,5 @@
      incarnations: Option<incarnations::Store>,
      runtime_cleanup: Option<runtime_cleanup::RuntimeCleanup>,
 -    browsers: Option<Arc<crate::machine_browser::BrowserManager>>,
 +    (browsers, listener): (Option<Arc<crate::machine_browser::BrowserManager>>, UnixListener),
-     durable_state: DurableStateView,
+     (durable_state, read_stops): (DurableStateView, crate::managed_calls::host::ReadStops),
  ) -> Result<()> {
 @@ -3403,6 +3404,5 @@
          }

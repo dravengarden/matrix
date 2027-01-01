@@ -1,6 +1,7 @@
 """Run separately on scratch storage with 5 GiB free."""
 from contextlib import closing
 from pathlib import Path
+import io
 import signal
 import sqlite3
 import tempfile
@@ -13,6 +14,15 @@ from kit import reader
 
 
 class Copy(unittest.TestCase):
+    def test_live_copy_refusal_explains_which_version_stays(self):
+        for status in (1, -signal.SIGALRM, 128 + signal.SIGALRM):
+            with self.subTest(status=status), patch.object(reader.subprocess, "run") as run, \
+                    patch("sys.stderr", new_callable=io.StringIO) as err:
+                run.return_value.returncode = status
+                self.assertFalse(reader.live_copy(Path("scratch")))
+                for text in ("10 秒", "1.5 秒", "升级前保留原版本", "回退时保留新版本"):
+                    self.assertIn(text, err.getvalue())
+
     def test_commit_restarts_backup_and_publishes_a_matching_witness(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
