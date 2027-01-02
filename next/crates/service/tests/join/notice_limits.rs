@@ -20,6 +20,8 @@ struct Rig {
     n: u64,
     epoch: BTreeMap<String, u64>,
     log: BTreeMap<String, Vec<(u64, Value)>>,
+    /// A Machine that says nothing for 30 s loses its line.
+    beat: tokio::time::Instant,
     lag: u64, // ms between a prompt and turn_started
     starts: Vec<Value>,
     slept: Vec<String>,
@@ -86,6 +88,7 @@ impl Rig {
             n: 0,
             epoch: Default::default(),
             log: Default::default(),
+            beat: tokio::time::Instant::now(),
             lag: 0,
             starts: vec![],
             slept: vec![],
@@ -115,6 +118,11 @@ impl Rig {
     // Handle everything that arrives within ms.
     async fn pump(&mut self, ms: u64) -> Result<()> {
         let end = tokio::time::Instant::now() + Duration::from_millis(ms);
+        if self.beat.elapsed() > Duration::from_secs(5) {
+            self.beat = tokio::time::Instant::now();
+            let beat = json!({"type":"heartbeat","sent_at_ms":Time.now().day_ms});
+            self.ws.send(Message::Text(beat.to_string().into())).await?;
+        }
         loop {
             let v = if !self.defer_start && !self.late.is_empty() {
                 self.late.remove(0)
@@ -308,7 +316,7 @@ impl Rig {
         let id = format!("q{}", self.n);
         let f = json!({"type":"event","event":{"event":"managed_call","request_id":id,"grant":g,"action":action}});
         self.ws.send(Message::Text(f.to_string().into())).await?;
-        for _ in 0..200 {
+        for () in asking() {
             self.pump(25).await?;
             if let Some(r) = self.replies.remove(&id) {
                 return Ok(r);
@@ -333,13 +341,13 @@ impl Rig {
         api(&self.host, &body).await
     }
     async fn idle(&mut self, s: &str) -> Result<()> {
-        timeout(Duration::from_secs(60), async {
+        awaited(async {
             while self.hist(s).await?["summary"]["activity"] != "idle" {
                 self.pump(25).await?;
             }
             anyhow::Ok(())
         })
-        .await?
+        .await
     }
     fn texts(&self, s: &str) -> Vec<&str> {
         self.prompts
@@ -358,12 +366,10 @@ fn tasks() -> Option<Value> {
 async fn ready(root: &Path, tweak: impl Fn(&mut Value)) -> Result<Rig> {
     let mut r = Rig::new(root, tasks(), tweak).await?;
     r.person(create("n-a")).await?;
-    for _ in 0..10 {
-        r.pump(1500).await?;
-        if !r.prompts.is_empty() {
-            break;
-        }
-    }
+    r.until("no first prompt", |r| !r.prompts.is_empty())
+        .await?;
+    // Nothing else may follow it.
+    r.pump(1500).await?;
     ensure!(r.texts("n-a") == ["keep"], "{:?} {:?}", r.prompts, r.other);
     Ok(r)
 }
@@ -400,7 +406,7 @@ async fn blocked_by_notice(
         }
         // The gate keeps this notice owed, outside the parent's queue.
         // Wait for the actual debt, not silence from a slow child.
-        timeout(Duration::from_secs(10), async {
+        awaited(async {
             loop {
                 r.pump(25).await?;
                 ensure!(r.texts("n-a").len() == n + 1, "notice passed the limit");
@@ -412,7 +418,7 @@ async fn blocked_by_notice(
             }
         })
         .await
-        .context("notice never owed")??;
+        .context("notice never owed")?;
         ensure!(r.texts(&child) == [format!("work {n}")]);
         return Ok((r, call.into()));
     }
@@ -531,13 +537,13 @@ async fn tool_limit_refuses_new_work_but_preserves_the_original_receipt() -> Res
     // Startup changes the account fence. Wait for the first child to be
     // running so the second request reaches the hourly budget.
     let child = first["value"]["child"].as_str().context("child")?;
-    timeout(Duration::from_secs(8), async {
+    awaited(async {
         while rig.texts(child).is_empty() {
             rig.pump(100).await?;
         }
         Result::<()>::Ok(())
     })
-    .await??;
+    .await?;
     assert_eq!(rig.texts(child), ["one"]);
     tool_refusal(
         &rig.ask("n-a", "second-call", "calls.start", job("two"))
@@ -570,21 +576,21 @@ async fn folder_trash_refuses_an_idle_caller_while_its_child_runs() -> Result<()
     })
     .await?;
     r.person(create("n-a")).await?;
-    timeout(Duration::from_secs(8), async {
+    awaited(async {
         while r.texts("n-a").is_empty() {
             r.pump(50).await?;
         }
         anyhow::Ok(())
     })
-    .await??;
+    .await?;
     r.finish("n-a", "EndTurn").await?;
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while r.hist("n-a").await?["items"][0]["state"]["tag"] != "ended" {
             r.pump(25).await?;
         }
         anyhow::Ok(())
     })
-    .await??;
+    .await?;
 
     // File only the idle caller. A running turn in the folder would mask
     // the call guard even if the guard were removed.
@@ -604,13 +610,13 @@ async fn folder_trash_refuses_an_idle_caller_while_its_child_runs() -> Result<()
         .ask("n-a", "job", "calls.start", job("child work"))
         .await?;
     let child = a["value"]["child"].as_str().context("missing child")?;
-    timeout(Duration::from_secs(8), async {
+    awaited(async {
         while r.texts(child).is_empty() {
             r.pump(50).await?;
         }
         anyhow::Ok(())
     })
-    .await??;
+    .await?;
     assert_eq!(r.hist("n-a").await?["summary"]["activity"], "idle");
     let before = r.host.request(path, None, &headers).await?;
     assert_eq!(before.0, 200);
@@ -753,13 +759,13 @@ async fn worker_timings_follow_the_bound_prompt_without_text() -> Result<()> {
     send(&mut r.ws,json!({"type":"worker_event","session_id":s,"worker_epoch":epoch,"runtime_seq":seq,"event":event,
         "diagnostics":[record,record]})).await?;
     let mut reports = String::new();
-    tokio::time::timeout(Duration::from_secs(10), async {
+    awaited(async {
         while !reports.contains("cowboy.worker.first_output") {
             reports.push_str(&timing_batch(&listener).await?);
         }
         anyhow::Ok(())
     })
-    .await??;
+    .await?;
     for name in [
         "cowboy.machine.connect",
         "cowboy.controller.bind",

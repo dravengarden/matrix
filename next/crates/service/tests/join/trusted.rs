@@ -91,13 +91,13 @@ async fn refusal(build: &str, path: &str, known: bool) -> Result<()> {
     let reason = format!("{ROOTS}{path}");
     send(&mut ws,json!({"type":"command_ack","session_id":"n-a","command_id":"ensure:n-a","accepted":false,"reason":reason})).await?;
     let history = json!({"tag":"history","session":"n-a"});
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         while api(&host, &history).await?["summary"]["issue"].is_null() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     for page in [cli(history.clone()).await?, api(&host, &history).await?] {
         assert_eq!(
             page["summary"]["start"]["tag"],
@@ -124,7 +124,7 @@ async fn refusal(build: &str, path: &str, known: bool) -> Result<()> {
     assert_eq!(cli(create()).await?["start"]["reason"], reason);
     if known {
         let resume = json!({"tag":"resume","operation":"fix","session":"n-a"});
-        timeout(Duration::from_secs(4), async {
+        awaited(async {
             loop {
                 match api(&host, &resume).await {
                     Ok(_) => break,
@@ -136,7 +136,7 @@ async fn refusal(build: &str, path: &str, known: bool) -> Result<()> {
             }
             Ok::<_, anyhow::Error>(())
         })
-        .await??;
+        .await?;
         let next = workers::next(&mut ws, "ensure_session").await?;
         let prompt = workers::ready(&mut ws, &next, "fresh").await;
         assert_eq!(prompt?["content"][0]["text"], "keep me");

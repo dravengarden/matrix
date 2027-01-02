@@ -105,6 +105,49 @@ impl Last {
 }
 
 impl Joined {
+    /// The worker's word for the end of a turn. An exit has none.
+    pub(super) fn stop_reason(&self, session: &str, id: &str) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        // One indexed row, and only for a turn that has ended.
+        self.db.read_with(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT json_extract(t.frame,'$.frame.event.stop_reason')
+                FROM service_end e JOIN transcript_events t
+                ON t.session=e.session AND t.epoch=e.worker AND t.seq=e.position
+                WHERE e.session=? AND e.attempt=?",
+                    (session, id),
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten())
+        })
+    }
+
+    /// The reply as a history shows it: half an answer says that it is one.
+    pub(super) fn shown_answer(&self, session: &str, id: &str) -> Result<Option<ReplyPage>> {
+        let Some(mut reply) = self.answer(session, id, 0)? else {
+            return Ok(None);
+        };
+        let mark = match self.stop_reason(session, id)?.as_deref() {
+            Some("MaxTokens" | "max_tokens") => {
+                "\n\n[The answer was cut off at the model's length limit.]"
+            }
+            Some(r) if events::Ending::of(r) == events::Ending::Failed => {
+                "\n\n[This turn ended with an error. The answer can be incomplete.]"
+            }
+            _ => return Ok(Some(reply)),
+        };
+        // A history cuts a reply at PAGE, and the mark must not be what goes.
+        // The whole text stays behind the reference.
+        let room = PAGE as usize - mark.chars().count();
+        if let Some((end, _)) = reply.text.char_indices().nth(room) {
+            reply.text.truncate(end);
+        }
+        reply.text += mark;
+        Ok(Some(reply))
+    }
+
     /// What the agent said last in this turn, without its progress notes.
     pub(super) fn final_answer(
         &self,
