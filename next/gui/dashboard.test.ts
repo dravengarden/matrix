@@ -536,3 +536,14 @@ test("Status Bar choices match named quota accounts, not additional placements",
   ]);
   expect(objects(fieldAt(await get(false), "choices", "usage_order")).some(item => item["identity_id"] !== undefined)).toBe(false);
 });
+
+test("card actions match the displayed release and pending sign-in", async () => {
+  const release = [{ id: "71", reason: "usage_limit", releasable: true }];
+  for (const [pending, uncertain, clear] of [[true,false,false],[false,true,false],[false,false,true]] as const) {
+    const result = await dashboard(new Request("https://example.test" + api), api, raw, dataset,
+      async () => Response.json({ providers: [{ ...row, pending, uncertain, release }] }));
+    expect(await result?.json()).toMatchObject({
+      account_controls: { accounts: [{ actions: { clear, block: false, pending } }] },
+    });
+  }
+});
