@@ -638,4 +638,4 @@ pub(crate) fn reserved_in(tx: &rusqlite::Transaction<'_>, s: &str) -> Result<boo
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

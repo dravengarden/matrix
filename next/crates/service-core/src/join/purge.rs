@@ -3572,6 +3572,60 @@ pub(crate) mod tests {
         super::super::return_check::contents(&db)
     }
 
+    /// The deletion that a session orders. It asks again itself, so here the
+    /// test does, and no time has to pass.
+    #[test]
+    fn an_ordered_deletion_waits_until_the_other_machine_closed() -> Result<()> {
+        use crate::execution::tests::{all_up, asked, line, reply_to, start_on};
+        use machine_link::Execution;
+        use machine_wire::execution::{Action, Response};
+        let mut shelf = Shelf::new()?;
+        for s in ["asks", "n-one"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        let db = shelf.joined.db.clone();
+        let network = Arc::new(all_up(&db));
+        let mut worker = start_on(&network, &db, "n-one", "code");
+        worker.exited = true;
+        assert!(network.worker(&line("worker"), &worker).is_ok());
+        shelf.joined.relay = Some(network.clone());
+        let owner = shelf.joined.registration("n-one")?.owner;
+        let plan = || {
+            shelf.joined.db.read_with(|tx| {
+                let now = (version(tx, "n-one")?, content::version(tx, "n-one")?);
+                Ok(Plan::from([(
+                    "n-one".into(),
+                    (now.0.unwrap_or(0), now.1.unwrap_or(0)),
+                )]))
+            })
+        };
+        let order = |plan: &Plan| {
+            shelf
+                .joined
+                .erase_for(&owner, "one", plan, None, &|_| Ok(()))
+        };
+        // Something else keeps it, so its workspace stays as well.
+        shelf.call("asks", "n-one", "owed")?;
+        let kept = order(&plan()?)?.err().context("was deleted")?;
+        assert!(kept[0].item.reason.contains("has not read it yet"));
+        assert!(asked(&network, "code").is_empty());
+
+        shelf.run("DELETE FROM agent_calls")?;
+        let plan = plan()?;
+        for _ in 0..2 {
+            let kept = order(&plan)?.err().context("was deleted")?;
+            assert!(kept[0].soon && kept[0].item.reason == CLOSES);
+            assert_eq!(shelf.left()?, ["asks", "n-one"]);
+        }
+        // It was asked once. Only the answer lets the deletion go on.
+        let close = reply_to(&network, "code", Response::Closed);
+        assert!(matches!(close, Action::Close { .. }));
+        assert_eq!(shelf.left()?, ["asks", "n-one"]);
+        assert!(order(&plan)?.is_ok());
+        assert_eq!(shelf.left()?, ["asks"]);
+        Ok(())
+    }
+
     #[test]
     fn a_session_stays_until_the_one_that_waits_for_it_was_told() -> Result<()> {
         let shelf = Shelf::new()?;

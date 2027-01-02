@@ -2,7 +2,7 @@ use super::*;
 use machine_wire::FromPeer;
 use serde_json::json;
 
-fn line(machine: &str) -> Line {
+pub(crate) fn line(machine: &str) -> Line {
     Line {
         machine: machine.into(),
         generation: 1,
@@ -470,7 +470,7 @@ fn drain(n: &Network, m: &str) -> Vec<Frame> {
     frames
 }
 
-fn reply_to(n: &Network, m: &str, response: Response) -> Action {
+pub(crate) fn reply_to(n: &Network, m: &str, response: Response) -> Action {
     let mut frames = drain(n, m);
     assert_eq!(frames.len(), 1);
     let Frame::Command {
@@ -1380,7 +1380,7 @@ fn on(code: &str, s: &str) -> BindingV1 {
     b
 }
 /// Runs the session up to its first worker.
-fn start_on(n: &Network, db: &Journal, s: &str, code: &str) -> machine_link::View {
+pub(crate) fn start_on(n: &Network, db: &Journal, s: &str, code: &str) -> machine_link::View {
     db.write_with(|tx| n.choose(tx, s, "worker", code, "/source"))
         .unwrap();
     assert!(reserved(db, s).unwrap(), "no release may start it locally");
@@ -1517,14 +1517,14 @@ fn launch_of(s: &str) -> StartSession {
         ..launch()
     }
 }
-fn all_up(db: &Journal) -> Network {
+pub(crate) fn all_up(db: &Journal) -> Network {
     let n = two_hands(db.clone(), 'a');
     for m in ["worker", "code", "far"] {
         up(&n, m, 1);
     }
     n
 }
-fn asked(n: &Network, m: &str) -> Vec<Action> {
+pub(crate) fn asked(n: &Network, m: &str) -> Vec<Action> {
     drain(n, m)
         .into_iter()
         .filter_map(|f| match f {
