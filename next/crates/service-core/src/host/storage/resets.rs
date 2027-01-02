@@ -9,7 +9,7 @@ use axum::{
     routing::{get, post},
 };
 use login::Spent;
-use rusqlite::Transaction;
+use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Value, json};
 
 /// The time that the old service waited for the answer of its Machine.
@@ -23,25 +23,49 @@ pub(in crate::host) enum Reset {
     Paced(u64),
 }
 
-/// One row for each reset, under a key that no person can have. The release
+/// One row for each grant, under a key that no person can have. The release
 /// before keeps this table and does not read these rows.
-fn note(tx: &Transaction<'_>, label: &str, key: &str, body: &Value) -> Result<()> {
+fn row(credit: &str) -> String {
+    format!("usage-reset\n{credit}")
+}
+fn note(tx: &Transaction<'_>, credit: &str, body: &Value) -> Result<()> {
     tx.execute(
         "INSERT INTO service_about_layout(owner,revision,request,body) VALUES(?,1,'',?)
          ON CONFLICT(owner) DO UPDATE SET revision=revision+1,body=excluded.body",
-        (format!("usage-reset\n{label}\n{key}"), body.to_string()),
+        (row(credit), body.to_string()),
     )?;
     Ok(())
 }
+/// How this grant ended before, unless surely nothing was spent. A row without
+/// an end was cut off, so nobody knows. One read by the primary key.
+fn ended(tx: &Transaction<'_>, label: &str, credit: &str) -> Result<Option<Spent>> {
+    let body: Option<String> = tx
+        .query_row(
+            "SELECT body FROM service_about_layout WHERE owner=?",
+            [row(credit)],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(body) = body else { return Ok(None) };
+    let body: Value = serde_json::from_str(&body)?;
+    Ok(match body["state"].as_str() {
+        Some("unsent") => None,
+        // Another account, or this one under its name from before.
+        _ if body["account"] != label => Some(Spent::Unknown),
+        Some("reset") => Some(Spent::Reset),
+        Some("already_used") => Some(Spent::AlreadyUsed),
+        _ => Some(Spent::Unknown),
+    })
+}
 
 impl Quotas {
-    /// When the provider takes the next question. The interval of this account
-    /// does not count: what a person confirmed does not wait for a reading.
-    fn room(&self, label: &str, at: u64) -> u64 {
+    /// When the provider takes the next question. The last one of this account
+    /// counts like that of any other, only its longer interval does not.
+    fn room(&self, at: u64) -> u64 {
         let paused = self.state.lock().unwrap().paused.get("codex").copied();
         self.routes
             .iter()
-            .filter(|(other, r)| *other != label && asks(r) && readable(r) == Some("codex"))
+            .filter(|(_, r)| asks(r) && readable(r) == Some("codex"))
             .filter_map(|(other, _)| Some(self.pace(other)?.last + SPACING))
             .chain(paused)
             .max()
@@ -76,18 +100,30 @@ impl Quotas {
         let _busy = Busy(self.clone(), label.clone());
         let (this, name) = (self.clone(), label.clone());
         let started = tokio::task::spawn_blocking(move || {
+            // A second press, another tab and the page's own repetition get the
+            // end that is known. They never send this grant again.
+            if let Some(end) = this.db.read_with(|tx| ended(tx, &name, &credit))? {
+                return Ok(Err(Reset::Ended(end)));
+            }
             let at = now();
-            let wait = this.room(&name, at);
+            let wait = this.room(at);
             if wait > 0 {
-                return Ok(Err(wait));
+                return Ok(Err(Reset::Paced(wait)));
             }
             let key = key()?;
-            let body = json!({"credit":credit,"state":"started","at":at});
+            let body = json!({"credit":credit,"account":name,"key":key,"state":"started","at":at});
             // Without this record nothing is sent.
-            this.db.write_with(|tx| {
-                note(tx, &name, &key, &body)?;
-                quota::charge(tx, &name, at)
+            let before = this.db.write_with(|tx| {
+                let before = ended(tx, &name, &credit)?;
+                if before.is_none() {
+                    note(tx, &credit, &body)?;
+                    quota::charge(tx, &name, at)?;
+                }
+                Ok(before)
             })?;
+            if let Some(end) = before {
+                return Ok(Err(Reset::Ended(end)));
+            }
             let order = login::ResetOrder { credit, key };
             // Nothing left from a Machine that could not be asked. Once it
             // left, no other one is tried.
@@ -100,7 +136,7 @@ impl Quotas {
         .await;
         let (order, mut body, sent) = match started {
             Ok(Ok(Ok(started))) => started,
-            Ok(Ok(Err(wait))) => return Reset::Paced(wait),
+            Ok(Ok(Err(end))) => return end,
             Ok(Err(_)) => return unsent("unavailable"),
             Err(_) => return Reset::Ended(Spent::Unknown),
         };
@@ -114,7 +150,10 @@ impl Quotas {
         body["state"] = match spent {
             Spent::Reset => "reset".into(),
             Spent::AlreadyUsed => "already_used".into(),
-            Spent::Unsent(code) => code.into(),
+            Spent::Unsent(code) => {
+                body["why"] = code.into();
+                "unsent".into()
+            }
             Spent::Unknown => "unknown".into(),
         };
         if !matches!(spent, Spent::Unsent(_)) {
@@ -125,10 +164,10 @@ impl Quotas {
                 }
             }
         }
-        let (db, name) = (self.db.clone(), label.clone());
+        let db = self.db.clone();
         let end = tokio::task::spawn_blocking(move || {
             body["ended"] = now().into();
-            db.write_with(|tx| note(tx, &name, &order.key, &body))
+            db.write_with(|tx| note(tx, &order.credit, &body))
         });
         // The answer is true also when its end could not be written. The
         // record then says that it started, which is never "not spent".

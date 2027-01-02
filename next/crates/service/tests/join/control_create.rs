@@ -697,8 +697,17 @@ async fn waiting_work_of_an_agent_asks_again_at_its_place() -> Result<()> {
     ensure!(r.told()[0].contains("ended: failed"), "{:?}", r.told());
     // A message of the agent is no way around it.
     let before = r.texts("n-a").len();
-    r.person(json!({"tag":"prompt","session":"n-a","operation":"on","text":"go on"}))
-        .await?;
+    // The end of its turn can still be on the way: "session busy, retry".
+    let on = json!({"tag":"prompt","session":"n-a","operation":"on","text":"go on"});
+    for left in (0..50).rev() {
+        match r.person(on.clone()).await {
+            Err(e) if left > 0 && e.to_string().contains("retry") => r.pump(50).await?,
+            end => {
+                end?;
+                break;
+            }
+        }
+    }
     r.until("the caller did not go on", |r| {
         r.texts("n-a").len() > before
     })

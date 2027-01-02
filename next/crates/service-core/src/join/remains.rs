@@ -41,6 +41,15 @@ struct Row<'a> {
     more: bool,
 }
 
+/// The conversation of this view when it began after a clear or a renewal. It
+/// then needs nothing of the source that the session was copied from.
+fn fresh(tx: &Transaction<'_>, s: &str, view: Option<&View>) -> Result<Option<String>> {
+    let Some(id) = view.and_then(View::conversation_id) else {
+        return Ok(None);
+    };
+    Ok((renewal::context_start(tx, s)? > 0).then(|| id.to_owned()))
+}
+
 impl Joined {
     /// Before the rows of the session go, in the same commit. Each read names
     /// the session at the start of a primary key and ends after `MOST` rows.
@@ -67,22 +76,31 @@ impl Joined {
             s,
         )?;
         let more = past.len() == MOST || helpers.len() == MOST;
+        let fresh = fresh(tx, s, view.as_ref())?;
         own.extend(past.into_iter().flatten());
         let helpers = helpers.into_iter().flatten().filter(|id| !own.contains(id));
         let all: Vec<_> = own
             .iter()
-            .map(|id| (id.clone(), Kind::Own))
-            .chain(helpers.map(|id| (id, Kind::Helper)))
+            .map(|id| (id.clone(), Kind::Own, fresh.as_ref() != Some(id)))
+            .chain(helpers.map(|id| (id, Kind::Helper, false)))
             .collect();
         self.write_remains(tx, s, view.as_ref(), &all, more)
     }
 
-    /// A cleared session forgets this conversation long before it is deleted.
+    /// A cleared or renewed session forgets this conversation long before it is
+    /// deleted. This comes before the new beginning is written.
     pub(super) fn note_cleared(&self, tx: &Transaction<'_>, s: &str, view: &View) -> Result<()> {
         let Some(id) = view.conversation_id() else {
             return Ok(());
         };
-        self.write_remains(tx, s, Some(view), &[(id.to_owned(), Kind::Own)], false)
+        let copied = fresh(tx, s, Some(view))?.is_none();
+        self.write_remains(
+            tx,
+            s,
+            Some(view),
+            &[(id.to_owned(), Kind::Own, copied)],
+            false,
+        )
     }
 
     fn write_remains(
@@ -90,7 +108,7 @@ impl Joined {
         tx: &Transaction<'_>,
         s: &str,
         view: Option<&View>,
-        all: &[(String, Kind)],
+        all: &[(String, Kind, bool)],
         more: bool,
     ) -> Result<()> {
         if all.is_empty() {
@@ -107,7 +125,7 @@ impl Joined {
             )
             .optional()?;
         let at = (self.now)();
-        for (conversation, kind) in all {
+        for (conversation, kind, copied) in all {
             let row = Row {
                 provider: &reg.provider,
                 machine: machine.clone(),
@@ -116,13 +134,14 @@ impl Joined {
                 session: s,
                 conversation,
                 kind: *kind,
-                base: base.as_deref(),
+                base: base.as_deref().filter(|_| *copied),
                 at,
                 more,
             };
+            // What a clear noted knew more: the place and the beginning of then.
             tx.execute(
                 "INSERT INTO service_about_layout(owner,revision,request,body) VALUES(?,1,'',?)
-                 ON CONFLICT(owner) DO UPDATE SET body=excluded.body",
+                 ON CONFLICT(owner) DO NOTHING",
                 (
                     format!("{KEY}\n{s}\n{conversation}"),
                     serde_json::to_string(&row)?,

@@ -154,6 +154,54 @@ async fn clearing_a_resting_session() -> Result<()> {
     assert_eq!(start["session"]["agent_session_id"], "thread-2");
     l.host.stop().await
 }
+/// Only the first conversation of a copy can need the one it was made from.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn what_a_cleared_copy_leaves_with_the_provider() -> Result<()> {
+    let mut l = lab_with(100, false, true).await?;
+    finish(&mut l).await?;
+    workers::next(&mut l.ws, "hibernate_session").await?;
+    let mut rested = slept(&l.start, 4);
+    rested["agent_session_id"] = json!("thread");
+    send(&mut l.ws, json!({"type":"snapshot","worker":rested})).await?;
+    confirmed_sleep(l.root()).await?;
+    // The row alone. A start with it would wait for the worktree of the copy.
+    let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    let copied = "INSERT INTO service_forks VALUES('n-a','n-gone',x'7b7d','source',NULL,'tree',0)";
+    db.execute_batch(copied)?;
+    soon(&l.host, &clear("wipe")).await?;
+    db.execute_batch("DELETE FROM service_forks")?;
+    forgotten(&l).await?;
+    let first = purge::remains(l.root())?;
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0]["base"], "source");
+
+    soon(&l.host, &more("second")).await?;
+    let start = workers::next(&mut l.ws, "ensure_session").await?;
+    let prompt = workers::ready(&mut l.ws, &start, "w2").await?;
+    told_thread(&mut l.ws).await?;
+    begins(&mut l.ws, "w2", 3, &prompt).await?;
+    ends(&mut l.ws, "w2", 4, &prompt).await?;
+    workers::next(&mut l.ws, "hibernate_session").await?;
+    let mut gone = slept(&start, 4);
+    gone["worker_epoch"] = json!("w2");
+    gone["agent_session_id"] = json!("thread-2");
+    send(&mut l.ws, json!({"type":"snapshot","worker":gone})).await?;
+    soon(
+        &l.host,
+        &json!({"tag":"trash","session":"n-a","operation":"away"}),
+    )
+    .await?;
+    db.execute_batch(copied)?;
+    purge::erased(&l.host, "n-a").await?;
+    let left = purge::remains(l.root())?;
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert_eq!(left[0], first[0]);
+    assert_eq!(left[1]["conversation"], "thread-2");
+    assert_eq!(left[1]["base"], Value::Null);
+    l.host.stop().await
+}
 async fn told_thread(ws: &mut Socket) -> Result<()> {
     send(
         ws,

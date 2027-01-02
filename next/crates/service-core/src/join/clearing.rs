@@ -134,14 +134,14 @@ impl Joined {
             log.receive(tx, marker.to_string())?;
             let event = log.next(tx)?.context("missing marker")?;
             reads::advance(tx, s, &stream, &event, now)?;
+            if let Some(view) = machine::view(tx, s)? {
+                self.note_cleared(tx, s, &view)?;
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO service_cleared
  SELECT ?1,?2,max(position),0 FROM service_frames WHERE session=?1",
                 (s, epoch),
             )?;
-            if let Some(view) = machine::view(tx, s)? {
-                self.note_cleared(tx, s, &view)?;
-            }
             forget(tx, s)
         })
     }

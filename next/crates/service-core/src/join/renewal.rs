@@ -555,6 +555,7 @@ impl Joined {
             digest,
             self.offers.history_tools,
         );
+        self.note_cleared(tx, session, &view)?;
         tx.execute(
             "INSERT INTO service_cache_boundaries VALUES(?,?,?,?,?,?)",
             (session, position, now, idle, used, text),

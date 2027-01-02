@@ -2188,8 +2188,14 @@ async fn a_confirmed_reset_is_sent_once_and_never_again_by_itself() -> Result<()
     assert!(!shown.to_string().contains("private"));
     assert_eq!(reader.resets(), 0, "a reading spends nothing");
 
-    // The account was asked a moment ago. This does not hold a person up.
     say(json!({"accepted":true,"started":true,"payload":{"outcome":"reset","credit_id":"c-1"}}));
+    // The provider was asked a moment ago, even if for this account.
+    let Reset::Paced(wait) = q.reset("scope", "c-1".into()).await else {
+        panic!("a reset right after a reading")
+    };
+    assert!((1..=60_000).contains(&wait), "{wait}");
+    assert_eq!(reader.resets(), 0);
+    w.later(60_000);
     assert_eq!(
         q.reset("scope-far", "c-1".into()).await,
         Reset::Ended(Spent::Reset)
@@ -2212,39 +2218,116 @@ async fn a_confirmed_reset_is_sent_once_and_never_again_by_itself() -> Result<()
     let late = json!({"accepted":false,"started":true,"detail":"portable_usage_busy"});
     let other = json!({"accepted":true,"started":true,
         "payload":{"outcome":"reset","credit_id":"c-9"}});
-    for (answer, end) in [
-        (refused, Spent::Unsent("account_busy")),
-        (late, Spent::Unknown),
-        (other, Spent::Unknown),
-        (json!({"silent":true}), Spent::Unknown),
+    for (credit, answer, end) in [
+        ("c-2", refused, Spent::Unsent("account_busy")),
+        // Surely nothing was spent, so the same grant may go out now.
+        ("c-2", late, Spent::Unknown),
+        ("c-3", other, Spent::Unknown),
+        ("c-4", json!({"silent":true}), Spent::Unknown),
     ] {
         let before = reader.resets();
+        w.later(60_000);
         say(answer);
-        assert_eq!(q.reset("scope", "c-2".into()).await, Reset::Ended(end));
+        assert_eq!(q.reset("scope", credit.into()).await, Reset::Ended(end));
         assert_eq!(reader.resets(), before + 1);
     }
-    let ends: Vec<_> = w.kept().into_iter().map(|(_, end)| end).collect();
+    let kept = |state: &str, credit: &str| (credit.to_owned(), state.to_owned());
     assert_eq!(
-        ends,
-        ["reset", "account_busy", "unknown", "unknown", "unknown"]
+        w.kept(),
+        [
+            kept("reset", "c-1"),
+            kept("unknown", "c-2"),
+            kept("unknown", "c-3"),
+            kept("unknown", "c-4")
+        ]
     );
 
     // No Machine: nothing leaves, and it says so.
     *reader.away.lock().unwrap() = vec!["node".into(), "far".into()];
     let before = reader.resets();
+    w.later(60_000);
     assert_eq!(
-        q.reset("scope", "c-2".into()).await,
+        q.reset("scope", "c-5".into()).await,
         Reset::Ended(Spent::Unsent("machine_unavailable"))
     );
     // Without its record nothing leaves either.
     reader.away.lock().unwrap().clear();
+    w.later(60_000);
     rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?
         .execute_batch("ALTER TABLE service_about_layout RENAME TO gone")?;
     assert_eq!(
-        q.reset("scope", "c-2".into()).await,
+        q.reset("scope", "c-5".into()).await,
         Reset::Ended(Spent::Unsent("unavailable"))
     );
     assert_eq!(reader.resets(), before);
+    Ok(())
+}
+
+/// One grant leaves once, whoever asks again: this tab, a second one that
+/// repeats by itself after a wait, or a person after a restart.
+#[tokio::test]
+async fn a_grant_that_may_be_spent_is_never_sent_again() -> Result<()> {
+    use super::super::super::dashboard::quotas::resets::Reset;
+    let root = tempfile::tempdir()?;
+    let (w, reader, _) = codex_world(root.path())?;
+    let said = Arc::new(std::sync::Mutex::new(json!({"silent":true})));
+    let mut q = reader.spender(&w, &said);
+    let good = |credit: &str| {
+        json!({"accepted":true,"started":true,
+            "payload":{"outcome":"reset","credit_id":credit}})
+    };
+    // Two tabs at once: one frame, and the other one has to wait.
+    let (a, b) = tokio::join!(
+        q.reset("scope", "c-1".into()),
+        q.reset("scope-far", "c-1".into())
+    );
+    let ends = [a, b];
+    assert!(ends.contains(&Reset::Ended(Spent::Unknown)), "{ends:?}");
+    assert!(
+        ends.iter().any(|e| matches!(e, Reset::Paced(_))),
+        "{ends:?}"
+    );
+    *said.lock().unwrap() = good("c-1");
+    for restart in [false, true] {
+        if restart {
+            q = reader.spender(&w, &said);
+        }
+        // What is known is said at once, also while the provider has no room.
+        for later in [0, 600_000] {
+            w.later(later);
+            for label in ["scope", "scope-far"] {
+                assert_eq!(
+                    q.reset(label, "c-1".into()).await,
+                    Reset::Ended(Spent::Unknown)
+                );
+            }
+        }
+    }
+    assert_eq!(reader.resets(), 1);
+
+    // Used up, and cut off between its record and its end.
+    *said.lock().unwrap() = good("c-2");
+    for _ in 0..2 {
+        assert_eq!(
+            q.reset("scope", "c-2".into()).await,
+            Reset::Ended(Spent::Reset)
+        );
+    }
+    assert_eq!(reader.resets(), 2);
+    w.routes[NEAR].service.journal().write_with(|tx| {
+        let cut = json!({"credit":"c-3","account":"scope","state":"started","at":1});
+        tx.execute(
+            "INSERT INTO service_about_layout VALUES('usage-reset'||char(10)||'c-3',1,'',?)",
+            [cut.to_string()],
+        )?;
+        Ok(())
+    })?;
+    w.later(600_000);
+    assert_eq!(
+        q.reset("scope", "c-3".into()).await,
+        Reset::Ended(Spent::Unknown)
+    );
+    assert_eq!(reader.resets(), 2);
     Ok(())
 }
 impl World {
