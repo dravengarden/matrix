@@ -483,6 +483,11 @@ mod tests {
         (Else, "/v1/settings/usage", "host/storage/dashboard.rs"),
         (
             Else,
+            "/v1/settings/usage-range",
+            "host/storage/dashboard.rs",
+        ),
+        (
+            Else,
             "/v1/settings/usage/{label}",
             "host/storage/dashboard.rs",
         ),

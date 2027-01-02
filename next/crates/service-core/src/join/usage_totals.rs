@@ -82,23 +82,7 @@ pub(crate) fn windows(
         total(input),total(output),total(cached),total(input) FILTER(WHERE cached IS NOT NULL)
         FROM settings_observed WHERE scope=? AND generation=? AND at BETWEEN ? AND ?",
     )?;
-    let mut read = |start| {
-        stmt.query_row((scope, generation, start, now), |r| {
-            let count = |i: usize| -> rusqlite::Result<Option<u64>> {
-                let n = r.get::<_, f64>(i)?;
-                Ok((n <= MAX as f64).then_some(n as u64))
-            };
-            Ok(ObservedTotals {
-                turns: r.get(0)?,
-                measured: r.get(1)?,
-                hits_known: r.get(2)?,
-                input: count(3)?,
-                output: count(4)?,
-                cached: count(5)?,
-                covered_input: count(6)?,
-            })
-        })
-    };
+    let mut read = |start| stmt.query_row((scope, generation, start, now), |r| totals(r, 0));
     Ok(ObservedWindows {
         at: now,
         today: read(now - now % DAY)?,
@@ -108,30 +92,68 @@ pub(crate) fn windows(
     })
 }
 
+/// What the turns within a time used, in steps of an hour or a day. One read
+/// of the index of the account, which keeps 30 days.
+pub(crate) fn range(
+    tx: &Transaction<'_>,
+    scope: &str,
+    generation: u64,
+    (from, to, step): (u64, u64, u64),
+) -> Result<Vec<(u64, ObservedTotals)>> {
+    let mut stmt = tx.prepare(
+        "SELECT at-at%?5,count(*),count(input),count(cached),
+        total(input),total(output),total(cached),total(input) FILTER(WHERE cached IS NOT NULL)
+        FROM settings_observed WHERE scope=?1 AND generation=?2 AND at BETWEEN ?3 AND ?4
+        GROUP BY 1 ORDER BY 1",
+    )?;
+    Ok(stmt
+        .query_map((scope, generation, from, to, step), |r| {
+            Ok((r.get(0)?, totals(r, 1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn totals(r: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<ObservedTotals> {
+    let count = |i: usize| -> rusqlite::Result<Option<u64>> {
+        let n = r.get::<_, f64>(first + i)?;
+        Ok((n <= MAX as f64).then_some(n as u64))
+    };
+    Ok(ObservedTotals {
+        turns: r.get(first)?,
+        measured: r.get(first + 1)?,
+        hits_known: r.get(first + 2)?,
+        input: count(3)?,
+        output: count(4)?,
+        cached: count(5)?,
+        covered_input: count(6)?,
+    })
+}
+
+pub(crate) fn add_totals(a: ObservedTotals, b: ObservedTotals) -> ObservedTotals {
+    let sum = |a: Option<u64>, b: Option<u64>| {
+        a.zip(b)
+            .map(|(a, b)| a.saturating_add(b))
+            .filter(|n| *n <= MAX)
+    };
+    ObservedTotals {
+        turns: a.turns + b.turns,
+        measured: a.measured + b.measured,
+        hits_known: a.hits_known + b.hits_known,
+        input: sum(a.input, b.input),
+        output: sum(a.output, b.output),
+        cached: sum(a.cached, b.cached),
+        covered_input: sum(a.covered_input, b.covered_input),
+    }
+}
+
 /// The same account on another Machine.
 pub(crate) fn add_windows(all: ObservedWindows, more: ObservedWindows) -> ObservedWindows {
-    let add = |a: ObservedTotals, b: ObservedTotals| {
-        let sum = |a: Option<u64>, b: Option<u64>| {
-            a.zip(b)
-                .map(|(a, b)| a.saturating_add(b))
-                .filter(|n| *n <= MAX)
-        };
-        ObservedTotals {
-            turns: a.turns + b.turns,
-            measured: a.measured + b.measured,
-            hits_known: a.hits_known + b.hits_known,
-            input: sum(a.input, b.input),
-            output: sum(a.output, b.output),
-            cached: sum(a.cached, b.cached),
-            covered_input: sum(a.covered_input, b.covered_input),
-        }
-    };
     ObservedWindows {
         at: all.at,
-        today: add(all.today, more.today),
-        day: add(all.day, more.day),
-        week: add(all.week, more.week),
-        month: add(all.month, more.month),
+        today: add_totals(all.today, more.today),
+        day: add_totals(all.day, more.day),
+        week: add_totals(all.week, more.week),
+        month: add_totals(all.month, more.month),
     }
 }
 
