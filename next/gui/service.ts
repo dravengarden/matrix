@@ -714,18 +714,25 @@ export class Service {
     let greeting = true;
     try {
       for (;;) {
-        // A suspended phone may resume with a half-open stream. A
-        // heartbeat is due every ten seconds. Reconnect for a complete
-        // listing if none arrives, even while other reads still succeed.
-        // A busy shared connection can hold back the beat. Allow one
-        // additional interval on progress, but never lose a dead watch.
+        // A suspended phone may resume with a half-open stream, and WebKit may
+        // not tell of an end. A heartbeat is due every ten seconds. One that is
+        // late can wait on a busy line behind other answers, but not behind the
+        // answer to a question that was asked later: then the watch is dead.
         const since = Date.now();
+        const asked = new AbortController();
+        const cancel = (): void => { reader.cancel().catch(() => undefined); };
         let timer = setTimeout(() => {
-          const cancel = () => { reader.cancel().catch(() => undefined); };
-          if (this.#lastByte > since) timer = setTimeout(cancel, 20000);
-          else cancel();
-        }, 20000);
-        const { done, value } = await reader.read().finally(() => clearTimeout(timer));
+          this.#call("/v1/me", { signal: asked.signal }).then(reply => reply.text())
+            .then(() => { if (!asked.signal.aborted) cancel(); }, () => undefined);
+          timer = setTimeout(() => {
+            if (this.#lastByte > since) timer = setTimeout(cancel, 20000);
+            else cancel();
+          }, 8000);
+        }, 12000);
+        const { done, value } = await reader.read().finally(() => {
+          clearTimeout(timer);
+          asked.abort();
+        });
         if (done) return;
         const lines = (rest + decoder.decode(value, { stream: true })).split("\n");
         rest = lines.pop() ?? "";
