@@ -1,6 +1,6 @@
 // Start registration while the browser parses the shell. Keep the adapter
 // inert until a worker can check even transitive imports. With workers disabled
-// or stalled the same local URLs still start the app without the second host.
+// or stalled the same addresses still start the app.
 (() => {
   const workers = navigator.serviceWorker;
   async function control() {
@@ -16,7 +16,7 @@
     if (!workers.controller) await claimed;
   }
   // Local registration includes the worker and its imported script on the
-  // slow link. Give it time independently of the 3 s remote file deadline.
+  // slow link.
   const ready = control().catch(() => undefined);
   document.addEventListener("DOMContentLoaded", async () => {
     await Promise.race([ready, new Promise((done) => setTimeout(done, 6000))]);

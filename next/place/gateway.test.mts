@@ -124,6 +124,10 @@ test("parts of the page come from here, and from the service when they are missi
     await one.ask(path);
     assert.notEqual(stand.seen.length, before, path);
   }
+  // The page found this one wrong and asks past it.
+  const asked = stand.seen.length;
+  await one.ask("/assets/part-12345678.js?from=service");
+  assert.equal(stand.seen.length, asked + 1);
 });
 
 test("live text comes line by line", async () => {

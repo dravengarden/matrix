@@ -58,7 +58,7 @@ def checked(path):
     history = json.loads((path / HISTORY).read_bytes())
     require(1 <= len(history) <= 31 and all("/assets/" + name in hashes
             for names in history for name in names), "bad page history")
-    return hashes, history, (path / "sw.js").read_bytes().splitlines()[0]
+    return hashes, history
 
 
 def stage(root, target, current, cache):
@@ -66,9 +66,8 @@ def stage(root, target, current, cache):
     for path in (target, current):
         if path not in cache:
             cache[path] = checked(path)
-    new, history, origin = cache[target]
-    old, earlier, was = cache[current]
-    require(origin.startswith(b"// bundle https://") and origin == was, "different asset origin")
+    new, history = cache[target]
+    old, earlier = cache[current]
     require(all(old[k] == new[k] for k in old.keys() & new.keys()), "immutable asset changed")
     # Match bundle.history's 31-generation bound. Do not re-import a
     # generation the assembler deliberately retired on the next upgrade.
@@ -109,7 +108,7 @@ def stage(root, target, current, cache):
         require(payload.readlink() == target and old.keys() <= new.keys(), "wrong target")
         return ident, target
     cache[payload] = checked(payload)
-    merged, _, _ = cache[payload]
+    merged, _ = cache[payload]
     require(merged == old | new and all((payload / n).read_bytes() == (target / n).read_bytes()
             for n in ("index.html", "sw.js")), "wrong return view")
     return ident, payload

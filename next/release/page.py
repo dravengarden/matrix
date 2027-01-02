@@ -2,7 +2,8 @@
 """Release only the page of the new Matrix. Run on Hawk inside `nix develop`.
 
   page.py build REV [--base REV]   build and try the page (--base after a full release, which leaves no commit on the host)
-  page.py live ID                  publish, copy, switch and check; goes back by itself when a check is red
+  page.py live ID                  copy, switch and check; goes back by itself when a check is red
+  page.py near ID                  only the files to Guangzhou once more, when `live` could not bring them there
   page.py back                     the previous page, with all other settings as they are now
 
 The service keeps its program, its release and its Machine. Only the field `page` of service.json changes, by the
@@ -34,11 +35,15 @@ PAGES = "/opt/matrix-next/pages"
 KIT = "/opt/matrix-next/kit"
 STATE = "/opt/matrix-next/released.json"
 LOCK = Path("/srv/storage/fast0/agent/tmp/new-service/live-lock")
-SITE, BUNDLE, LOCAL = "https://next.stormbird.xyz", "https://matrix-app.stormbird.xyz", "https://localhost:34871"
+SITE = "https://next.stormbird.xyz"
+# By its public address: the name `tencent` leads into the overlay, where this host is no peer of it.
+PLACE = "ubuntu@106.52.103.68"
+PLACE_SSH = (f"ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=10 -o IdentitiesOnly=yes -i {Path.home()}/.ssh/id_ed25519"
+             f" -o UserKnownHostsFile={HERE}/known_hosts")
 SMOKE = ["chromium-desktop releaseSmoke", "chromium-phone releaseSmoke", "chromium-phone longAway", "chromium-phone typeAfterSend", "chromium-phone switched"]
 # The web build and the adapter read nothing else. Generated contracts belong to the service, so they are not here.
 PAGE = re.compile(r"(web|next/gui|next/release|tests|docs)/|next/install/([\w-]+-guard\.(ts|js)|machines-navigation\.ts|assemble\.py|adapter\.sh)$"
-                  r"|next/install/bundle/((start|worker)\.js|release\.py)$|next/install/test_bundle\.py$|tools/provider-marks\.ts$|.*\.md$")
+                  r"|next/install/bundle/|next/install/test_bundle\.py$|tools/provider-marks\.ts$|.*\.md$")
 CAREFUL = re.compile(r"log-?in|sign-?(in|out)|account|claude|auth|device-?proof", re.I)
 # It only shows a browser. No session runs there, so its absence says nothing about a release.
 SPARE = {"ovh-browser-01"}
@@ -175,10 +180,8 @@ def build(rev, base, read=(), here=False):
         subprocess.run(f"git archive {rev} next | tar -x -C {t}", shell=True, check=True)
         run("bash", t / "next/install/adapter.sh", t / "next/gui", t / "adapter.js")
         (t / "guard.js").write_text("".join((t / "next/gui" / f"{n}-worker.js").read_text() for n in ("push", "off")))
-        now = int(time.time())
-        for name, origin in (("page", BUNDLE), ("local", LOCAL)):
-            run("python3", "-B", t / "next/install/assemble.py", "--bundle", origin, web, t / "adapter.js", out / name, now, t / "guard.js", local(was))
-            run("python3", "-B", t / "next/install/check-pages.py", out / name)
+        run("python3", "-B", t / "next/install/assemble.py", "--bundle", SITE, web, t / "adapter.js", out / "page", int(time.time()), t / "guard.js", local(was))
+        run("python3", "-B", t / "next/install/check-pages.py", out / "page")
     kept = json.loads((local(was) / ".bundle-history").read_text())[:30]
     if lost := {n for names in kept for n in names} - {f.name for f in (out / "page/assets").iterdir()}:
         no(f"{len(lost)} files of open tabs are missing")
@@ -190,52 +193,27 @@ def build(rev, base, read=(), here=False):
     (tests / "node_modules").mkdir(exist_ok=True)
     if not (tests / "node_modules/playwright").exists():
         (tests / "node_modules/playwright").symlink_to(os.environ["MATRIX_VISUAL_PLAYWRIGHT"] + "/playwright")
-    env = dict(os.environ, PAGE=str(out / "local"), PAGE_BEFORE=str(local(was)), BUNDLE_TEST="1", ROUNDS="1",
+    env = dict(os.environ, PAGE=str(out / "page"), PAGE_BEFORE=str(local(was)), BUNDLE_TEST="1", ROUNDS="1",
                FONTCONFIG_FILE=os.environ["MATRIX_VISUAL_FONTS"])
-    # The asset server has a fixed port. A loopback of its own keeps other runs on this host away from it.
+    # Nothing but loopback: an earlier page may name a second host for its files, and must do without it.
     alone = ["unshare", "-rn", "sh", "-c", 'ip link set lo up && exec "$@"', "sh"]
     subprocess.run([*alone, "node", tests / "select.mts", "--exact", *SMOKE], env=env, check=True)
     (out / "tried").touch()
-    run("chmod", "-R", "u+w", out / "local")
-    shutil.rmtree(out / "local")
     step(f"built and tried: page.py live {rev[:12]}")
 
 
-# The publisher's own check, run on ovh. It reads there what a browser gets, in seconds, while a slow line of this host cuts
-# large files short and makes them look wrong.
-CHECK = """
-import json, sys
-given = json.load(sys.stdin)
-tool = {"__name__": "publish", "__file__": "/publish.py"}
-exec(compile(given["code"], "publish.py", "exec"), tool)
-try:
-    tool["verify"](*given["what"])
-except Exception as error:
-    sys.exit(print(type(error).__name__, error, getattr(error, "url", "")) or 1)
-"""
-
-
-def publish(out, bundle=INSTALL / "bundle"):
-    """Everything is uploaded, so no old file can go. Then every file is read back, until one whole pass is right."""
-    sys.path.insert(0, str(bundle))
-    import publish as tool
-    given = {"code": (bundle / "publish.py").read_text()}
-
-    def verify(*what):
-        # For some seconds after it the edge still answers as before.
-        for pause in (20, 60, 60, None):
-            code, text = remote("nice -n 15 python3 -IBc " + shlex.quote(CHECK), json.dumps({**given, "what": what}))
-            if code == 0:
-                return step("every public file read back from ovh")
-            print("again:", (text.strip().splitlines() or ["no answer"])[-1], flush=True)
-            if pause is None:
-                no("the public files are not right")
-            time.sleep(pause)
-    tool.verify = verify
-    os.environ.update(CLOUDFLARE_AUTH_PROFILE="draven", WRANGLER_SEND_METRICS="false")
-    os.chdir(KEEP)      # .published-assets.json, the receipt that this Worker is ours
-    sys.argv = ["publish", BUNDLE, SITE, str(out / "page")]
-    tool.main()
+def near(page):
+    """The program files to Guangzhou, whose gateway hands them out itself. Older ones stay there for open tabs, and
+    only what is missing or differs travels. What is not there comes from the service, so a release never waits for it."""
+    there = f"{PLACE}:/opt/matrix-place/page/assets/"
+    try:
+        for folder, only in (("assets", []), ("packed", ["--include=*.br", "--exclude=*"])):
+            run("rsync", "-rc", "--timeout=30", *only, "--chmod=D755,F644", "--chown=root:root", "--rsync-path=sudo nice -n 15 rsync",
+                "-e", PLACE_SSH, f"{page / folder}/", there, timeout=300)
+    except (OSError, subprocess.SubprocessError) as error:
+        step(f"WARNING Guangzhou did not get all files, they come from the service meanwhile. Repeat: page.py near {page.parent.name} ({error})")
+    else:
+        step("the files are in Guangzhou")
 
 
 def alone(target, previous):
@@ -425,9 +403,6 @@ def live(name, minutes, hot=False):
     out = KEEP / name
     if not (out / "tried").exists():
         no("this page was not built and tried")
-    # The upload to the static host calls it. The development shell has none.
-    if not shutil.which("wrangler"):
-        os.environ["PATH"] += ":" + run("nix", "build", "--no-link", "--print-out-paths", "--inputs-from", HERE.parents[1], "nixpkgs#wrangler").splitlines()[-1] + "/bin"
     was = (out / "was").read_text().strip()
     if live_page() != was:
         no("another page is live than the one this was built on")
@@ -437,7 +412,6 @@ def live(name, minutes, hot=False):
     under = state if state.get("kind") == "service" else state.get("under")
     if base and (out / "base").exists() and base != run("git", "rev-parse", (out / "base").read_text().strip()):
         no("this was built on another release than the one that is live")
-    publish(out)
     there = f"{PAGES}/{name}"
     asked(f"sudo mkdir -p {there}")
     old = was if was.startswith("/opt/") else asked(f"sudo readlink -f {was}")
@@ -445,6 +419,7 @@ def live(name, minutes, hot=False):
         out / "page", out / "commit", out / "was", f"ovh:{there}/")
     sums = "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.relative_to(out)}\n" for f in (out / "page").rglob("*") if f.is_file())
     asked(f"cd {there} && sudo sha256sum -c --quiet -", sums)
+    near(out / "page")
     before = before_change()
     if hot:
         before.again()
@@ -531,10 +506,13 @@ if __name__ == "__main__":
     two.add_argument("id")
     two.add_argument("--alone", action="store_true")
     two.add_argument("--wait", type=int, default=15, help="minutes")
+    does.add_parser("near").add_argument("id")
     does.add_parser("back")
     a = parser.parse_args()
     if a.do == "build":
         build(a.rev, a.base, a.read, a.here)
+    elif a.do == "near":
+        near(KEEP / a.id / "page")
     else:
         with locked(a.do + " page"):
             live(a.id, a.wait, a.alone) if a.do == "live" else back()
