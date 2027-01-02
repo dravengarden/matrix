@@ -13,7 +13,7 @@ mod group;
 mod watch;
 #[cfg(feature = "simulated")]
 pub use group::Group;
-#[cfg(feature = "simulated")]
+// Also in a plain program, where the compiler leaves out what it marks.
 pub use tasks_test::test;
 pub use watch::{Ended, Next, Signal, watch};
 
