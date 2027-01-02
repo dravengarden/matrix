@@ -183,3 +183,16 @@ test("a pending replacement has its own approval and keeps the active plan visib
     expect(await intent?.json()).toMatchObject({ revision: { id: "3", prompt_text: "new" } });
   }
 });
+
+test("a run that was refused before it had a session says why and has nothing to continue", async () => {
+  const run = { session: "n-run", title: "Morning", revision: 1, created: 1, position: 1, state: "failed" };
+  const ask = async (error: object, name: string, method: string) => automationRequest(
+    new Request("https://example.invalid" + path + name, { method }), path + name, offered,
+    async () => Response.json({ ...fixture, runs: [{ ...run, ...error }] }));
+  const refused = { error: "agent_initiated_use_denied" };
+  const shown = await ask(refused, "runs/n-run", "GET");
+  expect(await shown?.json()).toMatchObject({ run: { state: "failed", error_code: refused.error,
+    error_detail: "The account of this automation is owner-started only. No session was started." } });
+  expect((await ask(refused, "runs/n-run/continue", "POST"))?.status).toBe(409);
+  expect((await ask({}, "runs/n-run/continue", "POST"))?.ok).toBe(true);
+});

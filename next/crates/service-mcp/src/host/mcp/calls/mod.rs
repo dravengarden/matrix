@@ -11,7 +11,11 @@ use super::{
     answer::{NO, no, ok, refused, uncertain},
     help::Topic,
 };
-use crate::{generated::CallPurpose, http::Caller, join::calls};
+use crate::{
+    generated::CallPurpose,
+    http::Caller,
+    join::{agent_use, calls, control::create::No},
+};
 
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -251,6 +255,11 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
                 "preset_refused",
                 &format!("Task model or effort is not allowed.{}", choices()),
             );
+        }
+        if let Err(error) = &result
+            && let Some(No(code, Some(reason))) = error.downcast_ref()
+        {
+            return refused(code, reason);
         }
         if matches!(&result, Err(error) if error.is::<calls::ToolLimit>()) {
             if name == "calls.start" && args["purpose"] == "task" && args.get("preset").is_some() {

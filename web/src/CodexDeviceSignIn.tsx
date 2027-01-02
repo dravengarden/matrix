@@ -1,3 +1,5 @@
+import { SignInChoices } from "./ServiceSignInPage";
+import type { LoginScope } from "./subscriptionLoginController";
 import { Button, Link, Stack, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
 import { copyText } from "./clipboard";
@@ -19,7 +21,8 @@ export function deviceCode(challenge: Challenge): string | undefined {
   return code && /^[a-zA-Z0-9-]{1,64}$/.test(code) ? code : undefined;
 }
 
-export function CodexDeviceSignIn({ label, code, until, zh }: {
+export function CodexDeviceSignIn({ label, code, until, zh, url, browser, machine, disabled }: {
+  url: string; browser: LoginScope; machine?: string | undefined; disabled: boolean;
   label: string;
   code: string;
   until: number;
@@ -36,19 +39,20 @@ export function CodexDeviceSignIn({ label, code, until, zh }: {
   const time = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
   return (
     <Stack spacing={1} data-subscription-authorization={label}>
+      <SignInChoices browser={browser} machine={machine} label={label} url={url} until={until} disabled={disabled} zh={zh} />
       <Typography variant="body2">
-        {zh ? "在外部浏览器打开以下网址，确认账号后输入代码。" :
-          "Open this link in your browser, check the account, then enter the code."}
+        {zh ? "确认账号后输入代码。" :
+          "Check the account, then enter this code on the sign-in page."}
       </Typography>
-      <Link href={device} target="_blank" rel="noopener noreferrer" sx={{ overflowWrap: "anywhere" }}
+      <Link href={url} target="_blank" rel="noopener noreferrer" sx={{ overflowWrap: "anywhere" }}
         onClick={(event) => {
-          if (Date.now() >= until) event.preventDefault();
+          if (disabled || Date.now() >= until) return event.preventDefault();
           if (shouldRouteExternalClick(event)) {
             event.preventDefault();
-            openExternalUrl(device);
+            openExternalUrl(url);
           }
         }}>
-        {device}
+        {url}
       </Link>
       <Stack direction="row" alignItems="center" spacing={1.5} useFlexGap flexWrap="wrap">
         <Typography component="code" dir="ltr" sx={{

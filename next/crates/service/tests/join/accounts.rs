@@ -59,7 +59,7 @@ pub(super) async fn scoped(host: &Process, uuid: &str, command: &Value) -> Resul
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
     let path = format!("/accounts/{scope}/v1/commands");
     let payload = command.to_string();
-    let mut delays = [50, 150].into_iter();
+    let mut asked = asking();
     loop {
         let (status, body) = host.request(&path, Some(&payload), &headers).await?;
         if status == 409
@@ -68,9 +68,9 @@ pub(super) async fn scoped(host: &Process, uuid: &str, command: &Value) -> Resul
             && problem.field == "operation"
             && problem.value.is_empty()
             && problem.rule == "not accepted: session busy, retry with the same operation ID"
-            && let Some(delay) = delays.next()
+            && asked.next().is_some()
         {
-            tokio::time::sleep(Duration::from_millis(delay)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         }
         ensure!(status == 200, "{status} {body}");
@@ -107,12 +107,12 @@ pub(super) async fn adopt(host: &Process, ws: &mut Socket, wrong: bool) -> Resul
         "contract_fingerprint":"contract","state":"active","active_session_leases":0,"replica_state":"absent","materialization_state":"not_installed"}]}});
     ws.send(Message::Text(inventory.to_string().into())).await?;
     let cmd = json!({"tag":"adopt","account_id":SECOND,"generation":7,"request_id":"login"});
-    timeout(Duration::from_secs(2), async {
+    awaited(async {
         while other(host, cmd.clone()).await.is_err() {
             tokio::time::sleep(Duration::from_millis(20)).await
         }
     })
-    .await?;
+    .await;
     let q = read(ws).await.context("profile query")?;
     assert_eq!(q["command"]["command"], "query_native_profile");
     assert_eq!(q["command"]["account_id"], SECOND);
@@ -127,12 +127,12 @@ pub(super) async fn adopt(host: &Process, ws: &mut Socket, wrong: bool) -> Resul
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(other(host, status).await?["login_confirmed"], false);
     } else {
-        timeout(Duration::from_secs(3), async {
+        awaited(async {
             while other(host, status.clone()).await.unwrap()["login_confirmed"] != true {
                 tokio::time::sleep(Duration::from_millis(20)).await
             }
         })
-        .await?;
+        .await;
     }
     Ok(())
 }
@@ -196,14 +196,15 @@ async fn lost_second_line_does_not_recover_first_account() -> Result<()> {
     adopt(&host, &mut second, false).await?;
     start(&host, &mut second, "n-other", true, SECOND).await?;
     drop(second);
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         while host.health().await.unwrap()["machine_away_since_ms"]["second"].is_null() {
             tokio::time::sleep(Duration::from_millis(10)).await
         }
     })
-    .await?;
+    .await;
     assert!(host.health().await?["machine_away_since_ms"]["fixture"].is_null());
-    timeout(Duration::from_secs(10), async {
+    let claim = "the first account goes on, without a recovery or a hold of 10 s";
+    within(Duration::from_secs(10), claim, async {
         let running = start(&host, &mut first, "n-a", true, UUID).await?;
         send(
             &mut first,
@@ -220,7 +221,7 @@ async fn lost_second_line_does_not_recover_first_account() -> Result<()> {
         assert_eq!(prompt["session_id"], "n-a");
         anyhow::Ok(())
     })
-    .await??;
+    .await?;
     host.stop().await
 }
 
@@ -456,12 +457,12 @@ async fn refused_welcome_holds_both_accounts() -> Result<()> {
     let a = start(&host, &mut ws, "n-a", true, UUID).await?;
     let b = start(&host, &mut ws, "n-b", true, SECOND).await?;
     drop(ws);
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         while host.health().await.unwrap()["machine_away_since_ms"]["fixture"].is_null() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await?;
+    .await;
     let mut ws = prove_on(&host, &key, &enc, false, "fixture").await?;
     let hello = read(&mut ws).await?;
     read(&mut ws).await?;
@@ -679,11 +680,7 @@ async fn first_start_waits_for_login_and_continues_without_resume() -> Result<()
     // A receipt for the other account cannot release this start.
     adopt(&host, &mut ws, true).await?;
     adopt(&host, &mut ws, false).await?;
-    let start = timeout(
-        Duration::from_secs(4),
-        workers::next(&mut ws, "ensure_session"),
-    )
-    .await??;
+    let start = awaited(workers::next(&mut ws, "ensure_session")).await?;
     assert_eq!(start["session"]["session_id"], "n-other");
     assert_eq!(start["session"]["provider_account_id"], SECOND);
     assert_eq!(start["session"]["provider_auth_generation"], 7);

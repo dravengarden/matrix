@@ -313,14 +313,11 @@ async fn disconnect_is_local() -> Result<()> {
     slow.abort();
     assert!(slow.await.unwrap_err().is_cancelled());
     let failed = tokio::spawn(post("n-fail")).await;
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_secs(3), post("n-b"))
-            .await??
-            .status()
-            .is_success()
-    );
+    let claim = "a session goes on while the work of another one is held";
+    let other = within(std::time::Duration::from_secs(10), claim, post("n-b")).await?;
+    assert!(other.status().is_success());
     resume.notify_one();
-    tokio::time::timeout(std::time::Duration::from_secs(2), done.notified()).await?;
+    awaited(done.notified()).await;
     assert_eq!(history(&s).await?["items"][0]["text"], "first");
     assert!(failed?.unwrap().status().is_server_error());
     Ok(())

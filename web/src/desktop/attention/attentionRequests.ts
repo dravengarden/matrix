@@ -197,7 +197,7 @@ export function attentionFromDelegatedQuestion(
     input.elicitation === undefined ? null : { _cowboy: { elicitation: input.elicitation } };
   const elicitation = payload ? elicitationOf(payload) : null;
   const item: PendingPermission = {
-    seq: -1,
+    seq: input.seq ?? -1,
     requestId: input.request_id,
     requestKind: "question",
     title: input.summary || input.title,

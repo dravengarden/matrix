@@ -286,11 +286,33 @@ def counts():
     return json.loads(asked(f"sudo python3 -I {KIT}/counts.py --sessions"))
 
 
+AGAIN = 4       # more questions after an empty 503, with the pause of `faults` between them
+
+
+def fetch(path):
+    """What the service answers. An empty 503 is its own word: it is being stopped, or has no place left. One says nothing
+    about a release, so this asks again for a short time, also while the edge finds no service (502). The last answer counts."""
+    for look in range(AGAIN + 1):
+        if look:
+            time.sleep(faults.PAUSE)
+        done = subprocess.run(["curl", "-sS", "-m", "20", "--compressed", "-w", "%{stderr}%{http_code}", SITE + path], capture_output=True)
+        away = not done.stdout and done.stderr == b"503"
+        fetch.turned_away += away and not look
+        if not away and not (look and done.stderr == b"502"):
+            return done.stdout
+        if fetch.lasted:        # waited for once already
+            return done.stdout
+    fetch.lasted = True
+    return done.stdout
+
+
+fetch.turned_away, fetch.lasted = 0, False
+
+
 def told():
     """The answer of /healthz, or None."""
-    out = subprocess.run(["curl", "-sS", "-m", "20", "--compressed", SITE + "/healthz"], capture_output=True).stdout
     try:
-        answer = json.loads(out)
+        answer = json.loads(fetch("/healthz"))
     except ValueError:
         return None
     return answer if isinstance(answer, dict) and answer else None
@@ -378,9 +400,9 @@ def left_out(before):
 
 
 def healthy(page, before, *, rolling=False):
-    """What a person would notice. Returns the faults."""
-    curl = lambda path: subprocess.run(["curl", "-sS", "-m", "20", "--compressed", SITE + path], capture_output=True).stdout
-    bad = [f"{path} is another file" for path, file in (("/", "index.html"), ("/sw.js", "sw.js")) if curl(path) != (page / file).read_bytes()]
+    """What a person would notice. Returns the faults. The switch and its own stop are over by now."""
+    fetch.turned_away, fetch.lasted = 0, False
+    bad = [f"{path} is another file" for path, file in (("/", "index.html"), ("/sw.js", "sw.js")) if fetch(path) != (page / file).read_bytes()]
     health = first_answer()
     rows = health.get("machine_away_since_ms")
     if isinstance(rows, dict):
@@ -389,8 +411,13 @@ def healthy(page, before, *, rolling=False):
         bad.append(f"health {health}")
     bad.extend(left_out(before))
     bad.extend(lost(before, counts()))
-    if subprocess.run(["node", HERE / "look.mts", SITE]).returncode:
+    opened = subprocess.run(["node", HERE / "look.mts", SITE, str(faults.PAUSE)]).returncode
+    if opened == 3:     # it opens, after an empty 503
+        fetch.turned_away += 1
+    elif opened:
         bad.append("the page does not open")
+    if fetch.lasted or fetch.turned_away > 1:
+        bad.append(UNKNOWN + "the service turned requests away more than once, so somebody else stopped it or it is full")
     return bad
 
 

@@ -1,6 +1,7 @@
 //! A service scope has one native placement. No implicit account or handover.
 #[path = "account.rs"]
 mod admin;
+mod agent_use;
 mod agents;
 mod dashboard;
 pub(super) use dashboard::quotas::Quotas;
@@ -568,7 +569,7 @@ pub(super) fn one_sign_in(cfg: &Config) -> Result<()> {
 /// Before the account with this scope may leave the configuration: its
 /// credential is gone here and on every Machine that had it. A service without
 /// the account has no sign-out for it and delivers no wipe.
-pub fn check_signed_out(cfg: &Config, scope: &str) -> Result<()> {
+pub fn check_signed_out(cfg: &Config, scope: &str, machine: Option<&str>) -> Result<()> {
     use account_vault::Remains;
     use anyhow::Context as _;
     let account = (cfg.accounts.get(scope))
@@ -576,7 +577,15 @@ pub fn check_signed_out(cfg: &Config, scope: &str) -> Result<()> {
         .filter(|a| a.one_sign_in.as_deref() == Some(scope))
         .context("no account with one sign-in has this scope")?;
     let vault = cfg.account_vault.as_ref().context("no account vault")?;
-    match account_vault::remains(vault, &account.provider_account_id, &account.provider)? {
+    let (id, provider) = (&account.provider_account_id, &account.provider);
+    if let Some(machine) = machine {
+        anyhow::ensure!(
+            !account_vault::held_by(vault, id, provider, machine)?,
+            "Machine {machine} did not confirm yet that the credential of account {scope} is gone"
+        );
+        return Ok(());
+    }
+    match account_vault::remains(vault, id, provider)? {
         Remains::Nothing => Ok(()),
         Remains::SignedIn => anyhow::bail!(
             "account {scope} is still signed in. Sign out in Settings first and wait for its Machines"
@@ -646,6 +655,9 @@ fn choices(
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if browsers && !cfg.machine_browsers.is_empty() {
+        list["machine_browser_index"] = json!(true);
+    }
     if browsers && super::browser::left_behind(cfg) {
         list["machine_browser_left"] = json!(true);
     }
@@ -693,6 +705,9 @@ fn choices(
     let routing = cfg.review_routing;
     let agent_profiles = cfg.agent_profiles && !db.needs_review();
     let agent_settings = agents::settings(cfg, routes);
+    if agent_use::enabled(cfg, &db) {
+        list["settings_agent_use"] = json!(true);
+    }
     let standing = cfg.memory_defaults();
     let live = cfg.everyday.clone();
     if cfg.tools_enabled() {
@@ -733,6 +748,9 @@ fn choices(
         if cfg.settings_quota {
             list["settings_quota"] = json!(true);
             list["settings_limits"] = json!(true);
+            if cfg.settings_reset && !db.needs_review() {
+                list["settings_reset"] = json!(true);
+            }
         }
     }
     if cfg.message_document {
@@ -758,6 +776,9 @@ fn choices(
     {
         list["call_stop"] = json!(true);
     }
+    list["delegated"] = json!(true);
+    // An answer may name the place of the question that the person saw.
+    list["answer_position"] = json!(true);
     if cfg.call_clear && cfg.call_view {
         list["call_clear"] = json!(true);
     }
@@ -1416,6 +1437,7 @@ pub(super) fn connect(
     }
     controls = controls.merge(agents::profiles(cfg, &routes, db.clone())?);
     controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
+    controls = controls.merge(agent_use::routes(cfg, &routes, db.clone()));
     controls = controls.merge(super::skills::routes(cfg, db.clone()));
     if let Some(translation) = translation {
         controls = controls.merge(translation);

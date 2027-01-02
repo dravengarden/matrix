@@ -104,7 +104,7 @@ async fn release_places(restart: bool) -> Result<()> {
         boot(&mut ws, id(start), start).await?;
         send(&mut ws, json!({"type":"snapshot","worker":alive(start)})).await?;
     }
-    timeout(Duration::from_secs(10), async {
+    awaited(async {
         while db.query_row(
             // The returning inventory advertises both events as already
             // delivered. Cut only after the service persisted both Ready
@@ -119,7 +119,7 @@ async fn release_places(restart: bool) -> Result<()> {
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     if restart {
         host.child.kill().await?;
         drop(ws);
@@ -130,7 +130,7 @@ async fn release_places(restart: bool) -> Result<()> {
     api(&host, &projects::create("n-ordinary")).await?;
     let mut stopped = std::collections::BTreeSet::new();
     let mut ordinary = false;
-    timeout(Duration::from_secs(15), async {
+    awaited(async {
         while stopped.len() < 2 || !ordinary {
             let cmd = command_or_prepare(&mut ws).await?;
             match cmd["command"].as_str() {
@@ -153,7 +153,7 @@ async fn release_places(restart: bool) -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .context("ordinary session did not regain the two occupied places")??;
+    .context("ordinary session did not regain the two occupied places")?;
     host.stop().await
 }
 
@@ -175,7 +175,8 @@ async fn same_due_time_survives_start_spacing() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (_, host, mut ws) = pair(dir.path(), 12000).await?;
     let mut prompts = std::collections::BTreeSet::new();
-    timeout(Duration::from_secs(35), async {
+    let claim = "the second start comes after its gap of 12 s, not after the 60 s deadline";
+    within(Duration::from_secs(35), claim, async {
         while prompts.len() < 2 {
             let cmd = command_or_prepare(&mut ws).await?;
             match cmd["command"].as_str() {
@@ -188,7 +189,7 @@ async fn same_due_time_survives_start_spacing() -> Result<()> {
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     assert!(prompts.contains("report a") && prompts.contains("report b"));
     host.stop().await
 }
@@ -266,7 +267,7 @@ async fn filed(used: bool) -> Result<()> {
         )?;
     }
     boot(&mut ws, taken, &starts[0]).await?;
-    timeout(Duration::from_secs(6), async {
+    awaited(async {
         while !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM automation_runs JOIN link_views USING(session)
             JOIN service_places USING(session) WHERE session=? AND state='cancelled'
@@ -278,7 +279,7 @@ async fn filed(used: bool) -> Result<()> {
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     if !used {
         let end = workers::next(&mut ws, "hibernate_session").await?;
         assert_eq!(end["session_id"], taken);

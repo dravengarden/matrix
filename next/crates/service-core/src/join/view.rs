@@ -240,7 +240,7 @@ impl Joined {
                     }),
                     Some((_, _, Some(Outcome::NotWritten(n)))) => Start::Refused(Refused {
                         tag: RefusedTag::Refused,
-                        reason: n.proof,
+                        reason: self.readable_proof(n.proof),
                     }),
                     Some((_, _, Some(Outcome::Unknown(_))))
                         if self.live_start(session, &e.effect_id) =>
@@ -408,7 +408,7 @@ impl Joined {
                     )?)
                 })?;
                 if ended {
-                    match replies.get(&id, || self.answer(session, &id, 0)) {
+                    match replies.get(&id, || self.shown_answer(session, &id)) {
                         Ok(Some(reply)) => {
                             return Ok(Visible::Delivered(Delivered {
                                 tag: DeliveredTag::Delivered,
@@ -421,7 +421,15 @@ impl Joined {
                     }
                     return Ok(Visible::Ended(Ended {
                         tag: EndedTag::Ended,
-                        reason: "sent, turn ended without a reply".into(),
+                        reason: if self
+                            .stop_reason(session, &id)?
+                            .is_some_and(|r| events::Ending::of(&r) == events::Ending::Failed)
+                        {
+                            "sent, turn ended with an error and without a reply"
+                        } else {
+                            "sent, turn ended without a reply"
+                        }
+                        .into(),
                     }));
                 }
                 // A question the worker closed itself must not hide a later one.
@@ -859,6 +867,15 @@ impl Joined {
                         && q.options.contains(&x.option)),
                     "stale approval"
                 );
+                // An ID starts over with each worker. The place does not.
+                if let Some(shown) = x.position {
+                    ensure!(
+                        self.db.read_with(|tx| control::delegated::same_question(
+                            tx, session, x.sequence, shown
+                        ))?,
+                        "stale approval"
+                    );
+                }
                 if x.answer.is_some() {
                     self.check_form(session, x, &state)?;
                 }
@@ -1151,7 +1168,9 @@ impl Joined {
         }
         if let Request::Lookup(x) = r {
             return Ok(Response::LookupResult(LookupResult {
-                not_written: self.not_written(session, &x.operation)?,
+                not_written: self
+                    .not_written(session, &x.operation)?
+                    .map(|proof| self.readable_proof(proof)),
                 tag: LookupResultTag::LookupResult,
                 operation: x.operation.clone(),
                 record: page,

@@ -5,8 +5,12 @@ use super::*;
 mod apart;
 #[path = "control_create.rs"]
 mod created;
+#[path = "control_delegated.rs"]
+mod delegated;
 #[path = "control_more.rs"]
 mod more;
+#[path = "control_reset.rs"]
+mod reset;
 #[path = "control_sessions.rs"]
 mod sessions;
 
@@ -176,7 +180,7 @@ impl Rig {
     }
     async fn granted(&mut self) -> Result<()> {
         // The grant of the worker is confirmed again.
-        for _ in 0..20 {
+        for () in asking() {
             let list = self.ask("n-a", "", "control.list", json!({})).await?;
             if list["state"] == "ok" {
                 return Ok(());
@@ -199,13 +203,13 @@ async fn a_message_arrives_once_when_its_answer_is_lost() -> Result<()> {
     let lost = json!({"type":"event","event":{"event":"managed_call","request_id":"lost","grant":g,"action":action}});
     r.ws.send(Message::Text(lost.to_string().into())).await?;
     // Nobody reads the answer. The service stores the message and dies.
-    timeout(Duration::from_secs(8), async {
+    awaited(async {
         while r.hist(TARGET).await?["items"].as_array().map(Vec::len) != Some(2) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         anyhow::Ok(())
     })
-    .await??;
+    .await?;
     r.restart("").await?;
     let first = r.apply("hello", ask.clone()).await?;
     ensure!(first["state"] == "ok", "{first}");
@@ -545,6 +549,8 @@ async fn a_forced_message_passes_the_turn_and_the_pause() -> Result<()> {
         .apply("cut", submit(TARGET, "cut", json!({"force":true})))
         .await?;
     assert_eq!(sent["value"]["status"], "accepted", "{sent}");
+    r.until("the turn was not cut", |r| !r.other.is_empty())
+        .await?;
     ensure!(r.other.len() == 1, "{:?}", r.other);
     r.finish(TARGET, "Cancelled").await?;
     r.until("the first did not run", |r| r.texts(TARGET).len() == 2)
@@ -733,6 +739,14 @@ async fn an_answer_can_wait_for_the_result() -> Result<()> {
             r.pump(1000).await?;
         }
         r.finish("n-a", end).await?;
+        let all = |r: &Rig| {
+            r.told()
+                .iter()
+                .filter(|t| t.starts_with("[Matrix]"))
+                .count()
+        };
+        r.until("the caller was not told", |r| all(r) >= told)
+            .await?;
         r.pump(1500).await?;
         let texts = r.told();
         let notices: Vec<_> = texts
@@ -1324,9 +1338,16 @@ async fn shutdown_returns_the_inline_receipt_and_preserves_one_notice() -> Resul
             }
         }
     };
-    let (reply, stop) = tokio::join!(timeout(Duration::from_secs(3), receive), r.host.stop());
+    let (reply, stop) = tokio::join!(
+        within(
+            Duration::from_secs(8),
+            "the stop answers, not the end of the 60 s it asked to wait",
+            receive
+        ),
+        r.host.stop()
+    );
     stop?;
-    let reply = reply??;
+    let reply = reply?;
     let receipt = &reply["value"];
     assert_eq!(receipt["status"], "accepted", "{reply}");
     assert_eq!(receipt["notify"], true);

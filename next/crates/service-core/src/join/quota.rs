@@ -145,6 +145,17 @@ fn reserve(tx: &Transaction<'_>, scope: &str, at: u64, due: impl Into<Due>) -> R
     Ok(true)
 }
 
+/// A reset takes the place of the next question of its account, but it waits
+/// for no interval and says nothing about the figures.
+pub(crate) fn charge(tx: &Transaction<'_>, scope: &str, at: u64) -> Result<()> {
+    tx.execute(
+        "INSERT INTO settings_quota(scope,attempted,reply) VALUES(?,?,1)
+        ON CONFLICT(scope) DO UPDATE SET attempted=excluded.attempted",
+        (scope, at),
+    )?;
+    Ok(())
+}
+
 /// The end of the only open question of this account. Returns the failures
 /// in a row.
 pub(crate) fn settle(db: &ledger::Journal, scope: &str, outcome: Outcome) -> Result<i64> {
