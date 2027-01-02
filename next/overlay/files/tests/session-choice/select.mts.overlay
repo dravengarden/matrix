@@ -192,6 +192,8 @@ let searches: Json[] = [];
 /** Every look at a checkout: [address, path]. */
 let looks: (readonly [string, string])[] = [];
 let machine: "here" | "away" | "silent" = "here";
+/** The file that the agent of n-second asked last to show. */
+let agentShows: Json | undefined;
 const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const checkout: Readonly<Record<string, Json>> = {
   "README.md": { text: "# Read this\n\nSee [the code](src/main.rs).\n\n<script>document.title='ran'</script>\n" },
@@ -284,6 +286,7 @@ function summary(id: string): Json {
     ...(offers.has("drafts") || drafted.has(id) ? { drafts: draftTexts(id).length } : {}),
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("tree") ? { tree: true } : {}),
+    ...(id === "n-second" && agentShows !== undefined ? { shown: agentShows } : {}),
     ...(offers.has("pulls") ? { pulls: true, extensions: true } : {}),
     ...(offers.has("repository") ? { repository: true, worktree: "/trees/" + id } : {}),
     ...(offers.has("changes") ? { changes: true } : {}),
@@ -7449,6 +7452,41 @@ const cases: Readonly<
     await said(page, phone, "still here");
     assert.deepEqual(prompts().slice(before).map(p => p["session"]), ["n-second"]);
   },
+  // A file that an agent shows opens once. One that the person closed stays
+  // closed, and nobody is taken away from a sentence that is being written.
+  async agentShows(context, url, phone) {
+    const page = await openWorkSession(context, url, ["tree"]);
+    await editorOf(page, phone).waitFor();
+    await until("saved list", async () => await saved(page));
+    const show = (path: string, revision: number): void => {
+      agentShows = { path, revision };
+      for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
+    };
+    const text = (words: string) => page.getByText(words, { exact: false }).filter({ visible: true }).first();
+    const close = page.getByRole("button", { name: "Close README.md" }).filter({ visible: true });
+    show("README.md", 1);
+    await text("Read this").waitFor();
+    await close.first().click();
+    // A phone asks first.
+    if (phone) await page.getByRole("button", { name: "Close tab" }).click();
+    await text("Read this").waitFor({ state: "hidden" });
+    await page.reload();
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    looks = [];
+    if (phone) await page.getByRole("button", { name: "Open Agent" }).click();
+    await type(page, phone, "half a sentence");
+    show("src/main.rs", 2);
+    await text("The agent wants to show src/main.rs").waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `agent-shows-${phone ? "phone" : "desktop"}.png`) });
+    assert(await editorOf(page, phone).isVisible(), "taken away while typing");
+    assert(!(await text("fn main() {}").isVisible()), "opened while typing");
+    assert.equal(await read(page, phone), "half a sentence");
+    await page.getByRole("button", { name: "Open", exact: true }).filter({ visible: true }).first().click();
+    await text("fn main() {}").waitFor();
+    assert.equal(await close.count(), 0, "opened again by a reload");
+    assert(!looks.some(([, path]) => path === "README.md"), "read again by a reload");
+    assert.deepEqual(prompts(), []);
+  },
   // Files an answer names open beside it, others are only told about.
   async links(context, url, phone) {
     let page = await openWorkSession(context, url, ["links"]);
@@ -9765,6 +9803,7 @@ function start(offered: readonly string[]): void {
   searches = [];
   looks = [];
   machine = "here";
+  agentShows = undefined;
   running = undefined;
   failedStart = undefined;
   signedIn = true;
