@@ -192,7 +192,7 @@ fn open() -> &'static str {
 
 /// Copies and changes of the agent arrive here with the order of a session,
 /// and what an earlier tick let in asks again before its first worker.
-#[tokio::test]
+#[tasks::test]
 async fn the_store_asks_again() -> Result<()> {
     let (_dir, s) = lab()?;
     let service = s.members["of-antigravity"].1.clone();
@@ -333,7 +333,7 @@ async fn sent(s: &Joined, p: &Persons, more: &Value, by: Option<Order>) -> Resul
     Ok(code(s.hand_over(send, by).await))
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_session_never_sends_what_a_person_staged_for_himself() -> Result<()> {
     for p in Persons::all() {
         let (_dir, s) = lab()?;
@@ -364,7 +364,7 @@ async fn a_session_never_sends_what_a_person_staged_for_himself() -> Result<()> 
 }
 
 /// The model and the effort can come from different places.
-#[tokio::test]
+#[tasks::test]
 async fn a_half_named_choice_takes_the_rest_from_its_agent_or_source() -> Result<()> {
     let (_dir, s) = lab()?;
     let high = json!({"model":ASTRA.model,"reasoning_effort":"max"});
@@ -397,7 +397,7 @@ async fn a_half_named_choice_takes_the_rest_from_its_agent_or_source() -> Result
 
 /// Every road on which a session begins another one. A new road ends in
 /// `accept_all` or in the first worker, which are rows here too.
-#[tokio::test]
+#[tasks::test]
 async fn every_road_asks_for_the_model() -> Result<()> {
     for p in Persons::all() {
         every_road(&p).await?;
