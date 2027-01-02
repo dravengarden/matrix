@@ -177,10 +177,8 @@ const OPEN_EFFORTS: &[&str] = &["low", "medium", "high", "default", "none", "min
 
 /// Retired models, and efforts that only a person may choose.
 fn allowed(choice: &Choice) -> Result<()> {
-    if choice.provider == "claude-code"
-        && (choice.model.as_deref()).is_some_and(|m| m.to_ascii_lowercase().contains("fable"))
-    {
-        return Err(No("fable_explicit_user_request_required", None).into());
+    if agent_use::persons_model(&choice.provider, choice.model.as_deref()) {
+        return Err(No(agent_use::PERSONS_MODEL, None).into());
     }
     if choice.provider != "codex" {
         return Ok(());
@@ -558,7 +556,6 @@ impl Joined {
                 "this account does not run the project on this Machine",
             );
         };
-        service.may_begin(&Principal::Agent(caller.to_owned()), &choice.provider)?;
         let title = w.title.as_deref().map(str::trim);
         if title == Some("") {
             return no("invalid_argument", "title must not be empty");
@@ -577,6 +574,7 @@ impl Joined {
             effort: choice.effort,
             mode: None,
         };
+        service.may_begin(&Principal::Agent(caller.to_owned()), &request, None, false)?;
         if Request::Create(request.clone()).validate().is_err() {
             return no(
                 "invalid_argument",

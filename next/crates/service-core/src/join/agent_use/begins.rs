@@ -1,15 +1,27 @@
 //! No road on which a session begins another one passes by what its owner
 //! ticked for agents.
 use super::super::control::{
+    Order,
     copies::Options,
     create::{No, Wanted},
 };
 use super::*;
-use crate::generated::{Create, CreateTag, Fork, ForkTag, ForkTarget, Prompt, PromptTag, Request};
-use crate::join::ProviderKind;
+use crate::generated::{
+    Create, CreateTag, Fork, ForkTag, ForkTarget, Handoff, Prompt, PromptTag, Request,
+};
 use crate::join::project::Project;
-use serde_json::json;
+use crate::join::{ProviderKind, manage::Offers};
+use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
+
+fn offers() -> Offers {
+    Offers {
+        session_replace: true,
+        fork: true,
+        fork_target: true,
+        ..Offers::default()
+    }
+}
 
 fn lab() -> Result<(tempfile::TempDir, Joined)> {
     let dir = tempfile::tempdir()?;
@@ -25,12 +37,16 @@ fn lab() -> Result<(tempfile::TempDir, Joined)> {
         let mut service = Joined::new(db.clone(), Arc::default(), scope.clone())
             .with_projects(std::slice::from_ref(&project), "node")
             // The host gives an account of its own only to the opened build.
-            .with_own_subscription(cfg!(feature = "claude-open") && provider == "claude-code");
+            .with_own_subscription(cfg!(feature = "claude-open") && provider == "claude-code")
+            .with_profiles(true)
+            .with_offers(offers());
         Arc::make_mut(&mut service.provider_kinds).insert("c".into(), ProviderKind::Claude);
         (scope, (provider.to_owned(), service))
     });
     let mut root = Joined::new(db.clone(), Arc::default(), "of-codex".into())
-        .directory(BTreeMap::from(members));
+        .directory(BTreeMap::from(members))
+        .with_profiles(true)
+        .with_offers(offers());
     Arc::make_mut(&mut root.provider_kinds).insert("c".into(), ProviderKind::Claude);
     db.write_with(|tx| {
         for (session, provider, digest) in [
@@ -38,7 +54,8 @@ fn lab() -> Result<(tempfile::TempDir, Joined)> {
             ("n-grok", "grok", "g"),
             ("n-claude", "claude-code", "c"),
         ] {
-            let reg = json!({"owner":{"Person":"me"},"provider":provider,"digest":digest,"creation":"one"});
+            let scope = format!("project/of-{provider}/demo");
+            let reg = json!({"owner":{"Person":"me"},"provider":provider,"digest":digest,"creation":"one","scope":scope});
             tx.execute(
                 "INSERT INTO service_sessions VALUES(?,?)",
                 (session, serde_json::to_vec(&reg)?),
@@ -50,6 +67,18 @@ fn lab() -> Result<(tempfile::TempDir, Joined)> {
         }
         Ok(())
     })?;
+    // They rest, with nothing in their queues.
+    let state = json!({"cursor":{"queue":[]}}).to_string();
+    for session in ["n-codex", "n-grok", "n-claude"] {
+        let turn = json!({"actor":format!("session:{session}"),"input_id":"i","source_pos":1,"expected_rev":0,
+            "proposal":{"answer":{"tag":"accepted"},"state":state,"log":[],"messages":[],"timers":[],"effects":[]}});
+        let input = json!({"tag":"message","payload":"{}"});
+        db.clone().command_with(
+            serde_json::from_value(turn)?,
+            &serde_json::from_value(input)?,
+            |_| Ok(()),
+        )?;
+    }
     Ok((dir, root))
 }
 
@@ -208,49 +237,234 @@ async fn the_store_asks_again() -> Result<()> {
     })
 }
 
-#[test]
-fn no_session_switches_claude_to_fable() -> Result<()> {
-    let (_dir, s) = lab()?;
-    const FABLE: &str = "fable_explicit_user_request_required";
+const FABLE: &str = "fable_explicit_user_request_required";
+const MODEL: &str = "claude-fable-5-2[1m]";
+
+fn on_fable(s: &Joined, session: &str) -> Result<()> {
     s.db.write_with(|tx| {
-        let model = json!({"model":"claude-fable-5-2[1m]"});
-        super::super::options::create(tx, "n-claude", model.as_object().unwrap())
+        let model = json!({"model":MODEL});
+        super::super::options::create(tx, session, model.as_object().unwrap())
+    })
+}
+
+/// A saved agent of the owner for Claude.
+fn saved(s: &Joined, model: Option<&str>) -> Result<Value> {
+    let id = model.map_or("plain", |_| "fable");
+    let body = json!({"id":id,"revision":1,"slug":id,"archived":false,"name":id,"runtime":"claude-code",
+        "backend":"claude-code","account_id":"of-claude-code","model":model,"effort":null,"allow_session_override":true});
+    s.db.write_with(|tx| {
+        tx.execute(
+            "INSERT OR REPLACE INTO service_agents VALUES('me',?,?,?)",
+            (id, id, serde_json::to_vec(&body)?),
+        )?;
+        Ok(())
     })?;
-    // The copy of a session on Fable keeps the model unless another is named.
-    let copy = |model: Option<&str>| Fork {
-        tag: ForkTag::Fork,
-        operation: "two".into(),
-        session: "n-copy".into(),
-        source: "n-claude".into(),
-        message: None,
-        target: model.map(|model| ForkTarget {
-            agent: None,
-            before: None,
-            provider: None,
-            account: None,
-            project: None,
-            linked: None,
-            inherit: None,
-            model: Some(model.into()),
-            effort: None,
-        }),
+    Ok(json!({"id":id,"revision":1}))
+}
+
+/// Where a change of the agent or a linked copy goes, with these parts more.
+fn target(more: &Value) -> Result<ForkTarget> {
+    let mut all =
+        json!({"provider":"claude-code","account":"of-claude-code","project":"demo","linked":true});
+    for (name, value) in more.as_object().unwrap() {
+        all[name] = value.clone();
+    }
+    Ok(serde_json::from_value(all)?)
+}
+
+fn change(more: &Value) -> Result<Handoff> {
+    let mut all = json!({"session":"n-codex"});
+    for (name, value) in more.as_object().unwrap() {
+        all[name] = value.clone();
+    }
+    Ok(serde_json::from_value(all)?)
+}
+
+fn order() -> Order {
+    Order::helping("n-codex".into(), "mcp:one")
+}
+
+/// The person stages the change, and `by` sends it: a session or the person.
+async fn sent(s: &Joined, more: &Value, by: Option<Order>) -> Result<String> {
+    let now = s
+        .hand_over(change(&json!({"action":"read"}))?, None)
+        .await?;
+    let stage = change(
+        &json!({"action":"stage","revision":now.revision,"sources":["n-codex"],
+        "target":target(more)?,"machine":"node"}),
+    )?;
+    let staged = s.hand_over(stage, None).await?;
+    let send = change(&json!({"action":"send","revision":staged.revision,
+        "operation":format!("go-{}", staged.revision),"text":"go on"}))?;
+    Ok(code(s.hand_over(send, by).await))
+}
+
+#[tokio::test]
+async fn a_session_never_sends_what_a_person_staged_on_fable() -> Result<()> {
+    if !cfg!(feature = "claude-open") {
+        return Ok(());
+    }
+    let (_dir, s) = lab()?;
+    tick(&s, "codex", &["codex", "claude-code"], true)?;
+    for staged in [
+        json!({"model":MODEL}),
+        json!({"agent":saved(&s, Some(MODEL))?}),
+    ] {
+        assert_eq!(sent(&s, &staged, Some(order())).await?, FABLE, "{staged}");
+        // Sent by the person, it goes on to the provider, which is not here.
+        let person = sent(&s, &staged, None).await?;
+        assert!(person.contains("plugin unavailable"), "{staged}: {person}");
+    }
+    for staged in [json!({"model":"opus"}), json!({"agent":saved(&s, None)?})] {
+        let said = sent(&s, &staged, Some(order())).await?;
+        assert!(said.contains("plugin unavailable"), "{staged}: {said}");
+    }
+    Ok(())
+}
+
+/// Every road on which a session begins another one. A new road ends in
+/// `accept_all` or in the first worker, which are rows here too.
+#[tokio::test]
+async fn every_road_asks_for_the_model() -> Result<()> {
+    if !cfg!(feature = "claude-open") {
+        return Ok(());
+    }
+    let (_dir, s) = lab()?;
+    tick(&s, "codex", &["codex", "claude-code"], true)?;
+    on_fable(&s, "n-claude")?;
+    let agent = saved(&s, Some(MODEL))?;
+    let named = json!({"model":MODEL});
+    let by_agent = json!({"agent":agent});
+    let wanted = |delegation| Wanted {
+        agent: Some("fable".into()),
+        project: Some("demo".into()),
+        machine: Some("node".into()),
+        first: Some("work".into()),
+        delegation,
+        ..Wanted::default()
     };
-    assert_eq!(
-        code(s.copies_allowed_model(&copy(None), "claude-code")),
-        FABLE
-    );
-    assert_eq!(
-        code(s.copies_allowed_model(&copy(Some("opus")), "claude-code")),
-        "ready"
-    );
-    assert_eq!(code(s.copies_allowed_model(&copy(None), "codex")), "ready");
+    let task = serde_json::from_value(
+        json!({"planner":"n-codex","provider":"claude-code","launch":null,"goal":null}),
+    )?;
+    let copy = |source: &str, target: Option<ForkTarget>| Fork {
+        tag: ForkTag::Fork,
+        operation: "mcp:one".into(),
+        session: "n-copy".into(),
+        source: source.into(),
+        message: None,
+        target,
+    };
     let options = Options {
-        model: Some("claude-fable-5-2[1m]".into()),
+        model: Some(MODEL.into()),
         effort: None,
     };
-    let named = s.native_copy("n-claude", "mcp:two", (Some("m".into()), false), &options);
-    assert_eq!(code(named), FABLE);
+    let claude = s.members["of-claude-code"].1.clone();
+    let caller = Principal::Agent("n-codex".into());
+    let mut bare = create("claude-code");
+    let mut of_agent = create("claude-code");
+    if let (Request::Create(bare), Request::Create(of_agent)) = (&mut bare, &mut of_agent) {
+        bare.model = Some(MODEL.into());
+        of_agent.agent = Some(serde_json::from_value(agent.clone())?);
+    }
+    let waiting = || {
+        s.db.write_with(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO service_ops(session,id,principal) VALUES('n-claude',?,?)",
+                (command("one"), serde_json::to_vec(&caller)?),
+            )?;
+            let reg = Joined::registration_in(tx, "n-claude")?.unwrap();
+            let said = claude.refuses_first_start(tx, "n-claude", &reg)?;
+            Ok(said.map_or("ready", |no| no.0).to_owned())
+        })
+    };
+    let roads = [
+        (
+            "create",
+            code(s.prepare_session("n-codex", "mcp:one", &wanted(None))),
+        ),
+        (
+            "delegate",
+            code(s.prepare_session("n-codex", "mcp:one", &wanted(Some(task)))),
+        ),
+        (
+            "copy with a model",
+            code(s.native_copy("n-claude", "mcp:one", (Some("m".into()), false), &options)),
+        ),
+        (
+            "copy",
+            code(s.copy_now(copy("n-claude", None), &order()).await),
+        ),
+        (
+            "linked copy",
+            code(
+                s.copy_now(copy("n-claude", Some(target(&json!({}))?)), &order())
+                    .await,
+            ),
+        ),
+        (
+            "linked copy with a model",
+            code(
+                s.copy_now(copy("n-codex", Some(target(&named)?)), &order())
+                    .await,
+            ),
+        ),
+        (
+            "linked copy with an agent",
+            code(
+                s.copy_now(copy("n-codex", Some(target(&by_agent)?)), &order())
+                    .await,
+            ),
+        ),
+        ("send", sent(&s, &named, Some(order())).await?),
+        (
+            "send with an agent",
+            sent(&s, &by_agent, Some(order())).await?,
+        ),
+        (
+            "the store",
+            code(
+                claude
+                    .accept_all(caller.clone(), &bare, None, None, None, None)
+                    .await,
+            ),
+        ),
+        (
+            "the store, for a person",
+            code(
+                claude
+                    .accept_all(
+                        Principal::Person("me".into()),
+                        &of_agent,
+                        None,
+                        None,
+                        None,
+                        Some(order()),
+                    )
+                    .await,
+            ),
+        ),
+        ("the first worker", waiting()?),
+    ];
+    for (road, said) in roads {
+        assert_eq!(said, FABLE, "{road}");
+    }
+    // What the person chose for the waiting session stands.
+    let chosen = serde_json::from_value(
+        json!({"tag":"set_option","operation":"o","session":"n-claude","option":"model","value":MODEL}),
+    )?;
+    let options = claude.clone().with_options(true);
+    options.store_option(&Principal::Person("me".into()), &chosen)?;
+    assert_eq!(waiting()?, "ready");
+    // A linked copy that takes nothing from its source is not on its model.
+    let fresh = target(&json!({"inherit":false}))?;
+    let said = code(s.copy_now(copy("n-claude", Some(fresh)), &order()).await);
+    assert!(said.contains("plugin unavailable"), "{said}");
+    Ok(())
+}
 
+#[test]
+fn a_session_cannot_say_model_to_claude() -> Result<()> {
+    let (_dir, s) = lab()?;
     let (claude, codex) = (s.registration("n-claude")?, s.registration("n-codex")?);
     for text in ["/model fable", " / Model claude-fable-5-2[1m]", "/model"] {
         let prompt = Request::Prompt(Prompt {

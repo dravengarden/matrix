@@ -711,16 +711,11 @@ impl Joined {
                 caller.signed_in() || !self.person_only(&c.provider, None),
                 "person required"
             );
-            match &control {
-                Some(order) => {
-                    self.may_begin(&Principal::Agent(order.caller.clone()), &c.provider)?;
-                    if let Some(order) = &fork {
-                        self.copies_allowed_model(&order.q, &c.provider)?;
-                    }
-                }
-                None if caller.signed_in() => {}
-                None if call.is_some() => self.may_start(&caller)?,
-                None => self.may_begin(&caller, &c.provider)?,
+            // The session that gave the order, never the person it works for.
+            let starter = (control.as_ref()).map_or_else(|| caller.clone(), control::Order::by);
+            if !starter.signed_in() {
+                let source = fork.as_ref().map(|order| &order.q);
+                self.may_begin(&starter, c, source, call.is_some())?;
             }
             if !(self.gateway_account && c.provider == "claude-deepseek") {
                 Self::check_name(&c.provider)?;
