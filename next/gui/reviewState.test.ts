@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 import { route } from "./both.ts";
+import { decodeShownFile, Refusal } from "../crates/service/contract.generated.ts";
 import { ReviewState } from "./reviewState.ts";
+
+function shown(path: string, revision: number, line?: number) {
+  const file = decodeShownFile({ path, revision, ...(line === undefined ? {} : { line }) });
+  if (file instanceof Refusal) throw new Error("fixture");
+  return file;
+}
 
 test("review tabs are confirmed only for the listed checkout and replay once", () => {
   const state = new ReviewState();
@@ -32,16 +39,16 @@ test("review tabs are confirmed only for the listed checkout and replay once", (
 
 test("a file that an agent shows opens once, and an older wish never again", () => {
   const state = new ReviewState();
-  const wish = { path: "src/a", line: 4, revision: 10 };
+  const wish = shown("src/a", 10, 4);
   expect(state.seed("n-one", false, wish)).toMatchObject({
     value: { mode: "files", active: "src/a", reveal: { line: 4, revision: 1 } },
   });
   expect(state.asked("n-one", wish)).toBeUndefined();
-  expect(state.asked("n-one", { path: "src/b", revision: 11 })).toMatchObject({
+  expect(state.asked("n-one", shown("src/b", 11))).toMatchObject({
     value: { active: "src/b", reveal_revision: 2, directory: null },
   });
   expect(state.asked("n-one", wish)).toBeUndefined();
-  expect(state.seed("n-one", false, { path: "src/b", revision: 11 })).toMatchObject({
+  expect(state.seed("n-one", false, shown("src/b", 11))).toMatchObject({
     value: { reveal_revision: 2 },
   });
 });
@@ -52,14 +59,14 @@ test("a file that the person closed stays closed after a reload", () => {
     getItem: (key: string) => kept.get(key) ?? null,
     setItem: (key: string, value: string) => void kept.set(key, value),
   };
-  const wish = { path: "src/a", revision: 10 };
+  const wish = shown("src/a", 10);
   const state = new ReviewState(storage);
   expect(state.seed("n-one", false, wish)).toMatchObject({ value: { reveal: { agent: true } } });
   const close = { type: "sync", state: "mobile-review:n-one", name: "close", id: "m1" };
   state.apply({ ...close, args: { path: "src/a" } });
   const after = new ReviewState(storage);
   expect(after.seed("n-one", false, wish)).toMatchObject({ value: { tabs: [] } });
-  expect(after.asked("n-one", { ...wish, revision: 11 })).toMatchObject({
+  expect(after.asked("n-one", shown("src/a", 11))).toMatchObject({
     value: { active: "src/a" },
   });
   // What the person opens is no wish of an agent.
