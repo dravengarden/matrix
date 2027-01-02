@@ -1,17 +1,12 @@
 import { isTruthy } from "../gui/truth.ts";
-// The original dialog opens the sign-in page in a Machine browser. For an
-// account without one it shows the address as one raw text. These steps stand
-// in front of that text. Only this panel is added: the text stays the page's
-// own element and leaves with it when the attempt ends. The address is read
-// from there on a press, never kept, stored, logged or opened on this device.
+// Manual copy and slow-line Continue for the adapter's copy-only text.
+// Navigation is owned by React and uses only the validated challenge URL.
 const PANEL = "[data-subscription-authorization]";
 const STEPS = "data-sign-in-steps";
 const DEVICE = "\nDevice code ";
 
 const CSS = `
   ${PANEL}:not(:has(> button)):has(> code) > .MuiTypography-body2,
-  ${PANEL}:has(> [${STEPS}]) > [data-link-browser-unavailable],
-  ${PANEL}:has(> [${STEPS}]) > .MuiTypography-caption,
   ${PANEL}:has(> [${STEPS}]) > code { display: none }
   ${PANEL} > code {
     white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all;
@@ -107,7 +102,7 @@ function dress(code: Element): void {
     return button;
   };
   const copying = (what: "address" | "code", status: Element, className: string, shown: () => Element, value: () => string, reveal: () => void) =>
-    press("Copy " + what, className, () => {
+    press(what === "address" ? "Copy link" : "Copy code", className, () => {
       status.textContent = "";
       void copy(shown(), value(), reveal).then((done) => {
         if (!steps.isConnected) return;
@@ -129,16 +124,16 @@ function dress(code: Element): void {
     more.setAttribute("aria-expanded", String(full));
   }
   const addressSaid = said();
-  const address = copying("address", addressSaid, "main", () => short ? place : code,
+  const address = copying("address", addressSaid, "", () => short ? place : code,
     () => short ? url.href : code.textContent, () => { if (!short) show(true); });
   const list = element("ol", "", "",
     element("li", "", "",
-      element("p", "Copy the address of the sign-in page."),
+      element("p", "You can also copy the link to another browser."),
       element("p", provider + " sign-in page, ", "place", place),
       element("div", "", "row", address, ...(short ? [] : [more])),
       addressSaid,
     ),
-    element("li", "Open it in a browser on the Machine named above, for example this account’s browser in the old Matrix. Sign in to the account of this card."),
+    element("li", "Check the account on the sign-in page before continuing."),
   );
   if (device === undefined)
     list.append(element("li", "Copy the code that the page shows. Paste it here and press Continue."));
@@ -152,8 +147,7 @@ function dress(code: Element): void {
       codeSaid,
     ));
   }
-  steps.append(list, element("p",
-    "Matrix does not open it on this device: the sign-in must come from the Machine’s network.", "why"));
+  steps.append(list);
   code.before(steps);
   if (code.parentElement != null) keepPress(code.parentElement);
 }
