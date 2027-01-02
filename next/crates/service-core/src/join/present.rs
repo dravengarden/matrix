@@ -5,6 +5,8 @@ use machine_link::Session;
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
+mod message;
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
@@ -63,83 +65,6 @@ pub enum Prepared {
 /// An earlier version of a document has its row under `<pin>/<position>`.
 /// Of its text only the digest stays, and its card shows the newest version.
 pub(super) const EARLIER: &str = "sha256:";
-
-/// The most events and bytes of a transcript read for one message.
-const EVENTS: u64 = 8192;
-const BYTES: u64 = 16 << 20;
-
-/// The first event of the message with this ID, newest events first.
-fn beginning(tx: &Transaction<'_>, s: &str, id: &str) -> Result<Option<u64>> {
-    let mut stmt = tx.prepare(
-        "SELECT position,octet_length(frame),instr(frame,?2)>0,frame
-         FROM service_frames JOIN transcript_events USING(session,epoch,seq)
-         WHERE session=?1 ORDER BY position DESC LIMIT ?3",
-    )?;
-    let mut rows = stmt.query((s, json!(id).to_string(), EVENTS))?;
-    let (mut found, mut bytes, mut count) = (None, 0, 0);
-    while let Some(row) = rows.next()? {
-        bytes += row.get::<_, u64>(1)?;
-        count += 1;
-        if bytes > BYTES {
-            return Ok(None);
-        }
-        if row.get(2)?
-            && let body::Body::Text(_, Some(Value::String(name))) =
-                body::Body::decode(&row.get::<_, String>(3)?)?
-            && name == id
-        {
-            found = Some(row.get(0)?);
-            continue;
-        }
-        if found.is_some()
-            && !matches!(
-                body::Body::said(&row.get::<_, String>(3)?)?,
-                body::Said::Aside
-            )
-        {
-            return Ok(found);
-        }
-    }
-    // With more events before these the message may have begun earlier.
-    Ok(found.filter(|_| count < EVENTS))
-}
-
-/// The text of an assistant message, also while its turn still runs. A place
-/// in the transcript names a message that has no ID of its own.
-fn message(tx: &Transaction<'_>, s: &str, id: &str) -> Result<Option<(String, bool)>> {
-    let first = match id.strip_prefix(s).and_then(|tail| tail.strip_prefix(':')) {
-        Some(position) => position.parse().ok(),
-        None => beginning(tx, s, id)?,
-    };
-    let Some(first) = first else { return Ok(None) };
-    let mut stmt = tx.prepare(
-        "SELECT position,frame FROM service_frames JOIN transcript_events USING(session,epoch,seq)
-         WHERE session=? AND position>=? ORDER BY position LIMIT ?",
-    )?;
-    let mut rows = stmt.query((s, first, EVENTS))?;
-    let (mut text, mut name, mut ended) = (String::new(), None, false);
-    while let Some(row) = rows.next()? {
-        let start = row.get::<_, u64>(0)? == first;
-        let raw: String = row.get(1)?;
-        match body::Body::said(&raw)? {
-            body::Said::Text(chunk, id) if start || (id == name && !text.is_empty()) => {
-                name = id;
-                text.push_str(&chunk);
-                ensure!(
-                    text.len() <= 1_048_576,
-                    Failure::invalid("The message is too large to present")
-                );
-            }
-            body::Said::Aside
-                if !start && matches!(body::Body::decode(&raw)?, body::Body::Observation) => {}
-            _ => {
-                ended = true;
-                break;
-            }
-        }
-    }
-    Ok((!text.trim().is_empty()).then_some((text, ended)))
-}
 
 /// The document that `update_doc_id` names, if this session has it.
 fn updated(tx: &Transaction<'_>, s: &str, id: Option<&str>) -> Result<Option<PinMeta>> {
@@ -221,13 +146,14 @@ impl Joined {
         binding: Session,
         operation: String,
         args: Option<Value>,
+        again: bool,
     ) -> Result<Prepared> {
         ensure!(
             crate::id("operation", &operation).is_ok() && !self.db.needs_review(),
             "invalid operation"
         );
         let s = &binding.launch.session_id;
-        self.db.read_with(|tx| {
+        let prepared = self.db.read_with(|tx| {
             Self::document_open(tx, &binding)?;
             let Some(args) = args else {
                 let value = match prior(tx, s, &operation, None)? {
@@ -255,10 +181,8 @@ impl Joined {
             doc.validate()?;
             updated(tx, s, doc.update_doc_id.as_deref())?;
             let origin = match &doc.source.message_id {
-                Some(id) => {
-                    let (text, ended) = message(tx, s, id)?.ok_or(Failure("not_found", MISSING))?;
-                    Origin::Transcript(text, ended)
-                }
+                // Read below, in slices.
+                Some(_) => Origin::Transcript(String::new(), false),
                 None => Origin::Checkout(
                     self.document_place(tx, s)?
                         .context("checkout unavailable")?,
@@ -271,7 +195,16 @@ impl Joined {
                 digest,
                 doc,
             })))
-        })
+        })?;
+        let Prepared::Read(mut capture) = prepared else {
+            return Ok(prepared);
+        };
+        if let Some(id) = &capture.doc.source.message_id {
+            let found = self.said_in_message(s, id, again)?;
+            let (text, ended) = found.ok_or(Failure("not_found", MISSING))?;
+            capture.origin = Origin::Transcript(text, ended);
+        }
+        Ok(Prepared::Read(capture))
     }
 
     pub fn save_document(&self, c: Capture, text: String) -> Result<Value> {

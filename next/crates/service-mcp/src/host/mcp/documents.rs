@@ -103,16 +103,17 @@ async fn present(
     args: Option<Value>,
 ) -> Result<Value> {
     let session = binding.launch.session_id.clone();
-    let mut tries = 0;
+    let (mut tries, mut missed) = (0, false);
     let mut capture = loop {
         let (reader, binding, op, args) = (root.clone(), binding.clone(), op.clone(), args.clone());
-        let read = move || reader.prepare_document(binding, op, args);
+        let read = move || reader.prepare_document(binding, op, args, missed);
         let prepared = tokio::task::spawn_blocking(read).await?;
         let late = match &prepared {
             Ok(Prepared::Read(c)) => matches!(c.origin, Origin::Transcript(_, false)),
             Err(error) => matches!(error.downcast_ref(), Some(Failure("not_found", _))),
             _ => false,
         };
+        missed = prepared.is_err();
         // The request can overtake the last events of the worker.
         if late && tries < 8 {
             tries += 1;
