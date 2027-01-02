@@ -156,7 +156,14 @@ pub fn run<F: Future>(test: impl FnOnce(clock::sim::Sim) -> F) -> F::Output {
 
 /// Runs a test that only waits. Time passes when nothing else can happen.
 #[cfg(feature = "simulated")]
-pub fn simulated<F: Future>(test: F) -> F::Output {
+pub fn simulated<'a, T: 'a>(test: impl Future<Output = T> + 'a) -> T {
+    boxed(Box::pin(test))
+}
+
+/// Behind one type for all tests. Otherwise each test compiles the start of the
+/// runtime again, 130 functions, and that was most of a test program.
+#[cfg(feature = "simulated")]
+fn boxed<T>(test: std::pin::Pin<Box<dyn Future<Output = T> + '_>>) -> T {
     // By hand only: with other programs beside the test, no time can be simulated.
     if std::env::var_os("TESTS_IN_REAL_TIME").is_some() {
         let runtime = tokio::runtime::Builder::new_current_thread()
