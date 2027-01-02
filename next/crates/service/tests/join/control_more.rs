@@ -277,8 +277,10 @@ async fn settings_do_not_go_back_while_a_message_is_prepared() -> Result<()> {
         }
     })
     .await?;
-    let options = |model: &str, effort: &str| json!({"event":"config_options","options":[
-        {"id":"model","currentValue":model},{"id":"reasoning_effort","currentValue":effort}]});
+    let options = |model: &str, effort: &str| {
+        json!({"event":"config_options","options":[
+        {"id":"model","currentValue":model},{"id":"reasoning_effort","currentValue":effort}]})
+    };
     r.ev(TARGET, options("gpt-6.3-astra", "medium")).await?;
     r.finish(TARGET, "EndTurn").await?;
     r.pump(800).await?;

@@ -4,6 +4,7 @@
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 
 const FOLDERS: usize = 256;
 const PLACES: usize = 4096;
