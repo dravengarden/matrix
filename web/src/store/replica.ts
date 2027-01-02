@@ -59,6 +59,7 @@ export async function hydrateReplica(layoutRestored: Promise<unknown>): Promise<
       ...rt.state,
       sessionsLoaded: true,
       sessionsSource: "replica",
+      sessionsListed: true,
       replicaSyncedAt: sessionsResult.value.receivedAt,
     });
     outage.restoreLastLive(sessionsResult.value.receivedAt);
