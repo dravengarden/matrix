@@ -20,11 +20,22 @@ SPKI=$(openssl x509 -in "$STAND/cert.pem" -pubkey -noout | openssl pkey -pubin -
 export SPKI
 # The paths inside the ledger's configuration name the directory it was made in.
 cp -r --reflink=auto "$LEDGER" "$STAND/root"
-sed -i "s#$(cat "$LEDGER/made-at")#$STAND/root#g" "$STAND/root/config" "$STAND/root/machine"
+sed -i "s#$(cat "$LEDGER/made-at" 2>/dev/null || echo "$LEDGER")#$STAND/root#g" "$STAND/root/settings.json" "$STAND/root/machine"
 printf '10.9.1.1 service.invalid\n10.9.2.1 files.slow.test\n127.0.0.1 localhost\n' >"$STAND/hosts"
 exec 3>&1
+# A Google worker needs the network rule from the Nix store, whose owner has
+# no name in there. That service runs out here, behind a socket.
+if test "${SLOW_PROVIDER:-codex}" = antigravity; then
+  : "${SOCAT:?}"
+  export SLOW_LISTEN=127.0.0.1:${SLOW_PORT:-18081}
+  SLOW_ROOT=$STAND/root SLOW_SERVICE=$SERVICE SLOW_PAGE=$PAGE \
+    "$HOST_TEST" --ignored --exact websocket::slow_guest::serve --nocapture >"$OUT/service.log" 2>&1 &
+  "$SOCAT" "UNIX-LISTEN:$STAND/line,fork" "TCP:$SLOW_LISTEN" & bridge=$!
+  trap 'kill "$bridge" 2>/dev/null || true; touch "$STAND/root/stop"; wait || true; chmod -R u+w "$STAND"; rm -rf "$STAND"' EXIT
+fi
 unshare -Urnm --kill-child bash -c '
   set -euo pipefail
+  trap "kill \$(jobs -p) 2>/dev/null || true" EXIT
   mount --bind "$STAND/hosts" "$(realpath /etc/hosts)"
   test -d /run/nscd && mount -t tmpfs none /run/nscd
   test -d /var/run/nscd && mount -t tmpfs none /var/run/nscd || true
@@ -46,12 +57,18 @@ unshare -Urnm --kill-child bash -c '
   # How long the edge waits at most before it sends a lost segment again.
   test -z "${EDGE_RTO_MAX_MS:-}" || echo "$EDGE_RTO_MAX_MS" >/proc/sys/net/ipv4/tcp_rto_max_ms
   export SLOW_ROOT=$STAND/root SLOW_SERVICE=$SERVICE SLOW_PAGE=$PAGE
-  "$HOST_TEST" --ignored --exact websocket::slow_guest::serve --nocapture >"$OUT/service.log" 2>&1 & guest=$!
+  if test -n "${SLOW_LISTEN:-}"; then
+    "$SOCAT" TCP-LISTEN:8081,bind=127.0.0.1,fork,reuseaddr "UNIX-CONNECT:$STAND/line" & guest=$!
+  else
+    "$HOST_TEST" --ignored --exact websocket::slow_guest::serve --nocapture >"$OUT/service.log" 2>&1 & guest=$!
+  fi
   XDG_DATA_HOME=$STAND XDG_CONFIG_HOME=$STAND "$CADDY" run --adapter caddyfile --config "${EDGE_CONFIG:-$HERE/Caddyfile}" >"$OUT/edge.log" 2>&1 & edge=$!
   for _ in $(seq 600); do test -e "$SLOW_ROOT/ready" && break; kill -0 $guest || { tail "$OUT/service.log" >&3; exit 1; }; sleep 0.1; done
   export NEAR=$$
   code=0
   nsenter -t "$far" -n node "$HERE/measure.mts" "$@" || code=$?
-  touch "$SLOW_ROOT/stop"; wait $guest || true
+  touch "$SLOW_ROOT/stop"
+  test -z "${SLOW_LISTEN:-}" || kill $guest
+  wait $guest || true
   kill $edge "$far"; exit $code
 ' stand "$@"

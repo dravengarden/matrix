@@ -334,6 +334,8 @@ export function taskHeadline(task: TaskSummary): string {
         ? "Stopping"
         : "Working";
       const model = callModelLabel(call);
+      if (call.state === "queued" && call.waiting) 
+        return `${stage} since ${new Date(call.waiting.since_ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ${firstLine(call.waiting.reason) ?? model}`;
       return [stage, model].filter(Boolean).join(" · ");
     }
     if (call.state === "failed") {

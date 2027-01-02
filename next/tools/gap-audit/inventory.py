@@ -8,6 +8,7 @@ preference names. For each item it says how often `next/` names it. That
 number is only a hint. `probe.mts` asks the running service for the answer.
 """
 import json, re, sys
+from collections import Counter
 from pathlib import Path
 
 root = Path(sys.argv[1])
@@ -74,10 +75,12 @@ new_rust = "\n".join(t for _, t in files("next/crates", {".rs"}))
 legacy_page = "\n".join(t for _, t in files("web/src", {".ts", ".tsx"}))
 
 
+words = {"gui": new_gui, "overlay": overlay, "service": new_rust, "legacy_page": legacy_page}
+words = {where: Counter(re.findall(r"\w+", text)) for where, text in words.items()}
+
+
 def hints(word):
-    w = re.compile(rf"\b{re.escape(word)}\b")
-    return {"gui": len(w.findall(new_gui)), "overlay": len(w.findall(overlay)),
-            "service": len(w.findall(new_rust)), "legacy_page": len(w.findall(legacy_page))}
+    return {where: count[word] for where, count in words.items()}
 
 
 def match(path, known):

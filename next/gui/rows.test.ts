@@ -228,6 +228,35 @@ test("list reads show watches and actual background work, not queues or drafts",
   it.close();
 });
 
+test("a child row names its task, and every kind of stop has its own state", async () => {
+  const gone = { state: "ended", attempt_id: "a" };
+  const waits = { source: "1.2.0", target: "1.3.0", automatic: true, since: 70 };
+  const under = { ...free, parent: parent.session };
+  const { rows, it } = await line([parent,
+    { ...under, session: "n-task", task: "t9-demo", background: 3, passive: 2 },
+    { ...under, session: "n-cut", worker: gone, broken: "interrupted" },
+    { ...under, session: "n-cut-offered", worker: gone, again: "offered", broken: "interrupted" },
+    { ...under, session: "n-cut-held", again: "held", broken: "interrupted" },
+    { ...under, session: "n-rest", worker: gone },
+    { ...under, session: "n-never", start: { tag: "refused", reason: "No worker came." }, broken: "failed_start" },
+    { ...under, session: "n-never-ended", worker: gone, again: "offered", broken: "failed_start" },
+    { ...under, session: "n-update", worker: gone, updating: waits },
+    { ...child, session: "n-call", task: "t-not-shown" },
+  ]);
+  const of = (id: string) => rows.find((row) => row["id"] === id) ?? {};
+  expect(of("n-task")).toMatchObject({ delegation_task_id: "t9-demo", background_tasks: 3, passive_background_tasks: 2, status: "running" });
+  expect(of("n-cut")).toMatchObject({ status: "interrupted" });
+  expect(of("n-cut-offered")).toMatchObject({ status: "interrupted" });
+  expect(of("n-cut-held")).toMatchObject({ status: "interrupted" });
+  expect(of("n-rest")).toMatchObject({ status: "exited" });
+  for (const id of ["n-never", "n-never-ended"]) expect(of(id)).toMatchObject({ status: "crashed", startup_failed: true });
+  expect(of("n-update")).toMatchObject({ status: "starting",
+    provider_update: { from: "1.2.0", to: "1.3.0", automatic: true, started_at_ms: 70 } });
+  for (const key of ["delegation_task_id", "startup_failed", "provider_update", "passive_background_tasks"])
+    for (const id of ["n-rest", "n-call"]) expect(Object.hasOwn(of(id), key)).toBe(false);
+  it.close();
+});
+
 test("a split row names both places without moving the worker or changing its directory", async () => {
   const { rows, it } = await line([{ ...parent, split_place: { runtime: "m-one", files: "m-two" } }, free]);
   expect(rows[0]).toMatchObject({ machine_id: "m-one", machine_name: "m-one → m-two", cwd: "demo" });

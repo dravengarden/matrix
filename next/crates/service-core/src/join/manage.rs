@@ -43,6 +43,10 @@ pub(crate) struct Offers {
     pub automations: bool,
     /// The next worker starts a new conversation.
     pub clear: bool,
+    /// A long conversation that rested too long starts fresh.
+    pub renewal: bool,
+    /// An agent can read the history of its session.
+    pub history_tools: bool,
     /// The commands a worker names.
     pub commands: bool,
     pub usage: bool,
@@ -696,17 +700,25 @@ impl Joined {
 
     /// Sessions whose worker still holds a place after a person sent it away.
     pub(super) fn leaving_workers(&self) -> Result<Vec<String>> {
-        self.db.read_with(|tx| {
+        let rows = self.db.read_with(|tx| {
             let mut q = tx.prepare(
-                "SELECT session FROM service_runs r
+                "SELECT session,EXISTS(SELECT 1 FROM service_trash t WHERE t.session=r.session) FROM service_runs r
  WHERE (EXISTS(SELECT 1 FROM service_trash t WHERE t.session=r.session)
  OR EXISTS(SELECT 1 FROM service_rest q WHERE q.session=r.session AND q.epoch=r.epoch))
  AND r.exited=0 AND NOT EXISTS(
  SELECT 1 FROM service_ends e WHERE e.session=r.session AND e.epoch=r.epoch)",
             )?;
-            Ok(q.query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?)
-        })
+            Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<(String, bool)>>>()?)
+        })?;
+        // Outside the Trash only who can continue its conversation sleeps.
+        Ok(rows
+            .into_iter()
+            .filter(|(s, trashed)| {
+                *trashed || self.registration(s).is_ok_and(|reg| self.host_idle(&reg))
+            })
+            .map(|(s, _)| s)
+            .collect())
     }
 }
 

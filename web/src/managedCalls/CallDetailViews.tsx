@@ -171,6 +171,12 @@ export function CallExecutionMetadata({
             : callStateLabel(call)
         }
       />
+      {call.waiting && (
+        <DetailRow
+          label="Waiting"
+          value={`${elapsedLabel(call.waiting.since_ms, Date.now())} · ${call.waiting.reason}`}
+        />
+      )}
       {call.error && (
         <DetailRow
           label="Cause"

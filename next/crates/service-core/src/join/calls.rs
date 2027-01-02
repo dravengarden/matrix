@@ -60,7 +60,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 fn digest(input: impl Serialize) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&input)?)))
 }
-fn call_id(caller: &str, op: &str) -> Result<String> {
+pub(super) fn call_id(caller: &str, op: &str) -> Result<String> {
     Ok(format!("c-{}", digest((caller, op))?))
 }
 
@@ -365,9 +365,11 @@ impl Row {
     }
     fn view(&self, service: &Joined) -> Result<Value> {
         let mut approval = false;
+        let mut waits = None;
         if self.state == "open" {
             let reg = service.registration(&self.child)?;
             let target = service.reader(&reg);
+            waits = self.start_reason(service)?;
             if let Some(id) = self.attempt(service)?
                 && let Some(turn) = service.db.read(&key(&self.child), None)?
             {
@@ -380,9 +382,36 @@ impl Row {
                 }
             }
         }
-        let value = json!({"call":self.id,"child":self.child,"purpose":self.purpose,"state":self.state,"approval_waiting":approval});
+        let mut value = json!({"call":self.id,"child":self.child,"purpose":self.purpose,"state":self.state,"approval_waiting":approval});
+        if let Some(reason) = waits {
+            value["reason"] = json!(reason);
+        }
+        if self.state == "failed"
+            && let Some(cause) = service.db.read_with(|tx| unstarted(tx, &self.id))?
+        {
+            value["error"] = json!(cause.code);
+        }
         serde_json::from_value::<Call>(value.clone())?;
         Ok(value)
+    }
+
+    /// Why the worker of the child was not started yet: nothing runs. The
+    /// caller can then stop this call and choose another provider.
+    fn start_reason(&self, service: &Joined) -> Result<Option<String>> {
+        let reg = service.registration(&self.child)?;
+        let target = service.reader(&reg);
+        Ok(
+            match target.summary(&self.child, &reg).map(|row| row.start) {
+                Ok(Start::Pending(start)) => Some(start.reason),
+                Ok(Start::Held(start)) => Some(start.reason),
+                Ok(Start::Starting(start))
+                    if target.offline() && service.db.attempt(&start.attempt_id)?.is_none() =>
+                {
+                    Some("Machine disconnected".into())
+                }
+                _ => None,
+            },
+        )
     }
 
     fn times(&self, s: &Joined) -> Result<(u64, Option<u64>)> {
@@ -402,6 +431,20 @@ impl Row {
                 |r| r.get(0),
             )?)
         })
+    }
+}
+impl Row {
+    /// Ended, or the worker has begun the turn of its prompt.
+    fn begun(&self, s: &Joined) -> Result<bool> {
+        Ok(self.state != "open"
+            || s.db.read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_ops o JOIN service_begin b
+                     ON b.attempt=o.attempt WHERE o.session=? AND o.id=?)",
+                    (&self.child, command(&self.prompt)),
+                    |r| r.get(0),
+                )?)
+            })?)
     }
 }
 const SELECT: &str = "SELECT rowid,caller,call,input_digest,child,prompt,purpose,state,account FROM agent_calls WHERE caller=? ";
@@ -472,6 +515,9 @@ pub(super) fn describe(tx: &Transaction<'_>, row: &mut Summary) -> Result<()> {
         call.selection=selection;
         if call.purpose == CallPurpose::Review {
             call.preset = tx.query_row("SELECT preset FROM agent_call_models WHERE session=?", [&row.session], |r| r.get::<_,Option<String>>(0)).optional()?.flatten();
+        }
+        if call.state == CallState::Failed {
+            call.error = unstarted(tx, &call.id)?.map(|cause| cause.code.into());
         }
         row.call=Some(call);
     }
@@ -577,14 +623,158 @@ pub(crate) async fn person_stop(
     .await
 }
 
+/// Why a call failed before its start, with the codes of the old system. The
+/// stop that took its prompt back bears the name, so nothing else is stored.
+/// No agent can use these names: `calls.cancel` refuses them as an operation.
+#[derive(Debug)]
+pub struct Unstarted {
+    stop: &'static str,
+    pub code: &'static str,
+    pub text: &'static str,
+}
+pub(super) const LATE: Unstarted = Unstarted {
+    stop: "launch-timeout:",
+    code: "launch_timeout",
+    text: "it could not start within 10 minutes",
+};
+pub(super) const OFFLINE: Unstarted = Unstarted {
+    stop: "machine-unavailable:",
+    code: "machine_unavailable",
+    text: "its Machine is not connected",
+};
+pub(super) const SIGNED_OUT: Unstarted = Unstarted {
+    stop: "authentication-required:",
+    code: "authentication_required",
+    text: "its account is signed out",
+};
+fn cause(operation: &str) -> Option<&'static Unstarted> {
+    [&LATE, &OFFLINE, &SIGNED_OUT]
+        .into_iter()
+        .find(|cause| operation.starts_with(cause.stop))
+}
+/// Also of a call that is not settled yet.
+pub(super) fn unstarted(tx: &Transaction<'_>, id: &str) -> Result<Option<&'static Unstarted>> {
+    let stop: Option<String> = tx
+        .query_row(
+            "SELECT cancel_operation FROM agent_calls WHERE call=?",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(stop.as_deref().and_then(cause))
+}
+
+/// A result that will never come, with the code of its cause.
+#[derive(Debug)]
+pub struct Failed(pub &'static Unstarted);
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0.code)
+    }
+}
+impl std::error::Error for Failed {}
+
+impl Joined {
+    /// Takes the waiting prompt of a call back, as its owner would. Only the
+    /// account of the child does this, and only before the prompt leaves.
+    pub(super) async fn expire_call(&self, id: &str, cause: &Unstarted) -> Result<()> {
+        let (caller, child, prompt, purpose): (String, String, String, String) =
+            self.db.read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT caller,child,prompt,purpose FROM agent_calls WHERE call=?",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?)
+            })?;
+        let by = self.registration(&caller)?.owner;
+        let operation = format!("{}{id}", cause.stop);
+        let request: Request = serde_json::from_value(json!({
+            "tag":"withdraw","operation":call_id(&caller, &operation)?,"session":child,"prompt":prompt
+        }))?;
+        let record = Record {
+            image: None,
+            review: None,
+            policy: call_presets::Policy {
+                review: None,
+                tiers: false,
+                options: false,
+            },
+            requested_preset: None,
+            preset: None,
+            defaults: None,
+            caller,
+            input_digest: digest(&operation)?,
+            operation,
+            purpose,
+            text_digest: digest("")?,
+            title: None,
+            limits: Limits::default(),
+            fence: None,
+            authority: Authority::PersonStop(by.clone()),
+            cancel: Some(id.into()),
+            selected: None,
+            mode: None,
+        };
+        let _guard = self
+            .entering(&by, &request)
+            .map_err(|_| anyhow::anyhow!("operation in progress"))?;
+        self.accept_with(by, &request, Some(record), None, None)
+            .await?;
+        Ok(())
+    }
+}
+
 async fn invoke_as(
     root: &Joined,
-    (by, parent): (Principal, String),
+    who: (Principal, String),
     action: &str,
     args: Value,
     operation: Option<String>,
     limits: Limits,
     plan: Plan,
+) -> Result<Value> {
+    let mut sent = false;
+    if action != "calls.cancel" {
+        return invoke_once(root, who, action, args, operation, limits, plan, &mut sent).await;
+    }
+    // While a worker starts, the prompt moves from the queue to its turn. A
+    // stop that met this moment was refused and changed nothing, so it looks
+    // again. A refusal of a try after its turn began is the answer.
+    let call = args["call"].as_str().unwrap_or_default().to_owned();
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        sent = false;
+        let last = tokio::time::Instant::now() >= until
+            || lookup(root, &who.1, &call)?.is_none_or(|row| row.begun(root).unwrap_or(true));
+        let result = invoke_once(
+            root,
+            who.clone(),
+            action,
+            args.clone(),
+            operation.clone(),
+            limits,
+            Plan::Native(None),
+            &mut sent,
+        )
+        .await;
+        if result.is_ok() || !sent || last {
+            return result;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "one call of an agent")]
+async fn invoke_once(
+    root: &Joined,
+    (mut by, parent): (Principal, String),
+    action: &str,
+    args: Value,
+    operation: Option<String>,
+    limits: Limits,
+    plan: Plan,
+    sent: &mut bool,
 ) -> Result<Value> {
     ensure!(
         parent.starts_with("n-") && crate::id("session", &parent).is_ok(),
@@ -659,6 +849,11 @@ async fn invoke_as(
         "calls.result" => {
             let query: CallResult = serde_json::from_value(args)?;
             let row = get(&query.call)?;
+            if row.state == "failed"
+                && let Some(cause) = root.db.read_with(|tx| unstarted(tx, &row.id))?
+            {
+                bail!(Failed(cause));
+            }
             let id = row.attempt(root)?.context("result not available")?;
             return Ok(json!(
                 result(root, &row, &id, &query)?.context("result not available")?
@@ -667,7 +862,10 @@ async fn invoke_as(
         _ => {}
     }
     let op = operation.context("operation required")?;
-    ensure!(crate::id("operation", &op).is_ok(), "invalid operation");
+    ensure!(
+        crate::id("operation", &op).is_ok() && cause(&op).is_none(),
+        "invalid operation"
+    );
     let id = call_id(&parent, &op)?;
     let (selected, managed, input_digest) = match plan {
         Plan::Native(Some(p)) => {
@@ -683,11 +881,25 @@ async fn invoke_as(
     }
     let mut requested_preset = None;
     let mut review = None;
+    let fresh = action == "calls.start";
+    let mut waits = false;
     let (request, account, title, purpose, text, cancel) = match action {
         "calls.cancel" => {
             let row = get(&serde_json::from_value::<CallCancel>(args)?.call)?;
+            // A prompt in the queue has no turn to stop, also while its worker
+            // starts. It leaves the queue, which refuses that once its turn
+            // began: the same transaction decides both.
+            waits = row.state == "open" && row.attempt(root)?.is_none();
+            let tag = if waits {
+                // Only a person may edit a queue. The authority above is still
+                // that of the caller, and the record names this one prompt.
+                by = reg.owner.clone();
+                "withdraw"
+            } else {
+                "stop"
+            };
             let req: Request = serde_json::from_value(
-                json!({"tag":"stop","operation":id.clone(),"session":row.child,"prompt":row.prompt}),
+                json!({"tag":tag,"operation":id.clone(),"session":row.child,"prompt":row.prompt}),
             )?;
             (
                 req,
@@ -854,7 +1066,10 @@ async fn invoke_as(
         None
     };
     if matches!(authority, Authority::Agent { .. }) {
-        allowed(&target, child)?;
+        // What only waits can be stopped during a hold as well.
+        if !waits {
+            allowed(&target, child)?;
+        }
         allowed(route(root, &reg)?, &parent)?;
     }
     let mode = if managed.is_some() {
@@ -901,12 +1116,19 @@ async fn invoke_as(
         limits,
         fence,
     };
-    let _guard = target
+    let guard = target
         .entering(&by, &request)
         .map_err(|_| anyhow::anyhow!("operation in progress"))?;
+    *sent = true;
     let result = target
         .accept_with(by, &request, Some(record), None, None)
         .await;
+    drop(guard);
+    if fresh && result.is_ok() && target.offline() {
+        // As in the old system: nothing waits for a Machine that was away from
+        // the beginning. If this does not succeed, the limit still counts.
+        let _ = target.expire_call(&id, &OFFLINE).await;
+    }
     if let Some(row) = receipt(root, &parent, &op)? {
         ensure!(row.digest == input_digest, "operation conflict");
         root.changed(&parent);

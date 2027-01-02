@@ -261,6 +261,12 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
             }
             return no("tool_limit");
         }
+        if let Err(error) = &result
+            && let Some(calls::Failed(cause)) = error.downcast_ref()
+        {
+            return json!({"schema":1,"state":"error","call_id":args["call"],"error":{"code":cause.code,"admission":"accepted",
+                "message":format!("The call failed: {} and its prompt was not sent.", cause.text)}});
+        }
         let Ok(value) = result else {
             // No automatic retry. A failed read-back can follow a committed operation.
             return if matches!(
@@ -283,13 +289,14 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
         }
         let state = match value["state"].as_str() {
             Some("open") if value["approval_waiting"] == true => "waiting_input",
+            Some("open") if value["reason"].is_string() => "queued",
             Some("open") => "running",
             Some("finished") => "completed",
             Some("stopped") => "cancelled",
             Some("failed") => "failed",
             _ => "waiting_input",
         };
-        if state != "running"
+        if !matches!(state, "running" | "queued")
             || !poll_again(
                 started,
                 deadline,
