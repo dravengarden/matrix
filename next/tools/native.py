@@ -121,8 +121,9 @@ def staged_filter():
         " | ".join(line.removeprefix("# release: ") for line in text if line.startswith("# release: "))
 
 
-def through_service(named, fixed):
-    """Tests through the whole service: the fixed set, and areas that somebody named."""
+def through_service(named, fixed, landed=()):
+    """Tests through the whole service: the fixed set, areas that somebody named, and
+    what a landing of the changed areas compares with a recording."""
     late, parts = TABLE["late"], []
     for binary in ("host", "joined"):
         names = sorted({n for area in named for n in TABLE["area"][area].get(binary, [])})
@@ -131,6 +132,8 @@ def through_service(named, fixed):
     installed = bool(os.environ.get("ROLLBACK_INSTALL"))
     if fixed:
         parts.append(program("host", TABLE["fixed"]["host"] + (TABLE["fixed"]["rollback"] if installed else [])))
+    if recorded := sorted({n for area in landed for n in TABLE["area"][area].get("landing", [])}):
+        parts.append(program("host", recorded))
     if not parts:
         return ""
     able, release = staged_filter()
@@ -467,7 +470,7 @@ def check(mode, base, record, lines, named=()):
         return
     # The release runs every test through the service itself, after related.
     chosen = "" if os.environ.get("NEXT_CANDIDATE") or not picked & SERVICE else \
-        through_service(named, whole or not desk)
+        through_service(named, whole or not desk, () if desk else reached)
     then = (lambda: service_tests(lines, test, flags, chosen, named)) if chosen else None
     quick_test = test + [*flags, "--no-tests", "pass"]
     if desk and picked <= SERVICE and not whole:

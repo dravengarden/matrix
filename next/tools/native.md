@@ -31,7 +31,7 @@ name: `python3 -B tools/native.py desk HEAD calls`.
 | Change | Tests |
 | --- | --- |
 | Files of areas, desk | quick tests of their modules, tests through the service of the areas named |
-| Files of areas, landing | all quick tests, the fixed set |
+| Files of areas, landing | all quick tests, the fixed set, and the recorded answers if skills or control changed |
 | A file without an area, a crate below the service | all quick tests it reaches, the fixed set |
 | Release candidate | everything, by release/tests.sh alone |
 
