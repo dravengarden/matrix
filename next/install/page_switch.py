@@ -17,6 +17,7 @@ import tempfile
 
 LIST = "bundle-hashes.json"
 HISTORY = ".bundle-history"
+PACKED = "packed/hashes.json"
 
 
 def require(ok, why):
@@ -88,13 +89,21 @@ def stage(root, target, current, cache):
                 view.symlink_to(target)
             else:
                 shutil.copytree(target, view, copy_function=os.link,
-                                ignore=lambda d, names: [LIST, HISTORY] if Path(d) == target else [])
+                                ignore=lambda d, names: [LIST, HISTORY] if Path(d) == target
+                                else ["hashes.json"] if Path(d) == target / "packed" else [])
+                packed = json.loads((target / PACKED).read_bytes())
+                beside = json.loads((current / PACKED).read_bytes())
                 for name in old.keys() - new.keys():
                     os.link(current / name[1:], view / name[1:])
+                    small = name.removeprefix("/assets/") + ".br"
+                    if small in beside:
+                        os.link(current / "packed" / small, view / "packed" / small)
+                        packed[small] = beside[small]
+                (view / PACKED).write_text(json.dumps(packed, separators=(",", ":")))
                 (view / LIST).write_text(json.dumps(old | new, separators=(",", ":")))
                 generations = history[:1] + [row for row in earlier if row != history[0]]
                 (view / HISTORY).write_text(json.dumps(generations[:31], separators=(",", ":")))
-                for name in (HISTORY, LIST):
+                for name in (HISTORY, LIST, PACKED):
                     (view / name).chmod(0o644)
                     with (view / name).open("rb") as file:
                         os.fsync(file.fileno())
