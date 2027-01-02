@@ -70,7 +70,7 @@ unshare -Urnm --kill-child bash -c '
   done
   there ip route add default via 10.9.1.1
   lines=10.9.1.1
-  # PLACE=1: the gateway near the phone, its four lines to the edge (place.mts).
+  # With PLACE: the gateway near the phone, its four lines to the edge (PLACE names the program).
   if test -n "${PLACE:-}"; then
     unshare -n sleep infinity & gate=$!
     until test "$(readlink /proc/$gate/ns/net)" != "$(readlink /proc/$$/ns/net)"; do sleep 0.05; done
@@ -113,7 +113,7 @@ unshare -Urnm --kill-child bash -c '
   XDG_DATA_HOME=$STAND XDG_CONFIG_HOME=$STAND "$CADDY" run --adapter caddyfile --config "${EDGE_CONFIG:-$HERE/Caddyfile}" >"$OUT/edge.log" 2>&1 & edge=$!
   for _ in $(seq 600); do test -e "$SLOW_ROOT/ready" && break; kill -0 $guest || { tail "$OUT/service.log" >&3; exit 1; }; sleep 0.1; done
   if test -n "${PLACE:-}"; then
-    nsenter -t "$gate" -n node "$HERE/place.mts" >"$OUT/place-program.log" 2>&1 & way=$!
+    nsenter -t "$gate" -n node "$PLACE" >"$OUT/place-program.log" 2>&1 & way=$!
     export PLACE_PROGRAM=$STAND/place/self
     until test -s "$PLACE_PROGRAM"; do kill -0 $way; sleep 0.1; done
   fi

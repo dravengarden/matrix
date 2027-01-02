@@ -52,10 +52,10 @@ With follow enabled it also requires the new prompt's operation ID in a
 delivered record on the page's own follow stream. A history reread cannot
 satisfy that assertion.
 
-`PLACE=1` puts the gateway of `next/place` between the browser and the edge, in
+`PLACE=$PWD/next/place/slow-line.mts` puts the gateway of `next/place` between the browser and the edge, in
 a network namespace from which nothing but the service's SSH port can be
 reached. The browser finds the service's own name there, as a phone does by its
-Stormbird rule; the service's own address comes second. `place.mts` runs the
+Stormbird rule; the service's own address comes second. That program runs the
 real line program, edge, samplers and timings collector over four SSH lines:
 two direct ones and two through made-up proxies. `issuer.mts` is a made-up
 Cardea, so that the case `signin` goes through the real sign-in of the service.

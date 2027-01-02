@@ -34,9 +34,9 @@ const lines = {
 } as const;
 type Line = keyof typeof lines;
 const names = ["cold", "warm", "unread", "read", "send", "stop", "approve", "picture", "stream", "cut3", "cut15", "again", "back", "find", "signin", "reload", "lost", "blind", "away", "update", "apart"] as const;
-/** Cases of the way through the gateway. They need PLACE=1. */
+/** Cases of the way through the gateway. They need PLACE. */
 const GATEWAY: readonly string[] = ["signin", "reload", "lost", "blind", "away", "update", "apart"];
-/** With PLACE=1: the phone to the place (84 to 88 ms, 445 to 597 KB/s in the
+/** With PLACE: the phone to the place (84 to 88 ms, 445 to 597 KB/s in the
  *  same evening), and the place to the service (275 ms, lossy). */
 const near = { quiet: { trip: 86, spread: 8, loss: 0, speed: 8 }, busy: { trip: 86, spread: 20, loss: 0.3, speed: 4 }, worst: { trip: 86, spread: 20, loss: 0.3, speed: 4 } };
 const long = { quiet: { trip: 275, spread: 10, loss: 1, speed: 50 }, busy: { trip: 275, spread: 30, loss: 4, speed: 50 }, worst: lines.worst };

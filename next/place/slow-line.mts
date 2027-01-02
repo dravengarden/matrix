@@ -6,7 +6,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync,
 import { get } from "node:http";
 import type { Server, Socket } from "node:net";
 import { join } from "node:path";
-import { Collector, here, lineArgs, need, sleep, socksDoor, sshdRules } from "../../next/place/stand.mts";
+import { Collector, here, lineArgs, need, sleep, socksDoor, sshdRules } from "./stand.mts";
 
 const dir = join(need("STAND"), "place"), out = need("OUT"), name = "service.invalid";
 const edge = "10.9.4.1:443", door = 2222;

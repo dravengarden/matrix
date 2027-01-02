@@ -480,18 +480,20 @@ mod tests {
     #[test]
     fn what_comes_from_a_machine_waits_for_the_main() {
         let kept = |method: &str, path: &str| {
-            let request = Request::builder().method(method).uri(path);
+            // Only the routes themselves are written out in the sources.
+            let uri = ["", "v1", path].join("/");
+            let request = Request::builder().method(method).uri(uri);
             let (parts, _) = request.body(()).expect("request").into_parts();
             key(&parts, b"{}").is_some()
         };
-        assert!(kept("GET", "/v1/projects") && kept("GET", "/v1/settings/usage?a=b"));
-        assert!(!kept("POST", "/v1/folders"), "a change");
+        assert!(kept("GET", "projects") && kept("GET", "settings/usage?a=b"));
+        assert!(!kept("POST", "folders"), "a change");
         for path in ["file", "diff", "tree", "files", "changes", "side/read"] {
-            assert!(!kept("POST", &format!("/v1/{path}")), "{path}");
+            assert!(!kept("POST", path), "{path}");
         }
         for path in ["reviews/read", "repository/patch", "children/read", "pulls"] {
-            assert!(!kept("POST", &format!("/v1/{path}")), "{path}");
+            assert!(!kept("POST", path), "{path}");
         }
-        assert!(!kept("GET", "/v1/drafts/library") && !kept("GET", "/v1/images/a"));
+        assert!(!kept("GET", "drafts/library") && !kept("GET", "images/a"));
     }
 }

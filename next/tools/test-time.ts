@@ -9,7 +9,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const LIST = new URL("test-time.json", import.meta.url);
 const WAITS = /\bBun\.sleep\(|\.waitForTimeout\(|\bsetTimeout\(|\bsetInterval\(|["'](?:node:)?timers\/promises["']/g;
-const MEASURING = ["tests/slow-line/measure.mts", "tests/slow-line/place.mts"];
+const MEASURING = ["tests/slow-line/measure.mts", "next/place/slow-line.mts"];
 /** The tools and the stand that starts them. */
 const STARTS = /slow-line\/(?:stand\.sh|measure\.mts|place\.mts)/;
 /** What a test run, a landing, a gate or a release reads to know what it runs. */
