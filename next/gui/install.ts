@@ -40,7 +40,8 @@ import { dropCopies, dropScreen, PageLedger } from "./pageLedger.ts";
 import { Waiting } from "./waiting.ts";
 import { ReviewSubmit } from "./reviewSubmit.ts";
 import { EarlierText } from "./earlierText.ts";
-import { LATER, heldAction, folderTrashConfirmation } from "./held.ts";
+import { NO_REMOVAL } from "./accountRights.ts";
+import { LATER, heldAction, folderTrashConfirmation, removesAccount } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
 import { type Change, type Changed } from "./manage.ts";
 import { signedTransport } from "./proof.ts";
@@ -763,10 +764,11 @@ if (!migrating) {
     }, true);
     document.addEventListener("click", event => {
       const path = event.composedPath();
-      if (!heldAction(path, browsersOffered(choice)) && (folderTrashEnabled() || !folderTrashConfirmation(path))) return;
+      const removal = removesAccount(path);
+      if (!removal && !heldAction(path, browsersOffered(choice)) && (folderTrashEnabled() || !folderTrashConfirmation(path))) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      active?.tell(LATER);
+      active?.tell(removal ? NO_REMOVAL : LATER);
     }, true);
     for (const press of ["click", "auxclick"] as const)
       document.addEventListener(press, event => transcriptLink(event,

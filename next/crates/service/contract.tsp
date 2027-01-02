@@ -454,7 +454,7 @@ model AutomationPlan { title: Detail; account: Id; machine: Id; project: Id; tex
 enum AutomationAction { list, show, stage, challenge, challenge_reject, challenge_resume, challenge_archive, approve, reject, archive, pause, resume, run, seen }
 model AutomationCommand { action: AutomationAction; id?: Id; operation?: Id; expected?: Count; plan?: AutomationPlan; run?: Id; token?: Id; before?: Count; }
 model AutomationInfo { proposal?: Count; id: Id; title: Detail; revision: Count; state: Id; due?: Count; }
-model AutomationRun { session: Id; title: Detail; revision: Count; created: Count; due?: Count; state: Id; seen?: Count; position: Count; }
+model AutomationRun { session: Id; title: Detail; revision: Count; created: Count; due?: Count; state: Id; seen?: Count; position: Count; error?: Id; }
 alias AutomationRows = List<AutomationInfo, 64>;
 alias AutomationRuns = List<AutomationRun, 32>;
 model AutomationResult { proposed_plan?: AutomationPlan; proposed_digest?: UploadDigest; rows: AutomationRows; runs: AutomationRuns; plan?: AutomationPlan; token?: Id; digest?: UploadDigest; fresh: CallFlag; }

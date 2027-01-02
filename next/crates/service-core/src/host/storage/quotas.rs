@@ -29,6 +29,9 @@ struct State {
 type Asked = Option<tokio::sync::oneshot::Receiver<login::Answer>>;
 type Google = dyn Fn(&Route, u64, &dyn Fn(u64) -> Result<bool>) -> Result<Asked> + Send + Sync;
 type Claim<'a> = &'a dyn Fn(&machine_link::Session) -> Result<Option<String>, Error>;
+type Spend = dyn Fn(&Route, &login::ResetOrder) -> Result<tokio::sync::oneshot::Receiver<login::Spent>>
+    + Send
+    + Sync;
 type Workers = dyn Fn(&Route) -> usize + Send + Sync;
 type Codex = dyn Fn(&Route, u64, Claim<'_>) -> Result<bool, Error> + Send + Sync;
 pub(in crate::host) struct Quotas {
@@ -37,6 +40,7 @@ pub(in crate::host) struct Quotas {
     codex: Box<Codex>,
     /// The live workers of the account on this Machine.
     workers: Box<Workers>,
+    spend: Box<Spend>,
     db: Journal,
     state: Mutex<State>,
 }
@@ -105,9 +109,13 @@ fn asks(route: &Route) -> bool {
     readable(route).is_some() && !route.account.as_ref().is_some_and(further)
 }
 
+#[path = "resets.rs"]
+pub(in crate::host) mod resets;
+
 impl Quotas {
     pub(in crate::host) fn new(routes: &Routes, machines: Arc<Machines>, db: Journal) -> Arc<Self> {
         let (google, live) = (machines.clone(), machines.clone());
+        let reset = machines.clone();
         Self::build(
             routes,
             db,
@@ -121,6 +129,7 @@ impl Quotas {
                 let link = live.link(&route.machine);
                 link.live_workers(&route.scope, kept).unwrap_or(0)
             }),
+            Box::new(move |route, order| reset.spend_reset(route, order)),
         )
     }
     #[cfg(test)]
@@ -130,7 +139,8 @@ impl Quotas {
         google: Box<Google>,
         codex: Box<Codex>,
     ) -> Arc<Self> {
-        Self::build(routes, db, google, codex, Box::new(|_| 0))
+        let none = Box::new(|_: &_, _: &_| anyhow::bail!("no reset here"));
+        Self::build(routes, db, google, codex, Box::new(|_| 0), none)
     }
     pub(in crate::host) fn build(
         routes: &Routes,
@@ -138,12 +148,14 @@ impl Quotas {
         google: Box<Google>,
         codex: Box<Codex>,
         workers: Box<Workers>,
+        spend: Box<Spend>,
     ) -> Arc<Self> {
         Arc::new(Self {
             routes: routes.clone(),
             google,
             codex,
             workers,
+            spend,
             db,
             state: Mutex::default(),
         })
@@ -239,18 +251,21 @@ impl Quotas {
                 .all(|(other, _)| self.pace(other).is_none_or(|p| at >= p.last + SPACING))
     }
 
-    /// One question. It goes on when the person who asked has left.
-    pub(in crate::host) async fn refresh(self: &Arc<Self>, label: &str) -> Answer {
-        let this = self.clone();
-        // An alias on a second Machine must not get its own interval or busy bit.
-        let label = self
-            .routes
+    // An alias on a second Machine must not get its own interval or busy bit.
+    fn named(&self, label: &str) -> String {
+        self.routes
             .get(label)
             .and_then(|r| r.login())
             .filter(|l| l.google() || l.shared_codex().is_some())
             .and_then(|l| l.stands_for())
             .unwrap_or(label)
-            .to_owned();
+            .to_owned()
+    }
+
+    /// One question. It goes on when the person who asked has left.
+    pub(in crate::host) async fn refresh(self: &Arc<Self>, label: &str) -> Answer {
+        let this = self.clone();
+        let label = self.named(label);
         tokio::spawn(async move { this.ask(label).await })
             .await
             .unwrap_or(Answer::Unavailable)

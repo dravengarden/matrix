@@ -13,6 +13,10 @@ export function heldAction(path: readonly EventTarget[], browsers = false): bool
   );
 }
 
+/** The page would open a sheet that promises more than this service can do. */
+export const removesAccount = (path: readonly EventTarget[]): boolean => path.some(
+  (el) => el instanceof Element && el.matches("button") && el.textContent.trim() === "Remove account…");
+
 // The legacy sheet moves kept drafts, pins and sessions before asking to
 // trash the folder. Refusing only that final request would leave partial moves.
 export function folderTrashConfirmation(path: readonly EventTarget[], keyboard = false): boolean {

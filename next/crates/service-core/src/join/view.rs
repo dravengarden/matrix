@@ -240,7 +240,7 @@ impl Joined {
                     }),
                     Some((_, _, Some(Outcome::NotWritten(n)))) => Start::Refused(Refused {
                         tag: RefusedTag::Refused,
-                        reason: n.proof,
+                        reason: self.readable_proof(n.proof),
                     }),
                     Some((_, _, Some(Outcome::Unknown(_))))
                         if self.live_start(session, &e.effect_id) =>
@@ -1160,7 +1160,9 @@ impl Joined {
         }
         if let Request::Lookup(x) = r {
             return Ok(Response::LookupResult(LookupResult {
-                not_written: self.not_written(session, &x.operation)?,
+                not_written: self
+                    .not_written(session, &x.operation)?
+                    .map(|proof| self.readable_proof(proof)),
                 tag: LookupResultTag::LookupResult,
                 operation: x.operation.clone(),
                 record: page,
