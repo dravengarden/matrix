@@ -76,7 +76,7 @@ async fn projects_bind_before_start() -> Result<()> {
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         serde_json::from_str::<Value>(&body)?,
-        json!({"prompt_holds":true,"projects":[{"name":"demo","machine":"fixture"}],"accounts":[{"scope":"fixture","provider":"codex","machine":"fixture"}]})
+        json!({"prompt_holds":true,"answer_position":true,"delegated":true,"projects":[{"name":"demo","machine":"fixture"}],"accounts":[{"scope":"fixture","provider":"codex","machine":"fixture"}]})
     );
     let token = admin(&cfg, "issue", "host", "fixture").await?;
     assert_eq!(
