@@ -4,6 +4,7 @@
 use super::{
     Door, Operation, Part, Write,
     errors::{Error, argument, only_keys, text},
+    looks,
     page::{self, Ask, Read},
     sessions, through,
 };
@@ -16,14 +17,14 @@ pub(super) const READS: &[(Operation, Read)] = &[
     (
         page::read(
             "sessions.cache_metrics",
-            "{session_id:string,query?:{limit?:integer}}; what the newest turns read from the prompt cache, their totals (last 1000 turns), coverage and the cache strategy. limit 1..100, default 30. Ask again while coverage.backfill_complete is false. Not recorded here: the model of a turn and cache writes (null), a breakdown by model (by_model is empty), keepalive of a cache (unsupported) and heartbeat_shadow (absent)",
+            "{session_id:string,query?:{limit?:integer}}; what the newest turns read from the prompt cache, their totals (last 1000 turns), coverage and the cache strategy. limit 1..100, default 30. The model of a turn is the last one that the worker reported before its end, from its newest 256 reports. Ask again while coverage.backfill_complete is false. Not recorded here: cache writes (null), keepalive of a cache (unsupported) and heartbeat_shadow (absent)",
         ),
         |door, input| Box::pin(async move { of_session(&door, &input).await }),
     ),
     (
         page::read(
             "accounts.cache_metrics",
-            "{account:string,query?:{window?:'24h'|'7d'|'30d'}}; what the turns of the account read from the prompt cache since its present sign-in, default 7d. Only these windows are kept, no exact range. Not recorded here: a breakdown by model (by_model is empty), cache writes and reasoning tokens (null), renewed and compacted turns, and whether its sessions can be renewed (null; sessions.cache_metrics has them)",
+            "{account:string,query?:{window?:'24h'|'7d'|'30d',from_ms?:integer,to_ms?:integer}}; what the turns of the account read from the prompt cache since its present sign-in, default 7d, or an exact range of at most 30 days. Not recorded here: a breakdown by model (by_model is empty), cache writes and reasoning tokens (null), renewed and compacted turns, and whether its sessions can be renewed (null; sessions.cache_metrics has them)",
         ),
         |door, input| Box::pin(async move { of_account(&door, &input).await }),
     ),
@@ -90,8 +91,10 @@ async fn of_account(door: &Door, input: &Value) -> Result<Value, Error> {
         .get("query")
         .filter(|q| !q.is_null())
         .unwrap_or(&nothing);
-    only_keys(query, &["window"])?;
+    only_keys(query, &["window", "from_ms", "to_ms"])?;
+    let exact = query.get("from_ms").is_some() || query.get("to_ms").is_some();
     let window = match query.get("window") {
+        _ if exact => "custom",
         None => "7d",
         Some(window) => window
             .as_str()
@@ -111,6 +114,16 @@ async fn of_account(door: &Door, input: &Value) -> Result<Value, Error> {
     };
     let ask = json!({"account":account,"section":"activity","path":"","limit":200});
     let mut seen = through(door, &usage::FAMILY, "usage.read", ask).await?;
+    if exact {
+        let time = page::span(query, "7d", 1, 30 * 1440)?;
+        let mut used = looks::used(door, account, &time).await?;
+        let row = json!({"since_ms":used["since_ms"],"label":seen["label"],
+            "observed":{"at":time.to,"range":used["totals"].take()}});
+        let mut view = account_view(account, &provider, window, &row, time.to);
+        let from = view["from_ms"].as_u64().unwrap_or(0).max(time.from);
+        view["from_ms"] = json!(from);
+        return Ok(view);
+    }
     // The page adds up the places of a shared account, but not every provider.
     let mut all = page::with(door, asked).await?;
     let mut row = all["usage"]
@@ -129,7 +142,8 @@ fn account_view(account: &str, provider: &str, window: &str, row: &Value, now: u
     let (days, name) = match window {
         "24h" => (1, "day"),
         "7d" => (7, "week"),
-        _ => (30, "month"),
+        "30d" => (30, "month"),
+        _ => (30, "range"),
     };
     let t = &row["observed"][name];
     let to = row["observed"]["at"].as_u64().unwrap_or(now);
