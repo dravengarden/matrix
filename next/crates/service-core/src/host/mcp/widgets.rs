@@ -8,8 +8,17 @@ use super::{
     help::Topic,
     reads,
 };
-use crate::join::widgets;
+use crate::{
+    generated::FilePart,
+    join::{
+        manage::Place,
+        widgets::{self, Files, Image, Wanted},
+    },
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use machine_wire::CheckoutView;
 use serde_json::{Value, json};
+use std::{collections::BTreeMap, sync::Arc};
 pub const FAMILY: Family = Family {
     operations: &[
         "widgets.publish",
@@ -21,9 +30,19 @@ pub const FAMILY: Family = Family {
     open: |d| d.policy.mode != Mode::List && d.root.publishes_widgets(),
     answer: |d, a| {
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || answer(d, a))
-                .await
-                .ok()
+            let (d, a) = (Arc::new(d), Arc::new(a));
+            let run = |files: Files| {
+                let (d, a) = (d.clone(), a.clone());
+                async move { tokio::task::spawn_blocking(move || answer(&d, &a, &files)).await }
+            };
+            let mut done = run(Files::default()).await;
+            // Nothing is stored yet. The files are read without the ledger.
+            if let Ok(Err(e)) = &done
+                && let Some(wanted) = e.downcast_ref::<Wanted>()
+            {
+                done = run(images(&d, wanted).await).await;
+            }
+            done.ok()
                 .and_then(Result::ok)
                 .unwrap_or_else(|| no("unavailable"))
         })
@@ -43,7 +62,87 @@ pub const RENDER: Topic = Topic {
     actions: |_| String::new(),
     cards: &[],
 };
-fn answer(d: Door, a: Ask) -> anyhow::Result<Value> {
+/// The path inside the worktree: a relative one stays, an absolute one must
+/// lie inside `root`.
+fn inside<'a>(path: &'a str, root: &str) -> Option<&'a str> {
+    if !path.starts_with('/') {
+        return Some(path);
+    }
+    path.strip_prefix(root.trim_end_matches('/'))?
+        .strip_prefix('/')
+        .filter(|rest| !rest.is_empty())
+}
+
+/// The worker waits 8 seconds for the whole answer. What is not there by
+/// then counts as unreadable.
+async fn images(d: &Door, wanted: &Wanted) -> Files {
+    const ALL: usize = 32 * 1024 * 1024;
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
+    let (mut images, mut total) = (BTreeMap::new(), 0);
+    for path in &wanted.paths {
+        let image = match inside(path, &wanted.place.root) {
+            None => Err(OUTSIDE),
+            Some(_) if total > ALL => Err(TOGETHER),
+            Some(path) => tokio::time::timeout_at(end, picture(d, &wanted.place, path))
+                .await
+                .unwrap_or(Err("the Machine took too long to send this image; retry")),
+        };
+        total += image.as_ref().map_or(0, Image::size);
+        images.insert(path.clone(), image);
+    }
+    Files {
+        place: Some(wanted.place.clone()),
+        images,
+    }
+}
+
+const OUTSIDE: &str =
+    "outside the session worktree; save the image inside the worktree and name that path";
+const TOGETHER: &str = "the widget's images decode to more than 32 MiB together";
+const UNREADABLE: &str = "cannot read this image: it must be an existing .png, .jpg, .gif or .webp file of at most 4 MiB inside the session worktree";
+
+/// The Machine sends an image in parts of base64, each for whole bytes.
+async fn picture(d: &Door, place: &Place, path: &str) -> Result<Image, &'static str> {
+    let peers = d.peers.upgrade().ok_or(UNREADABLE)?;
+    let (mut bytes, mut known) = (Vec::new(), None::<(String, String)>);
+    for _ in 0..32 {
+        let view = CheckoutView::File {
+            path: path.into(),
+            root: place.root.clone(),
+            offset: bytes.len() as u64,
+            revision: known.as_ref().map(|(revision, _)| revision.clone()),
+        };
+        let raw = peers
+            .clone()
+            .view(
+                place.machine.clone(),
+                d.binding.launch.session_id.clone(),
+                view,
+            )
+            .await
+            .map_err(|_| UNREADABLE)?;
+        let part: FilePart = serde_json::from_value(raw).map_err(|_| UNREADABLE)?;
+        let media = part
+            .media
+            .ok_or("not a PNG, JPEG, GIF or WebP image by content")?;
+        let now = (part.revision, media);
+        if known.as_ref().is_some_and(|known| *known != now) {
+            return Err("this image changed while it was read; retry");
+        }
+        let more = STANDARD.decode(&*part.text).map_err(|_| UNREADABLE)?;
+        bytes.extend(more);
+        let Some(next) = part.next else {
+            return Image::of(&now.1, bytes).ok_or(UNREADABLE);
+        };
+        if next != bytes.len() as u64 {
+            return Err(UNREADABLE);
+        }
+        known = Some(now);
+    }
+    Err(UNREADABLE)
+}
+
+fn answer(d: &Door, a: &Ask, files: &Files) -> anyhow::Result<Value> {
     let s = &d.binding.launch.session_id;
     let allowed = |tx: &rusqlite::Transaction<'_>| -> anyhow::Result<bool> {
         Ok(reads::caller(tx, &d.binding)?.as_ref() == Some(&d.sources.owner))
@@ -56,7 +155,7 @@ fn answer(d: Door, a: Ask) -> anyhow::Result<Value> {
         if op.starts_with("sa-") {
             return Ok(no("reserved_operation_prefix"));
         }
-        return d.root.write_widget(s, op, &a.action, args, allowed);
+        return d.root.write_widget(s, op, &a.action, args, files, allowed);
     }
     if a.operation.is_some() {
         return Ok(no("invalid_operation"));
@@ -137,12 +236,13 @@ type Id = string; // [A-Za-z0-9_-]{1,64}
 type Tone = "neutral"|"info"|"success"|"warning"|"error"|"running";
 type Ref = {kind:"url";url:string /* https: only */}|{kind:"file";path:string;line?:number}|{kind:"pinned_doc";doc_id:string};
 type Cell = string|number|boolean|null|{v:string|number|boolean|null;tone?:Tone;to?:Ref};
-// Img: {kind:"event";seq;index?} = the index-th image
+// Img: {kind:"file";path} = a .png/.jpg/.gif/.webp file (≤ 4 MiB) in your worktree, relative or absolute inside
+// it; Matrix reads it on write (save images there first) | {kind:"event";seq;index?} = the index-th image
 // (default 0) of this session's event seq (for a tool call span from session.events(), either its starting `seq`
 // or completion `to` works) | {kind:"artifact";url:"/api/artifacts/<sha256>.<ext>"} | {kind:"data";mime:"image/png";
 // base64} (≤ 8 KiB, ≤ 256×256, only for bytes you wrote yourself). Never retype base64 from a file or tool output:
-// use event. Never a remote URL. An event is stored as an artifact on write.
-type Img = {kind:"event";seq:number;index?:number}|{kind:"artifact";url:string}|{kind:"data";mime:"image/png";base64:string};
+// use file. Never a remote URL. file and event are stored as artifacts on write.
+type Img = {kind:"file";path:string}|{kind:"event";seq:number;index?:number}|{kind:"artifact";url:string}|{kind:"data";mime:"image/png";base64:string};
 type Node = {id?:Id;fallback?:string} & (
   | {type:"stack";direction?:"column"|"row";gap?:"xs"|"sm"|"md"|"lg";children:Node[]}
   | {type:"card";title?:string;subtitle?:string;status?:{label:string;tone?:Tone};children:Node[];actions?:Node[]}

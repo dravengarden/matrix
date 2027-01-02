@@ -218,10 +218,27 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
     ] {
         assert_eq!(ask(&mut ws, &g, bad).await?["state"], "error");
     }
+    let status = ask(&mut ws, &g, json!({"kind":"agent_status"})).await?;
+    assert_eq!(status["state"], "ok", "{status}");
+    assert_eq!(status["session"]["id"], "n-a", "{status}");
+    assert_eq!(status["session"]["drafts"], 0);
+    assert_eq!(status["calls"]["enabled"], true);
+    assert_eq!(status["control"]["writes"], true);
+    let blitz = help(&mut ws, &g, "blitz").await?["value"].take();
     assert_eq!(
-        ask(&mut ws, &g, json!({"kind":"agent_status"})).await?["state"],
-        "ok"
+        blitz["manifest_revision"],
+        status["blitz_manifest_revision"]
     );
+    assert_eq!(blitz["revision"], status["revision"]);
+    let manifest = &blitz["help"]["manifest"]["operations"];
+    assert!(manifest.as_array().is_some_and(|all| {
+        all.iter()
+            .any(|op| op["name"] == "calls.start" && op["action"]["long_running"] == true)
+    }));
+    let card = help(&mut ws, &g, "models.facts.gpt-6.2-sol").await?;
+    assert_eq!(card["value"]["vendor"], "openai", "{card}");
+    let none = help(&mut ws, &g, "models.facts.none").await?;
+    assert_eq!(none["error"]["code"], "unknown_topic", "{none}");
     for topic in ["actions", "calls", "review", "calls.start", "receipts.get"] {
         let help = help(&mut ws, &g, topic).await?;
         assert!(
@@ -1279,6 +1296,51 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
             assert_eq!(x["value"]["preferences"]["scope"], scope, "{x}");
         }
     }
+    let create = json!({"operation":"folder","change":{"tag":"create","id":"f-1","name":"Work"}});
+    let (status, body) = host
+        .request("/v1/folders", Some(&create.to_string()), &headers)
+        .await?;
+    assert_eq!(status, 200, "{body}");
+    let code = |expected: Value, change: Value| json!({"scope":"code","folder_id":"f-1","expected":expected,"change":change});
+    let automatic = json!({"directory":null});
+    for (n, (args, want)) in [
+        (code(json!({}), json!({"directory":"project"})), "ok"),
+        (code(json!({}), automatic.clone()), "revision_conflict"),
+        (
+            code(json!({"directory":"project"}), json!({"directory":"/etc"})),
+            "invalid_argument",
+        ),
+        (
+            code(json!({"directory":"project"}), json!({})),
+            "invalid_argument",
+        ),
+        (
+            code(json!({"directory":"project"}), automatic.clone()),
+            "ok",
+        ),
+        (
+            json!({"scope":"code","expected":{},"change":automatic}),
+            "capability_disabled",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut q = invoke("preferences.update", args);
+        q["operation"] = json!(format!("code-{n}"));
+        let done = ask(&mut ws, &g, q.clone()).await?;
+        let said = done["error"]["code"].as_str().unwrap_or("ok");
+        assert_eq!(said, want, "{done}");
+        if want == "ok" {
+            assert_eq!(ask(&mut ws, &g, q).await?, done);
+        }
+    }
+    let code = observation(&mut ws, &g, "preferences.get", json!({"scope":"code"})).await?;
+    assert_eq!(
+        code["value"]["directories"][0]["override"],
+        json!({"directory":null}),
+        "{code}"
+    );
     let usage = observation(&mut ws, &g, "usage.list", json!({})).await?;
     assert_eq!(usage["value"]["refresh_interval_ms"], 300_000, "{usage}");
     let scope = &usage["value"]["accounts"][0]["account"];
@@ -2671,6 +2733,77 @@ async fn widget_decision_and_receipt_survive_return() -> Result<()> {
         );
         return Ok(());
     }
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn widget_image_from_a_file_of_the_worktree() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["agent_calls"] = json!({"mode":"tasks"});
+    data["agent_widgets"] = json!(true);
+    data["file_view"] = json!(["fixture"]);
+    fs::write(&cfg, data.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let id = request(&mut ws, "n-a").await?;
+    reply(&mut ws, id, "/worktrees/n-a", true).await?;
+    let g = grant(&mut ws).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    workers::ready(&mut ws, &start, "w").await?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    // An image of the worktree: the Machine sends it, and a retry asks nothing.
+    let doc = json!({"schema":"cowboy.widget/1","title":"Shot","root":{"type":"gallery","images":[
+        {"alt":"a","src":{"kind":"file","path":"out/a.png"}},
+        {"alt":"b","src":{"kind":"file","path":"/elsewhere/b.png"}}]}});
+    let mut shot = invoke(
+        "widgets.publish",
+        json!({"widget_id":"shot","document":doc}),
+    );
+    let send = |a: &Value| {
+        Message::Text(json!({"type":"event","event":{"event":"managed_call","request_id":"shot","grant":g,"action":a}}).to_string().into())
+    };
+    for operation in ["outside", "inside"] {
+        shot["operation"] = json!(operation);
+        ws.send(send(&shot)).await?;
+        let mut view = json!({"type":"file","root":"/worktrees/n-a","path":"out/a.png","offset":0});
+        for (text, next) in [("YWJj", json!(3)), ("ZGVm", Value::Null)] {
+            let id = files::asked_for(&mut ws, view.clone()).await?;
+            let mut part = json!({"size":6,"revision":"v1","media":"image/png","text":text});
+            if next == 3 {
+                part["next"] = next;
+            }
+            files::answer(&mut ws, &id, true, part).await?;
+            view["offset"] = json!(3);
+            view["revision"] = json!("v1");
+        }
+        let said = control(&mut ws).await?["response"].take();
+        if operation == "outside" {
+            assert_eq!(said["error"]["path"], "root.images[1].src.path", "{said}");
+            shot["arguments"]["document"]["root"]["images"]
+                .as_array_mut()
+                .context("images")?
+                .pop();
+        } else {
+            assert_eq!(said["state"], "ok", "{said}");
+            assert_eq!(ask(&mut ws, &g, shot.clone()).await?, said);
+        }
+    }
+    let read = observation(&mut ws, &g, "widgets.read", json!({"widget_id":"shot"})).await?;
+    let resolved: Value =
+        serde_json::from_str(read["value"]["document"].as_str().context("no document")?)?;
+    let url = resolved["root"]["images"][0]["src"]["url"]
+        .as_str()
+        .context("not stored")?
+        .replace("/api/artifacts/", "/v1/images/");
+    assert_eq!(
+        host.request(&url, None, &headers).await?,
+        (200, "abcdef".to_string())
+    );
     host.stop().await
 }
 

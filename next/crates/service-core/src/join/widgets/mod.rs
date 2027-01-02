@@ -2,6 +2,7 @@
 //! the latest one carry the latest state, never a stale actionable copy. The
 //! ones between are empty: the old Matrix kept one row for each widget.
 mod artifacts;
+pub(crate) use artifacts::{Files, Image, Wanted};
 mod click;
 mod rules;
 use super::*;
@@ -222,6 +223,8 @@ pub(super) fn frame(
 }
 fn publish(
     tx: &Transaction<'_>,
+    service: &Joined,
+    files: &Files,
     s: &str,
     args: &Value,
     operation: &str,
@@ -258,7 +261,7 @@ fn publish(
             json!({"message":"at most 200 open and 500 total widgets per session"}),
         ));
     }
-    if let Some(refusal) = artifacts::resolve(tx, s, &mut document)? {
+    if let Some(refusal) = artifacts::resolve(tx, service, s, &mut document, files)? {
         return Ok(refusal);
     }
     let handle = format!("w{}", count + 1);
@@ -279,7 +282,15 @@ fn publish(
         json!({"status":"committed","widget_id":w.widget_id,"handle":w.handle,"revision":1,"state_version":1}),
     ))
 }
-fn update(tx: &Transaction<'_>, s: &str, args: &Value, operation: &str, now: u64) -> Result<Value> {
+fn update(
+    tx: &Transaction<'_>,
+    service: &Joined,
+    files: &Files,
+    s: &str,
+    args: &Value,
+    operation: &str,
+    now: u64,
+) -> Result<Value> {
     if let Some(refusal) = unknown_key(args, &["widget_id", "expected_revision", "change"]) {
         return Ok(refusal);
     }
@@ -330,7 +341,7 @@ fn update(tx: &Transaction<'_>, s: &str, args: &Value, operation: &str, now: u64
     if let Err(e) = rules::validate(&w.document) {
         return Ok(invalid(&e));
     }
-    if let Some(refusal) = artifacts::resolve(tx, s, &mut w.document)? {
+    if let Some(refusal) = artifacts::resolve(tx, service, s, &mut w.document, files)? {
         return Ok(refusal);
     }
     for d in &mut w.decisions {
@@ -358,12 +369,15 @@ pub(crate) fn receipt(tx: &Transaction<'_>, s: &str, op: &str) -> Result<Option<
         .transpose()
 }
 impl Joined {
+    /// Fails with [`Wanted`] and without any change while `files` lacks a
+    /// file that the document names.
     pub(crate) fn write_widget(
         &self,
         s: &str,
         op: &str,
         action: &str,
         args: &Value,
+        files: &Files,
         allowed: impl Fn(&Transaction<'_>) -> Result<bool>,
     ) -> Result<Value> {
         ensure!(!self.db.needs_review(), "review");
@@ -383,8 +397,8 @@ impl Joined {
             }
             ensure!(!(self.full)(), "full");
             let reply = match action {
-                "widgets.publish" => publish(tx, s, args, op, (self.now)())?,
-                "widgets.update" => update(tx, s, args, op, (self.now)())?,
+                "widgets.publish" => publish(tx, self, files, s, args, op, (self.now)())?,
+                "widgets.update" => update(tx, self, files, s, args, op, (self.now)())?,
                 _ => bail!("unknown"),
             };
             tx.execute(

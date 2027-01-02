@@ -83,7 +83,7 @@ pub struct Sources {
     layout_accounts: Vec<String>,
     pub drafts: bool,
     about: bool,
-    code: bool,
+    pub code: bool,
     pub projects: Vec<Value>,
     service: Value,
     everyday: crate::host::everyday::Everyday,

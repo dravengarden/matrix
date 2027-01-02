@@ -1228,8 +1228,16 @@ async fn a_deep_event_beside_a_picture_an_inline_answer_and_a_link() -> Result<(
         json!({"document":{"schema":"cowboy.widget/1","title":"t","root":
             {"type":"image","alt":"a","src":{"kind":"event","seq":seq}}}})
     };
-    let publish =
-        |op, seq| s.write_widget("n-0", op, "widgets.publish", &picture(seq), |_| Ok(true));
+    let publish = |op, seq| {
+        s.write_widget(
+            "n-0",
+            op,
+            "widgets.publish",
+            &picture(seq),
+            &Default::default(),
+            |_| Ok(true),
+        )
+    };
     assert_eq!(publish("one", 1)?["state"], "ok");
     assert_eq!(publish("two", 3)?["error"]["code"], "invalid_widget");
     let source = serde_json::from_value(json!({"session":"n-0","before":4,"available":true}))?;
@@ -1246,7 +1254,14 @@ async fn a_widget_is_sent_at_its_first_and_latest_position() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let document = |n: u64| json!({"schema":"cowboy.widget/1","title":format!("step {n}"),"root":{"type":"text","text":"x".repeat(4000)}});
     let write = |n: u64, action, args| -> Result<()> {
-        let done = s.write_widget("n-0", &format!("op{n}"), action, &args, |_| Ok(true))?;
+        let done = s.write_widget(
+            "n-0",
+            &format!("op{n}"),
+            action,
+            &args,
+            &Default::default(),
+            |_| Ok(true),
+        )?;
         assert_eq!(done["state"], "ok", "{done}");
         Ok(())
     };

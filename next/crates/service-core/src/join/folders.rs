@@ -418,6 +418,53 @@ impl Joined {
         Ok(())
     }
 
+    /// The Review folder that one folder gives its sessions. `expected` is the
+    /// override that the caller saw, and `change` the one to set, or none to
+    /// inherit again. Answers the present override when it is another one.
+    pub(crate) fn review_folder(
+        &self,
+        tx: &Transaction<'_>,
+        owner: &str,
+        operation: &str,
+        folder: &str,
+        expected: &Option<Option<String>>,
+        change: Option<Option<String>>,
+    ) -> Result<std::result::Result<(), Option<Option<String>>>> {
+        exists(tx, Some(&folder.to_owned()))?;
+        let now = folder_defaults::read(tx, folder)?
+            .unwrap_or_default()
+            .iter()
+            .find(|s| s.field == DefaultField::ReviewDirectory)
+            .map(|s| s.value.as_deref().map(str::to_owned));
+        if now != *expected {
+            return Ok(Err(now));
+        }
+        let (values, inherit) = match change {
+            Some(value) => (
+                vec![FolderSetting {
+                    field: DefaultField::ReviewDirectory,
+                    value,
+                }],
+                vec![],
+            ),
+            None => (vec![], vec![DefaultField::ReviewDirectory]),
+        };
+        let q = FolderAsk {
+            operation: operation.into(),
+            change: FolderChange::FolderDefaults(FolderDefaults {
+                tag: FolderDefaultsTag::Defaults,
+                id: folder.into(),
+                values,
+                inherit,
+            }),
+        };
+        let caller = Caller::Person {
+            subject: owner.into(),
+        };
+        self.arrange_in(tx, &caller, &q)?;
+        Ok(Ok(()))
+    }
+
     /// The receipt and the change are one write. The same operation with the
     /// same content changes nothing again and answers what is true now.
     pub(crate) fn arrange(&self, caller: &Caller, q: &FolderAsk) -> Result<Folders> {

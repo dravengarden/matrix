@@ -632,7 +632,7 @@ pub(super) fn person(identity: Option<Extension<Caller>>) -> bool {
 }
 
 impl Joined {
-    pub(super) fn changed(&self, session: &str) {
+    pub(crate) fn changed(&self, session: &str) {
         self.notices.send(session.to_owned());
     }
 

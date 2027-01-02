@@ -67,7 +67,7 @@ export interface Cowboy {
     list(q?:{before?:string;limit?:number}):Promise<{calls:CallSummary[];next_before:string|null}>; // newest first; default20/max100
     capabilities():Promise<CallCapabilities>;
     inspect(call_id: string):Promise<CallView>;
-    wait(call_id: string, timeout_ms?: number):Promise<CallView>;
+    wait(call_id: string, timeout_ms?: number):Promise<CallView>; // as a direct action about 7 s, then the running view; the full wait only in a read program
     result(call_id: string, q?: TextWindow & {compact?:boolean}):Promise<CallView>; // chars<=12000 (fit 16KiB), compact defaults true
     observe(request_id: string):Promise<CallView>;
   };

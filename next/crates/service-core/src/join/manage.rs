@@ -81,6 +81,7 @@ pub(crate) struct Offers {
     pub agent_create: bool,
 }
 
+#[derive(Clone, Debug)]
 pub struct Place {
     pub machine: String,
     pub root: String,
