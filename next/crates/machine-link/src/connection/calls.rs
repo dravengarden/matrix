@@ -43,6 +43,9 @@ impl Running {
 
 /// As many programs as that admission lets run and wait.
 const PROGRAMS: usize = 12;
+/// As many copies for managed children at once, apart from the pictures.
+const READS: usize = 16;
+const READ: &str = "img-read-";
 /// Image preparations the Machine has not answered. It works on requests side
 /// by side, so a removal sent meanwhile could find nothing and leave behind
 /// what the preparation creates. A lost line keeps them, as the Machine goes on.
@@ -520,6 +523,8 @@ impl<L: Ledger + 'static> Link<L> {
                 return Err(Error::Busy);
             }
             let parent = match &action {
+                // It names no session, and changes nothing.
+                ex::Action::PreflightManagedRound { .. } => &caller.launch.session_id,
                 ex::Action::PrepareManagedRound { round } => &round.parent_session_id,
                 ex::Action::DeliverManagedArtifact { delivery } => &delivery.parent_session_id,
                 _ => return Err(Error::Protocol),
@@ -528,7 +533,8 @@ impl<L: Ledger + 'static> Link<L> {
                 return Err(Error::Untrusted);
             }
             i.calls.images.retain(|_, s| !s.is_closed());
-            if i.calls.images.len() >= 4 {
+            let pictures = i.calls.images.keys().filter(|id| !id.starts_with(READ));
+            if pictures.count() >= 4 {
                 return Err(Error::Busy);
             }
             let prepared = match &action {
@@ -562,7 +568,64 @@ impl<L: Ledger + 'static> Link<L> {
 }
 
 impl<L: Ledger> Link<L> {
-    /// Only for a retired image round whose worker has already been forgotten.
+    /// The copy for an accepted call, which does not need its caller any more.
+    /// The Machine gives a repeated call the same receipt, so a lost line only
+    /// means to ask again. The receiver ends with the line.
+    pub fn read_round(
+        &self,
+        conn: Connection,
+        service: &str,
+        round: ex::ImageRound,
+    ) -> Result<tokio::sync::oneshot::Receiver<ex::Response>, Error> {
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).map_err(|_| Error::Closed)?;
+        let id = format!("{READ}{:032x}", u128::from_be_bytes(random));
+        let (send, recv) = tokio::sync::oneshot::channel();
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            let child = round.child_session_id.clone();
+            if round.profile != ex::ImageProfile::ReadOnlyV1
+                || i.ledger.view(&child)?.is_some_and(|v| !v.exited)
+            {
+                return Err(Error::Conflict);
+            }
+            i.calls.images.retain(|_, s| !s.is_closed());
+            if i.calls
+                .images
+                .keys()
+                .filter(|id| id.starts_with(READ))
+                .count()
+                >= READS
+            {
+                return Err(Error::Busy);
+            }
+            let packet = ex::Frame::Command {
+                command: ex::Control::Execution {
+                    request_id: id.clone(),
+                    request: Box::new(ex::Request {
+                        service_id: service.into(),
+                        machine_id: i.machine.clone(),
+                        action: ex::Action::PrepareManagedRound {
+                            round: Box::new(round),
+                        },
+                    }),
+                },
+            };
+            let packet = packet.encode().map_err(|_| Error::Protocol)?;
+            i.calls.preparing.begin(&id, &child);
+            i.write(&packet)?;
+            i.calls.images.insert(id, send);
+            Ok(())
+        })?;
+        Ok(recv)
+    }
+
+    /// Only for a managed child without a worker that never starts again.
     /// Busy while its preparation is unanswered; the caller asks again.
     pub fn close_image(
         &self,
@@ -582,7 +645,7 @@ impl<L: Ledger> Link<L> {
                 || !child.strip_prefix("n-c-").is_some_and(|hash| {
                     hash.len() == 64 && hash.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
                 })
-                || i.ledger.view(child)?.is_some()
+                || i.ledger.view(child)?.is_some_and(|v| !v.exited)
             {
                 return Err(Error::Conflict);
             }

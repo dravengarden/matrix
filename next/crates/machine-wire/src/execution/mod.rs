@@ -26,6 +26,10 @@ pub enum Action {
     PrepareManagedRound {
         round: Box<ImageRound>,
     },
+    /// Whether what a call names can be copied, before it is accepted.
+    PreflightManagedRound {
+        preflight: Box<RoundPreflight>,
+    },
     DeliverManagedArtifact {
         delivery: Box<ImageDelivery>,
     },
@@ -87,6 +91,7 @@ pub struct WorktreeCandidate {
 pub enum Response {
     ManagedRound { prepared: PreparedImage },
     ManagedRoundRefused { code: String },
+    ManagedRoundPreflight { refused: Option<String> },
     ManagedArtifact { path: String },
     Worktrees { candidates: Vec<WorktreeCandidate> },
     CleanupAccepted,
@@ -217,8 +222,9 @@ impl Frame {
     }
 }
 
-/// Only the native image profile. No repository, input or output contract
-/// can be supplied by the caller for a new generation.
+/// One round of a managed child. The Machine makes what the child reads from
+/// `source_cwd`, or only from the documents. A picture has neither a schema
+/// nor documents.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImageRound {
@@ -229,6 +235,26 @@ pub struct ImageRound {
     pub source_cwd: String,
     pub profile: ImageProfile,
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub documents: Vec<RoundDocument>,
+}
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoundPreflight {
+    pub cwd: String,
+    pub root: Option<String>,
+    pub base: Option<String>,
+    pub files: Vec<String>,
+    pub review: bool,
+}
+/// Written as `history/<name>` in the folder of the child.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoundDocument {
+    pub name: String,
+    pub text: String,
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

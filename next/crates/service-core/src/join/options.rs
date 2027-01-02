@@ -247,8 +247,9 @@ impl Joined {
             }
             if name == modes::OPTION {
                 ensure!(
-                    q.value == "read-only" || !calls::image_child(tx, s)?,
-                    "not accepted: picture sessions are read-only"
+                    q.value == "read-only"
+                        || !calls::image_child(tx, s)? && !calls::rounds::reads(tx, s)?,
+                    "not accepted: this session is read-only"
                 );
                 modes::check(tx, s, &reg.provider, &q.value)?;
             }
@@ -558,7 +559,7 @@ fn image_matches(tx: &Transaction<'_>, v: &View) -> Result<Option<bool>> {
         launch.provider == "codex"
             && !launch.system
             && pin.account == v.binding.account
-            && pin.generation == launch.provider_generation_digest
+            && pin.runs(&launch.provider_generation_digest)
             && pin.binding == *image
             && image.accepts(s, &image.machine_id, &launch.cwd)
     });

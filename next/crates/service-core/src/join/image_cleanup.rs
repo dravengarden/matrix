@@ -31,6 +31,20 @@ pub(super) fn remember(
     Ok(())
 }
 
+/// For a child whose session exists: the Machine of its caller makes its files.
+pub(super) fn place(tx: &Transaction<'_>, parent: &str, child: &str) -> Result<()> {
+    install(tx)?;
+    ensure!(
+        tx.execute(
+            "INSERT INTO service_image_cleanup
+             SELECT ?1,machine,?2,0 FROM service_projects WHERE session=?2",
+            (child, parent),
+        )? == 1,
+        "no place for the files of the child"
+    );
+    Ok(())
+}
+
 pub(super) fn retire(tx: &Transaction<'_>, s: &str) -> Result<()> {
     // A round admitted before this cleanup reader can still have its pin.
     if tx.table_exists(None, "agent_image_rounds")? {
@@ -68,10 +82,12 @@ pub(super) fn retire(tx: &Transaction<'_>, s: &str) -> Result<()> {
 
 // A purge on the reader release leaves the original parent ID behind.
 // Trash keeps its session row. Check both placement guards again at acknowledgement.
-const READY: &str = "(c.retired=1 OR NOT EXISTS(
+// A child that read its last stays, with its files gone.
+const READY: &str = "((c.retired=1 OR NOT EXISTS(
     SELECT 1 FROM service_sessions WHERE session=c.parent))
     AND NOT EXISTS(SELECT 1 FROM service_sessions WHERE session=c.child)
-    AND NOT EXISTS(SELECT 1 FROM service_deletions WHERE session=c.child AND cleaned=0)";
+    AND NOT EXISTS(SELECT 1 FROM service_deletions WHERE session=c.child AND cleaned=0)
+    OR EXISTS(SELECT 1 FROM agent_read_ends WHERE child=c.child AND removed=0))";
 
 impl Joined {
     pub(crate) fn image_debts(&self) -> Result<Vec<(String, String)>> {
@@ -94,6 +110,10 @@ impl Joined {
                     "DELETE FROM service_image_cleanup AS c WHERE child=? AND machine=? AND {READY}"
                 ),
                 (child, machine),
+            )?;
+            tx.execute(
+                "UPDATE agent_read_ends SET removed=1 WHERE child=?",
+                [child],
             )?;
             Ok(())
         })

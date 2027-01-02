@@ -137,7 +137,7 @@ mod tests {
             ("service_invalid_events", "issue") => "1",
             ("push_queue", "body") => "CAST('{\"session\":\"a\"}' AS BLOB)",
             ("link_private", "raw") => "'{\"frame\":{\"session_id\":\"a\"}}'",
-            ("hidden_calls" | "agent_image_rounds", "call") => "'call'",
+            ("hidden_calls" | "agent_image_rounds" | "agent_read_rounds", "call") => "'call'",
             ("agent_call_wait", "attempt")
             | ("link_targets", "id")
             | ("service_reasked", "answer")

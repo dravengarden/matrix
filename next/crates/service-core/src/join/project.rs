@@ -17,6 +17,10 @@ pub(crate) enum Checkout {
     Prepare(String, String, String),
     Ready(String),
     Failed(String),
+    /// The Machine must copy the files of the caller for this call.
+    Round(String),
+    /// This call gets its result from that one, so no worker starts.
+    Reused(String),
 }
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
@@ -150,6 +154,15 @@ impl Joined {
         self.db.read_with(|tx| Self::checkout_in(tx, s))
     }
     pub(super) fn checkout_in(tx: &Transaction<'_>, s: &str) -> Result<Checkout> {
+        use super::calls::rounds::{self, Stage};
+        if let Some(stage) = rounds::stage(tx, s)? {
+            return Ok(match stage {
+                Stage::Wanted(call) => Checkout::Round(call),
+                Stage::Reused(from) => Checkout::Reused(from),
+                Stage::Ready(cwd) => Checkout::Ready(cwd),
+                Stage::Failed(why) => Checkout::Failed(why),
+            });
+        }
         if let Some(pin) = super::calls::images::pin(tx, s)? {
             return Ok(Checkout::Ready(pin.binding.cwd));
         }
@@ -185,6 +198,9 @@ impl Joined {
         }
         Ok(match self.checkout(s)? {
             Checkout::Failed(reason) => Some(reason),
+            Checkout::Round(_) if starting => {
+                Some("Copying the files of the calling session on the Machine.".into())
+            }
             Checkout::Prepare(..) if starting => {
                 Some("Preparing the session Git worktree on the Machine.".into())
             }

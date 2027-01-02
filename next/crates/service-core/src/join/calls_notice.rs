@@ -27,7 +27,14 @@ fn mark(tx: &Transaction<'_>, id: &str, parent: &str, from: &str, to: &str) -> R
 
 fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
     let cause = calls::unstarted(tx, id)?.filter(|_| state == "stopped");
-    let state = if cause.is_some() { "failed" } else { state };
+    // The result of an earlier call is as good as its own.
+    let reused = cause.is_some() && calls::rounds::reused_whole(tx, id)?;
+    let cause = cause.filter(|_| !reused);
+    let state = match cause {
+        Some(_) => "failed",
+        None if reused => "finished",
+        None => state,
+    };
     let result = match (state, cause) {
         (_, Some(why)) => format!(
             "failed, error {}: {} and its prompt was not sent",
@@ -809,11 +816,15 @@ impl Joined {
     }
 
     /// The Machine refused to copy the caller's tree for this managed child.
-    fn copy_failed(&self, child: &str) -> Result<bool> {
+    fn copy_failed(&self, call: &str, child: &str) -> Result<Option<&'static calls::Unstarted>> {
         self.db.read_with(|tx| {
+            if let Some((cause, _)) = calls::rounds::refusal(tx, call)? {
+                return Ok(Some(cause));
+            }
             Ok(
-                matches!(Self::checkout_in(tx, child)?, project::Checkout::Failed(_))
-                    && calls::managed::copied_tree(tx, child)?.is_some(),
+                (matches!(Self::checkout_in(tx, child)?, project::Checkout::Failed(_))
+                    && calls::managed::copied_tree(tx, child)?.is_some())
+                .then_some(&calls::NO_COPY),
             )
         })
     }
@@ -849,8 +860,13 @@ impl Joined {
         };
         let cause = if signed_out {
             &calls::SIGNED_OUT
-        } else if self.copy_failed(child)? {
-            &calls::NO_COPY
+        } else if let Some(cause) = self.copy_failed(call, child)? {
+            cause
+        } else if let project::Checkout::Reused(from) = self.checkout(child)? {
+            if self.source_open(&from)? {
+                return Ok(None);
+            }
+            &calls::REUSED
         } else {
             let free = matches!(
                 gate,

@@ -70,6 +70,8 @@ const BY_CALL: &str = "call IN (SELECT call FROM agent_calls WHERE caller=?1 OR 
 pub(super) const TABLES: &[(&str, Rule)] = &[
     ("hidden_calls", Where(BY_CALL, OF_CALL)),
     ("agent_image_rounds", Where(BY_CALL, OF_CALL)),
+    ("agent_read_rounds", Where(BY_CALL, OF_CALL)),
+    ("agent_read_ends", Own(&["child"])),
     (
         "selection_reviews",
         Where(
@@ -1251,6 +1253,14 @@ impl Joined {
             {
                 (Some(machine), None)
             }
+            // The Machine has removed the files already.
+            Some((machine, _))
+                if tx
+                    .prepare("SELECT 1 FROM agent_read_ends WHERE child=? AND removed=1")?
+                    .exists([s])? =>
+            {
+                (Some(machine), None)
+            }
             Some((machine, tree)) => (Some(machine), Some(tree)),
             None if tables.iter().any(|t| t.name == "service_routes") => (
                 tx.query_row(
@@ -1628,7 +1638,15 @@ impl Joined {
                             WHERE w.name=d.tree OR (p.machine=d.machine AND (p.cwd=c.checkout OR w.candidate=c.checkout))),
                         c.project,c.checkout,c.proof FROM service_deletions d
                         LEFT JOIN service_checkout_cleanup c ON c.session=d.session AND (c.machine=d.machine OR c.machine IS NULL)
-                     WHERE d.cleaned=0 AND d.machine IS NOT NULL ORDER BY d.session"
+                     WHERE d.cleaned=0 AND d.machine IS NOT NULL
+                 UNION ALL
+                 -- The copied worktree of a managed call that reads no more.
+                 SELECT e.child,c.machine,w.name,NULL,
+                        EXISTS(SELECT 1 FROM service_worktrees o WHERE o.name=w.name AND o.session<>e.child),
+                        c.project,c.checkout,c.proof FROM agent_read_ends e
+                        JOIN service_checkout_cleanup c ON c.session=e.child
+                        JOIN service_worktrees w ON w.session=e.child
+                     WHERE e.removed=0 AND c.machine IS NOT NULL ORDER BY 1"
             } else {
                 "SELECT session,machine,tree,NULL,archive>0,NULL,NULL,NULL FROM service_deletions
                  WHERE cleaned=0 AND machine IS NOT NULL ORDER BY session"
@@ -1661,6 +1679,10 @@ impl Joined {
             }
             tx.execute(
                 "UPDATE service_deletions SET cleaned=1 WHERE session=?",
+                [session],
+            )?;
+            tx.execute(
+                "UPDATE agent_read_ends SET removed=1 WHERE child=?",
                 [session],
             )?;
             settle(tx)

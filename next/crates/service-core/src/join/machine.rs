@@ -276,9 +276,10 @@ impl<R: MachineRoute> MachineJournal<R> {
                 | Action::Aside { .. }
         ) {
             let launch = &v.binding.launch;
+            use machine_wire::execution::{ImageProfile, LaunchBinding};
             if matches!(
                 launch.execution_binding.as_deref(),
-                Some(machine_wire::execution::LaunchBinding::Image(_))
+                Some(LaunchBinding::Image(child)) if child.profile == ImageProfile::ImageV1
             ) && !(self
                 .service
                 .offers

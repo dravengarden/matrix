@@ -1,6 +1,7 @@
 //! Migrated from agent_api/actions and managed_calls at 444e09200a.
 //! Keep parsing separate from account selection and admission.
-use crate::join::calls::managed::Start;
+use crate::host::mcp::sessions::recorded::{self, Scope};
+use crate::join::calls::{managed::Start, rounds::Context};
 use serde::Deserialize;
 use serde_json::{Value, json};
 #[derive(Deserialize)]
@@ -27,7 +28,7 @@ struct CallInput {
     /// A context ask: `[{session_id, after?, before?}]` whose recorded
     /// history the child reads instead of a worktree.
     #[serde(default)]
-    sessions: Vec<Value>,
+    sessions: Vec<Scope>,
     #[serde(default)]
     preset: Option<String>,
     #[serde(default)]
@@ -150,6 +151,7 @@ fn display_label(text: &str) -> String {
     format!("{}…", line[..end].trim_end())
 }
 
+const CONTEXT_FAULT: &str = "image calls take up to 4 files, and image.edit needs files or child_session_id; a base-bound review needs root; sessions takes up to 8 distinct {session_id, after?, before?} with after < before";
 const TASK_NEEDS_BASE: &str = "task binds reuse to a commit and needs base (full SHA from `git rev-parse <ref>`); omit both for an unbound review such as a design document";
 
 /// The request contract reports these context faults as one; name each.
@@ -508,7 +510,7 @@ impl RoutingMetadata {
         labels
     }
 }
-pub(in crate::host::mcp) fn output_schema() -> Value {
+pub(crate) fn output_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -673,12 +675,20 @@ pub fn parse(action: &str, args: Value, operation: &str) -> Result<Start, CallRe
     }
     // Only a selection fork has a captured worktree. Never silently review
     // another checkout, authorize a preset or reveal a different session.
-    if input.ask || !input.sessions.is_empty() || input.root.is_some() || !input.files.is_empty() {
+    if input.ask {
         return Err(CallRefusal {
             code: "unavailable",
             message: "Requested call context unavailable".into(),
         });
     }
+    if !recorded::valid(&input.sessions) {
+        return Err(refuse(CONTEXT_FAULT));
+    }
+    let instruction = if input.sessions.is_empty() {
+        instruction
+    } else {
+        recorded::prompt(&input.sessions, &instruction)
+    };
     let risk = match input.risk.as_deref() {
         Some("high" | "critical") => Some("high".into()),
         Some(_) => Some("routine".into()),
@@ -697,6 +707,14 @@ pub fn parse(action: &str, args: Value, operation: &str) -> Result<Start, CallRe
         purpose,
         instruction,
         child: input.child_session_id,
+        context: Context {
+            files: input.files,
+            root: input.root,
+            task: input.task,
+            base: input.base,
+            fresh: input.fresh,
+            sessions: input.sessions,
+        },
         notify: input.notify,
         title,
         risk,

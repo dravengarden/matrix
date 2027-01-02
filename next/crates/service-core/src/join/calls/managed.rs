@@ -1,6 +1,7 @@
 //! Agent API calls use the same account checks, child and receipt transaction
 //! as the installed gateway. The wire request cannot supply a parent.
 use super::{super::agent_use, *};
+use crate::host::mcp::sessions::recorded::Recorded;
 
 #[derive(Debug)]
 pub struct Start {
@@ -9,6 +10,7 @@ pub struct Start {
     pub purpose: String,
     pub instruction: String,
     pub child: Option<String>,
+    pub context: rounds::Context,
     pub title: String,
     pub preset: Option<String>,
     pub risk: Option<String>,
@@ -17,28 +19,52 @@ pub struct Start {
 }
 
 /// The caller's work cannot be given to the child, so nothing starts.
-#[derive(Debug)]
-pub struct NoSource(pub &'static str);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoSource(pub &'static str, pub &'static str);
 impl std::fmt::Display for NoSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0)
+        f.write_str(self.1)
     }
 }
 impl std::error::Error for NoSource {}
 
-const NO_TREE: &str =
-    "a review needs a caller with its own Git worktree that is ready; nothing was started";
-const ELSEWHERE: &str = "no account of this provider on the Machine of your worktree can take the call, so the child could not read your change; nothing was started. Choose another provider";
-const STALE: &str = "a review child keeps the copy of your worktree from its start and cannot see later changes; nothing was started. Use a fresh review.start and put the earlier findings in focus";
+const UNAVAILABLE: &str = "source_unavailable";
+const NO_TREE: NoSource = NoSource(
+    UNAVAILABLE,
+    "a review needs a caller with its own Git worktree that is ready; nothing was started",
+);
+const ELSEWHERE: NoSource = NoSource(
+    UNAVAILABLE,
+    "no account of this provider on the Machine of your worktree can take the call, so the child could not read your change; nothing was started. Choose another provider",
+);
+const STALE: NoSource = NoSource(
+    UNAVAILABLE,
+    "a review child of this provider keeps the copy of your worktree from its start and cannot see later changes; nothing was started. Use a fresh review.start and put the earlier findings in focus",
+);
+// Its Machine copies a whole worktree at the start, and only the one of the caller.
+const CODEX_ONLY: NoSource = NoSource(
+    UNAVAILABLE,
+    "only provider codex can read files, sessions or another root; this provider gets a copy of your own worktree. Nothing was started",
+);
+pub(super) const CLOSED: NoSource = NoSource(
+    "conversation_unavailable",
+    "the files of this child were removed, or it never had any; nothing was started. Start a fresh call",
+);
+pub(super) const BUSY: NoSource = NoSource(
+    "child_busy",
+    "the child is still ending its last round; nothing was started. Repeat this call with the same operation",
+);
 const KEPT: &str = "\n\nYour worktree is still the copy from the start of this conversation. Later changes of the caller are not in it.";
 
 /// What the child of a managed call reads. Only this value gives out the
 /// instruction, so its words and the worktree belong together.
 #[derive(Clone)]
 pub(super) enum Reads {
+    /// The Machine copies the files of the caller for this one call.
+    Round(rounds::Input),
     /// A worktree of its own that begins with the commits and the uncommitted
     /// files of this tree of the caller. The Machine never writes the source.
-    Copy(String),
+    Copy(Tree, rounds::Input),
     /// The worktree from the start of the conversation.
     Kept,
     /// The files which the Machine already copied for a picture.
@@ -46,22 +72,72 @@ pub(super) enum Reads {
     /// The fixed directory of an account without projects.
     Folder,
 }
+/// The worktree of a caller, ready on its Machine.
+#[derive(Clone, PartialEq)]
+pub(super) struct Tree {
+    name: String,
+    cwd: String,
+}
 impl Reads {
     pub(super) fn of(root: &Joined, parent: &str, start: &Start) -> Result<Self> {
         let review = start.purpose != "analysis";
         if start.image.is_some() {
             return Ok(Self::Picture);
         }
+        let (tree, round) = root.db.read_with(|tx| {
+            let round = match &start.child {
+                Some(child) => rounds::reads(tx, child)?,
+                None => false,
+            };
+            Ok((ready_tree(tx, parent)?, round))
+        })?;
+        let reg = root.registration(parent)?;
+        let input = |tree: &Tree| {
+            let mut context = start.context.clone();
+            if let Principal::Person(owner) = &reg.owner {
+                Recorded::new(root, owner).pin(&mut context.sessions);
+            }
+            rounds::Input {
+                source: context.root.clone().unwrap_or_else(|| tree.cwd.clone()),
+                context,
+            }
+        };
+        if round {
+            return Ok(Self::Round(input(&tree.context(NO_TREE)?)));
+        }
         if start.child.is_some() {
-            ensure!(!review, NoSource(STALE));
+            ensure!(!review, STALE);
+            ensure!(start.context == rounds::Context::default(), CODEX_ONLY);
             return Ok(Self::Kept);
         }
-        if root.registration(parent)?.project().is_none() {
-            ensure!(!review, NoSource(NO_TREE));
+        if reg.project().is_none() {
+            ensure!(
+                !review && start.context == rounds::Context::default(),
+                NO_TREE
+            );
             return Ok(Self::Folder);
         }
-        let tree = root.db.read_with(|tx| ready_tree(tx, parent))?;
-        Ok(Self::Copy(tree.context(NoSource(NO_TREE))?))
+        let tree = tree.context(NO_TREE)?;
+        let input = input(&tree);
+        Ok(Self::Copy(tree, input))
+    }
+    /// Whether only a round can give what the call names.
+    fn codex_only(&self) -> bool {
+        matches!(self, Self::Copy(tree, input)
+            if input.source != tree.cwd
+                || !input.context.files.is_empty()
+                || !input.context.sessions.is_empty())
+    }
+    /// Once the provider of a fresh call is known.
+    pub(super) fn settle(self, provider: &str) -> Result<Self> {
+        let codex_only = self.codex_only();
+        Ok(match self {
+            Self::Copy(_, input) if provider == "codex" => Self::Round(input),
+            other => {
+                ensure!(!codex_only, CODEX_ONLY);
+                other
+            }
+        })
     }
     fn instruction(&self, start: &Start) -> String {
         match self {
@@ -71,30 +147,58 @@ impl Reads {
     }
     /// An account on the caller's Machine must take a call that copies.
     pub(super) fn local(&self, found: bool) -> Result<()> {
-        ensure!(found || !matches!(self, Self::Copy(_)), NoSource(ELSEWHERE));
+        ensure!(
+            found || !matches!(self, Self::Copy(..) | Self::Round(_)),
+            ELSEWHERE
+        );
         Ok(())
     }
     /// In the write that accepts the call, after the child has its place.
     pub(super) fn check(&self, tx: &Transaction<'_>, caller: &str, child: &str) -> Result<()> {
-        if let Self::Copy(tree) = self {
-            same_repository(tx, caller, child).context(NoSource(ELSEWHERE))?;
+        if matches!(self, Self::Copy(..) | Self::Round(_)) {
+            same_repository(tx, caller, child).context(ELSEWHERE)?;
+            let now = ready_tree(tx, caller)?;
             ensure!(
-                ready_tree(tx, caller)?.as_ref() == Some(tree),
-                NoSource(NO_TREE)
+                match self {
+                    Self::Copy(tree, _) => now.as_ref() == Some(tree),
+                    _ => now.is_some(),
+                },
+                NO_TREE
             );
         }
         Ok(())
     }
+    /// After the row of the call, in the same write.
+    pub(super) fn save(
+        &self,
+        tx: &Transaction<'_>,
+        place: (&str, &str),
+        call: &str,
+        create: bool,
+    ) -> Result<()> {
+        match self {
+            Self::Round(input) => rounds::save(tx, input, false, place, call, create),
+            Self::Copy(_, input) if input.context.base.is_some() => {
+                rounds::save(tx, input, true, place, call, create)
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// One row by its key. The name of a ready tree never changes.
-fn ready_tree(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+fn ready_tree(tx: &Transaction<'_>, session: &str) -> Result<Option<Tree>> {
     Ok(tx
         .query_row(
-            "SELECT name FROM service_projects JOIN service_worktrees USING(session)
+            "SELECT name,cwd FROM service_projects JOIN service_worktrees USING(session)
              WHERE session=? AND cwd IS NOT NULL",
             [session],
-            |r| r.get(0),
+            |r| {
+                Ok(Tree {
+                    name: r.get(0)?,
+                    cwd: r.get(1)?,
+                })
+            },
         )
         .optional()?)
 }
@@ -111,7 +215,7 @@ pub(in crate::join) fn copied_tree(tx: &Transaction<'_>, child: &str) -> Result<
         )
         .optional()?;
     caller
-        .map(|caller| ready_tree(tx, &caller)?.context(NoSource(NO_TREE)))
+        .map(|caller| Ok(ready_tree(tx, &caller)?.context(NO_TREE)?.name))
         .transpose()
 }
 
@@ -124,9 +228,14 @@ impl Start {
         reads: &Reads,
     ) -> Result<CallStart> {
         let review = self.purpose != "analysis" && self.image.is_none();
-        let provider = if self.provider == "auto" && (!review || !root.review_routing) {
+        let provider = if self.provider == "auto"
+            && !reads.codex_only()
+            && (!review || !root.review_routing)
+        {
             root.preferred_target(parent)?
                 .unwrap_or_else(|| source.into())
+        } else if self.provider == "auto" && reads.codex_only() {
+            "codex".into()
         } else {
             self.provider.clone()
         };
@@ -174,6 +283,9 @@ pub async fn start(
         ask.purpose,
         digest((action, &args))?
     );
+    if let Some(child) = &ask.child {
+        settle(root, parent, child, &op).await?;
+    }
     let action = if ask.child.is_some() {
         "calls.continue"
     } else {
@@ -189,6 +301,33 @@ pub async fn start(
         Plan::Managed(Box::new(ask), digest),
     )
     .await
+}
+
+/// The caller waits eight seconds for an answer.
+const REST: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// The worker of a child ends before the next copy takes the place of its
+/// files. A child of another session or without such files is left alone.
+async fn settle(root: &Joined, parent: &str, child: &str, op: &str) -> Result<()> {
+    if receipt(root, parent, op)?.is_some()
+        || !root.db.read_with(|tx| {
+            Ok(rounds::reads(tx, child)?
+                && tx
+                    .prepare(
+                        "SELECT 1 FROM agent_calls WHERE caller=?1 AND child=?2
+                         AND NOT EXISTS(SELECT 1 FROM agent_calls WHERE child=?2 AND state='open')",
+                    )?
+                    .exists([parent, child])?)
+        })?
+    {
+        return Ok(());
+    }
+    let until = tokio::time::Instant::now() + REST;
+    while !rounds::rest(root, child)? {
+        ensure!(tokio::time::Instant::now() < until, BUSY);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    Ok(())
 }
 
 impl Row {
@@ -259,7 +398,11 @@ impl Row {
         }
         if let Some(code) = view.get("error") {
             value["error"] = json!({"code":code});
+            if let Some((_, detail)) = root.db.read_with(|tx| rounds::refusal(tx, &self.id))? {
+                value["error"]["detail"] = json!(detail);
+            }
         }
+        rounds::describe(root, self, &mut value)?;
         if images::is_image(self.managed_purpose()) {
             images::project(root, &self.id, &mut value)?;
         }
@@ -304,17 +447,21 @@ pub(super) fn answer(root: &Joined, row: &Row, offset: u64) -> Result<Value> {
     if images::is_image(row.managed_purpose()) {
         return Ok(value);
     }
-    if let Some(id) = row.attempt(root)?
-        && let Some(mut a) = root.final_answer(&row.child, &id, offset, reply::PAGE)?
+    // A reused result is the answer of the earlier call.
+    let source = root.reused_row(row)?;
+    let said = source.as_ref().unwrap_or(row);
+    if let Some(id) = said.attempt(root)?
+        && let Some(mut a) = root.final_answer(&said.child, &id, offset, reply::PAGE)?
     {
         if a.next != 0 {
             let more = root
-                .final_answer(&row.child, &id, a.next, MOST_CHARS - reply::PAGE)?
+                .final_answer(&said.child, &id, a.next, MOST_CHARS - reply::PAGE)?
                 .context("answer changed")?;
             ensure!(a.total == more.total, "answer changed");
             a.text.push_str(&more.text);
         }
         value["result"] = json!({"text":a.text});
+        rounds::annotate(root, row, source.as_ref(), &mut value["result"])?;
         value["total"] = json!(a.total);
     }
     Ok(value)
@@ -374,7 +521,15 @@ mod tests {
         assert_eq!(copied_tree(&tx, "c")?.as_deref(), Some("p"));
         // The older form pins its commits in its text.
         assert_eq!(copied_tree(&tx, "native")?, None);
-        let reads = Reads::Copy("p".into());
+        let tree = Tree {
+            name: "p".into(),
+            cwd: "/trees/p".into(),
+        };
+        let input = |context: rounds::Context| rounds::Input {
+            source: context.root.clone().unwrap_or("/trees/p".into()),
+            context,
+        };
+        let reads = Reads::Copy(tree.clone(), input(Default::default()));
         reads.check(&tx, "p", "c")?;
         let refused = |reads: &Reads| reads.check(&tx, "p", "c").unwrap_err().is::<NoSource>();
         tx.execute(
@@ -385,6 +540,16 @@ mod tests {
         tx.execute("UPDATE service_projects SET machine='one',cwd=NULL", [])?;
         assert!(refused(&reads));
         assert!(copied_tree(&tx, "c").is_err());
+        // Another root is never answered with the tree of the caller.
+        let other = Reads::Copy(
+            tree,
+            input(rounds::Context {
+                root: Some("/trees/q".into()),
+                ..Default::default()
+            }),
+        );
+        assert!(other.clone().settle("antigravity").is_err());
+        assert!(matches!(other.settle("codex")?, Reads::Round(i) if i.source == "/trees/q"));
         Ok(())
     }
     #[test]

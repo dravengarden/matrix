@@ -206,6 +206,8 @@ const QUIET: &[(&str, &[&str])] = &[
             "reader_receipts",
             "selection_reviews",
             "agent_image_rounds",
+            "agent_read_ends",
+            "agent_read_rounds",
             "service_image_cleanup",
             "service_agent_receipts",
             "service_answer_refusals",

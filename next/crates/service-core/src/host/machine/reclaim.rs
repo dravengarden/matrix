@@ -11,6 +11,9 @@ const ANSWER: Duration = Duration::from_secs(60);
 const SOON: Duration = Duration::from_secs(300);
 const LATER: Duration = Duration::from_secs(6 * 3600);
 const TOGETHER: usize = 4;
+/// When the children that read long ago are looked for, as in the old system.
+const FIRST_LOOK: Duration = Duration::from_secs(600);
+const EVERY: Duration = Duration::from_secs(3600);
 
 enum Step {
     /// The Machine was told, or asked for the checkout, under this ID.
@@ -32,6 +35,7 @@ pub(super) struct Reclaims {
     completed: std::collections::VecDeque<(String, String, Instant)>,
     steps: BTreeMap<String, Step>,
     reasons: BTreeMap<String, String>,
+    look: Option<Instant>,
 }
 
 fn random() -> Option<String> {
@@ -78,6 +82,17 @@ impl Machines {
     pub(in crate::host) fn reclaim(&self, service: &Joined) -> Result<()> {
         if self.db.needs_review() || *self.stop.borrow() {
             return Ok(());
+        }
+        let due = {
+            let mut work = self.reclaims.lock().unwrap();
+            let now = Instant::now();
+            *work.look.get_or_insert(now + FIRST_LOOK) <= now
+        };
+        if due {
+            // A full batch is followed by the next one at once.
+            let more = service.end_old_rounds(super::super::now())?;
+            let next = if more { Duration::ZERO } else { EVERY };
+            self.reclaims.lock().unwrap().look = Some(Instant::now() + next);
         }
         let left = service.remains()?;
         let images = service.image_debts()?;
