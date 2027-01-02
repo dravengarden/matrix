@@ -328,6 +328,7 @@ impl Session {
             .filter(|item| matches!(item.stage, Stage::Pending))
             .count() as u64;
         Summary {
+            shown: None,
             review_model: None,
             order: None,
             trash_root: None,

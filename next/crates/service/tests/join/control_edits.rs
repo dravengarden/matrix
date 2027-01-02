@@ -31,6 +31,7 @@ async fn rig(root: &Path) -> Result<Rig> {
             v[*flag] = json!(true);
         }
         v["agent_reach"] = json!(["fixture"]);
+        v["file_view"] = json!(["fixture"]);
     })
     .await
 }
@@ -385,6 +386,40 @@ async fn a_session_is_copied_and_goes_on_with_another_agent() -> Result<()> {
         .to_owned();
     r.until("it did not start", |r| r.texts(&to).len() == 1)
         .await?;
+    r.host.stop().await
+}
+
+/// The page reads the newest wish from the session and never an older one. A
+/// repeat of the same operation is no new wish.
+#[tasks::test]
+#[ignore = "staged service"]
+async fn a_file_is_shown_to_the_person_once() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path()).await?;
+    let show = |path: &str, line: Value| {
+        on(
+            "sessions.review_open",
+            TARGET,
+            json!({"path":path,"line":line}),
+        )
+    };
+    r.bad("up", show("../secret", json!(1))).await?;
+    r.bad("zero", show("src/a.rs", json!(0))).await?;
+    ensure!(r.hist(TARGET).await?["summary"]["shown"].is_null());
+    let first = r.good("a", show("src/a.rs", json!(4))).await?;
+    clock::sleep(Duration::from_secs(1)).await;
+    r.good(
+        "b",
+        on("sessions.review_open", TARGET, json!({"path":"b.md"})),
+    )
+    .await?;
+    let seen = r.hist(TARGET).await?["summary"]["shown"].clone();
+    assert_eq!(
+        (&seen["path"], &seen["line"]),
+        (&json!("b.md"), &Value::Null)
+    );
+    assert_eq!(r.apply("a", show("src/a.rs", json!(4))).await?, first);
+    assert_eq!(r.hist(TARGET).await?["summary"]["shown"], seen);
     r.host.stop().await
 }
 

@@ -29,3 +29,19 @@ test("review tabs are confirmed only for the listed checkout and replay once", (
     state.apply({ ...open, id: "m4", name: "setMode", args: { mode: "other" } }),
   ).toBeUndefined();
 });
+
+test("a file that an agent shows opens once, and an older wish never again", () => {
+  const state = new ReviewState();
+  const wish = { path: "src/a", line: 4, revision: 10 };
+  expect(state.seed("n-one", false, wish)).toMatchObject({
+    value: { mode: "files", active: "src/a", reveal: { line: 4, revision: 1 } },
+  });
+  expect(state.asked("n-one", wish)).toBeUndefined();
+  expect(state.asked("n-one", { path: "src/b", revision: 11 })).toMatchObject({
+    value: { active: "src/b", reveal_revision: 2, directory: null },
+  });
+  expect(state.asked("n-one", wish)).toBeUndefined();
+  expect(state.seed("n-one", false, { path: "src/b", revision: 11 })).toMatchObject({
+    value: { reveal_revision: 2 },
+  });
+});

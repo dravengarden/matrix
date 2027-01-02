@@ -1,4 +1,5 @@
 import { array, record } from "../crates/service/contract.generated.ts";
+import type { T_ShownFile } from "../crates/service/contract.generated.ts";
 import type { Json } from "./wire.ts";
 
 interface Tab {
@@ -154,7 +155,16 @@ function mutate(value: Value, name: unknown, args: Json): boolean {
 // authority. All reads still resolve the named session on the service.
 export class ReviewState {
   readonly #rows = new Map<string, { value: Value; version: number; seen: Set<string> }>();
-  seed(session: string, files: boolean): Json {
+  readonly #asked = new Map<string, number>();
+  /** What an agent asked to show, once. What was asked before the first look
+   * is open then, but takes nobody away from where they are. */
+  asked(session: string, file: T_ShownFile | undefined): Json | undefined {
+    if (file === undefined || file.revision <= (this.#asked.get(session) ?? 0)) return;
+    const patch = this.reveal(session, file.path, file.line);
+    if (patch !== undefined) this.#asked.set(session, file.revision);
+    return patch;
+  }
+  seed(session: string, files: boolean, file?: T_ShownFile): Json {
     const state = "mobile-review:" + session;
     const row = this.#rows.get(state) ?? {
       value: {
@@ -168,6 +178,7 @@ export class ReviewState {
       seen: new Set<string>(),
     };
     this.#rows.set(state, row);
+    this.asked(session, file);
     return {
       type: "sync_patch",
       state,

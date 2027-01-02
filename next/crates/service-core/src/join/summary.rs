@@ -234,6 +234,7 @@ impl Joined {
             if let Some(place) = Self::place_in(tx, &row.session, tree)? {
                 row.tree = Some(true);
                 row.folder = place.folder(&row.session);
+                row.shown = control::acts::shown(tx, &row.session)?;
             }
             row.changes = Self::place_in(tx, &row.session, changes)?.map(|_| true);
             if !reg.owner.automated() {
