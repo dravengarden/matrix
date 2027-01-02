@@ -258,8 +258,9 @@ pub trait Ledger: Send {
     ) -> Result<(), Error>;
     fn view(&self, session: &str) -> Result<Option<View>, Error>;
     fn receipt(&self, id: &str) -> Result<Option<Receipt>, Error>;
-    /// Ask again what the claim of this prompt asked, in one short read. None
-    /// when it may not leave any more, or when its attempt has an outcome.
+    /// Ask again what the claim of this prompt asked. None when it may not
+    /// leave any more, or when its attempt has an outcome. This runs at each
+    /// look before the first byte, so it may not read the history of a session.
     fn unsent(&self, request: &Request) -> Result<Option<View>, Error>;
     /// The unique latest claimed start in this binding, including a ready worker.
     fn start_for(&self, binding: &Session) -> Result<Option<Receipt>, Error>;
