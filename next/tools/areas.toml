@@ -247,6 +247,7 @@ review-worktree = 266
 continue-after-stop = 172
 accounts-resets = 142
 claim-bounded = 37
+erase-pieces = 1366
 
 # No test waits for real time: a test moves the clock. These are the old tests on
 # the real clock, and the places that read or wait past the one clock. The

@@ -195,6 +195,7 @@ impl Joined {
                  WHERE account=?1 AND due BETWEEN ?2 AND ?3 AND body IS NOT NULL
                    AND (?5 OR NOT overdue)
                    AND NOT EXISTS(SELECT 1 FROM service_trash WHERE session=draft_timers.session)
+                   AND EXISTS(SELECT 1 FROM service_sessions WHERE session=draft_timers.session)
                  ORDER BY due,draft_timers.rowid LIMIT 32",
             )?;
             let rows = stmt.query_map((&self.scope, first, now, started, catch_up), |r| {
