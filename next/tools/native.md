@@ -21,8 +21,8 @@ Every cargo command in next/ compiles with Cranelift and links with Wild, from
 
 A one-line edit of service-core spends 0.2 s of 5 s on code generation. The
 rest is expansion (1 s), loading and saving the incremental state, and linking
-(0.5 s). Only a smaller crate makes it faster. Cranelift saves CPU time when
-much is compiled.
+(0.5 s). In an empty target service-core takes 20 s, because one thread
+translates all of it. Only a smaller crate makes either faster.
 
 Tests of the service are chosen by area. areas.toml says which files belong to
 an area and which tests start the whole service for it.
