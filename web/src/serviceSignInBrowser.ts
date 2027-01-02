@@ -1,27 +1,16 @@
-/** Where a Service (`default` account) sign-in may show its verification
- * link. A retired legacy card's sign-in (docs/legacy-card-retirement.md)
- * never opens on this device (owner decision 2026-11-17): every request of
- * the Provider page and every fingerprint it can read must come from the
- * Machine that holds the credential. A Controller from before the retirement
- * (Web deployed first, or a rollback) may still offer that sign-in and
- * advertise the card's Machine browser: the link then opens only there, and
- * without one it is not offered at all. Other Providers keep the device
- * page. */
+/** Resolve only the optional Machine route. An active challenge always
+ * offers the device action independently of the Machine inventory. */
 import { legacyCardBrowsers, retiredDefaultProvider, type SubscriptionSnapshot } from "./subscriptionAccounts";
 
 export type ServiceSignInBrowser =
-  /** The account inventory is not known yet (or could not be read): show
-   * nothing that opens the link anywhere. */
   | { kind: "unknown" }
   /** No Machine browser serves this Provider's card on this Service. */
   | { kind: "device" }
   | { kind: "machine"; owner: string; dataset: string; account: string }
-  /** A retired card's sign-in without its Machine browser: never opened. */
+  /** A retired card without an available Machine browser. */
   | { kind: "refused" };
 
-/** Every Provider of a retired card family, closed: an older Controller's
- * snapshot may carry neither `retired_default_providers` nor a family table,
- * and such a sign-in must still never open on this device. */
+// Older snapshots may omit the retirement and family tables.
 const RETIRED_CARD_PROVIDERS = ["claude-code", "codex", "grok", "claude-deepseek", "codex-deepseek", "deepseek-harness"];
 
 export function serviceSignInBrowser(

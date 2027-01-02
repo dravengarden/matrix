@@ -81,7 +81,7 @@ function ResetActions({ controls }: { controls: UsageQuotaAccountControls }) {
           disabled={reset.busy}
           onClick={reset.openDialog}
         >
-          Reset / schedule
+          {reset.scheduling ? "Reset / schedule" : "Use reset"}
         </Action>
       ) : null}
       {manageUrl && (

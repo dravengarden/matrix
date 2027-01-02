@@ -436,7 +436,7 @@ function SubscriptionLoginPendingStatus({
           </Alert>
         )}
       {loginAllowed && code && challenge && (
-        <CodexDeviceSignIn key={challenge.request_id} label={label} code={code}
+        <CodexDeviceSignIn key={challenge.request_id} label={label} code={code} url={link!} browser={scope} machine={view.pending?.machine} disabled={view.busy && !view.checking}
           until={challenge.expires_at_ms} zh={zh} />
       )}
       {loginAllowed && !code && link && challenge && (

@@ -298,7 +298,11 @@ impl Ledger for Store {
             .map(Row::receipt))
     }
     fn unsent(&self, req: &Request) -> Result<Option<View>, Error> {
-        let rows = &self.0.lock().unwrap().records;
+        let d = self.0.lock().unwrap();
+        if d.ended {
+            return Ok(None);
+        }
+        let rows = &d.records;
         let open = rows
             .attempts
             .get(&req.attempt.attempt_id)

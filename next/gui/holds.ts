@@ -4,7 +4,8 @@ type Mark = NonNullable<T_RecordPage["pause_mark"]>;
 // Only follow receipts from this browser. History from another device is
 // never a source of a replacement mark for a queued or repeated Resume.
 export type Hold = { mark: Mark; prior: string[]; stop: boolean };
-export type Observed = RequestInit & { observedHold?: string };
+/** `direct`: sent once at most, never kept to be sent again after a cut. */
+export type Observed = RequestInit & { observedHold?: string; direct?: true };
 export const validMark = (value: unknown): value is Mark =>
   typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
 

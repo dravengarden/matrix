@@ -271,7 +271,15 @@ async fn a_child_takes_the_place_of_the_longest_idle() -> Result<()> {
     r.finish(&child, "EndTurn").await?;
     r.until("the caller was not told", |r| r.notices() == 1)
         .await?;
-    ensure!(r.slept == ["n-b"] && r.launched() == ["n-b", "n-a", &child]);
+    // The child ends with its call, maybe before its caller is told.
+    ensure!(
+        r.slept[0] == "n-b"
+            && r.slept[1..].iter().all(|s| *s == child)
+            && r.launched() == ["n-b", "n-a", &child],
+        "{:?} {:?}",
+        r.slept,
+        r.launched()
+    );
     r.host.stop().await
 }
 
@@ -655,5 +663,116 @@ async fn agent_child_cannot_spend_a_persons_last_five_starts() -> Result<()> {
     })
     .await
     .context("missing hourly wait")?;
+    r.host.stop().await
+}
+
+/// The report of work that ended wakes its caller after a long rest in a
+/// fresh conversation, as in the previous Matrix.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_report_after_a_long_rest_begins_anew() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = ready(root.path(), |v| {
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(1);
+        v["cache_renewal"] = json!(true);
+    })
+    .await?;
+    let child = r.child("one", "child work").await?;
+    r.ev(
+        "n-a",
+        json!({"event":"context_usage","used":90_000,"size":200_000,"raw":{},"observed_at_ms":1}),
+    )
+    .await?;
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the child did not start", |r| !r.texts(&child).is_empty())
+        .await?;
+    r.host.child.kill().await?;
+    rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?.execute_batch(
+        "UPDATE service_frames SET changed=changed-9*3600000;
+         DELETE FROM service_cache_facts; DELETE FROM service_cache_turns;",
+    )?;
+    r.host = Process::start(&r.cfg).await?;
+    let alive = r.worker(&child)?;
+    r.ws = workers::inventory(&r.host, &r.line.0, &r.line.1, alive).await?;
+    r.finish(&child, "EndTurn").await?;
+    r.until("the caller was not told", |r| r.texts("n-a").len() == 2)
+        .await?;
+    let start = r.starts.last().context("no start")?;
+    ensure!(
+        start["session"]["session_id"] == "n-a" && start["session"]["agent_session_id"].is_null(),
+        "{start}"
+    );
+    let told = r.texts("n-a")[1];
+    ensure!(
+        told.contains("Context renewed") && told.contains("</system-reminder>\n\nCall "),
+        "{told}"
+    );
+    r.pump(1500).await?;
+    ensure!(r.texts("n-a").len() == 2 && r.launched() == ["n-a", &child, "n-a"]);
+    r.host.stop().await
+}
+
+/// What a person adds while the agent reads such a report is their last
+/// request. The report itself is not.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn the_digest_quotes_what_was_added_to_a_report() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = ready(root.path(), |v| {
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(1);
+        for flag in ["cache_renewal", "steer", "delivery_steer"] {
+            v[flag] = json!(true);
+        }
+    })
+    .await?;
+    let child = r.child("one", "child work").await?;
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the child did not start", |r| !r.texts(&child).is_empty())
+        .await?;
+    r.finish(&child, "EndTurn").await?;
+    r.until("the caller was not told", |r| r.texts("n-a").len() == 2)
+        .await?;
+    r.pump(500).await?;
+    let db = rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?;
+    let report: String = db.query_row(
+        "SELECT id FROM service_ops WHERE session='n-a' AND id GLOB 'command:notice:*' AND attempt IS NOT NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    let prompt = report.strip_prefix("command:").context("no command")?;
+    r.person(json!({"tag":"steer","operation":"add","session":"n-a","prompt":prompt,"text":"only the small one"}))
+        .await?;
+    r.until("no addition", |r| !r.other.is_empty()).await?;
+    let steer: Value =
+        serde_json::from_str(r.other[0].strip_prefix("steer ").context("no steer")?)?;
+    for event in [
+        json!({"event":"update","update":{"sessionUpdate":"cowboy_steering_result","cmid":steer["cmid"],"outcome":"injected"}}),
+        json!({"event":"context_usage","used":90_000,"size":200_000,"raw":{},"observed_at_ms":1}),
+    ] {
+        r.ev("n-a", event).await?;
+    }
+    r.finish("n-a", "EndTurn").await?;
+    r.idle("n-a").await?;
+    r.host.child.kill().await?;
+    db.execute_batch(
+        "UPDATE service_frames SET changed=changed-9*3600000;
+         DELETE FROM service_cache_facts; DELETE FROM service_cache_turns;",
+    )?;
+    r.host = Process::start(&r.cfg).await?;
+    let alive = r.worker("n-a")?;
+    r.ws = workers::inventory(&r.host, &r.line.0, &r.line.1, alive).await?;
+    let slept = r.slept.len();
+    r.until("the worker did not end", |r| r.slept.len() > slept)
+        .await?;
+    r.say("n-a", "next").await?;
+    r.until("the prompt did not go out", |r| r.texts("n-a").len() == 3)
+        .await?;
+    let sent = r.texts("n-a")[2];
+    ensure!(
+        sent.contains("<recent_request>\nonly the small one\n")
+            && sent.ends_with("\n\nnext")
+            && !sent.contains("_request>\nCall "),
+        "{sent}"
+    );
     r.host.stop().await
 }

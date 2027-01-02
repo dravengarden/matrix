@@ -73,8 +73,18 @@ pub(super) async fn configured_lab(
     trash: bool,
     folder_trash: bool,
 ) -> Result<Lab> {
+    lab_of("codex", idle, child, trash, folder_trash, |_| {}).await
+}
+pub(super) async fn lab_of(
+    provider: &str,
+    idle: u64,
+    child: bool,
+    trash: bool,
+    folder_trash: bool,
+    change: impl FnOnce(&mut Value),
+) -> Result<Lab> {
     let root = tempfile::tempdir()?;
-    let cfg = config(root.path(), Some(idle), 1)?;
+    let cfg = config_for(root.path(), provider, Some(idle), 1)?;
     if child || trash {
         let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
         if child {
@@ -100,6 +110,12 @@ pub(super) async fn configured_lab(
         settings["empty_trash"] = json!(trash);
         fs::write(&cfg, settings.to_string())?;
     }
+    let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    if provider == "antigravity" {
+        settings["floors"] = json!({"fixture":crate::floor::set(root.path())?});
+    }
+    change(&mut settings);
+    fs::write(&cfg, settings.to_string())?;
     let host = Process::start(&cfg).await?;
     let (key, enc) = enroll(&host, root.path()).await?;
     let mut ws = online(&host, &key, &enc).await?;
@@ -114,7 +130,9 @@ pub(super) async fn configured_lab(
             .await?;
         ensure!(status == 200, "child create {status} {body}");
     } else {
-        api(&host, &create("n-a")).await?;
+        let mut create = create("n-a");
+        create["provider"] = json!(provider);
+        api(&host, &create).await?;
     }
     let start = workers::next(&mut ws, "ensure_session").await?;
     let prompt = workers::ready(&mut ws, &start, "w").await?;

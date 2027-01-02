@@ -90,6 +90,7 @@ export function useAttentionAnswers(options: Options): AttentionAnswers {
           type: "permission",
           session_id: id,
           request_id: request.item.requestId,
+          ...(request.item.seq < 0 ? {} : { seq: request.item.seq }),
           option_id: optionId,
         });
       },

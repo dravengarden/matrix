@@ -5,6 +5,7 @@ import { applyUsageHostPlugins, type UsageSnapshot, usageLimits } from "./usageL
 import type { SubscriptionSnapshot } from "./subscriptionAccounts";
 import { displayPlan, orderUsageAccounts, registeredUsageAccounts, sessionAccountQuota, usageCardBrowserManageLink, usageCardManageUrl, usageCardResetSchedule, usageResetNotice, usageResetTarget, usageResetUnavailableMessage } from "./usageAccounts";
 import { loadProviderCatalog, resetProviderCatalog } from "./providerCatalogRegistry";
+import { resetMayBeScheduled } from "./UsageResetFlow";
 import { providerUiManifestFixture } from "./providerUiContract.fixture";
 
 const digest = `sha256:${"a".repeat(64)}`;
@@ -275,6 +276,14 @@ test("named resets appear only where the Service can spend them", () => {
   ]);
   // A portable Codex account spends its own credits on its own lane.
   assertEquals(usageResetTarget(cards.find((card) => card.id === "pika")!), { kind: "account", accountId: "pika" });
+  // A Service without a timer offers the reset only for now.
+  const [now] = registeredUsageAccounts(snapshot, accounts, [], [
+    { ...observation("pika", "codex", "openai", true), reset_scheduling: false as const },
+  ]).filter((card) => card.id === "pika");
+  const target = usageResetTarget(now!);
+  assertEquals(target, { kind: "account", accountId: "pika", nowOnly: true });
+  assertEquals(resetMayBeScheduled(target), false);
+  assertEquals(resetMayBeScheduled({ kind: "account", accountId: "pika" }), true);
   // DeepSeek declares no reset, whatever its report contains.
   assertEquals(usageResetTarget(cards.find((card) => card.id === "whale")!), undefined);
   // A Service that cannot spend the account's resets never shows the action.

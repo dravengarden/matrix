@@ -5,8 +5,12 @@ use super::*;
 mod apart;
 #[path = "control_create.rs"]
 mod created;
+#[path = "control_delegated.rs"]
+mod delegated;
 #[path = "control_more.rs"]
 mod more;
+#[path = "control_reset.rs"]
+mod reset;
 #[path = "control_sessions.rs"]
 mod sessions;
 

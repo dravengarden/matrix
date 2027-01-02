@@ -49,7 +49,7 @@ model Replace { tag: ReplaceTag; operation: Id; session: Id; prompt: Id; text: B
 alias ReorderTag = "reorder";
 model Reorder { tag: ReorderTag; operation: Id; session: Id; expected: StoppedQueue; prompts: StoppedQueue; }
 alias SendNowTag = "send_now";
-model SendNow { tag: SendNowTag; operation: Id; session: Id; prompt: Id; }
+model SendNow { tag: SendNowTag; operation: Id; session: Id; prompt: Id; wrap?: DeliveryTarget; }
 alias ClearTag = "clear";
 model Clear { tag: ClearTag; operation: Id; session: Id; expected: StoppedQueue; }
 alias PauseTag = "pause";
@@ -72,7 +72,7 @@ model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; 
 alias DraftRows = List<Draft, 32>;
 model DraftPage { tag: DraftsTag; session: Id; items: DraftRows; next?: PageCursor; }
 model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; turn_only?: CallFlag; }
-model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; answer?: AnswerInput; }
+model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; answer?: AnswerInput; position?: Count; }
 model Close { tag: CloseTag; session: Id; operation: Id; }
 model Closed { tag: ClosedTag; session: Id; operation: Id; }
 union CloseResult { Closed, Accepted, Problem }
@@ -300,6 +300,16 @@ enum HandoffAction { read, stage, send, resume }
 model Handoff { session: Id; action: HandoffAction; revision?: Count; operation?: Id; text?: PromptText; target?: ForkTarget; machine?: Id; sources?: LinkedSources; }
 model HandoffView { available: LinkedSources; revision: Count; applied: Count; target?: ForkTarget; machine?: Id; sources: LinkedSources; operation?: Id; destination?: Id; resumed: CallFlag; }
 model WorkRead { session: Id; }
+// What the sessions that this one started or asked are doing, and what they
+// ask the person. "children" are the rows that the page folds below it. An
+// input without a frame is too large to show here: open its session.
+alias AskedSessions = List<Id, 128>;
+model DelegatedAsk { session: Id; children: AskedSessions; }
+model DelegatedWatch { child: Id; prompt: Id; created: CallFlag; running: CallFlag; offline: CallFlag; started: Count; task?: Id; idle_told?: Count; }
+alias DelegatedWatches = List<DelegatedWatch, 256>;
+model DelegatedInput { child: Id; request: Id; position: Count; since: Count; frame?: FrameText; }
+alias DelegatedInputs = List<DelegatedInput, 64>;
+model Delegated { watches: DelegatedWatches; inputs: DelegatedInputs; }
 model SideExchange { question: AnswerInput; answer: PromptText; }
 alias SideHistory = List<SideExchange, 64>;
 model SideAsk { session: Id; operation: Id; worker: Detail; question: AnswerInput; history?: SideHistory; }
@@ -320,7 +330,7 @@ model CallResult { call: Id; offset?: Count; chars?: Count; }
 model CallCancel { call: Id; }
 alias CallDomain = "calls";
 model CallReceipt { domain: CallDomain; operation: Id; }
-model Call { call: Id; child: Id; purpose: CallPurpose; state: CallState; reason?: Detail; approval_waiting: CallFlag; created_ms?: Count; ended_ms?: Count; }
+model Call { call: Id; child: Id; purpose: CallPurpose; state: CallState; reason?: Detail; approval_waiting: CallFlag; created_ms?: Count; ended_ms?: Count; error?: Id; }
 model CallPage { calls: Calls; next?: Count; }
 alias Calls = List<Call, 64>;
 /** `earlier`: messages before the answer that are not part of it. */
@@ -337,7 +347,7 @@ model FileBlob { path: FileName; oid: UploadDigest; }
 model ReviewFinding { severity: Id; file: FileName; line_start: Count; line_end: Count; title: Detail; body: Body; }
 alias ReviewFindings = List<ReviewFinding, 64>;
 model ReviewCompletion { review_complete: CallFlag; verdict: Id; summary: Body; findings: ReviewFindings; }
-model CallView { preset?: Id; selection?: ReviewSelection; id: Id; purpose: CallPurpose; state: CallState; notice: CallNotice; notice_reason?: Detail; }
+model CallView { preset?: Id; selection?: ReviewSelection; id: Id; purpose: CallPurpose; state: CallState; notice: CallNotice; notice_reason?: Detail; error?: Id; }
 model CallOrigin { call: Id; child: Id; }
 alias SteerTag = "steer";
 model DeliveryTarget { worker_epoch: Detail; turn_id: Detail; }
@@ -444,7 +454,7 @@ model AutomationPlan { title: Detail; account: Id; machine: Id; project: Id; tex
 enum AutomationAction { list, show, stage, challenge, challenge_reject, challenge_resume, challenge_archive, approve, reject, archive, pause, resume, run, seen }
 model AutomationCommand { action: AutomationAction; id?: Id; operation?: Id; expected?: Count; plan?: AutomationPlan; run?: Id; token?: Id; before?: Count; }
 model AutomationInfo { proposal?: Count; id: Id; title: Detail; revision: Count; state: Id; due?: Count; }
-model AutomationRun { session: Id; title: Detail; revision: Count; created: Count; due?: Count; state: Id; seen?: Count; position: Count; }
+model AutomationRun { session: Id; title: Detail; revision: Count; created: Count; due?: Count; state: Id; seen?: Count; position: Count; error?: Id; }
 alias AutomationRows = List<AutomationInfo, 64>;
 alias AutomationRuns = List<AutomationRun, 32>;
 model AutomationResult { proposed_plan?: AutomationPlan; proposed_digest?: UploadDigest; rows: AutomationRows; runs: AutomationRuns; plan?: AutomationPlan; token?: Id; digest?: UploadDigest; fresh: CallFlag; }

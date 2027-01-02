@@ -64,6 +64,8 @@ export interface ManagedCallSummary {
   provider_version: string | null;
   cancel_requested: boolean;
   error: { code: string; detail?: string } | null;
+  /** Why a queued call does not run yet, and since when it waits. */
+  waiting?: { reason: string; since_ms: number };
   verdict?: string;
   finding_count?: number;
 }

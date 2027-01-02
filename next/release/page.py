@@ -288,12 +288,17 @@ def counts():
 
 def told():
     """The answer of /healthz, or None."""
-    out = subprocess.run(["curl", "-sS", "-m", "20", "--compressed", SITE + "/healthz"], capture_output=True).stdout
+    done = subprocess.run(["curl", "-sS", "-m", "20", "--compressed", "-w", "%{stderr}%{http_code}", SITE + "/healthz"], capture_output=True)
+    # The service itself says so on a kept connection: it is being stopped, or has no place left. The edge alone says 502.
+    told.turned_away = told.turned_away or not done.stdout and done.stderr == b"503"
     try:
-        answer = json.loads(out)
+        answer = json.loads(done.stdout)
     except ValueError:
         return None
     return answer if isinstance(answer, dict) and answer else None
+
+
+told.turned_away = False
 
 
 # Of the service that runs now, since this second of the host. Not to be able to read it is not the same as nothing in it.
@@ -378,7 +383,8 @@ def left_out(before):
 
 
 def healthy(page, before, *, rolling=False):
-    """What a person would notice. Returns the faults."""
+    """What a person would notice. Returns the faults. The switch and its own stop are over by now."""
+    told.turned_away = False
     curl = lambda path: subprocess.run(["curl", "-sS", "-m", "20", "--compressed", SITE + path], capture_output=True).stdout
     bad = [f"{path} is another file" for path, file in (("/", "index.html"), ("/sw.js", "sw.js")) if curl(path) != (page / file).read_bytes()]
     health = first_answer()
@@ -391,6 +397,8 @@ def healthy(page, before, *, rolling=False):
     bad.extend(lost(before, counts()))
     if subprocess.run(["node", HERE / "look.mts", SITE]).returncode:
         bad.append("the page does not open")
+    if told.turned_away:
+        bad.append(UNKNOWN + "the service turned /healthz away, so somebody else stopped it or it is full")
     return bad
 
 

@@ -1,6 +1,7 @@
 //! A service scope has one native placement. No implicit account or handover.
 #[path = "account.rs"]
 mod admin;
+mod agent_use;
 mod agents;
 mod dashboard;
 pub(super) use dashboard::quotas::Quotas;
@@ -565,6 +566,29 @@ pub(super) fn one_sign_in(cfg: &Config) -> Result<()> {
     Ok(())
 }
 
+/// Before the account with this scope may leave the configuration: its
+/// credential is gone here and on every Machine that had it. A service without
+/// the account has no sign-out for it and delivers no wipe.
+pub fn check_signed_out(cfg: &Config, scope: &str) -> Result<()> {
+    use account_vault::Remains;
+    use anyhow::Context as _;
+    let account = (cfg.accounts.get(scope))
+        .or(cfg.account.as_ref().filter(|_| cfg.scope == scope))
+        .filter(|a| a.one_sign_in.as_deref() == Some(scope))
+        .context("no account with one sign-in has this scope")?;
+    let vault = cfg.account_vault.as_ref().context("no account vault")?;
+    match account_vault::remains(vault, &account.provider_account_id, &account.provider)? {
+        Remains::Nothing => Ok(()),
+        Remains::SignedIn => anyhow::bail!(
+            "account {scope} is still signed in. Sign out in Settings first and wait for its Machines"
+        ),
+        Remains::Machines(waiting) => anyhow::bail!(
+            "account {scope} is signed out, but these Machines did not confirm yet that the credential is gone: {}",
+            waiting.join(", ")
+        ),
+    }
+}
+
 fn choices(
     pins: &super::extension::Catalog,
     cfg: &Config,
@@ -623,6 +647,9 @@ fn choices(
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if browsers && !cfg.machine_browsers.is_empty() {
+        list["machine_browser_index"] = json!(true);
+    }
     if browsers && super::browser::left_behind(cfg) {
         list["machine_browser_left"] = json!(true);
     }
@@ -670,6 +697,9 @@ fn choices(
     let routing = cfg.review_routing;
     let agent_profiles = cfg.agent_profiles && !db.needs_review();
     let agent_settings = agents::settings(cfg, routes);
+    if agent_use::enabled(cfg, &db) {
+        list["settings_agent_use"] = json!(true);
+    }
     let standing = cfg.memory_defaults();
     let live = cfg.everyday.clone();
     if cfg.tools_enabled() {
@@ -710,6 +740,9 @@ fn choices(
         if cfg.settings_quota {
             list["settings_quota"] = json!(true);
             list["settings_limits"] = json!(true);
+            if cfg.settings_reset && !db.needs_review() {
+                list["settings_reset"] = json!(true);
+            }
         }
     }
     if cfg.message_document {
@@ -735,6 +768,9 @@ fn choices(
     {
         list["call_stop"] = json!(true);
     }
+    list["delegated"] = json!(true);
+    // An answer may name the place of the question that the person saw.
+    list["answer_position"] = json!(true);
     if cfg.call_clear && cfg.call_view {
         list["call_clear"] = json!(true);
     }
@@ -859,6 +895,8 @@ fn choices(
     }
     if cfg.send_first {
         list["send_first"] = json!(true);
+        // An open page of this release can meet the release before it.
+        list["wrap_waiting"] = json!(true);
     }
     if !cfg.project_checks.is_empty() {
         list["project_checks"] = json!(true);
@@ -886,6 +924,9 @@ fn choices(
     }
     if cfg.context {
         list["context"] = json!(true);
+    }
+    if cfg.cache_renewal {
+        list["cache_renewal"] = json!(true);
     }
     if cfg.compact && cfg.slash_commands {
         list["compact"] = json!(true);
@@ -1189,7 +1230,17 @@ pub(super) fn connect(
                         .get(&a.place.machine)
                         .is_some_and(|l| a.holds_login(l))
                 {
-                    return StartGate::LoginPending;
+                    // A sign-out keeps the entry. A sign-in makes it usable again
+                    // before its admission, and a restart leaves it as it was.
+                    return if state
+                        .logins
+                        .get(&a.place.machine)
+                        .is_some_and(|login| !login.usable)
+                    {
+                        StartGate::LoginLost
+                    } else {
+                        StartGate::LoginPending
+                    };
                 }
                 if state
                     .hold_for(a.groups(&gate_db, session).as_ref())
@@ -1378,6 +1429,7 @@ pub(super) fn connect(
     }
     controls = controls.merge(agents::profiles(cfg, &routes, db.clone())?);
     controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
+    controls = controls.merge(agent_use::routes(cfg, &routes, db.clone()));
     controls = controls.merge(super::skills::routes(cfg, db.clone()));
     if let Some(translation) = translation {
         controls = controls.merge(translation);
@@ -1428,6 +1480,14 @@ pub(super) fn connect(
                 .set(machines.link(&route.machine).floor_reader())
                 .is_ok(),
             "duplicate floor reader"
+        );
+        ensure!(
+            route
+                .service
+                .line
+                .set(machines.link(&route.machine).line_reader())
+                .is_ok(),
+            "duplicate line reader"
         );
         controls = controls.merge(admin::routes(cfg, machines.clone(), route.clone())?);
         let Route {

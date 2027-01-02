@@ -311,8 +311,8 @@ impl Process {
                 .success()
         );
         let ended = within(
-            Duration::from_secs(15),
-            "a stop ends in its own 10 s, whatever is still open",
+            Duration::from_secs(20),
+            "the limits of a stop add up to 14 s, whatever is still open",
             self.child.wait(),
         );
         ensure!(ended.await?.success(), "unclean exit");
@@ -349,9 +349,20 @@ async fn read(socket: &mut Socket) -> Result<Value> {
 }
 /// Also the clean-up after a deletion for good. No other test may see that.
 async fn read_any(socket: &mut Socket) -> Result<Value> {
-    let text = awaited(socket.next()).await.context("closed")??;
-    let frame: Value = serde_json::from_str(text.to_text()?)?;
-    Ok(frame)
+    // One limit for all: the pings of the service must not stretch it.
+    awaited(async {
+        loop {
+            let message = socket.next().await.context("closed")??;
+            if let Message::Ping(bytes) = &message
+                && let Some(facts) = floor::reply(bytes)?
+            {
+                socket.send(Message::Text(facts.into())).await?;
+                continue;
+            }
+            return Ok(serde_json::from_str(message.to_text()?)?);
+        }
+    })
+    .await
 }
 fn keypair(path: &Path) -> Result<String> {
     ensure!(
@@ -394,6 +405,7 @@ async fn challenge(process: &Process) -> Result<(Socket, Value)> {
     let (mut socket, _) = connect_async(req).await?;
     let challenge = read(&mut socket).await?;
     assert_eq!(challenge["proof_version"], 3);
+    floor::connected(&challenge);
     Ok((socket, challenge))
 }
 async fn dial(process: &Process, key: &Path, encryption: &str) -> Result<Socket> {
@@ -1256,6 +1268,8 @@ fn asking() -> impl Iterator<Item = ()> {
 }
 #[path = "join/extension_start.rs"]
 mod extension_start;
+#[path = "join/floor.rs"]
+mod floor;
 #[path = "join/websocket.rs"]
 mod websocket;
 
