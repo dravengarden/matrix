@@ -47,15 +47,14 @@ pub type Fetch = Box<dyn Fn(Request<Vec<u8>>) -> Fetched + Send + Sync>;
 /// No redirects, a time limit and a size limit. `only` is off in a test that
 /// has no certificate.
 pub fn https(only: bool) -> Result<Fetch, Error> {
-    let client = reqwest::Client::builder()
+    let client = net::client(None)
         .https_only(only)
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| Error::new("https", e))?;
     Ok(Box::new(move |request| {
         let client = client.clone();
-        Box::pin(async move {
+        let exchange = async move {
             let request = reqwest::Request::try_from(request).map_err(io::Error::other)?;
             let mut answer = client.execute(request).await.map_err(io::Error::other)?;
             let mut body = Vec::new();
@@ -69,6 +68,10 @@ pub fn https(only: bool) -> Result<Fetch, Error> {
             *response.status_mut() = answer.status();
             *response.headers_mut() = answer.headers().clone();
             Ok(response)
+        };
+        Box::pin(async {
+            let answer = clock::timeout(Duration::from_secs(10), exchange).await;
+            answer.unwrap_or_else(|late| Err(io::Error::other(late)))
         })
     }))
 }

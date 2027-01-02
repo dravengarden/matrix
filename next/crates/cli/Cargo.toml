@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 tasks = { path = "../tasks" }
 clock = { path = "../clock" }
+net = { path = "../net" }
 service-wire = { path = "../service-wire" }
 serde_json.workspace = true
 clap = { version = "4", features = ["derive"] }
@@ -19,5 +20,8 @@ rustix = { version = "1", features = ["fs", "process"] }
 tokio = { version = "1", features = ["rt", "macros", "time", "net", "io-util"] }
 
 [dev-dependencies]
+net = { path = "../net", features = ["simulated"] }
+tasks = { path = "../tasks", features = ["simulated"] }
 service = { path = "../service", features = ["server"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }

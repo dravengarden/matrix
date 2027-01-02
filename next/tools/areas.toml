@@ -254,8 +254,8 @@ erase-pieces = 1366
 # the real clock, and the places that read or wait past the one clock. The
 # numbers only become smaller, and end at zero.
 [time]
-tests = 56
-places = 185
+tests = 29
+places = 182
 
 # They take 12 s and longer, because the page in them waits on its real clock.
 # Until it has a simulated one, only a release runs them, or somebody by name.
