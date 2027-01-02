@@ -35,7 +35,9 @@ test("no transport continuation where the transport did not fail", () => {
     "The answer was cut off at the model's length limit.",
     "Internal error: turn failed: prompt is too long: 210000 tokens > 200000 maximum",
   ]) assertEquals(needsAnotherStep(detail), true, detail);
-  for (const detail of [null, "runtime: broken pipe", "Internal error: turn failed: DeepSeek Messages stream ended before message_stop"])
+  // The worker wraps a Claude error this way (acp_prompt_finish.rs). /compact can still help there.
+  const claude = `Internal error: Prompt is too long: ${JSON.stringify({ usage: { totalTokens: 1 }, agent: null }, null, 2)}`;
+  for (const detail of [null, claude, "runtime: broken pipe", "Internal error: turn failed: DeepSeek Messages stream ended before message_stop"])
     assertEquals(needsAnotherStep(detail), false, String(detail));
 });
 

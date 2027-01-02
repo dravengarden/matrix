@@ -72,6 +72,10 @@ test("a paid provider's failure names its cause", () => {
     // Without a status nobody guesses. The provider's own sentence stays.
     ["Internal error: turn failed: Insufficient Balance", "Insufficient Balance"],
     [messages(400, "invalid_request_error", "Unknown model"), "Unknown model"],
+    // A body without a message can hold an address or a key. It is not shown.
+    [`Internal error: 502 <html>key-1 at https://inner</html>${usage}`, "The provider is not available (502)."],
+    [`Internal error: 400 {"detail":"key-1"}${usage}`, silent],
+    ['Internal error: turn failed: {"detail":"key-1"}', silent],
   ];
   for (const [detail, text] of cases) assertEquals(prettifyCrashDetail(detail), text);
   // Another program's text that only looks alike is not touched.
