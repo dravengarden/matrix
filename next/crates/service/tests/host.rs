@@ -248,6 +248,14 @@ fn only_listed_and_proven_machines_share_the_google_sign_in() -> Result<()> {
         bad["floors"].as_object_mut().unwrap().remove(name);
         assert!(!accepted(&bad)?, "{name} has no network rule");
     }
+    // One of them holds no files and works in those of the others, with the same sign-in.
+    let digest = format!("sha256:{}", "b".repeat(64));
+    cfg["heads"] =
+        json!({"head":{"providers":["antigravity"],"hands":{"hawk":digest,"falcon":digest}}});
+    cfg["projects"] = json!([{"name":"work","machine":"falcon","source_path":"/srv/work"}]);
+    assert!(accepted(&cfg)?);
+    cfg["projects"][0]["machine"] = json!("head");
+    assert!(!accepted(&cfg)?);
     Ok(())
 }
 
