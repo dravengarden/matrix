@@ -167,6 +167,15 @@ async fn a_stored_choice_updates_nobody_while_the_switches_are_off() -> Result<(
     // The choice is still there when they come back.
     configured(&mut l, &["maintenance"], 4).await?;
     quiet_for(&l, 241)?;
-    workers::next(&mut l.ws, "hibernate_session").await?;
+    // The third kill set the crash brake: nothing is automatic for its 10 s.
+    let mut ended = false;
+    for _ in 0..30 {
+        let seen = frames(&mut l.ws, 1000).await?;
+        ended = seen.iter().any(|f| f["command"] == "hibernate_session");
+        if ended {
+            break;
+        }
+    }
+    ensure!(ended, "the choice did not come back");
     l.host.stop().await
 }
