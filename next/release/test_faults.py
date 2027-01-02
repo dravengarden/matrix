@@ -18,6 +18,7 @@ from kit import faults
 from kit.counts import sessions
 
 JOIN = Path(__file__).parents[1] / "crates/service-core/src"
+STOPPING = "503 without a body"
 GOOD = json.dumps(dict(owner={"Person": "owner"}, provider="codex", digest="d", creation="c"))
 
 
@@ -52,10 +53,12 @@ class Faults(unittest.TestCase):
 
         def look():
             answer = answers.pop(0) if len(answers) > 1 else answers[0]
-            return answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+            if answer == STOPPING:
+                return Mock(returncode=0, stdout=b"", stderr=b"503")
+            return Mock(returncode=0, stdout=answer if isinstance(answer, bytes) else json.dumps(answer).encode(), stderr=b"200")
 
         def run(cmd, **_):
-            return Mock(returncode=0, stdout=look() if cmd[-1].endswith("healthz") else b"page")
+            return look() if cmd[-1].endswith("healthz") else Mock(returncode=0, stdout=b"page")
         counts = lambda: {k: v and dict(v) for k, v in rows.items()}
         out = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp, patch.object(page.time, "sleep") as sleep, patch.object(page, "counts", counts), \
@@ -151,6 +154,13 @@ class Faults(unittest.TestCase):
             self.assertEqual(self.slept, 1)
             self.assertEqual(len(self.check({"n-b": {}}, missed, health("n-b"))[0]), 1, "what it says then counts")
             self.assertEqual(self.check({}, missed)[0], ["health {}", "unknown: /healthz does not answer"], "it never answers")
+
+    def test_a_stop_that_is_not_its_own_is_told(self):
+        """A service that is being stopped says 503 without a body. The stop of the release is over when this looks."""
+        away = "unknown: the service turned /healthz away, so somebody else stopped it or it is full"
+        self.assertEqual(self.check({}, STOPPING, health())[0], [away])
+        self.assertEqual(self.check({}, STOPPING)[0], ["health {}", "unknown: /healthz does not answer", away], "it stays down")
+        self.assertEqual(self.check({}, health())[0], [], "the next release starts anew")
 
     def test_it_waits_until_every_record_was_read(self):
         reading = dict(health(), records_checked=False)
