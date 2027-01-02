@@ -87,15 +87,15 @@ fn document(
     Ok(Some(Document { session, pin, path }))
 }
 
-/// The deleted session's name goes. What was sent stays known until it is gone.
-pub(crate) fn forget(tx: &Transaction<'_>, session: &str) -> Result<()> {
-    if has(tx, "reader_sent")? {
-        tx.execute(
-            "UPDATE reader_sent SET session=NULL,pin=NULL WHERE session=?",
+/// The deleted session's name goes, from so many rows at once. What was sent
+/// stays known until it is gone. False when nothing was left.
+pub(crate) fn forget(tx: &Transaction<'_>, session: &str) -> Result<bool> {
+    Ok(has(tx, "reader_sent")?
+        && tx.execute(
+            "UPDATE reader_sent SET session=NULL,pin=NULL WHERE id IN
+             (SELECT id FROM reader_sent WHERE session=? LIMIT 256)",
             [session],
-        )?;
-    }
-    Ok(())
+        )? > 0)
 }
 
 /// The same for one pinned document. Its session and the others stay.

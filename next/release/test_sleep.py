@@ -223,6 +223,16 @@ class Portable(unittest.TestCase):
             db.execute("UPDATE log SET body=? WHERE actor='session:gone'",
                        (json.dumps(dict(actor="session:gone", proposal=dict(blank, messages=[1]))),))
             check(status(12), 1)
+            # While a deletion still has rows, its history is no open work, and
+            # the service is not quiet before the last of them is gone.
+            db.execute("CREATE TABLE service_deletions(session,cleaned)")
+            db.execute("INSERT INTO service_deletions VALUES('gone',-1)")
+            db.execute("DELETE FROM log WHERE actor='session:gone'")
+            db.execute("UPDATE log SET body=? WHERE actor='end:gone'",
+                       (json.dumps(dict(actor="end:gone", proposal=dict(blank, state="{}"))),))
+            check(status(12), 3)
+            db.execute("UPDATE service_deletions SET cleaned=0")
+            check(status(12), 1)
             db.execute("DELETE FROM log WHERE actor LIKE '%:gone'")
             # The optional Machine may sleep, but an account challenge must
             # block an ordinary switch regardless of worker availability.

@@ -543,6 +543,54 @@ async fn an_interrupt_stops_its_turn_after_a_crash() -> Result<()> {
     Ok(())
 }
 
+/// The target has an input that cannot be taken for a while. The Stop that is
+/// still owed waits for it and is not forgotten.
+#[tasks::test]
+#[ignore = "staged service"]
+async fn an_owed_stop_outlives_an_input_that_waits() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        v["send_first"] = json!(true);
+        v["queue_control"] = json!(true);
+    })
+    .await?;
+    r.pump(500).await?;
+    r.restart(
+        "CREATE TRIGGER crash BEFORE INSERT ON service_ops
+         WHEN NEW.id GLOB 'command:stop-agent-*' BEGIN SELECT RAISE(ABORT,'crash'); END",
+    )
+    .await?;
+    let target = r.options(TARGET).await?["target"].clone();
+    let ask = submit(
+        TARGET,
+        "now",
+        json!({"delivery":"interrupt","target":target}),
+    );
+    let mut action = invoke("control.apply", ask);
+    action["operation"] = json!("now");
+    let call = json!({"type":"event","event":{"event":"managed_call","request_id":"lost","grant":r.grants["n-a"],"action":action}});
+    r.ws.send(Message::Text(call.to_string().into())).await?;
+    r.pump(2000).await?;
+    r.restart(
+        r#"DROP TRIGGER crash;
+         CREATE TRIGGER stuck BEFORE INSERT ON log WHEN NEW.actor='session:n-b' BEGIN SELECT RAISE(ABORT,'stuck'); END;
+         INSERT INTO deliveries(recipient,input_id,due_at_ms,payload)
+         VALUES('session:n-b','waits',0,CAST('{"tag":"timer","timer_id":"t","payload":"none"}' AS BLOB))"#,
+    )
+    .await?;
+    r.pump(4000).await?;
+    ensure!(r.other.is_empty(), "{:?}", r.other);
+    r.ledger("DROP TRIGGER stuck")?;
+    r.until("the turn was not stopped", |r| !r.other.is_empty())
+        .await?;
+    ensure!(r.other.len() == 1 && r.other[0].contains("cancel"));
+    r.finish(TARGET, "Cancelled").await?;
+    r.until("the message did not run", |r| r.texts(TARGET).len() == 2)
+        .await?;
+    ensure!(r.texts(TARGET) == ["keep", "now"] && r.acts(TARGET)? == ["stop"]);
+    r.host.stop().await
+}
+
 /// It passes a pause alone. The others behind it wait on.
 #[tasks::test]
 #[ignore = "staged service"]

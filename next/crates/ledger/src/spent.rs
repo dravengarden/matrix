@@ -160,7 +160,7 @@ impl<'a, G> Call<'a, G> {
         writes: bool,
         lock: impl FnOnce() -> Result<G, E>,
     ) -> Result<Self, E> {
-        #[cfg(feature = "steps")]
+        #[cfg(any(test, feature = "steps"))]
         crate::steps::before(place);
         let asked = Instant::now();
         let guard = Some(lock()?);

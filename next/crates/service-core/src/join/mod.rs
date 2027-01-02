@@ -84,6 +84,7 @@ mod sleep;
 mod wait;
 mod waking;
 pub use provider::ProviderKind;
+pub use purge::finish_deletions;
 mod automatic;
 mod clearing;
 mod delivery;
@@ -217,6 +218,8 @@ pub struct Joined {
     active: Arc<Active>,
     full: Arc<dyn Fn() -> bool + Send + Sync>,
     erased: purge::Fresh,
+    /// One of them takes what is left of the deletions.
+    settling: Arc<aside::Mutex<()>>,
     observed: purge::Observed,
     pub(crate) execution: Option<Arc<crate::execution::Network>>,
     /// The same for the service as a whole, which deletes for every account.
@@ -285,6 +288,7 @@ impl Principal {
 
 const BUSY: &str = "not accepted: session busy, retry with the same operation ID";
 const CHANGED: &str = "not accepted: session changed, retry with the same operation ID";
+const PENDING: &str = "not accepted: previous input still pending, command not sent";
 
 fn key(session: &str) -> String {
     format!("session:{session}")
@@ -385,6 +389,7 @@ impl Joined {
             active: Arc::default(),
             full: Arc::new(|| false),
             erased: Default::default(),
+            settling: Default::default(),
             observed: Default::default(),
             execution: None,
             relay: None,
@@ -551,9 +556,7 @@ impl Joined {
         };
         clock::timeout(std::time::Duration::from_secs(1), drain)
             .await
-            .map_err(|_| {
-                anyhow::anyhow!("not accepted: previous input still pending, command not sent")
-            })??;
+            .map_err(|_| anyhow::anyhow!(PENDING))??;
         Ok(())
     }
     /// Opt in on a member before assembling the directory. Closing intake

@@ -144,7 +144,7 @@ impl Joined {
             return Ok(());
         }
         let mentions = self.mentions(stored.iter().cloned().collect())?;
-        self.db.erase_with(&[], |tx, _| {
+        self.db.erase_with(|tx, _| {
             let newer = mentions.newer()?;
             // The error may have come after the commit.
             if tx
@@ -159,7 +159,7 @@ impl Joined {
                     (&person, session, id),
                 )?;
             }
-            self.drop_uploads(tx, stored.into_iter().collect(), &[], &mentions, &newer)
+            self.drop_uploads(tx, stored.into_iter().collect(), &mentions, &newer)
         })
     }
 }

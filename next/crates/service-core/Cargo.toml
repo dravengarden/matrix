@@ -73,6 +73,7 @@ server = [
 [dev-dependencies]
 net = { path = "../net", features = ["simulated"] }
 tasks = { path = "../tasks", features = ["simulated"] }
+ledger = { path = "../ledger", features = ["steps"] }
 tokio = { version = "1", features = ["test-util"] }
 futures-util = {version="0.3",features=["sink"]}
 tower = { version = "0.5", features = ["util"] }
