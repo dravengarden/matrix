@@ -377,7 +377,7 @@ async fn show<A: Ask>(
     let session = ask.session();
     let name = session.clone();
     let siblings = ask.siblings();
-    let prepared = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+    let prepared = tasks::blocking(move || -> anyhow::Result<_> {
         let Some(place) = service.place(caller.clone(), &name, A::offered)? else {
             return Ok(None);
         };

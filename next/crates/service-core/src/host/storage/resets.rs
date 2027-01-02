@@ -51,7 +51,7 @@ impl Quotas {
     /// One reset. It goes on when the person who confirmed it has left.
     pub(in crate::host) async fn reset(self: &Arc<Self>, label: &str, credit: String) -> Reset {
         let (this, label) = (self.clone(), self.named(label));
-        tokio::spawn(async move { this.spend_one(label, credit).await })
+        tasks::spawn(async move { this.spend_one(label, credit).await })
             .await
             .unwrap_or(Reset::Ended(Spent::Unknown))
     }
@@ -75,7 +75,7 @@ impl Quotas {
         }
         let _busy = Busy(self.clone(), label.clone());
         let (this, name) = (self.clone(), label.clone());
-        let started = tokio::task::spawn_blocking(move || {
+        let started = tasks::blocking(move || {
             let at = now();
             let wait = this.room(&name, at);
             if wait > 0 {
@@ -126,7 +126,7 @@ impl Quotas {
             }
         }
         let (db, name) = (self.db.clone(), label.clone());
-        let end = tokio::task::spawn_blocking(move || {
+        let end = tasks::blocking(move || {
             body["ended"] = now().into();
             db.write_with(|tx| note(tx, &name, &order.key, &body))
         });
@@ -225,11 +225,9 @@ pub(in crate::host::storage) fn routes(quotas: Arc<Quotas>) -> Router {
                         return Err(StatusCode::FORBIDDEN);
                     };
                     // A browser of this person, and no token of a program.
-                    tokio::task::spawn_blocking(move || {
-                        auth.browser_edit(&headers, &subject, |_| ())
-                    })
-                    .await
-                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
+                    tasks::blocking(move || auth.browser_edit(&headers, &subject, |_| ()))
+                        .await
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
                     let refused = if asked.confirm != "confirm" {
                         Some("reset_confirmation_required")
                     } else if !login::reset_credit(&asked.expected_credit_id) {

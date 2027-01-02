@@ -109,8 +109,8 @@ impl<T: Send + Sync + 'static> RetryablePool<T> {
                     *guard = PoolState::Starting(rx.clone());
                     let state = Arc::clone(&self.state);
                     let backoff = self.backoff;
-                    tokio::spawn(async move {
-                        let outcome = tokio::task::spawn_blocking(init).await;
+                    tasks::spawn(async move {
+                        let outcome = tasks::blocking(init).await;
                         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
                         match outcome {
                             Ok(Ok(val)) => {

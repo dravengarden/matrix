@@ -165,7 +165,7 @@ impl Joined {
             "/v1/drafts/time",
             post(
                 move |Extension(w): Extension<Caller>, Json(q): Json<TimeDraft>| async move {
-                    tokio::task::spawn_blocking(move || service.time_draft(w, q, None))
+                    tasks::blocking(move || service.time_draft(w, q, None))
                         .await
                         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
                         .map(Json)

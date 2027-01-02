@@ -458,7 +458,7 @@ impl Joined {
     pub async fn repeat_last(&self, session: &str, id: &str, order: &Order) -> Result<()> {
         let (owner, _) = self.person_caller(order)?;
         let (service, named) = (self.lane(session)?, session.to_owned());
-        let found = tokio::task::spawn_blocking(move || service.to_repeat(&owner, &named)).await?;
+        let found = tasks::blocking(move || service.to_repeat(&owner, &named)).await?;
         let (last, seen) = found?;
         let mut order = order.clone();
         order.seen = Some(seen);

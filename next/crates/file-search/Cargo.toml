@@ -12,6 +12,7 @@ name = "matrix-next-files"
 path = "src/main.rs"
 
 [dependencies]
+tasks = { path = "../tasks" }
 clock = { path = "../clock" }
 anyhow = "1"
 program-runner = { path = "../program-runner" }

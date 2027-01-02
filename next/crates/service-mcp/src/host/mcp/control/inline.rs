@@ -72,7 +72,7 @@ pub(in super::super) fn handed_over(door: &Door, operation: &str) {
         return;
     };
     let root = door.root.clone();
-    tokio::spawn(async move {
+    tasks::spawn(async move {
         // The notice leaves the state `owed` at the latest with the turn.
         let end = Instant::now() + LONGEST;
         while Instant::now() < end && !root.inline_seen(&offered).unwrap_or(false) {

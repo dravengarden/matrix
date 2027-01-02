@@ -982,7 +982,7 @@ impl Delegated {
 /// past the cap never sees EPIPE/SIGPIPE (which would change its status).
 fn read_bounded<R: Read + Send + 'static>(r: R, cap: u64) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
+    tasks::thread(move || {
         let mut buf = Vec::new();
         let mut limited = r.take(cap + 1);
         let _ = limited.read_to_end(&mut buf);
@@ -1019,7 +1019,7 @@ fn arm_watchdog(
     // stdout open) afterwards.
     let mut stdout = child.stdout.take()?;
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
+    tasks::thread(move || {
         let mut line = [0u8; 6];
         let _ = tx.send(stdout.read_exact(&mut line).is_ok() && &line == b"armed\n");
     });
@@ -1097,7 +1097,7 @@ fn launch_and_wait(
     let mut payload = b"go\n".to_vec();
     payload.extend_from_slice(stdin);
     let (wtx, wrx) = mpsc::channel();
-    std::thread::spawn(move || {
+    tasks::thread(move || {
         // The launcher re-checks the deadline before exec; this check only
         // avoids releasing a barrier that is already late.
         let ok = Instant::now() < deadline && input.write_all(&payload).is_ok();

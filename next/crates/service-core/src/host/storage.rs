@@ -1494,7 +1494,7 @@ pub(super) fn connect(
         controls = controls.merge(translation);
     }
     if let Some(quotas) = &quotas {
-        tokio::spawn(quotas.clone().run(stop.clone()));
+        tasks::spawn(quotas.clone().run(stop.clone()));
     }
     controls = controls.merge(dashboard::routes(
         cfg,
@@ -1507,10 +1507,10 @@ pub(super) fn connect(
     for one in shared {
         let mut stop = stop.clone();
         let machines = machines.clone();
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             loop {
                 let (machines, account) = (machines.clone(), one.clone());
-                let _ = tokio::task::spawn_blocking(move || machines.deliver(&account)).await;
+                let _ = tasks::blocking(move || machines.deliver(&account)).await;
                 tokio::select! {
                     _ = stop.changed() => return,
                     () = one.due() => {}
@@ -1518,7 +1518,7 @@ pub(super) fn connect(
             }
         });
     }
-    tokio::spawn(follow_limits(
+    tasks::spawn(follow_limits(
         cfg.everyday.clone(),
         limits,
         routes.values().cloned().collect(),
@@ -1559,7 +1559,7 @@ pub(super) fn connect(
         if let Some(a) = account {
             let peers = machines.clone();
             let joined = service.clone();
-            tasks.push(tokio::spawn(async move {
+            tasks.push(tasks::spawn(async move {
                 let link = peers.link(&a.place.machine);
                 let bind = |request: &Request| {
                     if request.action == Action::StopSession
@@ -1591,7 +1591,7 @@ pub(super) fn connect(
             }));
         }
     }
-    tokio::spawn(close_last(tasks, stop, move || {
+    tasks::spawn(close_last(tasks, stop, move || {
         if authority.close().is_err() {
             eprintln!("account close incomplete")
         }
@@ -1631,7 +1631,7 @@ async fn a_planned_stop_closes_the_accounts_before_the_exit() {
     for stuck in [false, true] {
         let (signal, stop) = watch::channel(false);
         let mut own = stop.clone();
-        let task = tokio::spawn(async move {
+        let task = tasks::spawn(async move {
             let _ = own.changed().await;
             drop(own);
             if stuck {
@@ -1639,7 +1639,7 @@ async fn a_planned_stop_closes_the_accounts_before_the_exit() {
             }
         });
         let (closed, seen) = tokio::sync::oneshot::channel();
-        tokio::spawn(close_last(vec![task], stop, move || {
+        tasks::spawn(close_last(vec![task], stop, move || {
             let _ = closed.send(());
         }));
         tokio::task::yield_now().await;
@@ -1665,7 +1665,7 @@ async fn follow_limits(
             again = false;
             for route in routes.iter().filter(|r| r.account.is_some()) {
                 let r = route.clone();
-                let done = tokio::task::spawn_blocking(move || {
+                let done = tasks::blocking(move || {
                     let a = r.account.as_ref()?;
                     r.authority.configure(&r.scope, &a.extras()).ok()
                 });

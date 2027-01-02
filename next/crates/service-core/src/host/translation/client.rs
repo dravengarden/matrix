@@ -296,7 +296,7 @@ impl Client {
         }
         let (tx, rx) = mpsc::channel(1);
         let client = self.clone();
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             let _room = room;
             let mut stop = client.0.stop.clone();
             let fault = tokio::select! {

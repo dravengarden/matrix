@@ -223,7 +223,7 @@ impl Machines {
             loop {
                 let (peers, name) = (self.clone(), machine.clone());
                 let (session, payload) = (session.clone(), payload.clone());
-                let sent = spawn_blocking(move || peers.ask(&name, session, payload))
+                let sent = tasks::blocking(move || peers.ask(&name, session, payload))
                     .await
                     .map_err(|_| Refusal::Unavailable)?;
                 match sent {

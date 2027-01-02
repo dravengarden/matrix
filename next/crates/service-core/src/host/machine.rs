@@ -39,10 +39,7 @@ use std::{
     task::{Context as Task, Poll},
     time::Duration,
 };
-use tokio::{
-    sync::{oneshot, watch},
-    task::spawn_blocking,
-};
+use tokio::sync::{oneshot, watch};
 
 const PROOF: Duration = Duration::from_secs(10);
 const CLOCK_SKEW: Duration = Duration::from_secs(10);
@@ -531,7 +528,7 @@ impl Machines {
             .context("unknown Machine")?
             .clone();
         let name: Arc<str> = hello.machine_id.as_str().into();
-        let (session, access) = spawn_blocking(move || {
+        let (session, access) = tasks::blocking(move || {
             // An unproven challenger must never evict the live connection.
             let (access, key) = keys.check(&challenge, &hello)?;
             ensure!(
@@ -662,7 +659,7 @@ impl Machines {
                             let id=session.id;
                             let host=self.clone();let name=name.clone();
                             let relay=self.memory.clone();let home=self.memory_home.as_ref().and_then(|m|self.peers.get(m).cloned());
-                            spawn_blocking(move||{
+                            tasks::blocking(move||{
                                 let mut state=peer.presence.lock().unwrap();
                                 if state.active!=Some(id){return Err(Error::Stale)}
                                 peer.link.receive(id,&text,now() as i64)?;
@@ -756,7 +753,7 @@ async fn enroll(
     text: String,
 ) -> Result<Json<MachineEnrollResponse>, StatusCode> {
     let req = machine_wire::decode_enroll_request(&text).map_err(|_| StatusCode::BAD_REQUEST)?;
-    spawn_blocking(move || {
+    tasks::blocking(move || {
         if host.db.needs_review() || *host.stop.borrow() {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
@@ -831,7 +828,7 @@ async fn connect(State(host): State<Arc<Machines>>, mut request: Request) -> imp
         return StatusCode::BAD_REQUEST.into_response();
     };
     let upgrade = hyper::upgrade::on(&mut request);
-    tokio::spawn(async move {
+    tasks::spawn(async move {
         let mut stop = host.stop.clone();
         tokio::select! {
             _=stop.wait_for(|v|*v)=>{},

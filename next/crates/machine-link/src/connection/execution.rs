@@ -5,8 +5,8 @@ use machine_wire::execution::{
     Frame as Packet, Refusal, Response, Runtime,
     protocol::{RuntimeReply, Scope},
 };
-use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::time::Duration;
+use tasks::{Next, Signal};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Line {
@@ -16,7 +16,7 @@ pub struct Line {
 
 pub trait Execution: Send + Sync {
     fn code_only(&self, machine: &str) -> bool;
-    fn online(&self, line: Line, wake: SyncSender<()>) -> Result<(), Error>;
+    fn online(&self, line: Line, wake: Signal) -> Result<(), Error>;
     fn offline(&self, line: &Line);
     fn accept(&self, line: &Line, frame: Packet) -> Result<(), Error>;
     /// `Error::Busy` from `send` means the line is behind: keep the frame.
@@ -44,20 +44,16 @@ impl<L: Ledger> Link<L> {
             return Ok(());
         }
         let weak = Arc::downgrade(&self.0);
-        let (tx, rx) = sync_channel(1);
-        std::thread::Builder::new()
-            .name("execution-writer".into())
-            .spawn(move || {
-                while !matches!(
-                    clock::recv_timeout(&rx, Duration::from_secs(1)),
-                    Err(RecvTimeoutError::Disconnected)
-                ) {
-                    let Some(link) = weak.upgrade() else { break };
-                    let _ = link.with(|i| i.flush_execution());
-                }
-            })
-            .map_err(|_| Error::Closed)?;
-        i.execution_wake = Some(tx);
+        let second = Next::After(Duration::from_secs(1));
+        let wake = tasks::watch("execution-writer", second, move || {
+            let Some(link) = weak.upgrade() else {
+                return Next::Never;
+            };
+            let _ = link.with(|i| i.flush_execution());
+            second
+        })
+        .map_err(|_| Error::Closed)?;
+        i.execution_wake = Some(wake);
         Ok(())
     }
 }

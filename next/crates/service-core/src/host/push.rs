@@ -58,7 +58,7 @@ pub(super) fn presence(push: Push, service: crate::join::Joined, owner: String) 
                     if !matches!(&caller, Caller::Person { subject } if *subject == owner) {
                         return StatusCode::FORBIDDEN;
                     }
-                    tokio::task::spawn_blocking(move || {
+                    tasks::blocking(move || {
                         if body
                             .session_id
                             .as_ref()
@@ -108,7 +108,7 @@ pub(super) fn forget_on_sign_out(push: Push, auth: signin::SignIn, router: Route
                 {
                     // A failed write never brings the sign-in back. The page drops
                     // the address in its browser as well.
-                    let _ = tokio::task::spawn_blocking(move || push.edit(named)).await;
+                    let _ = tasks::blocking(move || push.edit(named)).await;
                 }
                 response
             }
@@ -148,7 +148,7 @@ async fn edit(
     }
     // Dropping the HTTP request cannot cancel a blocking write. Acquire
     // the shared lock and recheck the cookie in the task that actually writes.
-    tokio::task::spawn_blocking(move || {
+    tasks::blocking(move || {
         let _slot = slot;
         with_registration(&auth, &headers, || {
             match request {

@@ -194,7 +194,7 @@ fn rv_end_has_priority_before_the_blocking_task_runs() {
             let w = World::new();
             let browser = w.sign_in().await;
             let (release, hold) = std::sync::mpsc::channel::<()>();
-            let busy = tokio::task::spawn_blocking(move || hold.recv());
+            let busy = tasks::blocking(move || hold.recv());
             let ask = Ask::default().session(&browser).origin(ORIGIN);
             let end = call(
                 w.signin.all_browsers(|| true),

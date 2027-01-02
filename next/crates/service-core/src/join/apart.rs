@@ -186,7 +186,7 @@ impl Joined {
             };
             let mut soon = false;
             // After an error the same ones are tried again.
-            if let Ok(Ok(Some(next))) = tokio::task::spawn_blocking(look).await {
+            if let Ok(Ok(Some(next))) = tasks::blocking(look).await {
                 let mut faults = self.faults.lock().unwrap();
                 faults.checked |= next.is_empty();
                 soon = !faults.checked;

@@ -87,7 +87,7 @@ impl Machines {
             .get(machine)
             .ok_or(StatusCode::NOT_FOUND)?
             .clone();
-        let wait = tokio::task::spawn_blocking(move || {
+        let wait = tasks::blocking(move || {
             let mut state = peer.presence.lock().map_err(|_| unavailable)?;
             let conn = state.active.ok_or(unavailable)?;
             if state.away.is_some() {

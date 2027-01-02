@@ -208,7 +208,7 @@ impl Joined {
             "/v1/images/{name}",
             get(
                 move |Extension(who): Extension<Caller>, Path(name): Path<String>| async move {
-                    tokio::task::spawn_blocking(move || service.image(who, &name))
+                    tasks::blocking(move || service.image(who, &name))
                         .await
                         .ok()
                         .and_then(Result::ok)

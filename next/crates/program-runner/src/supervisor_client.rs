@@ -68,7 +68,7 @@ impl SupervisorLink {
         let mut input = child.stdin.take().ok_or("supervisor_stdin")?;
         let output = child.stdout.take().ok_or("supervisor_stdout")?;
         let (requests, rx) = mpsc::sync_channel::<String>(4);
-        std::thread::spawn(move || {
+        tasks::thread(move || {
             for r in rx {
                 if writeln!(input, "{r}").and_then(|_| input.flush()).is_err() {
                     break;
@@ -77,7 +77,7 @@ impl SupervisorLink {
         });
         // At most one reply is ever queued; the reader blocks otherwise.
         let (tx, replies) = mpsc::sync_channel(1);
-        std::thread::spawn(move || {
+        tasks::thread(move || {
             let mut reader = BufReader::new(output);
             loop {
                 let mut line = Vec::new();
@@ -112,7 +112,7 @@ impl SupervisorLink {
     fn detach(&mut self) {
         self.requests = None;
         if let Some(mut child) = self.child.take() {
-            std::thread::spawn(move || {
+            tasks::thread(move || {
                 let _ = child.wait();
             });
         }
