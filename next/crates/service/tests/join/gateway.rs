@@ -271,6 +271,22 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             "control.describe",
             "control.read",
             "control.apply",
+            "accounts.update",
+            "accounts.revoke",
+            "accounts.login_start",
+            "accounts.promote_native_login",
+            "accounts.login_cancel",
+            "accounts.login_cancel_request",
+            "accounts.reconcile",
+            "accounts.transition_plan",
+            "accounts.transition_reconcile",
+            "accounts.login_options",
+            "accounts.logins",
+            "accounts.login_status",
+            "accounts.revocation_status",
+            "accounts.transition_status",
+            "accounts.browser",
+            "browsers.list",
             "session.info",
             "session.usage",
             "session.queue",
@@ -325,14 +341,19 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
                 .is_some_and(|s| s.contains("is not available in the new Matrix"))
         );
     }
-    // The new Matrix has no code queries, so it does not know their names.
+    // The owner left out the code queries, and the answer says so.
     for dropped in ["code.search", "calls,code"] {
         let answer = help(&mut ws, &g, dropped).await?;
-        assert_eq!(answer["error"]["code"], "invalid_help", "{answer}");
+        assert_eq!(answer["error"]["code"], "capability_disabled", "{answer}");
+        assert!(
+            answer["error"]["message"]
+                .to_string()
+                .contains("owner left this out")
+        );
     }
     for (name, code) in [
         ("process.run", "unknown_operation"),
-        ("code.search", "unknown_operation"),
+        ("code.search", "capability_disabled"),
     ] {
         let answer = ask(&mut ws, &g, invoke(name, json!({}))).await?;
         assert_eq!(answer["error"]["code"], code);
@@ -2374,7 +2395,7 @@ async fn g3_accounts() -> Result<()> {
     );
     assert_eq!(
         observation(&mut ws, &g, "accounts.logins", json!({})).await?["error"]["code"],
-        "capability_disabled"
+        "invalid_argument"
     );
     Ok(())
 }

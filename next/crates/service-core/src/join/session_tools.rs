@@ -102,7 +102,7 @@ pub(super) fn narrow(
     Ok(())
 }
 
-fn policy(
+pub(super) fn policy(
     root: &Joined,
     tx: &Transaction<'_>,
     owner: &str,

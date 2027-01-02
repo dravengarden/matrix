@@ -144,6 +144,10 @@ impl Delegation {
 }
 
 impl Ready {
+    pub(super) fn parts(&self) -> (&Create, &str, &str) {
+        (&self.request, &self.account, &self.machine)
+    }
+
     pub fn provider(&self) -> &str {
         &self.request.provider
     }
@@ -194,6 +198,15 @@ fn allowed(choice: &Choice) -> Result<()> {
         return Err(No("astra_max_approval_required", None).into());
     }
     Ok(())
+}
+
+pub(super) fn admitted(provider: &str, model: Option<&str>, effort: Option<&str>) -> Result<()> {
+    allowed(&Choice {
+        provider: provider.into(),
+        model: model.map(str::to_owned),
+        effort: effort.map(str::to_owned),
+        ..Choice::default()
+    })
 }
 
 /// The same for an option that a session sets for another one. A session on a
@@ -588,7 +601,7 @@ impl Joined {
 }
 
 /// Short, because it names a checkout too.
-fn session_id(operation: &str) -> String {
+pub(super) fn session_id(operation: &str) -> String {
     let id = operation.strip_prefix(PREFIX).unwrap_or(operation);
     format!("n-{}", id.get(..32).unwrap_or(id))
 }
