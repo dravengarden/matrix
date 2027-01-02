@@ -169,7 +169,11 @@ impl Rig {
                     let ack = json!({"type":"event","event":{"event":"execution_response","request_id":c["request_id"],"response":{"kind":"call_gateway"}}});
                     self.ws.send(Message::Text(ack.to_string().into())).await?;
                 }
-                Some("observe_plugin_installation" | "uninstall_plugin_step") => {
+                Some(
+                    "observe_plugin_installation"
+                    | "uninstall_plugin_step"
+                    | "query_plugin_uninstall_step",
+                ) => {
                     if let Some(event) = control::plugins::answer(c, &mut self.other) {
                         let event = json!({"type":"event","event":event});
                         self.ws

@@ -536,6 +536,10 @@ const AWAY: (Code, &str) = (
     UNKNOWN,
     "The Machine is not connected. Nothing was installed. Try again later.",
 );
+const UNCLEAR: (Code, &str) = (
+    STALE,
+    "An earlier change of this extension has no known end yet. Nothing was installed. Try again later.",
+);
 const OPEN_END: (Code, &str) = (
     Code::GATEWAY_TIMEOUT,
     "The Machine has not confirmed the installation. It is not sent again. See Manage extensions.",
@@ -698,6 +702,12 @@ impl Desk {
             .machines
             .extension_inventory(&machine)
             .ok_or(AWAY)?;
+        let (db, at) = (self.manager.db.clone(), step.clone());
+        let blocked =
+            off(move || db.read_with(|tx| history::unclear(tx, &at.machine_id, &at.plugin_id)));
+        if blocked.await.map_err(|_| AWAY)? {
+            return Err(UNCLEAR);
+        }
         let (root, row, sent) = (self.root.clone(), asked.clone(), step.clone());
         let cmd = off(move || {
             root.claim_install(&binding, &row, sent, |tx| history::claim_in(tx, &cmd, None))?;

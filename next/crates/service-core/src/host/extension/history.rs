@@ -39,7 +39,21 @@ pub(super) fn claim(db: &Journal, cmd: &Cmd) -> Result<String> {
         Err(STALE)
     }
 }
-/// False if this operation was sent before. `asked` is the receipt that waits
+/// A change of this extension on this Machine has no known end yet.
+pub(super) fn unclear(
+    tx: &rusqlite::Transaction<'_>,
+    machine: &str,
+    plugin: &str,
+) -> anyhow::Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM service_extension_operations
+            WHERE machine=? AND plugin=? AND kind='step')",
+        [machine, plugin],
+        |r| r.get(0),
+    )?)
+}
+/// False if this operation was sent before, or if the end of an earlier change of
+/// the same extension is not known. `asked` is the receipt that waits
 /// for its end.
 pub(super) fn claim_in(
     tx: &rusqlite::Transaction<'_>,
@@ -55,6 +69,9 @@ pub(super) fn claim_in(
     let second = Kept { step, asked };
     let (step, text) = (&second.step, serde_json::to_string(&second)?);
     let (machine, plugin) = step.place();
+    if unclear(tx, machine, plugin)? {
+        return Ok(false);
+    }
     let (version, generation) = match step {
         Step::Install(s) => (&s.plugin_version, &s.generation_digest),
         Step::Uninstall(s) => (&s.plugin_version, &s.generation_digest),

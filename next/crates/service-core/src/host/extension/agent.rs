@@ -30,7 +30,7 @@ fn why(code: Code) -> Refusal {
     match code {
         Code::CONFLICT => (
             "conflict",
-            "the session, the Machine, the extension or the plan changed. Nothing was sent. Read plugins.history and ask again".into(),
+            "the session, the Machine, the extension or the plan changed, or an earlier change of this extension has no known end yet. Nothing was sent. Read plugins.history; while it says requires_reconciliation, wait".into(),
         ),
         Code::TOO_MANY_REQUESTS => ("capacity", "too many changes of extensions are open".into()),
         Code::NOT_FOUND => ("not_found", "the Machine or the extension is not known here".into()),

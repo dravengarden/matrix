@@ -11,7 +11,7 @@ fn revision() -> String {
     format!("installation-{}", "a".repeat(64))
 }
 
-/// The Machine has `demo` and removes it. It says nothing of a second removal.
+/// The Machine has `demo`. It says what became of a removal once the test tells it.
 pub fn answer(c: &Value, seen: &mut Vec<String>) -> Option<Value> {
     let id = &c["request_id"];
     if c["command"] == "observe_plugin_installation" {
@@ -27,8 +27,28 @@ pub fn answer(c: &Value, seen: &mut Vec<String>) -> Option<Value> {
         return Some(json!({"event":"plugin_installation_target","request_id":id,
             "observation":{"state":"observed","query_digest":query,"admission_enabled":true,"target":target}}));
     }
-    seen.push(format!("uninstall {}", c["step"]["operation_id"]));
-    None
+    let asks = c["command"] == "query_plugin_uninstall_step";
+    if !asks {
+        seen.push(format!("uninstall {}", c["step"]["operation_id"]));
+    }
+    let outcome = match asks {
+        true if seen.iter().any(|s| s == "refused") => {
+            json!({"state":"rejected","reason":"target_changed"})
+        }
+        false if seen.iter().any(|s| s == "refused") => json!({"state":"applied"}),
+        _ => return None,
+    };
+    let step: machine_wire::removal::UninstallStep =
+        serde_json::from_value(c["step"].clone()).ok()?;
+    let digest = format!(
+        "sha256:{:x}",
+        Sha256::digest(serde_json::to_vec(&step).ok()?)
+    );
+    let receipt = json!({"step":step,"request_digest":digest,"outcome":outcome});
+    Some(
+        json!({"event":"plugin_uninstall_step","request_id":id,"observation":{
+        "admission_enabled":true,"result":{"state":"found","receipt":receipt}}}),
+    )
 }
 
 impl Rig {
@@ -77,6 +97,7 @@ async fn an_agent_removes_an_extension_once_and_only_from_a_machine_that_reaches
         .await?;
         r.has().await?;
         let plan = "plugins.uninstall_plan";
+        let plan_of = plan;
         if reach == json!([]) {
             let far = r.plugin("far", plan, "demo", Value::Null).await?;
             assert_eq!(far["error"]["code"], "machine_scope_denied", "{far}");
@@ -120,7 +141,23 @@ async fn an_agent_removes_an_extension_once_and_only_from_a_machine_that_reaches
         let rows = r.history("plugins.operations").await?;
         assert_eq!(rows["operations"][0]["operation_id"], id, "{rows}");
         assert_eq!(rows["operations"][0]["phase"], "needs_attention", "{rows}");
+        // Nothing else happens to it before the end of the first is known.
+        let next = r.plugin("next", plan_of, "demo", Value::Null).await?;
+        let body = json!({"plan_id":next["value"]["result"]["plan_id"]});
+        let early = r.plugin("early", "plugins.uninstall", "demo", body).await?;
+        assert_eq!(early["error"]["code"], "conflict", "{early}");
+        r.other.push("refused".into());
+        r.pump(12_000).await?;
+        let end = r.control_receipt("remove").await?;
+        assert_eq!(end["status"], "rejected", "{end}");
+        let rows = r.history("plugins.operations").await?;
+        assert_eq!(rows["operations"][0]["phase"], "aborted", "{rows}");
+        assert_eq!(rows["requires_reconciliation"], false, "{rows}");
         ensure!(r.other.iter().filter(|c| **c == sent).count() == 1);
+        let next = r.plugin("last", plan_of, "demo", Value::Null).await?;
+        let body = json!({"plan_id":next["value"]["result"]["plan_id"]});
+        let done = r.plugin("done", "plugins.uninstall", "demo", body).await?;
+        assert_eq!(done["value"]["status"], "accepted", "{done}");
         r.host.stop().await?;
     }
     Ok(())
