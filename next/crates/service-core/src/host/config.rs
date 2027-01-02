@@ -67,8 +67,6 @@ pub struct Config {
     pub public_name: String,
     #[serde(default)]
     pub(super) additional_origins: Vec<String>,
-    /// A place near the person that passes requests on. Absent: there is none.
-    pub(super) place_origin: Option<String>,
     pub(super) service_id: String,
     pub page: PathBuf,
     #[serde(skip)]
@@ -545,9 +543,6 @@ impl Config {
             "invalid sign-in origin or paths"
         );
         cfg.signin.check_origins(&cfg.additional_origins)?;
-        if let Some(origin) = &cfg.place_origin {
-            super::place::check(origin, &cfg.public_name)?;
-        }
         let name = cfg.public_name.parse::<axum::http::uri::Authority>()?;
         ensure!(
             !name.host().is_empty()

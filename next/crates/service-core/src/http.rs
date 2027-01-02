@@ -80,11 +80,7 @@ fn browser_mark(headers: &HeaderMap, fence: &str) -> Option<String> {
         .peekable();
     cookies.peek()?;
     for value in cookies {
-        // By way of a place only the session arrives. It is the same browser.
-        let own = value.as_bytes().split(|byte| *byte == b';');
-        let mut own = own.map(<[u8]>::trim_ascii);
-        let own = own.find(|pair| pair.starts_with(b"__Host-session="));
-        hash.update(own.unwrap_or(value.as_bytes()));
+        hash.update(value.as_bytes());
         hash.update([0]);
     }
     Some(format!("{:x}", hash.finalize()))
