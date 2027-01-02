@@ -58,7 +58,8 @@ if [[ $full ]] || native; then
 fi
 if [[ $full ]]; then
   shell nice python3 -B "$here/../tools/native.py" full "$base"
-  shell nice python3 crates/service/test-kills.py
+  # It builds a copy without .cargo/config.toml, where the setting is refused and LLVM is the default.
+  shell nice env -u CARGO_PROFILE_DEV_CODEGEN_BACKEND python3 crates/service/test-kills.py
 fi
 if [[ $(git -C "$work" rev-parse HEAD) != "$rev" ]] || ! git -C "$work" diff --quiet HEAD; then echo "the checkout changed while it was tested"; exit 1; fi
 echo "GREEN $rev"
