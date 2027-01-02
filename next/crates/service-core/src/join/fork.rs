@@ -440,13 +440,17 @@ impl Joined {
     /// The worktree that the one of this session begins with.
     pub(crate) fn fork_tree(&self, session: &str) -> Result<Option<String>> {
         self.db.read_with(|tx| {
-            Ok(tx
+            let fork = tx
                 .query_row(
                     "SELECT tree FROM service_forks WHERE session=?",
                     [session],
                     |r| r.get(0),
                 )
-                .optional()?)
+                .optional()?;
+            match fork {
+                Some(tree) => Ok(Some(tree)),
+                None => calls::managed::copied_tree(tx, session),
+            }
         })
     }
 }
