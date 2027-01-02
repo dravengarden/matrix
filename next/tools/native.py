@@ -20,7 +20,8 @@ import tomllib
 import build_log
 
 SOURCE = ["every_table_is_named_once", "every_table_of_the_service_is_known",
-          "every_route_says_what_it_does_in_the_trash"]
+          "every_route_says_what_it_does_in_the_trash",
+          "the_live_release_knows_every_table_or_its_way_back_is_written_down"]
 THREADS = "24" if platform.node().split(".")[0] == "hawk" else "8"
 # One switch back to scratch files on disk.
 PLAIN = bool(os.environ.get("NEXT_TESTS_PLAIN"))
