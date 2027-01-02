@@ -1,7 +1,7 @@
 //! Old questions of a worker with a long history. The link asks for them on
 //! each of its events, and the ledger serves everybody else meanwhile.
 use super::*;
-use machine_link::{Ledger as _, View};
+use machine_link::View;
 use std::time::Duration;
 
 /// How often somebody else had the ledger while `ask` ran, and for how long
