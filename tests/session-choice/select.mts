@@ -2478,6 +2478,8 @@ async function reloadCreate(context: BrowserContext, url: string, phone: boolean
   // The original page stays on the previous session if the Create
   // response never arrives. Explicitly open the saved row before typing.
   await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+  // A row that arrives while the drawer is open waits until it is closed.
+  await page.getByText(title).first().waitFor({ state: "attached" });
   if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
   await rowOf(page, id).filter({ hasText: title }).click();
   await destination(page, phone, id, title);
@@ -5596,12 +5598,16 @@ const cases: Readonly<
     if (results !== undefined)
       await page.screenshot({ path: join(results, `cut-${phone ? "phone" : "desktop"}.png`) });
     hanging = false;
+    const cut = [...lines];
     sessions.set("n-meanwhile", []);
     const asked = requests.length;
     const start = Date.now();
     await comesBack(page);
     await until("a new line", () => pages.size > 0 && requests.slice(asked).includes("/v1/watch"));
     const took = Date.now() - start;
+    // The dead connections end now. WebKit on Linux has six for a host, and
+    // otherwise keeps the next command back until one of them is free.
+    for (const line of cut) line.destroy();
     await stays();
     assert(took < 4000, `connected after ${String(took)} ms`);
     await listed(page, "n-meanwhile");

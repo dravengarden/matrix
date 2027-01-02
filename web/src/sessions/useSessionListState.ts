@@ -63,6 +63,7 @@ import type { FolderNamePrompt } from "./SessionListOverlays";
 import { useSessionChildFold } from "./useSessionChildFold";
 
 export const NO_COLLAPSED_FOLDERS: ReadonlySet<string> = new Set();
+const NONE_LISTED: ReadonlyMap<string, SessionMeta> = new Map();
 
 function useSessionMenuState(
   menuAnchor: { row: SessionMeta; el: HTMLElement } | null,
@@ -640,6 +641,9 @@ export function useSessionListState({
   const modals = useSessionOverlayModalStates();
 
   const byId = useMemo(() => new Map(sessions.map((s) => [s.id, s])), [sessions]);
+  // Single rows can come before the first list. That list is not an arrival,
+  // also when the drawer is open already.
+  const listedById = useStoreSelector((snapshot) => snapshot.sessionsListed === true) ? byId : NONE_LISTED;
   const sessionFolders = useStoreSelector((snapshot) => snapshot.sessionFolders);
   const [collapsed, setCollapsed] = useCollapsedSessionFolders();
   const trash = useSessionListTrashState(drafts, connected);
@@ -724,6 +728,7 @@ export function useSessionListState({
     ...menuState,
     ...modals,
     byId,
+    listedById,
     sessionFolders,
     collapsed,
     // Folder-wide commands replace the set. Preserve the independent browser fold.
