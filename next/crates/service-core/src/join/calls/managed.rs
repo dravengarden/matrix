@@ -93,7 +93,7 @@ impl Reads {
 }
 
 /// One row by its key. The name of a ready tree never changes.
-fn ready_tree(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+pub(in crate::join) fn ready_tree(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
     Ok(tx
         .query_row(
             "SELECT name FROM service_projects JOIN service_worktrees USING(session)

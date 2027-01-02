@@ -3085,6 +3085,25 @@ impl<'de> serde::Deserialize<'de> for Contract {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum CopiedTree {
+    #[serde(rename = "whole")]
+    Whole,
+    #[serde(rename = "committed")]
+    Committed,
+}
+impl TryFrom<String> for CopiedTree {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "whole" => Ok(Self::Whole),
+            "committed" => Ok(Self::Committed),
+            _ => Err(format!("expected CopiedTree, got {:?}", value)),
+        }
+    }
+}
+
 pub type Count = u64;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -7075,6 +7094,8 @@ pub struct ForkTarget {
     pub model: Option<Detail>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tree: Option<CopiedTree>,
 }
 impl<'de> serde::Deserialize<'de> for ForkTarget {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -7099,6 +7120,8 @@ impl<'de> serde::Deserialize<'de> for ForkTarget {
             model: Option<Detail>,
             #[serde(default, deserialize_with = "present")]
             effort: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            tree: Option<CopiedTree>,
         }
         let wire: Wire = object(d)?;
 
@@ -7182,6 +7205,7 @@ impl<'de> serde::Deserialize<'de> for ForkTarget {
             inherit: wire.inherit,
             model: wire.model,
             effort: wire.effort,
+            tree: wire.tree,
         })
     }
 }
@@ -7410,6 +7434,8 @@ pub struct Handoff {
     pub machine: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sources: Option<LinkedSources>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DraftMark>,
 }
 impl<'de> serde::Deserialize<'de> for Handoff {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -7430,6 +7456,8 @@ impl<'de> serde::Deserialize<'de> for Handoff {
             machine: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             sources: Option<LinkedSources>,
+            #[serde(default, deserialize_with = "present")]
+            draft: Option<DraftMark>,
         }
         let wire: Wire = object(d)?;
         if wire.session.len() > 128
@@ -7526,6 +7554,7 @@ impl<'de> serde::Deserialize<'de> for Handoff {
             target: wire.target,
             machine: wire.machine,
             sources: wire.sources,
+            draft: wire.draft,
         })
     }
 }

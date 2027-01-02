@@ -398,7 +398,7 @@ impl Joined {
         // The first text of a new session, whoever asked for it.
         let opens = control::is_message(id)
             && id.strip_prefix("command:") == Some(self.registration(session)?.creation.as_str());
-        if (sender.signed_in() || opens)
+        if (sender.signed_in() || control::is_message(id))
             && !intake.is_some_and(|i| i.id == id && i.notice.is_some())
         {
             self.db

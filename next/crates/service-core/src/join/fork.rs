@@ -9,6 +9,12 @@ const EARLY: &str = "not accepted: wait for the first answer of this session bef
 const BUSY_SOURCE: &str =
     "not accepted: this session is still working, wait or fork from a finished turn";
 
+pub(super) const OTHER_TREE: &str =
+    "not accepted: a worktree can only be copied within its own project and Machine";
+pub(super) const NO_TREE: &str =
+    "not accepted: Source worktree is not materialized yet; retry once the session is ready";
+pub(super) const BUSY_TREE: &str = "not accepted: Source agent or background work is active; set include_uncommitted to false to branch from committed HEAD, or wait until idle";
+
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS service_duplicates(session TEXT PRIMARY KEY,intent BLOB NOT NULL) STRICT;
@@ -33,6 +39,8 @@ pub(super) fn source(tx: &Transaction<'_>, session: &str) -> Result<Option<Strin
 #[derive(Clone)]
 pub(super) struct Order {
     handoff: Option<Handoff>,
+    /// Another session hands the work over. The page moves drafts itself.
+    carry: bool,
     pub(super) q: Fork,
     revision: u64,
     cursor: Value,
@@ -202,6 +210,7 @@ impl Joined {
                             .is_none_or(|v| Some(v) == project.as_ref())
                         && t.agent.is_none()
                         && t.before.is_none()
+                        && t.tree.is_none()
                         && t.inherit != Some(false),
                     "not accepted: native fork requires the same agent and project"
                 );
@@ -230,6 +239,7 @@ impl Joined {
         }
         let (revision, mut state) = self.latest(&q.source)?;
         let order = Order {
+            carry: control.is_some(),
             handoff,
             q: q.clone(),
             revision,
@@ -282,6 +292,7 @@ impl Joined {
     ) -> Result<()> {
         let Order {
             handoff,
+            carry,
             q,
             revision,
             cursor,
@@ -310,6 +321,15 @@ impl Joined {
                 self.check_rest(tx, s, cursor)?;
                 ensure!(cursor["queue"] == json!([]), "queued prompts");
                 handoff::commit(tx, h, &q.session, (self.now)())?;
+                if let Some(mark) = &h.draft {
+                    drafts::take(tx, s, mark)?;
+                }
+                if *carry {
+                    self.carry_drafts(tx, s, (&q.session, reg))?;
+                }
+            }
+            if let Some(tree) = &t.tree {
+                self.copies_tree(tx, s, &q.session, tree, cursor)?;
             }
             tx.execute(
                 "INSERT INTO service_duplicates VALUES(?,?)",
@@ -415,6 +435,29 @@ impl Joined {
         folders::beside(tx, s, &q.session)
     }
 
+    /// The copy can begin with the worktree of its source, as that is now.
+    pub(super) fn copies_tree(
+        &self,
+        tx: &Transaction<'_>,
+        source: &str,
+        copy: &str,
+        tree: &CopiedTree,
+        cursor: &Value,
+    ) -> Result<()> {
+        ensure!(
+            self.execution.is_none() && calls::same_repository(tx, source, copy).is_ok(),
+            OTHER_TREE
+        );
+        ensure!(calls::managed::ready_tree(tx, source)?.is_some(), NO_TREE);
+        ensure!(
+            *tree == CopiedTree::Committed
+                || (cursor["queue"].as_array().is_none_or(Vec::is_empty)
+                    && self.check_rest(tx, source, cursor).is_ok()),
+            BUSY_TREE
+        );
+        Ok(())
+    }
+
     /// What the first worker copies. Later workers continue the copy itself.
     /// The whole thread needs no message, unless its source went on meanwhile.
     pub(super) fn native_fork(&self, session: &str) -> Result<Option<machine_wire::NativeFork>> {
@@ -441,9 +484,25 @@ impl Joined {
         })
     }
 
-    /// The worktree that the one of this session begins with.
-    pub(crate) fn fork_tree(&self, session: &str) -> Result<Option<String>> {
+    /// The worktree that the one of this session begins with, and `false` if
+    /// only what is committed there.
+    pub(crate) fn fork_tree(&self, session: &str) -> Result<Option<(String, Option<bool>)>> {
         self.db.read_with(|tx| {
+            // A tree that is gone is refused by its name, never another one.
+            let copied: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT d.tree,coalesce(w.name,d.source) FROM (
+                     SELECT json_extract(CAST(intent AS TEXT),'$[2].target.tree') AS tree,
+                            json_extract(CAST(intent AS TEXT),'$[2].source') AS source
+                     FROM service_duplicates WHERE session=?) d
+                     LEFT JOIN service_worktrees w ON w.session=d.source WHERE d.tree IS NOT NULL",
+                    [session],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((tree, name)) = copied {
+                return Ok(Some((name, (tree == "committed").then_some(false))));
+            }
             let fork = tx
                 .query_row(
                     "SELECT tree FROM service_forks WHERE session=?",
@@ -452,8 +511,8 @@ impl Joined {
                 )
                 .optional()?;
             match fork {
-                Some(tree) => Ok(Some(tree)),
-                None => calls::managed::copied_tree(tx, session),
+                Some(tree) => Ok(Some((tree, None))),
+                None => Ok(calls::managed::copied_tree(tx, session)?.map(|tree| (tree, None))),
             }
         })
     }

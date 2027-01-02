@@ -541,6 +541,9 @@ pub struct WorkspaceRequest {
     pub root: String,
     pub session_id: String,
     pub base_session_id: Option<String>,
+    /// `false` leaves out what the base has not committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_uncommitted: Option<bool>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

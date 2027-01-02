@@ -931,7 +931,7 @@ impl<L: Ledger> Link<L> {
         request_id: String,
         session: &str,
         root: &str,
-        base: Option<&str>,
+        base: Option<(&str, Option<bool>)>,
         operation: &str,
     ) -> Result<(), Error> {
         self.with(|i| {
@@ -950,7 +950,8 @@ impl<L: Ledger> Link<L> {
                             operation: Some(operation.into()),
                             root: root.into(),
                             session_id: session.into(),
-                            base_session_id: base.map(str::to_owned),
+                            base_session_id: base.map(|(tree, _)| tree.to_owned()),
+                            include_uncommitted: base.and_then(|(_, all)| all),
                         },
                     ),
                 },

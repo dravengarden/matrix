@@ -1502,7 +1502,7 @@ fn instruction(q: &CallStart, project: Option<&str>) -> Result<(&'static str, St
     ))
 }
 
-fn same_repository(tx: &Transaction<'_>, parent: &str, child: &str) -> Result<()> {
+pub(super) fn same_repository(tx: &Transaction<'_>, parent: &str, child: &str) -> Result<()> {
     ensure!(
         tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM service_projects p JOIN service_projects c

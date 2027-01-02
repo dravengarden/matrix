@@ -722,11 +722,17 @@ export function decodeForkTag(raw: unknown): T_ForkTag | Refusal {
   return raw === "fork" ? raw : refusal;
 }
 
-export type T_ForkTarget = { readonly agent?: T_AgentRef; readonly before?: T_Count; readonly provider?: T_Id; readonly account?: T_Id; readonly project?: T_Id; readonly linked?: T_CallFlag; readonly inherit?: T_CallFlag; readonly model?: T_Detail; readonly effort?: T_Detail };
+export type T_CopiedTree = "whole" | "committed";
+
+export function decodeCopiedTree(raw: unknown): T_CopiedTree | Refusal {
+  return raw === "whole" || raw === "committed" ? raw : new Refusal("", "whole | committed", raw);
+}
+
+export type T_ForkTarget = { readonly agent?: T_AgentRef; readonly before?: T_Count; readonly provider?: T_Id; readonly account?: T_Id; readonly project?: T_Id; readonly linked?: T_CallFlag; readonly inherit?: T_CallFlag; readonly model?: T_Detail; readonly effort?: T_Detail; readonly tree?: T_CopiedTree };
 
 export function decodeForkTarget(raw: unknown): T_ForkTarget | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["agent", "before", "provider", "account", "project", "linked", "inherit", "model", "effort"];
+  const keys: readonly string[] = ["agent", "before", "provider", "account", "project", "linked", "inherit", "model", "effort", "tree"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   const v_agent = Object.hasOwn(raw, "agent") ? decodeAgentRef(raw["agent"]) : undefined;
   if (v_agent instanceof Refusal) return v_agent.at("agent");
@@ -746,7 +752,9 @@ export function decodeForkTarget(raw: unknown): T_ForkTarget | Refusal {
   if (v_model instanceof Refusal) return v_model.at("model");
   const v_effort = Object.hasOwn(raw, "effort") ? decodeDetail(raw["effort"]) : undefined;
   if (v_effort instanceof Refusal) return v_effort.at("effort");
-  return { ...(v_agent === undefined ? {} : { agent: v_agent }), ...(v_before === undefined ? {} : { before: v_before }), ...(v_provider === undefined ? {} : { provider: v_provider }), ...(v_account === undefined ? {} : { account: v_account }), ...(v_project === undefined ? {} : { project: v_project }), ...(v_linked === undefined ? {} : { linked: v_linked }), ...(v_inherit === undefined ? {} : { inherit: v_inherit }), ...(v_model === undefined ? {} : { model: v_model }), ...(v_effort === undefined ? {} : { effort: v_effort }) };
+  const v_tree = Object.hasOwn(raw, "tree") ? decodeCopiedTree(raw["tree"]) : undefined;
+  if (v_tree instanceof Refusal) return v_tree.at("tree");
+  return { ...(v_agent === undefined ? {} : { agent: v_agent }), ...(v_before === undefined ? {} : { before: v_before }), ...(v_provider === undefined ? {} : { provider: v_provider }), ...(v_account === undefined ? {} : { account: v_account }), ...(v_project === undefined ? {} : { project: v_project }), ...(v_linked === undefined ? {} : { linked: v_linked }), ...(v_inherit === undefined ? {} : { inherit: v_inherit }), ...(v_model === undefined ? {} : { model: v_model }), ...(v_effort === undefined ? {} : { effort: v_effort }), ...(v_tree === undefined ? {} : { tree: v_tree }) };
 }
 
 export type T_Fork = { readonly tag: T_ForkTag; readonly operation: T_Id; readonly session: T_Id; readonly source: T_Id; readonly message?: T_Detail; readonly target?: T_ForkTarget };
