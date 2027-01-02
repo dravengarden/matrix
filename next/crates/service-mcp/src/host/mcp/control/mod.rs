@@ -11,6 +11,7 @@ mod edits;
 mod errors;
 mod evals;
 mod inline;
+mod installs;
 mod logins;
 mod looks;
 mod more;
@@ -69,6 +70,7 @@ const PARTS: &[Part] = &[
     configured::PART,
     cache::PART,
     plugins::PART,
+    installs::PART,
 ];
 
 pub(super) const FAMILY: Family = Family {

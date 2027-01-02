@@ -45,7 +45,7 @@ export interface DesktopApprovalDockChoice extends DesktopApprovalChoice {
 }
 
 export interface DesktopApprovalDockViewProps {
-  kind: "permission" | "call" | "question" | "unavailable";
+  kind: "permission" | "call" | "question" | "install" | "unavailable";
   sessionId: string;
   approvalTarget: string;
   approvalRequest: string;

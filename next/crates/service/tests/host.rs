@@ -518,6 +518,8 @@ async fn prove_on(
     )
     .await
 }
+/// The build of a Machine that can take extensions.
+const WITH_PLUGINS: &str = "plugins";
 async fn prove_roots(
     process: &Process,
     key: &Path,
@@ -553,7 +555,11 @@ async fn prove_to(
         &expiry,
         machine,
         "linux",
-        "test",
+        if build == WITH_PLUGINS {
+            "x86_64"
+        } else {
+            "test"
+        },
         "outbound_tls",
         "1",
         "81",
@@ -565,8 +571,28 @@ async fn prove_to(
     for field in fields {
         proof += &format!("{}:{field}\n", field.len());
     }
+    let mut contracts = "absent".to_owned();
+    if build == WITH_PLUGINS {
+        hello["hello"]["arch"] = json!("x86_64");
+        hello["hello"]["plugin_contracts"] = json!({"plugin_sdk_version":"1.30.0"});
+        contracts = "6:1.30.0".into();
+        for name in [
+            "manifest",
+            "package",
+            "release",
+            "agent_provider",
+            "authentication_provider",
+            "code_intelligence",
+            "host_bundle",
+            "host",
+        ] {
+            hello["hello"]["plugin_contracts"][format!("min_{name}_schema")] = json!(1);
+            hello["hello"]["plugin_contracts"][format!("max_{name}_schema")] = json!(8);
+            contracts += ":1:8";
+        }
+    }
     proof += &format!(
-        "cowboy-machine-proof-v2\n{}:{encryption}\ncowboy-machine-proof-v3\nplugin-contracts:absent\n",
+        "cowboy-machine-proof-v2\n{}:{encryption}\ncowboy-machine-proof-v3\nplugin-contracts:{contracts}\n",
         encryption.len()
     );
     hello["hello"]["challenge_id"] = json!(id);

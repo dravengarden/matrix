@@ -19,6 +19,8 @@
 mod generated;
 mod issuer;
 mod oidc;
+#[cfg(feature = "simulated")]
+pub mod simulated;
 mod store;
 
 use axum::{
@@ -288,6 +290,10 @@ impl SignIn {
     /// Checks the configuration. Does not contact the issuer, so agents work
     /// while it is away.
     pub fn open(config: Config) -> Result<Self, Error> {
+        #[cfg(feature = "simulated")]
+        if let Some(fetch) = simulated::issuer(&config.state_dir) {
+            return Self::with(config, fetch, Arc::new(oidc::unix_now));
+        }
         Self::with(config, issuer::https(true)?, Arc::new(oidc::unix_now))
     }
 

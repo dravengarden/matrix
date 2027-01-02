@@ -76,6 +76,8 @@ pub(crate) struct Offers {
     pub agent_widgets: bool,
     /// Machines whose sessions may write to sessions on every Machine.
     pub reach: BTreeSet<String>,
+    /// A session may ask a person for an extension.
+    pub installs: bool,
     /// A session may act on others of its owner as a whole.
     pub agent_sessions: bool,
     pub agent_create: bool,

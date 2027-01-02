@@ -30,7 +30,7 @@ fn why(code: Code) -> Refusal {
     match code {
         Code::CONFLICT => (
             "conflict",
-            "the session, the Machine, the extension or the plan changed. Nothing was sent. Read plugins.history and ask again".into(),
+            "the session, the Machine, the extension or the plan changed, or an earlier change of this extension has no known end yet. Nothing was sent. Read plugins.history; while it says requires_reconciliation, wait".into(),
         ),
         Code::TOO_MANY_REQUESTS => ("capacity", "too many changes of extensions are open".into()),
         Code::NOT_FOUND => ("not_found", "the Machine or the extension is not known here".into()),
@@ -39,6 +39,24 @@ fn why(code: Code) -> Refusal {
             "the Machine did not answer. Nothing was sent".into(),
         ),
     }
+}
+
+/// The answer after something failed. Only the receipt opens together with the
+/// claim, so only its absence proves that nothing was sent.
+fn failed(root: &Joined, order: &Order, code: Code) -> std::result::Result<(), Refusal> {
+    match root.operation(&order.caller, &order.operation) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(why(code)),
+        Err(_) => Err(unclear(())),
+    }
+}
+
+fn unclear<E>(_: E) -> Refusal {
+    (
+        "unavailable",
+        "it is unclear whether the Machine got it. Read plugins.history before you ask again"
+            .into(),
+    )
 }
 
 impl Machines {
@@ -76,6 +94,7 @@ impl Machines {
                     "this session may not change extensions now".to_owned(),
                 )
             })?;
+        let (service, asked) = (root.clone(), order.clone());
         let work = tasks::spawn(m.change_for(
             root.clone(),
             order,
@@ -84,7 +103,10 @@ impl Machines {
             right,
         ));
         match clock::timeout(ANSWER, work).await {
-            Ok(done) => done.map_err(|_| why(UNKNOWN))?,
+            Ok(Ok(done)) => done,
+            Ok(Err(_)) => tasks::blocking(move || failed(&service, &asked, UNKNOWN))
+                .await
+                .map_err(unclear)?,
             Err(_) => Ok(()),
         }
     }
@@ -137,12 +159,12 @@ impl Manager {
         // The one it acts on is observed here. `apply` asks again and compares.
         let (target, _) = self.target(&machine, &plugin).await.map_err(why)?;
         let target = digest(&target).map_err(why)?;
-        let (action, id, ask) = match wish {
-            Wish::Plan => ("uninstall-plan", String::new(), json!({"target":target})),
+        let (action, ask) = match wish {
+            Wish::Plan => ("uninstall-plan", json!({"target":target})),
             Wish::Uninstall(plan) => {
                 let removal = json!({"plan_id":plan,"confirm_active_sessions":false});
                 let ask = json!({"target":target,"removal":removal});
-                ("uninstall", plan, ask)
+                ("uninstall", ask)
             }
         };
         let Ok(ask) = serde_json::from_value(ask) else {
@@ -154,12 +176,11 @@ impl Manager {
         let approval = Approval::Session(Box::new(right));
         let (m, at) = (self.clone(), (machine.clone(), plugin.clone()));
         let done = apply(m, at.0, at.1, action.into(), approval, ask).await;
-        let db = self.db.clone();
         tasks::blocking(move || match done {
             Ok(Some(mut plan)) => {
                 let step = plan["plan_id"].as_str().and_then(|id| {
                     let plans = self.plans.lock().ok()?;
-                    plans.get(id).cloned()
+                    plans.get(id).map(|(_, step)| step.clone())
                 });
                 if let Some(step) = step {
                     plan["plugin_version"] = json!(step.plugin_version);
@@ -171,24 +192,11 @@ impl Manager {
                 order.receipt["http_status"] = json!(200);
                 root.keep(&order).map_err(|_| why(UNKNOWN))
             }
-            Ok(None) => {
-                let receipt = history::outcome(&db, &id).map_err(|_| why(UNKNOWN))?;
-                order.receipt["result"] = json!({"operation_id":id,"phase":"completed",
-                    "provider_id":plugin,"machine_id":machine,"deleted_session_ids":[],
-                    "purge_after_ms":0,"machine_receipt":receipt});
-                order.receipt["status"] = json!("accepted");
-                order.receipt["http_status"] = json!(200);
-                // It stays open if this fails. The history has the result.
-                let _ = root.conclude(&order);
-                Ok(())
-            }
-            // Claimed means that the Machine may have it: the receipt is open.
-            Err(code) => match root.operation(&order.caller, &order.operation) {
-                Ok(None) => Err(why(code)),
-                _ => Ok(()),
-            },
+            // The end is in the receipt, as the history was closed.
+            Ok(None) => Ok(()),
+            Err(code) => failed(&root, &order, code),
         })
         .await
-        .map_err(|_| why(UNKNOWN))?
+        .map_err(unclear)?
     }
 }

@@ -3055,6 +3055,7 @@ impl MachinePluginStore {
     }
 
     fn pin_publisher(&self, publisher: &str, public_key: &str) -> Result<()> {
+        check_publisher_name(publisher)?;
         let trust = self.root.join("trust");
         fs::create_dir_all(&trust)?;
         fs::set_permissions(&trust, fs::Permissions::from_mode(0o700))?;
@@ -4791,6 +4792,37 @@ fn digest_generation_name(digest: &str) -> Result<String> {
         "Provider digest is malformed"
     );
     Ok(value.to_ascii_lowercase())
+}
+
+/// The name becomes a file name, and a Machine may meet a publisher before it
+/// has the key of ours. The Service applies the same rule earlier.
+fn check_publisher_name(name: &str) -> Result<()> {
+    const OURS: &str = "cowboy-first-party";
+    let bytes = name.as_bytes();
+    let ends = |byte: Option<&u8>| byte.is_some_and(u8::is_ascii_alphanumeric);
+    ensure!(
+        name.len() <= 64
+            && ends(bytes.first())
+            && ends(bytes.last())
+            && bytes
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || b" .-_".contains(byte))
+            && !bytes
+                .windows(2)
+                .any(|two| two.iter().all(|byte| b" .".contains(byte))),
+        "invalid plugin publisher name"
+    );
+    let folded = |name: &str| {
+        name.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_lowercase())
+            .collect::<String>()
+    };
+    ensure!(
+        name == OURS || folded(name) != folded(OURS),
+        "plugin publisher name imitates {OURS}"
+    );
+    Ok(())
 }
 
 fn pin_key(path: &Path, value: &str) -> Result<()> {
