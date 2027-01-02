@@ -99,6 +99,9 @@ pub(super) fn routes(
         let quota = quotas.is_some();
         if let Some(quotas) = &quotas {
             api = api.merge(refresh(all.clone(), quotas.clone()));
+            if cfg.settings_reset && !db.needs_review() {
+                api = api.merge(quotas::resets::routes(quotas.clone()));
+            }
         }
         let db = db.clone();
         let accounts = all.clone();
@@ -225,16 +228,18 @@ pub(super) fn routes(
                     r.account.as_ref().is_some_and(|a| {
                         (!a.another_place(&r.scope)
                             || (places && r.login().is_some_and(|l| l.codex_place())))
-                            && matches!(
-                                a.provider.as_str(),
-                                "codex"
-                                    | "antigravity"
-                                    | "grok"
-                                    | "codex-deepseek"
-                                    | "deepseek-harness"
-                                    | "claude-deepseek"
-                                    | "matrix-pi-openai"
-                            )
+                            && (a.fresh()
+                                || matches!(
+                                    a.provider.as_str(),
+                                    "codex"
+                                        | "antigravity"
+                                        | "grok"
+                                        | "codex-deepseek"
+                                        | "deepseek-harness"
+                                        | "matrix-pi-deepseek"
+                                        | "claude-deepseek"
+                                        | "matrix-pi-openai"
+                                ))
                     })
                 })
                 .map(|r| {
@@ -434,7 +439,8 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
         pending,
         uncertain,
         can_login: available
-            && matches!(a.provider.as_str(), "codex" | "antigravity" | "grok")
+            && ((a.fresh() && !a.admitted)
+                || matches!(a.provider.as_str(), "codex" | "antigravity" | "grok"))
             && sign_in
             && (!signed_in
                 || pending
@@ -450,7 +456,7 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
             available
                 && !pending
                 && signed_in
-                && a.provider == "codex"
+                && (a.provider == "codex" || a.fresh())
                 && login.can_logout()?
                 && state.sessions.values().all(|s| s.start.is_none())
         },

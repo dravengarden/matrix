@@ -327,6 +327,92 @@ async fn one_sign_in_serves_two_machines_and_ends_no_session() -> Result<()> {
     host.stop().await
 }
 
+/// The laptop sleeps through a sign-in and a restart. Nobody waits for it, and
+/// the message sent meanwhile reaches its worker once.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    let mut laptop = second_line(&host, root.path()).await?;
+    installed(&mut near).await?;
+    installed(&mut laptop).await?;
+    sign_in(&host, &mut near, "all", "one").await?;
+    let first = applied(&mut near).await?;
+    assert_eq!(applied(&mut laptop).await?, first);
+    let start = create(&host, &mut laptop, "other", "n-far").await?;
+    let worker = snapshot(&start);
+    send(&mut laptop, json!({"type":"snapshot","worker":worker})).await?;
+    turn(&mut laptop, "n-far", 1, json!({"event":"ready"})).await?;
+
+    // The lid closes. The message waits; everything else goes on.
+    drop(laptop);
+    timeout(Duration::from_secs(3), async {
+        while host.health().await.unwrap()["machine_away_since_ms"]["second"].is_null() {
+            tokio::time::sleep(Duration::from_millis(10)).await
+        }
+    })
+    .await?;
+    let ask = json!({"tag":"prompt","session":"n-far","operation":"late","text":"late"});
+    soon(&host, &ask).await?;
+    sign_in(&host, &mut near, "more", "two").await?;
+    let second = applied(&mut near).await?;
+    assert!(second > first);
+    let here = create(&host, &mut near, "fixture", "n-new").await?;
+    assert_eq!(here["session"]["provider_auth_generation"], second);
+    drop(near);
+    host.stop().await?;
+    let host = Process::start(&path).await?;
+    let mut near = online(&host, &key, &enc).await?;
+    installed(&mut near).await?;
+    create(&host, &mut near, "fixture", "n-next").await?;
+
+    // It wakes with the same worker, takes the new credential and answers.
+    let mut laptop = second_again(&host, root.path()).await?;
+    installed(&mut laptop).await?;
+    send(&mut laptop, json!({"type":"snapshot","worker":worker})).await?;
+    let (mut delivered, mut renewed) = (Vec::new(), None);
+    let until = tokio::time::Instant::now() + Duration::from_secs(8);
+    while let Ok(Ok(frame)) = tokio::time::timeout_at(until, read_any(&mut laptop)).await {
+        if frame["command"]["command"] == "apply_provider_auth" {
+            let generation = &frame["command"]["envelope"]["auth_generation"];
+            renewed = generation.as_u64();
+            say(
+                &mut laptop,
+                json!({"event":"provider_auth_receipt","request_id":frame["command"]["request_id"],
+                "provider_id":"codex","account_id":UUID,"auth_generation":generation,
+                "replica_state":"current","materialization_state":"current"}),
+            )
+            .await?;
+        }
+        let command = &frame["frame"]["command"];
+        if command["command"] == "prompt" {
+            assert_eq!(command["content"][0]["text"], "late");
+            delivered.push(command["command_id"].clone());
+            // The line is lost again before the service hears of the turn.
+            if delivered.len() == 1 {
+                drop(laptop);
+                laptop = second_again(&host, root.path()).await?;
+                installed(&mut laptop).await?;
+                let mut busy = worker.clone();
+                busy["state"] = json!("busy");
+                busy["current_turn_id"] = command["turn_id"].clone();
+                busy["last_runtime_seq"] = json!(2);
+                send(&mut laptop, json!({"type":"snapshot","worker":busy})).await?;
+                let began = json!({"event":"turn_started","turn_id":command["turn_id"],
+                    "command_id":command["command_id"]});
+                turn(&mut laptop, "n-far", 2, began).await?;
+            }
+        }
+    }
+    assert_eq!(renewed, Some(second));
+    assert_eq!(delivered.len(), 1, "{delivered:?}");
+    host.stop().await
+}
+
 async fn row(host: &Process) -> Result<Value> {
     let list = page(host, "/v1/settings/providers").await?;
     Ok(list["providers"][0].clone())
@@ -344,8 +430,52 @@ async fn waits(host: &Process, names: Value) -> Result<()> {
     anyhow::bail!("expected {names}: {last}")
 }
 
+/// What the release tool asks before it takes the account out of the settings.
+fn gone_everywhere(path: &Path) -> Result<std::result::Result<(), String>> {
+    let output = std::process::Command::new(BIN)
+        .arg("--check-signed-out")
+        .arg(path)
+        .arg("fixture")
+        .output()?;
+    Ok(if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).into())
+    })
+}
+
 /// The person ends the sign-in while a Machine is away, and that Machine loses
 /// its place in the settings. It is named until it comes back and confirms.
+/// A call of an account that is signed out fails at once and says why.
+async fn unstarted_call(host: &Process, root: &Path) -> Result<()> {
+    let body = json!({"tag":"create","session":"n-call","provider":"codex","operation":"create"});
+    placed(host, "fixture", body).await?;
+    api(
+        host,
+        &json!({"tag":"prompt","session":"n-call","operation":"look","text":"look"}),
+    )
+    .await?;
+    let ledger = rusqlite::Connection::open(root.join("ledger/ledger.sqlite"))?;
+    ledger.busy_timeout(Duration::from_secs(5))?;
+    // The session of a person, turned into the child of a call.
+    ledger.execute(
+        "INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms)
+         VALUES('c-look','n-near','look','digest','task','fixture','n-call','look','text',?)",
+        [u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis())?],
+    )?;
+    let mut page = json!(null);
+    for _ in 0..80 {
+        page = api(host, &json!({"tag":"history","session":"n-call"})).await?;
+        let call = &page["summary"]["call"];
+        if call["state"] == "failed" {
+            assert_eq!(call["error"], "authentication_required", "{page}");
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    anyhow::bail!("the call still waits: {page}")
+}
+
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
@@ -369,6 +499,8 @@ async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
     let before = row(&host).await?;
     assert_eq!(before["can_logout"], true, "{before}");
     assert_eq!(before["sign_out"], json!({}), "{before}");
+    let why = gone_everywhere(&path)?.unwrap_err();
+    assert!(why.contains("still signed in"), "{why}");
     let out = json!({"tag":"logout","operation":"out","generation":before["generation"]});
     let person = format!(
         "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nx-matrix-account: fixture\r\n"
@@ -380,6 +512,7 @@ async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
     waits(&host, json!(["fixture", "second"])).await?;
     let frame = asked(&mut near, "apply_provider_auth").await?;
     assert_eq!(frame["envelope"]["action"], "wipe");
+    unstarted_call(&host, root.path()).await?;
     let gone = |frame: &Value| {
         json!({"event":"provider_auth_receipt","request_id":frame["request_id"],
         "provider_id":"codex","account_id":UUID,"auth_generation":frame["envelope"]["auth_generation"],
@@ -391,6 +524,8 @@ async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
     send(&mut near, json!({"type":"snapshot","worker":refused})).await?;
     say(&mut near, gone(&frame)).await?;
     waits(&host, json!(["second"])).await?;
+    let why = gone_everywhere(&path)?.unwrap_err();
+    assert!(why.trim_end().ends_with("gone: second"), "{why}");
     let after = row(&host).await?;
     assert_eq!(
         (
@@ -417,6 +552,7 @@ async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
     assert_eq!(frame["envelope"]["action"], "wipe");
     say(&mut far, gone(&frame)).await?;
     waits(&host, json!([])).await?;
+    assert_eq!(gone_everywhere(&path)?, Ok(()));
     host.stop().await
 }
 
@@ -775,190 +911,6 @@ async fn a_session_that_slept_through_a_sign_in_starts_again() -> Result<()> {
     }
     let start = create(&host, &mut near, "fixture", "n-last").await?;
     assert_eq!(start["session"]["provider_auth_generation"], last);
-    host.stop().await
-}
-
-#[tokio::test]
-#[ignore = "staged Pack"]
-async fn named_codex_blocks_go_only_to_the_selected_replica() -> Result<()> {
-    block_case(true, false).await
-}
-
-#[tokio::test]
-#[ignore = "staged Pack"]
-async fn named_codex_blocks_refuse_legacy_collector() -> Result<()> {
-    block_case(false, false).await
-}
-
-#[test]
-#[ignore = "staged Pack"]
-fn named_codex_blocks_need_a_fixed_machine() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let path = config(root.path())?;
-    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
-    cfg["translation_blocks"] = json!({"account_id":UUID,"machine_id":"second"});
-    fs::write(&path, cfg.to_string())?;
-    service::host::Config::check(&path)?;
-    cfg["translation_blocks"] = json!({"account_id":UUID});
-    fs::write(&path, cfg.to_string())?;
-    assert!(service::host::Config::check(&path).is_err());
-    Ok(())
-}
-
-#[tokio::test]
-#[ignore = "staged Pack"]
-async fn named_codex_blocks_rate_limit_holds_the_account() -> Result<()> {
-    block_case(true, true).await
-}
-
-async fn block_case(safe: bool, limited: bool) -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let path = config(root.path())?;
-    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
-    cfg["translation_blocks"] = json!({"account_id":UUID,"machine_id":"second"});
-    fs::write(&path, cfg.to_string())?;
-    for dir in [root.path().to_owned(), root.path().join("other")] {
-        let mut release: Value = serde_json::from_slice(&fs::read(dir.join("release.json"))?)?;
-        let r = &mut release["release"];
-        let mut declaration = json!({"schema":1,"token_refresh":"request","token_refresh_guard":"refresh_endpoint_refused","translation":"ephemeral_turn"});
-        if safe {
-            declaration["translation_isolation"] = json!("codex_cage_v1");
-        }
-        let bundle = serde_json::to_vec(
-            &json!({"schema":"dravengarden.cowboy.plugin-hostbundle/v1","plugin_id":"codex","plugin_version":r["plugin_version"],"package_digest":r["package_digest"],"files":{"collector/portable-account.json":declaration.to_string()}}),
-        )?;
-        r["host_bundle_digest"] = json!(format!("sha256:{:x}", Sha256::digest(&bundle)));
-        release["host_bundle_base64"] = json!(STANDARD.encode(bundle));
-        let bytes = serde_json::to_vec(&release)?;
-        fs::write(dir.join("release.json"), &bytes)?;
-        let mut grant: Value = serde_json::from_slice(&fs::read(dir.join("grant"))?)?;
-        grant["release_sha256"] = json!(format!("sha256:{:x}", Sha256::digest(&bytes)));
-        fs::write(dir.join("grant"), grant.to_string())?;
-    }
-    let host = Process::start(&path).await?;
-    let mut view = page(&host, "/v1/settings/translation-blocks").await?;
-    assert_eq!(view["account_id"], UUID);
-    assert_eq!(view["values"]["enabled"], false);
-    host.stop().await?;
-    // Simulate an already approved setting. HTTP proof checks are covered separately.
-    view["values"]["enabled"] = json!(true);
-    let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;
-    db.write_with(|tx| {
-        tx.execute(
-            "INSERT INTO reader_settings VALUES(?,1,?)",
-            (
-                view["dataset"].as_str().unwrap(),
-                serde_json::to_vec(&view["values"])?,
-            ),
-        )?;
-        Ok(())
-    })?;
-    drop(db);
-    let host = Process::start(&path).await?;
-    let (key, enc) = enroll(&host, root.path()).await?;
-    let mut near = online(&host, &key, &enc).await?;
-    let mut far = second_line(&host, root.path()).await?;
-    installed(&mut near).await?;
-    installed(&mut far).await?;
-    create(&host, &mut near, "fixture", "n-source").await?;
-    sign_in(&host, &mut near, "all", "one").await?;
-    applied(&mut near).await?;
-    let generation = applied(&mut far).await?;
-    timeout(Duration::from_secs(5), async {
-        loop {
-            let list = page(&host, "/v1/projects").await?;
-            if list["accounts"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|r| r["scope"] == "other" && r["ready"] == true)
-            {
-                return Ok::<(), anyhow::Error>(());
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await??;
-    let body=json!({"target_lang":"zh-CN","blocks":[{"id":"b1","sessions":["n-source"],"block_hash":format!("{:x}",Sha256::digest(b"Example")),"en_markdown":"Example"}]}).to_string();
-    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
-    let ask = || host.request("/v1/translation/blocks", Some(&body), &headers);
-    if !safe {
-        let (status, text) = timeout(Duration::from_secs(4), ask()).await??;
-        assert_eq!(status, 200);
-        assert!(
-            text.contains("portable_translation_unsupported")
-                || text.contains("machine_update_required"),
-            "{text}"
-        );
-        host.stop().await?;
-        return Ok(());
-    }
-    if limited {
-        let refuse = async {
-            let c = asked(&mut far, "translate_portable_blocks").await?;
-            say(
-                &mut far,
-                json!({"event":"plugin_host_response","request_id":c["request_id"],
-                "accepted":false,"started":true,"detail":"portable_usage_throttled"}),
-            )
-            .await
-        };
-        let ((status, text), ()) = tokio::try_join!(ask(), refuse)?;
-        assert_eq!(status, 200);
-        assert!(text.contains("rate limiting"), "{text}");
-        assert_eq!(wait_holds(&host).await?.len(), 1);
-        host.stop().await?;
-        return Ok(());
-    }
-    let answer = async {
-        let c = asked(&mut far, "translate_portable_blocks").await?;
-        assert_eq!(c["request"]["account_id"], UUID);
-        assert_eq!(c["request"]["auth_generation"], generation);
-        assert_eq!(c["request"]["blocks"][0]["en_markdown"], "Example");
-        say(&mut far,json!({"event":"plugin_host_response","request_id":c["request_id"],"accepted":true,"started":true,"payload":{"translations":{"b1":"示例"},"tokens_used":9}})).await
-    };
-    let check = async {
-        let pair = ask().await?;
-        ensure!(
-            pair.0 == 200
-                && serde_json::from_str::<Value>(&pair.1)?["results"][0]["translated_md"] == "示例",
-            "response: {pair:?}"
-        );
-        Ok::<_, anyhow::Error>(pair)
-    };
-    let ((status, text), ()) = tokio::try_join!(check, answer)?;
-    assert_eq!(status, 200);
-    assert_eq!(
-        serde_json::from_str::<Value>(&text)?["results"][0]["translated_md"],
-        "示例"
-    );
-    assert_eq!(
-        page(&host, "/v1/settings/translation-blocks").await?["daily_tokens_used"],
-        9
-    );
-    // A refusal on the first Machine holds the account on the second too.
-    send(&mut near,json!({"type":"command_ack","session_id":"n-source","command_id":"ensure:n-source","accepted":false,
-        "reason":r#"Internal error: {"codexErrorInfo":"usageLimitExceeded"}"#})).await?;
-    wait_holds(&host).await?;
-    let held = body.replace("Example", "Next").replace(
-        &format!("{:x}", Sha256::digest(b"Example")),
-        &format!("{:x}", Sha256::digest(b"Next")),
-    );
-    let (status, text) = timeout(
-        Duration::from_secs(4),
-        host.request("/v1/translation/blocks", Some(&held), &headers),
-    )
-    .await??;
-    assert_eq!(status, 200);
-    assert_eq!(
-        serde_json::from_str::<Value>(&text)?["degraded_reason"],
-        "account_unavailable"
-    );
-    let cached = ask().await?;
-    assert_eq!(
-        serde_json::from_str::<Value>(&cached.1)?["results"][0]["translated_md"],
-        "示例"
-    );
     host.stop().await
 }
 

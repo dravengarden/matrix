@@ -117,3 +117,10 @@ test("Context question ordinals and legacy letters resolve the same exact choice
   expect(localApprovalChoiceIndex(paths, "2", true)).toBe(-1);
   expect(localApprovalChoiceIndex(paths, "r", true)).toBe(1);
 });
+
+test("a question of a child keeps its place, so that the answer can name it", () => {
+  const owner = attentionOwner("child", child, parent);
+  const placed = { ...question, input: { ...question.input, seq: 7 } } as DelegatedInput;
+  expect(attentionFromDelegatedQuestion(owner, placed)?.item.seq).toBe(7);
+  expect(attentionFromDelegatedQuestion(owner, question)?.item.seq).toBe(-1);
+});

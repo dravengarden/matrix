@@ -6,6 +6,8 @@ mod limits;
 mod portable;
 #[path = "login/records.rs"]
 mod records;
+#[path = "login/resets.rs"]
+mod resets;
 #[path = "login/shared.rs"]
 mod shared;
 use super::{Account, Authority, Route, ac, now, protected};
@@ -19,6 +21,7 @@ use machine_wire::{
 use provider_plugins::{Package, Policy, ProfileCheck};
 pub(crate) use records::Binding;
 use records::{Records, Row};
+pub(in crate::host) use resets::{Order as ResetOrder, Spent, credit as reset_credit};
 use sha2::{Digest, Sha256};
 pub(in crate::host) use shared::{Shared, google_ready, usage_ready};
 use std::sync::{
@@ -47,6 +50,7 @@ struct Live {
 }
 pub(in crate::host) struct Login {
     records: Records,
+    browser_change: tokio::sync::Mutex<()>,
     pub(super) allow_logout: bool,
     binding: Binding,
     package: Package,
@@ -54,6 +58,7 @@ pub(in crate::host) struct Login {
     generation: AtomicU64,
     live: Mutex<Live>,
     limits: Mutex<Option<limits::Reading>>,
+    resets: Mutex<resets::Resets>,
     /// One sign-in serves this and other Machines.
     place: Option<shared::Place>,
 }
@@ -92,6 +97,7 @@ impl Login {
                     | "matrix-pi-openai"
                     | "codex-deepseek"
                     | "deepseek-harness"
+                    | "matrix-pi-deepseek"
                     | "claude-deepseek"
                     | "grok"
                     | "codex"
@@ -131,13 +137,15 @@ impl Login {
         let generation = AtomicU64::new(records.active(&b)?);
         Ok(Self {
             records,
-            allow_logout: false,
+            allow_logout: a.fresh(),
+            browser_change: Default::default(),
             signer,
             package,
             binding: b,
             generation,
             live: Mutex::default(),
             limits: Mutex::default(),
+            resets: Mutex::default(),
             place: None,
         })
     }
@@ -282,6 +290,19 @@ impl Login {
         }
         Ok(())
     }
+    pub(in crate::host) fn resetting(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+        let guard = self.browser_change.try_lock()?;
+        ensure!(
+            !self.records.read(None)?.is_some_and(|r| r.open()),
+            "login pending"
+        );
+        // Keep an uncertain reset across cancellation, timeout and restart.
+        self.records.browser_reset(true)?;
+        Ok(guard)
+    }
+    pub(in crate::host) fn reset_confirmed(&self) -> Result<()> {
+        self.records.browser_reset(false)
+    }
     fn returned(&self, state: &ac::State, generation: u64) -> bool {
         protected::covers(&self.binding.provider)
             && state.returned(&ac::Login {
@@ -353,7 +374,7 @@ impl Login {
         let begin = command(frame)?;
         if send(begin) {
             self.records.mark(&row, "sent")?;
-            if self.google() {
+            if self.google() || protected::admits(&self.binding.provider) {
                 live.awaiting_browser = Some(row.id);
             }
         }
@@ -370,10 +391,36 @@ impl Login {
         online: bool,
         send: &SendFrame,
     ) -> Result<Option<LoginView>> {
+        let fresh = route.account.as_ref().is_some_and(|a| a.fresh());
+        let _opening = if fresh && matches!(cmd, Command::BeginLogin(_)) {
+            ensure!(
+                route.account.as_ref().is_some_and(|a| !a.admitted),
+                "close admission before sign-in"
+            );
+            Some(self.browser_change.try_lock()?)
+        } else {
+            None
+        };
+        if fresh {
+            let state = route
+                .authority
+                .state(&route.scope)
+                .map_err(|_| anyhow::anyhow!("no account"))?;
+            ensure!(
+                who.strip_prefix("person:").is_some_and(|s| !s.is_empty())
+                    && route
+                        .account
+                        .as_ref()
+                        .is_some_and(|a| protected::independent(a, &state))
+                    && !matches!(cmd, Command::AdoptLogin(_)),
+                "independent subscription required"
+            );
+        }
         // The existing login moves with its account. Another one is a separate
         // decision, never a repair of this handover.
         ensure!(
-            !protected::covers(&self.binding.provider)
+            fresh
+                || !protected::covers(&self.binding.provider)
                 || (self.binding.provider == "claude-deepseek"
                     && self.binding.method == "api-key"
                     && self.shared().is_some())
@@ -493,7 +540,9 @@ impl Login {
             ensure!(
                 online
                     && live.installed
-                    && (row.binding.provider == "antigravity" || row.binding.method == "api-key")
+                    && (fresh
+                        || row.binding.provider == "antigravity"
+                        || row.binding.method == "api-key")
                     && live.cancel.is_none()
                     && view(&row, &mut live, now()).input_required == Some(true),
                 "no active browser challenge"
@@ -573,7 +622,10 @@ impl Login {
         {
             return self.confirm_logout(request_id, observation);
         }
-        if !event.private_reply() || self.limits_event(route, event, send) {
+        if !event.private_reply()
+            || self.reset_event(event)
+            || self.limits_event(route, event, send)
+        {
             return Ok(());
         }
         if let Some(place) = &self.place {
@@ -603,14 +655,14 @@ impl Login {
                 secret_input: false,
                 expires_at_ms,
                 ..
-            } if provider == "antigravity"
+            } if (provider == "antigravity" || protected::admits(provider))
                 && provider == &row.binding.provider
                 && request_id == &row.id
                 && live.awaiting_browser.as_ref() == Some(request_id)
                 && live.cancel.is_none() =>
             {
                 // Keep the reason through profile polls without retaining the address.
-                live.unsupported_address = !google_address(verification_url);
+                live.unsupported_address = !browser_address(provider, verification_url);
                 if live.unsupported_address {
                     return Ok(());
                 }
@@ -671,7 +723,7 @@ impl Login {
             } if request_id == &row.id => {
                 // The code acknowledgement reuses the begin ID. A refused code
                 // cannot settle the login while its profile may still arrive.
-                if self.google()
+                if (self.google() || protected::admits(&self.binding.provider))
                     && detail.as_deref() == Some("login request is not accepting a code")
                 {
                     live.reason = Some((row.id, "Code refused. Check sign-in status.".into()));
@@ -745,10 +797,24 @@ impl Login {
                 let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&identity)?));
                 ensure!(
                     !protected::covers(&row.binding.provider)
+                        || (!account.admitted
+                            && !row.binding.adopted
+                            && protected::independent(account, &state))
                         || old.is_some_and(|it| it.identity == hash),
                     "another identity"
                 );
-                self.records.complete(&route.authority, &row, hash)?;
+                if let Err(error) = self.records.complete(&route.authority, &row, hash) {
+                    if !error.is::<records::IdentityConflict>() {
+                        return Err(error);
+                    }
+                    self.records.mark(&row, "failed")?;
+                    live.reason = Some((row.id, error.to_string()));
+                    live.challenge = None;
+                    live.awaiting_browser = None;
+                    live.query = None;
+                    live.cancel = None;
+                    return Ok(());
+                }
                 #[cfg(test)]
                 tests::cut("recorded");
                 // logged_in clears the previous admission. Startup reapplies the
@@ -788,16 +854,22 @@ fn known_reason(detail: Option<&str>) -> &str {
         .unwrap_or("Machine login failed")
 }
 fn google_address(url: &str) -> bool {
+    browser_address("antigravity", url)
+}
+fn browser_address(provider: &str, url: &str) -> bool {
+    let addresses: &[&str] = match provider {
+        "antigravity" => &[
+            "https://accounts.google.com/o/oauth2/v2/auth?",
+            "https://accounts.google.com/o/oauth2/auth?",
+        ],
+        "claude-code" => &["https://claude.ai/oauth/authorize?"],
+        _ => return false,
+    };
     url.len() <= 8192
         && url
             .bytes()
             .all(|b| b.is_ascii_graphic() && !matches!(b, b'#' | b'\\'))
-        && [
-            "https://accounts.google.com/o/oauth2/v2/auth?",
-            "https://accounts.google.com/o/oauth2/auth?",
-        ]
-        .iter()
-        .any(|prefix| {
+        && addresses.iter().any(|prefix| {
             url.strip_prefix(prefix)
                 .is_some_and(|query| !query.is_empty())
         })
@@ -821,7 +893,14 @@ fn view(row: &Row, live: &mut Live, time: u64) -> LoginView {
     }
     if row.open() {
         if live.unsupported_address && live.awaiting_browser.as_ref() == Some(&row.id) {
-            v.detail = Some("Unrecognized Google sign-in address. Cancel this sign-in.".into());
+            v.detail = Some(
+                if protected::admits(&row.binding.provider) {
+                    "Unrecognized Claude sign-in address. Cancel this sign-in."
+                } else {
+                    "Unrecognized Google sign-in address. Cancel this sign-in."
+                }
+                .into(),
+            );
         }
         let limit = row.created.saturating_add(900_000);
         if let Some((id, url, code, end)) = &live.challenge
@@ -876,7 +955,8 @@ impl Login {
     ) -> Result<()> {
         ensure!(
             self.allow_logout
-                && self.binding.provider == "codex"
+                && (self.binding.provider == "codex"
+                    || route.subscription_id() == Some(&self.binding.account_id))
                 && Some(q.generation) == self.current(),
             "unavailable"
         );
@@ -1007,44 +1087,4 @@ fn shown(
         "compatibility":m["compatibility"]
     });
     (serde_json::to_vec(&display).ok()?.len() <= 32768).then_some(display)
-}
-
-impl Login {
-    /// The host bundle is already checked against the operator-pinned release.
-    pub(super) fn translates(&self) -> bool {
-        use base64::{Engine, engine::general_purpose::STANDARD};
-        let desired = self.package.desired();
-        let Some(bytes) = desired
-            .host_bundle_base64
-            .as_ref()
-            .and_then(|text| STANDARD.decode(text).ok())
-        else {
-            return false;
-        };
-        let Ok(host) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-            return false;
-        };
-        let release = &desired.release;
-        if host["schema"] != "dravengarden.cowboy.plugin-hostbundle/v1"
-            || host["plugin_id"] != "codex"
-            || host["plugin_version"] != release.plugin_version
-            || host["package_digest"] != release.package_digest
-        {
-            return false;
-        }
-        let Some(declaration) = host["files"]["collector/portable-account.json"]
-            .as_str()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-        else {
-            return false;
-        };
-        declaration["schema"] == 1
-            && declaration["token_refresh"] == "request"
-            && matches!(
-                declaration["token_refresh_guard"].as_str(),
-                Some("refresh_endpoint_refused" | "cli_not_started")
-            )
-            && declaration["translation"] == "ephemeral_turn"
-            && declaration["translation_isolation"] == "codex_cage_v1"
-    }
 }

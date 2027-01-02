@@ -18,7 +18,8 @@ import { type Json } from "./wire.ts";
 
 import { type Send, NO_DRAFTS, older, type Growing, queued, kept, row, DraftRevisionChanged, AT_ONCE } from "./lineShared.ts";
 import {previews} from "./lineShared.ts";
-import { LineState } from "./lineState.ts";
+import { LineState, sidebarFacts } from "./lineState.ts";
+import { Watches, type Family } from "./watches.ts";
 
 export abstract class Directory extends LineState {
   protected abstract resumeChanges(): void;
@@ -133,6 +134,8 @@ export abstract class Directory extends LineState {
             ...(schedule === undefined ? {} : { schedule }),
             id,
             cmid: id,
+            // Only the person saves one. The page offers Wrap up for no other.
+            origin: { kind: "owner" },
             revision,
             text,
             content: preview.content,
@@ -188,10 +191,10 @@ export abstract class Directory extends LineState {
         ...(isTruthy(this.submissions.get(record.summary.session)?.operations.size) ? {saving:true} : {}),
         ...(this.leases != null ? editFields(record.queue?.editing) : {}),
         queue: await Promise.all(
-          inOrder(record.items.filter(queued), record).map((item) => row(item, this.service, record.summary.session)),
+          inOrder(record.items.filter(queued), record).map((item) => row(item, this.service, record.summary.session, this.titles.get(item.origin?.child ?? ""))),
         ),
         drafts: [
-          ...(await Promise.all(record.items.filter(kept).map((item) => row(item, this.service, record.summary.session)))),
+          ...(await Promise.all(record.items.filter(kept).map((item) => row(item, this.service, record.summary.session, this.titles.get(item.origin?.child ?? ""))))),
           ...explained,
         ],
       },
@@ -434,6 +437,22 @@ export abstract class Directory extends LineState {
   reviewSessions(): readonly T_Summary[] {
     return this.actions.rows;
   }
+  readonly watches: Watches = new Watches();
+  summary(session: unknown): T_Summary | undefined {
+    return typeof session === "string" ? this.actions.row(session) : undefined;
+  }
+  /** What the sessions of this list are to each other. */
+  family(): Family {
+    return {
+      rows: this.actions.rows,
+      choice: this.choice,
+      title: (row) => this.titles.get(row.session) ?? row.title,
+      detached: (session) => this.folders.detached(session),
+      together: (child, root) => this.folders.together(child, root),
+      managed: (row) => "execution_binding" in sidebarFacts(row, row.parent === undefined ? undefined : this.actions.row(row.parent)),
+      options: (row) => this.actions.shown(row.session, row.options),
+    };
+  }
   /** The Machine of its project, or of its account when it has none. */
   #machine({ project, login_scope, fork_account }: T_Summary): string | undefined {
     return this.places.get(project ?? "") ?? this.homes.get(login_scope ?? fork_account ?? "");
@@ -445,6 +464,7 @@ export abstract class Directory extends LineState {
       id,
       name: id === undefined ? undefined : machineName(this.choice, id),
       account: account === undefined ? undefined : accountOf(this.choice, account),
+      waits: summary.start.tag === "waiting" || summary.start.tag === "held" ? this.waitText(summary.start.reason) : undefined,
     };
   }
   providers(): Drawn[] {

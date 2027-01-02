@@ -23,10 +23,10 @@ def test_worker():
 def test_deepseek():
     spec = manifest("codex-deepseek")
     rt = spec["runtime"]
-    assert rt["behavior"]["default_preferences"]["reasoning_effort"] == "low"
-    assert spec["configuration_presets"][0]["values"]["reasoning_effort"] == "low"
+    assert rt["behavior"]["default_preferences"]["reasoning_effort"] == "max"
+    assert spec["configuration_presets"][0]["values"]["reasoning_effort"] == "max"
     args = rt["arguments"]
-    for setting in ('features.memories=false', 'model_reasoning_effort="low"',
+    for setting in ('features.memories=false', 'model_reasoning_effort="max"',
                     'approval_policy="on-request"', 'sandbox_mode="read-only"',
                     'model_providers.deepseek-local.request_max_retries=0',
                     'model_providers.deepseek-local.stream_max_retries=0'):
@@ -38,6 +38,7 @@ def test_grok():
     spec = manifest("grok")
     assert spec["runtime"]["environment"]["GROK_MAX_RETRIES"] == "0"
     assert spec["runtime"]["environment"]["GROK_TURN_TRANSIENT_RETRY"] == "false"
+    assert spec["runtime"]["environment"]["GROK_TITLE_REFRESH"] == "false"
     assert spec["configuration_presets"][0]["values"]["permission_mode"] == "default"
     assert spec["runtime"]["behavior"]["default_preferences"]["permission_mode"] == "default"
     assert not {"--always-approve", "--experimental-memory"}.intersection(spec["runtime"]["arguments"])

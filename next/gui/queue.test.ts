@@ -342,13 +342,14 @@ test("a cut followed by replay only looks up the queue mutation", async () => {
   expect(messages.at(-1)).toMatchObject({ confirmed: ["c-1"] });
 });
 
-test("queue commands cannot drop attachments, target call rows or invent offers", async () => {
+test("queue commands cannot drop attachments, change a notice or invent offers", async () => {
   const items = [waiting("a", { origin: { call: "o-1", child: "n-child" } }), waiting("b")];
   const { line, sent, messages, ready } = open(items, { prompts: ["a","b"] }, accept, {});
   await ready;
   for (const message of [
     { type: "request_send_queued", id: "b" },
-    { type: "remove_queued", id: "a" },
+    { type: "edit_queued", id: "a", text: "changed", content: [] },
+    { type: "queued_to_draft", id: "a" },
     { type: "remove_queued", id: "gone" },
     { type: "edit_queued", id: "b", text: "changed", content: [{type:"image"}] },
     { type: "force_push_queued", id: "b" },
@@ -480,4 +481,72 @@ test("a held account cannot send or promote from the original page", async () =>
   await line.receive({ type: "request_send_queued", session_id: session, cmid: "c-now", id: "a" });
   expect(sent).toEqual([]);
   expect(messages.filter(m => m["outcome"] === "rejected")).toHaveLength(2);
+});
+
+const turn = { worker_epoch: "w", turn_id: "t" };
+const wrapping = { queue_control: true, send_first: true, drafts: true, wrap_waiting: true };
+test("a queued text asks for the end of exactly the turn the person saw", async () => {
+  const origin = { call: "o-1", child: "n-child" };
+  const { line, sent, ready } = open([waiting("a", { origin }), waiting("b"), waiting("c"), waiting("peer", { from_session: "n-peer" })],
+    { prompts: ["a", "b", "c", "peer"] }, accept, wrapping);
+  await ready;
+  expect(await (await line.wrapUp(session, "c", { target: turn })).json()).toMatchObject({ status: "queued", delivery: "wrap_up" });
+  expect(sent).toEqual([{ tag: "send_now", operation: expect.any(String), session, prompt: "c", wrap: turn }]);
+  for (const [prompt, body, status, text] of [
+    ["a", { target: turn }, 409, "Only your own messages can request wrap-up"],
+    ["peer", { target: turn }, 409, "Only your own messages can request wrap-up"],
+    ["gone", { target: turn }, 404, "queued message no longer exists"],
+    ["b", {}, 409, ""],
+  ] as const) {
+    const answer = await line.wrapUp(session, prompt, body);
+    expect(answer.status).toBe(status);
+    expect(await answer.text()).toContain(text);
+  }
+  expect(sent).toHaveLength(1);
+});
+
+test("a row open in another editor keeps the queue as it is", async () => {
+  const editing = { id: "a", token: "mine" };
+  const { line, sent, ready } = open(three, { prompts: ["a", "b"], editing }, accept, wrapping);
+  await ready;
+  for (const [prompt, token] of [["b", "mine"], ["a", "other"]] as const) {
+    const answer = await line.wrapUp(session, prompt, { target: turn, editing_token: token });
+    expect([answer.status, await answer.text()]).toEqual([409, "Finish editing queued message first"]);
+  }
+  expect(sent).toEqual([]);
+  expect((await line.wrapUp(session, "a", { target: turn, editing_token: "mine" })).status).toBe(202);
+});
+
+test("without the offer of the service no waiting text asks for the end", async () => {
+  const { line, sent, ready } = open(three, { prompts: ["a"] }, accept, { ...wrapping, wrap_waiting: false });
+  await ready;
+  expect((await line.wrapUp(session, "a", { target: turn })).status).toBe(409);
+  expect(sent).toEqual([]);
+});
+
+test("a draft goes first and asks for the end in one command", async () => {
+  const sent: Json[] = [];
+  const row = { ...summary, queued: 0, drafts: 1 };
+  const connect = async (offers: Json) => {
+    const line = new Matrix(new Service(async (_path, init) => {
+      const body = readObject(typeof init.body === "string" ? init.body : "{}");
+      if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: [row] });
+      if (body["tag"] === "history") return Response.json({ tag: "record", summary: row, items: [], queue: { prompts: [] } });
+      if (body["tag"] === "drafts") return Response.json({ tag: "drafts", session, items: [{ id: "d", revision: 3, text: "draft" }] });
+      sent.push(body);
+      return accept(body);
+    }));
+    await line.connect(() => undefined, offers);
+    await line.changed(session);
+    return line;
+  };
+  const message = { type: "activate_draft", session_id: session, id: "d", front: true, wrap_up: true, wrap_up_target: turn };
+  const old = await connect({ ...wrapping, wrap_waiting: false });
+  await old.receive({ ...message, cmid: "x1" });
+  const line = await connect(wrapping);
+  await line.receive({ ...message, cmid: "x2", wrap_up_target: {} });
+  await line.receive({ ...message, cmid: "x3", front: false });
+  expect(sent).toEqual([]);
+  await line.receive({ ...message, cmid: "x4" });
+  expect(sent).toEqual([{ tag: "prompt", session, operation: "x4", draft: { id: "d", revision: 3 }, text: "draft", front: true, wrap: turn }]);
 });

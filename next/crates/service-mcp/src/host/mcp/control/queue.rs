@@ -2,7 +2,7 @@
 use super::{
     Door, Operation, Part, Write,
     errors::{self, Error, argument, only_keys},
-    patient, protected,
+    patient, protected, sessions,
 };
 use crate::{
     generated::{DeliveryMode, DeliveryTarget},
@@ -16,12 +16,31 @@ use std::time::Duration;
 
 pub(super) const PART: Part = Part {
     open: |door| door.root.writes_to_sessions(),
-    operations: &[Operation {
-        name: "queue.submit",
-        write: true,
-        input: SUBMIT,
-    }],
-    answer: |write| Box::pin(submit(write)),
+    operations: &[
+        Operation {
+            name: "queue.submit",
+            write: true,
+            input: SUBMIT,
+        },
+        Operation {
+            name: "queue.remove",
+            write: true,
+            input: "{session_id:string,id:string}",
+        },
+        Operation {
+            name: "queue.to_draft",
+            write: true,
+            input: "{session_id:string,id:string}",
+        },
+    ],
+    answer: |write| {
+        Box::pin(async move {
+            match write.name.as_str() {
+                "queue.submit" => submit(write).await,
+                _ => take_back(write).await,
+            }
+        })
+    },
 };
 
 pub(super) const OPTIONS: Operation = Operation {
@@ -29,6 +48,39 @@ pub(super) const OPTIONS: Operation = Operation {
     write: false,
     input: "{session_id:string}",
 };
+
+/// Takes a message that still waits out of the queue, away or to the drafts.
+async fn take_back(write: Write) -> Value {
+    let id = |key: &str| {
+        errors::text(&write.input, key)
+            .ok()
+            .filter(|id| crate::id(key, id).is_ok())
+            .map(str::to_owned)
+            .ok_or_else(|| argument(format!("{key} must be an id string")))
+    };
+    let session = match id("session_id") {
+        Ok(session) => session,
+        Err(error) => return write.refused(error),
+    };
+    let trashed = match sessions::target(&write, &session) {
+        Ok(trashed) => trashed,
+        Err(refusal) => return refusal,
+    };
+    let prompt = match only_keys(&write.input, &["session_id", "id"]).and_then(|()| id("id")) {
+        Ok(prompt) => prompt,
+        Err(error) => return sessions::wrong(&write, error),
+    };
+    let no = |said: &str| json!({"status":"rejected","completion":"observe domain state","message":said});
+    if trashed {
+        return write.rejected(no("the session is in the Trash"));
+    }
+    let mut order = write.order(json!({"status":"accepted","completion":"observe domain state"}));
+    order.plain = true;
+    let (root, drafts) = (&write.door.root, write.name == "queue.to_draft");
+    let (session, prompt, order) = (&session, &prompt, &order);
+    let done = patient(|| root.withdraw_now(session, &write.domain, order, prompt, drafts)).await;
+    sessions::settle(&write, done, no)
+}
 
 /// The state and the running turn that a delivery needs.
 pub(super) fn options(door: &Door, input: &Value) -> Result<Value, Error> {

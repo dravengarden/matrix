@@ -3,6 +3,9 @@ use super::*;
 use std::collections::BTreeMap;
 
 struct Rig {
+    /// The start of a child stays unanswered in `late` while this is set.
+    defer_start: bool,
+    late: Vec<Value>,
     defer_checkout: bool,
     host: Process,
     ws: Socket,
@@ -20,10 +23,14 @@ struct Rig {
     lag: u64, // ms between a prompt and turn_started
     starts: Vec<Value>,
     slept: Vec<String>,
+    /// The Machine is slow to end a worker.
+    holds: bool,
     /// How the Machine answers the next notices and the next starts again.
     refuse: Vec<&'static str>,
     refuse_start: usize,
     refused: Vec<(tokio::time::Instant, String)>,
+    /// The Machine has no worker of this session and says nothing of its start.
+    lost: Option<&'static str>,
     cfg: PathBuf,
     line: (PathBuf, String),
 }
@@ -65,6 +72,8 @@ impl Rig {
         let ws = trusted::connect(&host, &key, &enc, "0.1.0", &["/", "/source"]).await?;
         Ok(Self {
             defer_checkout: false,
+            defer_start: false,
+            late: vec![],
             host,
             ws,
             grants: Default::default(),
@@ -80,9 +89,11 @@ impl Rig {
             lag: 0,
             starts: vec![],
             slept: vec![],
+            holds: false,
             refuse: vec![],
             refuse_start: 0,
             refused: vec![],
+            lost: None,
             cfg,
             line: (key, enc),
         })
@@ -105,14 +116,18 @@ impl Rig {
     async fn pump(&mut self, ms: u64) -> Result<()> {
         let end = tokio::time::Instant::now() + Duration::from_millis(ms);
         loop {
-            let m = match tokio::time::timeout_at(end, self.ws.next()).await {
-                Err(_) => return Ok(()),
-                Ok(m) => m.context("line closed")??,
+            let v = if !self.defer_start && !self.late.is_empty() {
+                self.late.remove(0)
+            } else {
+                let m = match tokio::time::timeout_at(end, self.ws.next()).await {
+                    Err(_) => return Ok(()),
+                    Ok(m) => m.context("line closed")??,
+                };
+                if !m.is_text() {
+                    continue;
+                }
+                serde_json::from_str::<Value>(m.to_text()?)?
             };
-            if !m.is_text() {
-                continue;
-            }
-            let v: Value = serde_json::from_str(m.to_text()?)?;
             let c = &v["command"];
             match c["command"].as_str() {
                 Some("adapter_request") => {
@@ -160,6 +175,14 @@ impl Rig {
                 match c["command"].as_str().unwrap() {
                     "ensure_session" => {
                         let s = c["session"]["session_id"].as_str().unwrap().to_owned();
+                        if self.defer_start && s != "n-a" {
+                            self.late.push(v);
+                            continue;
+                        }
+                        if self.lost == Some(s.as_str()) {
+                            self.starts.push(c.clone());
+                            continue;
+                        }
                         if self.refuse_start > 0 && self.epoch.contains_key(&s) {
                             self.refuse_start -= 1;
                             self.refused.push((tokio::time::Instant::now(), s.clone()));
@@ -224,16 +247,26 @@ impl Rig {
                     }
                     "hibernate_session" => {
                         let s = c["session_id"].as_str().unwrap().to_owned();
-                        let mut w = self.worker(&s)?;
-                        w["state"] = json!("exited");
-                        w["exit_detail"] = json!("hibernated");
-                        self.slept.push(s);
-                        send(&mut self.ws, json!({"type":"snapshot","worker":w})).await?;
+                        if self.lost == Some(s.as_str()) {
+                            let id = c["command_id"].as_str().unwrap().to_owned();
+                            self.refusal(&s, &id, "session has no live worker").await?;
+                            continue;
+                        }
+                        if !self.holds {
+                            self.asleep(s).await?;
+                        }
                     }
                     k => self.other.push(format!("{k} {c}")),
                 }
             }
         }
+    }
+    async fn asleep(&mut self, s: String) -> Result<()> {
+        let mut w = self.worker(&s)?;
+        w["state"] = json!("exited");
+        w["exit_detail"] = json!("hibernated");
+        self.slept.push(s);
+        send(&mut self.ws, json!({"type":"snapshot","worker":w})).await
     }
     async fn refusal(&mut self, s: &str, id: &str, reason: &str) -> Result<()> {
         send(&mut self.ws, json!({"type":"command_ack","command_id":id,"session_id":s,"accepted":false,"reason":reason})).await
@@ -436,6 +469,8 @@ mod wakes;
 mod everyday;
 #[path = "places.rs"]
 mod places;
+#[path = "stuck_places.rs"]
+mod stuck_places;
 
 // When does the notice of a normally running child leave?
 #[tokio::test]
@@ -487,9 +522,11 @@ async fn tool_limit_refuses_new_work_but_preserves_the_original_receipt() -> Res
         v["agent_calls"]["limits"] = json!({"hourly":1})
     })
     .await?;
-    let first = rig
+    let mut first = rig
         .ask("n-a", "first-call", "calls.start", job("one"))
         .await?;
+    // Only before the child runs.
+    first["value"].as_object_mut().unwrap().remove("reason");
     assert_eq!(first["state"], "ok", "{first}");
     // Startup changes the account fence. Wait for the first child to be
     // running so the second request reaches the hourly budget.
@@ -729,6 +766,9 @@ async fn worker_timings_follow_the_bound_prompt_without_text() -> Result<()> {
         "cowboy.worker.start",
         "cowboy.controller.delivery",
         "cowboy.controller.queue",
+        "machine.line",
+        "service.started",
+        "service.version",
         trace,
     ] {
         ensure!(reports.contains(name), "missing {name}");

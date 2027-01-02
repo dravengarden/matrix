@@ -21,8 +21,8 @@ pub(super) fn guard(tx: &Transaction<'_>, session: &str, id: &str) -> Result<()>
 
 impl Joined {
     pub(super) async fn reload_ready(&self) -> Result<()> {
-        self.auto_ready()?;
-        self.updates_ready()?;
+        self.whole("automatic", &self.auto_ready());
+        self.whole("update", &self.updates_ready());
         let wishes = self.db.read_with(|tx| {
             let mut q = tx.prepare("SELECT session,operation,caller FROM service_reloads")?;
             Ok(q.query_map([], |r| {
@@ -35,48 +35,71 @@ impl Joined {
             .collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         for (s, op, raw) in wishes {
-            if !self.owns(&s)? {
-                continue;
-            }
-            let gate = (self.gate)(&s);
-            if self.offers.session_reload
-                && !matches!(gate, StartGate::AccountHold | StartGate::LoginPending)
-                && !self.blocked(&s)?
-                && self.db.read_with(|tx| manage::leaving(tx, &s))?
-            {
-                if !matches!(gate, StartGate::Open)
-                    || !self.db.read_with(|tx| Self::confirmed_idle(tx, &s))?
-                    || self.finishing_end(&s)?
-                {
-                    continue;
-                }
-                let caller: Principal = serde_json::from_slice(&raw)?;
-                if self.latest(&s)?.1["cursor"]["queue"] == json!([])
-                    && self.check_person(&caller, &s).is_ok()
-                {
-                    let request = Request::Resume(Resume {
-                        tag: ResumeTag::Resume,
-                        pause_mark: None,
-                        session: s.clone(),
-                        operation: format!("reload/{op}"),
-                    });
-                    match self.accept_with(caller, &request, None, None, None).await {
-                        Ok(_) => continue,
-                        Err(e) if matches!(e.to_string().as_str(), BUSY | CHANGED) => continue,
-                        Err(_) => {}
-                    }
-                }
-            }
-            self.db.write_with(|tx| {
-                tx.execute("DELETE FROM service_provider_updates WHERE session=? AND operation=? AND started=1",(&s,&op))?;
-                tx.execute(
-                    "DELETE FROM service_reloads WHERE session=? AND operation=?",
-                    (&s, &op),
-                )?;
-                Ok(())
-            })?;
-            self.changed(&s);
+            let done = self.reload_one(&s, &op, &raw).await;
+            self.apart(&s, "reload", done);
         }
+        Ok(())
+    }
+
+    async fn reload_one(&self, s: &str, op: &str, raw: &[u8]) -> Result<()> {
+        if !self.owns(s)? {
+            return Ok(());
+        }
+        let gate = (self.gate)(s);
+        if self.offers.session_reload
+            && !matches!(
+                gate,
+                StartGate::AccountHold | StartGate::LoginPending | StartGate::LoginLost
+            )
+            && !self.blocked(s)?
+            && self.db.read_with(|tx| manage::leaving(tx, s))?
+        {
+            if !matches!(gate, StartGate::Open)
+                || !self.db.read_with(|tx| Self::confirmed_idle(tx, s))?
+                || self.finishing_end(s)?
+            {
+                return Ok(());
+            }
+            // A session asked for it, for the owner of both. It can have been
+            // deleted meanwhile, and then nobody waits for this any more.
+            let asked = match apart::read_principal(raw)? {
+                Principal::Agent(from) => self.find_registration(&from)?.map(|reg| {
+                    let order = control::Order::helping(from, op);
+                    (reg.owner, Some(order))
+                }),
+                person => Some((person, None)),
+            };
+            if let Some((caller, order)) = asked
+                && self.latest(s)?.1["cursor"]["queue"] == json!([])
+                && self.check_person(&caller, s).is_ok()
+            {
+                let request = Request::Resume(Resume {
+                    tag: ResumeTag::Resume,
+                    pause_mark: None,
+                    session: s.into(),
+                    operation: format!("reload/{op}"),
+                });
+                // The wish leaves the ledger with this start.
+                self.mark_update(s)?;
+                match self
+                    .accept_all(caller, &request, None, None, None, order)
+                    .await
+                {
+                    Ok(_) => return Ok(()),
+                    Err(e) if matches!(e.to_string().as_str(), BUSY | CHANGED) => return Ok(()),
+                    Err(_) => {}
+                }
+            }
+        }
+        self.db.write_with(|tx| {
+            tx.execute("DELETE FROM service_provider_updates WHERE session=? AND operation=? AND started=1",(s,op))?;
+            tx.execute(
+                "DELETE FROM service_reloads WHERE session=? AND operation=?",
+                (s, op),
+            )?;
+            Ok(())
+        })?;
+        self.changed(s);
         Ok(())
     }
 }

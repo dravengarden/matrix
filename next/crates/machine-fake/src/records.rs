@@ -122,6 +122,14 @@ impl Store {
 }
 
 impl Ledger for Store {
+    fn independent_subscription(&self, account: &machine_wire::ProviderAccountId) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .route
+            .as_ref()
+            .is_some_and(|(provider, id)| provider == "claude-code" && id == account)
+    }
     fn one_sign_in(&self, provider: &str, account: &machine_wire::ProviderAccountId) -> bool {
         let state = self.0.lock().unwrap();
         let expected = if state.vendor == Some(machine_link::Vendor::Google) {

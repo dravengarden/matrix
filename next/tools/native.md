@@ -34,7 +34,8 @@ processes, peak_gib is the largest single process, scratch says where the
 tests kept their files.
 
 Tests keep their files in /dev/shm/next-tests, one directory per run,
-removed with it. With less than 12 GiB of free memory, or with
+removed with it. A run holds a lock on its directory, and every run first
+removes those that nobody holds. With less than 12 GiB of free memory, or with
 NEXT_TESTS_PLAIN=1, the files stay on disk.
 
 Do not raise the number of staged tests at a time to shorten a release. They

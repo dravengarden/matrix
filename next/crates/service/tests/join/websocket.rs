@@ -95,7 +95,11 @@ fn initialize_account(
     let dir = root.join("provider");
     let manifest = dir.join("manifest.json");
     let mut plugin: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
-    let (version, digest) = native::package(root)?;
+    let (version, digest) = if provider == "antigravity" {
+        native::named(root, provider)?
+    } else {
+        native::package(root)?
+    };
     cfg["account"]["provider_directory"] = json!(root);
     cfg["account"]["provider_policy"] = json!(root.join("grant"));
     cfg["account"]["provider_generation_digest"] = json!(digest);
@@ -127,9 +131,14 @@ fn initialize_account(
     );
     if seed {
         let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
+        let method = if provider == "antigravity" {
+            "google-subscription"
+        } else {
+            "chatgpt-subscription"
+        };
         db.write_with(|tx|{
             tx.execute_batch(include_str!("../../../service-core/src/host/login/schema.sql"))?;
-            let binding=json!({"machine":"fixture","provider":provider,"account_id":UUID,"method":"chatgpt-subscription",
+            let binding=json!({"machine":"fixture","provider":provider,"account_id":UUID,"method":method,
                 "provider_version":version,"generation_digest":digest,"fingerprint":"native"});
             tx.execute("INSERT INTO native_logins VALUES('fixture','login',1,?,'person:person',0,'completed',?)",
                 (binding.to_string(),format!("{:x}",Sha256::digest(b"subject"))))?;
@@ -318,10 +327,18 @@ async fn no_account_stays_held() -> Result<()> {
 }
 pub(super) async fn enroll(host: &Process, root: &Path) -> Result<(PathBuf, String)> {
     let key = root.join("key");
+    // A network rule names the key, so it may be there already.
+    let public = if key.exists() {
+        fs::read_to_string(key.with_extension("pub"))?
+            .trim()
+            .to_owned()
+    } else {
+        keypair(&key)?
+    };
     let encryption = STANDARD.encode([1; 32]);
     let enrollment = serde_json::to_string(&EnrollmentRequest {
         token: TOKEN,
-        public_key: &keypair(&key)?,
+        public_key: &public,
         encryption_public_key: &encryption,
     })?;
     assert_eq!(
@@ -655,6 +672,41 @@ fn moved_account_config() -> Result<()> {
         Ok(Config::read(&path).is_ok())
     };
     assert_eq!(accepted(&cfg)?, cfg!(feature = "claude-open"));
+    let mut pair = cfg.clone();
+    pair["account"]["fresh_subscription"] = json!(true);
+    let mut other = pair["account"].clone();
+    other["provider_account_id"] = json!(accounts::SECOND);
+    pair["accounts"] = json!({"other":other});
+    pair["machine_browsers"] = json!({"fixture":"fixture","other":"fixture"});
+    for switch in ["settings_providers", "settings_login", "session_login"] {
+        pair[switch] = json!(true);
+    }
+    assert_eq!(
+        accepted(&pair)?,
+        cfg!(feature = "claude-open"),
+        "two fresh accounts"
+    );
+    for (path, value) in [
+        ("/accounts/other/provider_account_id", json!(UUID)),
+        ("/machine_browsers/other", json!("code")),
+        ("/session_login", json!(false)),
+        ("/account/admitted", json!(true)),
+    ] {
+        let mut bad = pair.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(!accepted(&bad)?, "{path}");
+    }
+    pair["account"]["admitted"] = json!(true);
+    pair["account"]["approved_generation"] = json!(1);
+    assert_eq!(accepted(&pair)?, cfg!(feature = "claude-open"));
+    pair["account"]["claude_handover"] = json!(1);
+    assert!(!accepted(&pair)?, "mixed ownership");
+    pair["account"]
+        .as_object_mut()
+        .unwrap()
+        .remove("claude_handover");
+    pair["execution"]["worker_service"] = json!(format!("svc-{}", "b".repeat(32)));
+    assert!(!accepted(&pair)?, "borrowed worker");
     let mut open = cfg.clone();
     open["account"]["admitted"] = json!(true);
     assert!(!accepted(&open)?, "pre-lock open settings");

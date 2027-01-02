@@ -2,13 +2,13 @@
 //! Nothing is indexed: a conversation is read backwards, in short reads so
 //! that nobody else waits for the ledger, and for a limited time.
 use super::{
-    reads::{person, refused},
+    reads::{self, person, refused},
     *,
 };
 use axum::{
     Extension, Json,
     body::Bytes,
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response as Reply},
 };
 use rusqlite::Transaction;
@@ -107,6 +107,8 @@ struct Message {
     position: u64,
     person: bool,
     message: Option<String>,
+    /// Who wrote it, if it stands in the place of a person's message.
+    by: Option<FoundBy>,
 }
 
 impl Message {
@@ -152,6 +154,16 @@ impl Message {
         }
         self.size = edge.len();
         self.pieces.push(edge);
+    }
+}
+
+/// Two keyed reads for each message of a person, at most PART in one transaction.
+fn writer(prompt: Option<&str>) -> Option<FoundBy> {
+    let prompt = prompt?;
+    if prompt.starts_with("notice:") {
+        Some(FoundBy::Notice)
+    } else {
+        control::is_message(&command(prompt)).then_some(FoundBy::Session)
     }
 }
 
@@ -218,7 +230,8 @@ impl Search {
             if let Some(text) = m.hit {
                 self.found.push(FoundMessage {
                     position: m.position,
-                    person: m.person,
+                    person: m.person && m.by.is_none(),
+                    by: m.by,
                     text,
                 });
             }
@@ -247,7 +260,7 @@ impl Search {
             }
         }
         let mut stmt = tx.prepare_cached(
-            "SELECT f.position,e.frame FROM service_frames f
+            "SELECT f.position,e.frame,f.epoch,f.seq FROM service_frames f
  JOIN transcript_events e USING(session,epoch,seq)
  WHERE f.session=? AND f.position>=? AND f.position<? ORDER BY f.position DESC LIMIT ?",
         )?;
@@ -272,9 +285,17 @@ impl Search {
                             return Ok(());
                         }
                     }
+                    let by = if same || !person {
+                        None
+                    } else {
+                        let epoch = r.get_ref(2)?.as_str()?;
+                        let frame = r.get_ref(1)?.as_str()?;
+                        writer(reads::prompt(tx, session, epoch, r.get(3)?, frame)?.as_deref())
+                    };
                     let open = self.open.get_or_insert_with(|| Message {
                         person,
                         message,
+                        by,
                         ..Message::default()
                     });
                     open.take(&text, &self.wanted);
@@ -304,6 +325,7 @@ impl Search {
 impl Joined {
     pub(super) async fn search(
         self,
+        headers: HeaderMap,
         identity: Option<Extension<Caller>>,
         slot: Option<Extension<Arc<tokio::sync::OwnedSemaphorePermit>>>,
         body: Bytes,
@@ -340,7 +362,15 @@ impl Joined {
         })
         .await;
         match result {
-            Ok(Ok(result)) => ([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response(),
+            Ok(Ok(mut result)) => {
+                // An older page refuses a field it does not know.
+                if !crate::http::reads(&headers, "found_by") {
+                    for hit in &mut result.found {
+                        hit.by = None;
+                    }
+                }
+                ([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response()
+            }
             _ => refused(StatusCode::CONFLICT, "session transcript unavailable"),
         }
     }

@@ -18,6 +18,7 @@ import { chromium, webkit, type BrowserContext, type Locator, type Page } from "
 import { answerAll, asking, freeText, Questions, readWhole, starts } from "./answers.mts";
 import { gaps, gap as deliveryGap, pending as pendingPrompts } from "./gap.mts";
 import { Arrangement } from "./folders.mts";
+import { lastParagraph, longText, Translator } from "./translator.mts";
 
 type Json = Readonly<Record<string, unknown>>;
 const record = (value: unknown): value is Json =>
@@ -114,6 +115,31 @@ const drafted = new Map<string, Map<string, string>>();
 const draftTexts = (id: string): string[] => [...(drafted.get(id)?.values() ?? [])];
 let pushChoices: Json = {};
 let sideRequest: Json | undefined;
+/** Whether a conversation with an expired cache starts afresh, here and for all. */
+let renews: { revision: number; values: Json; choice: boolean | null } = { revision: 0, values: {}, choice: null };
+const renewalValues = { enabled: true, min_context_tokens: 80000, idle_minutes: { antigravity: 60, codex: 240 } };
+const cacheView = (session: string, provider: string): Json => {
+  const usual = provider === "antigravity" ? 60 : 240;
+  const enabled = renews.choice ?? renews.values["enabled"] === true;
+  const idle = 5 * 3_600_000;
+  const turn = { turn_end_seq: 1, occurred_at_ms: Date.now() - idle, model: null, stop_reason: "end_turn", prompt_origin: "human", idle_gap_ms: null,
+    new_worker: false, renewed: false, compacted: false, usage_observed: true, inclusive_input_tokens: 90000, cached_read_tokens: 81000, cache_write_tokens: null,
+    uncached_input_tokens: 9000, other_uncached_input_tokens: null, output_tokens: 10, reasoning_tokens: null, cached_input_share: 0.9 };
+  const totals = { total_turns: 1, eligible_turns: 1, observed_usage_turns: 1, observed_cache_turns: 1, observed_cache_write_turns: 0, renewed_turns: 0, compacted_turns: 0,
+    inclusive_input_tokens: 90000, output_tokens: 10, reasoning_tokens: null, observed_cache_input_tokens: 90000, cached_read_tokens: 81000, uncached_input_tokens: 9000,
+    cache_write_tokens: null, other_uncached_input_tokens: null, cached_input_share: 0.9, uncached_input_share: 0.1 };
+  const policy = { enabled, idle_minutes: usual, min_context_tokens: 80000, session_override: renews.choice };
+  const coverage = { accounting_source: "worker", granularity: "turn", backfill_complete: true, oldest_fact_ms: turn.occurred_at_ms, newest_fact_ms: turn.occurred_at_ms, usage_coverage_ratio: 1, cache_coverage_ratio: 1 };
+  return {
+    metrics: { session_id: session, provider, provider_account_id: "fixture", totals, by_model: [], recent_turns: [turn], coverage,
+      capabilities: { telemetry_level: "turn", observed_cache_read: true, observed_cache_write: false, supports_idle_rollover: true, policy_restricted: false, supports_gateway_keepalive: false, keepalive_capability_status: "unsupported", rollover_restriction: null },
+      strategy: { effective_mode: enabled ? "rollover" : "off", rollover: { ...policy, availability: "available", supported: true, policy_restricted: false, inherited: renews.choice === null, recommended_idle_minutes: usual, due: enabled, restriction: null },
+        gateway_keepalive: { supported: false, enabled: false, handoff_supported: false } },
+      idle_ms: idle, model_idle_ms: idle, context_used: 90000, context_stale: false, active_turn: false, pending_work: false, dormant: true, cache_impact_policy: { preserving_options: [], breaking_options: [] } },
+    renewal: { policy, context_used: 90000, context_stale: false, idle_ms: idle, due: enabled, dormant: true, pending_work: false, keepalive_handoff_supported: false, recommended_idle_minutes: usual,
+      policy_restricted: false, restriction: null, cold_resume_estimate: { likely_cold: true, threshold_minutes: usual, context_tokens: 90000, context_stale: false }, renewal_blocked_by: enabled ? null : "disabled" },
+  };
+};
 let pushRefuses = false;
 /** The session with a running turn, which only a stop ends. */
 let running: string | undefined;
@@ -131,6 +157,31 @@ const moved = new Set<string>();
 const named = new Set<string>();
 /** Sessions that are calls of the first one, and how each stands. */
 const called = new Map<string, string>();
+/** A call carries the service's own number where a transcript names it. */
+const callNumber = (id: string): string => "c-" + (offers.has("callRows") && id === "n-open" ? (offers.has("callRounds") ? "e6" : "d5").repeat(32) : id);
+const firstRound = "c-" + "d5".repeat(32);
+/** What a session records while it starts a call and reads it too early. */
+function startedCall(): Json[] {
+  const answer = (value: unknown): Json => ({ result: { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: null, _meta: null }, error: null });
+  const call = firstRound;
+  const tool = (id: string, name: string, args: Json): Json => ({ sessionUpdate: "tool_call", toolCallId: id, title: "mcp.matrix." + name,
+    kind: "execute", status: "in_progress", rawInput: { server: "matrix", tool: name, arguments: args } });
+  return [
+    tool("start", "matrix_execute", { action: "review.start", operation: "op-review", arguments: { focus: "Check" } }),
+    ...(offers.has("callAnchor") ? [{ sessionUpdate: "cowboy_call_anchor", callId: call, requestId: call,
+      origin: { kind: "mcp", action: "review.start", operation: "op-review" } }] : []),
+    { sessionUpdate: "tool_call_update", toolCallId: "start", status: "completed", rawOutput: answer({ state: "ok", value: { call_id: call, state: "running" } }) },
+    tool("read", "matrix_read", { code: `return await matrix.calls.result("${call}", {chars: 12000});` }),
+    { sessionUpdate: "tool_call_update", toolCallId: "read", status: "failed",
+      rawOutput: answer({ state: "error", error: { code: "not_ready", message: "the call is still running or queued" } }) },
+    ...(offers.has("callRounds") ? [
+      tool("again", "matrix_execute", { action: "calls.continue", operation: "op-again", arguments: { call, text: "Once more" } }),
+      ...(offers.has("callAnchor") ? [{ sessionUpdate: "cowboy_call_anchor", callId: callNumber("n-open"), requestId: callNumber("n-open"),
+        origin: { kind: "mcp", action: "calls.continue", operation: "op-again" } }] : []),
+      { sessionUpdate: "tool_call_update", toolCallId: "again", status: "completed", rawOutput: answer({ state: "ok", value: { call_id: callNumber("n-open"), state: "running" } }) },
+    ] : []),
+  ];
+}
 /** Every file search, and what the Machine does with it. */
 let searches: Json[] = [];
 /** Every look at a checkout: [address, path]. */
@@ -199,7 +250,7 @@ function summary(id: string): Json {
     ...(offers.has("quota") ? { login_scope:"fixture", context:{used:29621,size:258400,observed_at_ms:at} } : {}),
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
-    provider: unsent.has(id) ? "claude-code" : offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : gapProvider(),
+    provider: unsent.has(id) ? "claude-code" : offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : offers.has("apiKey") ? "matrix-pi-deepseek" : gapProvider(),
     ...(offers.has("unplaced") ? {} : { project: "demo" }),
     created_ms: at + (offers.has("replaced:" + id) ? 1000 : 0) + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
@@ -216,7 +267,7 @@ function summary(id: string): Json {
     } : recovering === "ended" ? { again: "offered", worker: {state:"ended",attempt_id:lostAttempt} } : {}),
     ...(offers.has("confirmModel") ? { issue:{input_id:"options",state:"waiting",reason:"Waiting for the worker to confirm model and effort before the next prompt."} } : {}),
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
-    last: id === failedStart?.id || copies.has(id) || offers.has("emptied:" + id) ? 3 * prompts.length : 1 + (offers.has("presented") && id === presentation.session ? 1 : 0) + (offers.has("addresses") ? 6 : 0) + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
+    last: id === failedStart?.id || copies.has(id) || offers.has("emptied:" + id) ? 3 * prompts.length : 1 + (offers.has("presented") && id === presentation.session ? 1 : 0) + (offers.has("addresses") ? 6 : 0) + (offers.has("links") ? 1 : 0) + (offers.has("callRows") && id === "n-first" ? startedCall().length : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
     ...(offers.has("drafts") || drafted.has(id) ? { drafts: draftTexts(id).length } : {}),
     ...(offers.has("files") ? { files: true } : {}),
@@ -228,7 +279,7 @@ function summary(id: string): Json {
     ...(offers.has("inspectorResult") && id === "n-done" ? {parent:"n-first",call:{
       id:"c-n-done",purpose:"review",state:"finished",notice:"none",
       selection:{task:"desktop-review-fixture",captured:{path:"src/main.rs",blob:"a".repeat(40),base:"b".repeat(40),commit:"c".repeat(40)}}
-    }} : called.has(id) ? { parent: "n-first", call: { id: "c-" + id, ...(reviewerRead && id === "n-done" ? {purpose:"review",preset:"astra-6-3-low"} : {purpose:"task"}), state: called.get(id), notice: "none" } } : {}),
+    }} : called.has(id) ? { parent: "n-first", call: { id: callNumber(id), ...(reviewerRead && id === "n-done" ? {purpose:"review",preset:"astra-6-3-low"} : {purpose:"task"}), state: called.get(id), notice: "none", ...(called.get(id) === "failed" ? { error: "launch_timeout" } : {}) } } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id==="n-second" && recovering==="ended" && offers.has("queuedEnd") ? "stopping" : id === running ? "busy" : offers.has("preparing") ? "starting" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id), trash_content: 1 + (contents.get(id) ?? 0) } : {}),
@@ -263,7 +314,7 @@ const presentation = {
   id:"n-pin-example",session:"n-second",first:2,last:2,created:1,title:"Workspace plan",digest:"a".repeat(64),
   presentation:{path:"notes/plan.md",agent_title:true,feedback:true,revision:"Snapshot",summary:"Please review"},
 };
-const snapshotText = "# Reading plan\n\nFirst paragraph";
+let snapshotText = "# Reading plan\n\nFirst paragraph";
 function transcript(id: string, after = 0, limit = 128, before = Infinity): Json {
   const events: Json[] = [];
   function put(event: unknown, prompt?: string): void {
@@ -300,6 +351,10 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
       first: 1, last: events.length };
   }
   if (!copies.has(id) && !offers.has("emptied:" + id)) put(say("agent_message_chunk", offers.has("replaced:" + id) ? "Another history" : history(id)));
+  if (offers.has("cache") && id === "n-second") {
+    put({ event: "update", update: { sessionUpdate: "context_rolled_over", at, idleMs: 5 * 3_600_000, contextUsed: 90000 } });
+    put(say("agent_message_chunk", "After the rest"));
+  }
   if (offers.has("hiddenForm") && id === "n-second") put(hiddenForm);
   if (!copies.has(id) && !offers.has("emptied:" + id) && offers.has("presented") && id === presentation.session) {
     put({event:"presentation"});
@@ -344,6 +399,8 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
       rawOutput: { formatted_output: "See https://docs.example.invalid/" + "long-part/".repeat(12) + "\n/work/src/main.rs:12:3 error\n", exit_code: 0 } } });
     put({ event: "turn_ended", turn_id: "tool", stop_reason: "end_turn" });
   }
+  if (offers.has("callRows") && id === "n-first")
+    for (const update of startedCall()) put({ event: "update", update });
   if (id === asking) asks.play(put);
   for (const { operation, text } of sessions.get(id) ?? []) {
     put({ event: "turn_started", turn_id: operation, command_id: operation });
@@ -410,6 +467,8 @@ function page(id: string): Json {
 /** The translator behind the service: it answers, or fails in one way. */
 let translator: "works" | "cut" | "budget" | "refused" | "away" | "busy" | "silent" = "works";
 const translated: string[] = [];
+/** The real companion, in the case that has it. */
+let companion: Translator | undefined;
 const documentId = "00112233445566778899aabbccddeeff";
 /** The answer of the service, with one unit for each paragraph. */
 function translation(path: string, body: string, reply: ServerResponse, stopped: () => boolean): void {
@@ -836,6 +895,22 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       return json({ ...metadata, body: libraryText, attachments: [] });
     return json({}, 404);
   }
+  if (offers.has("cache") && path === "/v1/settings/cache") {
+    if (reply.req.method === "PUT") {
+      const edit = JSON.parse(body);
+      assert.equal(edit.expected_revision, renews.revision);
+      renews = { ...renews, revision: renews.revision + 1, values: { ...renews.values, ...edit.changes } };
+    }
+    return json({ preferences: { scope: "context_rollover", revision: renews.revision, values: renews.values },
+      providers: [["codex", "Codex", 240], ["antigravity", "Antigravity", 60]].map(([id, name, usual]) =>
+        ({ id, name, builtin_idle_minutes: usual, recommended_idle_minutes: usual, policy_restricted: false, restriction: null, keepalive_independent: false })) });
+  }
+  if (offers.has("cache") && (path === "/v1/cache" || path === "/v1/cache/choice")) {
+    const asked = JSON.parse(body);
+    if (path === "/v1/cache/choice") renews = { ...renews, choice: asked.enabled };
+    const view = cacheView(asked.session, offers.has("google") ? "antigravity" : gapProvider());
+    return json(path === "/v1/cache" ? view : view["renewal"]);
+  }
   if (offers.has("settings") && path.startsWith("/v1/settings/")) {
     if (offers.has("layout") && path === "/v1/settings/layout") {
       if (reply.req.method === "PUT") {
@@ -881,6 +956,28 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (offers.has("session_login") && path === "/v1/settings/providers")
     return json({providers:[{label:"fixture",provider:signIn.provider,primary:true,...(offers.has("sharedCodex") ? {sign_out:{}} : {}),signed_in:signIn.state==="completed",generation:signIn.state==="completed"?1:0,holds:[],pending:signIn.state==="sent",can_login:true,can_logout:false,uncertain:false}]});
+  if (offers.has("apiKey") && path === "/v1/settings/providers") {
+    const saved = signIn.state === "completed";
+    return json({providers:[{label:"fixture",provider:signIn.provider,primary:true,signed_in:saved,generation:saved ? 1 : 0,holds:[],pending:false,can_login:true,can_logout:false,uncertain:false}]});
+  }
+  if (offers.has("apiKey") && path === "/v1/account/fixture") {
+    const cmd: unknown = JSON.parse(body);
+    assert(record(cmd));
+    assert.equal(reply.req.headers["x-matrix-account"], "fixture");
+    commands.push(cmd);
+    if (cmd["tag"] === "begin_login") Object.assign(signIn, { id: String(cmd["operation"]), state: "sent", code: "" });
+    if (cmd["tag"] === "submit_login_code") {
+      Object.assign(signIn, { code: String(cmd["code"]), state: signIn.verdict });
+      // The key arrived, its answer does not.
+      if (offers.has("lostKey")) return void reply.destroy();
+    }
+    const open = signIn.state === "sent" && !signIn.code;
+    return json({owner:"new",login_confirmed:false,brake_unseen:false,holds:[],
+      ...(signIn.id ? { login:{request_id:signIn.id,state:signIn.state,generation:1,expires_at_ms:open ? Date.now() + 600_000 : 0,
+        ...(open ? { input_required:true,verification_url:"https://platform.deepseek.com/api_keys" } : {})} } : {})});
+  }
+  if (path === "/v1/machine-browser/bound-fixture" && offers.has("loginBrowser"))
+    return json({ machine_id:null, state:null, admission:null, placements:[], capable_machines:[{machine_id:"fixture"}] });
   if (offers.has("session_login") && (path === "/v1/account/fixture" || (offers.has("multi") && path === "/v1/account/second"))) {
     if(offers.has("multi") && (signIn.id || path === "/v1/account/second")) {
       reply.setHeader("x-matrix-login-machine","remote");
@@ -942,10 +1039,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       accounts: [
         {
           machine: "fixture",
-          provider: offers.has("google") ? "antigravity" : gapProvider(),
+          provider: offers.has("google") ? "antigravity" : offers.has("apiKey") ? "matrix-pi-deepseek" : gapProvider(),
           scope: "fixture",
+          ...(offers.has("apiKey") ? { ready: signIn.state === "completed" } : {}),
           ...(offers.has("session_login") ? { version:"1",digest:"release" } : {}),
-          ...(offers.has("sharedCodex") || offers.has("picker") ? { machine_browser:true } : {}),
+          ...(offers.has("loginBrowser") || offers.has("sharedCodex") || offers.has("picker") ? { machine_browser:true } : {}),
           ...(offers.has("mode") ? { access_modes: modes } : {}),
           ...later(),
         },
@@ -959,12 +1057,13 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("picker") ? { settings_providers:true,settings_machines:true } : {}),
+      ...(offers.has("apiKey") ? { settings_providers:true,settings_login:true } : {}),
       ...(offers.has("sharedCodex") ? { settings_providers:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
+      ...(offers.has("cache") ? { cache_renewal:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
       ...(offers.has("namedMachine") ? { display_names: { machines: { fixture: "Studio" } } } : {}),
       ...(offers.has("noHolds") ? {} : { prompt_holds: true }),
-      ...(offers.has("blocks") ? { translation_blocks: true } : {}),
       ...(offers.has("translation") ? { settings_translation: true } : {}),
       ...(offers.has("manageExtensions") ? { settings_extension_management: true } : {}),
       ...(offers.has("experiments") ? { settings_experiments: true } : {}),
@@ -1059,6 +1158,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       plan, digest:"a".repeat(64), ...(action === "challenge" ? {token:"proof"} : {}),
       runs:[{session:"n-second",revision:2,title:"Morning",created:1,state:"completed",position:1,
         ...(asked["action"]==="seen"?{seen:2}:{})}]});
+  }
+  if (offers.has("callRounds") && path === "/v1/reviews/read") {
+    assert.equal(asked["session"], "n-first");
+    if (record(asked["result"])) return json({ text: "Answer of the first round", state: "finished" });
+    return json({ calls: [callNumber("n-open"), firstRound].map((call) => ({ call, child: "n-open", purpose: "review",
+      state: call === firstRound ? "finished" : called.get("n-open"), approval_waiting: false })) });
   }
   if (offers.has("inspectorResult") && path === "/v1/reviews/read")
     return json({text:"I read the file.\n"+JSON.stringify({review_complete:true,verdict:"approve",summary:"No issues",findings:[]}),state:"finished"});
@@ -1252,22 +1357,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     ];
     return json({ entries, truncated: false, hidden: 1, base: true, revision: "v-1" });
   }
-  if (offers.has("blocks") && path.startsWith("/v1/translation/")) {
-    translated.push(path);
-    const { blocks } = JSON.parse(body);
-    const results = [];
-    for (const b of blocks) {
-      assert.deepEqual(b.sessions, [presentation.session]);
-      assert.equal(b.block_hash, createHash("sha256").update(b.en_markdown).digest("hex"));
-      assert(!b.en_markdown.includes("\n\n"));
-      if (path.endsWith("/blocks"))
-        results.push({id:b.id,block_hash:b.block_hash,status:"verified",
-          translated_md:b.en_markdown.includes("First paragraph")?"译文1":"译文0"});
-    }
-    return json({ provider_model: "codex/fixture:low", results });
-  }
   if (offers.has("translation") && path === "/v1/settings/translation")
-    return json({ dataset: "a".repeat(64), revision: 1, values: { enabled: true, default_mode: "en" } });
+    return json({ dataset: "a".repeat(64), revision: 1, values: { enabled: true, default_mode: "en" }, destination: companion?.destination ?? "provider.invalid" });
+  if (companion !== undefined && path.startsWith("/v1/translation/"))
+    return companion.answer(String(reply.req.method), String(reply.req.url), body, reply);
   if (offers.has("translation") && path.startsWith("/v1/translation/documents"))
     return translation(path, body, reply, () => translated.filter((one) => one.endsWith("/events")).length > 1);
   if (path === "/v1/tree" || path === "/v1/file") {
@@ -1483,7 +1576,7 @@ async function beginSignIn(page: Page, phone: boolean): Promise<void> {
     await page.getByRole("option", { name: "fixture" }).click();
   }
   await button(/^(Start sign-in|开始登录)$/).click();
-  await page.locator("[data-subscription-authorization] code").waitFor({ state: "attached" });
+  await page.locator("[data-subscription-authorization]").waitFor();
   await pause(300);
 }
 /** What this device's clipboard does with the next copy. */
@@ -1648,10 +1741,10 @@ const comesBack = (page: Page): Promise<boolean> =>
 
 // The original page opens an explicit session from the URL. These cases
 // start on its rendered transcript, independent of offline cache timing.
-async function readPresented(context:BrowserContext,url:string,phone:boolean,bilingual:boolean,blocks=false) {
+async function readPresented(context:BrowserContext,url:string,phone:boolean,bilingual:boolean) {
   translator="works";
   translated.length=0;
-  const page=await openWorkSession(context,url,["message_pins",blocks?"blocks":"translation"]);
+  const page=await openWorkSession(context,url,["message_pins","translation"]);
   const card=page.locator('[data-pinned-doc-card="n-pin-example"]').filter({visible:true}).first();
   await until("watching the session",async()=>pages.size>0);
   assert.equal(await card.count(),0);
@@ -1669,15 +1762,63 @@ async function readPresented(context:BrowserContext,url:string,phone:boolean,bil
     await visible("译文0").waitFor({timeout:8000});
     await visible("译文1").waitFor({timeout:8000});
     assert(await visible("First paragraph").isVisible());
-    if (blocks) {
-      assert(translated.includes("/v1/translation/blocks"));
-      assert(translated.every(p=>["/v1/translation/blocks","/v1/translation/cached"].includes(p)));
-    } else assert(translated.includes("open/"));
+    assert(translated.includes("open/"));
   } else {
     await pause(500);
     assert.deepEqual(translated,[]);
   }
   await shot(page,bilingual?"presented-bilingual":"presented-english",phone);
+}
+
+/** The renewal settings that hold for all sessions. */
+async function renewalPanel(page: Page, phone: boolean) {
+  if (phone) {
+    await page.getByRole("button", { name: "Open sessions", exact: true }).first().tap();
+    await page.getByRole("button", { name: "Settings", exact: true }).last().click();
+    await page.locator("[data-mobile-settings-route=agent]").click();
+  } else {
+    await page.locator("[data-desktop-global-action=settings]").click();
+    await page.locator('[data-settings-section="4"]').click();
+    await page.getByText("Agent tools and context rollover", { exact: true }).click();
+  }
+  const panel = page.locator("[data-context-rollover-preferences]").filter({ visible: true }).first();
+  const toggle = panel.locator('input[type="checkbox"]').first();
+  await toggle.or(panel.getByText(/Could not load prompt-cache/)).first().waitFor({ state: "attached" });
+  assert(!/Could not load prompt-cache/.test(await panel.innerText()));
+  return { panel, toggle };
+}
+
+async function cacheCase(context: BrowserContext, url: string, phone: boolean, provider: string): Promise<void> {
+  const page = await openWorkSession(context, url, ["settings", "session_tools", "cache", ...(provider === "antigravity" ? ["google"] : [])]);
+  const mark = page.getByText(/Fresh context/).filter({ visible: true }).first();
+  await mark.waitFor();
+  if (!phone) {
+    const cue = page.locator("[data-composer-action=cache-glance]").filter({ visible: true }).first();
+    await cue.waitFor();
+    assert.equal(await cue.getAttribute("data-cache-glance-status"), "Cold");
+    await cue.click();
+  } else await settings(page, true);
+  const own = page.getByText("Fresh context after cache expiry", { exact: true }).first().locator("..").locator("input");
+  await own.waitFor({ state: "attached" });
+  await until("renews", () => own.isChecked());
+  await page.getByText(/your next message starts a fresh context/).first().waitFor({ state: "attached" });
+  if (results) await page.screenshot({ path: join(results, `cache-${provider}-${phone ? "phone" : "desktop"}.png`) });
+  await own.click();
+  await until("switched off", () => renews.choice === false);
+  await page.getByText(/your next message will re-send the full context uncached/).first().waitFor({ state: "attached" });
+  const inherit = page.getByRole("button", { name: "Use default" }).first();
+  await inherit.click();
+  await until("follows the settings", () => renews.choice === null);
+  await until("on again", () => own.isChecked());
+  await page.goto("about:blank");
+  await page.goto(url + "?session=n-second");
+  await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+  const { toggle } = await renewalPanel(page, phone);
+  assert.equal(await toggle.isChecked(), true);
+  await toggle.click();
+  await until("off for all", () => renews.values["enabled"] === false);
+  await until("shown as off", async () => !await toggle.isChecked());
+  assert.deepEqual(prompts(), []);
 }
 
 async function openWorkSession(context: BrowserContext, url: string, offered: readonly string[]): Promise<Page> {
@@ -2469,6 +2610,43 @@ async function hiddenPermission(context: BrowserContext, url: string, phone: boo
   });
   if (visited) await select("n-second");
   await page.locator("[data-approval-session]").filter({visible:true}).first().waitFor({timeout:5000});
+}
+
+function loginChoices(google: boolean, available: boolean) {
+  return async (context: BrowserContext, url: string, phone: boolean) => {
+      const page = await opened(context, url, phone, ["session_login", ...(google ? ["google"] : ["sharedCodex"]), ...(available ? ["loginBrowser"] : [])]);
+      await beginSignIn(page, phone);
+      const panel = page.locator("[data-subscription-authorization]");
+      const target = google ? signInAddress : deviceAddress;
+      const open = panel.getByRole("button", {name:"Open sign-in on this device"});
+      await open.waitFor({timeout:5000});
+      const machine = panel.getByRole("button", {name:/Open sign-in in this account/});
+      if (available) {
+        await machine.waitFor({timeout:5000});
+        assert.equal(await panel.locator("button").first().innerText(),await machine.innerText());
+      } else {
+        await panel.getByText(/Machine browser is unavailable/).waitFor({timeout:5000});
+        assert.equal(await machine.count(),0);
+      }
+      await clipboard(page,"works");
+      await tapping(page,phone,panel.getByRole("button",{name:"Copy link",exact:true}));
+      await until("copied link",async()=>await copied(page)===target);
+      const fake = async (r: import("playwright").Route) => r.fulfill({contentType:"text/html",body:"<p>Fake page</p>"});
+      await context.route(target,fake);
+      const next = context.waitForEvent("page",{timeout:6000});
+      await tapping(page,phone,open);
+      const popup = await next;
+      await popup.waitForLoadState();
+      assert.equal(popup.url(),target);
+      assert(await popup.evaluate(()=>!window.opener && document.referrer===""));
+      await popup.close();
+      await context.unroute(target,fake);
+      await unkept(page,target);
+      if (available) {
+        await tapping(page,phone,machine);
+        await until("opened machine browser",()=>requests.some(x=>x.includes("machine-browser/bound-fixture/open")));
+      }
+  };
 }
 
 const cases: Readonly<
@@ -3277,24 +3455,34 @@ const cases: Readonly<
     const page = context.pages()[0] ?? (await context.newPage());
     await page.goto(url + "?session=n-second");
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
-    if (phone) {
-      await page.getByRole("button", {name:"Open sessions",exact:true}).first().tap();
-      await page.getByRole("button", {name:"Settings",exact:true}).last().click();
-      await page.locator("[data-mobile-settings-route=agent]").click();
-    } else {
-      await page.locator("[data-desktop-global-action=settings]").click();
-      await page.locator('[data-settings-section="4"]').click();
-      await page.getByText("Agent tools and context rollover", { exact: true }).click();
-    }
-    const panel = page.locator("[data-context-rollover-preferences]").filter({ visible: true }).first();
-    const toggle = panel.locator('input[type="checkbox"]').first();
-    await toggle.or(panel.getByText(/Could not load prompt-cache/)).first().waitFor({state:"attached"});
-    assert(!/Could not load prompt-cache/.test(await panel.innerText()));
+    const { panel, toggle } = await renewalPanel(page, phone);
     assert.equal(await toggle.isChecked(), false);
     assert.equal(await toggle.isDisabled(), true);
     assert.equal(await panel.getByRole("button", { name: /reset defaults/i }).count(), 0);
     await panel.getByText("This service does not renew prompt caches.").waitFor();
     assert.equal(await toggle.isChecked(), false);
+  },
+  // Warm or cold, the line in the conversation, and both switches.
+  async cacheCodex(context, url, phone) {
+    await cacheCase(context, url, phone, "codex");
+  },
+  async cacheAntigravity(context, url, phone) {
+    await cacheCase(context, url, phone, "antigravity");
+  },
+  // A service whose list names no agent settings, on a slow line.
+  async cacheUnlisted(context, url, phone) {
+    for (const cache of [false, true]) {
+      start(["settings", ...(cache ? ["cache"] : [])]);
+      slow = () => 900;
+      const page = context.pages()[0] ?? (await context.newPage());
+      await page.goto(url + "?session=n-second");
+      await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+      const { toggle } = await renewalPanel(page, phone);
+      assert.equal(await toggle.isChecked(), cache);
+      assert.equal(await toggle.isDisabled(), !cache);
+      await page.goto("about:blank");
+    }
+    slow = undefined;
   },
   async editingRail(context, url, phone) {
     if (!phone) return;
@@ -4008,6 +4196,10 @@ const cases: Readonly<
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{enabled:false}]);
   },
   // Synthetic addresses only: none of these pictures shows a real sign-in.
+  loginChoicesGoogle: loginChoices(true, false),
+  loginChoicesGoogleMachine: loginChoices(true, true),
+  loginChoicesDevice: loginChoices(false, false),
+  loginChoicesDeviceMachine: loginChoices(false, true),
   async signInSteps(context, url, phone) {
     const page = await opened(context, url, phone, ["session_login", "google"]);
     await beginSignIn(page, phone);
@@ -4021,13 +4213,11 @@ const cases: Readonly<
     const address = page.locator("[data-subscription-authorization] > code");
     assert(!(await address.isVisible()));
     assert.equal(await panel.locator("li").count(), 3);
-    // Never a way to open it on this device.
-    assert.equal(await dialog.locator("a[href]").count(), 0);
-    assert.equal(await dialog.getByRole("button", { name: /\bopen\b/i }).count(), 0);
-    await panel.getByText(/does not open it on this device/).waitFor();
+    await dialog.getByRole("button", {name:"Open sign-in on this device"}).waitFor();
+    await dialog.getByText(/uses this device’s network/).waitFor();
     assert.equal(await dialog.locator("input[type=password]").count(), 1);
     await clipboard(page, "works");
-    await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy link" }));
     await panel.getByRole("status").getByText("Address copied.").waitFor();
     assert.equal(await copied(page), signInAddress);
     await pictures(page, phone, "google-copied");
@@ -4042,20 +4232,20 @@ const cases: Readonly<
     // Refused or missing: the whole address is selected for a copy by hand.
     for (const how of ["refused", "missing"] as const) {
       await clipboard(page, how);
-      await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+      await tapping(page, phone, panel.getByRole("button", { name: "Copy link" }));
       await panel.getByRole("status").getByText(/whole address is selected/).waitFor();
       assert.equal(await page.evaluate(() => getSelection()?.toString()), signInAddress);
       if (how === "refused") await pictures(page, phone, "google-refused");
     }
     await clipboard(page, "old");
-    await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy link" }));
     await panel.getByRole("status").getByText("Address copied.").waitFor();
     // Paste it back: the browser itself has the whole address.
     await dialog.locator("input[type=password]").focus();
     await page.keyboard.press("ControlOrMeta+V");
     assert.equal(await dialog.locator("input[type=password]").inputValue(), signInAddress);
     // The keyboard reaches both actions.
-    await panel.getByRole("button", { name: "Copy address" }).focus();
+    await panel.getByRole("button", { name: "Copy link" }).focus();
     await page.keyboard.press("Enter");
     // A poll keeps the panel and the code that is being typed.
     const code = dialog.locator("input[type=password]");
@@ -4192,7 +4382,7 @@ const cases: Readonly<
       assert.equal(await link.getAttribute("href"), deviceAddress);
       assert.equal(await link.getAttribute("target"), "_blank");
       assert.match(await link.getAttribute("rel") ?? "", /noreferrer/);
-      assert.equal(await page.locator("[data-link-browser-unavailable]").count(), 0);
+      await panel.getByText(zh ? "Machine 浏览器暂不可用。" : "The Machine browser is unavailable.").waitFor();
       await page.evaluate(() => {
         Reflect.set(globalThis, "__TAURI__", { opener: { openUrl: async (target:string) => {
           Reflect.set(globalThis, "testExternalUrl", target);
@@ -4225,7 +4415,7 @@ const cases: Readonly<
     await panel.getByText(deviceAddress, { exact: true }).waitFor();
     assert.equal(await page.getByRole("dialog").last().locator("a[href]").count(), 0);
     await clipboard(page, "works");
-    await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy link" }));
     await panel.getByRole("status").getByText("Address copied.").waitFor();
     assert.equal(await copied(page), deviceAddress);
     await tapping(page, phone, panel.getByRole("button", { name: "Copy code" }));
@@ -4233,7 +4423,7 @@ const cases: Readonly<
     assert.equal(await copied(page), "TEST-ONLY");
     await pictures(page, phone, "codex-copied");
     await clipboard(page, "refused");
-    await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy link" }));
     await panel.getByRole("status").getByText(/whole address is selected/).waitFor();
     assert.equal(await page.evaluate(() => getSelection()?.toString()), deviceAddress);
     await tapping(page, phone, panel.getByRole("button", { name: "Copy code" }));
@@ -4249,6 +4439,62 @@ const cases: Readonly<
     });
     await panel.waitFor({ state: "detached" });
     assert.equal(await page.getByText("TEST-ONLY").count(), 0);
+  },
+  /** A person enters the key of an account once, and the page keeps nothing of it. */
+  async apiKey(context, url, phone) {
+    for (const mode of ["saved", "refused", "lost"] as const) {
+      const page = await opened(context, url, phone, ["apiKey", ...(mode === "lost" ? ["lostKey"] : [])]);
+      signIn.verdict = mode === "refused" ? "failed" : "completed";
+      if (phone) {
+        await page.getByRole("button", { name: "Open sessions", exact: true }).first().tap();
+        await page.getByRole("button", { name: "Settings", exact: true }).last().click();
+        await page.locator("[data-mobile-settings-route=providers]").click();
+      } else {
+        await page.locator("[data-desktop-global-action=settings]").click();
+        await page.locator('[data-settings-section="5"]').click();
+      }
+      await page.getByText("No API key", { exact: true }).waitFor();
+      const field = page.getByLabel("DeepSeek API key");
+      if (!(await field.isVisible())) await page.getByRole("button", { name: "Manage", exact: true }).filter({ visible: true }).last().click();
+      assert.equal(await field.getAttribute("type"), "password");
+      await pictures(page, phone, "api-key");
+      await field.fill("synthetic-key");
+      await page.getByRole("button", { name: "Save key", exact: true }).click();
+      if (mode === "refused") await page.getByText("The key was not saved. Try again.").waitFor();
+      else {
+        await page.getByText("API key saved", { exact: true }).waitFor();
+        assert.equal(await page.getByText("synthetic-key").count(), 0);
+      }
+      await pictures(page, phone, "api-key-" + mode);
+      assert.deepEqual(commands.filter((c) => c["tag"] === "submit_login_code").map((c) => c["code"]), ["synthetic-key"]);
+      assert.equal(commands.filter((c) => c["tag"] === "begin_login").length, 1);
+      await unkept(page, "synthetic-key");
+      await page.goto("about:blank");
+    }
+  },
+  /** A session of a key provider: created once, and each prompt leaves once. */
+  async keySession(context, url, phone) {
+    const page = await opened(context, url, phone, ["apiKey"]);
+    const offered = () => page.evaluate(async () => (await fetch("/api/agents")).status);
+    assert.equal(await offered(), 503, "offered without a key");
+    signIn.state = "completed";
+    await page.reload();
+    await until("the account with its key", async () => await offered() === 200);
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    commands = [];
+    const form = await creation(page, phone);
+    await pictures(page, phone, "key-create");
+    await form.getByRole("button", { name: START }).click();
+    await until("creation", () => commands.some((row) => row["tag"] === "create"));
+    assert.deepEqual(commands.filter((row) => row["tag"] === "create").map((row) => row["provider"]), ["matrix-pi-deepseek"]);
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    await type(page, phone, "Question for the key");
+    await send(page, phone, 5000);
+    await until("prompt", () => prompts().length > 0);
+    await pause(1500);
+    assert.deepEqual(prompts().map((row) => [row["session"], row["text"]]), [["n-first", "Question for the key"]]);
+    await pictures(page, phone, "key-session");
   },
   async sessionLogin(context, url, phone) {
     const page = await opened(context,url,phone,["session_login"]);
@@ -6679,8 +6925,105 @@ const cases: Readonly<
   // A file read in two languages. Whatever the translator does, the original
   // stays, and only a quiet line says that something is missing.
   presentedEnglish: (context,url,phone) => readPresented(context,url,phone,false),
-  presentedBlocks: (context,url,phone) => readPresented(context,url,phone,true,true),
   presentedBilingual: (context,url,phone) => readPresented(context,url,phone,true),
+  // A long document with the real companion, over 10 KB in a second.
+  async companion(context, url, phone) {
+    const usual = snapshotText;
+    snapshotText = longText;
+    companion = await Translator.start();
+    try {
+      const { fake } = companion;
+      const reader = (page: Page) => phone ? page.locator('[data-mobile-pinned-doc="n-pin-example"]') : page.locator("body");
+      const shown = (page: Page, text: string) => reader(page).getByText(text).filter({ visible: true }).first();
+      const open = async (): Promise<Page> => {
+        start(["message_pins", "translation", "presented"]);
+        // A new page each time, which has nothing but what the service stores.
+        const page = await context.newPage();
+        for (const old of context.pages()) if (old !== page) await old.close();
+        await page.goto(url + "?session=n-second");
+        if (await shown(page, "keeps").waitFor({ timeout: 4000 }).then(() => true, () => false)) return page;
+        await page.locator('[data-pinned-doc-card="n-pin-example"]').filter({ visible: true }).first()
+          .getByText("Bilingual", { exact: true }).click();
+        return page;
+      };
+      companion.rate = 10_000;
+      let page = await open();
+      await shown(page, "Paragraph 0 keeps").waitFor();
+      const begun = Date.now();
+      await shown(page, "译文：Paragraph 0 keeps").waitFor();
+      console.log(`first translated block after ${String(Date.now() - begun)} ms at 10 KB/s`);
+      assert(Date.now() - begun < 20_000);
+      await shown(page, "译文：Paragraph 1 keeps").waitFor();
+      // Both are there, with the same code, link and number.
+      const both = reader(page).locator("code").filter({ hasText: /^code --flag-1$/ });
+      await until("the checked translation", async () => await both.count() === 2);
+      assert.equal(await reader(page).locator('a[href="https://docs.example.invalid/1"]').count(), 2);
+      assert(await shown(page, "Paragraph 1 keeps").isVisible());
+      assert.equal(await reader(page).getByText("run --this 42").filter({ visible: true }).count(), 1, "code is not translated");
+      if (phone) assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no sideways scrolling");
+      await shot(page, "companion", phone);
+      const asked = (): string[] => fake.asked.flatMap((one) => one.blocks);
+      for (let seen = -1; seen !== asked().length; await pause(1500)) seen = asked().length;
+      const first = asked();
+      assert(first.length < 150, `${String(first.length)} blocks for one screen`);
+      assert(!first.some((text) => text.includes(lastParagraph)));
+
+      // What is stored comes back after a crash and costs nothing.
+      await companion.kill();
+      await companion.run();
+      page = await open();
+      await shown(page, "译文：Paragraph 1 keeps").waitFor();
+      const again = asked();
+      assert.equal(new Set(again).size, again.length, "no block is paid for twice");
+
+      // The reader goes to the end, past everything between.
+      companion.rate = Infinity;
+      await until("the end of the document", async () => {
+        await shown(page, "keeps").evaluate((node) => {
+          let box = node.parentElement;
+          while (box && box.scrollHeight <= box.clientHeight + 50) box = box.parentElement;
+          box?.scrollTo(0, box.scrollHeight);
+        });
+        return shown(page, "译文：" + lastParagraph).isVisible();
+      }, 30_000);
+      assert(asked().length < 300, "what was passed over is not translated");
+
+      // A key that is refused: the original stays, and nobody asks on and on.
+      fake.refuse = 401;
+      snapshotText = longText.replaceAll("Paragraph", "Section");
+      page = await open();
+      await shown(page, "Section 0 keeps").waitFor();
+      const before = fake.asked.length;
+      await pause(3000);
+      assert(fake.asked.length <= before + 4, "the provider is left alone");
+      assert(await shown(page, "Section 0 keeps").isVisible());
+      // At most the last version's translation stands there, marked as that.
+      assert.equal(await reader(page).getByText("译文：Section").count(), 0);
+      await shown(page, "must sign in to its model provider again").waitFor();
+      // Without the companion it is no different.
+      await companion.kill();
+      page = await open();
+      await shown(page, "Section 1 keeps").waitFor();
+      fake.refuse = undefined;
+      await companion.run();
+      await shown(page, "译文：Section 1 keeps").waitFor({ timeout: 45_000 });
+
+      if (!phone) {
+        await page.goto(url + "?session=n-second");
+        await page.locator("[data-desktop-global-action=settings]").click();
+        await page.locator('[data-settings-section][aria-label^="Editor"]').click();
+        await page.getByText("Document translation", { exact: true }).filter({ visible: true }).first().click();
+        await page.getByText(`are sent to ${companion.destination}.`).filter({ visible: true }).first().waitFor();
+        const budget = await page.locator("[data-doc-translation-budget]").innerText();
+        assert.match(budget, /\$0\.\d\d of \$1\.00 today · \$0\.\d\d of \$5\.00 this month · stand-in/);
+        await shot(page, "companion-settings", phone);
+      }
+    } finally {
+      snapshotText = usual;
+      await companion.close();
+      companion = undefined;
+    }
+  },
   async bilingual(context, url, phone) {
     translator = "works";
     translated.length = 0;
@@ -6940,6 +7283,7 @@ const cases: Readonly<
     const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
     // The original page has no service offer controls. The adapter must
     // refuse both actions before they can reach the service.
+    assert.equal(await page.evaluate(async () => (await fetch("/api/sessions/n-first/calls")).status), 200);
     const held = await page.evaluate(async () => {
       const post = async (suffix: string, body: unknown) =>
         (await fetch("/api/sessions/n-first/calls/" + suffix, {
@@ -6964,6 +7308,36 @@ const cases: Readonly<
     await shown("astra-6-3-low").waitFor({timeout:3000});
     if (!phone) await clear().waitFor();
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
+  },
+  callRows: (c, u, p) => callRows(c, u, p, false),
+  callRowsAnchor: (c, u, p) => callRows(c, u, p, true),
+  // A call whose start waits for a place: nothing of it works yet.
+  async callWaits(context, url, phone) {
+    const page = await opened(context, url, phone, ["calls", "callAnchor"]);
+    titles.set("n-second", "Build index");
+    failedStart = { id: "n-open", start: { tag: "waiting", reason: "Waiting for a free start place. Occupied by n-second" } };
+    offers.add("callRows");
+    const tell = (): void => {
+      for (const id of ["n-second", "n-open", "n-first"])
+        for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    };
+    tell();
+    const row = page.locator("[data-call-row]").filter({ visible: true }).first();
+    const waits = async (when: string): Promise<void> => {
+      await row.getByText(/Queued since .+ Occupied by Build index/).waitFor({ timeout: 8000 });
+      assert.doesNotMatch(await page.locator("body").innerText(), /\bWorking\b/, when);
+    };
+    await waits("live");
+    await shot(page, "callWaits", phone);
+    await page.reload();
+    await waits("reload");
+    failedStart = undefined;
+    tell();
+    await row.getByText(/Working/).waitFor({ timeout: 25_000 });
+    // A call that never started says why.
+    called.set("n-open", "failed");
+    tell();
+    await row.getByText(/Failed: launch timeout/).waitFor({ timeout: 25_000 });
   },
   reviewPostEdited: (c, u, p) => reviewPost(c, u, p, "after", true, "edited"),
   reviewPostDeleted: (c, u, p) => reviewPost(c, u, p, "after", true, "deleted"),
@@ -8874,6 +9248,75 @@ async function creation(page: Page, phone: boolean) {
   await until("choices", () => form.getByRole("button", { name: START }).isEnabled());
   return form;
 }
+/** A started call stands where it was started, live and after a reload. Older
+ *  sessions have no anchor, only the card of the tool that started it. */
+async function callRows(context: BrowserContext, url: string, phone: boolean, anchored: boolean): Promise<void> {
+  const page = await opened(context, url, phone, ["calls", ...(anchored ? ["callAnchor"] : [])]);
+  const rows = page.locator("[data-call-row]").filter({ visible: true });
+  const tell = (id: string): void => {
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+  };
+  assert.equal(await rows.count(), 0);
+  offers.add("callRows");
+  tell("n-open");
+  tell("n-first");
+  const once = async (when: string): Promise<void> => {
+    await rows.first().waitFor({ timeout: 8000 });
+    await pause(300);
+    assert.equal(await rows.count(), 1, when);
+    assert.equal(await rows.first().getAttribute("data-call-row"), callNumber("n-open"), when);
+    assert.match(await rows.first().innerText(), /Check n-open/, when);
+    const [start, row, read] = await Promise.all([page.getByText(/review\.start/), rows, page.getByText(/not finished yet/)]
+      .map(async (found) => (await found.filter({ visible: true }).first().boundingBox())?.y ?? Number.NaN));
+    assert(start! < row! && row! < read!, `${when}: ${String(start)} ${String(row)} ${String(read)}`);
+    assert.equal(await page.locator('[data-tool-status="failed"]').count(), 0, when);
+  };
+  await once("live");
+  if (results !== undefined) await page.screenshot({ path: join(results, `callRows-${phone ? "phone" : "desktop"}-${anchored ? "anchor" : "old"}.png`) });
+  await page.reload();
+  await once("reload");
+  called.set("n-open", "finished");
+  tell("n-open");
+  tell("n-first");
+  await once("ended");
+  await page.reload();
+  await once("ended and reload");
+  // The same call goes on: a new round, and the one before stays where it was.
+  offers.add("callRounds");
+  called.set("n-open", "open");
+  tell("n-open");
+  tell("n-first");
+  // The list is virtual: its order in the page is not the order on the screen.
+  const one = (id: string) => page.locator(`[data-call-row="${id}"]`).filter({ visible: true });
+  const both = async (when: string, last: RegExp): Promise<void> => {
+    await rows.nth(1).waitFor({ timeout: 8000 });
+    await pause(300);
+    assert.equal(await rows.count(), 2, when);
+    assert.match(await one(firstRound).innerText(), /Done/, when);
+    assert.match(await one(callNumber("n-open")).innerText(), last, when);
+    const tops = await Promise.all([page.getByText(/review\.start/), one(firstRound), page.getByText(/not finished yet/), page.getByText(/calls\.continue/), one(callNumber("n-open"))]
+      .map(async (found) => (await found.filter({ visible: true }).first().boundingBox())?.y ?? Number.NaN));
+    assert(tops.every((top, n) => n === 0 || top > tops[n - 1]!), `${when}: ${tops.join(" ")}`);
+  };
+  await both("continued", /Working/);
+  await page.reload();
+  await both("continued and reload", /Working/);
+  if (results !== undefined) await page.screenshot({ path: join(results, `callRounds-${phone ? "phone" : "desktop"}-${anchored ? "anchor" : "old"}.png`) });
+  called.set("n-open", "finished");
+  tell("n-open");
+  tell("n-first");
+  await until("both ended", async () => /Done/.test(await one(callNumber("n-open")).innerText()));
+  await both("both ended", /Done/);
+  unreachable = true;
+  for (const line of lines) line.destroy();
+  await page.reload({ waitUntil: "commit" });
+  const pending = page.locator("[data-call-row-pending]");
+  await pending.first().waitFor({ timeout: 10000 });
+  assert.equal(await pending.count(), 2);
+  assert.deepEqual(await pending.evaluateAll(nodes => nodes.flatMap(node =>
+    node.getAnimations({ subtree: true }).filter(a => a.effect?.getTiming().iterations === Infinity)
+      .map(a => a.id))), []);
+}
 async function opened(
   context: BrowserContext,
   url: string,
@@ -8920,6 +9363,7 @@ async function stored(page: Page, id: string, text: string): Promise<boolean> {
 function start(offered: readonly string[]): void {
   layoutRevision = 0;
   layoutValues = {};
+  renews = { revision: 0, values: { ...renewalValues }, choice: null };
   uploadRefusal = undefined;
   projectsBad = 0;
   unsent.clear();
@@ -8935,7 +9379,7 @@ function start(offered: readonly string[]): void {
   gap = undefined;
   offers = new Set(offered);
   installedExtension = false;
-  Object.assign(signIn, { provider: offers.has("google") ? "antigravity" : "codex", id: "", state: "", code: "", until: 0, slow: 0, polls: 0, verdict: "" });
+  Object.assign(signIn, { provider: offers.has("google") ? "antigravity" : offers.has("apiKey") ? "matrix-pi-deepseek" : "codex", id: "", state: "", code: "", until: 0, slow: 0, polls: 0, verdict: "" });
   chosenModes.clear();
   titles.clear();
   trashed.clear();
@@ -9191,6 +9635,7 @@ try {
           const foreign: string[] = [];
           context.on("request", (asked) => {
             const { protocol, host, pathname } = new URL(asked.url());
+            if (name.startsWith("loginChoices") && asked.isNavigationRequest() && [signInAddress,deviceAddress].includes(asked.url())) return;
             if (bundle && [remote, missing].includes(new URL(asked.url()).origin)) return;
             if (/^https?:$/.test(protocol) && host !== new URL(url).host && pathname !== "/issuer" && !(name === "linkKinds" && host.endsWith(".example.invalid"))) foreign.push(asked.url());
           });

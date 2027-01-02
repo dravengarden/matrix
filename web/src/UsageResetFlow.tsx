@@ -39,7 +39,7 @@ export interface UsageResetFlow {
   error: string | null;
   /** The confirmation and, for a schedule, its time are complete. */
   ready: boolean;
-  /** Whether this card may schedule its reset (every reset target may). */
+  /** Whether this card may schedule its reset. */
   scheduling: boolean;
   setFireAt: (value: string) => void;
   setConfirmText: (value: string) => void;
@@ -48,6 +48,12 @@ export interface UsageResetFlow {
   changeMode: (value: UsageResetMode | null) => void;
   cancelSchedule: () => Promise<void>;
   submit: () => Promise<void>;
+}
+
+/** Service and named targets both schedule, unless the Service has no timer;
+ * without a target nothing does. */
+export function resetMayBeScheduled(target: UsageResetTarget | undefined): boolean {
+  return target !== undefined && (target.kind === "service" || target.nowOnly !== true);
 }
 
 function targetKey(target: UsageResetTarget | undefined): string {
@@ -59,9 +65,7 @@ export function useUsageResetFlow(
   nearestCreditId: string | undefined,
   onUsageChanged: () => Promise<void>,
 ): UsageResetFlow {
-  // Service and named reset targets both schedule; without a target nothing
-  // does.
-  const scheduling = target !== undefined;
+  const scheduling = resetMayBeScheduled(target);
   const initialMode: UsageResetMode = scheduling ? "schedule" : "now";
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<UsageResetMode>(initialMode);

@@ -412,6 +412,7 @@ impl Machine {
                         | "query_native_profile"
                         | "collect_native_usage"
                         | "collect_portable_usage"
+                        | "consume_portable_reset"
                         | "cancel_login_request"
                         | "submit_login_code"
                 )

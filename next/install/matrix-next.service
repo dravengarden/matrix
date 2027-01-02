@@ -15,8 +15,6 @@ SetCredential=signin-key.json:missing
 LoadCredential=signin-v1-seed:/etc/matrix-next/signin-v1-seed
 SetCredential=signin-v1-seed:missing
 # Without the second line a missing file would keep the whole service down.
-LoadCredential=torres-token:/etc/matrix-next/torres-token
-SetCredential=torres-token:missing
 # The same for the memory bindings: without them only memory is off.
 LoadCredential=memory-codex.json:/etc/matrix-next/memory-codex.json
 SetCredential=memory-codex.json:missing
@@ -27,7 +25,9 @@ StateDirectoryMode=0700
 ExecStart=@package@/bin/service --config %d/service.json
 Restart=always
 RestartSec=5s
-TimeoutStopSec=15s
+# The service ends within 14 s: 1 for the gateway, 10 for requests, 1 for the
+# ledger, 2 for its threads. The rest is for a busy host.
+TimeoutStopSec=20s
 KillMode=mixed
 NoNewPrivileges=yes
 PrivateTmp=yes

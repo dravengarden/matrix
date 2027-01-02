@@ -24,7 +24,9 @@ import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+from kit import faults
 from kit.availability import ready
+from kit.counts import BROKEN, NAMED
 
 INSTALL = HERE.parent / "install"
 KEEP = Path.home() / ".local/state/matrix-next-pages"
@@ -284,8 +286,59 @@ def counts():
     return json.loads(asked(f"sudo python3 -I {KIT}/counts.py --sessions"))
 
 
+def told():
+    """The answer of /healthz, or None."""
+    done = subprocess.run(["curl", "-sS", "-m", "20", "--compressed", "-w", "%{stderr}%{http_code}", SITE + "/healthz"], capture_output=True)
+    # The service itself says so on a kept connection: it is being stopped, or has no place left. The edge alone says 502.
+    told.turned_away = told.turned_away or not done.stdout and done.stderr == b"503"
+    try:
+        answer = json.loads(done.stdout)
+    except ValueError:
+        return None
+    return answer if isinstance(answer, dict) and answer else None
+
+
+told.turned_away = False
+
+
+# Of the service that runs now, since this second of the host. Not to be able to read it is not the same as nothing in it.
+LOG = """id=$(systemctl show -p InvocationID --value matrix-next) && [ -n "$id" ] || exit 5
+lines=$(sudo journalctl -q -o cat --no-pager --since @%d _SYSTEMD_INVOCATION_ID=$id) || exit 6
+grep -aE '^(Dispatch|Machine recovery) ' <<< "$lines" || [ $? = 1 ]"""
+
+
+def log(since):
+    code, text = remote(f"bash -c {shlex.quote(LOG % since)}")
+    return text.splitlines() if code == 0 else None
+
+
+class Before(dict):
+    """The counts before the change, and everything that is broken already. The copy, the service and its log each know some."""
+    def __init__(self, rows):
+        super().__init__(rows)
+        self.again()
+
+    def again(self):
+        """Once more right before the switch, which may have waited for hours."""
+        now = int(asked("date +%s"))
+        self.since, health, lines = now, told(), log(now - 60)
+        if health is None or lines is None:
+            no("/healthz or the log cannot be read, nothing was switched")
+        self.faults = faults.Before(health, broken_in(self), lines)
+
+
+def broken_in(rows):
+    return [name for name, row in rows.items() if row and BROKEN in row]
+
+
+def before_change():
+    return Before(counts())
+
+
 def lost(before, after):
     for session, prior in before.items():
+        if prior and prior.get(BROKEN) == NAMED:
+            continue
         if session in after and after[session] is None:
             continue
         if prior is None:
@@ -294,8 +347,18 @@ def lost(before, after):
             yield f"{session}: disappeared without deletion"
         else:
             for table, n in prior.items():
-                if after[session].get(table, 0) < n:
+                if table != BROKEN and after[session].get(table, 0) < n:
                     yield f"{session}: fewer rows in {table}"
+
+
+def first_answer():
+    """One answer may be missed right after a switch. A service that gives none in the time of `settled` is a fault."""
+    for look in range(faults.LOOKS):
+        if look:
+            time.sleep(faults.PAUSE)
+        if health := told():
+            return health
+    return {}
 
 
 def rolling_ready(health):
@@ -307,19 +370,35 @@ def rolling_ready(health):
             and any(since is None and name != "portable" for name, since in rows.items()))
 
 
+UNKNOWN = "unknown: "
+
+
+def left_out(before):
+    """New faults of the dispatcher, and what could not be seen."""
+    was = getattr(before, "faults", None) or faults.Before(sessions=broken_in(before))
+    new, unknown, told_only = faults.settled(told, lambda: log(getattr(before, "since", 0)), was, time.sleep)
+    for line in told_only:
+        step("WARNING " + line)
+    return new + [UNKNOWN + text for text in unknown]
+
+
 def healthy(page, before, *, rolling=False):
-    """What a person would notice. Returns the faults."""
+    """What a person would notice. Returns the faults. The switch and its own stop are over by now."""
+    told.turned_away = False
     curl = lambda path: subprocess.run(["curl", "-sS", "-m", "20", "--compressed", SITE + path], capture_output=True).stdout
     bad = [f"{path} is another file" for path, file in (("/", "index.html"), ("/sw.js", "sw.js")) if curl(path) != (page / file).read_bytes()]
-    health = json.loads(curl("/healthz") or "{}")
+    health = first_answer()
     rows = health.get("machine_away_since_ms")
     if isinstance(rows, dict):
         health["machine_away_since_ms"] = {name: since for name, since in rows.items() if name not in SPARE}
     if not (rolling_ready(health) if rolling else ready(health)):
         bad.append(f"health {health}")
+    bad.extend(left_out(before))
     bad.extend(lost(before, counts()))
     if subprocess.run(["node", HERE / "look.mts", SITE]).returncode:
         bad.append("the page does not open")
+    if told.turned_away:
+        bad.append(UNKNOWN + "the service turned /healthz away, so somebody else stopped it or it is full")
     return bad
 
 
@@ -347,12 +426,17 @@ def live(name, minutes, hot=False):
         out / "page", out / "commit", out / "was", f"ovh:{there}/")
     sums = "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.relative_to(out)}\n" for f in (out / "page").rglob("*") if f.is_file())
     asked(f"cd {there} && sudo sha256sum -c --quiet -", sums)
-    before = counts()
+    before = before_change()
     if hot:
+        before.again()
         alone(f"{there}/page", was)
     else:
         step("page is on the host, waiting for a moment without a running turn")
-        when_quiet(lambda: switch(f"{there}/page", f"page-{name}-{time.strftime('%H%M%S')}"), minutes)
+
+        def change():
+            before.again()
+            return switch(f"{there}/page", f"page-{name}-{time.strftime('%H%M%S')}")
+        when_quiet(change, minutes)
     remember({"commit": (out / "commit").read_text().strip(), "kind": "page", "before": base, "under": under, "alone": hot,
               **({"switches": state["switches"]} if not under and state.get("switches") else {})})
     check_or_back(out / "page", before)
@@ -374,11 +458,18 @@ def when_quiet(change, minutes):
         time.sleep(15)
 
 
+def unproven(bad):
+    """Nothing is known to be wrong, and something could not be seen. That is no reason to go back, and not healthy either."""
+    if bad and all(text.startswith(UNKNOWN) for text in bad):
+        no("LIVE, and not known to be healthy: " + "; ".join(bad) + ". Look at it, then keep it or go back")
+
+
 def check_or_back(page, before, *, rolling=False):
     try:
         bad = healthy(page, before, rolling=rolling)
     except (Exception, SystemExit) as error:      # a check that cannot be made is red too
         bad = [f"check failed: {error!r}"]
+    unproven(bad)
     if bad:
         print("FAULTS", *bad, sep="\n  ")
         if rolling:

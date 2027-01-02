@@ -1,0 +1,338 @@
+--- a/components/machine/src/machine_broker.rs
++++ b/components/machine/src/machine_broker.rs
+@@ -54,6 +54,7 @@ pub mod liveness;
+ mod liveness_counters;
+ pub(crate) mod mcp_launch;
+ mod namespace;
++mod pauses;
+ mod post_edit;
+ mod provider_roll;
+ mod readmission;
+@@ -511,6 +512,7 @@ struct Broker {
+     deleted_session_owner_collected: AtomicBool,
+     next_connection: AtomicU64,
+     liveness: liveness::Hub,
++    pauses: pauses::Pauses,
+     next_lease: AtomicU64,
+ }
+ 
+@@ -580,6 +582,7 @@ impl Broker {
+             deleted_session_owner_collected: AtomicBool::new(false),
+             next_connection: AtomicU64::new(1),
+             liveness: liveness::Hub::default(),
++            pauses: pauses::Pauses::default(),
+             next_lease: AtomicU64::new(1),
+         }
+     }
+@@ -2331,7 +2334,7 @@ impl Broker {
+         }
+         let broker = Arc::clone(self);
+         tokio::spawn(async move {
+-            tokio::time::sleep(WORKER_HEARTBEAT_TIMEOUT).await;
++            broker.pauses.sleep(WORKER_HEARTBEAT_TIMEOUT).await;
+             if !broker.awaiting_reconnect.lock().remove(&session_id)
+                 || broker.workers.lock().contains_key(&session_id)
+                 || !broker.sessions.lock().contains_key(&session_id)
+@@ -3436,6 +3439,8 @@ async fn run_broker_with_runtime_cleanup(
+     // A cancelled server must not retain the durable namespace's owner lock
+     // through an orphaned monitor task.
+     let _monitor = BrokerMonitor(tokio::spawn(monitor_workers(Arc::clone(&broker))));
++    let beat = Arc::clone(&broker);
++    let _pauses = BrokerMonitor(tokio::spawn(async move { beat.pauses.run().await }));
+     let sampler = Arc::clone(&broker);
+     let _liveness = BrokerMonitor(tokio::spawn(async move { sampler.liveness.run().await }));
+     let _admission_recovery = BrokerMonitor(tokio::spawn(account_unit::reconcile_admissions(
+@@ -4318,6 +4323,7 @@ mod tests {
+     mod deletion_process;
+     mod hibernation_stop;
+     mod sleep_queue;
++    mod pauses;
+     mod read_stops;
+     mod incarnation_process;
+     mod portable_launch;
+--- a/components/machine/src/machine_broker/heartbeat_sweep.rs
++++ b/components/machine/src/machine_broker/heartbeat_sweep.rs
+@@ -50,7 +50,9 @@ impl Broker {
+         let mut stale = Vec::new();
+         for (session_id, worker) in workers.iter() {
+             let silent = now.duration_since(worker.last_seen);
+-            if silent < timeout {
++            // Limits leave out pauses of the whole Machine. Reports do not.
++            let counted = self.pauses.ran(worker.last_seen.into());
++            if counted < timeout {
+                 continue;
+             }
+             let measured = worker
+@@ -59,7 +61,7 @@ impl Broker {
+                 .and_then(|probe| rustix::io::ioctl_fionread(probe).ok());
+             let unread = measured.unwrap_or(0);
+             let throttled = unread == 0
+-                && silent < deferred_limit
++                && counted < deferred_limit
+                 && worker
+                     .liveness
+                     .as_ref()
+@@ -71,12 +73,18 @@ impl Broker {
+                 sweep.throttled.push((session_id.clone(), silent));
+                 continue;
+             }
++            let paused = silent.saturating_sub(counted).as_secs();
++            let paused = if paused == 0 {
++                String::new()
++            } else {
++                format!(", {paused}s of them while the whole Machine stood still")
++            };
+             let detail = if unread == 0 {
+                 format!(
+-                    "worker heartbeat timed out after {}s; Machine broker stopped the worker",
++                    "worker heartbeat timed out after {}s{paused}; Machine broker stopped the worker",
+                     silent.as_secs()
+                 )
+-            } else if silent < deferred_limit {
++            } else if counted < deferred_limit {
+                 if let Some(observed) = &worker.liveness {
+                     observed.deferred(unread, silent);
+                 }
+@@ -84,7 +92,7 @@ impl Broker {
+                 continue;
+             } else {
+                 format!(
+-                    "Machine broker read timed out after {}s with {unread} bytes of worker output queued; stopped the worker",
++                    "Machine broker read timed out after {}s{paused} with {unread} bytes of worker output queued; stopped the worker",
+                     silent.as_secs()
+                 )
+             };
+--- /dev/null
++++ b/components/machine/src/machine_broker/pauses.rs
+@@ -0,0 +1,87 @@
++//! Time in which this whole process did not run is not a worker's silence.
++//!
++//! Limits are measured on a clock that goes on while the process is stopped,
++//! frozen with its cgroup or starved. Afterwards a limit can look used up
++//! although a healthy worker, often held up as well, had no chance to report.
++//! So limits count only the time in which the Machine ran. That time always
++//! goes on, however many pauses there are, so each limit ends.
++use super::*;
++use std::collections::VecDeque;
++use tokio::time::Instant as Clock;
++
++const BEAT: Duration = Duration::from_secs(1);
++/// A missing beat this long is a pause.
++const PAUSE: Duration = Duration::from_secs(10);
++/// More than the longest limit can meet: each pause leaves at least one
++/// [`BEAT`] that counts. An older one is forgotten, which only ends a limit
++/// sooner.
++const KEPT: usize = 1024;
++
++#[derive(Default)]
++struct State {
++    /// None until the beat runs: without it, every wait would look like a pause.
++    beat: Option<Clock>,
++    /// When each pause ended, and how long it was.
++    pauses: VecDeque<(Clock, Duration)>,
++}
++
++#[derive(Default)]
++pub(super) struct Pauses(Mutex<State>);
++
++impl Pauses {
++    pub(super) async fn run(&self) {
++        self.0.lock().beat = Some(Clock::now());
++        loop {
++            tokio::time::sleep(BEAT).await;
++            self.ran(Clock::now());
++        }
++    }
++
++    /// How long the Machine ran since `since`. Notices a pause by itself: after
++    /// one, a limit's own timer can fire before the beat does.
++    pub(super) fn ran(&self, since: Clock) -> Duration {
++        let now = Clock::now();
++        let mut state = self.0.lock();
++        if let Some(beat) = state.beat.replace(now) {
++            let gap = now.duration_since(beat);
++            if gap > PAUSE {
++                tracing::warn!(
++                    paused_seconds = gap.as_secs(),
++                    "Machine did not run for a while; worker limits leave that time out"
++                );
++                state.pauses.push_back((now, gap - BEAT));
++                if state.pauses.len() > KEPT {
++                    state.pauses.pop_front();
++                }
++            }
++        } else {
++            state.beat = None;
++        }
++        let paused = state
++            .pauses
++            .iter()
++            .rev()
++            .take_while(|(ended, _)| *ended > since)
++            .map(|(ended, length)| ended.duration_since(since).min(*length))
++            .sum();
++        now.duration_since(since).saturating_sub(paused)
++    }
++
++    /// Waits until the Machine ran for `limit`.
++    pub(super) async fn sleep(&self, limit: Duration) {
++        let started = Clock::now();
++        loop {
++            let ran = self.ran(started);
++            if ran >= limit {
++                return;
++            }
++            tokio::time::sleep(limit - ran).await;
++        }
++    }
++
++    /// As if the whole process had just stood still for `length`.
++    #[cfg(test)]
++    pub(super) fn paused(&self, length: Duration) {
++        self.0.lock().beat = Clock::now().checked_sub(length);
++    }
++}
+--- /dev/null
++++ b/components/machine/src/machine_broker/tests/pauses.rs
+@@ -0,0 +1,121 @@
++use super::*;
++
++const LIMIT: Duration = WORKER_HEARTBEAT_TIMEOUT;
++
++fn broker() -> Arc<Broker> {
++    let (mut broker, _session, _commands) = reconnecting_worker_fixture();
++    broker.args.worker_ready_timeout = LIMIT;
++    Arc::new(broker)
++}
++
++fn beating(broker: &Arc<Broker>) -> BrokerMonitor {
++    let beat = Arc::clone(broker);
++    BrokerMonitor(tokio::spawn(async move { beat.pauses.run().await }))
++}
++
++/// Every timer is due at once, as after SIGCONT. Their order is open.
++async fn stand_still(seconds: u64) {
++    tokio::time::advance(Duration::from_secs(seconds)).await;
++    tokio::time::sleep(Duration::from_secs(1)).await;
++}
++
++/// Runs 20 s, stands still 11 s, and so on, until `judged`.
++async fn until_judged(judged: impl Fn() -> bool) {
++    for _ in 0..4 {
++        tokio::time::sleep(Duration::from_secs(20)).await;
++        if judged() {
++            return;
++        }
++        stand_still(11).await;
++    }
++    panic!("never judged");
++}
++
++#[tokio::test]
++async fn silence_leaves_out_a_pause_but_is_judged_and_told_in_full() {
++    let broker = broker();
++    let silent_for = |seconds| {
++        broker.workers.lock().values_mut().for_each(|worker| {
++            worker.last_seen = Instant::now()
++                .checked_sub(Duration::from_secs(seconds))
++                .expect("monotonic clock origin");
++        });
++    };
++    let sweep = || {
++        let deferred = heartbeat_sweep::DEFERRED_ISOLATION_LIMIT;
++        broker.take_stale_workers(LIMIT, deferred).isolated
++    };
++    // Ten seconds of silence, then all stood still. The sweep is due at once
++    // and can run before the worker is back.
++    broker.pauses.paused(Duration::from_secs(50));
++    silent_for(60);
++    assert!(sweep().is_empty(), "a paused worker was judged lost");
++
++    // A second pause takes nothing back of what was counted before it.
++    broker.pauses.paused(Duration::from_secs(20));
++    silent_for(60 + 20 + 32);
++    assert!(sweep().is_empty());
++    silent_for(60 + 20 + 34);
++    let isolated = sweep();
++    assert_eq!(isolated.len(), 1, "a hung worker was not judged");
++    assert_eq!(
++        isolated[0].2,
++        "worker heartbeat timed out after 114s, 68s of them while the whole Machine stood still; \
++         Machine broker stopped the worker"
++    );
++}
++
++#[tokio::test(start_paused = true)]
++async fn a_reconnect_leaves_out_a_pause_but_ends() {
++    for pauses in [false, true] {
++        let mut broker = broker();
++        {
++            let broker = Arc::get_mut(&mut broker).expect("only owner");
++            broker.args.spawn_mode = SpawnMode::SystemdUser;
++            broker.workers.lock().clear();
++            // Unknown to the registry, so that no unit is asked for or stopped.
++            broker.sessions.lock().clear();
++        }
++        let _beat = beating(&broker);
++        broker.arm_reconnect_timeout("sess-1".into());
++        let waits = || broker.awaiting_reconnect.lock().contains("sess-1");
++        if pauses {
++            until_judged(|| !waits()).await;
++            continue;
++        }
++        tokio::time::sleep(Duration::from_secs(5)).await;
++        stand_still(600).await;
++        assert!(waits(), "judged at the end of a pause");
++        tokio::time::sleep(Duration::from_secs(37)).await;
++        assert!(waits());
++        tokio::time::sleep(Duration::from_secs(3)).await;
++        assert!(!waits(), "never judged");
++    }
++}
++
++#[tokio::test(start_paused = true)]
++async fn a_start_leaves_out_a_pause_but_ends() {
++    for pauses in [false, true] {
++        let broker = broker();
++        broker.workers.lock().clear();
++        broker.session_states.lock().clear();
++        let _beat = beating(&broker);
++        let session = broker.sessions.lock()["sess-1"].clone();
++        let (_alive, exit) = tokio::sync::oneshot::channel();
++        let starting = Arc::clone(&broker);
++        let start = tokio::spawn(async move { starting.wait_worker_ready(&session, exit).await });
++        if pauses {
++            until_judged(|| start.is_finished()).await;
++        } else {
++            tokio::time::sleep(Duration::from_secs(5)).await;
++            stand_still(600).await;
++            assert!(!start.is_finished(), "judged at the end of a pause");
++            tokio::time::sleep(Duration::from_secs(37)).await;
++            assert!(!start.is_finished());
++            tokio::time::sleep(Duration::from_secs(10)).await;
++            assert!(start.is_finished(), "never judged");
++        }
++        let error = start.await.unwrap().unwrap_err().to_string();
++        assert!(error.contains("did not become ready"), "{error}");
++    }
++}
+--- a/components/machine/src/machine_broker/worker_launch.rs
++++ b/components/machine/src/machine_broker/worker_launch.rs
+@@ -136,7 +136,7 @@ impl Broker {
+         session: &StartSession,
+         mut worker_exit: WorkerExit,
+     ) -> Result<()> {
+-        let deadline = tokio::time::Instant::now() + self.args.worker_ready_timeout;
++        let started = tokio::time::Instant::now();
+         loop {
+             if self.cancelled_sessions.lock().contains(&session.session_id) {
+                 self.force_recycle_failed_start(&session.session_id).await;
+@@ -169,7 +169,7 @@ impl Broker {
+                 }
+                 Some(WorkerState::Starting) | None => {}
+             }
+-            if tokio::time::Instant::now() >= deadline {
++            if self.pauses.ran(started) >= self.args.worker_ready_timeout {
+                 self.force_recycle_failed_start(&session.session_id).await;
+                 anyhow::bail!(
+                     "worker {} did not become ready within {:?}",

@@ -1,0 +1,13 @@
+{
+  "id": "matrix-pi-deepseek",
+  "version": "0.1.43",
+  "actors": [],
+  "contract_version": "1",
+  "requested_rights": [
+    "start_worker",
+    "login",
+    "service_login"
+  ],
+  "settings_schema": "{}",
+  "machine_program": "program.json"
+}

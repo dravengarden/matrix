@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 pub mod acts;
 pub mod content;
 pub mod create;
+pub(super) mod delegated;
 mod goal;
 pub mod inline;
 pub(crate) mod routes;
@@ -48,6 +49,8 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
          CREATE INDEX IF NOT EXISTS agent_watch_open ON agent_watches(created_ms) WHERE state='open';
          CREATE INDEX IF NOT EXISTS agent_watch_caller ON agent_watches(caller,child);
          CREATE INDEX IF NOT EXISTS agent_watch_child ON agent_watches(child);
+         CREATE INDEX IF NOT EXISTS agent_task ON agent_operations(caller,json_extract(receipt,'$.result.session_id'))
+          WHERE json_extract(receipt,'$.task_id') IS NOT NULL;
          CREATE INDEX IF NOT EXISTS agent_past ON agent_operations(caller) WHERE json_extract(receipt,'$.past') IS NOT NULL;
          CREATE INDEX IF NOT EXISTS agent_watch_due ON agent_watches(notice) WHERE notice='owed';",
     )?;
@@ -84,6 +87,7 @@ pub(super) fn is_message(id: &str) -> bool {
 pub(super) fn by_session(id: &str, sender: &Principal) -> bool {
     matches!(sender, Principal::Agent(_))
         && (is_message(id)
+            || id.starts_with("command:reload/agent-")
             || id.starts_with("command:now-agent-")
             || id.starts_with("command:stop-agent-"))
 }
@@ -144,6 +148,28 @@ fn works_for(tx: &Transaction<'_>, reg: &Registration, owner: &Principal) -> Res
 }
 
 impl Order {
+    /// Whom the record of the effect names.
+    pub(super) fn by(&self) -> Principal {
+        Principal::Agent(self.caller.clone())
+    }
+
+    /// For a step that only completes what `caller` asked for before.
+    pub(super) fn helping(caller: String, operation: &str) -> Self {
+        Self {
+            helps: true,
+            plain: true,
+            caller,
+            operation: operation.into(),
+            digest: String::new(),
+            receipt: Value::Null,
+            watch: None,
+            turn: None,
+            asleep: None,
+            place: None,
+            route: None,
+        }
+    }
+
     /// The caller still acts, for a person.
     fn sender(&self, tx: &Transaction<'_>, service: &Joined) -> Result<Registration> {
         calls::live(tx, &self.caller, service.recovered.is_some())?;
@@ -386,7 +412,7 @@ fn notice_text(target: &str, title: &str, prompt: &str, outcome: &Outcome) -> St
         ),
         Outcome::Drafted => format!(
             "[Matrix] Your message {prompt} to session {target}{title} did not run. It is held as \
-             a draft there, after a restore from the Trash or because a person moved it. Only a \
+             a draft there, after a restore from the Trash or because somebody moved it there. Only a \
              person can send it: do not send it again. {read}"
         ),
     }
@@ -730,7 +756,8 @@ impl Joined {
             .retain(|id, _| ids.contains(id));
         for watch in open {
             // What cannot be read now is read again in the next sweep.
-            if self.owns(&watch.child)? && self.settle_watch(&watch, now).unwrap_or(false) {
+            if self.mine(&watch.child, "notices") && self.settle_watch(&watch, now).unwrap_or(false)
+            {
                 self.changed(&watch.child);
                 // This watch may no longer be open. A grouped notice can wait.
                 self.changed(&watch.caller);

@@ -20,6 +20,14 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn broken() -> InputIssue {
+    InputIssue {
+        input_id: "dispatch".into(),
+        state: IssueState::Held,
+        reason: "Cannot dispatch this session. Check its worker and command records.".into(),
+    }
+}
+
 impl Joined {
     pub(super) fn closed(
         &self,
@@ -39,25 +47,29 @@ impl Joined {
     }
 
     pub(super) fn dispatch_error(&self, session: &str) -> Result<Option<InputIssue>> {
+        if self.left_out(session) {
+            return Ok(Some(broken()));
+        }
         self.db.read_with(|tx| {
             Ok(tx
                 .query_row(
                     "SELECT session FROM service_dispatch_errors WHERE session=?",
                     [session],
-                    |_| {
-                        Ok(InputIssue {
-                            input_id: "dispatch".into(),
-                            state: IssueState::Held,
-                            reason: "Cannot dispatch this session. Check its worker and command records.".into(),
-                        })
-                    },
+                    |_| Ok(broken()),
                 )
                 .optional()?)
         })
     }
 
     pub(super) fn dispatch_status(&self, session: &str, failed: bool) -> Result<()> {
-        if self.dispatch_error(session)?.is_some() == failed {
+        let stored = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_dispatch_errors WHERE session=?)",
+                [session],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })?;
+        if stored == failed {
             return Ok(());
         }
         self.db.write_with(|tx| {
@@ -151,8 +163,32 @@ impl Joined {
         Ok(None)
     }
 
+    /// The writer had a place for this start and did not take it, since its
+    /// account is closed to agents. Opened again meanwhile, it simply starts.
+    fn closed_start(&self, session: &str, p: &Pending) -> Result<Option<(u64, &'static str)>> {
+        let mut rt = self.runtime.lock().unwrap();
+        if rt.closed_to_agents.get(session) != Some(&p.effect.effect_id) {
+            return Ok(None);
+        }
+        rt.closed_to_agents.remove(session);
+        drop(rt);
+        let reg = self.registration(session)?;
+        let reason = self
+            .db
+            .read_with(|tx| self.refuses_first_start(tx, session, &reg))?;
+        let data: Value = serde_json::from_str(&p.effect.payload)?;
+        let epoch = data["epoch"].as_u64().context("missing epoch")?;
+        // The ledger takes a proof without spaces. `readable_proof` names it.
+        Ok(reason.map(|_| (epoch, agent_use::DENIED)))
+    }
+
     fn retire(&self, session: &str, p: &Pending) -> Result<bool> {
-        let Some((epoch, reason)) = self.proof(session, p)? else {
+        let found = if p.effect.kind == "start_worker" {
+            self.closed_start(session, p)?
+        } else {
+            self.proof(session, p)?
+        };
+        let Some((epoch, reason)) = found else {
             return Ok(false);
         };
         let id = &p.effect.effect_id;
@@ -208,7 +244,7 @@ impl Joined {
                 return Ok(());
             };
             cursor = index;
-            if !self.owns(&session)? {
+            if !self.mine(&session, "retire") {
                 continue;
             }
             if self.finish_one(&session, &id, proof).is_err() {
@@ -222,6 +258,7 @@ impl Joined {
         let (scope, attempt, _) = self.db.attempt(id)?.context("missing retirement")?;
         ensure!(attempt.session == session, "wrong session");
         ensure!(scope == self.scope, "wrong account");
+        let unstarted = proof == agent_use::DENIED;
         let result = a::Outcome::NotWritten(a::NotWritten {
             tag: a::NotWrittenTag::NotWritten,
             proof,
@@ -230,6 +267,9 @@ impl Joined {
         let result = again.as_ref().unwrap_or(&result);
         self.db.settle_with(&scope, &attempt, result, |tx, _| {
             tx.execute("UPDATE service_retired SET pending=0 WHERE effect=?", [id])?;
+            if unstarted {
+                machine::close_unstarted(tx, &attempt)?;
+            }
             if again.is_some() {
                 Self::owe_again(tx, &attempt, (self.now)())?;
             }
@@ -255,7 +295,7 @@ impl Joined {
                 else {
                     continue;
                 };
-                if !self.owns(session)? {
+                if !self.mine(session, "retire") {
                     continue;
                 }
                 match self.retire(session, &p) {

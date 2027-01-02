@@ -89,7 +89,7 @@ impl Joined {
                 .collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         for (session, epoch) in queues {
-            if self.owns(&session)?
+            if self.mine(&session, "wake")
                 && let Err(error) = self.wake_queue(&session, epoch).await
                 && !matches!(error.to_string().as_str(), BUSY | CHANGED)
             {
@@ -195,6 +195,7 @@ impl Joined {
         // Slash is outside the user operation alphabet. The actor revision
         // and epoch check make a stale wake harmless after an edit or restart.
         let i = Intake {
+            wrap: None,
             retry_fence: None,
             pause_mark: None,
             order: Default::default(),

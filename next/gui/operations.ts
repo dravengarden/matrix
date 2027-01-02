@@ -2,7 +2,7 @@ import { record } from "../crates/service/contract.generated.ts";
 import type { UiLogs } from "./uiLogs.ts";
 import { decodeBrowserInventory, Refusal as InvalidGrant } from "../crates/signin/contract.generated.ts";
 import { evaluateSessions } from "./evals.ts";
-import { diagnostics } from "./diagnostics.ts";
+import { diagnostics, recorded } from "./diagnostics.ts";
 import { maintenance, type Located } from "./maintenance.ts";
 import { decodeExperimentRegistry, decodeSettingsSnapshot, Refusal } from "../crates/service/account/contract.generated.ts";
 import { upgrades } from "./upgrades.ts";
@@ -66,7 +66,7 @@ async function readReport(request: Request, call: Call, list?: () => Promise<rea
     if ((await read("evals")).about === undefined) throw new Error("Unavailable");
     const sessions = await list?.();
     if (sessions === undefined) throw new Error("Disconnected");
-    return evaluateSessions(url, sessions, Date.now());
+    return evaluateSessions(url, sessions, Date.now(), record(choice) && choice["timings"] === true);
   }
   if (path === "/api/logs" || path.startsWith("/api/logs/") ||
     path === "/api/observability/overview" || path === "/api/observability/ui-anomalies") {
@@ -75,7 +75,11 @@ async function readReport(request: Request, call: Call, list?: () => Promise<rea
     if (sessions === undefined) throw new Error("Disconnected");
     const history = logs != null && path.startsWith("/api/observability/") && record(choice) && choice["ui_history"] === true
       ? await logs.history(call, request.signal) : logs;
-    return diagnostics(url, sessions, Date.now(), history);
+    const offered = path.endsWith("/overview") && record(choice) && choice["timings"] === true;
+    const timings = offered ? await call("/v1/timings", { signal: request.signal, cache: "no-store", redirect: "error" })
+      .then(async (reply) => reply.ok ? recorded(await reply.json()) ?? "unread" as const : "unread" as const)
+      .catch(() => "unread" as const) : undefined;
+    return diagnostics(url, sessions, Date.now(), history, timings);
   }
   if (path === "/api/session-maintenance" || path === "/api/telemetry/binding") {
     const data = await read("maintenance");

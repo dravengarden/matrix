@@ -3289,3 +3289,42 @@ fn refused_roll_sleep_recovers_without_another_snapshot() {
     assert_eq!(commands().len(), 3);
     assert_eq!(commands()[2]["expected_worker_epoch"], "new");
 }
+
+#[test]
+fn fresh_subscription_requires_the_open_build_account_and_live_floor() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let conn = open(&link, &peer, "a", vec![]).unwrap();
+    let account: machine_wire::ProviderAccountId = "11111111-2222-3333-4444-555555555555"
+        .to_owned()
+        .try_into()
+        .unwrap();
+    let begin = || {
+        serde_json::from_value(json!({"command":"begin_native_login","provider":"claude-code","request_id":"first","account_id":account,"spec":{"generation":1,"method":"claude-subscription","provider_version":"v","generation_digest":"d"}})).unwrap()
+    };
+    let code = || machine_wire::MachineCommand::SubmitLoginCode {
+        request_id: "first".into(),
+        code: "sample".into(),
+    };
+    peer.allow_anthropic();
+    assert!(link.login(conn, begin()).is_err());
+    assert!(link.subscription_login(conn, &account, begin()).is_err());
+    store.route(&StartSession {
+        provider: "claude-code".into(),
+        provider_account_id: account.clone(),
+        ..Default::default()
+    });
+    assert_eq!(
+        link.subscription_login(conn, &account, begin()).is_ok(),
+        cfg!(feature = "claude-open")
+    );
+    peer.deliver(&link, conn, "matrix.egress_facts.v1:{}", 3)
+        .unwrap();
+    peer.allow_google();
+    assert!(link.subscription_login(conn, &account, code()).is_err());
+    peer.allow_anthropic();
+    assert_eq!(
+        link.subscription_login(conn, &account, code()).is_ok(),
+        cfg!(feature = "claude-open")
+    );
+}

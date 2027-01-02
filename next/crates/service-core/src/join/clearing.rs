@@ -88,7 +88,8 @@ impl Joined {
                 .collect::<rusqlite::Result<_>>()?)
         };
         for session in self.db.read_with(|tx| named(tx, 1))? {
-            self.db.write_with(|tx| forget(tx, &session))?;
+            let done = self.db.write_with(|tx| forget(tx, &session));
+            self.apart(&session, "clear", done);
         }
         self.db.read_with(|tx| named(tx, 0))
     }
@@ -138,6 +139,9 @@ impl Joined {
  SELECT ?1,?2,max(position),0 FROM service_frames WHERE session=?1",
                 (s, epoch),
             )?;
+            if let Some(view) = machine::view(tx, s)? {
+                self.note_cleared(tx, s, &view)?;
+            }
             forget(tx, s)
         })
     }

@@ -108,7 +108,12 @@ export function refreshSessionUsage(
 /** Where a card's reset actions go: a Service collector's reset lane, or one
  * owner-scoped named account whose own sign-in Machine runs the reset. */
 export type ServiceResetTarget = { kind: "service"; provider: string };
-export type UsageResetTarget = ServiceResetTarget | { kind: "account"; accountId: string };
+export type UsageResetTarget = ServiceResetTarget | {
+  kind: "account";
+  accountId: string;
+  /** This Service has no timer for resets. */
+  nowOnly?: true;
+};
 
 function resetEndpoint(target: UsageResetTarget): string {
   return target.kind === "service"

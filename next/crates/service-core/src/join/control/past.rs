@@ -218,19 +218,7 @@ impl Joined {
         let Principal::Agent(caller) = self.command_sender(session, &command(prompt), None)? else {
             bail!("unknown sender")
         };
-        let order = Order {
-            helps: true,
-            plain: true,
-            caller,
-            operation: prompt.into(),
-            digest: String::new(),
-            receipt: Value::Null,
-            watch: None,
-            turn: None,
-            asleep: None,
-            place: None,
-            route: None,
-        };
+        let order = Order::helping(caller, prompt);
         let (state, held, now) = self.db.read_with(|tx| {
             Ok((
                 state(tx, session)?,
@@ -252,6 +240,7 @@ impl Joined {
                 operation: format!("now-{prompt}"),
                 session: session.into(),
                 prompt: prompt.into(),
+                wrap: None,
             });
             self.act(session, &now, &order).await?;
         }

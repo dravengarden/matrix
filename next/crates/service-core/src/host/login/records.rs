@@ -45,6 +45,7 @@ impl Binding {
                     | "matrix-pi-openai"
                     | "codex-deepseek"
                     | "deepseek-harness"
+                    | "matrix-pi-deepseek"
                     | "claude-deepseek"
             ) {
                 "api-key"
@@ -73,8 +74,22 @@ impl Row {
     pub fn open(&self) -> bool {
         matches!(self.state.as_str(), "sending" | "sent")
     }
+    pub fn expired(&self, time: u64) -> bool {
+        time >= self.created.saturating_add(900_000)
+    }
 }
+#[derive(Debug)]
+pub(super) struct IdentityConflict;
+impl std::fmt::Display for IdentityConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Subscription identity conflicts with a previous sign-in")
+    }
+}
+impl std::error::Error for IdentityConflict {}
+
 struct Proof {
+    conflict: Arc<std::sync::atomic::AtomicBool>,
+    subscription: bool,
     id: String,
     generation: u64,
     hash: String,
@@ -118,6 +133,22 @@ impl Records {
             else {
                 return Ok(());
             };
+            // Serialize identity assignment with the receipt and authority update.
+            if p.subscription {
+                let conflict: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM native_logins WHERE state='completed'
+                     AND json_extract(binding,'$.provider')='claude-code'
+                     AND ((scope=?1 AND identity_hash<>?2) OR (scope<>?1 AND identity_hash=?2)))",
+                    params![scope, p.hash],
+                    |r| r.get(0),
+                )?;
+                if conflict {
+                    // Authority maps transaction errors to Storage. Keep the reason
+                    // private to this attempt, without classifying I/O failures.
+                    p.conflict.store(true, Ordering::Release);
+                    anyhow::bail!(IdentityConflict);
+                }
+            }
             let changed = tx.execute(
                 "UPDATE native_logins SET state='completed', identity_hash=?
                  WHERE scope=? AND request=? AND generation=? AND state IN ('sending','sent')",
@@ -130,7 +161,10 @@ impl Records {
         })
     }
     pub fn complete(&self, authority: &Authority, row: &Row, hash: String) -> Result<()> {
+        let conflict = Arc::new(std::sync::atomic::AtomicBool::new(false));
         *self.proof.lock().unwrap() = Some(Proof {
+            conflict: conflict.clone(),
+            subscription: protected::admits(&row.binding.provider),
             id: row.key.clone(),
             generation: row.generation,
             hash,
@@ -143,6 +177,9 @@ impl Records {
             },
         );
         let unused = self.proof.lock().unwrap().take();
+        if conflict.load(Ordering::Acquire) {
+            anyhow::bail!(IdentityConflict);
+        }
         ensure!(
             unused.is_none() && matches!(result, Ok(ac::Answer::Done)),
             "receipt refused"
@@ -235,6 +272,24 @@ impl Records {
             Ok(())
         })
     }
+    pub fn browser_reset(&self, pending: bool) -> Result<()> {
+        self.db.write_with(|tx| {
+            // Made by its first row: the release before deletes nothing for
+            // good while this table is there.
+            if pending {
+                tx.execute_batch(include_str!("resets.sql"))?;
+            } else if !tx.table_exists(None, "subscription_resets")? {
+                return Ok(());
+            }
+            let sql = if pending {
+                "INSERT OR IGNORE INTO subscription_resets(scope) VALUES(?)"
+            } else {
+                "DELETE FROM subscription_resets WHERE scope=?"
+            };
+            tx.execute(sql, [&self.scope])?;
+            Ok(())
+        })
+    }
     pub fn reserve(
         &self,
         id: &str,
@@ -244,6 +299,17 @@ impl Records {
         adopt: Option<u64>,
     ) -> Result<Row> {
         self.db.write_with(|tx| {
+            if protected::admits(&b.provider)
+                && adopt.is_none()
+                && tx.table_exists(None, "subscription_resets")?
+            {
+                let pending: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM subscription_resets WHERE scope=?)",
+                    [&self.scope],
+                    |r| r.get(0),
+                )?;
+                ensure!(!pending, "browser reset unconfirmed");
+            }
             let last = self.select(tx, None, false)?;
             ensure!(!last.as_ref().is_some_and(Row::open), "login unconfirmed");
             let minimum = last
@@ -446,6 +512,17 @@ impl Records {
             tx.execute(
                 "INSERT INTO native_logins VALUES(?,?,?,?,'',?,'failed',NULL)",
                 params![self.scope, key, number, binding, now()],
+            )?;
+            Ok(())
+        })
+    }
+    /// End the open key entry, if there is one. At most one row is open.
+    pub fn end_entry(&self) -> Result<()> {
+        self.db.write_with(|tx| {
+            tx.execute(
+                "UPDATE native_logins SET state='cancelled'
+                 WHERE scope=? AND state IN ('sending','sent')",
+                [&self.scope],
             )?;
             Ok(())
         })

@@ -29,7 +29,7 @@ const TRANSCRIPT: [&str; 6] = [
 /// Content as it came from the Machine, and records without any reference to
 /// an upload. None of them can keep one alive. A document of the library has the
 /// bytes itself, and an Undo writes the upload again from them.
-const NO_UPLOADS: [&str; 8] = [
+const NO_UPLOADS: [&str; 9] = [
     "library_documents",
     "library_history",
     "service_uploads",
@@ -38,6 +38,7 @@ const NO_UPLOADS: [&str; 8] = [
     "link_targets",
     "link_views",
     "work_events",
+    "service_about_layout",
 ];
 
 /// What a table has to do with a session. One that is missing here refuses
@@ -168,6 +169,11 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_begin", SESSION),
     ("service_changes", SESSION),
     ("service_cleared", SESSION),
+    ("service_cache_boundaries", SESSION),
+    ("service_cache_choices", SESSION),
+    ("service_cache_decisions", SESSION),
+    ("service_cache_facts", SESSION),
+    ("service_cache_turns", SESSION),
     ("service_closed_questions", SESSION),
     ("service_colocated", SESSION),
     ("service_creation_titles", SESSION),
@@ -254,11 +260,6 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("push_operations", Not),
     ("push_scope", Not),
     ("push_seen", Not),
-    // Rows of the session go through `reader_sources`, before these links do.
-    ("reader_cache", Apart("SELECT session FROM reader_sources WHERE owner=row.owner AND key=row.key")),
-    ("reader_sources", SESSION),
-    ("reader_retries", Not),
-    ("reader_usage", Not),
     ("reader_dataset", Not),
     ("reader_receipts", Not),
     // What the translator has of it, see `forget_session`.
@@ -270,8 +271,10 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_agent_routes", Not),
     ("service_agent_seeds", Not),
     ("service_agents", Not),
-    // How a person arranged the list.
+    // How a person arranged the list, and what the provider still keeps of
+    // sessions that are gone, see `remains`.
     ("service_about_layout", Not),
+    ("service_cache_settings", Not),
     // The time of each turn of an account counts against its limit.
     ("service_direct_turns", Not),
     ("service_extension_operations", Not),
@@ -300,6 +303,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("settings_quota", Not),
     ("settings_quota_worker", SESSION),
     ("settings_turn", Not),
+    ("subscription_resets", Not),
 ];
 
 fn known(tables: &[ledger::Table]) -> Result<()> {
@@ -555,7 +559,7 @@ fn remove(tx: &Transaction<'_>, tables: &[ledger::Table], session: &str) -> Resu
 }
 
 /// The person of a session, or of the one that started it.
-fn person_of(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+pub(super) fn person_of(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
     let mut found = vec![session.to_owned()];
     let mut next = 0;
     while let Some(one) = found.get(next).cloned() {
@@ -1061,7 +1065,6 @@ impl Joined {
                     gone
                 }
             };
-            Self::forget_texts(tx, tables, plan)?;
             let mut uploads = BTreeSet::new();
             for s in plan.keys() {
                 self.own_uploads(tx, tables, s, &mut uploads)?;
@@ -1144,26 +1147,10 @@ impl Joined {
         Ok(())
     }
 
-    /// The source links identify every reader, even when the session no
-    /// longer has a person behind it. Keep texts linked to another session.
-    fn forget_texts(tx: &Transaction<'_>, tables: &[ledger::Table], plan: &Plan) -> Result<()> {
-        if !tables.iter().any(|t| t.name == "reader_sources") {
-            return Ok(());
-        }
-        let all = serde_json::to_string(&plan.keys().collect::<Vec<_>>())?;
-        tx.execute(
-            "DELETE FROM reader_cache WHERE EXISTS(SELECT 1 FROM reader_sources s
-              WHERE s.owner=reader_cache.owner AND s.key=reader_cache.key AND s.session IN (SELECT value FROM json_each(?1)))
-            AND NOT EXISTS(SELECT 1 FROM reader_sources o
-              WHERE o.owner=reader_cache.owner AND o.key=reader_cache.key AND o.session NOT IN (SELECT value FROM json_each(?1)))",
-            [all],
-        )?;
-        Ok(())
-    }
-
     /// The reserved ID and what is still to do for it, before its rows go.
     fn mark(&self, tx: &Transaction<'_>, tables: &[ledger::Table], s: &str) -> Result<()> {
         let reg = Self::registration_in(tx, s)?.context("unknown session")?;
+        self.note_remains(tx, s)?;
         image_cleanup::retire(tx, s)?;
         tx.execute("INSERT OR IGNORE INTO service_tree_names VALUES(?)", [s])?;
         let place: Option<(String, String)> = tx
@@ -1540,17 +1527,21 @@ impl Joined {
         if sessions.is_empty() || self.db.needs_review() {
             return Ok(());
         }
-        self.db.erase_with(&[], |tx, tables| {
-            for s in sessions {
+        // Each on its own: one that fails is tried again with the next sweep.
+        let mut failed = None;
+        for s in sessions {
+            let done = self.db.erase_with(&[], |tx, tables| {
                 if deleted(tx, s)? {
                     remove(tx, tables, s)?;
                     if archive(tx, s)?.is_none() {
                         trim(tx, s, 0)?;
                     }
                 }
-            }
-            Ok(())
-        })
+                Ok(())
+            });
+            failed = failed.or(done.err());
+        }
+        failed.map_or(Ok(()), Err)
     }
 
     /// What Machines may still have. The caller asks each of them.
@@ -1824,8 +1815,9 @@ pub(crate) mod tests {
             db.write_with(project::install_cleanup)?;
             db.write_with(|tx| {
                 tx.execute_batch(include_str!("../host/login/schema.sql"))?;
+                tx.execute_batch(include_str!("../host/login/resets.sql"))?;
+                super::super::renewal::install(tx)?;
                 crate::host::install_reader_schema(tx)?;
-                crate::host::install_block_schema(tx)?;
                 Ok(tx.execute_batch(session_push::SCHEMA)?)
             })?;
             Ok(Self::from_db(dir, path, db))
@@ -1905,15 +1897,6 @@ pub(crate) mod tests {
         }
         pub(crate) fn db(&self) -> Journal {
             self.joined.db.clone()
-        }
-        pub(crate) fn check_return(&self) -> Result<()> {
-            let db = rusqlite::Connection::open_with_flags(
-                self.path.join("ledger.sqlite"),
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )?;
-            db.execute_batch("PRAGMA trusted_schema=OFF; BEGIN")?;
-            super::super::return_check::schema(&db)?;
-            super::super::return_check::contents(&db)
         }
         pub(crate) fn texts(&self, sql: &str) -> Result<Vec<String>> {
             self.joined.db.read_with(|tx| {
@@ -2974,26 +2957,6 @@ pub(crate) mod tests {
         assert!(shelf.look()?.is_empty());
         assert_eq!(shelf.look()?, ["fork"]);
         assert_eq!(shelf.left()?, ["parent"]);
-        Ok(())
-    }
-
-    #[test]
-    fn expiry_forgets_translations_without_a_person_row() -> Result<()> {
-        let shelf = Shelf::new()?;
-        shelf.add("alone", &json!([]), &json!([]))?;
-        shelf.run(
-            "UPDATE service_sessions SET registration=CAST(json_set(CAST(registration AS TEXT),
-             '$.owner',json_object('Agent','missing')) AS BLOB) WHERE session='alone';
-             INSERT INTO reader_cache VALUES('reader','block','route','model','translation');
-             INSERT INTO reader_sources VALUES('reader','block','alone');",
-        )?;
-        shelf.waited("alone", 30)?;
-        assert!(shelf.look()?.is_empty());
-        assert!(shelf.look()?.is_empty());
-        assert_eq!(shelf.look()?, ["alone"]);
-        assert!(shelf.left()?.is_empty());
-        assert_eq!(shelf.count("reader_sources")?, 0);
-        assert_eq!(shelf.count("reader_cache")?, 0);
         Ok(())
     }
 

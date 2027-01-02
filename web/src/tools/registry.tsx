@@ -25,7 +25,7 @@ import {
 } from "./blocks";
 import { mcpIdentity, mcpPresentationIdentity } from "./presentation";
 import { terminalDisplaySegments } from "./terminalHighlight";
-import { toolResult } from "./result";
+import { resultNotReady, toolResult } from "./result";
 import { StructuredResult } from "./StructuredResult";
 import { Collapsible } from "./Collapsible";
 import { useToolLineWrap } from "./lineWrapPreference";
@@ -356,7 +356,7 @@ const mcpTool: Renderer = (ctx) => {
         >
           {widget.primary === "code" || widget.primary === "function"
             ? <CodeView code={primary} lang={widget.language ?? "typescript"} maxHeight={260} touchWrap hideCopy />
-            : <Collapsible maxHeight={200}><Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontFamily: ["id", "operation", "action"].includes(widget.primary) ? "ui-monospace, monospace" : "inherit" }}>{primary}</Typography></Collapsible>}
+            : <Collapsible maxHeight={200}><Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontFamily: ["id", "operation", "action"].includes(widget.primary) ? "ui-monospace, SFMono-Regular, monospace" : "inherit" }}>{primary}</Typography></Collapsible>}
         </Labeled>
       )}
       {Object.keys(args).length > 0 && (
@@ -373,7 +373,7 @@ function ResultBody({ ctx }: { ctx: ToolCtx }): React.JSX.Element {
   const result = useMemo(() => toolResult(ctx.content), [ctx.content]);
   const mcp = mcpIdentity(ctx.toolName, ctx.rawInput, ctx.title);
   const memory = mcp !== null && mcpPresentationIdentity(mcp).startsWith("zion:memory_");
-  const failed = result.error || ctx.status === "failed";
+  const failed = ctx.status === "failed" || (result.error && !resultNotReady(ctx.content, mcp));
   const missing = ctx.running
     ? "Waiting for tool result…"
     : failed

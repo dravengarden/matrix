@@ -1,7 +1,12 @@
 import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
 import { translationRequest } from "./translation.ts";
-const view = { dataset: "example", revision: 0, values: { enabled: false, default_mode: "en" } };
+const view = {
+  dataset: "example",
+  revision: 0,
+  values: { enabled: false, default_mode: "en" },
+  destination: "provider.invalid",
+};
 const on = { settings_translation: true };
 const documents = "/api/doc-translation/documents";
 const id = "00112233445566778899aabbccddeeff";
@@ -153,5 +158,26 @@ test("a refusal keeps its status and nothing else, and is not repeated", async (
       whole,
     );
     expect([answer?.status, answer?.body, asked]).toEqual([status, null, 1]);
+  }
+});
+
+test("the page learns where the text goes, and what it cost when somebody knows", async () => {
+  const usage = {
+    destination: "provider.invalid",
+    model_name: "model-1",
+    day_micros: 20_000,
+    day_limit_micros: 500_000,
+    month_micros: 70_000,
+    month_limit_micros: 3_000_000,
+  };
+  for (const [reply, spending] of [
+    [() => Response.json(usage), usage],
+    [() => Response.json({ ...usage, day_micros: "much" }), null],
+    [() => new Response(null, { status: 503 }), null],
+  ] as const) {
+    const call: Call = (path) =>
+      Promise.resolve(path === "/v1/translation/usage" ? reply() : Response.json(view));
+    const stats: unknown = await (await ask("GET", "/api/doc-translation/stats", call))?.json();
+    expect(stats).toMatchObject({ enabled: false, destination: "provider.invalid", spending });
   }
 });

@@ -50,14 +50,15 @@ pub(super) fn reference() -> Result<(tempfile::TempDir, Connection)> {
     // Install them only on this disposable reference ledger.
     fresh.write_with(super::control::routes::install)?;
     fresh.write_with(super::transfer::install)?;
+    fresh.write_with(super::renewal::install)?;
     fresh.write_with(super::project::install_cleanup)?;
     fresh.write_with(crate::host::install_reader_schema)?;
-    fresh.write_with(crate::host::install_block_schema)?;
     fresh.backup(tmp.path())?;
     drop(fresh);
     let expected = Connection::open(dir.join("ledger.sqlite"))?;
     expected.execute_batch(include_str!("../../host/login/schema.sql"))?;
     for installer in [
+        include_str!("../../host/login/resets.sql"),
         include_str!("../automations/proposals.sql"),
         include_str!("../image_cleanup.sql"),
         session_push::SCHEMA,

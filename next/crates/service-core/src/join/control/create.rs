@@ -176,7 +176,11 @@ fn allowed(choice: &Choice) -> Result<()> {
     if choice.provider != "codex" {
         return Ok(());
     }
-    let model = choice.model.as_deref();
+    // The size of the context follows the name, as in the old rule.
+    let model = choice
+        .model
+        .as_deref()
+        .map(|m| m.split('[').next().unwrap_or(m));
     if model.is_some_and(|m| m.starts_with("gpt-6.2-")) {
         return Err(No("model_retired", None).into());
     }
@@ -190,6 +194,34 @@ fn allowed(choice: &Choice) -> Result<()> {
         return Err(No("astra_max_approval_required", None).into());
     }
     Ok(())
+}
+
+/// The same for an option that a session sets for another one. A session on a
+/// retired model keeps it, and its effort can still change.
+pub(in crate::join) fn may_choose(
+    tx: &Transaction<'_>,
+    provider: &str,
+    session: &str,
+    name: &str,
+    value: &Value,
+) -> Result<()> {
+    let mut options = options::desired(tx, session, false, "service_options")?;
+    options.insert(name.into(), value.clone());
+    let text = |key: &str| options.get(key).and_then(Value::as_str).map(str::to_owned);
+    let choice = Choice {
+        provider: provider.into(),
+        model: text("model"),
+        effort: text("reasoning_effort"),
+        ..Choice::default()
+    };
+    match allowed(&choice) {
+        Err(error)
+            if name != "model" && matches!(error.downcast_ref(), Some(No("model_retired", _))) =>
+        {
+            Ok(())
+        }
+        checked => checked,
+    }
 }
 
 fn retired(id: &str) -> bool {
@@ -266,6 +298,32 @@ impl Joined {
             .collect())
     }
 
+    /// The saved agents of the owner of the caller, without the archived ones.
+    pub fn own_agents(&self, caller: &str) -> Result<Vec<Value>> {
+        let Principal::Person(owner) = self.registration(caller)?.owner else {
+            bail!("person required")
+        };
+        if !self.agent_profiles {
+            return Ok(Vec::new());
+        }
+        let (agents, choices) = self
+            .db
+            .read_with(|tx| Ok((profiles::list(tx, &owner)?, agent_use::read(tx, &owner)?)))?;
+        agents
+            .iter()
+            .filter(|agent| !agent.archived())
+            .map(|agent| {
+                let mut row = serde_json::to_value(agent)?;
+                let account = agent.runs().1;
+                if choices.denies(&self.db.account(&account)) {
+                    row["usable"] = json!(false);
+                    row["unusable_reason"] = json!(agent_use::DENIED);
+                }
+                Ok(row)
+            })
+            .collect()
+    }
+
     fn chosen_agent(
         &self,
         owner: &str,
@@ -330,9 +388,11 @@ impl Joined {
         w: &Wanted,
         matches_project: &impl Fn(&project::Project) -> bool,
     ) -> Result<Choice> {
+        let choices = self.db.read_with(|tx| agent_use::read(tx, owner))?;
         let eligible = |provider: &str, account: &str| {
             let runs = |service: &Joined| {
                 service.scope == account
+                    && !choices.denies(&service.account_scope())
                     && service
                         .projects
                         .as_ref()
@@ -459,6 +519,7 @@ impl Joined {
                 "this account does not run the project on this Machine",
             );
         };
+        service.may_start(&Principal::Agent(caller.to_owned()))?;
         let title = w.title.as_deref().map(str::trim);
         if title == Some("") {
             return no("invalid_argument", "title must not be empty");

@@ -13,6 +13,7 @@ import resource
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 import build_log
@@ -136,20 +137,35 @@ def green(token, save=False):
 
 
 def ram_scratch(root):
-    """A directory in RAM for this process, or None when memory is short."""
+    """A directory in RAM and the lock that keeps it, or None when memory is short."""
+    import fcntl
     try:
-        memory = re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())
-        room = min(int(memory[1]) * 1024, shutil.disk_usage(root.parent).free)
-        if PLAIN or room < 12 * 1024**3:
-            return None
         root.mkdir(mode=0o700, exist_ok=True)
-        # A killed run cannot remove its own.
-        for old in root.iterdir():
-            if not Path("/proc", old.name).exists():
-                shutil.rmtree(old, ignore_errors=True)
-        own = root / str(os.getpid())
-        own.mkdir(mode=0o700, exist_ok=True)
-        return own
+        gate = os.open(root, os.O_RDONLY)
+        try:
+            # Nobody sweeps between the birth of a directory and its lock.
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            # A killed run cannot remove its own. Its lock is gone, whatever
+            # PID namespace it ran in. This comes first: it gives memory back.
+            for old in root.iterdir():
+                held = os.open(old, os.O_RDONLY)
+                try:
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    shutil.rmtree(old, ignore_errors=True)
+                except BlockingIOError:
+                    pass
+                finally:
+                    os.close(held)
+            memory = re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())
+            room = min(int(memory[1]) * 1024, shutil.disk_usage(root.parent).free)
+            if PLAIN or room < 12 * 1024**3:
+                return None
+            own = Path(tempfile.mkdtemp(dir=root))
+            held = os.open(own, os.O_RDONLY)
+            fcntl.flock(held, fcntl.LOCK_EX)
+            return own, held
+        finally:
+            os.close(gate)
     except (OSError, TypeError):
         return None
 
@@ -158,10 +174,11 @@ def ram_scratch(root):
 def scratch(root=RAM):
     """Private test ledgers sync thousands of times. In RAM that waits for nobody.
     Tests end processes, never the host, so they read back the same bytes."""
-    own = ram_scratch(root)
-    if own is None:
+    ram = ram_scratch(root)
+    if ram is None:
         yield "disk"
         return
+    own, held = ram
     before = os.environ.get("TMPDIR")
     os.environ["TMPDIR"] = str(own)
     try:
@@ -172,6 +189,7 @@ def scratch(root=RAM):
         else:
             os.environ["TMPDIR"] = before
         shutil.rmtree(own, ignore_errors=True)
+        os.close(held)
 
 
 def run(lines, *args, on_start=None):
@@ -253,6 +271,9 @@ def check(mode, base, record, lines):
     if mode == "staged":
         expression = " ".join(line for line in Path(__file__).with_name("staged-filter").read_text().splitlines()
                               if not line.startswith("#"))
+        # One of them runs the translator beside the service.
+        run(lines, "translator/build.sh")
+        os.environ["TRANSLATOR_FIXTURE"] = str(Path("translator/.test").resolve())
         run(lines, *test, "--workspace", "--run-ignored", "only", "-E", expression, on_start=built)
         return
     if mode == "full":
@@ -352,7 +373,6 @@ def trim(target, limit=LIMIT):
 def shared(base, directory=POOL):
     import fcntl
     start = time.monotonic()
-    one_registry(KEPT / "land")  # the slot serves every caller too
     directory.mkdir(mode=0o700, exist_ok=True)
     with (directory / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -381,6 +401,9 @@ def shared(base, directory=POOL):
         code = subprocess.call([*args, "--chdir", slot / "next",
                                 "--setenv", "CARGO_BUILD_BUILD_DIR", "{workspace-root}/target",
                                 "--setenv", "GIT_OPTIONAL_LOCKS", "0",
+                                # The slot serves every caller too. A caller that
+                                # finds it busy keeps its own Cargo home.
+                                *(["--setenv", "CARGO_HOME", home] if (home := account_registry()) else []),
                                 sys.executable, "-B", "tools/native.py", "inside", base],
                                pass_fds=(lock.fileno(),))
         # Never retry a failed check as a cache miss.
@@ -399,13 +422,17 @@ def shared(base, directory=POOL):
 KEPT = Path("/srv/storage/fast0/agent/worktrees/matrix")
 
 
+def account_registry():
+    account = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cargo"
+    return str(account) if os.access(account / "registry/src", os.W_OK) else None
+
+
 def one_registry(checkout):
     """Registry paths are part of Cargo's freshness. A session with its own HOME
     or CARGO_HOME made a kept build stale for itself and for the next caller."""
     if any(checkout.is_relative_to(KEPT / name) for name in ("land", "release-tests")):
-        account = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cargo"
-        if os.access(account / "registry/src", os.W_OK):
-            os.environ["CARGO_HOME"] = str(account)
+        if home := account_registry():
+            os.environ["CARGO_HOME"] = home
 
 
 def use_shared(mode):
