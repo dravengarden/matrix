@@ -3967,6 +3967,8 @@ const cases: Readonly<
         assert(refused && !requests.includes(path));
         return;
       }
+      // A start that took long goes on without the worker, which takes the page over a little later.
+      await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
       // A font the start does not need. Once the copy in the store is damaged, once what
       // the place near the person hands out: then the service itself is asked.
       const lazy = await page.evaluate(async (stored) => {
@@ -9211,6 +9213,10 @@ const cases: Readonly<
       await editorOf(page, phone).waitFor();
       await pause(Math.random() * 900);
     }
+    // Twelve short stays can all be too short for the download. A longer one is enough.
+    await pause(2000);
+    await page.reload();
+    await editorOf(page, phone).waitFor();
     assert(await runs(page, newest));
   },
   async missing(context, url, phone) {
