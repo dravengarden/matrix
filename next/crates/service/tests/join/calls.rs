@@ -1271,7 +1271,7 @@ impl Waiting {
             })
             .with_line(move || l.load(std::sync::atomic::Ordering::SeqCst));
         parent(&s, "n-a").await?;
-        s.recover(1).await?;
+        s.recover(0).await?;
         let call = ask(
             &s,
             "n-a",
@@ -1370,7 +1370,7 @@ async fn calls_fail_at_once_after_a_lost_sign_in() -> Result<()> {
 }
 
 /// A Machine that is away when the call is made fails it at once. One that
-/// leaves later has ten minutes, and a restart takes nothing of them.
+/// leaves later has ten minutes, over every restart.
 #[tokio::test]
 #[ignore = "staged session"]
 async fn calls_wait_ten_minutes_for_a_machine_that_left() -> Result<()> {
@@ -1384,8 +1384,8 @@ async fn calls_wait_ten_minutes_for_a_machine_that_left() -> Result<()> {
     assert_eq!(row["reason"], "Machine disconnected", "{row}");
     w.failed(10 * MINUTE + 1000, "launch_timeout").await?;
 
-    // After a restart nobody knows that the call waited for a place before, and
-    // the Machine needs a moment to come back.
+    // A call from before this service, of which nothing is stored: nobody knows
+    // that it waited for a place, so its ten minutes begin anew once.
     let w = Waiting::new(true).await?;
     let line = w.line.clone();
     line.store(false, Ordering::SeqCst);

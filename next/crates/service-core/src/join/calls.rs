@@ -930,8 +930,6 @@ async fn invoke_as(
             plan.clone(),
         )
         .await;
-        if let Err(e) = &result {
-        }
         if !matches!(&result, Err(e) if e.is::<Moved>() || control::busy(&e.to_string())) {
             return result;
         }
