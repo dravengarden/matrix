@@ -14,6 +14,8 @@ if [ -z "${SESSION_FIXTURE-}" ]; then
 fi
 SESSION_FIXTURE=$(realpath "$SESSION_FIXTURE")
 export SESSION_FIXTURE
+# As the main thread of the service. Unoptimized, one long test needs over 2 MiB.
+export RUST_MIN_STACK=8388608
 
 # expect COMMAND... -- TEST...: the command succeeds and each test ran.
 expect() {
