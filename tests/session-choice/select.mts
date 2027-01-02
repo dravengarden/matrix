@@ -829,6 +829,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     const asked = JSON.parse(body);
     assert.equal(asked.target, installedExtension ? "active" : "vacant");
     if (path.endsWith("/uninstall-plan")) return json({plan_id:"one",machine_id:"fixture",plugin_id:"tools",affected_sessions:[]});
+    if (path.endsWith("/install") && offers.delete("staleSignIn")) return json({}, 428);
     if (path.endsWith("/install")) {
       assert.equal(asked.install.version, "1.0.0");
       assert.equal(asked.install.digest, digest);
@@ -1006,7 +1007,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (offers.has("session_tools") && path === "/v1/session-tools") {
     const cmd:unknown=JSON.parse(body); assert(record(cmd));
-    if(record(cmd["change"])) { commands.push(cmd); return json({...cmd["change"],revision:1}); }
+    if(record(cmd["change"])) {
+      commands.push(cmd);
+      if (offers.delete("staleTools")) return json({},428);
+      return json({...cmd["change"],revision:1});
+    }
     return json({session:cmd["session"],provider:"codex",base:0,revision:0});
   }
   if (path === "/v1/linked") return json({ sources: [], claimed: false });
@@ -3344,6 +3349,52 @@ const cases: Readonly<
     await page.getByText("Extension uninstalled.",{exact:true}).first().waitFor();
     assert.equal(requests.filter(p => p.endsWith("/tools/install")).length,1);
     assert.equal(requests.filter(p => p.endsWith("/tools/uninstall")).length,1);
+  },
+  /** An old sign-in leads to a new one and back to the same place. Nothing is sent again. */
+  async freshSignIn(context, url, phone) {
+    const page = await openWorkSession(context, url, ["manageExtensions", "tree", "changes", "session_tools", "staleSignIn", "staleTools"]);
+    const button = (name: string) => page.getByRole("button", { name, exact: true }).filter({ visible: true }).first();
+    const again = async (shot: string) => {
+      await page.getByText("Verify with Cardea", { exact: true }).filter({ visible: true }).waitFor();
+      await pictures(page, phone, shot);
+      await page.locator('a[href="/auth/sign-in"]').filter({ visible: true }).click();
+      issuer = "approve";
+      await page.getByRole("link", { name: "Continue", exact: true }).click();
+      await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor({ state: "attached" });
+    };
+    await settings(page, phone);
+    const allowed = page.locator("[data-session-tools] input[aria-label='Allow agent calls']").filter({ visible: true }).first();
+    await settledControl(allowed);
+    await allowed.click();
+    const changes = () => commands.filter((c) => record(c["change"])).length;
+    await again("fresh-sign-in-tools");
+    await settledControl(allowed);
+    assert(await allowed.isChecked());
+    assert.equal(changes(), 1);
+    await allowed.click();
+    await until("the change of the tools", () => changes() === 2);
+    await page.goto(url + "?session=n-second");
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    if (phone) {
+      await button("Open code").click();
+      await button("Git changes").click();
+      await page.getByText("fresh.txt").filter({ visible: true }).first().waitFor();
+      await button("More review actions").click();
+      await button("Open extensions").click();
+    } else {
+      await page.getByRole("button", { name: /Open the Desktop leader/ }).click();
+      await page.keyboard.press("x");
+    }
+    await button("Manage extensions").click();
+    const installs = () => requests.filter((p) => p.endsWith("/tools/install")).length;
+    await button("Install").click();
+    await again("fresh-sign-in-extension");
+    await button("Install").waitFor();
+    await pictures(page, phone, "fresh-sign-in-back");
+    assert.equal(installs(), 1);
+    await button("Install").click();
+    await page.getByText("1.0.0 · active", { exact: true }).first().waitFor();
+    assert.equal(installs(), 2);
   },
   async emptyExperiments(context, url, _phone) {
     const page = await openWorkSession(context, url, ["experiments"]);

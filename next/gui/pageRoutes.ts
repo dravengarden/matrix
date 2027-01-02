@@ -312,18 +312,11 @@ export class PageRoutes {
     return response ?? this.app.no(away("old"));
   }
 
-  async stopChecking(session: string, signal: AbortSignal): Promise<boolean> {
-    if (signal.aborted || this.app.state !== "ready") return false;
-    if (globalThis.matrixAsk == null) {
+  /** The page has no question for this. It says so and goes on checking. */
+  async stopChecking(_session: string, signal: AbortSignal): Promise<boolean> {
+    if (!signal.aborted && this.app.state === "ready")
       this.app.active?.tell("Creation is unconfirmed. Check Sessions. Nothing was sent again.");
-      return false;
-    }
-    const yes = await globalThis.matrixAsk({
-      title: "Stop checking this creation?",
-      text: `Creation of ${session} is unconfirmed. It may still appear in Sessions. Stop checking to start another one without sending again.`,
-      confirm: "Stop checking", cancel: "Keep checking", signal,
-    });
-    return yes && !signal.aborted && this.app.state === "ready";
+    return false;
   }
 
   // The page remembers an open creation for its tab only. This device keeps it
