@@ -201,7 +201,7 @@ Object.assign(globalThis, {
       : matrix.steer(session, prompt, text, operation);
   },
 });
-/** A closed line carries no notice. Then the page shows the same words itself. */
+/** A closed line carries no notice. */
 function say(message: string): void {
   if (active?.readyState === Native.OPEN) return active.tell(message);
   globalThis.dispatchEvent(new CustomEvent("matrix-notice", { detail: message }));
@@ -349,8 +349,7 @@ function saved(): Saved {
   return new Saved(localStorage, identity);
 }
 
-/** What a new session can be made of, as last read. The page's own list of
- *  projects follows every reading. */
+/** What a new session can be made of, as last read. The page's projects follow it. */
 let choice: unknown;
 let chosenAt = 0;
 /** Who waits for it. The line reads it before the long list of sessions. */
@@ -372,6 +371,7 @@ const priority = new OpenFirst();
 if (!migrating) Object.assign(globalThis, {
   matrixUploadProgress: (session: string, operation: string) => active?.reading()?.uploadProgress(session, operation),
   matrixWeakLine: () => active?.reading()?.weak === true,
+  matrixStanding: (session: string) => active?.reading()?.standing(session),
 });
 const READABLE = "matrix-readable";
 let layouts: BroadcastChannel | undefined;

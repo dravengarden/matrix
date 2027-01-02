@@ -314,6 +314,12 @@ export class Matrix extends Controls {
         this.submissions.delete(session);
     }
   }
+  /** What the service has of a session, and how far the page was given it. */
+  standing(session: string): { last: number; given: number; changed: number } | undefined {
+    const row = this.actions.row(session);
+    return row === undefined ? undefined
+      : { last: row.last, given: this.sessions.get(session)?.position ?? 0, changed: row.changed_ms };
+  }
   uploadProgress(session: string, operation: string): UploadProgress["files"] | undefined {
     return this.uploads.get(submitKey(session, operation))?.files;
   }
