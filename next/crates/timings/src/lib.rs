@@ -207,7 +207,7 @@ impl Timings {
             worst: Duration::ZERO,
         }));
         let beaten = Arc::downgrade(&thread);
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             while let Some(thread) = beaten.upgrade() {
                 lock(&thread).beat();
                 drop(thread);

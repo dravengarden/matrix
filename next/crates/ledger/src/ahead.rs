@@ -84,9 +84,7 @@ impl Ahead {
     pub(crate) fn start(witness: PathBuf, line: Arc<Line>) -> Result<Self> {
         let shared = Arc::new(Shared::default());
         let hears = shared.clone();
-        let thread = std::thread::Builder::new()
-            .name("ledger-witness".into())
-            .spawn(move || run(&witness, &line, &hears))?;
+        let thread = tasks::named("ledger-witness", move || run(&witness, &line, &hears))?;
         Ok(Self {
             shared,
             thread: Some(thread),

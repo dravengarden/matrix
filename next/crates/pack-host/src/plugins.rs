@@ -129,7 +129,7 @@ impl Pinned {
         ensure!(input.len() <= 1 << 20, "oversized Pack input");
         let pin = Self(self.0.clone());
         let input = input.to_vec();
-        Ok(tokio::spawn(async move { pin.evaluate(&input).await })
+        Ok(tasks::spawn(async move { pin.evaluate(&input).await })
             .await?
             .map_err(|(_, error)| error)?
             .1)

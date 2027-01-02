@@ -10,10 +10,7 @@ use machine_link::{Error, Execution, View};
 use machine_wire::StartSession;
 use std::{
     collections::VecDeque,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc::SyncSender,
-    },
+    sync::atomic::{AtomicU64, Ordering},
 };
 pub(crate) use stop::Closing;
 
@@ -63,7 +60,7 @@ impl Target {
 }
 struct Peer {
     line: Line,
-    wake: SyncSender<()>,
+    wake: tasks::Signal,
     out: VecDeque<Frame>,
 }
 /// Frames that wait for one Machine, of all its sessions together.
@@ -81,10 +78,7 @@ impl Lines for Ports {
         if peer.line != *to || peer.out.len() >= QUEUE {
             return false;
         }
-        if matches!(
-            peer.wake.try_send(()),
-            Err(std::sync::mpsc::TrySendError::Disconnected(_))
-        ) {
+        if peer.wake.ring().is_err() {
             return false;
         }
         peer.out.push_back(frame);
@@ -655,7 +649,7 @@ impl Execution for Network {
     fn code_only(&self, machine: &str) -> bool {
         self.dedicated && machine == self.targets[0].code
     }
-    fn online(&self, line: Line, wake: SyncSender<()>) -> Checked<()> {
+    fn online(&self, line: Line, wake: tasks::Signal) -> Checked<()> {
         let mut t = self.lock()?;
         if t.lines.0.contains_key(&line.machine) {
             return Err(Error::Conflict);

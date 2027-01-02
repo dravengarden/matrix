@@ -159,7 +159,7 @@ fn only_one_claim_and_only_matching_evidence() {
     let handles: Vec<_> = (0..6)
         .map(|_| {
             let db = db.clone();
-            std::thread::spawn(move || db.claim("s", "a", Some("i"), &reference("e")))
+            tasks::thread(move || db.claim("s", "a", Some("i"), &reference("e")))
         })
         .collect();
     let winners: Vec<_> = handles
@@ -816,7 +816,7 @@ fn nothing_is_committed_between_a_last_look_and_what_follows_it() {
     let (seen, still) = db.still_with(count).unwrap();
     assert_eq!(seen, 0);
     let other = db.clone();
-    let end = std::thread::spawn(move || {
+    let end = tasks::thread(move || {
         other.write_with(|tx| Ok(tx.execute("INSERT INTO ends VALUES(1)", [])?))
     });
     while db.0.line.waiting() == 0 {

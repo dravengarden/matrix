@@ -258,13 +258,13 @@ async fn application(
         let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone()).merge(
             push::presence(sender.clone(), service.clone(), cfg.signin.owner.clone()),
         );
-        tokio::spawn(sender.run(stop.clone()));
+        tasks::spawn(sender.run(stop.clone()));
         routes
     } else {
         Router::new()
     };
     if cfg.cache_renewal && !db.needs_review() {
-        tokio::spawn(service.clone().read_conversations(stop.clone()));
+        tasks::spawn(service.clone().read_conversations(stop.clone()));
     }
     let hosts = auth.clone();
     let mut browser_end = Router::new();
@@ -301,7 +301,7 @@ async fn application(
     }
     let extensions = extension::routes(cfg, peers.clone(), auth.clone(), db.clone(), pins)?;
     let machines = peers.clone();
-    tokio::spawn(service.clone().look_at_records(stop.clone()));
+    tasks::spawn(service.clone().look_at_records(stop.clone()));
     let vital = vital::Vital::watch(db.clone(), stop.clone());
     let away = peers.clone();
     let health = vital::route(
@@ -549,7 +549,7 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     }
     let notes = machines.timings().cloned();
     let mut stopping = stop;
-    tokio::spawn(async move {
+    tasks::spawn(async move {
         let directory = cfg.backup;
         let room = limits::Room::new(&cfg.ledger);
         let mut hourly = backup_schedule();
@@ -583,7 +583,7 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
                             crate::join::restored::backup_reader,
                         )
                     };
-                    match tokio::task::spawn_blocking(copy).await {
+                    match tasks::blocking(copy).await {
                         Ok(Ok(path)) => {
                             bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
                             if path
@@ -635,7 +635,7 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
             _=term.recv()=>break,
             accepted=axum::serve::Listener::accept(&mut listener)=>accepted,
         };
-        tokio::spawn(newest.serve(connection(tcp, app.clone(), shutdown.subscribe())));
+        tasks::spawn(newest.serve(connection(tcp, app.clone(), shutdown.subscribe())));
     }
     machines.close_admission();
     drop(listener);
@@ -644,7 +644,7 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     drop(app);
     drain(shutdown).await;
     // Work that did not end in time still holds the ledger.
-    let close = tokio::task::spawn_blocking(move || ledger.close());
+    let close = tasks::blocking(move || ledger.close());
     if !matches!(
         clock::timeout(Duration::from_secs(1), close).await,
         Ok(Ok(Ok(())))

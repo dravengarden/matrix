@@ -187,7 +187,7 @@ impl Joined {
                         return Err(StatusCode::FORBIDDEN);
                     };
                     let owner = Principal::Person(subject);
-                    let answer = tokio::task::spawn_blocking(move || {
+                    let answer = tasks::blocking(move || {
                         root.db.read_with(|tx| {
                             ensure!(available(tx, &owner, &q.session)?, "session unavailable");
                             read(tx, &q.session, &owner)

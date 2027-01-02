@@ -29,7 +29,7 @@ pub(super) fn routes(cfg: &Config, root: Joined, machines: Arc<Machines>) -> Rou
             "/v1/side/control",
             post(
                 move |Extension(who): Extension<Caller>, Json(q): Json<SideControl>| async move {
-                    tokio::task::spawn_blocking(move || {
+                    tasks::blocking(move || {
                         let machine = stop
                             .worker_machine(who, &q.session)
                             .map_err(|_| Code::FORBIDDEN)?;
@@ -56,7 +56,7 @@ pub(super) fn routes(cfg: &Config, root: Joined, machines: Arc<Machines>) -> Rou
                 move |Extension(who): Extension<Caller>,
                       headers: axum::http::HeaderMap,
                       Json(q): Json<SideRead>| async move {
-                    tokio::task::spawn_blocking(move || {
+                    tasks::blocking(move || {
                         let machine = reader
                             .worker_machine(who, &q.session)
                             .map_err(|_| Code::FORBIDDEN)?;
@@ -109,7 +109,7 @@ pub(super) fn routes(cfg: &Config, root: Joined, machines: Arc<Machines>) -> Rou
             "/v1/side",
             post(
                 move |Extension(who): Extension<Caller>, Json(q): Json<SideAsk>| async move {
-                    tokio::spawn(async move {
+                    tasks::spawn(async move {
                         let machine = root
                             .worker_machine(who, &q.session)
                             .map_err(|_| Code::FORBIDDEN)?;

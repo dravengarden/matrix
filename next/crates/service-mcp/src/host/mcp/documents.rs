@@ -95,9 +95,7 @@ async fn present(
     let session = binding.launch.session_id.clone();
     let reader = root.clone();
     let mut capture =
-        match tokio::task::spawn_blocking(move || reader.prepare_document(binding, op, args))
-            .await??
-        {
+        match tasks::blocking(move || reader.prepare_document(binding, op, args)).await?? {
             Prepared::Found(done) => return Ok(done),
             Prepared::Read(c) => c,
         };
@@ -152,8 +150,7 @@ async fn present(
             // After entering the transaction, a lost answer is not proof
             // that nothing was stored. Only this number can settle it.
             return Ok(
-                match tokio::task::spawn_blocking(move || root.save_document(*capture, text)).await
-                {
+                match tasks::blocking(move || root.save_document(*capture, text)).await {
                     Ok(Ok(answer)) => answer,
                     Ok(Err(error)) if error.is::<crate::join::present::NoRoom>() => {
                         return Err(error);

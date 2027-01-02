@@ -388,7 +388,7 @@ mod tests {
             for _ in 0..count {
                 let partial = futures_util::stream::once(async { Ok::<_, std::io::Error>("x") })
                     .chain(futures_util::stream::pending());
-                pending.push(tokio::spawn(call(
+                pending.push(tasks::spawn(call(
                     role,
                     crate::PATH,
                     Body::from_stream(partial),

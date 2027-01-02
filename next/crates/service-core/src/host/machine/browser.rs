@@ -369,7 +369,7 @@ impl Peer {
         let end = Instant::now() + BUSY;
         loop {
             let (peer, id, command) = (self.clone(), id.to_owned(), command.clone());
-            let sent = tokio::task::spawn_blocking(move || peer.link.browser(line, id, command))
+            let sent = tasks::blocking(move || peer.link.browser(line, id, command))
                 .await
                 .map_err(|_| Error::Closed)?;
             match sent {

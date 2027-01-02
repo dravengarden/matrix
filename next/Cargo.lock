@@ -439,6 +439,7 @@ dependencies = [
  "serde_json",
  "service",
  "service-wire",
+ "tasks",
  "tokio",
 ]
 
@@ -852,6 +853,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tasks",
  "tempfile",
 ]
 
@@ -1426,6 +1428,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tasks",
  "tempfile",
  "zstd",
 ]
@@ -1524,6 +1527,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tasks",
  "tokio",
 ]
 
@@ -1698,6 +1702,7 @@ dependencies = [
  "clock",
  "serde_json",
  "sha2 0.10.9",
+ "tasks",
  "tempfile",
  "tokio",
 ]
@@ -1850,6 +1855,7 @@ dependencies = [
  "libc",
  "rustix",
  "serde_json",
+ "tasks",
  "tempfile",
  "tokio",
 ]
@@ -2404,6 +2410,7 @@ dependencies = [
  "session-push",
  "sha2 0.10.9",
  "signin",
+ "tasks",
  "tempfile",
  "timings",
  "tokio",
@@ -2449,6 +2456,7 @@ dependencies = [
  "session-push",
  "sha2 0.10.9",
  "signin",
+ "tasks",
  "tempfile",
  "timings",
  "tokio",
@@ -2481,6 +2489,7 @@ dependencies = [
  "service-core",
  "service-wire",
  "sha2 0.10.9",
+ "tasks",
  "tempfile",
  "tokio",
 ]
@@ -2492,6 +2501,7 @@ dependencies = [
  "anyhow",
  "serde",
  "serde_json",
+ "tasks",
  "tempfile",
 ]
 
@@ -2518,6 +2528,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tasks",
  "tempfile",
  "tokio",
  "web-push-native",
@@ -2629,6 +2640,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "subtle",
+ "tasks",
  "tempfile",
  "tokio",
  "tower",
@@ -2754,6 +2766,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tasks"
+version = "0.1.0"
+dependencies = [
+ "clock",
+ "ids",
+ "tasks",
+ "tokio",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2836,6 +2858,7 @@ dependencies = [
  "http-body",
  "serde",
  "serde_json",
+ "tasks",
  "tempfile",
  "tokio",
  "tower",

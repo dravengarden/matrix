@@ -204,7 +204,7 @@ impl Joined {
                     let Caller::Person { subject } = w else {
                         return Err(shelved::Refused::from(Code::FORBIDDEN));
                     };
-                    let data = tokio::task::spawn_blocking(move || {
+                    let data = tasks::blocking(move || {
                         ensure!(!root.db.needs_review(), "review required");
                         if q.change.is_some() {
                             auth.browser_edit(&headers, &subject, |recent| {

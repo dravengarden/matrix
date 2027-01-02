@@ -47,7 +47,7 @@ fn a_writer_does_not_wait_for_a_read_and_the_read_stays_at_one_state() {
         assert_eq!(seen()?, 1);
         let (tell, told) = mpsc::channel();
         let other = db.clone();
-        std::thread::spawn(move || {
+        tasks::thread(move || {
             add(&other, b"new");
             // What was committed is in every read that begins later.
             let _ = tell.send(count(&other));
@@ -67,7 +67,7 @@ fn writers_go_in_the_order_they_came() {
     db.write_with(|_| {
         for n in 0..8 {
             let other = db.clone();
-            all.push(std::thread::spawn(move || add(&other, &[n])));
+            all.push(tasks::thread(move || add(&other, &[n])));
             while db.0.line.waiting() <= u64::from(n) {
                 std::thread::yield_now();
             }
@@ -117,7 +117,7 @@ fn an_older_read_keeps_erased_text_only_until_it_ends() {
     db.read_with(|tx| {
         let _: i64 = tx.query_row("SELECT count(*) FROM notes", [], |r| r.get(0))?;
         let other = db.clone();
-        std::thread::spawn(move || {
+        tasks::thread(move || {
             other
                 .erase_with(&[], |tx, _| {
                     Ok(tx.execute("DELETE FROM notes WHERE id=2", [])?)

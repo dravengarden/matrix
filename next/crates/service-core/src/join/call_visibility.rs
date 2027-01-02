@@ -92,7 +92,7 @@ impl Joined {
 async fn run(
     f: impl FnOnce() -> Result<VisibilityResult> + Send + 'static,
 ) -> Result<Json<VisibilityResult>, shelved::Refused> {
-    tokio::task::spawn_blocking(f)
+    tasks::blocking(f)
         .await
         .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
         .map(Json)

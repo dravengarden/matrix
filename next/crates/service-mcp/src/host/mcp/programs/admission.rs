@@ -250,7 +250,7 @@ mod tests {
         let held = admission.acquire("s1", Duration::ZERO).await.unwrap();
         let waiter = {
             let admission = Arc::clone(&admission);
-            tokio::spawn(async move {
+            tasks::spawn(async move {
                 admission
                     .acquire("s1", Duration::from_secs(5))
                     .await
@@ -309,7 +309,7 @@ mod tests {
         let held = admission.acquire("s1", Duration::ZERO).await.unwrap();
         let queued = {
             let admission = Arc::clone(&admission);
-            tokio::spawn(async move {
+            tasks::spawn(async move {
                 admission
                     .acquire("s2", Duration::from_secs(5))
                     .await

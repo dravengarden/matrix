@@ -93,9 +93,9 @@ impl Upkeep {
         db.execute_batch("PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0;")?;
         let bell = Arc::new(Bell::default());
         let hears = bell.clone();
-        let thread = std::thread::Builder::new()
-            .name("ledger-upkeep".into())
-            .spawn(move || run(&db, &line, &readers, &strain, &hears))?;
+        let thread = tasks::named("ledger-upkeep", move || {
+            run(&db, &line, &readers, &strain, &hears)
+        })?;
         Ok(Self {
             bell,
             thread: Mutex::new(Some(thread)),

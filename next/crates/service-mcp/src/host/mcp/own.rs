@@ -24,7 +24,7 @@ pub(super) const FAMILY: Family = Family {
     open: |door| door.policy.mode != Mode::List,
     answer: |door, ask| {
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || sessions::own(door, ask))
+            tasks::blocking(move || sessions::own(door, ask))
                 .await
                 .unwrap_or_else(|_| no("unavailable"))
         })

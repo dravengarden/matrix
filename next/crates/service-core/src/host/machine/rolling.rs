@@ -40,7 +40,7 @@ impl Machines {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
         let service = self.clone();
         let mut stop = self.stop.clone();
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             loop {
                 tokio::select! {
                     biased;
@@ -93,7 +93,7 @@ impl Machines {
         let login = login.clone();
         let state = timeout(
             Duration::from_secs(1),
-            spawn_blocking(move || service.report(login.pending_signin())),
+            tasks::blocking(move || service.report(login.pending_signin())),
         )
         .await???;
         let mut bytes = serde_json::to_vec(&state)?;

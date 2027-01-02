@@ -233,7 +233,7 @@ impl Joined {
         // The socket owner holds the presence lock. Read the affected names
         // off the async thread, without marking any worker as exited.
         let service = self.clone();
-        tokio::task::spawn_blocking(move || {
+        tasks::blocking(move || {
             let sessions = service.db.read_with(|tx| {
                 let mut rows = tx.prepare("SELECT session FROM service_runs WHERE exited=0")?;
                 let mut names = Vec::new();

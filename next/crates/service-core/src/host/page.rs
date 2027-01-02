@@ -392,7 +392,7 @@ async fn answer(
     asked: HeaderMap,
 ) -> Result<axum::response::Response, StatusCode> {
     let wanted = file.packed.is_some() && reads_packed(&asked);
-    let (bytes, packed, policy) = tokio::task::spawn_blocking(move || {
+    let (bytes, packed, policy) = tasks::blocking(move || {
         if wanted && let Some(bytes) = file.read_packed(&path) {
             return Ok((bytes, true, None));
         }
@@ -489,7 +489,7 @@ impl Pages {
         path: std::path::PathBuf,
         archive: std::path::PathBuf,
     ) -> Result<()> {
-        let files = tokio::task::spawn_blocking(move || -> Result<_> {
+        let files = tasks::blocking(move || -> Result<_> {
             let index = index(&path)?;
             policy(&index.files["index.html"].read(&index.root.join("index.html"))?)?;
             let mut next = BTreeMap::new();

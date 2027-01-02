@@ -552,7 +552,7 @@ async fn service(door: &Door, input: &Value) -> Result<Value, Error> {
     let ask = json!({"scope":"service","path":"/fields","limit":200});
     let now = through(door, &configuration::FAMILY, "configuration.read", ask).await?;
     let sources = door.sources.clone();
-    let file = tokio::task::spawn_blocking(move || sources.service_file())
+    let file = tasks::blocking(move || sources.service_file())
         .await
         .ok()
         .and_then(Result::ok)

@@ -98,7 +98,7 @@ mod tests {
         let (let_go, go) = mpsc::channel::<()>();
         let holder = {
             let db = db.clone();
-            std::thread::spawn(move || {
+            tasks::thread(move || {
                 db.write_with(|_| {
                     inside.send(()).unwrap();
                     Ok(go.recv()?)
@@ -138,7 +138,7 @@ mod tests {
         let (let_go, go) = mpsc::channel::<()>();
         let holder = {
             let (db, state) = (db.clone(), state.clone());
-            std::thread::spawn(move || {
+            tasks::thread(move || {
                 let mut held = state.lock().unwrap();
                 db.write_with(|_| {
                     inside.send(()).unwrap();

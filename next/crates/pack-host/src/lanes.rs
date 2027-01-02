@@ -115,7 +115,7 @@ mod tests {
             ("second", Background),
         ] {
             let (lanes, order) = (lanes.clone(), order.clone());
-            tasks.push(tokio::spawn(async move {
+            tasks.push(tasks::spawn(async move {
                 let _lane = lanes.enter("a", priority).await.unwrap();
                 order.lock().unwrap().push(name);
             }));

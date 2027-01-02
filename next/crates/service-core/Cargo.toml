@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 aside = { path = "../aside" }
+tasks = { path = "../tasks", optional = true }
 clock = { path = "../clock", optional = true }
 service-wire = { path = "../service-wire" }
 png = {version="0.18", optional=true}
@@ -62,7 +63,7 @@ server = [
     "dep:provider-signals", "dep:hyper", "dep:hyper-util", "dep:tokio-tungstenite",
     "dep:signin", "dep:futures-util", "dep:machine-wire", "dep:base64",
     "dep:sha2", "dep:rustix", "dep:tempfile", "dep:ids",
-    "dep:axum", "dep:clock", "dep:tokio", "dep:actor-contract", "dep:anyhow",
+    "dep:axum", "dep:clock", "dep:tasks", "dep:tokio", "dep:actor-contract", "dep:anyhow",
     "dep:pack-host", "dep:account-authority", "dep:account-vault", "dep:machine-link",
     "dep:ledger", "dep:transcript", "dep:timings", "dep:rusqlite",
     "dep:tower",

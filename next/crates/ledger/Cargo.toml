@@ -12,6 +12,7 @@ workspace = true
 steps = []
 
 [dependencies]
+tasks = { path = "../tasks" }
 clock = { path = "../clock" }
 actor-contract.workspace = true
 account-authority = { path = "../account-authority" }
