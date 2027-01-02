@@ -2,6 +2,7 @@
 """warm.py run CMD...: run CMD with the build of this worktree, warm from the start.
 warm.py seed CHECKOUT: begin with the build of that checkout (landing).
 warm.py keep: build this checkout of main and make it the golden one (landing).
+warm.py outside CMD...: run CMD outside the mount (nextest, see .config/nextest.toml).
 warm.py show: golden builds, worktrees and their own space.
 
 Every landing leaves one golden build of main. A worktree begins with a reflink
@@ -24,7 +25,10 @@ import os
 from pathlib import Path
 import pwd
 import re
+import select
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -199,6 +203,82 @@ def cargo_home():
     return Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
 
 
+def serve(door, home, top):
+    """Run tests outside the mount, for the clients inside. In the mount files
+    of root belong to nobody, because an ordinary user can only map itself."""
+    def real(text):
+        return text.replace(str(home / "mount"), str(top))
+
+    while True:
+        line, _ = door.accept()
+        if os.fork():
+            line.close()
+            continue
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+        asked, fds, _, _ = socket.recv_fds(line, 1 << 20, 3)
+        while not asked.endswith(b"\n"):
+            asked += line.recv(1 << 20) or sys.exit(1)
+        cmd, at, env = json.loads(asked)
+        env = {name: real(value) for name, value in env.items() if name != "NEXT_OUTSIDE"}
+        cmd = [real(a) for a in cmd]
+        proc = subprocess.Popen(cmd, cwd=real(at), env=env, stdin=fds[0], stdout=fds[1], stderr=fds[2],
+                                start_new_session=True)
+        # Our copies would look like a leak of the test.
+        for fd in fds:
+            os.close(fd)
+        done = os.pidfd_open(proc.pid)
+        ready, _, _ = select.select([done, line], [], [])
+        if done in ready:
+            line.sendall(str(proc.wait()).encode())
+        else:
+            # The client is gone: nextest ended it, or the whole run ended.
+            os.killpg(proc.pid, signal.SIGKILL)
+        os._exit(0)
+
+
+def helper(home, top):
+    """Start the process that stays outside, and return the way to it. It ends with this one."""
+    (home / "outside").mkdir(mode=0o700, exist_ok=True)
+    name = home / "outside" / str(os.getpid())
+    name.unlink(missing_ok=True)
+    door = socket.socket(socket.AF_UNIX)
+    door.bind(str(name))
+    door.listen(64)
+    parent = os.pidfd_open(os.getpid())
+    if os.fork():
+        door.close()
+        os.close(parent)
+        return name
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in range(3):
+        os.dup2(null, fd)
+    os.setsid()
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    server = os.fork()
+    if server == 0:
+        serve(door, home, top)
+    select.select([parent], [], [])
+    os.kill(server, signal.SIGKILL)
+    name.unlink(missing_ok=True)
+    os._exit(0)
+
+
+def outside(cmd):
+    way = os.environ.get("NEXT_OUTSIDE")
+    if not way:
+        os.execvp(cmd[0], cmd)
+    line = socket.socket(socket.AF_UNIX)
+    line.connect(way)
+    asked = json.dumps([cmd, os.getcwd(), dict(os.environ)]).encode() + b"\n"
+    sent = socket.send_fds(line, [asked], [0, 1, 2])
+    line.sendall(asked[sent:])
+    code = int(line.recv(64) or 1)
+    if code < 0:
+        signal.signal(-code, signal.SIG_DFL)
+        os.kill(os.getpid(), -code)
+    sys.exit(code)
+
+
 def enter(home, top, held, cmd):
     """Replace this process by CMD inside the mount."""
     inside = home / "mount"
@@ -225,6 +305,7 @@ def enter(home, top, held, cmd):
         pass
     at = Path.cwd().resolve()
     at = inside / at.relative_to(top) if at.is_relative_to(top) else at
+    env["NEXT_OUTSIDE"] = str(helper(home, top))
     os.set_inheritable(held, True)
     os.execvpe("bwrap", [*args, "--chdir", str(at), *cmd], env)
 
@@ -366,6 +447,8 @@ if __name__ == "__main__":
         cargo(rest)
     elif what == "run" and rest:
         run(rest)
+    elif what == "outside" and rest:
+        outside(rest)
     elif what in ("keep", "show"):
         globals()[what]()
     elif what == "seed" and rest:

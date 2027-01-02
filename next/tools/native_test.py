@@ -5,6 +5,7 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -110,6 +111,22 @@ class Native(unittest.TestCase):
                 self.assertFalse(unit.exists())
             finally:
                 shutil.rmtree(top)
+
+    def test_a_program_outside_the_mount_gives_its_code_and_ends_with_its_caller(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, top = Path(tmp) / "home", Path(tmp) / "tree"
+            home.mkdir()
+            top.mkdir()
+            way = warm.helper(home, top)
+            outside = [sys.executable, "-B", warm.__file__, "outside", "sh", "-c"]
+            env = {**os.environ, "NEXT_OUTSIDE": str(way), "SEEN": f"{home}/mount/x"}
+            done = subprocess.run([*outside, 'echo "$SEEN"; exit 7'], env=env, capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout), (7, f"{top}/x\n"))
+            with subprocess.Popen([*outside, "echo $$; exec sleep 600"], env=env, stdout=subprocess.PIPE, text=True) as client:
+                running = os.pidfd_open(int(client.stdout.readline()))
+                client.kill()
+                self.assertTrue(select.select([running], [], [], 30)[0])
+                os.close(running)
 
     def test_reach(self):
         def pick(path, desk=False):
