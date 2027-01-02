@@ -1,5 +1,29 @@
-import { expect, test } from "bun:test";
-import { foregroundRead } from "./occupancy.ts";
+import { expect } from "bun:test";
+import { rest, sleep, test } from "./fixture/time.ts";
+import { followMachines, foregroundRead } from "./occupancy.ts";
+
+test("reads that fail in one moment do not add up to a long wait", async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const window = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: Object.assign(new EventTarget(), { hidden: false }) });
+  Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() });
+  const end = new AbortController();
+  try {
+    let down = true;
+    const shown: unknown[] = [];
+    const refresh = followMachines(end.signal, () => true, async () => down ? undefined : ["machine"], rows => shown.push(rows));
+    for (let i = 0; i < 4; i++) { await rest(); refresh(); }
+    await rest();
+    down = false;
+    await sleep(4000);
+    await rest();
+    expect(shown.at(-1)).toEqual(["machine"]);
+  } finally {
+    end.abort();
+    for (const [name, value] of [["document", original], ["window", window]] as const)
+      if (value != null) Object.defineProperty(globalThis, name, value); else Reflect.deleteProperty(globalThis, name);
+  }
+});
 
 test("a hidden tab defers auxiliary reads and drops expired ones without holding a write", async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, "document");

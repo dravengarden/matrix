@@ -83,7 +83,7 @@ test("a device code belongs to Codex alone", () => {
   expect(challenge("antigravity", login(device), 0)).toBeUndefined();
 });
 
-test("only a fresh Claude account with a Machine browser can sign in", () => {
+test("only a fresh Claude account can sign in", () => {
   expect(signsIn("claude-code", true)).toBe(true);
   expect((["codex", "antigravity", "claude-code"] as const).map((p) => signsIn(p))).toEqual([
     true,
@@ -96,11 +96,24 @@ test("only a fresh Claude account with a Machine browser can sign in", () => {
       GOOGLE,
       "https://auth.openai.com/codex/device",
       "https://claude.ai/oauth/authorize?x=1",
+      "https://claude.com/cai/oauth/authorize?x=1",
     ])
       expect(challenge("claude-code", login({ ...other, verification_url }), 0)).toBeUndefined();
   expect(reason(hold("account_on_hold"))).toContain("everywhere else");
   for (const name of ["login_rejected", "authentication_failed"])
     expect(reason(hold(name))).toContain("Nothing signs in again");
+});
+
+test("Claude signs in at the official pages of its program alone", () => {
+  const at = (verification_url: string) =>
+    challenge("claude-code", login({ ...sent, verification_url }), 0, true);
+  for (const page of ["https://claude.ai/oauth/authorize", "https://claude.com/cai/oauth/authorize"]) {
+    expect(at(page + "?x=1")?.url).toBe(page + "?x=1");
+    for (const wrong of ["", "?", "/more?x=1", ".example.invalid?x=1", "?x=1#part"])
+      expect(at(page + wrong)).toBeUndefined();
+  }
+  for (const other of [GOOGLE, "https://claude.com/oauth/authorize?x=1", "https://platform.claude.com/oauth/authorize?x=1"])
+    expect(at(other)).toBeUndefined();
 });
 
 test("each command leaves once and a lost answer is never repeated", async () => {

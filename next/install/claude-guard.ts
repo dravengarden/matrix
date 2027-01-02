@@ -3,6 +3,7 @@
 import type { T_Summary } from "../crates/service/contract.generated.ts";
 import type { Call, Service } from "../gui/service.ts";
 import { type Held, unsent, retry } from "../gui/retry.ts";
+import { array, record } from "../crates/service/contract.generated.ts";
 import { accounts, operate, reason } from "../gui/accounts.ts";
 
 function plainButton(name: string): HTMLButtonElement {
@@ -88,6 +89,10 @@ let current = "";
 export function movedAccounts(raw: unknown, call: Call): void {
   if (typeof document === "undefined") return;
   const scopes = accounts(raw).filter(a => a.provider === "claude-code").map(a => a.scope);
+  // Accounts shows one with its own sign-in like every other. Here it only
+  // appears while something has to be released.
+  const own = new Set(record(raw) && array(raw["accounts"])
+    ? raw["accounts"].filter(record).filter(a => a["fresh_subscription"] === true).map(a => a["scope"]) : []);
   const key = scopes.join(" ");
   if (key === current) return;
   stop?.();
@@ -103,7 +108,7 @@ export function movedAccounts(raw: unknown, call: Call): void {
     if (panel.isConnected) return;
     panel.replaceChildren();
     section.prepend(panel);
-    for (const scope of scopes) showAccount(panel, call, scope);
+    for (const scope of scopes) showAccount(panel, call, scope, own.has(scope));
   };
   const observer = new MutationObserver(show);
   observer.observe(document.body, { subtree: true, childList: true });
@@ -111,9 +116,10 @@ export function movedAccounts(raw: unknown, call: Call): void {
   show();
 }
 
-function showAccount(panel: HTMLElement, call: Call, scope: string): void {
+function showAccount(panel: HTMLElement, call: Call, scope: string, quiet: boolean): void {
   const card = document.createElement("section");
   card.dataset["providerAccount"] = scope;
+  card.hidden = quiet;
   panel.append(card);
   const look = () => { void send({tag: "status"}).catch(error=>globalThis.reportError(error)); };
   const twice = (label: string, confirmation: string, command: unknown) => {
@@ -140,6 +146,7 @@ function showAccount(panel: HTMLElement, call: Call, scope: string): void {
       alertLine("Account status unconfirmed. Check again before acting.");
     } else {
       const view = result.view;
+      card.hidden = quiet && view.holds.length === 0 && !view.brake_unseen;
       card.append(view.owner !== "new" ? " Not open yet." : view.login_confirmed ? " Signed in." : " Not signed in.");
       for (const hold of view.holds) {
         alertLine(reason(hold));

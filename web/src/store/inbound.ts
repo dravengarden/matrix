@@ -39,7 +39,7 @@ import { isTurnActivityUpdate } from "../turnWaiting.ts";
 import { observeCommandTime } from "../openCommand";
 import { type ErrorNotice, INACTIVE_HISTORY_HIGH_WATER, INACTIVE_HISTORY_TAIL, type QueuedMessage } from "./types";
 import { acknowledgeActionProbe, clearBoundaries, completeQuestionPages, configOptionsRevisions, dropTranscriptSession, echoedOptimisticCmids, ensurePeeked, markSessionTurnActivity, peekedSessions, qClients, qFailure, qStatus, replica, replicaTails, retainTranscriptSessions, rt, SEEDED_LINEAGE_TTL_MS, seededCreatedLineage, sessionHydrationRetryTimers, sessionHydrations, setState, suppressedInFlight, syncClients, telemetryOperations, touchTranscriptSession, transcriptEpoch, transcriptIsCached, unlistedCreatedSessions } from "./state";
-import { discardReplicaTimeline, dropReplicaSession, markTranscriptLive, persistHeld, prefetch, retainReplicaSessions, schedulePrefetch, schedulePrefetchAfterActive, scheduleReplicaTail, withoutReplicaSyncedAt } from "./replica";
+import { discardReplicaTimeline, dropReplicaSession, markTranscriptLive, persistHeld, prefetch, publishSyncStatus, retainReplicaSessions, schedulePrefetch, schedulePrefetchAfterActive, scheduleReplicaTail, withoutReplicaSyncedAt } from "./replica";
 import { commitSessions, mobileReviewClient } from "./workspace";
 import { dropClearedPrefix, fillSnapshotJoinGap, hydrateSession, releaseHistoryTail } from "./history";
 import { commitQueue, forgetDeliveryFailure, observeRecoveredSend, rescueOrphanedDelivery, retireEchoedRecoveryDrafts, settleStaleRowMutation } from "./queueCore";
@@ -320,8 +320,8 @@ function handleSessionsMessage(msg: Extract<Outbound, { type: "sessions" }>): vo
       const prev = rt.rawSessions;
       seededCreatedLineage.clear();
       rt.rawSessions = msg.sessions;
-      if (!rt.state.sessionsLoaded || rt.state.sessionsSource !== "live") {
-        setState({ ...withoutReplicaSyncedAt(rt.state), sessionsLoaded: true, sessionsSource: "live" });
+      if (!rt.state.sessionsLoaded || rt.state.sessionsSource !== "live" || !rt.state.sessionsListed) {
+        setState({ ...withoutReplicaSyncedAt(rt.state), sessionsLoaded: true, sessionsSource: "live", sessionsListed: true });
       }
       commitSessions();
       rt.ops.reportRetainedClosures(msg.sessions);
@@ -625,7 +625,9 @@ export function handle(msg: Outbound): void {
       break;
     case "ping":
       // Heartbeat: its ARRIVAL is the signal (onmessage stamps liveness.lastMessageAt for
-      // the liveness watchdog). Nothing to render.
+      // the liveness watchdog). An age alone changes the sync status.
+      rt.stateAgeMs = msg.age_ms ?? 0;
+      publishSyncStatus();
       break;
     case "sessions": {
       reconcileBtw(msg.sessions);

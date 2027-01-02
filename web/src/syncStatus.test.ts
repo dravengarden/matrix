@@ -171,6 +171,13 @@ test("settled states are presented without waiting for reconnect attempts", () =
   assertEquals(syncNoticeDelay(deriveSyncStatus(base, undefined, 0), 60_000), null);
 });
 
+test("a service whose own state is old is told soon, a slow answer is not", () => {
+  const at = (behindMs: number) => deriveSyncStatus({ ...base, behindMs }, undefined, 0);
+  assertEquals(at(11_000).phase, "live");
+  assertEquals(at(13_000).phase, "degraded");
+  assertEquals(syncNoticeDelay(at(13_000), 0), SYNC_PRESENTATION_DEBOUNCE_MS);
+});
+
 test("attention counts held rows outside the opened session that were not dismissed", () => {
   const sessions = [
     { id: "a", ids: ["m1", "m2"] },

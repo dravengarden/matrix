@@ -67,6 +67,45 @@ class GuardRepair(unittest.TestCase):
                     self.assertEqual(config, {"page": "/page"})
                     self.assertIn("setting.sh off-", commands[-1])
 
+    def test_host_off_account_removes_one_account_alone(self):
+        kit = Path(__file__).resolve().parent / "kit"
+        live = {"page": "p", "accounts": {"a": {"m": 1}, "b": {"m": 2}}, "plugins": [{"digest": "a"}, {"digest": "b"}],
+                "provider_kinds": {"a": "x", "b": "y"}, "floors": {"h": {"path": "f"}}, "machine_browsers": {"a": "one", "b": "two"},
+                "memory_backend": {"url": "u", "bindings": {"a": "k", "b": "l"}}, "memory_defaults": {"a": {}, "b": {}}}
+        gone = {**live, "accounts": {"a": {"m": 1}}, "plugins": [{"digest": "a"}], "provider_kinds": {"a": "x"}, "floors": {},
+                "machine_browsers": {"a": "one"}, "memory_backend": {"url": "u", "bindings": {"a": "k"}}, "memory_defaults": {"a": {}}}
+        wrong = [live, {**gone, "accounts": {}}, {**gone, "accounts": {"a": {"m": 3}}}, {**gone, "accounts": {"c": {}}}, {**gone, "page": "q"},
+                 {**gone, "new": 1}, {**gone, "memory_backend": {"url": "v", "bindings": {"a": "k"}}}, {**gone, "provider_kinds": {"a": "y"}},
+                 {**gone, "plugins": [{"digest": "c"}]}, {k: v for k, v in gone.items() if k != "floors"}]
+        for wanted in (gone, *wrong):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "setting.sh").write_bytes((kit / "setting.sh").read_bytes())
+                (root / "common.sh").write_text((kit / "common.sh").read_text() + """
+E=$ROOT H=$ROOT MARK=$ROOT/mark
+lock() { :; }
+page_pending() { return 1; }
+id() { echo 0; }
+stat() { echo 600:0; }
+check_places() { echo admitted; exit 0; }
+""")
+                (root / "service.json").write_text(json.dumps(live))
+                (root / "service.set-off-account-1.json").write_text(json.dumps(wanted))
+                sha = hashlib.sha256((root / "service.json").read_bytes()).hexdigest()
+                # No evidence of any worker, as when its Machine is away.
+                r = subprocess.run(["bash", root / "setting.sh", "off-account-1", sha, "--busy"], text=True, input="{}\n",
+                                   capture_output=True, env=dict(os.environ, ROOT=tmp))
+                self.assertEqual("admitted" in r.stdout, wanted is gone, (wanted, r))
+
+    def test_a_machine_of_a_user_without_a_login(self):
+        with patch.object(subprocess, "check_output", return_value=b'["head", {}]') as run:
+            self.assertEqual(workers.observed({"host": "far", "user": "its-user", "embedded": {}}), ["head", {}])
+            self.assertEqual(run.call_args.args[0][-5:], ["far", "cd / && sudo -n -u its-user env XDG_RUNTIME_DIR=/run/user/$(id -u its-user)",
+                                                          "python3", "-IB", "-"])
+            for user in ("a b", "$(x)", "-u"):
+                with self.assertRaisesRegex(ValueError, "invalid user"):
+                    workers.observe("far", None, user)
+
     def test_host_off_only_removes(self):
         kit = Path(__file__).resolve().parent / "kit"
         with tempfile.TemporaryDirectory() as tmp:

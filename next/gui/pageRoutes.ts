@@ -1,3 +1,4 @@
+import { extensionRequests } from "./extensionRequests.ts";
 import { translationRequest } from "./translation.ts";
 import { isTruthy } from "./truth.ts";
 import { more } from "./more.ts";
@@ -171,6 +172,8 @@ export class PageRoutes {
     if (image != null && req.method === "GET") return this.app.call("/v1/images/" + image[1], { signal: req.signal });
     const interaction = widgetRequest(req, path, this.app.call);
     if (interaction != null) return interaction;
+    const asked = await extensionRequests(req, path, this.app.call);
+    if (asked !== undefined) return asked;
     if (path === "/api/plugins" && req.method === "GET" && this.app.choice === undefined)
       await this.readChoice(req.signal).catch(() => false);
     if (record(this.app.choice) && this.app.choice["settings_extension_management"] === true) {

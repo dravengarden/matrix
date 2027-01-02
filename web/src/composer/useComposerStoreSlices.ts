@@ -2,6 +2,7 @@ import { useMediaQuery, useTheme } from "@mui/material";
 import { useCallback, useRef, useState } from "react";
 import { useApprovalDockOwns } from "../approvalDockStore";
 import { useCallApproval } from "../callApproval";
+import { useInstallRequest } from "../installRequest";
 import { composerSessionSlice, sameComposerSessionSlice } from "../composerSessionSlice";
 import { composerTimelineSlice, sameComposerTimelineSlice, shouldShowPlanDock } from "../composerTimelineSlice";
 import { useComposerToolbar } from "../composerToolbarConfig";
@@ -32,7 +33,10 @@ export function useComposerStoreSlices(sessionId: string) {
   const plan = timelineState.plan;
   const pendingPermission = timelineState.pendingPermission;
   const callApproval = useCallApproval(sessionId);
-  const approvalDocked = useApprovalDockOwns(pendingPermission || callApproval ? sessionId : null);
+  const installRequest = useInstallRequest(sessionId);
+  const approvalDocked = useApprovalDockOwns(
+    pendingPermission || callApproval || installRequest ? sessionId : null,
+  );
   const [dismissedPlanKey, setDismissedPlanKey] = useState<string | null>(null);
   const planKey = plan?.key ?? null;
   const dismissPlan = useCallback((): void => {
@@ -73,6 +77,7 @@ export function useComposerStoreSlices(sessionId: string) {
     plan,
     pendingPermission,
     callApproval,
+    installRequest,
     approvalDocked,
     dismissPlan,
     showPlan,

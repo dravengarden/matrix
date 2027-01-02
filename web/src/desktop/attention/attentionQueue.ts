@@ -61,7 +61,9 @@ function preferredPresentation(a: OrderedAttention, b: OrderedAttention): Ordere
     a.kind === "unavailable" ||
     b.kind === "unavailable" ||
     a.kind === "call" ||
-    b.kind === "call"
+    b.kind === "call" ||
+    a.kind === "install" ||
+    b.kind === "install"
   )
     return a;
   if (a.source !== b.source) return a.source === "timeline" ? a : b;

@@ -108,6 +108,8 @@ export const rt = {
   obligationsBySession: new Map<string, SessionObligations>(),
   heldDeliveries: ({ key: "", sessions: [] }) as HeldDeliverySummary,
   syncStatus: (undefined) as SyncStatus | undefined,
+  /** How old the state was that the service showed with its last ping. */
+  stateAgeMs: 0,
   lastEditorInputAt: 0,
   editorComposing: false,
   liveFoldersCache: (null) as { raw: SessionFoldersValue; live: SessionFoldersValue } | null,

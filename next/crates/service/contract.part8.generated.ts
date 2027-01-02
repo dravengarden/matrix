@@ -174,11 +174,11 @@ export function decodeMoveDraft(raw: unknown): T_MoveDraft | Refusal {
   return { session: v_session, to_session: v_to_session, draft: v_draft, operation: v_operation };
 }
 
-export type T_Notice = { readonly session?: T_Id; readonly library?: T_CallFlag; readonly beat?: T_CallFlag; readonly order?: T_Count };
+export type T_Notice = { readonly session?: T_Id; readonly library?: T_CallFlag; readonly beat?: T_CallFlag; readonly order?: T_Count; readonly age_ms?: T_Count };
 
 export function decodeNotice(raw: unknown): T_Notice | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "library", "beat", "order"];
+  const keys: readonly string[] = ["session", "library", "beat", "order", "age_ms"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   const v_session = Object.hasOwn(raw, "session") ? decodeId(raw["session"]) : undefined;
   if (v_session instanceof Refusal) return v_session.at("session");
@@ -188,7 +188,9 @@ export function decodeNotice(raw: unknown): T_Notice | Refusal {
   if (v_beat instanceof Refusal) return v_beat.at("beat");
   const v_order = Object.hasOwn(raw, "order") ? decodeCount(raw["order"]) : undefined;
   if (v_order instanceof Refusal) return v_order.at("order");
-  return { ...(v_session === undefined ? {} : { session: v_session }), ...(v_library === undefined ? {} : { library: v_library }), ...(v_beat === undefined ? {} : { beat: v_beat }), ...(v_order === undefined ? {} : { order: v_order }) };
+  const v_age_ms = Object.hasOwn(raw, "age_ms") ? decodeCount(raw["age_ms"]) : undefined;
+  if (v_age_ms instanceof Refusal) return v_age_ms.at("age_ms");
+  return { ...(v_session === undefined ? {} : { session: v_session }), ...(v_library === undefined ? {} : { library: v_library }), ...(v_beat === undefined ? {} : { beat: v_beat }), ...(v_order === undefined ? {} : { order: v_order }), ...(v_age_ms === undefined ? {} : { age_ms: v_age_ms }) };
 }
 
 export type T_PatchAsk = { readonly session: T_Id; readonly oid: T_UploadDigest; readonly path: T_FileName };
