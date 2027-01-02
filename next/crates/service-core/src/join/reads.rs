@@ -769,8 +769,7 @@ impl Joined {
                     library,
                     age_ms: notices
                         .age_ms()
-                        .filter(|_| ages && beat.is_some())
-                        .map(Into::into),
+                        .filter(|_| ages && beat.is_some()),
                     beat,
                 })
                 .map(|s| s + "\n");
