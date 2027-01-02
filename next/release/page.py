@@ -286,6 +286,12 @@ def counts():
     return json.loads(asked(f"sudo python3 -I {KIT}/counts.py --sessions"))
 
 
+# The edge only says whether the service is well. The whole answer is for who asks on the host itself.
+HEALTH = ("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "LogLevel=ERROR", "ovh",
+          "curl -sS -m 20 -w '%{stderr}%{http_code}' -H 'Host: " + SITE.removeprefix("https://") + "'"
+          " http://$(sudo sed -n s/^NEXT_UPSTREAM=//p /etc/matrix-next/edge.env)/healthz")
+
+
 AGAIN = 4       # more questions after an empty 503, with the pause of `faults` between them
 
 
@@ -295,7 +301,8 @@ def fetch(path):
     for look in range(AGAIN + 1):
         if look:
             time.sleep(faults.PAUSE)
-        done = subprocess.run(["curl", "-sS", "-m", "20", "--compressed", "-w", "%{stderr}%{http_code}", SITE + path], capture_output=True)
+        command = HEALTH if path == "/healthz" else ("curl", "-sS", "-m", "20", "--compressed", "-w", "%{stderr}%{http_code}", SITE + path)
+        done = subprocess.run(command, capture_output=True)
         away = not done.stdout and done.stderr == b"503"
         fetch.turned_away += away and not look
         if not away and not (look and done.stderr == b"502"):
