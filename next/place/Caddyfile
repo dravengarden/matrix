@@ -7,6 +7,8 @@
 	admin off
 	auto_https off
 	persist_config off
+	# At its end it takes no new connection and gives the last answers this long.
+	grace_period 3s
 	# An error names the request, so it stays out. The answer tells it.
 	log default {
 		exclude http.log.error http.handlers.reverse_proxy

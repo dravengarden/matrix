@@ -4,11 +4,17 @@
 Every two seconds it asks the service who is there, over one standing connection
 on the calls line of each way. While b is better the file `prefer-b` exists. The
 gateway reads that for each new request; nothing under way is moved. Without this
-program the gateway uses a, and b when a is gone."""
+program the gateway uses a, and b when a is gone.
+
+While neither way leads to the service the file `no-way` exists and the gateway
+is ended. Its unit does not start it again before a way is back. So a phone is
+refused here at once, and its browser takes the next address of the name, which
+is the service itself."""
 import http.client
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import ssl
 import statistics
@@ -19,6 +25,7 @@ EVERY, LIMIT = 2.0, 6.0
 LATE = 1.5  # no answer for so long: the other way, if that one answers
 SLOW, MORE, FOR = 1.5, 0.15, 10.0  # slower by this, for so long
 REST = 10.0  # between two changes, unless the way is gone
+LOST = 8.0  # neither way for so long: nobody is served here
 GONE = float("inf")
 
 
@@ -52,6 +59,15 @@ class Way:
 class Choice:
     def __init__(self):
         self.ways, self.now, self.changed, self.slow = {"a": Way(), "b": Way()}, "a", -GONE, None
+        self.lost = None  # since when neither way is there
+
+    def open(self, at):
+        """Does a way lead to the service?"""
+        if min(way.score(at) for way in self.ways.values()) < GONE:
+            self.lost = None
+        elif self.lost is None:
+            self.lost = at
+        return self.lost is None or at - self.lost < LOST
 
     def look(self, at):
         """The reason of a change, or nothing."""
@@ -101,6 +117,17 @@ def ask(way, address, name, context):
         time.sleep(max(0.2, EVERY - (time.monotonic() - began)))
 
 
+def end(file, before):
+    """Ends the gateway once. It runs as the same user."""
+    try:
+        pid = int(Path(file).read_text())
+        if pid != before:
+            os.kill(pid, signal.SIGTERM)
+        return pid
+    except (OSError, ValueError):
+        return before  # It does not run.
+
+
 def main():
     state, name = Path(os.environ["PLACE_STATE"]), os.environ["PLACE_NAME"]
     context = ssl.create_default_context(cafile=os.environ.get("PLACE_CA") or None)
@@ -114,8 +141,10 @@ def main():
             pass  # Nobody listens, and that is fine.
 
     mark = state / "prefer-b"
+    shut = state / "no-way"
     mark.unlink(missing_ok=True)
-    choice = Choice()
+    shut.unlink(missing_ok=True)
+    choice, ended = Choice(), None
     for key, way in choice.ways.items():
         threading.Thread(target=ask, args=(way, os.environ[f"{key.upper()}_CALLS"], name, context), daemon=True).start()
     told = time.monotonic()
@@ -130,6 +159,16 @@ def main():
                 mark.unlink(missing_ok=True)
             print(f"way {choice.now}: the other one is {why}", flush=True)
             tell(event="gateway.change", way=choice.now, reason=why)
+        if choice.open(at) == shut.exists():
+            if shut.exists():
+                shut.unlink()
+            else:
+                shut.touch()
+                ended = None
+            print("no way to the service" if shut.exists() else "a way to the service again", flush=True)
+            tell(event="gateway.change", way="none" if shut.exists() else choice.now, reason="gone" if shut.exists() else "back")
+        if shut.exists():
+            ended = end(os.environ.get("PLACE_PID", ""), ended)
         if at - told >= 60:
             told = at
             for key, way in choice.ways.items():

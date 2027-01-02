@@ -33,6 +33,36 @@ export const free = (): Promise<number> => new Promise((done) => {
   });
 });
 
+/** What the unit of a line starts, with other names, ports and files. */
+export function lineArgs(at: { readonly known: string; readonly key: string; readonly proxy: string; readonly listen: string; readonly edge: string; readonly user: string }): string[] {
+  const command = /^ExecStart=\S+ (.*)$/m.exec(readFileSync(join(here, "matrix-place-link@.service"), "utf8"))?.[1];
+  if (command === undefined) throw new Error("the unit starts nothing");
+  const filled = command.replace("/etc/matrix-place/known_hosts", at.known).replace("%d/key", at.key)
+    .replace("/usr/bin/nc", need("NC")).replace("${PROXY}", at.proxy).replaceAll("%%", "%")
+    .replace("${LISTEN}", at.listen).replace("${EDGE}", at.edge).replace("matrix-place-link@${HOST}", at.user);
+  return [...filled.matchAll(/"([^"]*)"|(\S+)/g)].map(([, quoted, plain]) => quoted ?? plain ?? "");
+}
+/** `sshd.conf` for one user of this host and one edge, as a whole configuration. */
+export function sshdRules(user: string, key: string, edge: string, door: string): string {
+  const rules = readFileSync(join(here, "sshd.conf"), "utf8").replace("matrix-place-link\n", `${user}\n`)
+    .replace("/etc/matrix-place/link.pub", key).replace("100.64.0.2:443", edge);
+  return `${door}\nStrictModes no\nPidFile none\nUsePAM no\nPerSourcePenalties no\n${rules}`;
+}
+/** SOCKS5 without a password, as the local door to an exit. */
+export const socksDoor = (held?: Set<net.Socket>): net.Server => net.createServer({ noDelay: true }, (near) => {
+  held?.add(near);
+  near.on("error", () => undefined); near.on("close", () => held?.delete(near));
+  near.once("data", () => {
+    near.write(Buffer.from([5, 0]));
+    near.once("data", (ask: Buffer) => {
+      const size = ask[4] ?? 0;
+      const [host, port] = ask[3] === 1 ? [ask.subarray(4, 8).join("."), ask.readUInt16BE(8)] : [ask.subarray(5, 5 + size).toString(), ask.readUInt16BE(5 + size)];
+      const far = net.connect({ host, port, noDelay: true }, () => { near.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0])); near.pipe(far); far.pipe(near); });
+      far.on("error", () => near.destroy()); far.on("close", () => near.destroy()); near.on("close", () => far.destroy());
+    });
+  });
+});
+
 /** Passes bytes on until it is told to cut or to stand still. */
 export class Wire {
   readonly #server: net.Server;
@@ -139,6 +169,13 @@ export class Stand {
   readonly state = join(this.dir, "state");
   readonly page = join(this.dir, "page");
   get edgePort(): number { return this.#ports.edge; }
+  /** Is a phone refused before it can say anything? */
+  refuses(): Promise<boolean> {
+    return new Promise((done) => {
+      const probe = net.connect(this.#ports.gateway, "127.0.0.1", () => { probe.destroy(); done(false); });
+      probe.on("error", (error: NodeJS.ErrnoException) => done(error.code === "ECONNREFUSED"));
+    });
+  }
   readonly #wires: Wire[] = [];
   get a(): Wire[] { return [this.aCalls, this.aLong]; }
   get b(): Wire[] { return [this.bCalls, this.bLong]; }
@@ -221,18 +258,31 @@ export class Stand {
       { XDG_DATA_HOME: this.dir, XDG_CONFIG_HOME: this.dir }, this.#ports.edge);
   }
   async startGateway(): Promise<void> {
-    await this.#run("gateway", need("CADDY"), ["run", "--adapter", "caddyfile", "--config", process.env["PLACE_CONFIG"] ?? join(here, "Caddyfile")], {
+    await this.#run("gateway", need("CADDY"), ["run", "--adapter", "caddyfile", "--config", process.env["PLACE_CONFIG"] ?? join(here, "Caddyfile"), "--pidfile", join(this.dir, "pid")], {
       XDG_DATA_HOME: this.dir, XDG_CONFIG_HOME: this.dir, ...this.lineEnv,
       PLACE_NAME: NAME, PLACE_ADDRESS: `https://${NAME}:${this.#ports.gateway}`, PLACE_BIND: "127.0.0.1", PLACE_FROM: "127.0.0.1",
       PLACE_CERT: join(this.dir, `${NAME}.crt`), PLACE_KEY: join(this.dir, `${NAME}.key`),
       PLACE_STATE: this.state, PLACE_PAGE: this.page, PLACE_WATCH: this.watch,
       SERVICE_TRUST: `tls_trust_pool file ${join(this.dir, `${NAME}.crt`)}`,
     }, this.#ports.gateway, true);
+    // As its unit: once `prefer.py` has ended it, it waits for a way.
+    const child = this.#children.get("gateway");
+    if (this.choose) child?.once("exit", () => {
+      if (this.#children.get("gateway") !== child) return;
+      this.#children.delete("gateway");
+      void (async () => {
+        await until("a way is back", () => !this.shut || this.#over, 600_000);
+        if (!this.#over) await this.startGateway();
+      })();
+    });
   }
+  /** Does no way lead to the service? */
+  get shut(): boolean { return existsSync(join(this.state, "no-way")); }
+  #over = false;
   /** `prefer.py`, as its unit starts it. */
   startChoice(): void {
     const child = spawn(need("PYTHON"), ["-I", "-B", join(here, "prefer.py")], { stdio: ["ignore", "pipe", "inherit"], env: {
-      ...process.env, ...this.lineEnv, PLACE_NAME: NAME, PLACE_CA: join(this.dir, `${NAME}.crt`), PLACE_STATE: this.state, PLACE_WATCH: this.watch } });
+      ...process.env, ...this.lineEnv, PLACE_NAME: NAME, PLACE_CA: join(this.dir, `${NAME}.crt`), PLACE_STATE: this.state, PLACE_WATCH: this.watch, PLACE_PID: join(this.dir, "pid") } });
     child.stdout.on("data", (data: Buffer) => { this.said += data.toString(); });
     this.#children.set("choice", child);
   }
@@ -253,6 +303,7 @@ export class Stand {
     return new Phone(straight ? this.#ports.edge : this.near.port, NAME, readFileSync(join(this.dir, `${NAME}.crt`)));
   }
   async end(): Promise<void> {
+    this.#over = true;
     await this.stop("choice"); await this.stop("gateway"); await this.stop("edge"); await this.stopService();
     for (const wire of this.#wires) wire.end();
     rmSync(this.dir, { recursive: true, force: true });
@@ -293,4 +344,28 @@ export function answer(stream: http2.ClientHttp2Stream): Promise<Reply> {
     stream.on("end", () => { ended = true; });
     stream.on("close", () => done({ ...reply, body: Buffer.concat(parts), whole: ended && stream.rstCode === 0 && reply.status !== 0 }));
   });
+}
+export type Row = Record<string, string | number> & { event: string };
+/** Stands in for the collector of Vela on the same host. */
+export class Collector {
+  readonly rows: Row[] = [];
+  raw = "";
+  readonly path: string;
+  readonly #server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (part: Buffer) => { body += part.toString(); });
+    request.on("end", () => {
+      this.raw += body;
+      const report = JSON.parse(body) as { resourceLogs: { scopeLogs: { logRecords: { eventName: string; traceId?: string; spanId?: string; attributes: { key: string; value: Record<string, string | number> }[] }[] }[] }[] };
+      for (const record of report.resourceLogs[0]?.scopeLogs[0]?.logRecords ?? [])
+        this.rows.push({ event: record.eventName, trace: record.traceId ?? "", span: record.spanId ?? "", ...Object.fromEntries(record.attributes.map(({ key, value }) => {
+          const [kind, one = ""] = Object.entries(value)[0] ?? [];
+          return [key, kind === "stringValue" ? one : Number(one)];
+        })) });
+      response.writeHead(200).end("{}");
+    });
+  });
+  constructor(path: string) { this.path = path; }
+  async open(): Promise<this> { await new Promise<void>((done) => this.#server.listen(this.path, done)); return this; }
+  async close(): Promise<void> { this.#server.closeAllConnections(); await new Promise((done) => this.#server.close(done)); }
 }

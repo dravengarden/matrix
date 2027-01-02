@@ -15,11 +15,15 @@ Environment=XDG_DATA_HOME=/run/matrix-place XDG_CONFIG_HOME=/run/matrix-place
 Environment=PLACE_CERT=%d/cert.pem PLACE_KEY=%d/key.pem SERVICE_TRUST=
 LoadCredential=cert.pem:/etc/matrix-place/tls/cert.pem
 LoadCredential=key.pem:/etc/matrix-place/tls/key.pem
-ExecStart=/opt/matrix-place/caddy/bin/caddy run --adapter caddyfile --config /opt/matrix-place/Caddyfile
+# While neither way leads to the service a phone is refused here, and its
+# browser takes the next address of the name. `prefer.py` leaves the file.
+ExecStartPre=/bin/sh -c 'while test -e "$PLACE_STATE/no-way"; do sleep 1; done'
+TimeoutStartSec=infinity
+ExecStart=/opt/matrix-place/caddy/bin/caddy run --adapter caddyfile --config /opt/matrix-place/Caddyfile --pidfile ${PLACE_PID}
 RuntimeDirectory=matrix-place
 RuntimeDirectoryMode=0700
 Restart=always
-RestartSec=5s
+RestartSec=1s
 TimeoutStopSec=15s
 
 # The collector works harder before the hard limit would end every open stream.

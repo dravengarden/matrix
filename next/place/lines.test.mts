@@ -8,7 +8,7 @@ import * as net from "node:net";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, test } from "node:test";
-import { answer, free, here, need, type Phone, sleep, Stand, until, Wire } from "./stand.mts";
+import { answer, free, lineArgs, need, type Phone, sleep, socksDoor, sshdRules, Stand, until, Wire } from "./stand.mts";
 
 const dir = mkdtempSync(join(tmpdir(), "lines-"));
 const name = userInfo().username;
@@ -21,31 +21,13 @@ const running = new Map<Line, ChildProcess>();
 const write = (operation: string): string => JSON.stringify({ tag: "prompt", operation });
 const count = (operation: string): number => stand.done.filter((one) => one === operation).length;
 
-/** SOCKS5 without a password, as the local door to an exit. */
-const socks = net.createServer({ noDelay: true }, (near) => {
-  near.on("error", () => undefined);
-  near.once("data", () => {
-    near.write(Buffer.from([5, 0]));
-    near.once("data", (ask: Buffer) => {
-      const size = ask[4] ?? 0;
-      const [host, port] = ask[3] === 1 ? [ask.subarray(4, 8).join("."), ask.readUInt16BE(8)] : [ask.subarray(5, 5 + size).toString(), ask.readUInt16BE(5 + size)];
-      const far = net.connect({ host, port, noDelay: true }, () => { near.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0])); near.pipe(far); far.pipe(near); });
-      far.on("error", () => near.destroy()); far.on("close", () => near.destroy()); near.on("close", () => far.destroy());
-    });
-  });
-});
+const socks = socksDoor();
 const socksPort = (): number => (socks.address() as net.AddressInfo).port;
 const exits = { a: new Wire(socksPort), b: new Wire(socksPort) };
 
 /** As the unit starts it, with our key, our ports and our sshd. */
 function open(line: Line, more: string[] = [], listen = `127.0.0.1:${ports.get(line)}`, edge = `127.0.0.1:${stand.edgePort}`): ChildProcess {
-  const unit = readFileSync(join(here, "matrix-place-link@.service"), "utf8");
-  const command = /^ExecStart=\S+ (.*)$/m.exec(unit)?.[1];
-  assert.ok(command);
-  const filled = command.replace("/etc/matrix-place/known_hosts", join(dir, "known_hosts")).replace("%d/key", join(dir, "user"))
-    .replace("/usr/bin/nc", need("NC")).replace("${PROXY}", `127.0.0.1:${exits[line[0] as "a" | "b"].port}`).replaceAll("%%", "%")
-    .replace("${LISTEN}", listen).replace("${EDGE}", edge).replace("matrix-place-link@${HOST}", `${name}@127.0.0.1`);
-  const args = [...filled.matchAll(/"([^"]*)"|(\S+)/g)].map(([, quoted, plain]) => quoted ?? plain ?? "");
+  const args = lineArgs({ known: join(dir, "known_hosts"), key: join(dir, "user"), proxy: `127.0.0.1:${exits[line[0] as "a" | "b"].port}`, listen, edge, user: `${name}@127.0.0.1` });
   return spawn(need("SSH"), ["-p", String(door), ...more, ...args], { stdio: ["ignore", "ignore", "pipe"] });
 }
 /** systemd starts it again two seconds after its end. */
@@ -83,9 +65,7 @@ before(async () => {
   stand.at = { A_CALLS: at("a-calls"), A_LONG: at("a-long"), B_CALLS: at("b-calls"), B_LONG: at("b-long") };
   stand.choose = true;
   await stand.start();
-  const rules = readFileSync(join(here, "sshd.conf"), "utf8").replace("matrix-place-link\n", `${name}\n`).replace("/etc/matrix-place/link.pub", join(dir, "user.pub"))
-    .replace("100.64.0.2:443", `127.0.0.1:${stand.edgePort}`);
-  writeFileSync(join(dir, "sshd"), `Port ${door}\nListenAddress 127.0.0.1\nHostKey ${dir}/host\nStrictModes no\nPidFile none\nUsePAM no\nPerSourcePenalties no\n${rules}`);
+  writeFileSync(join(dir, "sshd"), sshdRules(name, join(dir, "user.pub"), `127.0.0.1:${stand.edgePort}`, `Port ${door}\nListenAddress 127.0.0.1\nHostKey ${dir}/host`));
   sshd = spawn(need("SSHD"), ["-D", "-e", "-f", join(dir, "sshd")], { stdio: "ignore" });
   for (const line of LINES) keep(line);
   await whole();
@@ -255,10 +235,17 @@ test("without the program that chooses, a dead exit is still replaced", async ()
   await whole();
 });
 
-test("without both exits the gateway says so, and serves again when they are back", async () => {
+test("without both exits a phone is refused, so that it takes the service's own address, and served again when they are back", async () => {
+  const work = new Work("none");
+  await sleep(1000);
   exits.a.close(); exits.b.close();
   await until("it says so", async () => [502, 503].includes(await ask("/v1/me")));
+  const gone = await until("it refuses", () => stand.refuses(), 30_000);
+  const all = await work.end();
+  // It stays so, and a way that is there for a moment does not count.
+  for (let n = 0; n < 10; n++) { assert.ok(await stand.refuses()); await sleep(200); }
   exits.a.restore(); exits.b.restore();
-  const back = await until("it serves", async () => await ask("/v1/me") === 200, 40_000);
-  console.log(`  back after ${back} ms`);
+  const back = await until("it serves", async () => await ask("/v1/me") === 200, 60_000);
+  assert.ok(!stand.shut);
+  console.log(`  refused after ${gone} ms, back after ${back} ms. ${all}`);
 });

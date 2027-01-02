@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createServer } from "node:http";
 import { createServer as createNet } from "node:net";
 import { readFileSync, writeFileSync } from "node:fs";
 import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
 import { join } from "node:path";
 import { after, afterEach, before, test } from "node:test";
-import { answer, free, here, NAME, type Phone, type Reply, sleep, Stand, until } from "./stand.mts";
+import { answer, Collector, free, here, NAME, type Phone, type Reply, type Row, sleep, Stand, until } from "./stand.mts";
 
 let stand: Stand;
 const phones: Phone[] = [];
@@ -337,33 +336,11 @@ test("phones that do not read cost little, and the others go on", async () => {
 });
 
 // The timings: real datagrams to the real program, and a made-up collector.
-type Row = Record<string, string | number> & { event: string };
-class Collector {
-  readonly rows: Row[] = [];
-  raw = "";
-  readonly path = join(stand.dir, "ingest.sock");
-  readonly #server = createServer((request, response) => {
-    let body = "";
-    request.on("data", (part: Buffer) => { body += part.toString(); });
-    request.on("end", () => {
-      this.raw += body;
-      const report = JSON.parse(body) as { resourceLogs: { scopeLogs: { logRecords: { eventName: string; traceId?: string; spanId?: string; attributes: { key: string; value: Record<string, string | number> }[] }[] }[] }[] };
-      for (const record of report.resourceLogs[0]?.scopeLogs[0]?.logRecords ?? [])
-        this.rows.push({ event: record.eventName, trace: record.traceId ?? "", span: record.spanId ?? "", ...Object.fromEntries(record.attributes.map(({ key, value }) => {
-          const [kind, one = ""] = Object.entries(value)[0] ?? [];
-          return [key, kind === "stringValue" ? one : Number(one)];
-        })) });
-      response.writeHead(200).end("{}");
-    });
-  });
-  async open(): Promise<this> { await new Promise<void>((done) => this.#server.listen(this.path, done)); return this; }
-  async close(): Promise<void> { this.#server.closeAllConnections(); await new Promise((done) => this.#server.close(done)); }
-}
 const startWatch = (collector: string): ChildProcess => spawn(process.env["PYTHON"] ?? "python3", ["-I", "-B", join(here, "watch.py")],
   { stdio: "inherit", env: { ...process.env, ...stand.lineEnv, PLACE_WATCH: stand.watch, PLACE_COLLECTOR: collector } });
 
 test("a request is measured in its parts, with its trace, and tells nothing of a person", async () => {
-  const collector = await new Collector().open();
+  const collector = await new Collector(join(stand.dir, "ingest.sock")).open();
   const watch = startWatch(collector.path);
   try {
     await sleep(700);
