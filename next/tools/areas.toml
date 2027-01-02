@@ -253,26 +253,20 @@ claim-bounded = 37
 # the real clock, and the places that read or wait past the one clock. The
 # numbers only become smaller, and end at zero.
 [time]
-tests = 287
-places = 196
+tests = 283
+places = 195
 
 # They wait 12 s and longer for real limits of the service. Until those limits
 # are short in the tests, only a release runs them, or somebody by name.
 [late]
 host = [
-  "one_signin::newer_credential_requires_proof_for_this_account_and_attempt",
-  "projects::gateway::call_model_agrees_on_receipt_and_worker_start",
-  "projects::gateway::notice_limits::control::an_interrupt_stops_its_turn_after_a_crash",
   "projects::gateway::notice_limits::control::apart::one_broken_session_holds_up_no_other_one",
-  "waits::fork::copy_probes::rv_handoff_race_and_kill",
   "waits::hibernate::refusals::page_refusals_do_not_stall_the_session",
-  "waits::hibernate::reload_probes::rv_reload_then_trash_and_kill_between",
   "waits::pausing::pausing_survives_a_kill_at_each_step",
   "waits::pausing::the_order_of_presses_holds_for_every_text",
   "waits::purge::a_kill_during_the_deletion_leaves_all_or_nothing",
   "waits::renewal::a_long_conversation_holds_up_no_write",
   "waits::renewal::a_renewal_survives_a_kill_at_each_step",
-  "waits::trash::trash_survives_a_kill_at_each_step",
 ]
 joined = [
 ]

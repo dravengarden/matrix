@@ -93,7 +93,7 @@ fn setup(root: &Path) -> Result<PathBuf> {
     Ok(config)
 }
 
-#[tasks::test]
+#[tokio::test]
 async fn fail_closed_start() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let config = setup(temp.path())?;
