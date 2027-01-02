@@ -172,6 +172,10 @@ liveOccupancy
 livePages
 liveQuota
 loginPicker
+loginChoicesDevice
+loginChoicesDeviceMachine
+loginChoicesGoogle
+loginChoicesGoogleMachine
 longAway
 longCreateTitle
 lostProcess
