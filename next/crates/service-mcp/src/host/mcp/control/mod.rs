@@ -21,6 +21,7 @@ mod queue;
 mod reads;
 mod select;
 mod sessions;
+mod sync;
 mod wide;
 
 use super::{
@@ -61,6 +62,7 @@ const PARTS: &[Part] = &[
     sessions::PART,
     more::PART,
     wide::PART,
+    sync::PART,
     copies::PART,
     create::PART,
     delegate::PART,

@@ -172,7 +172,13 @@ async fn folders_are_kept_once() -> Result<()> {
         stored(&l.host, operation, inside).await?;
     }
     let out = stored(&l.host, "out", json!({"tag":"remove","id":"f2"})).await?;
-    let up = [("f4", None), ("f3", None), ("f6", Some("f1")), ("f1", None), ("f5", Some("f1"))];
+    let up = [
+        ("f4", None),
+        ("f3", None),
+        ("f6", Some("f1")),
+        ("f1", None),
+        ("f5", Some("f1")),
+    ];
     assert_eq!(names(&out), up);
     assert_eq!(out["places"], json!([{"session":"n-a","folder":"f1"}]));
     let top = stored(&l.host, "top", json!({"tag":"remove","id":"f1"})).await?;

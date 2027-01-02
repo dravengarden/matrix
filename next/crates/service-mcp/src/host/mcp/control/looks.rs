@@ -96,6 +96,11 @@ pub(super) const READS: &[(Operation, Read)] = &[
         components
     ),
     looks!("folders.list", "{}", folders),
+    looks!(
+        "sync.read",
+        "{state:'title'|'order'|'workspace-order'|'folders'}; the titles, one of the orders or the folders as sync.apply changes them. The queue of a session is in sessions.queue",
+        super::sync::read
+    ),
     looks!("folders.defaults", "{folder:string}", folder),
     looks!(
         "machines.health",

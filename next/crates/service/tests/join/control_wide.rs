@@ -9,6 +9,7 @@ const FLAGS: &[&str] = &[
     "draft_library",
     "folders",
     "folder_defaults",
+    "rename",
     "call_view",
     "call_stop",
     "hibernate",
@@ -416,6 +417,21 @@ async fn folders_belong_to_sessions_that_reach_every_machine() -> Result<()> {
 
     let root = tempfile::tempdir()?;
     let mut r = rig(root.path(), false).await?;
+    // Elsewhere a session files and orders those of its own Machine, no more.
+    let sync = |state: &str, name: &str, args: Value| {
+        on("sync.apply", json!({"state":state,"name":name,"args":args}))
+    };
+    for (op, args) in [
+        ("s1", sync("folders", "remove", json!({"id":"x"}))),
+        (
+            "s2",
+            sync("workspace-order", "reorder", json!({"order":[]})),
+        ),
+    ] {
+        assert_eq!(r.code(op, args).await?, "machine_scope_denied", "{op}");
+    }
+    let own = sync("order", "reorder", json!({"order":["n-b","n-a"]}));
+    assert_eq!(r.code("s3", own).await?, "accepted");
     for (op, args) in [
         ("f1", on("folders.create", json!({"body":{"name":"x"}}))),
         (
@@ -429,6 +445,66 @@ async fn folders_belong_to_sessions_that_reach_every_machine() -> Result<()> {
     ] {
         assert_eq!(r.code(op, args).await?, "machine_scope_denied", "{op}");
     }
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn the_session_list_is_arranged_in_the_old_words() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path(), true).await?;
+    for (n, (state, name, args)) in [
+        (
+            "folders",
+            "create",
+            json!({"id":"up","name":"Up","parent":null,"project":null,"defaults":{}}),
+        ),
+        (
+            "folders",
+            "create",
+            json!({"id":"in","name":"In","parent":"up"}),
+        ),
+        ("folders", "rename", json!({"id":"in","name":"Inside"})),
+        (
+            "folders",
+            "place",
+            json!({"session_ids":["n-b"],"folder":"in"}),
+        ),
+        ("folders", "remove", json!({"id":"in"})),
+        ("order", "reorder", json!({"order":["n-b"]})),
+        (
+            "title",
+            "rename",
+            json!({"session_id":"n-b","title":"Named"}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let input = json!({"state":state,"name":name,"args":args});
+        let code = r.code(&format!("o{n}"), on("sync.apply", input)).await?;
+        assert_eq!(code, "accepted", "{state} {name}");
+    }
+    let now = r.seen("sync.read", json!({"state":"folders"})).await?;
+    let up = json!([{"id":"up","name":"Up","parent":null,"position":0,"project":null}]);
+    let mut folders = now["folders"].clone();
+    folders[0]
+        .as_object_mut()
+        .context("folder")?
+        .remove("defaults");
+    assert_eq!(folders, up, "{now}");
+    assert_eq!(now["placement"]["n-b"], "up", "{now}");
+    let order = r.seen("sync.read", json!({"state":"order"})).await?;
+    ensure!(
+        order
+            .as_array()
+            .is_some_and(|all| all.contains(&json!("n-b"))),
+        "{order}"
+    );
+    let titles = r.seen("sync.read", json!({"state":"title"})).await?;
+    assert_eq!(titles["n-b"], "Named");
+    let queue = json!({"state":"queue:n-b","name":"reorder","args":{}});
+    assert_eq!(r.code("queue", on("sync.apply", queue)).await?, "rejected");
     r.host.stop().await
 }
 
