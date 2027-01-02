@@ -1812,6 +1812,8 @@ pub(crate) mod tests {
             db.write_with(project::install_cleanup)?;
             db.write_with(|tx| {
                 tx.execute_batch(include_str!("../host/login/schema.sql"))?;
+                tx.execute_batch(include_str!("../host/login/resets.sql"))?;
+                super::super::renewal::install(tx)?;
                 crate::host::install_reader_schema(tx)?;
                 Ok(tx.execute_batch(session_push::SCHEMA)?)
             })?;

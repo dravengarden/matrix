@@ -169,6 +169,9 @@ async fn application(
         if offers.agent_create {
             db.write_with(crate::join::control::routes::install)?;
         }
+        if offers.renewal {
+            db.write_with(crate::join::renewal::install)?;
+        }
         if offers.delete_permanently || offers.empty_trash {
             db.write_with(crate::join::project::install_cleanup)?;
         }
