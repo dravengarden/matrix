@@ -13,23 +13,23 @@ fn end(op: &str, id: &str) -> Value {
     json!({"tag":"end_worker","operation":op,"session":SESSION,"attempt_id":id})
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn bh_lost_stop_only_a_new_person_command_repeats_the_same_turn() -> Result<()> {
     lost_control(true, false, false).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn bh_end_worker_after_lost_stop() -> Result<()> {
     lost_control(true, true, false).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn bh_lost_end_only_a_new_person_command_repeats_the_same_worker() -> Result<()> {
     lost_control(false, true, false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn bh_late_prompt_evidence_does_not_cancel_the_worker_end_request() -> Result<()> {
     lost_control(false, true, true).await
@@ -136,7 +136,7 @@ async fn lost_control(running: bool, ending: bool, late: bool) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn bh_refuse_protected_create_even_when_installed() -> Result<()> {
     for id in [
@@ -166,7 +166,7 @@ async fn bh_refuse_protected_create_even_when_installed() -> Result<()> {
 
 // This pair and the closed name above prove the gate of every ordinary build.
 #[cfg(not(feature = "claude-open"))]
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn bh_protected_restored_session_refuses_all_work() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -203,7 +203,7 @@ async fn bh_protected_restored_session_refuses_all_work() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn cd_person_only_claude() -> Result<()> {
     use service::join::ProviderKind;
@@ -310,7 +310,7 @@ async fn cd_person_only_claude() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn cd_person_restored_session_and_program_inputs() -> Result<()> {
     let root = tempfile::tempdir()?;

@@ -2,6 +2,8 @@
 //! release gate is opened. Never start a listener, Pack, provider or Machine.
 #[allow(dead_code)]
 mod generated;
+#[cfg(test)]
+mod live;
 use super::{Joined, Principal, Registration};
 use actor_contract as a;
 use anyhow::{Context, Result, bail, ensure};

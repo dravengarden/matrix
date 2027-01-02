@@ -34,7 +34,10 @@ export NEXT_CANDIDATE; NEXT_CANDIDATE=$(git rev-parse "$rev^{commit}")
 # Each shell nests a folder in TMPDIR, and sockets need short paths.
 short=$(mktemp -d -p /srv/storage/fast0/agent/tmp t.XXXX)
 trap 'rm -rf "$tool" "$short"' EXIT
-shell() { nix develop "git+file://$work?rev=$rev&allRefs=1" -c env TMPDIR="$short" "$@" 9>&-; }
+# What goes live is built by LLVM, so its tests are too. An older commit has no other way.
+llvm=()
+[[ ! -x $work/next/tools/with-llvm ]] || llvm=("$work/next/tools/with-llvm")
+shell() { nix develop "git+file://$work?rev=$rev&allRefs=1" -c env TMPDIR="$short" "${llvm[@]}" "$@" 9>&-; }
 shell bash "$tool/next/overlay/related" "$work" "$base" "$logs"
 cd "$work/next"
 native() { git diff --name-only --no-renames "$base" "$rev" | grep -E '^next/(crates|contract|packs|Cargo\.|tools/staged-filter)|^components/config/|^(rust-toolchain|flake\.|\.cargo/)' >/dev/null; }
@@ -43,7 +46,8 @@ if [[ $full ]] || native; then
   export SESSION_FIXTURE=$home/session-$parts
   if [[ ! -d $SESSION_FIXTURE ]]; then
     find "$home" -maxdepth 1 -name 'session-*' -mtime +3 -exec rm -rf {} +
-    wasm=$(shell bash crates/session-core/build-wasm.sh | tail -1)
+    # Its stable Cargo refuses the name of a code generator, and has only LLVM.
+    wasm=$(shell env -u CARGO_PROFILE_DEV_CODEGEN_BACKEND bash crates/session-core/build-wasm.sh | tail -1)
     [[ -s $wasm ]]
     shell bash packs/session/stage.sh "$wasm" "$SESSION_FIXTURE.new"
     mv "$SESSION_FIXTURE.new" "$SESSION_FIXTURE"

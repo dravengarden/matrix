@@ -62,7 +62,7 @@ impl Rig {
 }
 
 /// The old Matrix left these to a person, and says so before anything else.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn only_a_person_gives_an_account_more() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -171,7 +171,7 @@ async fn only_a_person_gives_an_account_more() -> Result<()> {
 
 /// A person began it. A session sees how it stands, never its address, and may
 /// cancel it.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_sign_in_is_observed_and_cancelled() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -258,7 +258,7 @@ async fn a_sign_in_is_observed_and_cancelled() -> Result<()> {
 }
 
 /// The Machine is slow or refuses: then nobody knows what became of it.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_machine_browser_is_opened_and_stopped() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -301,7 +301,7 @@ async fn a_machine_browser_is_opened_and_stopped() -> Result<()> {
 }
 
 /// The account is closed until a person opens it again.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_account_is_blocked_at_once() -> Result<()> {
     for all in [false, true] {

@@ -24,7 +24,7 @@ fn person() -> String {
     format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n")
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn a_checkout_is_shown_to_its_person_only() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -154,7 +154,7 @@ async fn a_checkout_is_shown_to_its_person_only() -> Result<()> {
     }
 
     // The answer is a value for the page, also when somebody opens it.
-    let mut stream = TcpStream::connect(host.addr).await?;
+    let mut stream = host.connect().await?;
     let text = next.to_string();
     let request = format!(
         "POST /v1/file HTTP/1.1\r\nHost: {NAME}\r\n{own}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
@@ -190,7 +190,7 @@ async fn a_checkout_is_shown_to_its_person_only() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn changes_are_shown_when_offered() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -293,7 +293,7 @@ async fn changes_are_shown_when_offered() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn extensions_use_the_registered_root_and_signed_machine_adapter() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -372,7 +372,7 @@ async fn extensions_use_the_registered_root_and_signed_machine_adapter() -> Resu
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn project_checks_need_a_person_and_live_worker() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -485,13 +485,13 @@ async fn review_burst(checks: bool) -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn checks_wait_for_a_review_read_slot() -> Result<()> {
     review_burst(true).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn files_wait_for_a_review_read_slot() -> Result<()> {
     review_burst(false).await

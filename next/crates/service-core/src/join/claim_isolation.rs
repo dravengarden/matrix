@@ -122,3 +122,26 @@ fn paused_automation_rejected_at_preview_and_claim() -> Result<()> {
     assert!(matches!(storage(error), Error::Busy));
     Ok(())
 }
+
+/// The indexes of a claim name stored bytes. With another form a claim would
+/// miss an open prompt and send a second one.
+#[test]
+fn the_indexes_name_what_is_stored() -> Result<()> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    let outcome = serde_json::to_vec(&a::Outcome::Unknown(a::Unknown {
+        tag: a::UnknownTag::Unknown,
+    }))?;
+    let action = serde_json::to_vec(&Action::Permission {
+        answer: "a".into(),
+        request: "q".into(),
+        option: "yes".into(),
+    })?;
+    let cancel = serde_json::to_vec(&Action::Cancel)?;
+    let found: (bool, bool, String, bool) = db.query_row(
+        &format!("SELECT {OPEN},{ANSWERS},{QUESTION},cancel={CANCEL} FROM (SELECT ? outcome,? action,? cancel)"),
+        (outcome, action, cancel),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    assert_eq!(found, (true, true, "q".into(), true));
+    Ok(())
+}

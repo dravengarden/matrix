@@ -25,7 +25,10 @@ done
 export CARGO_ENCODED_RUSTFLAGS="$encoded"
 target=wasm32-unknown-unknown
 out=target/$target/release
-cargo build --config 'build.build-dir="{workspace-root}/target"' --locked --release --target "$target" -p session-core
+# From outside, because .cargo/config.toml is for the nightly of development builds.
+manifest=$PWD/Cargo.toml
+(cd / && cargo build --config 'build.build-dir="{workspace-root}/target"' --locked --release --target "$target" \
+    --manifest-path "$manifest" -p session-core)
 args=("${remap[@]}" --edition 2024 --target "$target" --crate-type cdylib -D warnings
       -L "$out/deps" -L target/release/deps --extern "session_core=$out/libsession_core.rlib"
       crates/session-core/wasm.rs)

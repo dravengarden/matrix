@@ -323,7 +323,7 @@ impl Lab {
     }
 }
 fn code_back(relay: &Relay, generation: u64) {
-    let (wake, woken) = std::sync::mpsc::sync_channel(8);
+    let (wake, woken) = tasks::Signal::pair();
     // Nobody reads it here, but a closed one would refuse every frame.
     Box::leak(Box::new(woken));
     relay.online(code_line(generation), wake).unwrap();
@@ -404,7 +404,7 @@ fn retry(op: &str, input: &str) -> Value {
     json!({"tag":"reevaluate","session":SESSION,"operation":op,"input_id":input})
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn one_send_is_one_turn_and_nothing_queues() -> Result<()> {
     let lab = Lab::new().await?;
@@ -429,7 +429,7 @@ async fn one_send_is_one_turn_and_nothing_queues() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_restart_before_the_start_sends_nothing_until_a_person_retries() -> Result<()> {
     let lab = Lab::new().await?;
@@ -466,7 +466,7 @@ async fn a_restart_before_the_start_sends_nothing_until_a_person_retries() -> Re
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_lost_line_ends_the_send() -> Result<()> {
     let lab = Lab::new().await?;
@@ -479,7 +479,7 @@ async fn a_lost_line_ends_the_send() -> Result<()> {
 }
 
 /// Which line goes, and at which moment of the start.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_lost_line_of_either_machine_ends_a_waiting_start() -> Result<()> {
     for lost in ["none", CODE, "node"] {
@@ -528,7 +528,7 @@ async fn a_lost_line_of_either_machine_ends_a_waiting_start() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_lost_code_line_ends_a_waiting_prompt() -> Result<()> {
     for lost in [false, true] {
@@ -558,7 +558,7 @@ async fn a_lost_code_line_ends_a_waiting_prompt() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn nothing_is_taken_while_a_machine_is_away() -> Result<()> {
     let (lab, relay) = Lab::split().await?;
@@ -572,7 +572,7 @@ async fn nothing_is_taken_while_a_machine_is_away() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_sign_out_ends_the_send() -> Result<()> {
     let lab = Lab::new().await?;
@@ -584,7 +584,7 @@ async fn a_sign_out_ends_the_send() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn an_opened_gate_starts_nothing_by_itself() -> Result<()> {
     let lab = Lab::new().await?;
@@ -602,7 +602,7 @@ async fn an_opened_gate_starts_nothing_by_itself() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn an_old_send_expires() -> Result<()> {
     let mut lab = Lab::new().await?;
@@ -614,7 +614,7 @@ async fn an_old_send_expires() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_cut_during_the_turn_is_never_sent_again() -> Result<()> {
     let lab = Lab::new().await?;
@@ -635,7 +635,7 @@ async fn a_cut_during_the_turn_is_never_sent_again() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn unclear_work_is_never_given_back() -> Result<()> {
     let lab = Lab::new().await?;
@@ -698,7 +698,7 @@ async fn unclear_work_is_never_given_back() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_second_session_waits_for_a_person_not_for_a_free_place() -> Result<()> {
     let lab = Lab::new().await?;
@@ -713,7 +713,7 @@ async fn a_second_session_waits_for_a_person_not_for_a_free_place() -> Result<()
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn an_exited_worker_waits_for_the_person() -> Result<()> {
     let lab = Lab::new().await?;
@@ -741,7 +741,7 @@ async fn an_exited_worker_waits_for_the_person() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn only_a_person_ends_the_worker() -> Result<()> {
     let lab = Lab::new().await?;

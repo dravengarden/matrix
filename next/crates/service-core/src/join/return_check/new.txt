@@ -1,0 +1,4 @@
+# Tables and columns that the live release does not know, each with its way
+# back. It refuses to start on a ledger that has rows in them. First ask whether
+# the value must be stored at all. One line for a table:
+#   table: column column | how the release before starts again

@@ -115,13 +115,11 @@ fn a_program_comes_to_rest() {
             let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
             tokio::spawn(async move {
                 while let Some(long) = asked.recv().await {
-                    let (clock, tell) = (Clock::current(), tell.clone());
-                    let busy = clock.busy();
+                    let (worker, tell) = (Clock::current().worker(), tell.clone());
                     std::thread::spawn(move || {
-                        let _entered = clock.enter();
+                        let _entered = worker.enter();
                         block(long);
                         tell.send(start.elapsed()).unwrap();
-                        drop(busy);
                     });
                 }
             });
@@ -145,5 +143,48 @@ fn a_program_comes_to_rest() {
             assert!(!sim.next().await);
             assert_eq!(wall().duration_since(day).unwrap(), 6 * SECOND);
         });
+    }
+}
+
+/// Two threads that wait for each other, and one that waits for both.
+#[test]
+fn threads_wait_for_a_notice_or_the_time() {
+    let run = || {
+        let shared = Arc::new((Mutex::new(vec![]), Condvar::new()));
+        let clock = Clock::current();
+        let start = Instant::now();
+        for (wait, say) in [(0, 1), (1, 2)] {
+            let (shared, worker) = (shared.clone(), clock.worker());
+            std::thread::spawn(move || {
+                let _entered = worker.enter();
+                let mut said = shared.0.lock().unwrap();
+                while said.len() < wait {
+                    said = shared.1.wait(said);
+                }
+                drop(said);
+                block(Duration::from_millis(20));
+                shared.0.lock().unwrap().push(say);
+                shared.1.notify_all();
+            });
+        }
+        let mut said = shared.0.lock().unwrap();
+        while said.len() < 2 {
+            said = shared.1.wait_at_most(said, SECOND);
+        }
+        assert_eq!(*said, [1, 2]);
+        assert!(start.elapsed() >= Duration::from_millis(40));
+        // Nobody rings any more.
+        let end = Instant::now() + Duration::from_millis(30);
+        while Instant::now() < end {
+            said = shared
+                .1
+                .wait_at_most(said, end.duration_since(Instant::now()));
+        }
+        start.elapsed()
+    };
+    run();
+    for _ in 0..50 {
+        let took = sim::run(|_| async move { run() });
+        assert_eq!(took, Duration::from_millis(70));
     }
 }

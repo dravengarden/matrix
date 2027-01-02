@@ -23,7 +23,7 @@ pub use timer::{
 use std::{
     ops::{Add, AddAssign, Sub, SubAssign},
     sync::{
-        Condvar, MutexGuard, PoisonError,
+        MutexGuard, PoisonError,
         mpsc::{Receiver, RecvTimeoutError},
     },
     time::{Duration, SystemTime},
@@ -74,6 +74,36 @@ impl Clock {
             #[cfg(feature = "simulated")]
             sim: self.sim.clone().inspect(sim::Sim::begin),
         }
+    }
+}
+
+impl Clock {
+    /// One more thread of the program, counted from now on. It enters this, and
+    /// drops it as the last thing that it does.
+    pub fn worker(&self) -> Worker {
+        Worker {
+            #[cfg(feature = "simulated")]
+            sim: self.sim.as_ref().map(sim::thread::Worker::new),
+            clock: self.clone(),
+        }
+    }
+}
+
+/// A thread of the program that `Clock::worker` counts.
+#[must_use]
+#[derive(Debug)]
+pub struct Worker {
+    #[cfg(feature = "simulated")]
+    sim: Option<sim::thread::Worker>,
+    clock: Clock,
+}
+impl Worker {
+    pub fn enter(&self) -> Entered {
+        #[cfg(feature = "simulated")]
+        if let Some(sim) = &self.sim {
+            sim.enter();
+        }
+        self.clock.enter()
     }
 }
 
@@ -182,9 +212,17 @@ impl Sub for Instant {
 pub fn block(duration: Duration) {
     #[cfg(feature = "simulated")]
     if let Some(sim) = sim::current() {
-        return sim.block(duration);
+        return sim::thread::block(&sim, duration);
     }
     std::thread::sleep(duration);
+}
+
+/// Waits on this thread for somebody of the program, without a limit.
+pub fn at_rest<T>(wait: impl FnOnce() -> T) -> T {
+    #[cfg(feature = "simulated")]
+    return sim::thread::at_rest(wait);
+    #[cfg(not(feature = "simulated"))]
+    wait()
 }
 
 /// Waits on this thread for a message.
@@ -203,17 +241,56 @@ pub fn recv_timeout<T>(from: &Receiver<T>, limit: Duration) -> Result<T, RecvTim
     from.recv_timeout(limit)
 }
 
-/// Waits for a notice. It can return early, so the caller looks again.
-pub fn wait<'a, T>(on: &Condvar, guard: MutexGuard<'a, T>, limit: Duration) -> MutexGuard<'a, T> {
+/// That of `std`, with the clock of the program. A wait can end without a
+/// notice, so the caller looks again. A poisoned lock is as good as another.
+#[derive(Debug, Default)]
+pub struct Condvar {
+    real: std::sync::Condvar,
     #[cfg(feature = "simulated")]
-    let limit = if sim::now().is_some() {
-        Duration::from_millis(1)
-    } else {
-        limit
-    };
-    on.wait_timeout(guard, limit)
-        .unwrap_or_else(PoisonError::into_inner)
-        .0
+    waits: sim::thread::Waits,
+}
+
+impl Condvar {
+    pub const fn new() -> Self {
+        Self {
+            real: std::sync::Condvar::new(),
+            #[cfg(feature = "simulated")]
+            waits: sim::thread::Waits::new(),
+        }
+    }
+    pub fn notify_one(&self) {
+        #[cfg(feature = "simulated")]
+        self.waits.ring(false);
+        self.real.notify_one();
+    }
+    pub fn notify_all(&self) {
+        #[cfg(feature = "simulated")]
+        self.waits.ring(true);
+        self.real.notify_all();
+    }
+    pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
+        #[cfg(feature = "simulated")]
+        if let Some(sim) = sim::current() {
+            return self.waits.wait(&sim, &self.real, guard, None);
+        }
+        self.real
+            .wait(guard)
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+    pub fn wait_at_most<'a, T>(
+        &self,
+        guard: MutexGuard<'a, T>,
+        limit: Duration,
+    ) -> MutexGuard<'a, T> {
+        #[cfg(feature = "simulated")]
+        if let Some(sim) = sim::current() {
+            return self.waits.wait(&sim, &self.real, guard, Some(limit));
+        }
+        self.real
+            .wait_timeout(guard, limit)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+    }
 }
 
 #[cfg(test)]

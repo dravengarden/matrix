@@ -1,6 +1,7 @@
 //! Writers one after the other, in the order they came. A plain mutex lets a
 //! busy thread take it again and again while others starve.
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use clock::Condvar;
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Default)]
 pub(crate) struct Line {
@@ -39,10 +40,7 @@ impl Line {
         let mine = numbers.0;
         numbers.0 += 1;
         while numbers.1 != mine {
-            numbers = self
-                .turn
-                .wait(numbers)
-                .unwrap_or_else(PoisonError::into_inner);
+            numbers = self.turn.wait(numbers);
         }
     }
 

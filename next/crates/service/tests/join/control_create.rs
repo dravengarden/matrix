@@ -29,7 +29,7 @@ fn born(answer: &Value) -> Result<String> {
 }
 
 /// The answer is lost and the service dies. The repeat finds the one session.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_session_is_created_once_when_the_answer_is_lost() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -87,7 +87,7 @@ async fn a_session_is_created_once_when_the_answer_is_lost() -> Result<()> {
 }
 
 /// The executor gets the contract and the brief once, and its caller is told.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_task_is_delegated_once_when_the_service_dies() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -214,7 +214,7 @@ async fn a_task_is_delegated_once_when_the_service_dies() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_created_session_waits_for_a_place_of_a_full_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -234,7 +234,7 @@ async fn a_created_session_waits_for_a_place_of_a_full_account() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_creation_stays_within_what_the_caller_may_do() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -341,7 +341,7 @@ async fn a_creation_stays_within_what_the_caller_may_do() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_created_session_is_filed_behind_its_creator() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -391,7 +391,7 @@ async fn a_created_session_is_filed_behind_its_creator() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn parallel_results_arrive_together() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -426,7 +426,7 @@ async fn parallel_results_arrive_together() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn blocked_delegate_reports_before_peer_and_follows_parent_to_trash() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -510,7 +510,7 @@ async fn agent_use(r: &Rig, edit: Option<Value>, headers: &str) -> Result<(u16, 
 
 /// The owner closes an account for agents. No session of an agent starts there
 /// any more, also after a restart, while the owner still starts one.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_account_can_be_closed_for_sessions_of_agents() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -610,7 +610,7 @@ fn one_place(v: &mut Value) {
 }
 
 /// `@coder` takes no agent whose account is closed, and the list says why.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_route_passes_by_an_account_closed_for_agents() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -646,7 +646,7 @@ async fn a_route_passes_by_an_account_closed_for_agents() -> Result<()> {
 /// A session and a call wait for the one place. The owner closes the account.
 /// Neither starts when the place is free, and both say why. A person may
 /// still start the session.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn waiting_work_of_an_agent_asks_again_at_its_place() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -722,7 +722,7 @@ async fn waiting_work_of_an_agent_asks_again_at_its_place() -> Result<()> {
 }
 
 /// Closed and opened again before the place was free: nothing was lost.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn waiting_work_starts_when_the_account_is_open_again() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -740,7 +740,7 @@ async fn waiting_work_starts_when_the_account_is_open_again() -> Result<()> {
 /// The release before does not know the choice. With these settings off it
 /// starts nothing for an agent either. `AGENT_USE_OLD` names its program;
 /// without it the choice is taken out of the ledger, which is the same to it.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn the_way_back_needs_agent_starts_switched_off() -> Result<()> {
     let root = tempfile::tempdir()?;

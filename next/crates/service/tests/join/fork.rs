@@ -436,7 +436,7 @@ async fn copied(kill: usize) -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn fork_survives_a_kill_at_each_step() -> Result<()> {
     for kill in 0..4 {
@@ -446,7 +446,7 @@ async fn fork_survives_a_kill_at_each_step() -> Result<()> {
 }
 
 /// Off by default, and only for sessions with a worktree of their own.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn fork_is_off_and_needs_a_worktree() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -462,7 +462,7 @@ async fn fork_is_off_and_needs_a_worktree() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn clearing_a_fork_does_not_copy_its_source_again() -> Result<()> {
     copied(4).await
@@ -476,7 +476,7 @@ async fn handoff_call(host: &Process, q: Value) -> Result<(u16, String)> {
     )
     .await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn agent_change_commits_the_first_prompt_and_destination_together() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -567,7 +567,7 @@ mod copy_probes;
 mod selection_probes;
 
 /// Its thread is in the home of the sign-in that the source began with.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_copy_begins_with_the_sign_in_of_its_source() -> Result<()> {
     let root = tempfile::tempdir()?;

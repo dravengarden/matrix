@@ -1,18 +1,18 @@
 use super::*;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn picture_isolation_disabled_while_queued() -> Result<()> {
     picture(false, false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn picture_isolation_finished_prompt() -> Result<()> {
     picture(true, false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn picture_isolation_access_mode() -> Result<()> {
     picture(true, true).await

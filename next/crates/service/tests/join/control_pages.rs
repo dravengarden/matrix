@@ -37,7 +37,7 @@ impl Rig {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn diagnostics_show_codes_and_states_and_no_text() -> Result<()> {
     let root = tempfile::tempdir()?;

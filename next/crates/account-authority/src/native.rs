@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::poll_fn;
 use std::io;
-use std::sync::{Arc, Condvar, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, MutexGuard, PoisonError, RwLock};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -118,7 +118,7 @@ struct Account {
     writer: Mutex<()>,
     /// Never held while anything waits.
     inner: Mutex<Inner>,
-    ended: Condvar,
+    ended: clock::Condvar,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -311,7 +311,7 @@ impl Account {
                 inner.wake();
                 return;
             };
-            inner = clock::wait(&self.ended, inner, rest);
+            inner = self.ended.wait_at_most(inner, rest);
         }
     }
 }
@@ -389,7 +389,7 @@ impl<S: Store, C: Clock> Authority<S, C> {
                 live: None,
                 serials: 0,
             }),
-            ended: Condvar::new(),
+            ended: clock::Condvar::new(),
         };
         actor.heal(&*self.store).map_err(Failed::NotStored)?;
         self.accounts

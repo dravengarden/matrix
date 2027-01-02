@@ -53,7 +53,7 @@ async fn running(db: &Journal, s: &Joined, by: Caller) -> Result<String> {
     s.follow("n-a", "w", 3).await?;
     Ok(id)
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn person_resumes_after_stop() -> Result<()> {
     let (_dir, db, s) = setup().await?;
@@ -96,7 +96,7 @@ async fn person_resumes_after_stop() -> Result<()> {
     assert_eq!(resumed.by(), account_authority::By::Program);
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn sent_states_and_approval() -> Result<()> {
     let (_dir, db, s) = setup().await?;
@@ -137,7 +137,7 @@ async fn sent_states_and_approval() -> Result<()> {
     );
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn long_answer() -> Result<()> {
     let (_dir, db, s) = setup().await?;
@@ -190,7 +190,7 @@ async fn long_answer() -> Result<()> {
     assert_eq!(rest["next"], 0);
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn start_identity() -> Result<()> {
     let (_dir, db, s) = setup().await?;
@@ -217,7 +217,7 @@ async fn start_identity() -> Result<()> {
     );
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn refused_without_item() -> Result<()> {
     let (_dir, db, s) = setup().await?;
@@ -236,7 +236,7 @@ async fn refused_without_item() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn unknown_start_is_session_bound() -> Result<()> {
     let (_dir, db, s) = setup().await?;
@@ -259,7 +259,7 @@ async fn unknown_start_is_session_bound() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn disconnect_is_local() -> Result<()> {
     use tokio::sync::Notify;
@@ -323,7 +323,7 @@ async fn disconnect_is_local() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn deferred_starts() -> Result<()> {
     for (gate, tag, reason) in [
@@ -354,7 +354,7 @@ fn gate_fixture(s: Joined, gate: &str) -> Joined {
     s.with_admission(move |_| decision)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn worker_exit_keeps_sent_evidence() -> Result<()> {
     let (_dir, db, s) = setup().await?;
@@ -373,7 +373,7 @@ async fn worker_exit_keeps_sent_evidence() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn negative_proof_leaves_text() -> Result<()> {
     for start in [true, false] {
@@ -408,7 +408,7 @@ async fn negative_proof_leaves_text() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn one_invalid_state_does_not_hide_other_text() -> Result<()> {
     use tower::ServiceExt;
     struct Bad;
@@ -450,7 +450,7 @@ async fn one_invalid_state_does_not_hide_other_text() -> Result<()> {
 #[path = "continuity.rs"]
 mod continuity;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn repeated_long_questions_leave_state_only_after_write() -> Result<()> {
     let (_dir, db, s) = setup().await?;
@@ -498,7 +498,7 @@ async fn repeated_long_questions_leave_state_only_after_write() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn bb_normal_end_drains_on_the_same_worker() -> Result<()> {
     let (_dir, db, s) = setup().await?;
@@ -524,7 +524,7 @@ async fn bb_normal_end_drains_on_the_same_worker() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn separate_assistant_messages() -> Result<()> {
     let (_dir, db, s) = setup().await?;

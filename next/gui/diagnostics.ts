@@ -69,6 +69,7 @@ export function diagnostics(url: URL, rows: readonly Located[], now: number, log
     : timings === "unread" ? "The service did not say whether timings arrive."
     : live ? "Timings of the page, the service and the Machines arrive in Vela on the service host. Read them there."
     : "Timings are on, but none arrived in the last three minutes.";
+  // Nobody tells the size, age and limits of a store here. The page says so.
   const store = { available: live, health: { accepted: known?.batches ?? 0, accepted_events: known?.arrived ?? 0,
     refused: 0, dropped: known?.lost ?? 0, errors: 0 } };
   const unavailable = { available: false, health: { accepted: 0, refused: 0, dropped: 0, errors: 0 } };

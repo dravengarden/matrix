@@ -5,7 +5,7 @@ fn rv_reload(op: &str) -> Value {
     r["reload"] = json!(true);
     r
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_reload_yields_to_prompt_and_second_device() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -37,7 +37,7 @@ async fn rv_reload_yields_to_prompt_and_second_device() -> Result<()> {
     quiet(&mut l.ws).await?;
     l.host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_reload_prompt_during_exit() -> Result<()> {
     // The prompt arrives after the exit order was sent, before the exit is known, with kills around.
@@ -72,7 +72,7 @@ async fn rv_reload_prompt_during_exit() -> Result<()> {
     }
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_reload_then_trash_and_kill_between() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
