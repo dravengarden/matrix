@@ -292,7 +292,7 @@ impl Manager {
 
     async fn confirm(&self, id: String, outcome: Value) -> Result<()> {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || history::complete(&db, &id, outcome))
+        tasks::blocking(move || history::complete(&db, &id, outcome))
             .await
             .map_err(|_| UNKNOWN)?
     }
@@ -328,7 +328,7 @@ impl Manager {
         };
         let auth = self.auth.clone();
         let db = self.db.clone();
-        let (cmd, approval) = tokio::task::spawn_blocking(move || {
+        let (cmd, approval) = tasks::blocking(move || {
             approval.claim(&db, &cmd)?;
             Ok::<_, Code>((cmd, approval))
         })
@@ -389,7 +389,7 @@ async fn change(
     person(caller)?;
     // A page that leaves during a long installation must not lose its receipt.
     let approval = Approval::Browser(headers);
-    let done = tokio::spawn(apply(m, machine, plugin, action, approval, req))
+    let done = tasks::spawn(apply(m, machine, plugin, action, approval, req))
         .await
         .map_err(|_| UNKNOWN)??;
     Ok(match done {
@@ -410,7 +410,7 @@ async fn apply(
         return Err(UNKNOWN);
     }
     let auth = m.auth.clone();
-    let (approval, deadline) = tokio::task::spawn_blocking(move || {
+    let (approval, deadline) = tasks::blocking(move || {
         let deadline = approval.deadline(&auth)?;
         Ok::<_, Code>((approval, deadline))
     })

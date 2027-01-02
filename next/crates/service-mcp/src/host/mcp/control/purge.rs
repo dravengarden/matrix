@@ -122,9 +122,7 @@ async fn erase(
         order.plain = true;
         let (root, id) = (write.door.root.clone(), write.domain.clone());
         let (sessions, folders) = (sessions.to_vec(), folders.to_vec());
-        last =
-            tokio::task::spawn_blocking(move || root.purge_all(&sessions, &folders, &id, &order))
-                .await?;
+        last = tasks::blocking(move || root.purge_all(&sessions, &folders, &id, &order)).await?;
         if !passes(&last, tried) {
             break;
         }
@@ -173,7 +171,7 @@ async fn move_away(
         write.order(json!({})),
     );
     let named = session.to_owned();
-    tokio::task::spawn_blocking(move || root.trash_alone(&named, &id, &order)).await
+    tasks::blocking(move || root.trash_alone(&named, &id, &order)).await
 }
 
 async fn delete(write: Write) -> Value {

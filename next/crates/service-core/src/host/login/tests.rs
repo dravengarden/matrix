@@ -847,7 +847,7 @@ async fn limits_are_read_at_start_and_again_after_a_lost_answer() -> Result<()> 
 
     let quotas = start();
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    let timer = tokio::spawn(quotas.clone().run(stopped));
+    let timer = tasks::spawn(quotas.clone().run(stopped));
     let answer = asked().await;
     assert!(quotas.state("scope")?.unwrap().busy);
     // Two pages press while the question of the timer is open.
@@ -876,7 +876,7 @@ async fn limits_are_read_at_start_and_again_after_a_lost_answer() -> Result<()> 
         tx.execute("UPDATE settings_quota SET attempted=attempted-300000", [])?;
         Ok(())
     })?;
-    let press = tokio::spawn({
+    let press = tasks::spawn({
         let quotas = quotas.clone();
         async move { quotas.refresh("scope").await }
     });
@@ -998,7 +998,7 @@ fn a_failed_question_for_limits_does_not_block_recovery() {
     peer.cut_next();
     let (told, ended) = std::sync::mpsc::channel();
     let (failing, accounts) = (link.clone(), store.authority());
-    std::thread::spawn(move || {
+    tasks::thread(move || {
         let profile = Box::new(google_profile("antigravity", "google-subscription"));
         let result = failing.read_limits(conn, "read".into(), profile, |send| {
             accounts.unheld(&account, send).unwrap()

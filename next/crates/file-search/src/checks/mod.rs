@@ -247,12 +247,11 @@ pub(crate) fn handle(stream: &UnixStream, root: &Path, s: &str, action: &Action)
     let root = root.to_owned();
     let done = key.clone();
     let accepted = row.clone();
-    if std::thread::Builder::new()
-        .spawn(move || {
-            let result = runner::run(&root, &command, &epoch, &key, row);
-            finish(&key, result);
-        })
-        .is_err()
+    if tasks::named("check", move || {
+        let result = runner::run(&root, &command, &epoch, &key, row);
+        finish(&key, result);
+    })
+    .is_err()
     {
         finish(&done, Err(anyhow::anyhow!("start failed")))
     }

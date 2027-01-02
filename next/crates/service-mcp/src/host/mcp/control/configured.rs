@@ -97,7 +97,7 @@ async fn change(write: &Write) -> Result<Value, Value> {
         return Ok(write.settled(Some(error)));
     }
     // It may wait for the lock of another writer of the file.
-    let done = tokio::task::spawn_blocking(move || {
+    let done = tasks::blocking(move || {
         let sources = door.sources.clone();
         sources.change_service_file(&expected, &changes, || {
             let caller = &door.binding.launch.session_id;

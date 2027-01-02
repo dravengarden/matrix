@@ -52,6 +52,13 @@ impl Clock {
             sim: sim::current(),
         }
     }
+    /// Only for the ports beside this one. Product code never asks.
+    pub fn is_simulated(&self) -> bool {
+        #[cfg(feature = "simulated")]
+        return self.sim.is_some();
+        #[cfg(not(feature = "simulated"))]
+        false
+    }
     pub fn enter(&self) -> Entered {
         Entered {
             #[cfg(feature = "simulated")]

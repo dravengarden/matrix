@@ -64,7 +64,7 @@ fn local_release_reports_a_definite_person_only_refusal() {
     let tmp = tempfile::tempdir().unwrap();
     let socket = tmp.path().join("account.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    let peer = std::thread::spawn(move || {
+    let peer = tasks::thread(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let command: AccountCommand = serde_json::from_reader(&mut stream).unwrap();
         assert!(matches!(command, AccountCommand::ReleaseHold(_)));

@@ -441,7 +441,7 @@ async fn slow_prior_input_refuses_before_admission() -> Result<()> {
     };
     let mut pending = Vec::new();
     for n in 0..16 {
-        pending.push(tokio::spawn(send(json!({"tag":"prompt","session":"n-0","operation":format!("second-{n}"),"text":"private"}))));
+        pending.push(tasks::spawn(send(json!({"tag":"prompt","session":"n-0","operation":format!("second-{n}"),"text":"private"}))));
     }
     s.dispatch.notified().await;
     let lookup = |n| json!({"tag":"lookup","session":"n-0","operation":format!("second-{n}")});
@@ -471,7 +471,7 @@ async fn receipt_guard_survives_a_panicking_holder() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let service = s.clone();
     assert!(
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             let _guard = service.active.lock().unwrap();
             panic!("scripted registry failure")
         })

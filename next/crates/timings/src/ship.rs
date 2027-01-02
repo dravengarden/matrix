@@ -67,7 +67,7 @@ pub(crate) fn start(socket: PathBuf) -> Sender {
     let lost = Arc::new(AtomicU64::new(0));
     let held = Arc::new(AtomicUsize::new(0));
     let told = Arc::new(Told::default());
-    tokio::spawn(run(socket, queue, lost.clone(), held.clone(), told.clone()));
+    tasks::spawn(run(socket, queue, lost.clone(), held.clone(), told.clone()));
     Sender {
         rows,
         lost,

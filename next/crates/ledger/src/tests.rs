@@ -158,7 +158,7 @@ fn only_one_claim_and_only_matching_evidence() {
     let handles: Vec<_> = (0..6)
         .map(|_| {
             let db = db.clone();
-            std::thread::spawn(move || db.claim("s", "a", Some("i"), &reference("e")))
+            tasks::thread(move || db.claim("s", "a", Some("i"), &reference("e")))
         })
         .collect();
     let winners: Vec<_> = handles

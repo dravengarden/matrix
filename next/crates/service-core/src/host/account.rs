@@ -264,7 +264,7 @@ impl Route {
         who: String,
         cmd: Command,
     ) -> Result<AccountView, Code> {
-        tokio::task::spawn_blocking(move || self.apply_now(&machines, &who, cmd))
+        tasks::blocking(move || self.apply_now(&machines, &who, cmd))
             .await
             .map_err(|_| Code::SERVICE_UNAVAILABLE)?
     }
@@ -406,7 +406,7 @@ pub(super) fn routes(
         let operator = route.clone();
         let peers = machines.clone();
         let mut stop = operator.guard.stop.clone();
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             loop {
                 tokio::select! {
                     _ = stop.changed() => return,
@@ -472,7 +472,7 @@ pub(super) fn routes(
             }
             let scoped = target.is_some();
             // The route lookup and the delivery receipts read durable state too.
-            tokio::task::spawn_blocking(move || {
+            tasks::blocking(move || {
                 let (route, recorded) = login_route(route, &machines, &cmd, &headers)?;
                 // List and event snapshots never ask a Machine for an observation.
                 let mut view = if headers.contains_key("x-matrix-login-snapshot") {

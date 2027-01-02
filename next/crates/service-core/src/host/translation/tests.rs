@@ -106,7 +106,7 @@ async fn lab_with(
             }
         })
         .layer(DefaultBodyLimit::disable());
-    tokio::spawn(async move { axum::serve(listener, app).await });
+    tasks::spawn(async move { axum::serve(listener, app).await });
     Ok(Lab {
         _root: root,
         reading,
@@ -846,7 +846,7 @@ async fn an_erase_is_repeated_until_it_is_done_also_after_a_restart() -> Result<
     lab.turn("a", false)?;
     tokio::time::pause();
     let (stop, stopped) = watch::channel(false);
-    let first = tokio::spawn(lab.reading.clone().erase_all(stopped));
+    let first = tasks::spawn(lab.reading.clone().erase_all(stopped));
     clock::sleep(Duration::from_secs(120)).await;
     assert!(asked().is_empty(), "no session is deleted");
 
@@ -873,13 +873,13 @@ async fn an_erase_is_repeated_until_it_is_done_also_after_a_restart() -> Result<
     moved.settings.socket = "/nonexistent/socket".into();
     let (_other, stopped) = watch::channel(false);
     moved.client = Client::open(&moved.settings, stopped.clone())?;
-    let other = tokio::spawn(moved.erase_all(stopped));
+    let other = tasks::spawn(moved.erase_all(stopped));
     clock::sleep(Duration::from_secs(200)).await;
     assert!(asked().is_empty() && open_erases(&lab.reading)? == 2);
     other.abort();
 
     let (_stop, stopped) = watch::channel(false);
-    tokio::spawn(lab.reading.clone().erase_all(stopped));
+    tasks::spawn(lab.reading.clone().erase_all(stopped));
     clock::sleep(Duration::from_secs(5)).await;
     assert_eq!(open_erases(&lab.reading)?, 0);
     assert_eq!(asked(), [wanted(0), wanted(1)], "at once, and each once");
@@ -951,7 +951,7 @@ async fn a_deleted_pin_is_erased_there_and_nothing_beside_it() -> Result<()> {
     };
     tokio::time::pause();
     let (_stop, stopped) = watch::channel(false);
-    tokio::spawn(lab.reading.clone().erase_all(stopped));
+    tasks::spawn(lab.reading.clone().erase_all(stopped));
     clock::sleep(Duration::from_secs(5)).await;
     assert_eq!(asked(), wanted[..2].iter().cloned().collect());
     // The rest goes with the session, the other session stays.
@@ -1031,7 +1031,7 @@ async fn an_erase_ends_the_open_reader_and_nothing_comes_back() -> Result<()> {
     let reader = lab.listen("a").await;
     delete(&lab.reading, "n-secret")?;
     let (_stop, stopped) = watch::channel(false);
-    tokio::spawn(lab.reading.clone().erase_all(stopped));
+    tasks::spawn(lab.reading.clone().erase_all(stopped));
     assert_eq!(text(reader).await, READY);
     // What the page does next: it asks for the stream, then sends the text again.
     assert_eq!(lab.listen("a").await.status(), 404);
@@ -1096,7 +1096,7 @@ fn off() -> ReaderWrite {
 fn busy(reading: &Reading) -> std::sync::mpsc::Sender<()> {
     let (db, (free, held)) = (reading.db.clone(), std::sync::mpsc::channel());
     let (began, begins) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    tasks::thread(move || {
         db.write_with(|_| {
             began.send(())?;
             // Ends also without the test, which would hang otherwise.
@@ -1117,10 +1117,10 @@ async fn a_change_that_waits_for_the_ledger_holds_nobody_else_up() -> Result<()>
     let free = busy(&lab.reading);
     let reading = lab.reading.clone();
     let begun = clock::Instant::now();
-    let change = tokio::task::spawn_blocking(move || reading.edit("a", off(), true));
+    let change = tasks::blocking(move || reading.edit("a", off(), true));
     // And one who asks the ledger for the first time.
     let reading = lab.reading.clone();
-    let first = tokio::spawn(async move { reading.admit("c").await });
+    let first = tasks::spawn(async move { reading.admit("c").await });
     clock::sleep(Duration::from_millis(100)).await;
     let path = format!("/{ID}/focus");
     let focus = json!({"reader": "r-1", "seq": 2, "visible": [0], "nearby": []});

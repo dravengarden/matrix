@@ -86,7 +86,7 @@ async fn put(
     body: Bytes,
 ) -> Result<Json<UploadReceipt>, shelved::Refused> {
     let bytes = body.len() as u64;
-    tokio::task::spawn_blocking(move || {
+    tasks::blocking(move || {
         let _slot = slot;
         let scope = service.transfer_header(identity.as_ref().map(|x| &x.0), &headers)?;
         let media = headers
@@ -150,7 +150,7 @@ async fn fetch(
         && headers
             .get(header::IF_NONE_MATCH)
             .is_some_and(|v| v.as_bytes() == format!("\"{id}\"").as_bytes());
-    let (media, data) = tokio::task::spawn_blocking(move || {
+    let (media, data) = tasks::blocking(move || {
         let _slot = slot;
         let scope = service.transfer_header(identity.as_ref().map(|x| &x.0), &headers)?;
         service

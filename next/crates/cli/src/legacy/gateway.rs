@@ -111,7 +111,7 @@ mod tests {
         std::fs::set_permissions(&context_file, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(context(&context_file).is_none());
         std::fs::set_permissions(&context_file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let server = tokio::spawn(async move {
+        let server = tasks::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut line = String::new();
             BufReader::new(stream).read_line(&mut line).await.unwrap();

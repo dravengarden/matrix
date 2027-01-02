@@ -147,7 +147,7 @@ pub(super) fn mount(
     }
     let listener = UnixListener::bind(&socket)?;
     fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
-    tokio::spawn(async move {
+    tasks::spawn(async move {
         loop {
             tokio::select! {
                 _=stop.changed()=>return,
