@@ -8,12 +8,19 @@ The result is a candidate. The operator checks it with kit/check_places.py and
                    --machines A B [--name N] [--accept-title-request]
     share.py update PROVIDER CONFIG CONTENT TARGET --scope S
     share.py close CONFIG CANDIDATE --scope S
+    share.py remove CONFIG CANDIDATE --scope S
     share.py back CONFIG BEFORE CANDIDATE --scope S
 
 `update` moves the account to a newer signed version and keeps its key and its
-sessions. `close` is the way back once a session exists: no start and no prompt, while
-every session stays readable and the key can still be removed. `back` restores
-the settings from before and refuses when anything else changed since.
+sessions. `close` stops the account once a session exists: no start and no prompt, while
+every session stays readable and the key can still be removed. The account stays
+in the settings, and a service that does not know its provider refuses them.
+`remove` takes it out and keeps its sessions readable. `back` restores the
+settings from before and refuses when anything else changed since.
+
+Sign out in Settings before `remove` or `back`. Without the account no service
+can remove the key any more, so the release kit refuses the candidate until the
+key is gone from the vault and from every Machine that had it.
 """
 import argparse
 import base64
@@ -201,18 +208,27 @@ def close(cfg, scope):
     return result
 
 
+def remove(cfg, scope):
+    """Pure. Takes the account out. The kind of its pack stays, so that its
+    sessions are still known as sessions of this provider."""
+    result = copy.deepcopy(cfg)
+    found = rows(result, scope)
+    need(len(found) == 2 and scope in found, "no such shared account")
+    result["plugins"].remove(pack_of(result, found[scope]))
+    for label in found:
+        del result["accounts"][label]
+        result.get("display_names", {}).get("accounts", {}).pop(label, None)
+    if found[scope]["provider"] == "matrix-pi-openai":
+        result.pop("pi_openai", None)
+    return result
+
+
 def back(actual, before, scope):
     """Pure. Only for an account that never had a session."""
-    found = rows(actual, scope)
-    need(len(found) == 2 and scope in found and not found.keys() & before.get("accounts", {}).keys(),
-         "no such shared account")
-    digest = pack_of(actual, found[scope])["digest"]
-    rest = copy.deepcopy(actual)
-    for label in found:
-        del rest["accounts"][label]
-        rest.get("display_names", {}).get("accounts", {}).pop(label, None)
-    rest["plugins"] = [p for p in rest["plugins"] if p["digest"] != digest]
-    del rest["provider_kinds"][digest]
+    rest = remove(actual, scope)
+    gone = rows(actual, scope)
+    need(not gone.keys() & before.get("accounts", {}).keys(), "no such shared account")
+    del rest["provider_kinds"][pack_of(actual, gone[scope])["digest"]]
     for key in ("accounts", "shared_provider_machines", "pi_openai"):
         if key in before:
             rest[key] = rest[key] if key == "accounts" else before[key]
@@ -241,7 +257,7 @@ def main():
     newer.add_argument("provider", choices=sorted(KINDS))
     for name in ("config", "content", "target"):
         newer.add_argument(name, type=Path)
-    for action, names in (("close", ("config", "candidate")), ("back", ("config", "before", "candidate"))):
+    for action, names in (("close", ("config", "candidate")), ("remove", ("config", "candidate")), ("back", ("config", "before", "candidate"))):
         sub = command.add_parser(action)
         for name in names:
             sub.add_argument(name, type=Path)
@@ -258,8 +274,8 @@ def main():
     elif args.action == "update":
         facts = prepare(args.provider, args.content, args.target)
         result, candidate = update(cfg, args.provider, args.scope, args.target, facts), args.target / "candidate.json"
-    elif args.action == "close":
-        result, candidate = close(cfg, args.scope), args.candidate
+    elif args.action in ("close", "remove"):
+        result, candidate = (close if args.action == "close" else remove)(cfg, args.scope), args.candidate
     else:
         result, candidate = back(cfg, json.loads(args.before.read_bytes()), args.scope), args.candidate
     with candidate.open("x") as out:
