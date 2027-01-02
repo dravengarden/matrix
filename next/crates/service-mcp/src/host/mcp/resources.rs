@@ -3,7 +3,8 @@ use super::{Ask, reads};
 #[cfg(test)]
 use serde_json::{Value, json};
 pub(super) use service_core::host::mcp::resources::*;
-#[tokio::test]
+#[cfg(test)]
+#[tasks::test]
 async fn automation_mutations_enforce_placement_replay_and_no_approval() -> anyhow::Result<()> {
     use super::{dispatch, sessions::tests::fixture_of};
     let (_dir, mut d) = fixture_of("mine")?;
@@ -101,7 +102,7 @@ pub(super) mod layout {
     mod tests {
         use super::super::super::dispatch;
         use super::*;
-        #[tokio::test]
+        #[tasks::test]
         async fn layout_mcp_is_opt_in_scoped_and_replayable() -> anyhow::Result<()> {
             let (_dir, mut d) = super::super::super::sessions::tests::fixture_of("mine")?;
             let edit = |op: &str, rev: u64, changes: Value| Ask {

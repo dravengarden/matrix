@@ -240,6 +240,7 @@ async fn the_cache_of_a_session_is_read_and_its_renewal_chosen() -> Result<()> {
     assert_eq!(seen["totals"]["cached_read_tokens"], 80, "{seen}");
     assert_eq!(seen["totals"]["cached_input_share"], 0.8, "{seen}");
     assert_eq!(seen["recent_turns"][0]["inclusive_input_tokens"], 100);
+    assert_eq!(seen["by_model"][0]["totals"]["total_turns"], 1, "{seen}");
     for key in ["capabilities", "strategy", "coverage", "idle_ms"] {
         ensure!(!seen[key].is_null(), "{key} {seen}");
     }
@@ -249,6 +250,25 @@ async fn the_cache_of_a_session_is_read_and_its_renewal_chosen() -> Result<()> {
     let seen = r.seen("accounts.cache_metrics", of).await?;
     assert_eq!(seen["totals"]["cached_read_tokens"], 80, "{seen}");
     assert_eq!(seen["by_model"], json!([]));
+    let now = seen["to_ms"].as_u64().context("no time")?;
+    let exact = json!({"from_ms":now - 3_600_000,"to_ms":now + 60_000});
+    let of = json!({"account":account,"query":exact});
+    let seen = r.seen("accounts.cache_metrics", of.clone()).await?;
+    assert_eq!(seen["totals"]["cached_read_tokens"], 80, "{seen}");
+    let seen = r.seen("usage.activity", of).await?;
+    assert_eq!(seen["totals"]["input"], 100, "{seen}");
+    assert_eq!(seen["timeline"].as_array().map(Vec::len), Some(1), "{seen}");
+    // The log of the old Matrix had the turns that failed.
+    r.ledger("UPDATE transcript_events SET frame=replace(frame,'\"EndTurn\"','\"error: context window is full\"')")?;
+    let seen = r.seen("diagnostics.logs", json!({})).await?;
+    let row = &seen["items"][0];
+    assert_eq!(row["classification"], "provider_context_limit", "{seen}");
+    assert_eq!(row["session_ref"], TARGET);
+    let one = r.seen("diagnostics.log", json!({"id":row["id"]})).await?;
+    assert_eq!(one["summary"], "context window is full", "{one}");
+    let filtered = json!({"query":{"kind":"cache_anomaly","window":"24h"}});
+    let seen = r.seen("diagnostics.logs", filtered).await?;
+    assert_eq!(seen["items"], json!([]), "{seen}");
     let b = json!({"session_id":TARGET});
     let usual = r.seen("sessions.context_rollover", b.clone()).await?;
     ensure!(usual["policy"]["session_override"].is_null(), "{usual}");

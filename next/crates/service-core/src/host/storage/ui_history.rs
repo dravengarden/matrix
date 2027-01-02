@@ -10,7 +10,7 @@ use anyhow::Result;
 use axum::{
     Extension, Json, Router,
     extract::State,
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     routing::get,
 };
 use rusqlite::{Connection, OpenFlags};
@@ -19,6 +19,11 @@ use std::path::PathBuf;
 
 const PATH: &str = "/v1/settings/ui-history";
 const WEEK: u64 = 7 * 86_400_000;
+/// The page shows the newest of one week. The digest of an agent compares
+/// days, so more are kept, as long as the old Matrix kept them.
+const KEPT: u64 = 45 * 86_400_000;
+const PAGE: usize = 1024;
+const ROWS: usize = 8192;
 
 #[derive(Clone)]
 struct Cache {
@@ -101,13 +106,14 @@ impl Cache {
         // Keep one extra row to distinguish a full window from a truncated one.
         tx.execute(
             "DELETE FROM ui WHERE at<? OR rowid IN
-            (SELECT rowid FROM ui ORDER BY at DESC,rowid DESC LIMIT -1 OFFSET 1025)",
-            [at.saturating_sub(WEEK)],
+            (SELECT rowid FROM ui ORDER BY at DESC,rowid DESC LIMIT -1 OFFSET ?)",
+            (at.saturating_sub(KEPT), ROWS + 1),
         )?;
         tx.commit()?;
         Ok(())
     }
-    fn history(&self) -> Result<UiHistory> {
+    fn history(&self, all: bool) -> Result<UiHistory> {
+        let (time, most) = if all { (KEPT, ROWS) } else { (WEEK, PAGE) };
         let mut history = UiHistory {
             items: vec![],
             truncated: false,
@@ -117,11 +123,11 @@ impl Cache {
         }
         let db = self.open()?;
         let mut stmt = db.prepare(
-            "SELECT body FROM ui WHERE scope=? AND at>=? ORDER BY at DESC,rowid DESC LIMIT 1025",
+            "SELECT body FROM ui WHERE scope=? AND at>=? ORDER BY at DESC,rowid DESC LIMIT ?",
         )?;
-        let mut rows = stmt.query((&self.scope[..], now().saturating_sub(WEEK)))?;
+        let mut rows = stmt.query((&self.scope[..], now().saturating_sub(time), most + 1))?;
         while let Some(row) = rows.next()? {
-            if history.items.len() == 1024 {
+            if history.items.len() == most {
                 history.truncated = true;
                 break;
             }
@@ -136,9 +142,11 @@ impl Cache {
 async fn read(
     State(cache): State<Cache>,
     Extension(who): Extension<Caller>,
+    headers: HeaderMap,
 ) -> Result<impl axum::response::IntoResponse, StatusCode> {
     cache.authorize(who)?;
-    let result = tasks::blocking(move || cache.history())
+    let all = headers.get("matrix-history").is_some_and(|v| v == "all");
+    let result = tasks::blocking(move || cache.history(all))
         .await
         .ok()
         .and_then(Result::ok)
@@ -185,7 +193,7 @@ mod tests {
     use serde_json::json;
     use tower::ServiceExt;
 
-    #[tokio::test]
+    #[tasks::test]
     async fn diagnostics_survive_a_restart_only_for_the_same_owner_and_service() -> Result<()> {
         let root = tempfile::tempdir()?;
         std::fs::write(root.path().join("ledger.sqlite"), [])?;
@@ -228,7 +236,7 @@ mod tests {
         ] {
             assert!(
                 Cache::new(root.path(), service, issuer, person)
-                    .history()?
+                    .history(false)?
                     .items
                     .is_empty()
             );
@@ -259,11 +267,14 @@ mod tests {
                 items,
             })?;
         }
-        let newest = cache().history()?;
+        let newest = cache().history(false)?;
         assert_eq!(newest.items.len(), 1024);
         assert!(newest.truncated);
         assert_eq!(newest.items[0].item.index, 63);
         assert!(newest.items.iter().all(|r| r.build == "v2"));
+        // The page has its week, and the digest what was kept before it.
+        let all = cache().history(true)?;
+        assert_eq!((all.items.len(), all.truncated), (1025, false));
         Ok(())
     }
 }

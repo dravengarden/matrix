@@ -133,12 +133,12 @@ pub(super) const READS: &[(Operation, Read)] = &[
     ),
     looks!(
         "usage.activity",
-        "{account:string}; what the sessions of the account used, as in usage.read(account,{section:'activity'})",
+        "{account:string,query?:{window?:string,model?:string,agent?:string,from_ms?:number,to_ms?:number}}; what the turns of the account used since its present sign-in. window 1h..30d, default 24h, or an exact range of at most 30 days; by hour up to a day, else by day. agent is a comma-separated filter and accepts the Agent of the account. The model of a turn is not recorded for an account, so a model filter is refused. latest has the last report and the fixed windows, as usage.read(account,{section:'activity'})",
         activity
     ),
     looks!(
         "usage.logs",
-        "{}; the last and the next read of the limits of each account, and whether it failed",
+        "{}; the last and the next read of the limits of each account, and whether it failed. Earlier reads and the resets of an account are not kept as a log",
         logs
     ),
     looks!(
@@ -585,10 +585,44 @@ async fn service(door: &Door, input: &Value) -> Result<Value, Error> {
 }
 
 async fn activity(door: &Door, input: &Value) -> Result<Value, Error> {
-    only_keys(input, &["account"])?;
-    let ask = json!({"account":text(input, "account")?,"section":"activity",
-        "path":"","limit":200});
-    through(door, &usage::FAMILY, "usage.read", ask).await
+    only_keys(input, &["account", "query"])?;
+    let account = text(input, "account")?;
+    let nothing = json!({});
+    let q = match &input["query"] {
+        Value::Null => &nothing,
+        q => q,
+    };
+    only_keys(q, &["window", "model", "agent", "from_ms", "to_ms"])?;
+    let known = door.sources.accounts.get(account).ok_or("not_found")?;
+    let agents = page::filter(q, "agent", &[known.provider.as_str()])?;
+    if page::filter(q, "model", &[])?.is_some() {
+        return Err(argument(
+            "the model of a turn is not recorded for an account; sessions.cache_metrics has by_model for one session",
+        ));
+    }
+    let time = page::span(q, "24h", 60, 30 * 1440)?;
+    let ask = json!({"account":account,"section":"activity","path":"","limit":200});
+    let latest = through(door, &usage::FAMILY, "usage.read", ask).await?;
+    let mut all = used(door, account, &time).await?;
+    all["account"] = json!(account);
+    all["window"] = time.window;
+    all["filters"] = json!({"agents":agents.unwrap_or_default(),"models":[]});
+    all["latest"] = latest["page"]["data"].clone();
+    Ok(all)
+}
+
+/// What the turns of an account used within a time.
+pub(super) async fn used(door: &Door, account: &str, time: &page::Span) -> Result<Value, Error> {
+    let asked = Ask {
+        path: "/v1/settings/usage-range".into(),
+        body: None,
+        reads: "",
+        headers: vec![
+            (service_core::http::READS, account.to_owned()),
+            ("matrix-range", format!("{}-{}", time.from, time.to)),
+        ],
+    };
+    page::with(door, asked).await
 }
 
 async fn logs(door: &Door, input: &Value) -> Result<Value, Error> {

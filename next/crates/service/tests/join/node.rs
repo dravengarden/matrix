@@ -25,7 +25,7 @@ pub(super) fn allow(config: &Path) -> Result<()> {
 pub(super) struct Node {
     pub(super) addr: SocketAddr,
     pub(super) main: SocketAddr,
-    _child: tokio::process::Child,
+    child: Program,
 }
 
 impl Node {
@@ -56,6 +56,15 @@ impl Node {
             c["ledger"] = json!(root.join("ledger"));
             c["signin"]["state_dir"] = json!(root.join("auth"));
         })?;
+        if stand::simulated() {
+            // `net` leads what it asks the main to the test.
+            let task = stand::Task::start(&own, Path::new(BIN)).await?;
+            return Ok(Self {
+                addr: (Ipv4Addr::LOCALHOST, 0).into(),
+                main,
+                child: Program::Task(task),
+            });
+        }
         let mut child = tokio::process::Command::new(BIN)
             .arg("--config")
             .arg(&own)
@@ -67,12 +76,20 @@ impl Node {
         Ok(Self {
             addr: addr.parse()?,
             main,
-            _child: child,
+            child: Program::Process(child),
         })
     }
 
+    pub(super) fn address(&self) -> stand::Address {
+        self.child.address(self.addr)
+    }
+
+    pub(super) async fn kill(mut self) -> Result<()> {
+        self.child.kill().await
+    }
+
     pub(super) async fn health(&self) -> Result<Value> {
-        let mut stream = tokio::net::TcpStream::connect(self.addr).await?;
+        let mut stream = self.address().connect().await?;
         let ask = format!("GET /healthz HTTP/1.1\r\nHost: {NAME}\r\nConnection: close\r\n\r\n");
         stream.write_all(ask.as_bytes()).await?;
         let mut text = String::new();

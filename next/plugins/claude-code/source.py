@@ -4,8 +4,9 @@ The shared package enables the CLI retry watchdog. Its
 background work ends with a turn that nobody asked for. Its
 usage collector asks the provider beside the official program. The service
 cannot switch these off, because each launch must equal the signed package.
-So this service needs a package of its own. Everything else, including the
-pinned official programs, stays as in the shared package.
+An account that moves from the first Matrix needs this package of its own.
+An account with its own sign-in runs the shared package unchanged.
+Everything else, including the pinned official programs, stays the same.
 """
 import json
 from pathlib import Path
@@ -47,9 +48,6 @@ def write(target):
     (target / "host.json").write_text(json.dumps(quiet(host), indent=2, ensure_ascii=False) + "\n")
     for name in ("plugin.json", "provider.json"):
         data = json.loads((shared / name).read_text())
-        old = [int(part) for part in data["version"].split(".")]
-        if [int(part) for part in version.split(".")] <= old:
-            raise SystemExit("this package needs a version of its own")
         data["version"] = version
         if name == "provider.json":
             strict(data)

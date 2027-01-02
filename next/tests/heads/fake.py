@@ -19,9 +19,16 @@ if "--version" in sys.argv[1:]:
     print("fixture")
     sys.exit(0)
 assert __debug__ and os.getuid() == 1000 and Path("/run/real-program-guest").is_file()
-assert Path(sys.argv[0]).name in ("codex-acp", "agy-launch"), "unexpected call of the official program"
+PROGRAM = Path(sys.argv[0]).name
+assert PROGRAM in ("codex-acp", "agy-launch", "claude-agent-acp", "claude"), "unexpected call of the official program"
 root = Path("/run/user/1000/story")
-MODE = "agent-full-access" if Path(sys.argv[0]).name == "codex-acp" else "full-access"
+MODE = {"codex-acp": "agent-full-access", "agy-launch": "full-access"}.get(PROGRAM, "bypassPermissions")
+OPTIONS = []
+if PROGRAM == "claude-agent-acp":
+    row = lambda *values: [dict(value=v, name=v) for v in values]
+    OPTIONS = [dict(id="model", name="Model", category="model", type="select", currentValue="opus", options=row("opus", "sonnet")),
+               dict(id="effort", name="Effort", category="thought_level", type="select", currentValue="default",
+                    options=row("default", "high", "max"))]
 frames = queue.Queue()
 stopped = threading.Event()
 
@@ -164,6 +171,35 @@ def listen():
     frames.put(None)
 
 
+def choose(params):
+    with (root / "options").open("a") as log:
+        print(json.dumps(params), file=log, flush=True)
+    for option in OPTIONS:
+        if option["id"] == params.get("configId"):
+            option["currentValue"] = params["value"]
+
+
+def sign():
+    """The official sign-in and sign-out of Claude, without any network."""
+    home = Path(os.environ["HOME"])
+    if sys.argv[1:] == ["auth", "logout"]:
+        (home / ".claude/.credentials.json").unlink(missing_ok=True)
+        return
+    assert sys.argv[1:3] == ["auth", "login"], "unexpected call of the official program"
+    # What 2.1.354 printed in a place without a network. The code goes in as
+    # one line, with the "#" in its middle. The question has no line end.
+    print("Opening browser to sign in\u2026\nIf the browser didn't open, visit:\n"
+          "https://claude.ai/oauth/authorize?fixture-of-one-piece\nPaste code here if prompted > ", end="", flush=True)
+    line = sys.stdin.readline()
+    assert line == "synthetic-code#synthetic-state\n", "another code"
+    (home / ".claude").mkdir(exist_ok=True)
+    (home / ".claude/.credentials.json").write_text("{}")
+    (home / ".claude/.credentials.json").chmod(0o600)
+    (home / ".claude.json").write_text(json.dumps(dict(oauthAccount=dict(
+        accountUuid="44444444-4444-4444-8444-444444444444", organizationUuid="55555555-5555-4555-8555-555555555555"))))
+    print("Login successful.", flush=True)
+
+
 def main():
     global far
     session = "guest-thread"
@@ -173,12 +209,15 @@ def main():
         if method == "initialize":
             send(id=ident, result=dict(protocolVersion=1, agentCapabilities=dict(loadSession=True), authMethods=[]))
         elif method in ("session/new", "session/load", "session/resume"):
-            send(id=ident, result=dict(sessionId=session, configOptions=[], modes=dict(
+            send(id=ident, result=dict(sessionId=session, configOptions=OPTIONS, modes=dict(
                 currentModeId=MODE, availableModes=[dict(id=MODE, name="Full access")])))
         elif method == "session/prompt":
             text, = [part["text"] for part in params["prompt"] if part["type"] == "text"]
             note(text)
             stopped.clear()
+            if text.startswith("empty "):
+                send(id=ident, error=dict(code=-32603, message="API Error: stream ended without receiving any events"))
+                continue
             try:
                 answer = work(text)
             except Exception as error:  # noqa: BLE001
@@ -191,10 +230,11 @@ def main():
             # Only a command that ended by itself says so.
             send(id=ident, result=dict(stopReason="end_turn" if "cancelled" not in answer else "cancelled"))
         elif method in ("session/set_mode", "session/set_config_option", "session/set_model"):
-            send(id=ident, result=dict(configOptions=[]))
+            choose(params)
+            send(id=ident, result=dict(configOptions=OPTIONS))
         elif ident is not None and method:
             print("unsupported", method, file=sys.stderr, flush=True)
             send(id=ident, error=dict(code=-32601, message="unsupported fixture request"))
 
 
-main()
+sign() if PROGRAM == "claude" else main()

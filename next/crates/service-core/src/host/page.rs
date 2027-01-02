@@ -541,7 +541,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn direct_asset_reads_require_the_release_digest() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
@@ -595,7 +595,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_program_file_goes_out_as_it_was_packed() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
@@ -650,7 +650,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_page_the_browser_holds_costs_no_bytes() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
@@ -699,7 +699,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn every_html_answer_carries_the_policy_of_its_own_scripts() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();

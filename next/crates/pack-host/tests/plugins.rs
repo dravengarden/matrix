@@ -52,7 +52,7 @@ async fn install(c: &Catalog, dir: Directory, expected: Option<&str>) -> Result<
     Ok(digest)
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn admission_checks_content_contract_and_grants() -> Result<()> {
     let catalog = Catalog::default();
     let dir = tempfile::tempdir()?;
@@ -103,7 +103,7 @@ async fn admission_checks_content_contract_and_grants() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn changes_are_local_and_only_between_turns() -> Result<()> {
     let catalog = Catalog::default();
     let dir = tempfile::tempdir()?;
@@ -220,7 +220,7 @@ async fn native_items_remain_visible_without_a_pack() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn external_program_uses_only_its_directory() -> Result<()> {
     let catalog = Catalog::default();
     let dir = tempfile::tempdir()?;
@@ -308,7 +308,7 @@ mod ordering {
         }
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn callback_distinguishes_unseen_refused_and_failed() -> Result<()> {
         let (c, _) = installed().await?;
         let rows = Arc::new(Mutex::new(Session::default()));
@@ -338,7 +338,7 @@ mod ordering {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn refusal_survives_caller_disconnect() -> Result<()> {
         let (c, _) = installed().await?;
         let rows = Arc::new(Mutex::new(Session::default()));
@@ -349,7 +349,7 @@ mod ordering {
         rx.await?;
         caller.abort();
         assert!(caller.await.unwrap_err().is_cancelled());
-        tokio::time::timeout(Duration::from_secs(2), async {
+        clock::timeout(Duration::from_secs(2), async {
             while rows.lock().unwrap().failures.is_empty() {
                 tokio::task::yield_now().await;
             }
@@ -362,7 +362,7 @@ mod ordering {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn three_concurrent_sessions_commit() -> Result<()> {
         let (c, _) = installed().await?;
         let rows = Arc::new(Mutex::new(Session::default()));
@@ -386,7 +386,7 @@ mod ordering {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn throw_does_not_stop_next_session() -> Result<()> {
         let (c, _) = installed().await?;
         let rows = Arc::new(Mutex::new(Session::default()));
@@ -427,7 +427,7 @@ mod ordering {
         let task =
             tokio::spawn(async move { first.run("p", "demo", "a", Priority::Foreground, a).await });
         rx.await?;
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        clock::sleep(Duration::from_millis(40)).await;
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         c.run(
@@ -439,9 +439,9 @@ mod ordering {
         )
         .await?;
         assert!(rows.lock().unwrap().failures.is_empty());
-        tokio::time::timeout(Duration::from_secs(3), async {
+        clock::timeout(Duration::from_secs(3), async {
             while rows.lock().unwrap().failures.is_empty() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                clock::sleep(Duration::from_millis(5)).await;
             }
         })
         .await?;
@@ -592,7 +592,7 @@ mod ordering {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn only_fresh_commits_publish_and_replay_skips_evaluation() -> Result<()> {
         let (catalog, _) = installed().await?;
         let rows = Arc::new(Mutex::new(Rows::default()));
@@ -665,7 +665,7 @@ mod ordering {
         for stage in ["commit", "publication"] {
             assert!(catalog.remove("p", &digest).is_err(), "{stage}");
             assert!(
-                tokio::time::timeout(Duration::from_millis(40), &mut second)
+                clock::timeout(Duration::from_millis(40), &mut second)
                     .await
                     .is_err(),
                 "{stage}"
@@ -694,7 +694,7 @@ fn requires_release_javascript() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn no_native_target_grant() -> Result<()> {
     let dir = tempfile::tempdir()?;
     fs::write(dir.path().join("manifest.json"),json!({"id":"p","version":"1","actors":["demo"],"contract_version":"1","requested_rights":[],"settings_schema":"{}"}).to_string())?;

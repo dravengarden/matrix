@@ -1,10 +1,12 @@
 //! diagnostics.*: what the page shows about its own faults, the state of the
 //! sessions and the release. Only codes, times and counts, never a text that a
-//! person or an agent wrote. Nothing here has a store of its own.
+//! person or an agent wrote, except the reason of a failed turn. Nothing here
+//! has a store of its own.
 use super::{
-    Door, Operation,
+    Door, Operation, accounts,
     errors::{Error, argument, only_keys, text},
     page::{self, Read, filter, limit, query, span},
+    troubles::troubles,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -15,22 +17,32 @@ pub(super) const READS: &[(Operation, Read)] = &[
     (
         page::read(
             "diagnostics.logs",
-            "{query?:{kind?:string,severity?:string,state?:string,agent?:string,window?:string,from_ms?:number,to_ms?:number,session?:string,cursor?:string,limit?:number}}; sessions that need attention now, by their last change; pass next_cursor to continue",
+            "{query?:{kind?:string,severity?:string,state?:string,agent?:string,window?:string,from_ms?:number,to_ms?:number,session?:string,cursor?:string,limit?:number}}; newest first: turns that failed, workers that stopped within a turn and sessions that need attention now (session_error), and turns that lost a warm prompt cache (cache_anomaly). window 1h..365d, default 7d, or an exact range. The newest 200 turns of each of the 500 last changed sessions are looked at; truncated says that there are more. No requests of providers and no automatic account actions are logged here, so provider_error and automation find nothing. The model of a row is null. pass next_cursor to continue",
         ),
         |door, input| Box::pin(async move { logs(&door, &input).await }),
     ),
     (
-        page::read("diagnostics.log", "{id:string}"),
+        page::read(
+            "diagnostics.log",
+            "{id:string}; an id of diagnostics.logs; with the turn to read in sessions.history",
+        ),
         |door, input| Box::pin(async move { log(&door, &input).await }),
     ),
-    (page::read("diagnostics.incidents", "{}"), |door, input| {
-        Box::pin(async move {
-            only_keys(&input, &[])?;
-            let mut rows = issues(&door).await?;
-            rows.truncate(200);
-            Ok(json!(rows))
-        })
-    }),
+    (
+        page::read(
+            "diagnostics.incidents",
+            "{}; the newest 200 session errors of the last 30 days, as in diagnostics.logs",
+        ),
+        |door, input| {
+            Box::pin(async move {
+                only_keys(&input, &[])?;
+                let (mut rows, _) = past(&door, &last(30 * DAY)).await?;
+                rows.retain(|row| row["kind"] == "session_error");
+                rows.truncate(200);
+                Ok(json!(rows))
+            })
+        },
+    ),
     (
         page::read(
             "diagnostics.metrics",
@@ -48,21 +60,21 @@ pub(super) const READS: &[(Operation, Read)] = &[
     (
         page::read(
             "diagnostics.observability_overview",
-            "{query?:{window?:string,from_ms?:number,to_ms?:number,surface?:string,build?:string,refresh?:boolean}}; operator-only aggregates of the faults that the page reported and of sessions that need attention. window 5m..30d, default 24h, or an exact range. At most 7 days and the newest 1024 faults are kept. There are no timing samples here: slo_rows is empty and coverage_status incomplete",
+            "{query?:{window?:string,from_ms?:number,to_ms?:number,surface?:string,build?:string,refresh?:boolean}}; operator-only aggregates of the faults that the page reported and of session errors. window 5m..30d, default 24h, or an exact range. At most 45 days and the newest 8192 faults are kept. There are no timing samples here: slo_rows is empty and coverage_status incomplete",
         ),
         |door, input| Box::pin(async move { overview(&door, &input).await }),
     ),
     (
         page::read(
             "diagnostics.ui_anomalies",
-            "{query?:{window?:string,from_ms?:number,to_ms?:number,domain?:string,code?:string,code_prefix?:string,level?:string,surface?:string,build?:string,trace_id?:string,cursor?:string,limit?:number}}; operator-only own UI evidence. CSV <=16: domain=transcript,richtext,draft,queue,delivery,network; level=warning,error,critical; surface=desktop,mobile,tablet,other; code OR code_prefix; limit 1..50. Repeat filters with next_cursor. At most 7 days and the newest 1024 faults are kept",
+            "{query?:{window?:string,from_ms?:number,to_ms?:number,domain?:string,code?:string,code_prefix?:string,level?:string,surface?:string,build?:string,trace_id?:string,cursor?:string,limit?:number}}; operator-only own UI evidence. CSV <=16: domain=transcript,richtext,draft,queue,delivery,network; level=warning,error,critical; surface=desktop,mobile,tablet,other; code OR code_prefix; limit 1..50. Repeat filters with next_cursor. At most 45 days and the newest 8192 faults are kept",
         ),
         |door, input| Box::pin(async move { anomalies(&door, &input).await }),
     ),
     (
         page::read(
             "diagnostics.signal_digest",
-            "{query?:{day?:integer,offset?:integer,limit?:integer}}; operator-only daily counts of the faults that the page reported. day is UTC epoch day, default latest completed day; only the last 6 finished days and the newest 1024 faults are kept, no_digest when newer ones pushed the day out; no baseline and no triage. Missing coverage is not health. limit 1..50, repeat day with next_offset",
+            "{query?:{day?:integer,offset?:integer,limit?:integer}}; operator-only daily counts of the faults that the page reported. day is UTC epoch day, default latest completed day; the last 44 finished days and the newest 8192 faults are kept, no_digest when newer ones pushed the day out. previous_7d counts the preceding 7 days and is null while they are not all kept; flags: new_code, or new_in_retained_evidence without such a baseline. No triage. Missing coverage is not health. limit 1..50, repeat day with next_offset",
         ),
         |door, input| Box::pin(async move { digest(&door, &input).await }),
     ),
@@ -88,9 +100,78 @@ pub(super) fn attention(s: &Value) -> Option<String> {
     (s["issue"]["state"] == "held").then(|| "input_held".into())
 }
 
-async fn issues(door: &Door) -> Result<Vec<Value>, Error> {
-    let mut rows: Vec<_> = page::sessions(door)
-        .await?
+/// Sessions whose turns are looked at, the last changed ones.
+const SESSIONS: usize = 500;
+
+fn last(minutes: u64) -> page::Span {
+    let to = page::now();
+    page::Span {
+        from: to.saturating_sub(minutes * 60_000),
+        to,
+        window: Value::Null,
+    }
+}
+
+/// What went wrong within a time, newest first, and whether sessions were
+/// left out. Every session is one short read of the ledger.
+async fn past(door: &Door, time: &page::Span) -> Result<(Vec<Value>, bool), Error> {
+    let mut all = page::sessions(door).await?;
+    let mut rows = now_wrong(&all);
+    rows.retain(|row| within(row, time));
+    let changed = |s: &Value| s["changed_ms"].as_u64().unwrap_or(0);
+    all.retain(|s| changed(s) >= time.from);
+    all.sort_by_key(|s| std::cmp::Reverse(changed(s)));
+    let truncated = all.len() > SESSIONS;
+    let named: Vec<_> = all
+        .iter()
+        .take(SESSIONS)
+        .filter_map(|s| s["session"].as_str().map(str::to_owned))
+        .collect();
+    rows.extend(turns(door, named, time).await?);
+    rows.sort_by(|a, b| place(b).cmp(&place(a)));
+    Ok((rows, truncated))
+}
+
+async fn turns(door: &Door, named: Vec<String>, time: &page::Span) -> Result<Vec<Value>, Error> {
+    let (root, from, to) = (door.root.clone(), time.from, time.to);
+    let caller = door.binding.launch.session_id.clone();
+    accounts::aside(move || {
+        let mut rows = Vec::new();
+        for session in named {
+            let Some((provider, ends)) = root.endings(&caller, &session)? else {
+                continue;
+            };
+            for mut row in troubles(&session, &ends) {
+                let at = row["occurred_at_ms"].as_u64();
+                if at.is_some_and(|at| at > 0 && (from..=to).contains(&at)) {
+                    row["provider"] = json!(provider);
+                    row["agent"] = json!(provider);
+                    rows.push(row);
+                }
+            }
+        }
+        Ok(rows)
+    })
+    .await
+    .map_err(|_| "unavailable".into())
+}
+
+fn within(row: &Value, time: &page::Span) -> bool {
+    row["occurred_at_ms"]
+        .as_u64()
+        .is_some_and(|at| (time.from..=time.to).contains(&at))
+}
+
+/// The order of the rows, which a cursor names too.
+fn place(row: &Value) -> (u64, &str) {
+    (
+        row["occurred_at_ms"].as_u64().unwrap_or(0),
+        row["id"].as_str().unwrap_or_default(),
+    )
+}
+
+fn now_wrong(sessions: &[Value]) -> Vec<Value> {
+    sessions
         .iter()
         .filter_map(|s| {
             let status = attention(s)?;
@@ -98,19 +179,12 @@ async fn issues(door: &Door) -> Result<Vec<Value>, Error> {
             Some(
                 json!({"id":format!("{session}.{at}.{status}"),"occurred_at_ms":at,
                 "kind":"session_error","severity":"error","state":"active",
-                "title":"Session needs attention","provider":s["provider"],"agent":s["provider"],
+                "title":"Session needs attention","provider":s["provider"],"agent":s["provider"],"model":null,
                 "classification":status,"session_ref":session,
                 "summary":format!("Last session update · {}", status.replace('_', " "))}),
             )
         })
-        .collect();
-    rows.sort_by(|a, b| {
-        let key = |v: &Value| v["occurred_at_ms"].as_u64();
-        key(b)
-            .cmp(&key(a))
-            .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
-    });
-    Ok(rows)
+        .collect()
 }
 
 fn kept(row: &Value, key: &str, wanted: &Option<Vec<String>>) -> bool {
@@ -143,42 +217,68 @@ async fn logs(door: &Door, input: &Value) -> Result<Value, Error> {
         ("session_ref", filter(&q, "session", &[])?),
     ];
     let most = limit(&q, 25, 100)?;
-    let rows: Vec<_> = issues(door)
-        .await?
+    let after: Option<(u64, String)> = match q.get("cursor") {
+        None => None,
+        Some(cursor) => Some(
+            cursor
+                .as_str()
+                .and_then(|c| c.split_once('.'))
+                .and_then(|(at, id)| Some((at.parse().ok()?, id.to_owned())))
+                .ok_or_else(|| argument("invalid cursor"))?,
+        ),
+    };
+    let (rows, truncated) = past(door, &time).await?;
+    let mut items: Vec<_> = rows
         .into_iter()
         .filter(|row| {
-            row["occurred_at_ms"]
-                .as_u64()
-                .is_some_and(|at| (time.from..=time.to).contains(&at))
-                && wanted.iter().all(|(key, all)| kept(row, key, all))
+            let later = after
+                .as_ref()
+                .is_none_or(|(at, id)| place(row) < (*at, id.as_str()));
+            later && wanted.iter().all(|(key, all)| kept(row, key, all))
         })
+        .take(most + 1)
         .collect();
-    let first = match q.get("cursor") {
-        None => 0,
-        Some(cursor) => rows
-            .iter()
-            .position(|row| row["id"] == *cursor)
-            .ok_or_else(|| argument("the cursor is no longer there; begin again"))?,
-    };
-    let next = rows.get(first + most).map(|row| row["id"].clone());
-    let items: Vec<_> = rows.into_iter().skip(first).take(most).collect();
-    Ok(json!({"items":items,"next_cursor":next}))
+    let more = items.len() > most;
+    items.truncate(most);
+    let next = items.last().filter(|_| more).map(|row| {
+        let (at, id) = place(row);
+        format!("{at}.{id}")
+    });
+    Ok(json!({"items":items,"next_cursor":next,"truncated":truncated}))
 }
 
 async fn log(door: &Door, input: &Value) -> Result<Value, Error> {
     only_keys(input, &["id"])?;
     let id = input["id"]
         .as_str()
-        .filter(|id| id.len() <= 512)
+        .filter(|id| !id.is_empty() && id.len() <= 512)
         .ok_or_else(|| argument("id must be an id string"))?;
-    let mut row = issues(door)
-        .await?
+    let all = page::sessions(door).await?;
+    let mut rows = now_wrong(&all);
+    // The turns of one session have its name in the middle of their id.
+    let named = all.iter().filter_map(|s| s["session"].as_str());
+    if let Some(one) = named
+        .filter(|s| id.contains(&format!(":{s}:")))
+        .map(str::to_owned)
+        .next()
+    {
+        rows.extend(turns(door, vec![one], &last(365 * DAY)).await?);
+    }
+    let mut row = rows
         .into_iter()
         .find(|row| row["id"] == id)
         .ok_or("not_found")?;
-    row["sections"] = json!([{"title":"Current session","fields":[
-        {"label":"Session","value":row["session_ref"],"copyable":true},
-        {"label":"Provider","value":row["provider"],"copyable":true}]}]);
+    let field = |label: &str, value: &Value| json!({"label":label,"value":value,"copyable":true});
+    let mut fields = vec![
+        field("Log ID", &row["id"]),
+        field("Session", &row["session_ref"]),
+        field("Provider", &row["provider"]),
+        field("Classification", &row["classification"]),
+    ];
+    if let Some((_, turn)) = id.rsplit_once(':') {
+        fields.push(field("Position in the history", &json!(turn)));
+    }
+    row["sections"] = json!([{"title":"Session","fields":fields}]);
     Ok(row)
 }
 
@@ -257,7 +357,13 @@ async fn upgrades(door: &Door, input: &Value) -> Result<Value, Error> {
 /// The faults of the page within a time, newest first, and what is known of
 /// the time before the first one.
 async fn faults(door: &Door, time: &page::Span) -> Result<(Vec<Value>, Value), Error> {
-    let mut history = page::get(door, "/v1/settings/ui-history").await?;
+    let asked = page::Ask {
+        path: "/v1/settings/ui-history".into(),
+        body: None,
+        reads: "",
+        headers: vec![("matrix-history", "all".into())],
+    };
+    let mut history = page::with(door, asked).await?;
     let Value::Array(rows) = history["items"].take() else {
         return Err("unavailable".into());
     };
@@ -286,7 +392,7 @@ async fn faults(door: &Door, time: &page::Span) -> Result<(Vec<Value>, Value), E
         })
         .collect();
     let coverage = json!({"oldest_record_ms":oldest,"retention_limited":true,"truncated":cut,
-        "issues":["At most 7 days and the newest 1024 faults are kept."]});
+        "issues":["At most 45 days and the newest 8192 faults are kept."]});
     Ok((rows, coverage))
 }
 
@@ -376,18 +482,28 @@ async fn digest(door: &Door, input: &Value) -> Result<Value, Error> {
     let most = limit(&q, 40, 50)?;
     let none = json!({"schema":"matrix.signal-digest/v1","status":"no_digest",
         "coverage_complete":false,"findings":[]});
-    if day >= today || day + 6 < today {
+    if day >= today || day + 44 < today {
         return Ok(none);
     }
+    let (from, to) = (day * DAY_MS, (day + 1) * DAY_MS);
     let time = page::Span {
-        from: day * DAY_MS,
-        to: (day + 1) * DAY_MS - 1,
+        from: from.saturating_sub(7 * DAY_MS),
+        to: to - 1,
         window: Value::Null,
     };
-    let (rows, coverage) = faults(door, &time).await?;
+    let (mut rows, coverage) = faults(door, &time).await?;
+    let oldest = coverage["oldest_record_ms"].as_u64();
     // Newer faults have pushed out that day. Nothing found would be a lie.
-    if rows.is_empty() && coverage["truncated"] == true {
+    if coverage["truncated"] == true && oldest.is_some_and(|at| at >= to) {
         return Ok(none);
+    }
+    // Only a fault from before those days shows that all of them are kept.
+    let whole = oldest.is_some_and(|at| at <= time.from);
+    let first = rows.partition_point(|row| row["ts_ms"].as_u64() >= Some(from));
+    let mut earlier = BTreeMap::<String, u64>::new();
+    for row in rows.drain(first..) {
+        let code = row["code"].as_str().unwrap_or_default();
+        *earlier.entry(code.to_owned()).or_default() += 1;
     }
     let mut counts = BTreeMap::<&str, (u64, &Value, &Value)>::new();
     for row in &rows {
@@ -401,16 +517,24 @@ async fn digest(door: &Door, input: &Value) -> Result<Value, Error> {
     let mut findings: Vec<_> = counts
         .into_iter()
         .map(|(code, (count, latest, level))| {
+            let before = earlier.get(code).copied().unwrap_or(0);
+            let new = if whole {
+                "new_code"
+            } else {
+                "new_in_retained_evidence"
+            };
+            let flags: Vec<_> = (before == 0).then_some(new).into_iter().collect();
             json!({"key":format!("ui:{code}"),"source":"ui","code":code,"count":count,
+                "previous_7d":whole.then_some(before),"flags":flags,
                 "level":level,"latest_ms":latest})
         })
         .collect();
     findings.sort_by_key(|f| std::cmp::Reverse(f["count"].as_u64()));
     let end = offset.saturating_add(most);
     Ok(
-        json!({"schema":"matrix.signal-digest/v1","day":day,"from_ms":time.from,
-        "to_ms":time.to + 1,"status":"incomplete_evidence","coverage_complete":false,
-        "coverage":[{"source":"ui","complete":false,"traffic":rows.len(),
+        json!({"schema":"matrix.signal-digest/v1","day":day,"from_ms":from,
+        "to_ms":to,"status":"incomplete_evidence","coverage_complete":false,
+        "coverage":[{"source":"ui","complete":false,"baseline_complete":whole,"traffic":rows.len(),
             "truncated":coverage["truncated"],"issues":coverage["issues"]}],
         "finding_count":total,"next_offset":(end < total).then_some(end),
         "findings":findings.into_iter().skip(offset).take(most).collect::<Vec<_>>()}),
@@ -461,16 +585,9 @@ async fn overview(door: &Door, input: &Value) -> Result<Value, Error> {
         })
         .collect();
     rollups.sort_by_key(|r| std::cmp::Reverse((r["count"].as_u64(), r["latest_ms"].as_u64())));
-    let active: Vec<_> = issues(door)
-        .await?
-        .into_iter()
-        .filter(|row| {
-            row["occurred_at_ms"]
-                .as_u64()
-                .is_some_and(|at| (time.from..=time.to).contains(&at))
-        })
-        .collect();
-    let truncated = active.len() > 10 || rollups.len() > 20 || coverage["truncated"] == true;
+    let (mut active, cut) = past(door, &time).await?;
+    active.retain(|row| row["kind"] == "session_error");
+    let truncated = active.len() > 10 || rollups.len() > 20 || coverage["truncated"] == true || cut;
     let (left, more) = (
         rollups.len().saturating_sub(20),
         active.len().saturating_sub(10),
@@ -484,6 +601,6 @@ async fn overview(door: &Door, input: &Value) -> Result<Value, Error> {
         "anomaly_rollups":rollups,"omitted_anomaly_rollups":left,"ui_anomalies":coverage,
         "runtime_incidents":active.iter().take(10).collect::<Vec<_>>(),"omitted_runtime_incidents":more,
         "truncated":truncated,
-        "issues":["No timing samples are kept here.","Sessions count by their last change only."]}),
+        "issues":["No timing samples are kept here."]}),
     )
 }

@@ -133,20 +133,20 @@ fn started(seq: u64, id: &str) -> String {
     )
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "uses staged Wasm and the pinned runtime via test-join.sh"]
 async fn story() -> Result<()> {
     provider_story("fixture", service::join::ProviderKind::Codex, false, None).await
 }
 
 /// The disk fills up while the turn runs. All that belongs to it goes on.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn sf_story_on_a_full_disk() -> Result<()> {
     provider_story("fixture", service::join::ProviderKind::Codex, true, None).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn person_provider_first_prompt() -> Result<()> {
     use service::join::ProviderKind;
@@ -162,12 +162,12 @@ async fn person_provider_first_prompt() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn paid_missing_machine() -> Result<()> {
     paid_disconnect(false).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn paid_lost_worker() -> Result<()> {
     paid_disconnect(true).await
@@ -484,7 +484,7 @@ async fn provider_story(
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "reopens the killed child journal in test-kills.py"]
 async fn recovery() -> Result<()> {
     let path = std::path::PathBuf::from(std::env::var_os("JOIN_TEST_ROOT").unwrap()).join("db");
@@ -535,7 +535,7 @@ async fn recovery() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack via test-join.sh"]
 async fn held_needs_a_reason_and_person_review() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -585,7 +585,7 @@ async fn held_needs_a_reason_and_person_review() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack via test-join.sh"]
 async fn missing_answer_refuses_the_whole_turn() -> Result<()> {
     use service::http::Backend;
@@ -774,7 +774,7 @@ mod dispatch;
 #[path = "join/idle.rs"]
 mod idle;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn missing_placement_cannot_start_or_recover_a_start() -> Result<()> {
     let home = tempfile::tempdir()?;

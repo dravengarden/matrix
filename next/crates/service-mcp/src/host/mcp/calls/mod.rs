@@ -348,7 +348,8 @@ async fn poll_again(started: clock::Instant, deadline: clock::Instant, stopping:
     true
 }
 
-#[tokio::test]
+#[cfg(test)]
+#[tasks::test]
 async fn stop_poll_does_not_spin_on_a_running_call() {
     let start = clock::Instant::now();
     for _ in 0..3 {
@@ -362,7 +363,8 @@ async fn stop_poll_does_not_spin_on_a_running_call() {
     );
 }
 
-#[tokio::test]
+#[cfg(test)]
+#[tasks::test]
 async fn stop_poll_respects_short_and_already_spent_budgets() {
     use clock::{Instant, timeout};
     let now = Instant::now();

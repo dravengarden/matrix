@@ -7,7 +7,7 @@ mod tests {
     use crate::host::mcp::sessions::tests::{fixture_of, invoke};
 
     // The person is asked to look at an open issue. The agent reads on.
-    #[tokio::test]
+    #[tasks::test]
     async fn a_mute_or_an_open_issue_refuses_no_read_and_trash_does() -> anyhow::Result<()> {
         let (_dir, mut door) = fixture_of("n-parent")?;
         door.sources = std::sync::Arc::new(Sources::fixture("me", true, Value::Null));
@@ -45,7 +45,7 @@ mod tests {
 pub(super) mod configuration {
     use super::*;
     pub(in crate::host::mcp) use service_core::host::mcp::reads::configuration::{FAMILY, TOPIC};
-    #[tokio::test]
+    #[tasks::test]
     async fn schema_names_only_supported_settings_and_uses_the_live_handle() -> anyhow::Result<()> {
         use crate::host::mcp::sessions::tests::{fixture_of, invoke};
         let (_dir, mut door) = fixture_of("mine")?;

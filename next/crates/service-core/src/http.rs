@@ -857,7 +857,8 @@ fn classify(error: &anyhow::Error) -> &'static str {
     }
 }
 
-#[tokio::test]
+#[cfg(test)]
+#[tasks::test]
 async fn diagnostic_codes_do_not_include_error_text() {
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     drop(tx);
@@ -896,7 +897,8 @@ fn quiet_list_changes_in_timestamps_need_no_second_body() {
     assert_eq!(versioned("reader", &mut view, known, true).status(), 200);
 }
 
-#[tokio::test]
+#[cfg(test)]
+#[tasks::test]
 async fn list_choices_once() {
     let mut rows = Vec::new();
     for (i, mode) in ["a", "b", "a", "b"].iter().enumerate() {

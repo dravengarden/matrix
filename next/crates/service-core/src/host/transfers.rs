@@ -211,7 +211,7 @@ mod tests {
     }
 
     /// Every path with a limit above 64 KiB, also those outside every pool.
-    #[tokio::test]
+    #[tasks::test]
     async fn only_an_identified_caller_sends_a_large_body() {
         let app = super::super::requests(
             || false,
@@ -259,7 +259,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn independent_limits_are_held_until_the_body_drops() {
         let app = limit(Router::new().fallback(|| async { "body" }), false, person);
         for (path, count) in [
@@ -293,7 +293,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn packs_only_the_reads_of_a_person_and_only_when_switched_on() {
         let text = || async { axum::Json("external text ".repeat(200)) };
         for (on, who, path, packed) in [
@@ -332,7 +332,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn no_compression_or_shared_storage_even_when_requested() {
         let app = limit(
             Router::new().fallback(|| async { "external text" }),
@@ -427,7 +427,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn waiting_lists_leave_every_place_of_a_send() {
         let app = limit(Router::new().fallback(|| async { "body" }), false, person);
         let call = |reads: &str| {
@@ -444,7 +444,7 @@ mod tests {
         assert_eq!(call("order,versions,recent").await.unwrap().status(), 429);
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn saturated_commands_reserve_two_slots_only_for_receipts() {
         use crate::generated::{Problem, Request as Command, Response};
         use crate::http::{Backend, Caller};
@@ -581,7 +581,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_fifth_upload_is_refused_without_blocking_reads_or_commands() {
         let app = limit(Router::new().fallback(|| async { "ok" }), false, person);
         let put = || {

@@ -48,7 +48,6 @@ pub(super) struct Account {
     /// Operator declaration for a new, independently owned subscription.
     #[serde(default)]
     fresh_subscription: bool,
-    approved_generation: Option<u64>,
     provider: String,
     provider_account_id: machine_wire::ProviderAccountId,
     provider_version: String,
@@ -170,18 +169,6 @@ impl Account {
             !self.fresh_subscription || self.fresh(),
             "invalid fresh subscription"
         );
-        ensure!(
-            if self.fresh() {
-                if self.admitted {
-                    self.approved_generation.is_some_and(|n| n > 0)
-                } else {
-                    self.approved_generation.is_none()
-                }
-            } else {
-                self.approved_generation.is_none()
-            },
-            "invalid subscription admission"
-        );
         if self.provider == "claude-deepseek" {
             ensure!(
                 self.one_sign_in.is_some()
@@ -198,7 +185,7 @@ impl Account {
                 self.fresh() || !self.admitted || self.claude_handover.is_some_and(|n| n > 0),
                 "missing approved handover"
             );
-            protected::policy(&self.policy)?;
+            protected::policy(&self.policy, self.fresh())?;
             ensure!(
                 cfg.is_head(&self.place.machine)
                     || cfg.execution.as_ref().is_some_and(|t| self.uses_relay(t)),
@@ -469,7 +456,7 @@ impl MachineRoute for Route {
         {
             return Err(Error::Account);
         }
-        if protected::covers(&a.provider) && ticket.by() != ac::By::Person {
+        if protected::covers(&a.provider) && !a.fresh() && ticket.by() != ac::By::Person {
             return Err(Error::Busy);
         }
         Ok(Admission {
@@ -641,9 +628,9 @@ fn choices(
             }
             if browsers && cfg.machine_browsers.contains_key(&r.scope) {
                 row["machine_browser"] = json!(true);
-                if a.fresh() {
-                    row["fresh_subscription"] = json!(true);
-                }
+            }
+            if a.fresh() {
+                row["fresh_subscription"] = json!(true);
             }
             if cfg.access_modes
                 && let Some(modes) = crate::join::modes::offer(&a.provider)
@@ -965,6 +952,12 @@ fn choices(
         }
     }
     let options = cfg.session_options;
+    let own: Vec<_> = (routes.values())
+        .filter_map(|r| {
+            let a = r.account.as_ref().filter(|a| a.fresh())?;
+            Some((r.scope.clone(), a.native.clone()?))
+        })
+        .collect();
     axum::Router::new().route(
         "/v1/projects",
         get(
@@ -1012,6 +1005,23 @@ fn choices(
                         }
                     }
                 }
+                for (scope, login) in own.iter().filter(|_| options) {
+                    let row = list["accounts"]
+                        .as_array_mut()
+                        .and_then(|rows| rows.iter_mut().find(|row| row["scope"] == *scope));
+                    if let Some(row) = row {
+                        let known = login.current().and_then(|generation| {
+                            crate::join::models::account_offer(
+                                &db,
+                                scope,
+                                "claude-code",
+                                generation,
+                            )
+                            .ok()?
+                        });
+                        row["models"] = known.unwrap_or_else(crate::join::models::claude_offer);
+                    }
+                }
                 if let Some(accounts) = list["accounts"].as_array_mut()
                     && options
                 {
@@ -1043,7 +1053,9 @@ fn choices(
                                     .into_iter()
                                     .flatten()
                                     .filter_map(|a| a["provider"].as_str())
-                                    .filter(|p| matches!(*p, "codex" | "antigravity"))
+                                    .filter(|p| {
+                                        matches!(*p, "codex" | "antigravity" | "claude-code")
+                                    })
                                     .map(str::to_owned)
                                     .collect();
                                 Ok(crate::join::route_review::catalog(
@@ -1249,6 +1261,7 @@ pub(super) fn connect(
             })
             .with_provider_kinds(cfg.provider_kinds())
             .with_gateway_account(account.as_ref().is_some_and(|a| a.gateway_account()))
+            .with_own_subscription(account.as_ref().is_some_and(|a| a.fresh()))
             .with_clock(now)
             .hosted(&cfg.scope)
             .with_notice_gate(move |session| {
@@ -1342,7 +1355,7 @@ pub(super) fn connect(
             }
             service.installed_update = account
                 .as_ref()
-                .filter(|a| matches!(a.provider.as_str(), "codex" | "antigravity"))
+                .filter(|a| matches!(a.provider.as_str(), "codex" | "antigravity") || a.fresh())
                 .map(|a| {
                     (
                         a.provider_version.clone(),
@@ -1723,14 +1736,6 @@ fn prepare(
     );
     a.policy = a.effective()?;
     let login = login::Login::open(a, db.clone(), scope)?;
-    if a.fresh() && a.admitted {
-        ensure!(
-            login.current().is_some()
-                && login.current() == a.approved_generation
-                && matches!(login.status()?, (_, false, false)),
-            "unapproved subscription generation"
-        );
-    }
     ensure!(
         cfg.settings_logout.is_empty(),
         "Account logout is unavailable"
@@ -2090,7 +2095,7 @@ fn start_limit(global: u32, local: Option<u32>, remote: usize) -> u32 {
 // Each Machine serializes writes through one link. The authority checks
 // the unchanged global policy again across links when granting the lease.
 fn localize(a: &Account, state: &ac::State, announced: &AtomicU32, policy: &mut ac::Policy) {
-    if a.provider != "antigravity" {
+    if a.provider != "antigravity" && !a.fresh() {
         return;
     }
     let remote = state

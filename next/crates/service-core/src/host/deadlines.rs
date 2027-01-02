@@ -131,7 +131,8 @@ async fn shutdown_waits_for_the_admitted_write_only() {
 
 const POST: &[u8] = b"POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1\r\n\r\nx";
 
-#[tokio::test]
+#[cfg(test)]
+#[tasks::test]
 async fn disconnected_write_still_holds_the_drain_until_commit() {
     let (mut client, server) = tokio::io::duplex(128);
     let (shutdown, closing) = watch::channel(false);

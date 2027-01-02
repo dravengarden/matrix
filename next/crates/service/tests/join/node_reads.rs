@@ -1,6 +1,10 @@
 //! Two nodes and the main behind them. A page sees the same on each, never an
 //! older state than it saw before, and can read on while the main is away.
-use super::{super::node, *};
+use super::{
+    super::{node, stand},
+    *,
+};
+use tokio::sync::watch;
 
 struct Reply {
     status: u16,
@@ -16,12 +20,12 @@ impl Reply {
 }
 
 /// As the page of a person asks, with the highest number that it saw.
-async fn ask(at: SocketAddr, path: &str, body: &Value, seen: u64) -> Result<Reply> {
+async fn ask(at: &stand::Address, path: &str, body: &Value, seen: u64) -> Result<Reply> {
     let (method, body) = match body {
         Value::Null => ("GET", String::new()),
         body => ("POST", body.to_string()),
     };
-    let mut stream = tokio::net::TcpStream::connect(at).await?;
+    let mut stream = at.connect().await?;
     let text = format!(
         "{method} {path} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nmatrix-seen: {seen}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -37,14 +41,41 @@ async fn ask(at: SocketAddr, path: &str, body: &Value, seen: u64) -> Result<Repl
     })
 }
 
-fn signal(main: &Process, name: &str) -> Result<()> {
-    let super::stand::Program::Process(child) = &main.child else {
-        anyhow::bail!("no process")
-    };
-    let id = child.id().context("ended")?.to_string();
-    let sent = Command::new("kill").args([name, &id]).status()?;
-    ensure!(sent.success(), "{name}");
-    Ok(())
+/// The line from the nodes to the main. What is on its way ends with a change.
+enum Line {
+    To(stand::Address),
+    Slow,
+    Cut,
+}
+
+fn line(main: &Process) -> Result<watch::Sender<Line>> {
+    let world = net::sim::world()?;
+    let (line, state) = watch::channel(Line::To(main.address()));
+    tokio::spawn(async move {
+        while let Ok((mut from, _)) = world.accept().await {
+            let mut state = state.clone();
+            tokio::spawn(async move {
+                let to = loop {
+                    match &*state.borrow_and_update() {
+                        Line::To(main) => break main.clone(),
+                        Line::Cut => return,
+                        Line::Slow => {}
+                    }
+                    if state.changed().await.is_err() {
+                        return;
+                    }
+                };
+                let Ok(mut to) = to.connect().await else {
+                    return;
+                };
+                tokio::select! {
+                    _ = state.changed() => {}
+                    _ = tokio::io::copy_bidirectional(&mut from, &mut to) => {}
+                }
+            });
+        }
+    });
+    Ok(line)
 }
 
 /// Only the number of the state differs, which is taken at each reading.
@@ -63,7 +94,7 @@ fn same(mut value: Value) -> Value {
     value
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -73,8 +104,6 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
     settings["folders"] = json!(true);
     fs::write(&cfg, settings.to_string())?;
     let main = Process::start(&cfg).await?;
-    // The nodes find it there again after a restart.
-    settings["listen"] = json!(main.addr);
     settings["link"] = json!({});
     fs::write(&cfg, settings.to_string())?;
     let (key, encryption) = enroll(&main, root.path()).await?;
@@ -115,6 +144,7 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
         }
     }
 
+    let line = line(&main)?;
     let one = node::Node::start(&cfg, main.addr, "one").await?;
     let two = node::Node::start(&cfg, main.addr, "two").await?;
     let history = json!({"tag":"history","session":"n-a"});
@@ -123,10 +153,10 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
         (service::PATH, history.clone()),
         ("/v1/transcript", json!({"session":"n-a"})),
     ];
-    let told = ask(main.addr, service::PATH, &history, 0).await?;
+    let told = ask(&main.address(), service::PATH, &history, 0).await?;
     let mut seen = told.number("matrix-seen").context("no number")?;
     for (path, body) in &reads {
-        let want = ask(main.addr, path, body, 0).await?;
+        let want = ask(&main.address(), path, body, 0).await?;
         assert_eq!(want.status, 200, "{body}");
         assert_eq!(
             want.number("matrix-age"),
@@ -134,7 +164,7 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
             "the main has the state of now"
         );
         for node in [&one, &two] {
-            let got = ask(node.addr, path, body, seen).await?;
+            let got = ask(&node.address(), path, body, seen).await?;
             assert_eq!(got.status, 200, "{body}");
             assert!(
                 got.number("matrix-age").is_some(),
@@ -149,10 +179,10 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
     for (n, (by, next)) in [(&one, &two), (&two, &one)].into_iter().enumerate() {
         let operation = format!("later-{n}");
         let prompt = json!({"tag":"prompt","session":"n-a","operation":operation,"text":format!("text {n}")});
-        let done = ask(by.addr, service::PATH, &prompt, seen).await?;
+        let done = ask(&by.address(), service::PATH, &prompt, seen).await?;
         assert_eq!(done.status, 200, "{}", done.body);
         for node in [by, next] {
-            let page = ask(node.addr, service::PATH, &history, seen).await?;
+            let page = ask(&node.address(), service::PATH, &history, seen).await?;
             seen = seen.max(page.number("matrix-seen").context("no number")?);
             assert!(has(&page.body, &operation), "an older state: {}", page.body);
         }
@@ -161,23 +191,23 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
     // A folder is made at the main itself, and then the main is slow. The list
     // from before is without it and must not be shown.
     let folders = "/v1/folders";
-    let first = ask(one.addr, folders, &Value::Null, seen).await?;
+    let first = ask(&one.address(), folders, &Value::Null, seen).await?;
     assert_eq!(first.status, 200, "{}", first.body);
     let made = json!({"operation":"f-a","change":{"tag":"create","id":"f-a","name":"own folder"}});
-    let made = ask(main.addr, folders, &made, seen).await?;
+    let made = ask(&main.address(), folders, &made, seen).await?;
     assert_eq!(made.status, 200, "{}", made.body);
     seen = seen.max(made.number("matrix-seen").context("no number")?);
-    signal(&main, "-STOP")?;
-    let (slow, goes_on) = tokio::join!(ask(one.addr, folders, &Value::Null, seen), async {
+    line.send_replace(Line::Slow);
+    let at = one.address();
+    let (slow, ()) = tokio::join!(ask(&at, folders, &Value::Null, seen), async {
         clock::sleep(Duration::from_millis(1500)).await;
-        signal(&main, "-CONT")
+        line.send_replace(Line::To(main.address()));
     });
-    goes_on?;
     assert!(slow?.body.to_string().contains("own folder"));
 
     // Without the main everything that was here can be read, and nothing is accepted.
     awaited(async {
-        while ask(one.addr, service::PATH, &history, 0)
+        while ask(&one.address(), service::PATH, &history, 0)
             .await?
             .number("matrix-seen")
             < Some(seen)
@@ -189,21 +219,28 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
     .await?;
     let lost = json!({"tag":"prompt","session":"n-a","operation":"lost","text":"last text"});
     drop(ws);
+    line.send_replace(Line::Cut);
     main.stop().await?;
     for (path, body) in &reads {
-        let got = ask(one.addr, path, body, seen).await?;
+        let got = ask(&one.address(), path, body, seen).await?;
         assert_eq!(got.status, 200, "{body}");
         assert!(got.number("matrix-age").is_some(), "{body}");
     }
-    assert_eq!(ask(one.addr, service::PATH, &lost, seen).await?.status, 502);
+    assert_eq!(
+        ask(&one.address(), service::PATH, &lost, seen)
+            .await?
+            .status,
+        502
+    );
 
     // The main began anew, and the nodes go on by themselves.
     let main = Process::start(&cfg).await?;
+    line.send_replace(Line::To(main.address()));
     api(&main, &lost).await?;
     for node in [&one, &two] {
         awaited(async {
             loop {
-                let page = ask(node.addr, service::PATH, &history, seen).await?;
+                let page = ask(&node.address(), service::PATH, &history, seen).await?;
                 if has(&page.body, "lost") && page.number("matrix-age").is_some() {
                     return anyhow::Ok(());
                 }
@@ -215,7 +252,7 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
 
     // A node that the main refuses reads nothing from its copy any more. Its
     // pages go on over the main and are not signed out by that.
-    let mut watch = tokio::net::TcpStream::connect(one.addr).await?;
+    let mut watch = one.address().connect().await?;
     let text = format!(
         "POST /v1/watch HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
     );
@@ -228,7 +265,7 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
     awaited(watch.read_to_end(&mut Vec::new())).await?;
     awaited(async {
         loop {
-            let page = ask(one.addr, service::PATH, &history, seen).await?;
+            let page = ask(&one.address(), service::PATH, &history, seen).await?;
             assert_eq!(page.status, 200, "{}", page.body);
             if page.number("matrix-age").is_none() && one.health().await?["copy"] == false {
                 return anyhow::Ok(());
@@ -238,16 +275,17 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
     })
     .await?;
     assert!(
-        ask(two.addr, service::PATH, &history, seen)
+        ask(&two.address(), service::PATH, &history, seen)
             .await?
             .number("matrix-age")
             .is_some()
     );
     // It does not forget that when it starts without the main.
-    let main_at = main.addr;
+    let addr = main.addr;
+    line.send_replace(Line::Cut);
     main.stop().await?;
-    drop(one);
-    let one = node::Node::begin(&cfg, main_at, "one").await?;
+    one.kill().await?;
+    let one = node::Node::begin(&cfg, addr, "one").await?;
     awaited(async {
         while one.health().await?["age_ms"].is_null() {
             clock::sleep(Duration::from_millis(20)).await;
@@ -256,7 +294,12 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
     })
     .await?;
     assert_eq!(one.health().await?["copy"], false);
-    assert_eq!(ask(one.addr, service::PATH, &history, 0).await?.status, 502);
+    assert_eq!(
+        ask(&one.address(), service::PATH, &history, 0)
+            .await?
+            .status,
+        502
+    );
     Ok(())
 }
 

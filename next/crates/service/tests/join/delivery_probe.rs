@@ -398,9 +398,7 @@ async fn lost_frame(end: bool, copies: bool) -> Result<()> {
 #[tasks::test]
 #[ignore = "staged Pack"]
 async fn dp_reordered_copies_cuts_and_restarts() -> Result<()> {
-    use clock::sleep;
     use std::collections::BTreeSet;
-    use std::time::Duration;
     let (root, mut s, db) = setup().await?;
     drop(db);
     let mut seed = 0x574b_ac92_u64;
@@ -424,7 +422,10 @@ async fn dp_reordered_copies_cuts_and_restarts() -> Result<()> {
                 };
                 let s = s.clone();
                 jobs.spawn(async move {
-                    sleep(Duration::from_millis(delay)).await;
+                    // In steps, or each request would be over before the next.
+                    for _ in 0..delay {
+                        tokio::task::yield_now().await;
+                    }
                     if cut == 0 && copy > 1 {
                         return None;
                     }

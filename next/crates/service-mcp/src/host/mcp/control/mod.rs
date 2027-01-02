@@ -22,6 +22,7 @@ mod reads;
 mod select;
 mod sessions;
 mod sync;
+mod troubles;
 mod wide;
 
 use super::{

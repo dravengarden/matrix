@@ -150,7 +150,6 @@ struct Peer {
     presence: Mutex<Presence>,
 }
 pub struct Machines {
-    browser_owner: String,
     traces: Option<crate::join::traces::Traces>,
     service_id: String,
     memory: Arc<memory::Relay>,
@@ -212,7 +211,6 @@ impl Machines {
             .collect();
         Ok(Arc::new(Self {
             traces,
-            browser_owner: cfg.signin.owner.clone(),
             service_id: cfg.service_id.clone(),
             memory: Arc::new(memory::Relay::new(
                 cfg.memory_backend.as_ref().filter(|_| cfg.session_memory),
@@ -252,17 +250,18 @@ impl Machines {
             })
     }
 
-    pub(super) fn browser_login(
+    /// An account with its own sign-in. Its browser may be on another Machine
+    /// of the same host; the sign-in is always where the account is.
+    pub(super) fn subscription(
         &self,
-        machine: &str,
         account: &machine_wire::ProviderAccountId,
-    ) -> Option<&super::storage::login::Login> {
-        self.peers
-            .get(machine)?
-            .routes
-            .iter()
-            .find(|r| r.subscription_id() == Some(account))?
-            .login()
+    ) -> Option<(&Route, &super::storage::login::Login)> {
+        let route = self
+            .peers
+            .values()
+            .flat_map(|p| &p.routes)
+            .find(|r| r.subscription_id() == Some(account))?;
+        Some((route, route.login()?))
     }
 
     pub(super) fn login(
@@ -280,31 +279,6 @@ impl Machines {
         use crate::account_client::generated::AccountCommand;
         let login = route.login().context("login unavailable")?;
         let subscription = route.subscription_id();
-        if let Some(account) = subscription {
-            if matches!(
-                cmd,
-                AccountCommand::BeginLogin(_) | AccountCommand::SubmitLoginCode(_)
-            ) {
-                ensure!(
-                    self.browser_ready(&route.machine).is_ok(),
-                    "browser unavailable"
-                );
-            }
-            if matches!(cmd, AccountCommand::SubmitLoginCode(_)) {
-                let seen = self
-                    .browser_seen(&route.machine, account.as_str())
-                    .context("account browser closed")?;
-                ensure!(seen.state.running(), "account browser closed");
-                super::browser::verify_instance(
-                    self,
-                    &self.browser_owner,
-                    &route.machine,
-                    account,
-                    &seen,
-                )
-                .map_err(anyhow::Error::msg)?;
-            }
-        }
         let vendor = if subscription.is_some() {
             Some(machine_link::Vendor::Anthropic)
         } else {

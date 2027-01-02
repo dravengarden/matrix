@@ -125,14 +125,13 @@ pub(super) enum Work {
 
 impl Client {
     pub(super) fn open(cfg: &Settings, stop: watch::Receiver<bool>) -> Result<Self> {
-        let http = reqwest::Client::builder()
+        let http = net::client(Some(CONNECT))
             .no_proxy()
             .http1_only()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .referer(false)
             .unix_socket(cfg.socket.as_path())
-            .connect_timeout(CONNECT)
             // Requests are rare. A kept connection would only be a stale one.
             .pool_max_idle_per_host(0)
             .build()?;

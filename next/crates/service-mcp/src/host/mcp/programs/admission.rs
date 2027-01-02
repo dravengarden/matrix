@@ -207,7 +207,7 @@ impl Admission {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_session_cannot_hold_every_slot() {
         let admission = Admission::new(3, 2, 4);
         let a = admission.acquire("s1", Duration::ZERO).await.unwrap();
@@ -229,7 +229,7 @@ mod tests {
         assert!(admission.holders().is_empty());
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_refused_global_wait_returns_the_session_share() {
         let admission = Admission::new(1, 2, 4);
         let held = admission.acquire("s1", Duration::ZERO).await.unwrap();
@@ -244,7 +244,7 @@ mod tests {
         drop(held);
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_waiter_is_admitted_when_a_slot_frees() {
         let admission = Arc::new(Admission::new(1, 1, 4));
         let held = admission.acquire("s1", Duration::ZERO).await.unwrap();
@@ -285,7 +285,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_cancelled_waiter_returns_its_session_share() {
         let admission = Admission::new(1, 2, 4);
         let held = admission.acquire("s1", Duration::ZERO).await.unwrap();
@@ -303,7 +303,7 @@ mod tests {
         assert!(admission.acquire("s2", Duration::ZERO).await.is_ok());
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn the_queue_is_bounded() {
         let admission = Arc::new(Admission::new(1, 8, 1));
         let held = admission.acquire("s1", Duration::ZERO).await.unwrap();

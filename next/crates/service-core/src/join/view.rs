@@ -702,7 +702,10 @@ impl Joined {
                     }))
                 }
                 (Start::Unknown(_), Status::Waiting)
-                    if matches!(summary.provider.as_str(), "codex" | "antigravity") =>
+                    if matches!(
+                        summary.provider.as_str(),
+                        "codex" | "antigravity" | "claude-code"
+                    ) =>
                 {
                     Visible::Held(Held {
                         tag: HeldTag::Held,
@@ -713,7 +716,10 @@ impl Joined {
                 // It goes out by itself with the next start. Never call it a
                 // draft, or a person sends it a second time.
                 (Start::Refused(r), Status::Waiting)
-                    if matches!(summary.provider.as_str(), "codex" | "antigravity") =>
+                    if matches!(
+                        summary.provider.as_str(),
+                        "codex" | "antigravity" | "claude-code"
+                    ) =>
                 {
                     waiting(Wait::Unavailable(Unavailable {
                         tag: UnavailableTag::Unavailable,

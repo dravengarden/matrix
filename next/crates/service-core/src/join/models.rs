@@ -189,6 +189,29 @@ pub(crate) fn account_offer(
     })
 }
 
+/// Claude before its first worker reported: the presets of its package.
+pub(crate) fn claude_offer() -> Value {
+    let row = |value: &str, name: &str, efforts: &[(&str, &str)]| {
+        let efforts: Vec<_> = (efforts.iter())
+            .map(|(value, name)| json!({"value":value,"name":name}))
+            .collect();
+        json!({"value":value,"name":name,"efforts":efforts})
+    };
+    let mut opus = row(
+        call_presets::OPUS.model,
+        "Opus",
+        &[("default", "Default"), ("high", "High"), ("max", "Max")],
+    );
+    opus["default"] = json!(call_presets::OPUS.effort);
+    let sonnet = [("medium", "Medium"), ("xhigh", "Extra high")];
+    let fable = [("high", "High"), ("max", "Max")];
+    json!([
+        opus,
+        row("sonnet", "Sonnet", &sonnet),
+        row("claude-fable-5-2[1m]", "Fable", &fable),
+    ])
+}
+
 fn same_account(reg: &Registration, scope: &str, provider: &str) -> bool {
     reg.account() == Some(scope) && reg.provider == provider
 }
@@ -223,7 +246,7 @@ fn worker_choices(event: &Value) -> Option<Value> {
     let options = event["options"].as_array()?;
     let find = |id: &str| options.iter().find(|o| o["id"] == id);
     let model = find("model")?;
-    let effort = find("reasoning_effort");
+    let effort = find("reasoning_effort").or_else(|| find("effort"));
     let choices = |o: &Value| -> Vec<Value> {
         let mut choices = Vec::new();
         for item in o["options"].as_array().into_iter().flatten() {

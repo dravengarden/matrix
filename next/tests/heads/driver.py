@@ -137,8 +137,8 @@ class Heads(World):
             provider_policy=str(root / "grant"),
             auth_contract_fingerprint=self.contract["compatibility"]["auth_contract_fingerprint"])
 
-    def installed(self, machine, account):
-        """The approved package and one synthetic sign-in on a worker Machine."""
+    def package(self, machine):
+        """The approved package on a worker Machine."""
         state = root / machine / "state"
         if not state.exists():
             directory(state)
@@ -151,6 +151,11 @@ class Heads(World):
         user("mkdir", "-p", package / generation)
         user("ln", "-s", content, package / generation / "content")
         user("ln", "-s", generation, package / "active")
+        return state
+
+    def installed(self, machine, account):
+        """The package and one synthetic sign-in."""
+        state, digest = self.package(machine), self.release["artifact_digest"]
         native = state / "provider-auth/accounts" / account / "providers" / PROVIDER / "native"
         home = native / "generations/1"
         user("mkdir", "-p", "-m", "700", home)

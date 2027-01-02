@@ -101,7 +101,7 @@ mod tests {
         std::pin::Pin::new(future).poll(&mut Context::from_waker(Waker::noop()))
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn commands_pass_background_work_and_abandoned_turns_are_skipped() {
         use Priority::{Background, Foreground};
         let lanes = Lanes::default();
@@ -133,7 +133,7 @@ mod tests {
         assert!(lanes.0.lock().unwrap().is_empty());
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn full_queue_refuses_and_cancelled_waiters_release_capacity() {
         let lanes = Lanes::default();
         let running = lanes.enter("a", Priority::Foreground).await.unwrap();

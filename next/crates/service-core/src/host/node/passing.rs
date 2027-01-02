@@ -89,11 +89,9 @@ impl Way {
         let mut token = HeaderValue::from_str(token.trim())?;
         token.set_sensitive(true);
         Ok(Self {
-            client: reqwest::Client::builder()
+            client: net::client(Some(Duration::from_secs(4)))
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(4))
-                .pool_idle_timeout(Duration::from_secs(60))
                 .tcp_keepalive(Duration::from_secs(15))
                 .build()?,
             main,

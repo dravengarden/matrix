@@ -209,7 +209,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn every_command_says_what_it_does_in_the_trash() -> Result<()> {
         let source = include_str!("../../../service-wire/src/generated.rs");
         let (_, list) = source.split_once("pub enum Request {").context("list")?;
@@ -246,7 +246,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn dp_management_receipts_survive_disabling_the_offers() -> Result<()> {
         let shelf = shelf()?;
         let off = shelf
@@ -294,7 +294,7 @@ mod tests {
         }
         Ok(())
     }
-    #[tokio::test]
+    #[tasks::test]
     async fn what_was_accepted_before_the_move_stays_accepted() -> Result<()> {
         let shelf = shelf()?;
         let save = |text: &str| {
@@ -487,6 +487,11 @@ mod tests {
         (Else, "/v1/settings/usage", "host/storage/dashboard.rs"),
         (
             Else,
+            "/v1/settings/usage-range",
+            "host/storage/dashboard.rs",
+        ),
+        (
+            Else,
             "/v1/settings/usage/{label}",
             "host/storage/dashboard.rs",
         ),
@@ -632,7 +637,7 @@ mod tests {
         Ok((status, String::from_utf8(bytes.to_vec())?))
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn dp_only_the_session_that_already_has_the_upload_can_repeat_in_trash() -> Result<()> {
         let shelf = shelf()?;
         let path = format!("/v1/uploads/{:x}", Sha256::digest("picture"));
@@ -646,7 +651,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn without_room_a_file_that_is_here_gets_its_receipt() -> Result<()> {
         let shelf = shelf()?;
         let path = |data: &str| format!("/v1/uploads/{:x}", Sha256::digest(data));
@@ -684,7 +689,7 @@ mod tests {
         ))
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn undo_keeps_the_mark_of_a_send_that_may_have_run() -> Result<()> {
         let shelf = shelf()?;
         shelf
@@ -704,7 +709,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_draft_in_trash_keeps_its_file_but_not_the_upload_of_a_deleted_session() -> Result<()>
     {
         let shelf = shelf()?;
@@ -736,7 +741,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn session_draft_trash_and_undo_are_conditional_and_replay_once() -> Result<()> {
         let shelf = shelf()?;
         let send_as = async |q, subject: &str| move_draft(&shelf, q, subject).await;
@@ -806,7 +811,7 @@ mod tests {
         })
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn without_room_a_saved_draft_gets_its_receipt() -> Result<()> {
         let binding = format!("{:x}", Sha256::digest("matrix.gui.off:owner"));
         let save = async |shelf: &Shelf, op: &str, rev: i64, change: Value| {
@@ -843,7 +848,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn no_route_adds_to_a_session_in_the_trash() -> Result<()> {
         let mark: Value = serde_json::from_str(MARK)?;
         let picture = format!("/v1/uploads/{:x}", Sha256::digest("picture"));

@@ -712,7 +712,7 @@ impl Config {
             cfg.memory_defaults.is_empty()
                 || cfg.session_memory
                     && (cfg.memory_defaults.keys())
-                        .all(|p| matches!(p.as_str(), "codex" | "antigravity")),
+                        .all(|p| matches!(p.as_str(), "codex" | "antigravity" | "claude-code")),
             "memory defaults need memory and a provider that has it"
         );
         for (id, token) in &cfg.machines {
@@ -820,16 +820,16 @@ impl Config {
             if account.fresh() {
                 ensure!(
                     cfg.offers().session_login
-                        && cfg
-                            .execution
-                            .as_ref()
-                            .is_some_and(|t| t.worker_service.is_none())
+                        && (cfg.is_head(&account.place.machine)
+                            || (cfg.execution.as_ref())
+                                .is_some_and(|t| t.worker_service.is_none()))
                         && !scope.is_empty()
-                        && cfg
-                            .machine_browsers
-                            .get(scope)
-                            .is_some_and(|machine| machine == &account.place.machine),
-                    "fresh subscription requires a named account and its own service Machine with a browser"
+                        && (cfg.machine_browsers.get(scope)).is_none_or(|machine| {
+                            // A head has no screen of its own: the operator
+                            // names the browser Machine of the same host.
+                            machine == &account.place.machine || cfg.is_head(&account.place.machine)
+                        }),
+                    "fresh subscription requires a named account and its own service Machine"
                 );
             }
             ensure!(
