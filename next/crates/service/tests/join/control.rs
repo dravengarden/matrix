@@ -9,6 +9,8 @@ mod created;
 mod delegated;
 #[path = "control_more.rs"]
 mod more;
+#[path = "control_reset.rs"]
+mod reset;
 #[path = "control_sessions.rs"]
 mod sessions;
 

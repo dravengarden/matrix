@@ -1,6 +1,7 @@
 //! A service scope has one native placement. No implicit account or handover.
 #[path = "account.rs"]
 mod admin;
+mod agent_use;
 mod agents;
 mod dashboard;
 pub(super) use dashboard::quotas::Quotas;
@@ -646,6 +647,9 @@ fn choices(
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if browsers && !cfg.machine_browsers.is_empty() {
+        list["machine_browser_index"] = json!(true);
+    }
     if browsers && super::browser::left_behind(cfg) {
         list["machine_browser_left"] = json!(true);
     }
@@ -693,6 +697,9 @@ fn choices(
     let routing = cfg.review_routing;
     let agent_profiles = cfg.agent_profiles && !db.needs_review();
     let agent_settings = agents::settings(cfg, routes);
+    if agent_use::enabled(cfg, &db) {
+        list["settings_agent_use"] = json!(true);
+    }
     let standing = cfg.memory_defaults();
     let live = cfg.everyday.clone();
     if cfg.tools_enabled() {
@@ -733,6 +740,9 @@ fn choices(
         if cfg.settings_quota {
             list["settings_quota"] = json!(true);
             list["settings_limits"] = json!(true);
+            if cfg.settings_reset && !db.needs_review() {
+                list["settings_reset"] = json!(true);
+            }
         }
     }
     if cfg.message_document {
@@ -1419,6 +1429,7 @@ pub(super) fn connect(
     }
     controls = controls.merge(agents::profiles(cfg, &routes, db.clone())?);
     controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
+    controls = controls.merge(agent_use::routes(cfg, &routes, db.clone()));
     controls = controls.merge(super::skills::routes(cfg, db.clone()));
     if let Some(translation) = translation {
         controls = controls.merge(translation);

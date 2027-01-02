@@ -172,6 +172,10 @@ impl View {
             .clone()
             .unwrap_or_else(|| format!("unbound-start-{}", self.binding.epoch))
     }
+    /// What the provider named, also if it never said that it stored it.
+    pub fn conversation_id(&self) -> Option<&str> {
+        self.native.as_deref().filter(|id| !id.trim().is_empty())
+    }
     /// The conversation a later worker can continue or copy.
     pub fn thread_id(&self) -> Option<&str> {
         self.native

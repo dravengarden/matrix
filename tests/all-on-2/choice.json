@@ -125,6 +125,7 @@
   "agent_create": true,
   "settings_automations": true,
   "settings_quota": true,
+  "settings_reset": false,
   "transcript_search": true,
   "transcript_follow": true
 }

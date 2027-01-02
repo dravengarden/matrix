@@ -976,6 +976,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(signIn.id ? { login:{request_id:signIn.id,state:signIn.state,generation:1,expires_at_ms:open ? Date.now() + 600_000 : 0,
         ...(open ? { input_required:true,verification_url:"https://platform.deepseek.com/api_keys" } : {})} } : {})});
   }
+  if (path === "/v1/machine-browser/bound-fixture" && offers.has("loginBrowser"))
+    return json({ machine_id:null, state:null, admission:null, placements:[], capable_machines:[{machine_id:"fixture"}] });
   if (offers.has("session_login") && (path === "/v1/account/fixture" || (offers.has("multi") && path === "/v1/account/second"))) {
     if(offers.has("multi") && (signIn.id || path === "/v1/account/second")) {
       reply.setHeader("x-matrix-login-machine","remote");
@@ -1041,7 +1043,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           scope: "fixture",
           ...(offers.has("apiKey") ? { ready: signIn.state === "completed" } : {}),
           ...(offers.has("session_login") ? { version:"1",digest:"release" } : {}),
-          ...(offers.has("sharedCodex") || offers.has("picker") ? { machine_browser:true } : {}),
+          ...(offers.has("loginBrowser") || offers.has("sharedCodex") || offers.has("picker") ? { machine_browser:true } : {}),
           ...(offers.has("mode") ? { access_modes: modes } : {}),
           ...later(),
         },
@@ -1574,7 +1576,7 @@ async function beginSignIn(page: Page, phone: boolean): Promise<void> {
     await page.getByRole("option", { name: "fixture" }).click();
   }
   await button(/^(Start sign-in|开始登录)$/).click();
-  await page.locator("[data-subscription-authorization] code").waitFor({ state: "attached" });
+  await page.locator("[data-subscription-authorization]").waitFor();
   await pause(300);
 }
 /** What this device's clipboard does with the next copy. */
@@ -2608,6 +2610,43 @@ async function hiddenPermission(context: BrowserContext, url: string, phone: boo
   });
   if (visited) await select("n-second");
   await page.locator("[data-approval-session]").filter({visible:true}).first().waitFor({timeout:5000});
+}
+
+function loginChoices(google: boolean, available: boolean) {
+  return async (context: BrowserContext, url: string, phone: boolean) => {
+      const page = await opened(context, url, phone, ["session_login", ...(google ? ["google"] : ["sharedCodex"]), ...(available ? ["loginBrowser"] : [])]);
+      await beginSignIn(page, phone);
+      const panel = page.locator("[data-subscription-authorization]");
+      const target = google ? signInAddress : deviceAddress;
+      const open = panel.getByRole("button", {name:"Open sign-in on this device"});
+      await open.waitFor({timeout:5000});
+      const machine = panel.getByRole("button", {name:/Open sign-in in this account/});
+      if (available) {
+        await machine.waitFor({timeout:5000});
+        assert.equal(await panel.locator("button").first().innerText(),await machine.innerText());
+      } else {
+        await panel.getByText(/Machine browser is unavailable/).waitFor({timeout:5000});
+        assert.equal(await machine.count(),0);
+      }
+      await clipboard(page,"works");
+      await tapping(page,phone,panel.getByRole("button",{name:"Copy link",exact:true}));
+      await until("copied link",async()=>await copied(page)===target);
+      const fake = async (r: import("playwright").Route) => r.fulfill({contentType:"text/html",body:"<p>Fake page</p>"});
+      await context.route(target,fake);
+      const next = context.waitForEvent("page",{timeout:6000});
+      await tapping(page,phone,open);
+      const popup = await next;
+      await popup.waitForLoadState();
+      assert.equal(popup.url(),target);
+      assert(await popup.evaluate(()=>!window.opener && document.referrer===""));
+      await popup.close();
+      await context.unroute(target,fake);
+      await unkept(page,target);
+      if (available) {
+        await tapping(page,phone,machine);
+        await until("opened machine browser",()=>requests.some(x=>x.includes("machine-browser/bound-fixture/open")));
+      }
+  };
 }
 
 const cases: Readonly<
@@ -4157,6 +4196,10 @@ const cases: Readonly<
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{enabled:false}]);
   },
   // Synthetic addresses only: none of these pictures shows a real sign-in.
+  loginChoicesGoogle: loginChoices(true, false),
+  loginChoicesGoogleMachine: loginChoices(true, true),
+  loginChoicesDevice: loginChoices(false, false),
+  loginChoicesDeviceMachine: loginChoices(false, true),
   async signInSteps(context, url, phone) {
     const page = await opened(context, url, phone, ["session_login", "google"]);
     await beginSignIn(page, phone);
@@ -4170,13 +4213,11 @@ const cases: Readonly<
     const address = page.locator("[data-subscription-authorization] > code");
     assert(!(await address.isVisible()));
     assert.equal(await panel.locator("li").count(), 3);
-    // Never a way to open it on this device.
-    assert.equal(await dialog.locator("a[href]").count(), 0);
-    assert.equal(await dialog.getByRole("button", { name: /\bopen\b/i }).count(), 0);
-    await panel.getByText(/does not open it on this device/).waitFor();
+    await dialog.getByRole("button", {name:"Open sign-in on this device"}).waitFor();
+    await dialog.getByText(/uses this device’s network/).waitFor();
     assert.equal(await dialog.locator("input[type=password]").count(), 1);
     await clipboard(page, "works");
-    await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy link" }));
     await panel.getByRole("status").getByText("Address copied.").waitFor();
     assert.equal(await copied(page), signInAddress);
     await pictures(page, phone, "google-copied");
@@ -4191,20 +4232,20 @@ const cases: Readonly<
     // Refused or missing: the whole address is selected for a copy by hand.
     for (const how of ["refused", "missing"] as const) {
       await clipboard(page, how);
-      await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+      await tapping(page, phone, panel.getByRole("button", { name: "Copy link" }));
       await panel.getByRole("status").getByText(/whole address is selected/).waitFor();
       assert.equal(await page.evaluate(() => getSelection()?.toString()), signInAddress);
       if (how === "refused") await pictures(page, phone, "google-refused");
     }
     await clipboard(page, "old");
-    await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy link" }));
     await panel.getByRole("status").getByText("Address copied.").waitFor();
     // Paste it back: the browser itself has the whole address.
     await dialog.locator("input[type=password]").focus();
     await page.keyboard.press("ControlOrMeta+V");
     assert.equal(await dialog.locator("input[type=password]").inputValue(), signInAddress);
     // The keyboard reaches both actions.
-    await panel.getByRole("button", { name: "Copy address" }).focus();
+    await panel.getByRole("button", { name: "Copy link" }).focus();
     await page.keyboard.press("Enter");
     // A poll keeps the panel and the code that is being typed.
     const code = dialog.locator("input[type=password]");
@@ -4341,7 +4382,7 @@ const cases: Readonly<
       assert.equal(await link.getAttribute("href"), deviceAddress);
       assert.equal(await link.getAttribute("target"), "_blank");
       assert.match(await link.getAttribute("rel") ?? "", /noreferrer/);
-      assert.equal(await page.locator("[data-link-browser-unavailable]").count(), 0);
+      await panel.getByText(zh ? "Machine 浏览器暂不可用。" : "The Machine browser is unavailable.").waitFor();
       await page.evaluate(() => {
         Reflect.set(globalThis, "__TAURI__", { opener: { openUrl: async (target:string) => {
           Reflect.set(globalThis, "testExternalUrl", target);
@@ -4374,7 +4415,7 @@ const cases: Readonly<
     await panel.getByText(deviceAddress, { exact: true }).waitFor();
     assert.equal(await page.getByRole("dialog").last().locator("a[href]").count(), 0);
     await clipboard(page, "works");
-    await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy link" }));
     await panel.getByRole("status").getByText("Address copied.").waitFor();
     assert.equal(await copied(page), deviceAddress);
     await tapping(page, phone, panel.getByRole("button", { name: "Copy code" }));
@@ -4382,7 +4423,7 @@ const cases: Readonly<
     assert.equal(await copied(page), "TEST-ONLY");
     await pictures(page, phone, "codex-copied");
     await clipboard(page, "refused");
-    await tapping(page, phone, panel.getByRole("button", { name: "Copy address" }));
+    await tapping(page, phone, panel.getByRole("button", { name: "Copy link" }));
     await panel.getByRole("status").getByText(/whole address is selected/).waitFor();
     assert.equal(await page.evaluate(() => getSelection()?.toString()), deviceAddress);
     await tapping(page, phone, panel.getByRole("button", { name: "Copy code" }));
@@ -9594,6 +9635,7 @@ try {
           const foreign: string[] = [];
           context.on("request", (asked) => {
             const { protocol, host, pathname } = new URL(asked.url());
+            if (name.startsWith("loginChoices") && asked.isNavigationRequest() && [signInAddress,deviceAddress].includes(asked.url())) return;
             if (bundle && [remote, missing].includes(new URL(asked.url()).origin)) return;
             if (/^https?:$/.test(protocol) && host !== new URL(url).host && pathname !== "/issuer" && !(name === "linkKinds" && host.endsWith(".example.invalid"))) foreign.push(asked.url());
           });
