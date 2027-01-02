@@ -52,6 +52,31 @@ With follow enabled it also requires the new prompt's operation ID in a
 delivered record on the page's own follow stream. A history reread cannot
 satisfy that assertion.
 
+`PLACE=$PWD/next/place/slow-line.mts` puts the gateway of `next/place` between the browser and the edge, in
+a network namespace from which nothing but the service's SSH port can be
+reached. The browser finds the service's own name there, as a phone does by its
+Stormbird rule; the service's own address comes second. That program runs the
+real line program, edge, samplers and timings collector over four SSH lines:
+two direct ones and two through made-up proxies. `issuer.mts` is a made-up
+Cardea, so that the case `signin` goes through the real sign-in of the service.
+Name `SSH`, `SSHD`, `SSH_KEYGEN`, `NC` and `PYTHON` with it, and `NEXT_PAGE`,
+the next release of the page, for the case `update`. The case `lost` takes the
+first way while a message leaves and checks that the Machine got it once,
+`blind` takes the collector away. `away` takes both ways and opens the service's own
+address, which is blocked until then. Measure every line and screen in a stand
+of its own there: work moves conversations in the phone's list, and a case that
+failed halfway leaves the ways as they were. The lines `quiet` and `busy` are the two
+evenings as measured. `PLACE_CC=bbr` sets how the gateway sends.
+
+`NODE=1` with it starts the service a second time beside the gateway, in the
+role of a node with a copy of its own. The case `apart` takes every way to the
+service away, opens the app and a conversation that this browser never had, and
+waits until the page says that its state is old. `worst` is a line with 18 %
+loss and 40 KB/s, for the phone without a gateway and for the gateway alike.
+
+Every browser needs about 1 GB. Without that room it is killed, and a case then
+fails with "Target crashed".
+
 A conversation whose prompt cache expired goes on in a fresh one. This check
 sends one prompt to such a conversation on each screen of both engines, looks
 for the line that says so, and counts the prompts at the scripted Machine:

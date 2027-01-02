@@ -229,7 +229,7 @@ impl Journal {
             "journal callback cannot re-enter"
         );
         ensure!(self.2 == std::process::id(), "process changed");
-        ensure!(!self.0.db.is_poisoned(), "journal unavailable");
+        ensure!(!self.poisoned(), "journal unavailable");
         aside::aside(|| {
             let _seen = Seen::before(&self.0.marks);
             let mut place =

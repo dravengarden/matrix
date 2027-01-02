@@ -274,9 +274,12 @@ async fn account_program(cfg: &Path, args: &[&str]) -> Result<std::process::Outp
 }
 
 struct Process {
+    node: Option<node::Node>,
     ledger: PathBuf,
     child: Program,
     addr: SocketAddr,
+    /// The highest number of a change that an answer named, as the page has it.
+    seen: std::sync::atomic::AtomicU64,
 }
 impl Process {
     async fn start(config: &Path) -> Result<Self> {
@@ -284,19 +287,30 @@ impl Process {
     }
     async fn start_with(config: &Path, binary: &Path) -> Result<Self> {
         if stand::simulated() {
+            ensure!(!node::everywhere(), "in memory there is no node");
             let task = stand::Task::start(config, binary).await?;
             return Self::of(config, Program::Task(task), (Ipv4Addr::LOCALHOST, 0).into());
         }
         Self::launch(config, tokio::process::Command::new(binary)).await
     }
     async fn launch(config: &Path, mut program: tokio::process::Command) -> Result<Self> {
+        if node::everywhere() {
+            node::allow(config)?;
+        }
         let child = program
             .arg("--config")
             .arg(config)
             .kill_on_drop(true)
             .stdout(Stdio::piped())
             .spawn()?;
-        Self::listener(config, child).await
+        let mut process = Self::listener(config, child).await?;
+        if node::everywhere() {
+            // Every test then talks to a node, and the main behind it decides.
+            let node = node::Node::start(config, process.addr, "node").await?;
+            process.addr = node.addr;
+            process.node = Some(node);
+        }
+        Ok(process)
     }
     async fn listener(config: &Path, mut child: tokio::process::Child) -> Result<Self> {
         awaited::chosen();
@@ -314,7 +328,9 @@ impl Process {
             .join("ledger.sqlite");
         Ok(Self {
             child,
+            node: None,
             addr,
+            seen: 0.into(),
             ledger,
         })
     }
@@ -349,14 +365,21 @@ impl Process {
     ) -> Result<(u16, String)> {
         let mut stream = self.connect().await?;
         let body = body.unwrap_or_default();
+        let seen = self.seen.load(std::sync::atomic::Ordering::SeqCst);
         let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{headers}matrix-seen: {seen}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         stream.write_all(request.as_bytes()).await?;
         let mut text = String::new();
         awaited(stream.read_to_string(&mut text)).await?;
         let (head, body) = text.split_once("\r\n\r\n").context("HTTP")?;
+        let mut heads = head.lines().filter_map(|line| line.split_once(": "));
+        if let Some((_, told)) = heads.find(|(name, _)| *name == "matrix-seen") {
+            let told = told.parse()?;
+            self.seen
+                .fetch_max(told, std::sync::atomic::Ordering::SeqCst);
+        }
         Ok((head[9..12].parse()?, body.to_owned()))
     }
     async fn connect(&self) -> Result<Wire> {
@@ -460,9 +483,12 @@ fn frame(kind: &str) -> Value {
         .unwrap()
 }
 async fn challenge(process: &Process) -> Result<(Socket, Value)> {
-    let mut req = format!("ws://{}/api/machine/connect", process.addr).into_client_request()?;
+    // Machines have a way of their own, never through a node.
+    let to = process.node.as_ref().map_or(process.addr, |node| node.main);
+    let way = process.child.address(to);
+    let mut req = format!("ws://{to}/api/machine/connect").into_client_request()?;
     req.headers_mut().insert("host", NAME.parse()?);
-    let (mut socket, _) = client_async(req, process.connect().await?).await?;
+    let (mut socket, _) = client_async(req, way.connect().await?).await?;
     let challenge = read(&mut socket).await?;
     assert_eq!(challenge["proof_version"], 3);
     floor::connected(&challenge);
@@ -492,6 +518,8 @@ async fn prove_on(
     )
     .await
 }
+/// The build of a Machine that can take extensions.
+const WITH_PLUGINS: &str = "plugins";
 async fn prove_roots(
     process: &Process,
     key: &Path,
@@ -527,7 +555,11 @@ async fn prove_to(
         &expiry,
         machine,
         "linux",
-        "test",
+        if build == WITH_PLUGINS {
+            "x86_64"
+        } else {
+            "test"
+        },
         "outbound_tls",
         "1",
         "81",
@@ -539,8 +571,28 @@ async fn prove_to(
     for field in fields {
         proof += &format!("{}:{field}\n", field.len());
     }
+    let mut contracts = "absent".to_owned();
+    if build == WITH_PLUGINS {
+        hello["hello"]["arch"] = json!("x86_64");
+        hello["hello"]["plugin_contracts"] = json!({"plugin_sdk_version":"1.30.0"});
+        contracts = "6:1.30.0".into();
+        for name in [
+            "manifest",
+            "package",
+            "release",
+            "agent_provider",
+            "authentication_provider",
+            "code_intelligence",
+            "host_bundle",
+            "host",
+        ] {
+            hello["hello"]["plugin_contracts"][format!("min_{name}_schema")] = json!(1);
+            hello["hello"]["plugin_contracts"][format!("max_{name}_schema")] = json!(8);
+            contracts += ":1:8";
+        }
+    }
     proof += &format!(
-        "cowboy-machine-proof-v2\n{}:{encryption}\ncowboy-machine-proof-v3\nplugin-contracts:absent\n",
+        "cowboy-machine-proof-v2\n{}:{encryption}\ncowboy-machine-proof-v3\nplugin-contracts:{contracts}\n",
         encryption.len()
     );
     hello["hello"]["challenge_id"] = json!(id);
@@ -1272,6 +1324,8 @@ fn asking() -> impl Iterator<Item = ()> {
 mod extension_start;
 #[path = "join/floor.rs"]
 mod floor;
+#[path = "join/node.rs"]
+mod node;
 #[path = "join/websocket.rs"]
 mod websocket;
 

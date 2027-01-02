@@ -9,7 +9,9 @@ pub(super) async fn control(ws: &mut Socket) -> Result<Value> {
             v["frame"]["type"] != "core_command",
             "unexpected worker command"
         );
-        if v["command"]["command"] == "adapter_request" {
+        if v["command"]["command"] == "adapter_request"
+            || v["command"]["request"]["action"]["kind"] == "prepare_managed_round"
+        {
             continue;
         }
         if v["type"] == "command" {
@@ -2531,8 +2533,16 @@ async fn background_commands_require_split_antigravity() -> Result<()> {
 async fn g3_machines() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (_host, mut ws, g) = parent(root.path(), "tasks").await?;
+    let load = json!({"type":"event","event":{"event":"host_resources","observed_at_ms":7,"resources":{
+        "memory_total_bytes":8,"memory_available_bytes":5,"swap_total_bytes":0,"swap_free_bytes":0,
+        "load_1m_milli":250,"cpu_count":2,"disk_total_bytes":9,"disk_available_bytes":3,"uptime_seconds":1}}});
+    ws.send(Message::Text(load.to_string().into())).await?;
     let list = observation(&mut ws, &g, "machines.list", json!({"limit":1})).await?;
-    assert_eq!(list["value"]["machines"][0]["connected"], true, "{list}");
+    let first = &list["value"]["machines"][0];
+    assert_eq!(first["connected"], true, "{list}");
+    assert_eq!(first["health"]["state"], "ready", "{list}");
+    let seen = ["load_1m_milli", "observed_at_ms"].map(|key| first["resources"][key].clone());
+    assert_eq!(seen, [json!(250), json!(7)], "{list}");
     let id = &list["value"]["machines"][0]["id"];
     let read = observation(
         &mut ws,

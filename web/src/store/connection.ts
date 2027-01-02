@@ -202,6 +202,12 @@ function reconnectNow(reason: string): void {
   publishSyncStatus();
 }
 
+/** The person is back while an attempt still runs. If it fails, the next one
+ *  does not wait for the grown backoff. */
+export function allowEarlyReconnect(): void {
+  if (newServiceOnly() && rt.socket?.readyState === WebSocket.CONNECTING) early.hint("foreground_stale");
+}
+
 export function recoverSocket(reason: string): void {
   if (!productSyncPrincipal() || rt.productSessionAbandoned || rt.productSessionPausedForAuth) return;
   if (!newServiceOnly() || document.visibilityState !== "hidden") early.hint(reason);

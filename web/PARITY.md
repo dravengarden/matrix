@@ -13,7 +13,20 @@ Compared with main at 444e09200a. Paths are relative to web/src.
 | `auth/nativeOidcFlow.ts` | Keep the service sign-in in its current browser. |
 | `auth/probeLater.ts` | Resume delayed authentication probes and consume sign-in errors once. |
 | `auth/sessionProtection.ts` | Only show confirmed sign-in deadlines for Cardea. |
-| `desktop/attention/attentionRequests.ts` | Draw the name of a Machine on an approval or question, not its ID. |
+| `desktop/attention/attentionRequests.ts` | Draw the name of a Machine on an approval or question, not its ID, and list the extension requests of agents. |
+| `Composer.tsx` | Show and answer the extension requests of agents beside approvals. |
+| `InstallRequestOverlay.tsx` | Show and answer the extension requests of agents beside approvals. |
+| `composer/ComposerWorkspaceStack.tsx` | Show and answer the extension requests of agents beside approvals. |
+| `composer/useComposerStoreSlices.ts` | Show and answer the extension requests of agents beside approvals. |
+| `desktop/DesktopApprovalDockView.tsx` | Show and answer the extension requests of agents beside approvals. |
+| `desktop/DesktopComposer.tsx` | Show and answer the extension requests of agents beside approvals. |
+| `desktop/attention/DesktopAttentionRequestCard.tsx` | Show and answer the extension requests of agents beside approvals. |
+| `desktop/attention/RequestKindGlyph.tsx` | Show and answer the extension requests of agents beside approvals. |
+| `desktop/attention/attentionQueue.ts` | Show and answer the extension requests of agents beside approvals. |
+| `desktop/attention/useAttentionAnswers.ts` | Show and answer the extension requests of agents beside approvals. |
+| `desktop/attention/useAttentionSources.ts` | Show and answer the extension requests of agents beside approvals. |
+| `desktop/prompt/useDesktopPromptController.ts` | Show and answer the extension requests of agents beside approvals. |
+| `installRequest.ts` | Show and answer the extension requests of agents beside approvals. |
 | `desktop/tiling/useCockpitCommands.ts` | Use the review switcher fallback to prevent Alt+K F crashes in Plan and Artifacts. |
 | `sessionExecution.ts` | Draw the name of a Machine beside its unchanged ID. |
 | `storeTimeline.ts` | Preserve raw sequence positions to deduplicate overlapping replies on reconnect. |
@@ -29,7 +42,7 @@ Compared with main at 444e09200a. Paths are relative to web/src.
 | `readingParts.ts` | Load the Markdown renderer separately from the first screen. |
 | `serviceWorkerShell.test.ts` | Test worker cache and recovery messages. |
 | `surfaceLoad.ts` | Detect a stalled application import after cached parts are available. |
-| `protocol.ts` | Carry the optional plain-text reason for keeping a session in Trash. |
+| `protocol.ts` | Carry the optional plain-text reason for keeping a session in Trash, and the number of open extension requests. |
 | `TrashItemDetails.tsx` | Show the same Machine name as the session list. Explain why automatic deletion is paused and retain the backup warning for legacy sessions. |
 
 Outside web/src, `web/lazyParts.ts` wraps every `import()` at build time, so the

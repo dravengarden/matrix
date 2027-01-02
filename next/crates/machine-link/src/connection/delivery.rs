@@ -960,8 +960,8 @@ impl<L: Ledger> Link<L> {
 }
 
 impl<L: Ledger> Link<L> {
-    /// Only for a session that was deleted for good. The Machine keeps that
-    /// decision, so this must never name a session that still exists.
+    /// Only for a session that was deleted for good, or a managed child that
+    /// never starts again. The Machine keeps that decision.
     pub fn forget_session(
         &self,
         conn: Connection,
@@ -975,7 +975,7 @@ impl<L: Ledger> Link<L> {
             if i.phase != Phase::Online || i.pending.is_some() {
                 return Err(Error::Busy);
             }
-            if i.ledger.view(session)?.is_some() {
+            if i.ledger.view(session)?.is_some_and(|v| !v.exited) {
                 return Err(Error::Conflict);
             }
             i.send(machine_wire::MachineFrame::Runtime {
@@ -1004,7 +1004,7 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Busy);
             }
             if !request_id.starts_with(crate::CLEANUP_PREFIX)
-                || i.ledger.view(&request.retire)?.is_some()
+                || i.ledger.view(&request.retire)?.is_some_and(|v| !v.exited)
             {
                 return Err(Error::Conflict);
             }
@@ -1060,7 +1060,10 @@ impl<L: Ledger> Link<L> {
     ) -> Result<(), Error> {
         use machine_wire::MachineCommand as Cmd;
         match &command {
-            Cmd::ObservePluginInstallation { .. } | Cmd::UninstallPluginStep { .. } => {}
+            Cmd::ObservePluginInstallation { .. }
+            | Cmd::QueryPluginInstallStep { .. }
+            | Cmd::QueryPluginUninstallStep { .. }
+            | Cmd::UninstallPluginStep { .. } => {}
             Cmd::InstallPluginStep { step, plugin, .. }
                 if step.plugin_kind.managed() && plugin.release.plugin_kind == step.plugin_kind => {
             }

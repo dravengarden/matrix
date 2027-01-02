@@ -19,8 +19,16 @@ pub struct Pin {
     id: String,
     revision: u64,
     skills: u64,
+    pub(super) role: &'static str,
+    /// How the work was classed, by the route or by its risk.
+    pub(super) class: String,
 }
 impl Pin {
+    /// What a call says about the route it took.
+    pub(super) fn told(&self, agent: Option<&AgentRef>) -> Value {
+        json!({"id":format!("@{}",self.id),"revision":self.revision,"role":self.role,"class":self.class,
+            "agent_id":agent.map(|a| &a.id),"agent_revision":agent.map(|a| a.revision)})
+    }
     pub(super) fn check(&self, tx: &Transaction<'_>) -> Result<()> {
         ensure!(
             tx.query_row(
@@ -89,6 +97,11 @@ pub(super) fn choose(
         (_, true) => &cfg.delegation.executors.standard,
         _ => &cfg.delegation.executors.complex,
     };
+    let class = match w.risk.as_deref() {
+        Some("critical") if class == "routine" => "critical".into(),
+        Some(risk) if risk != "routine" && class == "routine" => "elevated".into(),
+        _ => class,
+    };
     let agents = profiles::list(tx, owner)?;
     for c in tier.iter() {
         let Some(preset) = route_review::choice(c) else {
@@ -141,6 +154,8 @@ pub(super) fn choose(
                     id: id.into(),
                     revision,
                     skills,
+                    role,
+                    class,
                 }),
             });
         }

@@ -366,7 +366,13 @@ impl Lab {
 }
 
 /// A completed sign-in of one more account, as the service would record it.
-fn sign_in(root: &Path, scope: &str, provider: &str, id: &str, account: &Value) -> Result<()> {
+pub(super) fn sign_in(
+    root: &Path,
+    scope: &str,
+    provider: &str,
+    id: &str,
+    account: &Value,
+) -> Result<()> {
     let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
     db.write_with(|tx| {
         let binding = json!({"machine":"fixture","provider":provider,"account_id":id,"method":"google-subscription",

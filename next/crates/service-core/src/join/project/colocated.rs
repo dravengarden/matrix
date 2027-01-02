@@ -149,7 +149,7 @@ pub(in crate::join) fn selection(
         ensure!(
             launch.provider == "codex"
                 && !launch.system
-                && pin.generation == launch.provider_generation_digest
+                && pin.runs(&launch.provider_generation_digest)
                 && pin
                     .binding
                     .accepts(&launch.session_id, machine, &launch.cwd),

@@ -146,9 +146,8 @@ test("ordinary sessions learn Cowboy calls without replacing user instructions",
   // The value is a TOML basic string the native CLI parses back intact.
   assert.equal(JSON.parse(added[1].slice("developer_instructions=".length)), AGENT_CALLS_PROMPT);
   assert.match(AGENT_CALLS_PROMPT, /`matrix review`/);
-  assert.match(AGENT_CALLS_PROMPT, /`cowboy review`/);
-  assert.match(AGENT_CALLS_PROMPT, /`cowboy claude --help`/);
-  assert.doesNotMatch(AGENT_CALLS_PROMPT, /cowboy codex/);
+  // Both services read this text, so it names only commands that both have.
+  assert.doesNotMatch(AGENT_CALLS_PROMPT, /cowboy|matrix (claude|codex)/);
   // Reviews are opt-in, skipping is the default, and the always-on text is a
   // pointer rather than a manual.
   assert.match(AGENT_CALLS_PROMPT, /Skip it by default/);
@@ -158,7 +157,7 @@ test("ordinary sessions learn Cowboy calls without replacing user instructions",
   );
   assert.doesNotMatch(AGENT_CALLS_PROMPT, /at most once per task|missed bug/);
   assert.match(AGENT_CALLS_PROMPT, /`skipped:` line, or if the command is missing, say nothing/);
-  assert.match(AGENT_CALLS_PROMPT, /cowboy review --ask/);
+  assert.match(AGENT_CALLS_PROMPT, /`matrix review --ask`/);
   assert.match(AGENT_CALLS_PROMPT, /Never run hidden `codex exec`, `codex review` or `claude -p`/);
   assert.ok(AGENT_CALLS_PROMPT.length < 900, AGENT_CALLS_PROMPT.length);
   assert.doesNotMatch(AGENT_CALLS_PROMPT, /capabilities|"schema"/);

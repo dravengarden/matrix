@@ -3,6 +3,7 @@ use super::{Action, Cli, Endpoint, Request, Response, send};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use std::{io::Read, path::PathBuf};
+mod acts;
 mod calls;
 mod gateway;
 use gateway::{Reply, invoke};
@@ -54,6 +55,8 @@ enum Session {
         #[arg(long,default_value_t=540,value_parser=clap::value_parser!(u64).range(1..=3600))]
         timeout_seconds: u64,
     },
+    #[command(flatten)]
+    Act(acts::Act),
 }
 fn mint() -> Result<String, String> {
     let mut bytes = [0u8; 16];
@@ -129,6 +132,14 @@ impl Matrix {
                     0,
                     list(self.endpoint, self.credential_file, outdated).await?,
                 ));
+            }
+            Command::Session(Session::Act(act)) => {
+                if self.endpoint.is_some() || self.credential_file.is_some() {
+                    return Err(
+                        "this command acts for the session it runs in; leave out --endpoint".into(),
+                    );
+                }
+                return act.run().await;
             }
             Command::Session(Session::Wait {
                 session,
@@ -307,10 +318,25 @@ mod tests {
             "codex --request-file - --check",
             "call result c",
             "calls wait c --wait-ms 5",
+            "session update s --when-idle",
+            "session queue-policy s",
         ] {
             assert!(
                 Matrix::try_parse_from(std::iter::once("matrix").chain(words.split_whitespace()))
                     .is_ok(),
+                "{words}"
+            );
+        }
+        // Nothing is lost by a short command, and no half of a choice is sent.
+        for words in [
+            "session clear s",
+            "session delete s",
+            "session update s",
+            "session queue-policy s --mode steer",
+        ] {
+            assert!(
+                Matrix::try_parse_from(std::iter::once("matrix").chain(words.split_whitespace()))
+                    .is_err(),
                 "{words}"
             );
         }

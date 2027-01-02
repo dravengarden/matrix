@@ -6,6 +6,7 @@ use crate::join::{
     project::{self, Checkout},
 };
 use clock::Instant;
+use machine_wire::execution as ex;
 
 pub(super) type Pending = BTreeMap<String, Preparation>;
 pub(super) struct Preparation {
@@ -62,6 +63,14 @@ impl Machines {
                 }
             }
             Ok(Checkout::Prepare(root, name, op)) => (root, name, Some(op), None),
+            Ok(Checkout::Round(call)) => {
+                if let Some(conn) = state.active.filter(|_| {
+                    state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review()
+                }) {
+                    self.copy(peer.clone(), conn, machine, service, session, &call);
+                }
+                return false;
+            }
             _ => return false,
         };
         let Some(conn) = state
@@ -143,6 +152,67 @@ impl Machines {
             );
         }
         false
+    }
+}
+
+/// A Machine may need minutes for a large tree, as its own limits say.
+const COPY: Duration = Duration::from_secs(330);
+/// The pause before the same question, as in the old system.
+const AGAIN: Duration = Duration::from_secs(5);
+
+impl Machines {
+    /// Asks once at a time for the files of a managed child. The answer goes
+    /// to the ledger and wakes the start, which looks again by itself.
+    fn copy(
+        &self,
+        peer: Arc<Peer>,
+        conn: Connection,
+        machine: &str,
+        service: &Joined,
+        child: &str,
+        call: &str,
+    ) {
+        if !self.copies.lock().unwrap().insert(child.into()) {
+            return;
+        }
+        let copies = self.copies.clone();
+        let (id, machine, service) = (self.service_id.clone(), machine.to_owned(), service.clone());
+        let (child, call) = (child.to_owned(), call.to_owned());
+        tasks::spawn(async move {
+            let asked = service.clone();
+            let (of, which) = (child.clone(), call.clone());
+            // Reading what it names can take a while, so no other start waits.
+            let round = tasks::blocking(move || asked.read_round(&of, &which)).await;
+            let pause = match round {
+                Ok(Ok(None)) => false,
+                Ok(Ok(Some(round))) => match peer.link.read_round(conn, &id, round.clone()) {
+                    Ok(answer) => match timeout(COPY, answer).await {
+                        Ok(Ok(ex::Response::ManagedRound { prepared })) => {
+                            let kept = tasks::blocking({
+                                let service = service.clone();
+                                move || service.round_ready(&machine, &round, &prepared)
+                            });
+                            !matches!(kept.await, Ok(Ok(())))
+                        }
+                        Ok(Ok(ex::Response::ManagedRoundRefused { code })) => {
+                            code == "child_busy"
+                                || service.round_refused(&child, &call, &code).is_err()
+                        }
+                        Ok(Ok(_)) => service
+                            .round_refused(&child, &call, "snapshot_unavailable")
+                            .is_err(),
+                        _ => true,
+                    },
+                    Err(_) => true,
+                },
+                _ => true,
+            };
+            if pause {
+                clock::sleep(AGAIN).await;
+            }
+            copies.lock().unwrap().remove(&child);
+            service.wake_dispatch();
+        });
     }
 }
 

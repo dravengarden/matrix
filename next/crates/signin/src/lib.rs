@@ -19,6 +19,8 @@
 mod generated;
 mod issuer;
 mod oidc;
+#[cfg(feature = "simulated")]
+pub mod simulated;
 mod store;
 
 use axum::{
@@ -288,6 +290,10 @@ impl SignIn {
     /// Checks the configuration. Does not contact the issuer, so agents work
     /// while it is away.
     pub fn open(config: Config) -> Result<Self, Error> {
+        #[cfg(feature = "simulated")]
+        if let Some(fetch) = simulated::issuer(&config.state_dir) {
+            return Self::with(config, fetch, Arc::new(oidc::unix_now));
+        }
         Self::with(config, issuer::https(true)?, Arc::new(oidc::unix_now))
     }
 
@@ -326,6 +332,16 @@ impl SignIn {
                 .ok_or(Refusal::WrongOrigin),
             _ => Err(Refusal::WrongOrigin),
         }
+    }
+
+    /// The signed-in browsers, for a host that answers reads from a copy.
+    pub fn grants(&self) -> std::io::Result<Vec<(String, String)>> {
+        self.0.persons.grants()
+    }
+
+    /// On such a host: what the service that decides has.
+    pub fn copy_grant(&self, name: &str, text: Option<&str>) -> std::io::Result<()> {
+        self.0.persons.copy(name, text)
     }
 
     /// Issue and revoke credentials of agents and the CLI.

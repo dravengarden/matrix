@@ -1,4 +1,5 @@
 //! Public HTTP contract shared by the transport and its clients.
+#![recursion_limit = "256"]
 pub use service_wire::{MAX_RESPONSE, PATH, account, account_contract, problem};
 
 pub mod generated {

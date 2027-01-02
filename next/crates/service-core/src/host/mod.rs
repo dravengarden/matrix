@@ -2,6 +2,7 @@
 mod access;
 mod activity;
 mod browser;
+mod call_asks;
 mod call_stop;
 pub mod mcp;
 use mcp::calls;
@@ -16,6 +17,7 @@ mod folders;
 mod leaving;
 mod limits;
 mod link;
+mod node;
 mod reviews;
 mod side;
 mod skills;
@@ -200,6 +202,9 @@ async fn application(
         if offers.agent_create {
             db.write_with(crate::join::control::routes::install)?;
         }
+        if offers.installs {
+            db.write_with(crate::join::control::installs::install)?;
+        }
         if offers.renewal {
             db.write_with(crate::join::renewal::install)?;
         }
@@ -305,7 +310,15 @@ async fn application(
             stop.clone(),
         );
     }
-    let extensions = extension::routes(cfg, peers.clone(), auth.clone(), db.clone(), pins)?;
+    let extensions = extension::routes(
+        cfg,
+        peers.clone(),
+        auth.clone(),
+        db.clone(),
+        pins,
+        service.clone(),
+        stop.clone(),
+    )?;
     let machines = peers.clone();
     tasks::spawn(service.clone().look_at_records(stop.clone()));
     let vital = vital::Vital::watch(db.clone(), stop.clone());
@@ -331,6 +344,7 @@ async fn application(
         .merge(service.upload_routes())
         .merge(service.explain_routes(cfg.review_explain && cfg.fork))
         .merge(reviews::routes(cfg, service.clone()))
+        .merge(call_asks::routes(cfg, service.clone(), stop.clone()))
         .merge(call_stop::routes(cfg, service.clone()))
         .merge(service.visibility_routes(cfg.call_clear && cfg.call_view))
         .merge(service.linked_routes(cfg.create_context))
@@ -358,7 +372,12 @@ async fn application(
                 .tools_routes(cfg.tools_enabled(), cfg.session_memory)
                 .layer(axum::Extension(auth.clone())),
         )
-        .merge(service.read_routes().layer(axum::Extension(stop.clone())))
+        .merge(
+            service
+                .clone()
+                .read_routes()
+                .layer(axum::Extension(stop.clone())),
+        )
         .merge(files)
         .merge(browser)
         .merge(activity)
@@ -370,7 +389,8 @@ async fn application(
         .merge(timings.as_ref().map(reports).unwrap_or_default())
         .fallback(|| async { StatusCode::NOT_FOUND });
     let pages = pages::Pages::offer(&api, &machines);
-    let doors = access::protect(auth.clone(), http::marked(api, mark), left);
+    let api = http::seen(http::marked(api, mark), service.notices.clone());
+    let doors = access::protect(auth.clone(), api, left);
     let doors = match device {
         Some(push) => push::forget_on_sign_out(push, auth.clone(), doors),
         None => doors,
@@ -382,6 +402,16 @@ async fn application(
         .merge(routes)
         .merge(pictures)
         .merge(health);
+    let feed = match cfg.role {
+        node::Role::Main { nodes: true } if !blocked => Some(node::feed::Feed::start(
+            &db,
+            service.clone(),
+            auth.clone(),
+            cfg.signin.owner.clone(),
+            stop.clone(),
+        )?),
+        _ => None,
+    };
     let guard = auth.clone();
     let admission = machines.clone();
     let app = requests(
@@ -399,9 +429,13 @@ async fn application(
         app
     };
     let app = limits::Places::new().guard(app, move |req| identify(req).is_some());
+    let app = match timings {
+        Some(timings) => timings.watch(app),
+        None => app,
+    };
     Ok((
-        match timings {
-            Some(timings) => timings.watch(app),
+        match feed {
+            Some(feed) => feed.around(app),
             None => app,
         },
         machines,
@@ -555,6 +589,15 @@ where
     E: Future<Output = ()>,
 {
     let began = clock::Instant::now();
+    if let node::Role::Node(main) = &cfg.role {
+        let (shutdown, stop) = watch::channel(false);
+        let app = node::serve::application(&cfg, main, stop).await?;
+        let (mut listener, end) = open().await?;
+        println!("{}", listener.local_addr()?);
+        accept(&mut listener, std::pin::pin!(end), app, &shutdown).await;
+        drain(shutdown).await;
+        return Ok(());
+    }
     ensure!(cfg.witness.is_file(), "missing witness");
     everyday::report();
     cfg.everyday = everyday::Everyday::read(&cfg.ledger)?;
@@ -658,20 +701,11 @@ where
         }
     });
     println!("{}", listener.local_addr()?);
-    let mut newest = limits::Newest::default();
-    loop {
-        let (tcp, _) = tokio::select! {
-            biased;
-            _=&mut end=>break,
-            accepted=listener.accept()=>accepted,
-        };
-        tasks::spawn(newest.serve(connection(tcp, app.clone(), shutdown.subscribe())));
-    }
+    accept(&mut listener, end.as_mut(), app, &shutdown).await;
     machines.close_admission();
     drop(listener);
     machines.drain_gateway().await;
     drop(machines);
-    drop(app);
     drain(shutdown).await;
     // Work that did not end in time still holds the ledger.
     let close = tasks::blocking(move || ledger.close());
@@ -682,6 +716,25 @@ where
         eprintln!("the ledger keeps its log file");
     }
     Ok(())
+}
+
+async fn accept<L>(
+    listener: &mut L,
+    mut end: std::pin::Pin<&mut impl Future<Output = ()>>,
+    app: Router,
+    shutdown: &watch::Sender<bool>,
+) where
+    L: axum::serve::Listener,
+{
+    let mut newest = limits::Newest::default();
+    loop {
+        let (tcp, _) = tokio::select! {
+            biased;
+            _ = &mut end => break,
+            accepted = listener.accept() => accepted,
+        };
+        tasks::spawn(newest.serve(connection(tcp, app.clone(), shutdown.subscribe())));
+    }
 }
 
 /// The clock of the program for hyper.
@@ -728,6 +781,11 @@ tokio::task_local! {
 /// For a handler that learns only from the body that it changes nothing.
 pub(crate) fn only_reads() {
     let _ = HTTP.try_with(|h| h.write.set(false));
+}
+
+/// Whether the request of this connection is one that may have changed something.
+pub(crate) fn changes() -> bool {
+    HTTP.try_with(|h| h.write.get()).unwrap_or(false)
 }
 
 async fn connection(

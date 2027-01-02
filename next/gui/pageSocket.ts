@@ -157,7 +157,14 @@ export class Line extends EventTarget {
   returned(): void {
     const since = this.#both.open ? this.#following.since : this.#begun;
     if (since !== undefined && this.#app.cameBack - since > 2000) return this.#finish(1006, false, "slept");
-    if (this.#app.migrating || !this.#both.open) return;
+    if (this.#app.migrating) return;
+    if (!this.#both.open) {
+      // A younger attempt may be cut just as well. It gets one short wait from
+      // the return on, not the wide one that the silence before has earned.
+      this.#app.silentAttempts = 0;
+      if (this.#app.watchFirst && this.#both.up.size === 0) this.#wait(true);
+      return;
+    }
     const heard = this.#heard;
     clearTimeout(this.#silence);
     this.#silence = setTimeout(() => {
@@ -375,7 +382,7 @@ export class Line extends EventTarget {
       if (this.#matrix.behind) this.#following.take("");
       for await (const session of watch) {
         this.#heard = Date.now();
-        if (session === null || session === "beat") this.#both.receive("new", { type: "ping" });
+        if (session === null || session === "beat") this.#both.receive("new", { type: "ping", ...(this.#matrix.ageMs > 0 ? { age_ms: this.#matrix.ageMs } : {}) });
         if (session === "library") {
           if (!this.#app.migrating) void draftsChanged().catch(error => globalThis.reportError(error));
         } else if (session !== "beat") this.#following.take(session ?? "");

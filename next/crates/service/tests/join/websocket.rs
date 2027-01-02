@@ -1299,6 +1299,8 @@ mod slow;
 mod browser;
 #[path = "gui_guest.rs"]
 mod gui_guest;
+#[path = "node_reads.rs"]
+mod node_reads;
 #[path = "slow_guest.rs"]
 mod slow_guest;
 #[path = "translation.rs"]

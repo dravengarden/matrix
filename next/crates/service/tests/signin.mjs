@@ -9,7 +9,8 @@ import { createServer as tlsServer } from "node:https";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 
-const [, , binary, config] = process.argv;
+// With a third argument it only is the issuer, for a service that a test starts.
+const [, , binary, config, serve] = process.argv;
 const settings = JSON.parse(readFileSync(config));
 const issuer = "https://cardea.stormbird.xyz/oidc/v1";
 const client = randomBytes(16).toString("base64url");
@@ -38,7 +39,8 @@ const { n, e, kty } = rsa.publicKey.export({ format: "jwk" });
 const idKey = { n, e, kty, use: "sig", alg: "RS256", kid: digest(JSON.stringify({ e, kty, n })) };
 const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
 const decode = value => JSON.parse(Buffer.from(value, "base64url"));
-const now = () => Math.floor(Date.now() / 1000);
+let clock;
+const now = () => clock ?? Math.floor(Date.now() / 1000);
 const seen = new Set();
 let pushed, uri, scenario, exchanges = 0;
 function answer(path, body) {
@@ -93,7 +95,16 @@ const stub = tlsServer({ key: readFileSync("key"), cert: readFileSync("cert") },
     res.setHeader("Content-Type", scenario === "html" ? "text/html" : "application/json; charset=utf-8");
     res.end(JSON.stringify(data));
 });
-const proxy = createServer();
+// A test with a clock of its own asks the issuer here, without the proxy. For
+// `/SECONDS` that sets the time, and the answer is the state of the sign-in that
+// began last.
+const proxy = createServer(async (req, res) => {
+    let body = "";
+    for await (const bytes of req) body += bytes;
+    if (req.url.startsWith("/oidc/")) return res.end(JSON.stringify(answer(req.url, body)));
+    clock = Number(req.url.slice(1));
+    res.end(pushed?.state ?? "");
+});
 proxy.on("connect", (req, socket) => {
     assert.equal(req.url, "cardea.stormbird.xyz:443");
     socket.write("HTTP/1.1 200 OK\r\n\r\n");
@@ -161,6 +172,12 @@ async function batch(cases) {
         child.kill();
         await exit;
     }
+}
+if (serve) {
+    console.log("127.0.0.1:" + proxy.address().port);
+    // It ends with the test that started it.
+    for await (const _ of process.stdin);
+    process.exit();
 }
 try {
     // One of the four starts is reserved for an already signed-in browser.
