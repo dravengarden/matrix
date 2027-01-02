@@ -189,6 +189,8 @@ function createWorkspaceItemPicker(args: {
   }
   function selectWorkspaceItem(id: string, mode?: ReadingMode): void {
     globalThis.dispatchEvent(new CustomEvent("cowboy:transcript-save-viewport"));
+    // Whatever was being opened before, the person goes here now (promptTarget.ts).
+    globalThis.dispatchEvent(new CustomEvent("matrix-chosen", { detail: id }));
     // Selection is navigation, so acknowledge it in the same input frame.
     // The target shell (session identity, status and composer) can render
     // immediately while its independently-hydrated transcript shows its own
