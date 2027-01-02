@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "design-reviewer",
+  "description": "Evaluate design invariants and trade-offs",
+  "version": "1",
+  "purposes": [
+    "design_review"
+  ],
+  "skills": [
+    {
+      "id": "design-reviewer",
+      "name": "design-reviewer",
+      "description": "Evaluate design invariants and trade-offs",
+      "tags": [
+        "design_review"
+      ],
+      "examples": [
+        "Evaluate design invariants and trade-offs"
+      ]
+    }
+  ],
+  "requires": [],
+  "avoid": [
+    {
+      "trait": "security",
+      "behaviour": "security_topic_interruptions"
+    }
+  ],
+  "default_class": "routine",
+  "outcome": "Deliver the role contract with verifiable evidence",
+  "output_contract": "Findings and supporting evidence"
+}

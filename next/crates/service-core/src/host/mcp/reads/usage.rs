@@ -83,6 +83,11 @@ pub(super) fn schedules(s: &Sources, q: &Ask) -> Schedules {
                 add(id);
             }
         }
+        "calls.capabilities" => {
+            for id in s.accounts.keys() {
+                add(id);
+            }
+        }
         "accounts.usage" => {
             if let Some(id) = args["account_id"].as_str() {
                 add(id);
