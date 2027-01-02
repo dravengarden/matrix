@@ -121,7 +121,7 @@ fn save_rules(
             _ => bail!(calls::PresetDenied),
         };
         ensure!(
-            slot.as_deref().is_none_or(|id| id == preset.id),
+            preset.restricted() || slot.as_deref().is_none_or(|id| id == preset.id),
             calls::PresetDenied
         );
         *slot = Some(preset.id.into());
@@ -292,6 +292,7 @@ mod tests {
                     for review in choices() {
                         let select = Policy {
                             review,
+                            named: None,
                             tiers: true,
                             options: true,
                         };

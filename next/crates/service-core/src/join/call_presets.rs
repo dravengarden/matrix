@@ -60,11 +60,50 @@ pub(super) fn presets(provider: &str) -> &'static [Preset] {
         _ => &[],
     }
 }
+/// Only the owner can allow these, once and for one call. No setting has them.
+const RESTRICTED: &[Preset] = &[
+    Preset {
+        id: "astra-6-3-xhigh",
+        effort: "xhigh",
+        ..MEDIUM
+    },
+    Preset {
+        id: "astra-6-3-max",
+        effort: "max",
+        ..MEDIUM
+    },
+    Preset {
+        id: "astra-6-3-ultra",
+        effort: "ultra",
+        ..MEDIUM
+    },
+];
+pub(super) fn restricted(provider: &str, id: &str) -> Option<Preset> {
+    let all = RESTRICTED.iter().filter(|_| provider == "codex");
+    all.copied().find(|p| p.id == id)
+}
+/// The preset for what a saved agent runs. Without a model and an effort the
+/// defaults of the calls count.
+pub(super) fn of_agent(
+    provider: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Option<Preset> {
+    let others = RESTRICTED.iter().filter(|_| provider == "codex");
+    presets(provider)
+        .iter()
+        .chain(others)
+        .copied()
+        .find(|p| model.is_none_or(|m| m == p.model) && effort.is_none_or(|e| e == p.effort))
+}
 pub(super) fn named(provider: &str, id: &str) -> Option<Preset> {
     presets(provider).iter().copied().find(|p| p.id == id)
 }
 
 impl Preset {
+    pub(super) fn restricted(self) -> bool {
+        RESTRICTED.contains(&self)
+    }
     fn kind(self) -> ProviderKind {
         if self.key == "reasoning_effort" {
             ProviderKind::Codex
@@ -101,13 +140,19 @@ fn choice(r: Option<&SessionRules>, target: &str) -> Result<Option<Preset>> {
         "antigravity" => r.antigravity_preset.as_deref(),
         _ => None,
     };
-    id.map(|id| named(target, id).context("unsupported task preset"))
-        .transpose()
+    id.map(|id| {
+        named(target, id)
+            .or_else(|| restricted(target, id))
+            .context("unsupported task preset")
+    })
+    .transpose()
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Policy {
     pub(super) review: Option<Preset>,
+    /// What the owner chose for this call: by an answer, or in a saved agent.
+    pub(super) named: Option<Preset>,
     pub(super) tiers: bool,
     pub(super) options: bool,
 }
@@ -119,6 +164,14 @@ impl Policy {
         settings: Option<&crate::preferences::CallDefaults>,
         request: Option<&str>,
     ) -> Result<Option<Preset>> {
+        if let Some(preset) = self.named {
+            // Only an answer goes beyond the choice for this session.
+            ensure!(
+                preset.restricted() || local.is_none_or(|p| p == preset),
+                calls::PresetDenied
+            );
+            return Ok(Some(preset));
+        }
         let global = settings.and_then(|s| match target {
             "codex" => s.codex_preset.as_deref(),
             "antigravity" => s.antigravity_preset.as_deref(),
@@ -177,6 +230,7 @@ impl Joined {
             let mut ids = vec![];
             let policy = Policy {
                 review: None,
+                named: None,
                 tiers: self.session_tiers,
                 options: self.session_options,
             };
@@ -229,7 +283,10 @@ pub(super) fn validate(
             );
         }
         if preset != choice(before.rules.as_ref(), target)? {
-            ensure!(on, "unsupported task preset");
+            ensure!(
+                on && preset.is_none_or(|p| !p.restricted()),
+                "unsupported task preset"
+            );
             ensure!(recent, session_tools::RECENT);
         }
     }
@@ -246,6 +303,7 @@ mod tests {
         let worker = Some(ProviderKind::Antigravity);
         let policy = Policy {
             review: None,
+            named: None,
             tiers: true,
             options: true,
         };
@@ -280,6 +338,7 @@ mod tests {
         agent_defaults::install(&tx)?;
         let policy = Policy {
             review: None,
+            named: None,
             tiers: true,
             options: true,
         };

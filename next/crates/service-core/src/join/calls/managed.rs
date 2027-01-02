@@ -3,10 +3,26 @@
 use super::{super::agent_use, *};
 use crate::host::mcp::sessions::recorded::Recorded;
 
-#[derive(Clone, Debug)]
+/// By what the owner chose the preset of a call, instead of the settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Chosen {
+    /// The answer to one question.
+    Asked,
+    /// A saved agent, in this revision.
+    Agent(AgentRef),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Start {
     pub image: Option<images::Pin>,
     pub provider: String,
+    /// The account of a saved agent.
+    pub account: Option<String>,
+    pub chosen: Option<Chosen>,
+    pub ask: bool,
+    /// What a person reads about it before the call starts.
+    pub about: String,
     pub purpose: String,
     pub instruction: String,
     pub child: Option<String>,
@@ -225,6 +241,24 @@ pub(in crate::join) fn copied_tree(tx: &Transaction<'_>, child: &str) -> Result<
 }
 
 impl Start {
+    /// The same operation with other words is another call.
+    pub(super) fn digest(&self, action: &str, args: &Value) -> Result<String> {
+        Ok(format!(
+            "{}:{}:{}",
+            if self.notify { "notify" } else { "silent" },
+            self.purpose,
+            digest((action, args))?
+        ))
+    }
+    /// The preset that the owner chose for this call itself.
+    pub(super) fn named(&self) -> Result<Option<call_presets::Preset>> {
+        let (Some(_), Some(id)) = (&self.chosen, &self.preset) else {
+            return Ok(None);
+        };
+        let found = call_presets::named(&self.provider, id)
+            .or_else(|| call_presets::restricted(&self.provider, id));
+        Ok(Some(found.context(PresetDenied)?))
+    }
     pub(super) fn request(
         &self,
         root: &Joined,
@@ -251,7 +285,10 @@ impl Start {
         );
         Ok(CallStart {
             provider,
-            account: self.image.as_ref().map(|p| p.account.clone()),
+            account: match &self.image {
+                Some(pin) => Some(pin.account.clone()),
+                None => self.account.clone(),
+            },
             project: None,
             purpose: if review {
                 CallPurpose::Review
@@ -282,12 +319,18 @@ pub async fn start(
     op: String,
     limits: Limits,
 ) -> Result<Value> {
-    let digest = format!(
-        "{}:{}:{}",
-        if ask.notify { "notify" } else { "silent" },
-        ask.purpose,
-        digest((action, &args))?
-    );
+    let digest = ask.digest(action, &args)?;
+    launch(root, parent, ask, digest, op, limits).await
+}
+
+pub(super) async fn launch(
+    root: &Joined,
+    parent: &str,
+    ask: Start,
+    digest: String,
+    op: String,
+    limits: Limits,
+) -> Result<Value> {
     if let Some(child) = &ask.child {
         settle(root, parent, child, &op).await?;
     }
@@ -300,7 +343,7 @@ pub async fn start(
         root,
         (Principal::Agent(parent.into()), parent.into()),
         action,
-        args,
+        Value::Null,
         Some(op),
         limits,
         Plan::Managed(Box::new(ask), digest),

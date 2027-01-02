@@ -333,6 +333,7 @@ impl Session {
             trash_kept: None,
             trash_kept_reason: None,
             trash_version: None,
+            call_asks: None,
             trash_waited_ms: None,
             trash_content: None,
             automation: None,

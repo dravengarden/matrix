@@ -4,7 +4,9 @@
 //! Every query here finds its rows by the key of one call or one child.
 use super::*;
 use crate::host::mcp::sessions::recorded::{self, Recorded};
-use machine_wire::execution::{ImageChild, ImageProfile, ImageRound, PreparedImage};
+use machine_wire::execution::{
+    ImageChild, ImageProfile, ImageRound, PreparedImage, RoundPreflight,
+};
 
 /// What a call names besides its instruction.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -164,6 +166,72 @@ fn input(tx: &Transaction<'_>, call: &str) -> Result<Input> {
         |r| r.get(0),
     )?;
     Ok(serde_json::from_slice(&raw)?)
+}
+
+/// How to correct a call that the Machine refused before any agent ran. Fixed
+/// text, so it never repeats the paths of the caller.
+pub fn input_hint(detail: &str) -> Option<&'static str> {
+    Some(match detail {
+        "context_unsupported" => {
+            "every files entry must be a regular file inside root, not a directory or a symlink; list a directory's files one by one"
+        }
+        "context_unreadable" => {
+            "a files entry does not exist under root on the target machine; pass existing paths relative to root"
+        }
+        "source_unavailable" => {
+            "root must be an existing Git worktree inside a workspace this session may read"
+        }
+        "subdirectory_unsupported" => {
+            "root must be the top of a Git worktree (git rev-parse --show-toplevel), not a subdirectory"
+        }
+        "not_a_repository" => "root must be a Git worktree",
+        "unborn_head" => "root needs at least one commit",
+        "base_not_found" => {
+            "resolve base with git rev-parse in this worktree and pass the full SHA"
+        }
+        "nothing_to_review" => "commit or save the change, or pass base as the commit before it",
+        "submodule_unsupported" => {
+            "a submodule has local changes or an unsupported path; clean submodules are retained only as commit pointers, so review submodule contents from that submodule's own Git root"
+        }
+        "symlink_unsupported" => {
+            "the worktree contains a symlink pointing outside root, which a snapshot cannot carry"
+        }
+        _ => return None,
+    })
+}
+
+/// What a Machine can check at once, before a new call is accepted. It only
+/// saves a wrong attempt: the copy itself is checked again.
+pub fn preflight(
+    root: &Joined,
+    parent: &str,
+    op: &str,
+    start: &managed::Start,
+) -> Result<Option<RoundPreflight>> {
+    let context = &start.context;
+    if !context.sessions.is_empty()
+        || (context.root.is_none() && context.base.is_none() && context.files.is_empty())
+        || receipt(root, parent, op)?.is_some()
+    {
+        return Ok(None);
+    }
+    let cwd: Option<String> = root.db.read_with(|tx| {
+        Ok(tx
+            .query_row(
+                "SELECT cwd FROM service_projects WHERE session=?",
+                [parent],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    })?;
+    Ok(cwd.map(|cwd| RoundPreflight {
+        cwd,
+        root: context.root.clone(),
+        base: context.base.clone(),
+        files: context.files.clone(),
+        review: start.purpose != "analysis",
+    }))
 }
 
 /// The categories of the old system, with the code of the Machine behind.

@@ -543,6 +543,25 @@ pub(in crate::host::mcp) fn input_contract(base: &str) -> String {
         "Review input contract: compare the current immutable snapshot against base commit {base}. First confirm that commit exists in the snapshot repository; if it does not, stop without reviewing and report review_complete=false and verdict=incomplete naming the missing base. Read files from the current snapshot, not the source checkout. All requirements and evidence must come from this request or the captured files; do not consult mutable external paths or branch refs. Return JSON matching the supplied output schema. Report review_complete=false and verdict=incomplete only when the base commit is missing, the snapshot has no change against it and no files were supplied, or you could not read the changed code. Anything else that is absent never makes the review incomplete — earlier review rounds or findings, call ids, documents or tools the request mentions but did not supply, or checks you cannot run: review what is present, set review_complete=true, name each gap in the summary and return every finding. A completed review may still have findings and verdict=needs-attention."
     )
 }
+/// A short, human label: the request's labels when it has any, else the
+/// first line of its instruction.
+fn about(labels: &std::collections::BTreeMap<&str, String>, instruction: &str) -> String {
+    let text = if labels.is_empty() {
+        let mut lines = instruction.lines().map(str::trim);
+        lines
+            .find(|line| !line.is_empty())
+            .unwrap_or_default()
+            .to_owned()
+    } else {
+        let pairs: Vec<_> = labels.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        pairs.join(" ")
+    };
+    let mut short: String = text.chars().take(120).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    short
+}
 pub fn parse(action: &str, args: Value, operation: &str) -> Result<Start, CallRefusal> {
     let mut input = parse_call_input(args)?;
     let review = adopt_review_scope(action, &mut input)? || action == "review.start";
@@ -673,14 +692,6 @@ pub fn parse(action: &str, args: Value, operation: &str) -> Result<Start, CallRe
     {
         return Err(refuse("provider or preset is not a valid id"));
     }
-    // Only a selection fork has a captured worktree. Never silently review
-    // another checkout, authorize a preset or reveal a different session.
-    if input.ask {
-        return Err(CallRefusal {
-            code: "unavailable",
-            message: "Requested call context unavailable".into(),
-        });
-    }
     if !recorded::valid(&input.sessions) {
         return Err(refuse(CONTEXT_FAULT));
     }
@@ -701,8 +712,13 @@ pub fn parse(action: &str, args: Value, operation: &str) -> Result<Start, CallRe
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| purpose.clone());
     let reason = input.reason.as_deref().map(display_label);
+    let about = about(&labels, &instruction);
     Ok(Start {
         image: None,
+        account: None,
+        chosen: None,
+        ask: input.ask,
+        about,
         provider: input.provider,
         purpose,
         instruction,

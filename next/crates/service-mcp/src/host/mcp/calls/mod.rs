@@ -49,8 +49,8 @@ pub(super) const TOPIC: Topic = Topic {
     ],
 };
 
-const START: &str = "// matrix_execute({action:'calls.start',operation,arguments:{provider?, preset?, purpose?:'analysis'|'review'|'design_review', instruction?, focus?, fresh?, child_session_id?, risk?, reason?, role?, category?, paths?, traits?, escalated_from?, escalation_trigger?, notify?:bool, title?}})\n\
-             // Ask: reviews use focus, other asks use instruction. child_session_id continues an analysis. A review child cannot be continued: start a fresh review with the earlier findings in focus.\n\
+const START: &str = "// matrix_execute({action:'calls.start',operation,arguments:{provider?, preset?, purpose?:'analysis'|'review'|'design_review', instruction?, focus?, task?, base?, root?, fresh?, files?:string[], sessions?:[{session_id,after?,before?}], child_session_id?, agent?, overrides?:{effort?}, ask?:bool, risk?, reason?, role?, category?, paths?, traits?, escalated_from?, escalation_trigger?, notify?:bool, title?}})\n\
+             // Ask: reviews use focus, other asks use instruction. child_session_id continues a codex child (reviews too, with their purpose) on your worktree as it is now, or an antigravity analysis. An antigravity review cannot be continued: start a fresh review with the earlier findings in focus.\n\
              // risk:'high' needs reason. notify:true for long asks. See help(\"calls\") for owner choices and the older form with text.\n";
 const RESULT: &str = "// matrix_execute({action:'calls.result',arguments:{call_id,offset?,chars?,compact?}})\n\
              // chars default 1000, max 12000, auto-fitted to 16 KiB. compact defaults true.\n\

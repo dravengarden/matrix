@@ -401,6 +401,64 @@ export function decodeApprove(raw: unknown): T_Approve | Refusal {
   return { tag: v_tag, operation: v_operation, session: v_session, epoch: v_epoch, sequence: v_sequence, request: v_request, option: v_option, ...(v_answer === undefined ? {} : { answer: v_answer }), ...(v_position === undefined ? {} : { position: v_position }) };
 }
 
+export type T_AskDecision = "once" | "decline";
+
+export function decodeAskDecision(raw: unknown): T_AskDecision | Refusal {
+  return raw === "once" || raw === "decline" ? raw : new Refusal("", "once | decline", raw);
+}
+
+export type T_AskIds = readonly T_Id[];
+
+export function decodeAskIds(raw: unknown): T_AskIds | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 32) return new Refusal("", "length <= 32", raw.length);
+  const values = new Array<T_Id>();
+  for (const item of raw) {
+    const value = decodeId(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_CallAsk = { readonly id: T_Id; readonly agent: T_Id; readonly purpose: T_Id; readonly summary: T_Detail; readonly preset: T_Id };
+
+export function decodeCallAsk(raw: unknown): T_CallAsk | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["id", "agent", "purpose", "summary", "preset"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
+  const v_id = decodeId(raw["id"]);
+  if (v_id instanceof Refusal) return v_id.at("id");
+  if (!Object.hasOwn(raw, "agent")) return new Refusal("agent", "required");
+  const v_agent = decodeId(raw["agent"]);
+  if (v_agent instanceof Refusal) return v_agent.at("agent");
+  if (!Object.hasOwn(raw, "purpose")) return new Refusal("purpose", "required");
+  const v_purpose = decodeId(raw["purpose"]);
+  if (v_purpose instanceof Refusal) return v_purpose.at("purpose");
+  if (!Object.hasOwn(raw, "summary")) return new Refusal("summary", "required");
+  const v_summary = decodeDetail(raw["summary"]);
+  if (v_summary instanceof Refusal) return v_summary.at("summary");
+  if (!Object.hasOwn(raw, "preset")) return new Refusal("preset", "required");
+  const v_preset = decodeId(raw["preset"]);
+  if (v_preset instanceof Refusal) return v_preset.at("preset");
+  return { id: v_id, agent: v_agent, purpose: v_purpose, summary: v_summary, preset: v_preset };
+}
+
+export type T_AskRows = readonly T_CallAsk[];
+
+export function decodeAskRows(raw: unknown): T_AskRows | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 8) return new Refusal("", "length <= 8", raw.length);
+  const values = new Array<T_CallAsk>();
+  for (const item of raw) {
+    const value = decodeCallAsk(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
 export type T_AskedSessions = readonly T_Id[];
 
 export function decodeAskedSessions(raw: unknown): T_AskedSessions | Refusal {
@@ -705,81 +763,4 @@ export type T_CallState = "open" | "finished" | "failed" | "stopped" | "unclear"
 
 export function decodeCallState(raw: unknown): T_CallState | Refusal {
   return raw === "open" || raw === "finished" || raw === "failed" || raw === "stopped" || raw === "unclear" || raw === "needs_person" ? raw : new Refusal("", "open | finished | failed | stopped | unclear | needs_person", raw);
-}
-
-export type T_Call = { readonly call: T_Id; readonly child: T_Id; readonly purpose: T_CallPurpose; readonly state: T_CallState; readonly reason?: T_Detail; readonly approval_waiting: T_CallFlag; readonly created_ms?: T_Count; readonly ended_ms?: T_Count; readonly error?: T_Id };
-
-export function decodeCall(raw: unknown): T_Call | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["call", "child", "purpose", "state", "reason", "approval_waiting", "created_ms", "ended_ms", "error"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
-  const v_call = decodeId(raw["call"]);
-  if (v_call instanceof Refusal) return v_call.at("call");
-  if (!Object.hasOwn(raw, "child")) return new Refusal("child", "required");
-  const v_child = decodeId(raw["child"]);
-  if (v_child instanceof Refusal) return v_child.at("child");
-  if (!Object.hasOwn(raw, "purpose")) return new Refusal("purpose", "required");
-  const v_purpose = decodeCallPurpose(raw["purpose"]);
-  if (v_purpose instanceof Refusal) return v_purpose.at("purpose");
-  if (!Object.hasOwn(raw, "state")) return new Refusal("state", "required");
-  const v_state = decodeCallState(raw["state"]);
-  if (v_state instanceof Refusal) return v_state.at("state");
-  const v_reason = Object.hasOwn(raw, "reason") ? decodeDetail(raw["reason"]) : undefined;
-  if (v_reason instanceof Refusal) return v_reason.at("reason");
-  if (!Object.hasOwn(raw, "approval_waiting")) return new Refusal("approval_waiting", "required");
-  const v_approval_waiting = decodeCallFlag(raw["approval_waiting"]);
-  if (v_approval_waiting instanceof Refusal) return v_approval_waiting.at("approval_waiting");
-  const v_created_ms = Object.hasOwn(raw, "created_ms") ? decodeCount(raw["created_ms"]) : undefined;
-  if (v_created_ms instanceof Refusal) return v_created_ms.at("created_ms");
-  const v_ended_ms = Object.hasOwn(raw, "ended_ms") ? decodeCount(raw["ended_ms"]) : undefined;
-  if (v_ended_ms instanceof Refusal) return v_ended_ms.at("ended_ms");
-  const v_error = Object.hasOwn(raw, "error") ? decodeId(raw["error"]) : undefined;
-  if (v_error instanceof Refusal) return v_error.at("error");
-  return { call: v_call, child: v_child, purpose: v_purpose, state: v_state, ...(v_reason === undefined ? {} : { reason: v_reason }), approval_waiting: v_approval_waiting, ...(v_created_ms === undefined ? {} : { created_ms: v_created_ms }), ...(v_ended_ms === undefined ? {} : { ended_ms: v_ended_ms }), ...(v_error === undefined ? {} : { error: v_error }) };
-}
-
-export type T_CallCancel = { readonly call: T_Id };
-
-export function decodeCallCancel(raw: unknown): T_CallCancel | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["call"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
-  const v_call = decodeId(raw["call"]);
-  if (v_call instanceof Refusal) return v_call.at("call");
-  return { call: v_call };
-}
-
-export type T_CallContinue = { readonly call: T_Id; readonly text: T_Body };
-
-export function decodeCallContinue(raw: unknown): T_CallContinue | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["call", "text"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
-  const v_call = decodeId(raw["call"]);
-  if (v_call instanceof Refusal) return v_call.at("call");
-  if (!Object.hasOwn(raw, "text")) return new Refusal("text", "required");
-  const v_text = decodeBody(raw["text"]);
-  if (v_text instanceof Refusal) return v_text.at("text");
-  return { call: v_call, text: v_text };
-}
-
-export type T_CallDomain = "calls";
-
-export function decodeCallDomain(raw: unknown): T_CallDomain | Refusal {
-  return raw === "calls" ? raw : refusal;
-}
-
-export type T_CallGet = { readonly call: T_Id };
-
-export function decodeCallGet(raw: unknown): T_CallGet | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["call"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
-  const v_call = decodeId(raw["call"]);
-  if (v_call instanceof Refusal) return v_call.at("call");
-  return { call: v_call };
 }

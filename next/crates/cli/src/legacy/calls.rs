@@ -64,6 +64,10 @@ pub(super) struct Review {
     fresh: bool,
     #[arg(long)]
     design: bool,
+    /// The user asked for this review: a preset that needs the owner is asked
+    /// for in Matrix, and the command waits for the answer.
+    #[arg(long)]
+    ask: bool,
     #[arg(long,default_value="auto",value_parser=["auto","codex","antigravity"])]
     agent: String,
     #[arg(long)]
@@ -235,6 +239,31 @@ fn request(r: &Value, provider: &str, preset: Option<String>, notify: bool) -> O
         "title":labels["title"],"reason":labels["selection_reason"],"risk":labels["review_risk"]}),
     )
 }
+fn git(root: Option<&PathBuf>, args: &[&str], fault: &str) -> Result<String, String> {
+    let mut command = std::process::Command::new("git");
+    if let Some(root) = root {
+        command.current_dir(root);
+    }
+    let done = command.args(args).output().map_err(|_| fault)?;
+    let text = String::from_utf8(done.stdout).map_err(|_| fault)?;
+    if !done.status.success() || text.trim().is_empty() {
+        return Err(fault.into());
+    }
+    Ok(text.trim_end_matches('\n').to_owned())
+}
+/// The session decides whether reviews run. An agent that chose to ask needs
+/// only to know that it goes on without one.
+fn skipped(reply: &Value) -> Option<String> {
+    let code = reply["error"]["code"].as_str()?;
+    let why = match code {
+        "reviews_disabled" | "calls_list_only" | "calls_declined" => {
+            "reviews are off for this session"
+        }
+        "concurrency_limit" | "call_limit" => "review budget reached",
+        _ => return None,
+    };
+    Some(format!("skipped: {why} ({code})"))
+}
 impl Review {
     pub(super) async fn run(self) -> Reply {
         let focus = if std::io::stdin().is_terminal() {
@@ -242,101 +271,50 @@ impl Review {
         } else {
             Some(input(std::io::stdin())?).filter(|s| !s.trim().is_empty())
         };
-        let explicit = self.root.is_some();
-        let root = self
-            .root
-            .or_else(|| std::env::current_dir().ok())
-            .ok_or("root unavailable")?;
-        if !root.is_absolute() {
-            return Err("invalid root".into());
+        let root = match self.root {
+            Some(root) if root.is_absolute() => Some(root),
+            Some(_) => return Err("invalid root".into()),
+            // A review without a base reads the whole worktree of the session.
+            None if self.base.is_none() => None,
+            None => Some(
+                git(
+                    None,
+                    &["rev-parse", "--show-toplevel"],
+                    "not a Git worktree",
+                )?
+                .into(),
+            ),
+        };
+        let base = match (&root, &self.base) {
+            (Some(root), Some(base)) if !base.starts_with('-') => Some(git(
+                Some(root),
+                &["merge-base", "HEAD", base],
+                "base unavailable",
+            )?),
+            (_, Some(_)) => return Err("invalid base".into()),
+            _ => None,
+        };
+        let args = json!({"provider":self.agent,"preset":self.preset,"reason":self.reason,"title":self.title,
+            "design":self.design,"focus":focus,"risk":self.risk,"notify":self.notify,"root":root,
+            "task":self.task,"base":base,"fresh":self.fresh,"ask":self.ask});
+        let operation = mint()?;
+        let until = Instant::now() + Duration::from_secs(600);
+        let wait = if self.notify {
+            0
+        } else {
+            self.timeout_min * 60000
+        };
+        let response = loop {
+            let reply = submit("review.start", args.clone(), &operation, wait).await?;
+            // The same operation asks the owner once, and has the call after an answer.
+            if self.notify || reply["approval"] != "pending" || Instant::now() >= until {
+                break reply;
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        };
+        if let Some(line) = skipped(&response) {
+            return Ok(json!({"state":"skipped","message":line}));
         }
-        let base = if let Some(base) = self.base {
-            if base.starts_with('-') {
-                return Err("invalid base".into());
-            }
-            let result = std::process::Command::new("git")
-                .current_dir(&root)
-                .args(["merge-base", "HEAD", &base])
-                .output()
-                .map_err(|_| "base unavailable")?;
-            if !result.status.success() {
-                return Err("base unavailable".into());
-            }
-            Some(
-                String::from_utf8(result.stdout)
-                    .map_err(|_| "invalid base")?
-                    .trim()
-                    .to_owned(),
-            )
-        } else {
-            None
-        };
-        // The normal review gateway has no arbitrary-worktree reader.
-        // For a committed range use the service's two immutable IDs.
-        let (action, args) = if let Some(base) = base {
-            let result = std::process::Command::new("git")
-                .current_dir(&root)
-                .args(["rev-parse", "--verify", "HEAD"])
-                .output()
-                .map_err(|_| "commit unavailable")?;
-            if !result.status.success() {
-                return Err("commit unavailable".into());
-            }
-            let commit = String::from_utf8(result.stdout)
-                .map_err(|_| "invalid commit")?
-                .trim()
-                .to_owned();
-            let status = std::process::Command::new("git")
-                .current_dir(&root)
-                .args([
-                    "status",
-                    "--porcelain",
-                    "--untracked-files=normal",
-                    "--ignore-submodules=none",
-                ])
-                .output()
-                .map_err(|_| "cannot check working tree")?;
-            if !status.status.success() {
-                return Err("cannot check working tree".into());
-            }
-            if !status.stdout.is_empty() {
-                return Err("Review covers committed changes only. Commit or set aside uncommitted changes first.".into());
-            }
-            let kind = if self.design {
-                "Design review"
-            } else {
-                "Code review"
-            };
-            let text = format!(
-                "{} for {}. {}",
-                kind,
-                self.task.as_deref().unwrap_or_default(),
-                focus.as_deref().unwrap_or_default()
-            );
-            (
-                "calls.start",
-                json!({"purpose":"review","provider":self.agent,"title":self.title.as_deref().unwrap_or(kind),"text":text,"base":base,"commit":commit,"risk":self.risk,"reason":self.reason,"preset":self.preset}),
-            )
-        } else {
-            if explicit {
-                return Err("An explicit checkout needs --task and --base".into());
-            }
-            (
-                "review.start",
-                json!({"provider":self.agent,"preset":self.preset,"reason":self.reason,"title":self.title,"design":self.design,"focus":focus,"risk":self.risk,"notify":self.notify}),
-            )
-        };
-        let response = submit(
-            action,
-            args,
-            &mint()?,
-            if self.notify {
-                0
-            } else {
-                self.timeout_min * 60000
-            },
-        )
-        .await?;
         if !self.notify && response["state"] == "completed" {
             return Call::Result {
                 call_id: response["call_id"]

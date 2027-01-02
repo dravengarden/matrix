@@ -1,5 +1,6 @@
 //! Native call receipts for the gateway and authenticated review requests.
 use super::*;
+pub mod asks;
 pub mod images;
 pub mod managed;
 pub mod rounds;
@@ -71,6 +72,7 @@ impl Default for Limits {
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(include_str!("calls.sql"))?;
     tx.execute_batch(include_str!("calls/rounds.sql"))?;
+    tx.execute_batch(include_str!("calls/asks.sql"))?;
     selection::install(tx)?;
     Ok(())
 }
@@ -114,6 +116,7 @@ pub(super) struct Record {
     image: Option<images::Pin>,
     review: Option<route_review::Selection>,
     policy: call_presets::Policy,
+    chosen: Option<managed::Chosen>,
     requested_preset: Option<String>,
     pub(super) preset: Option<call_presets::Preset>,
     defaults: Option<(String, String, String)>,
@@ -133,7 +136,12 @@ pub(super) struct Record {
 }
 #[derive(Clone)]
 enum Authority {
-    Agent { hosted: bool, fence: Fence },
+    Agent {
+        hosted: bool,
+        fence: Fence,
+    },
+    /// The owner allowed this one start. It does not need the caller any more.
+    PersonAnswer(Principal),
     PersonStop(Principal),
 }
 
@@ -151,6 +159,12 @@ impl Authority {
                     return Ok(false);
                 }
                 live(tx, parent, *hosted)?;
+                Ok(true)
+            }
+            Self::PersonAnswer(person) => {
+                let reg = Joined::registration_in(tx, parent)?.context("unknown parent")?;
+                ensure!(person.signed_in() && reg.owner == *person, "not the owner");
+                live(tx, parent, false)?;
                 Ok(true)
             }
             Self::PersonStop(person) => {
@@ -223,6 +237,21 @@ impl Record {
         );
         if let Some(r) = &self.review {
             r.check(tx)?;
+        }
+        let preset = self.policy.named.map(|p| p.id);
+        match &self.chosen {
+            Some(managed::Chosen::Asked) => {
+                asks::spend(tx, caller, &self.operation, &self.input_digest, preset)?;
+            }
+            Some(managed::Chosen::Agent(agent)) => {
+                let owner = self.defaults.as_ref().map(|(owner, ..)| owner.as_str());
+                let now = profiles::find(tx, owner.unwrap_or_default(), &agent.id)?;
+                ensure!(
+                    now.is_some_and(|p| p.key() == *agent),
+                    control::create::No("agent_conflict", None)
+                );
+            }
+            None => {}
         }
         if let Some((owner, provider, target)) = &self.defaults {
             agent_defaults::admit(tx, owner, provider, caller, target, l.open.min(3))?;
@@ -813,9 +842,11 @@ impl Joined {
             review: None,
             policy: call_presets::Policy {
                 review: None,
+                named: None,
                 tiers: false,
                 options: false,
             },
+            chosen: None,
             requested_preset: None,
             preset: None,
             defaults: None,
@@ -1067,6 +1098,12 @@ async fn invoke_once(
         // Only the live agent speaks through the source account. A person
         // stops the recorded child even if the parent has no live placement.
         let authority = match &by {
+            Principal::Agent(session)
+                if session == &parent
+                    && matches!(&plan, Plan::Managed(q, _) if q.chosen == Some(managed::Chosen::Asked)) =>
+            {
+                Authority::PersonAnswer(reg.owner.clone())
+            }
             Principal::Agent(session) if session == &parent => {
                 let source = route(root, &reg)?;
                 source.check_provider(&reg)?;
@@ -1155,6 +1192,7 @@ async fn invoke_once(
         ensure!(row.digest == input_digest, "operation conflict");
         return row.view(root);
     }
+    let named = managed.as_ref().map_or(Ok(None), |start| start.named())?;
     let mut requested_preset = None;
     let mut review = None;
     let fresh = action == "calls.start";
@@ -1183,7 +1221,11 @@ async fn invoke_once(
                 Some((input, reads)) => input.request(root, &parent, &reg.provider, reads)?,
                 None => serde_json::from_value(args)?,
             };
-            if q.purpose == CallPurpose::Task && q.preset.is_some() {
+            if named.is_some() {
+                // The owner chose it, so no tier and no setting decides.
+                requested_preset = q.preset.take();
+                (q.risk, q.reason) = (None, None);
+            } else if q.purpose == CallPurpose::Task && q.preset.is_some() {
                 ensure!(
                     root.settings_agents
                         && root.session_tiers
@@ -1192,7 +1234,9 @@ async fn invoke_once(
                 );
                 requested_preset = q.preset.take();
             }
-            review = route_review::select(root, &reg, &mut q)?;
+            if named.is_none() {
+                review = route_review::select(root, &reg, &mut q)?;
+            }
             if review.is_some() {
                 requested_preset = q.preset.take();
             }
@@ -1302,6 +1346,7 @@ async fn invoke_once(
     let child = request.key().context("missing child")?.1;
     let policy = call_presets::Policy {
         review: review.as_ref().map(|r| r.fallback),
+        named,
         tiers: root.session_tiers,
         options: root.session_options,
     };
@@ -1345,6 +1390,9 @@ async fn invoke_once(
         }
         allowed(route(root, &reg)?, &parent)?;
     }
+    if matches!(authority, Authority::PersonAnswer(_)) {
+        allowed(&target, child)?;
+    }
     let mode = if managed.is_some() {
         let provider = match &request {
             Request::Create(q) => q.provider.clone(),
@@ -1363,6 +1411,7 @@ async fn invoke_once(
         mode,
         reads,
         policy,
+        chosen: managed.as_ref().and_then(|q| q.chosen.clone()),
         requested_preset,
         review,
         preset,

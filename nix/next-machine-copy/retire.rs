@@ -324,6 +324,7 @@ async fn a_copy_goes_unless_its_child_changed_it() -> Result<()> {
         root: source.display().to_string(),
         session_id: id.into(),
         base_session_id: base.map(str::to_owned),
+        base_worktree: base.map(|base| root.join(base)),
         ..Default::default()
     };
     prepare_checkout(request("n-caller", None), &root, None).await?;

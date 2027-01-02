@@ -179,6 +179,7 @@ pub(super) fn preview(root: &Joined, session: &str, reg: &Registration) -> Resul
         };
         let policy = call_presets::Policy {
             review,
+            named: None,
             tiers: root.session_tiers,
             options: root.session_options,
         };
@@ -245,6 +246,7 @@ impl Joined {
         };
         let preset = call_presets::Policy {
             review,
+            named: None,
             tiers: self.session_tiers,
             options: self.session_options,
         }
@@ -275,6 +277,7 @@ mod tests {
             let (target, fallback) = choose(&r, s, q, "codex", |_| true)?;
             Policy {
                 review: Some(fallback),
+                named: None,
                 tiers: true,
                 options: true,
             }

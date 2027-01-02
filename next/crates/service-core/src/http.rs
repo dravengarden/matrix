@@ -645,6 +645,9 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
         _ => return,
     };
     for row in rows {
+        if !reads("call_asks") {
+            row.call_asks = None;
+        }
         if !reads("sidebar") {
             row.split_place = None;
             row.background = None;

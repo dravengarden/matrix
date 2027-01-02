@@ -81,6 +81,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ),
     ("agent_call_wait", Where(BY_ATTEMPT, "SELECT destination FROM attempts WHERE attempt_id=row.attempt")),
     ("agent_calls", Own(&["caller", "child"])),
+    ("agent_call_asks", Own(&["caller"])),
     ("agent_operations", Own(&["caller"])),
     ("agent_watches", Own(&["caller", "child"])),
     // The source of a deleted continuation can then be continued again.

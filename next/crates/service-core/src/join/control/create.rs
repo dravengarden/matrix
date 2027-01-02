@@ -172,6 +172,16 @@ pub(super) struct Choice {
     pub(super) agent: Option<AgentRef>,
 }
 
+/// What a call runs with when it names an agent.
+pub struct CallAgent {
+    pub provider: String,
+    pub account: Option<String>,
+    pub preset: Option<&'static str>,
+    pub role: Option<&'static str>,
+    pub agent: Option<AgentRef>,
+    pub route: Option<Value>,
+}
+
 /// Astra efforts that never need the approval of a person.
 const OPEN_EFFORTS: &[&str] = &["low", "medium", "high", "default", "none", "minimal"];
 
@@ -418,6 +428,44 @@ impl Joined {
             }
         };
         self.chosen_agent(owner, w, eligible)
+    }
+
+    /// The saved agent or the route that a call names. It runs where its
+    /// caller runs, and in the same project.
+    pub fn call_agent(&self, caller: &str, w: &Wanted) -> Result<CallAgent> {
+        let reg = self.registration(caller)?;
+        let Principal::Person(owner) = &reg.owner else {
+            return Err(No("permission_denied", None).into());
+        };
+        let own = self.db.read_with(|tx| placed(tx, caller))?;
+        let here = |p: &project::Project| {
+            own.as_deref() == Some(p.machine.as_str()) && reg.project() == Some(p.name.as_str())
+        };
+        let choice = self.choice_here(owner, w, &here)?;
+        if choice.provider.starts_with("claude") || self.person_only_account(&choice.provider) {
+            return Err(No("provider_refused", None).into());
+        }
+        let (model, effort) = (choice.model.as_deref(), choice.effort.as_deref());
+        let preset = if model.is_none() && effort.is_none() {
+            None
+        } else {
+            let found = call_presets::of_agent(&choice.provider, model, effort);
+            Some(found.ok_or(No("preset_refused", None))?)
+        };
+        let mut route = choice.route.as_ref().map(|r| r.told(choice.agent.as_ref()));
+        if let (Some(route), Some(p)) = (&mut route, &preset) {
+            route["preset"] = json!(format!("{}/{}", choice.provider, p.id));
+            route["model"] = json!(p.model);
+            route["effort"] = json!(p.effort);
+        }
+        Ok(CallAgent {
+            provider: choice.provider,
+            account: choice.account,
+            preset: preset.map(|p| p.id),
+            role: choice.route.map(|r| r.role),
+            agent: choice.agent,
+            route,
+        })
     }
 
     fn child_place(&self, caller: &str, owner: &str, provider: &str, w: &Wanted) -> Result<Place> {

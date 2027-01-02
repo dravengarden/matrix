@@ -38,10 +38,10 @@ export function splitConfigurationArguments(args) {
 // a hidden `claude -p` that the user never sees and that ignores the session's
 // Tools policy and model choice.
 export const AGENT_CALLS_PROMPT = [
-  "`matrix review` (legacy `cowboy review`) runs a read-only second opinion on this worktree's change when requested or opted in by project guidance (`--help`). Skip it by default.",
+  "`matrix review` runs a read-only second opinion on this worktree's change when requested or opted in by project guidance (`--help`). Skip it by default.",
   "Fix real findings and mention them briefly; after a `skipped:` line, or if the command is missing, say nothing.",
-  "If the user asks for a review, run `matrix review --ask` (or `cowboy review --ask`).",
-  "Other delegation: Matrix MCP (matrix_read, help:'calls') or `matrix claude --help` (legacy `cowboy claude --help`). Never run hidden `codex exec`, `codex review` or `claude -p`.",
+  "If the user asks for a review, run `matrix review --ask`.",
+  "Other delegation: Matrix MCP (matrix_read, help:'calls'). Never run hidden `codex exec`, `codex review` or `claude -p`.",
 ].join(" ");
 
 // The agent-calls instructions as a native `-c` option, unless the user's
