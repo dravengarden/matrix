@@ -123,7 +123,7 @@ impl Joined {
                     )?,
                 "already ending"
             );
-            Ok(())
+            crate::execution::wish(tx, s)
         })?;
         Ok(true)
     }

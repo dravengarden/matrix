@@ -387,7 +387,7 @@ impl Joined {
                     )?,
                 "suspension changed"
             );
-            Ok(())
+            crate::execution::wish(tx, s)
         })
     }
 
