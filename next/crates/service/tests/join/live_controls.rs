@@ -46,7 +46,7 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
     let req = json!({"session":"n-a","operation":"stop-1","worker":"w","position":2,"slot":0});
     let path = "/v1/activity/stop";
     let read = "/v1/activity";
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         loop {
             let (_, body) = post(&host, read, list.clone()).await.unwrap();
             if body.contains("Compile") {
@@ -56,7 +56,7 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
-    .await?;
+    .await;
     assert_eq!(post(&host, path, req.clone()).await?.0, 202);
     let cmd = workers::next(&mut ws, "cancel_acp_terminal").await?;
     assert_eq!(
@@ -68,7 +68,7 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
     changed["position"] = json!(3);
     assert_eq!(post(&host, path, changed).await?.0, 409);
     event(&mut ws, 3, report(json!([]))).await?;
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         while !post(&host, read, list.clone())
             .await
             .unwrap()
@@ -78,7 +78,7 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
-    .await?;
+    .await;
     assert_eq!(post(&host, path, req.clone()).await?.0, 202);
     assert!(
         timeout(
@@ -145,7 +145,7 @@ async fn question(disconnect: bool, follow: bool) -> Result<()> {
     w["generation"] = start["session"]["generation"].clone();
     w["btw"] = json!({"supported":true,"streaming":true,"multi_turn":true,"cancel":true,"promote_native":false});
     send(&mut ws, json!({"type":"snapshot","worker":w})).await?;
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         while !post(&host, "/v1/side/read", query.clone())
             .await
             .unwrap()
@@ -155,7 +155,7 @@ async fn question(disconnect: bool, follow: bool) -> Result<()> {
             tokio::time::sleep(Duration::from_millis(20)).await
         }
     })
-    .await?;
+    .await;
     let reply = post(&host, "/v1/side", q.clone()).await?;
     assert_eq!(reply.0, 202, "{reply:?}");
     let status = post(&host, "/v1/side/read", query.clone()).await?;
@@ -171,7 +171,7 @@ async fn question(disconnect: bool, follow: bool) -> Result<()> {
         );
         let read = json!({"session":"n-a","operation":"side1"}).to_string();
         send(&mut ws, send_event(json!({"kind":"delta","text":"part"}))).await?;
-        timeout(Duration::from_secs(4), async {
+        awaited(async {
             loop {
                 let (_, body) = host.request("/v1/side/read", Some(&read), &headers).await?;
                 let r: Value = serde_json::from_str(&body)?;
@@ -184,7 +184,7 @@ async fn question(disconnect: bool, follow: bool) -> Result<()> {
             }
             Ok::<_, anyhow::Error>(())
         })
-        .await??;
+        .await?;
         let mut control =
             json!({"session":"n-a","operation":"side1","worker":"other","discard":false});
         assert_eq!(
@@ -274,7 +274,7 @@ async fn pin_completed_reply_once() -> Result<()> {
         json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
     )
     .await?;
-    let detail = timeout(Duration::from_secs(5), async {
+    let detail = awaited(async {
         loop {
             let (code, s) = post(&host, "/v1/pins", req.clone()).await.unwrap();
             if code == 200 {
@@ -283,7 +283,7 @@ async fn pin_completed_reply_once() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
-    .await?;
+    .await;
     assert!(detail.contains("one two"));
     assert_eq!(post(&host, "/v1/pins", req.clone()).await?.1, detail);
     let key = json!({"id":serde_json::from_str::<Value>(&detail)?["doc"]["id"]});
@@ -339,7 +339,7 @@ async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
     let (host, mut ws, _) = start(root.path(), "worker_subagents,activity").await?;
     for (seq, state) in [(2, "running"), (3, "completed")] {
         event(&mut ws,seq,json!({"event":"update","update":{"sessionUpdate":"cowboy_subagent","sessionId":"child","title":"Check files","state":state}})).await?;
-        timeout(Duration::from_secs(5), async {
+        awaited(async {
             loop {
                 let (_, body) = post(&host, "/v1/activity", json!({"session":"n-a"}))
                     .await
@@ -366,10 +366,10 @@ async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
                 tokio::time::sleep(Duration::from_millis(30)).await;
             }
         })
-        .await?;
+        .await;
     }
     event(&mut ws, 4, json!({"event":"update","update":{"sessionUpdate":"cowboy_subagent_event","childSessionId":"child","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"child only"}}}})).await?;
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         loop {
             let (code, page) = post(
                 &host,
@@ -385,7 +385,7 @@ async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
     })
-    .await?;
+    .await;
     let (code, _) = post(
         &host,
         "/v1/children/read",
@@ -403,7 +403,7 @@ async fn observing_children_alone_never_authorizes_terminal_control() -> Result<
     let (host, mut ws, _) = start(root.path(), "worker_subagents").await?;
     event(&mut ws,2,json!({"event":"update","update":{"sessionUpdate":"cowboy_worker_task_report","report":{"owner":"owner","source":"native_acp","fresh":true,"tasks":[{"task_id":"t","entity_type":"terminal","status":"running","title":"Compile","assignment_generation":42,"can_cancel_terminal":true}]}}})).await?;
     event(&mut ws,3,json!({"event":"update","update":{"sessionUpdate":"cowboy_subagent","sessionId":"child","title":"Read","state":"running"}})).await?;
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         loop {
             let (code, page) = post(
                 &host,
@@ -419,7 +419,7 @@ async fn observing_children_alone_never_authorizes_terminal_control() -> Result<
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
     })
-    .await?;
+    .await;
     assert_eq!(
         post(&host, "/v1/activity", json!({"session":"n-a"}))
             .await?
@@ -506,7 +506,7 @@ async fn reply_chunk(ws: &mut Socket, seq: u64, text: &str) -> Result<()> {
     event(ws, seq, json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}})).await
 }
 pub(super) async fn wait_for_position(host: &Process, session: &str, n: u64) -> Result<()> {
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while api(host, &json!({"tag":"history","session":session}))
             .await
             .unwrap()["summary"]["last"]
@@ -517,7 +517,7 @@ pub(super) async fn wait_for_position(host: &Process, session: &str, n: u64) -> 
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
-    .await?;
+    .await;
     Ok(())
 }
 async fn place_linked(ws: &mut Socket, session: &str) -> Result<()> {
@@ -757,12 +757,12 @@ async fn only_an_authorized_background_read_can_accept_an_absent_report() -> Res
     drop(ws);
     let path = "/v1/activity";
     let list = json!({"session":"n-a"});
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while post(&host, path, list.clone()).await.unwrap().0 != 409 {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
     })
-    .await?;
+    .await;
     let headers = format!(
         "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nMatrix-Reads: activity_absent\r\n"
     );

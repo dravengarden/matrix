@@ -87,8 +87,6 @@ pub(super) struct Inner<L> {
     changed: bool,
     /// A frame of its worker arrived. The claim is looked at again.
     moved: bool,
-    /// The last look could be taken. Each try to write a first byte uses it up.
-    looked: bool,
 }
 
 /// Owned by a single service instance. Its generation token fences callbacks
@@ -152,7 +150,6 @@ impl<L: Ledger> Link<L> {
                 controls: Default::default(),
                 changed: false,
                 moved: false,
-                looked: false,
             }),
             waiter: Mutex::new(None),
         }))

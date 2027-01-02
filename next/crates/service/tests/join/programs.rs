@@ -39,9 +39,7 @@ enum Seen {
 
 async fn seen(ws: &mut Socket) -> Result<Seen> {
     loop {
-        let text = timeout(Duration::from_secs(30), ws.next())
-            .await?
-            .context("closed")??;
+        let text = awaited(ws.next()).await.context("closed")??;
         let v: Value = serde_json::from_str(text.to_text()?)?;
         let c = &v["command"];
         if c["command"] == "adapter_request" && c["payload"]["type"] == "program" {
@@ -408,7 +406,9 @@ async fn deep_event_reply_is_a_small_error_and_the_program_continues() -> Result
         let mut next = None;
         let mut reply = None;
         while next.is_none() || reply.is_none() {
-            let Seen::Step(id, step) = timeout(Duration::from_secs(4), seen(&mut ws)).await??
+            let claim = "too large a reply is an answer, not a wait for the 20 s of the program";
+            let Seen::Step(id, step) =
+                within(Duration::from_secs(10), claim, seen(&mut ws)).await?
             else {
                 anyhow::bail!("program ended before its reply")
             };
@@ -466,7 +466,12 @@ async fn program_cancel_releases_only_the_matching_run_even_during_start() -> Re
     };
     assert_eq!(refusal["error"]["code"], "unknown_operation");
     send(&mut ws, cancel("a")).await?;
-    let (id, c) = timeout(Duration::from_secs(3), step(&mut ws, "cancel")).await??;
+    let (id, c) = within(
+        Duration::from_secs(10),
+        "a cancel ends its run at once, not at the 14 s of a program",
+        step(&mut ws, "cancel"),
+    )
+    .await?;
     assert_eq!(c["run"], "a");
     said(&mut ws, id, json!({})).await?;
     send(&mut ws, cancel("a")).await?;
@@ -474,7 +479,12 @@ async fn program_cancel_releases_only_the_matching_run_even_during_start() -> Re
     let (start, _) = step(&mut ws, "start").await?;
     send(&mut ws, cancel("c")).await?;
     said(&mut ws, start, json!({"run":"late"})).await?;
-    let (id, c) = timeout(Duration::from_secs(3), step(&mut ws, "cancel")).await??;
+    let (id, c) = within(
+        Duration::from_secs(10),
+        "a cancel ends its run at once, not at the 14 s of a program",
+        step(&mut ws, "cancel"),
+    )
+    .await?;
     assert_eq!(c["run"], "late");
     said(&mut ws, id, json!({})).await?;
     send(&mut ws, cancel("b")).await?;

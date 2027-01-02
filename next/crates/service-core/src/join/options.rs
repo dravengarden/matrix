@@ -545,44 +545,82 @@ fn unlisted(provider: &str, option: &Value, value: &Value) -> bool {
             .is_some_and(|list| !list.is_empty())
         && !modes::offers(option, value)
 }
-pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<OptionWait>> {
-    unconfirmed(tx, v, true)
+/// The saved launch of an image worker, or none for any other worker.
+fn image_matches(tx: &Transaction<'_>, v: &View) -> Result<Option<bool>> {
+    let s = &v.binding.launch.session_id;
+    let launch = &v.binding.launch;
+    let Some(machine_wire::execution::LaunchBinding::Image(image)) =
+        launch.execution_binding.as_deref()
+    else {
+        return Ok(None);
+    };
+    let matches = calls::images::pin(tx, s)?.is_some_and(|pin| {
+        launch.provider == "codex"
+            && !launch.system
+            && pin.account == v.binding.account
+            && pin.generation == launch.provider_generation_digest
+            && pin.binding == *image
+            && image.accepts(s, &image.machine_id, &launch.cwd)
+    });
+    Ok(Some(matches))
+}
+/// The saved options of a session: one row for each option it has.
+#[derive(PartialEq)]
+pub(super) struct Saved(Vec<SavedOption>);
+#[derive(PartialEq)]
+struct SavedOption {
+    name: String,
+    desired: String,
+    sent: Option<String>,
+    sent_revision: Option<u64>,
+    after: Option<u64>,
+}
+pub(super) fn saved(tx: &Transaction<'_>, session: &str) -> Result<Saved> {
+    // A person who selects the old value again changes nothing for a prompt,
+    // so the revision alone does not count.
+    let rows = tx
+        .prepare_cached(&format!(
+            "SELECT name,desired,sent,sent_revision,after_seq FROM {ALL} WHERE session=? ORDER BY name"
+        ))?
+        .query_map([session], |r| {
+            Ok(SavedOption {
+                name: r.get(0)?,
+                desired: r.get(1)?,
+                sent: r.get(2)?,
+                sent_revision: r.get(3)?,
+                after: r.get(4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(Saved(rows))
 }
 /// For a prompt that was claimed with confirmed options. The link proves that
 /// the worker reported no other ones since, so events which are not applied
-/// yet do not matter. What a person changed since does.
-pub(super) fn changed(tx: &Transaction<'_>, v: &View) -> Result<Option<OptionWait>> {
-    unconfirmed(tx, v, false)
+/// yet do not matter, and neither does what was sent before the claim. What a
+/// person changed or the service sent since does.
+pub(super) fn changed(tx: &Transaction<'_>, v: &View, claimed: &Saved) -> Result<bool> {
+    Ok(
+        image_matches(tx, v)? == Some(false)
+            || saved(tx, &v.binding.launch.session_id)? != *claimed,
+    )
 }
-fn unconfirmed(tx: &Transaction<'_>, v: &View, applied: bool) -> Result<Option<OptionWait>> {
+pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<OptionWait>> {
     let s = &v.binding.launch.session_id;
     let mut options = desired(tx, s, false, ALL)?;
     // ImageV1 enforces read-only at launch and rejects mode changes. Its
     // ordinary mode selector cannot confirm the managed sandbox. Require the
     // exact saved launch and keep checking every other option normally.
-    let launch = &v.binding.launch;
-    if let Some(machine_wire::execution::LaunchBinding::Image(image)) =
-        launch.execution_binding.as_deref()
+    if let Some(matches) = image_matches(tx, v)?
+        && (!matches || options.remove(modes::OPTION) != Some(json!("read-only")))
     {
-        let matches = calls::images::pin(tx, s)?.is_some_and(|pin| {
-            launch.provider == "codex"
-                && !launch.system
-                && pin.account == v.binding.account
-                && pin.generation == launch.provider_generation_digest
-                && pin.binding == *image
-                && image.accepts(s, &image.machine_id, &launch.cwd)
-        });
-        if !matches || options.remove(modes::OPTION) != Some(json!("read-only")) {
-            return Ok(Some(OptionWait::ImageMismatch));
-        }
+        return Ok(Some(OptionWait::ImageMismatch));
     }
     if options.is_empty() {
         return Ok(None);
     }
     let worker = v.binding.worker.as_deref().context("no worker")?;
     let position = transcript::Stream::new(s, worker)?.position(tx)?;
-    let caught_up =
-        !applied || (position.through == position.observed && position.through == v.position);
+    let caught_up = position.through == position.observed && position.through == v.position;
     let latest = tx
         .query_row(LATEST, (s, worker), |r| {
             Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?))

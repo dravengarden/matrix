@@ -2,6 +2,7 @@
 //! is synthetic.
 use super::accounts::*;
 use super::*;
+use awaited::NEVER;
 use waits::trash::soon;
 
 const PIN: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -95,7 +96,7 @@ pub(super) async fn installed(ws: &mut Socket) -> Result<()> {
         "replica_state":"absent","materialization_state":"not_installed"}]})).await
 }
 async fn asked(ws: &mut Socket, kind: &str) -> Result<Value> {
-    timeout(Duration::from_secs(15), async {
+    awaited(async {
         loop {
             let frame = read_any(ws).await?;
             if frame["command"]["command"] == kind {
@@ -104,7 +105,6 @@ async fn asked(ws: &mut Socket, kind: &str) -> Result<Value> {
         }
     })
     .await
-    .with_context(|| format!("waiting for {kind}"))?
 }
 fn credential(token: &str) -> Value {
     json!({"auth_json":STANDARD.encode(json!({"token":token}).to_string())})
@@ -119,12 +119,12 @@ pub(super) async fn applied(ws: &mut Socket) -> Result<u64> {
 }
 pub(super) async fn sign_in(host: &Process, ws: &mut Socket, id: &str, token: &str) -> Result<()> {
     let begin = json!({"tag":"begin_login","operation":id});
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         while account_request(host, begin.clone()).await.is_err() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
-    .await?;
+    .await;
     let frame = asked(ws, "begin_login").await?;
     let (version, digest) = release();
     say(ws, json!({"event":"service_auth_candidate","request_id":frame["request_id"],"provider_id":"codex",
@@ -278,7 +278,7 @@ async fn one_sign_in_serves_two_machines_and_ends_no_session() -> Result<()> {
     )
     .await?;
     let history = json!({"tag":"history","session":"n-a"});
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         loop {
             let page = api(&host, &history).await?;
             if let Some(reason) = page["summary"]["issue"]["reason"].as_str() {
@@ -291,7 +291,7 @@ async fn one_sign_in_serves_two_machines_and_ends_no_session() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
-    .await??;
+    .await?;
     let status = account_request(&host, json!({"tag":"status"})).await?;
     assert_eq!(status["holds"], json!([]));
     assert_eq!(status["login_confirmed"], true);
@@ -350,12 +350,12 @@ async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result
 
     // The lid closes. The message waits; everything else goes on.
     drop(laptop);
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         while host.health().await.unwrap()["machine_away_since_ms"]["second"].is_null() {
             tokio::time::sleep(Duration::from_millis(10)).await
         }
     })
-    .await?;
+    .await;
     let ask = json!({"tag":"prompt","session":"n-far","operation":"late","text":"late"});
     soon(&host, &ask).await?;
     sign_in(&host, &mut near, "more", "two").await?;
@@ -375,7 +375,7 @@ async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result
     installed(&mut laptop).await?;
     send(&mut laptop, json!({"type":"snapshot","worker":worker})).await?;
     let (mut delivered, mut renewed) = (Vec::new(), None);
-    let until = tokio::time::Instant::now() + Duration::from_secs(8);
+    let mut until = tokio::time::Instant::now() + NEVER;
     while let Ok(Ok(frame)) = tokio::time::timeout_at(until, read_any(&mut laptop)).await {
         if frame["command"]["command"] == "apply_provider_auth" {
             let generation = &frame["command"]["envelope"]["auth_generation"];
@@ -405,6 +405,8 @@ async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result
                 let began = json!({"event":"turn_started","turn_id":command["turn_id"],
                     "command_id":command["command_id"]});
                 turn(&mut laptop, "n-far", 2, began).await?;
+                // No second one may follow in this time.
+                until = tokio::time::Instant::now() + Duration::from_secs(8);
             }
         }
     }
@@ -420,7 +422,7 @@ async fn row(host: &Process) -> Result<Value> {
 /// These Machines did not confirm the end of the sign-in.
 async fn waits(host: &Process, names: Value) -> Result<()> {
     let mut last = Value::Null;
-    for _ in 0..200 {
+    for () in asking() {
         last = row(host).await?;
         if last["sign_out"]["waiting"] == names {
             return Ok(());
@@ -658,7 +660,7 @@ async fn a_worker_its_machine_replaced_sleeps_and_the_session_goes_on() -> Resul
         ),
     )
     .await?;
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         while !api(&host, &json!({"tag":"history","session":"n-a"})).await?["items"][1]["state"]
             .to_string()
             .contains("ended")
@@ -667,7 +669,7 @@ async fn a_worker_its_machine_replaced_sleeps_and_the_session_goes_on() -> Resul
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
 
     // The next one is replaced while the line is down.
     drop(near);
@@ -828,7 +830,7 @@ pub(super) async fn lived(
         send(ws, json!({"type":"snapshot","worker":w})).await?;
     }
     let mut page = Value::Null;
-    for _ in 0..250 {
+    for () in asking() {
         page = api(host, &json!({"tag":"history","session":session})).await?;
         let row = &page["summary"];
         if row["worker"]["state"] == "ended" || row["again"] == "offered" {
@@ -1000,6 +1002,19 @@ async fn a_refresh_leaves_a_running_turn_its_tools_and_controls() -> Result<()> 
         .find(|x| x["frame"]["event"]["event"] == "permission_request")
         .context("question")?;
     event(&mut near, 3, question["frame"]["event"].clone()).await?;
+    let read = json!({"tag":"history","session":"n-a"});
+    awaited(async {
+        loop {
+            let page = api_reading(&host, &read, "delivery").await?;
+            if !page["summary"]["steer"]["target"].is_null()
+                && !page["items"][0]["state"]["approval"]["request"].is_null()
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
 
     // Two refreshes in a row, while the turn is busy.
     worker["state"] = json!("busy");
@@ -1014,7 +1029,6 @@ async fn a_refresh_leaves_a_running_turn_its_tools_and_controls() -> Result<()> 
     let answer = projects::gateway::ask(&mut near, &grant, list()).await?;
     assert_eq!(answer["value"]["calls"], json!([]), "{answer}");
 
-    let read = json!({"tag":"history","session":"n-a"});
     // The page follows the reports of the worker a moment later.
     let page = timeout(Duration::from_secs(4), async {
         loop {
@@ -1045,7 +1059,7 @@ async fn a_refresh_leaves_a_running_turn_its_tools_and_controls() -> Result<()> 
     again["request_id"] = json!("later");
     event(&mut near, 4, json!({"event":"permission_resolved","request_id":question["frame"]["event"]["request_id"],"option_id":"yes"})).await?;
     event(&mut near, 5, again).await?;
-    let page = timeout(Duration::from_secs(4), async {
+    let page = awaited(async {
         loop {
             let page = api(&host, &read).await?;
             let open = &page["items"][0]["state"]["approval"];
@@ -1055,7 +1069,7 @@ async fn a_refresh_leaves_a_running_turn_its_tools_and_controls() -> Result<()> 
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
-    .await??;
+    .await?;
     let second = &page["items"][0]["state"]["approval"];
 
     let seen = row(&host).await?;
@@ -1118,7 +1132,7 @@ async fn picker(root: &Path, prior_attempt: bool) -> Result<(Process, Socket, So
     let headers = format!(
         "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nx-matrix-login-places: 1\r\n"
     );
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         loop {
             let (_, body) = host
                 .request("/v1/settings/providers", None, &headers)
@@ -1134,7 +1148,7 @@ async fn picker(root: &Path, prior_attempt: bool) -> Result<(Process, Socket, So
         }
     })
     .await
-    .context("two places not offered")??;
+    .context("two places not offered")?;
     assert_eq!(
         page(&host, "/v1/settings/providers").await?["providers"]
             .as_array()
@@ -1188,7 +1202,7 @@ async fn confirmed_places(host: &Process, expected: &str) -> Result<()> {
         "POST /v1/account/fixture HTTP/1.1\r\nHost: {NAME}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         loop {
             let mut stream = TcpStream::connect(host.addr).await?;
             stream.write_all(request.as_bytes()).await?;
@@ -1209,7 +1223,6 @@ async fn confirmed_places(host: &Process, expected: &str) -> Result<()> {
         }
     })
     .await
-    .context("confirmation missing")?
 }
 
 #[tokio::test]
@@ -1264,7 +1277,7 @@ async fn picker_keeps_challenge_and_cancel_bound_to_the_starting_line() -> Resul
     assert_eq!(frame["request_id"], "pick");
     say(&mut far,json!({"event":"login_challenge","request_id":"pick","provider":"codex","verification_url":"https://auth.openai.com/codex/device","user_code":"TEST-ONLY","input_required":false,"secret_input":false,"expires_at_ms":4102444800000_i64})).await?;
     let check = json!({"tag":"login_status","request_id":"pick"});
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         loop {
             if account_request(&host, check.clone()).await?["login"]["user_code"] == "TEST-ONLY" {
                 return Ok::<_, anyhow::Error>(());
@@ -1273,7 +1286,7 @@ async fn picker_keeps_challenge_and_cancel_bound_to_the_starting_line() -> Resul
         }
     })
     .await
-    .context("challenge missing at primary")??;
+    .context("challenge missing at primary")?;
     drop(far);
     let _again = second_again(&host, root.path()).await?;
     let read = account_request(&host, check.clone()).await?;

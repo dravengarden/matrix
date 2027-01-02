@@ -22,6 +22,8 @@ struct Rig {
     peer: Machine,
     conn: Connection,
     frames: std::cell::Cell<u64>,
+    /// The worker reports its state before the prompt leaves.
+    reports: bool,
 }
 
 fn order(tag: &str, more: Value) -> Value {
@@ -34,7 +36,7 @@ fn order(tag: &str, more: Value) -> Value {
 
 impl Rig {
     /// A new session whose first prompt waits behind its ready worker.
-    async fn new() -> Result<Self> {
+    async fn new(reports: bool) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
         Joined::install_events(&db)?;
@@ -66,6 +68,7 @@ impl Rig {
             peer,
             conn,
             frames: 0.into(),
+            reports,
         };
         rig.link
             .receive(
@@ -94,7 +97,7 @@ impl Rig {
         self.link.receive(self.conn, &event(n, body), 2).unwrap();
     }
     /// Claims the prompt and stops before its first byte. Then `act` runs, the
-    /// worker reports its state and the socket takes the prompt.
+    /// worker may report its state and the socket takes the prompt.
     async fn gap(&self, act: impl AsyncFnOnce(&Self, &Attempt) -> Result<()>) -> Result<Outcome> {
         let prompt = self.service.reserve("n-a")?.unwrap();
         let attempt = prompt.request().attempt.clone();
@@ -106,7 +109,9 @@ impl Rig {
         })
         .await;
         act(self, &attempt).await?;
-        self.report();
+        if self.reports {
+            self.report();
+        }
         self.peer.resume();
         sending.await
     }
@@ -150,11 +155,18 @@ impl Rig {
     }
 }
 
+/// With a frame of the worker in between, and without any.
+fn twice<T: Clone, const N: usize>(cases: [T; N]) -> impl Iterator<Item = (T, bool)> {
+    cases
+        .into_iter()
+        .flat_map(|case| [(case.clone(), true), (case, false)])
+}
+
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn requests_before_the_first_byte() -> Result<()> {
     let prompt = json!({"prompt":"prompt"});
-    for (tag, more, code, leaves) in [
+    for ((tag, more, code, leaves), reports) in twice([
         // None of these may touch a prompt that is on its way.
         ("stop", prompt.clone(), 409, true),
         ("withdraw", prompt, 409, true),
@@ -173,8 +185,8 @@ async fn requests_before_the_first_byte() -> Result<()> {
         ),
         // The worker is to end. The prompt must not start a turn before.
         ("end_worker", json!({}), 200, false),
-    ] {
-        let rig = Rig::new().await?;
+    ]) {
+        let rig = Rig::new(reports).await?;
         let out = rig
             .gap(async |rig, attempt| {
                 let mut body = order(tag, more);
@@ -201,8 +213,8 @@ async fn requests_before_the_first_byte() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn account_changes_before_the_first_byte() -> Result<()> {
-    for name in ["given back", "signed out", "signed in again", "held"] {
-        let rig = Rig::new().await?;
+    for (name, reports) in twice(["given back", "signed out", "signed in again", "held"]) {
+        let rig = Rig::new(reports).await?;
         let out = rig
             .gap(async |rig, _| {
                 let accounts = &rig.accounts;
@@ -237,7 +249,7 @@ async fn account_changes_before_the_first_byte() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn the_last_look_asks_what_the_claim_asks() -> Result<()> {
-    for (name, sql) in [
+    for ((name, sql), reports) in twice([
         ("trash", "INSERT INTO service_trash VALUES('n-a',1)"),
         ("stop", ""),
         (
@@ -249,8 +261,8 @@ async fn the_last_look_asks_what_the_claim_asks() -> Result<()> {
             "INSERT INTO service_answer_refusals(session,worker,position) VALUES('n-a','w',1)",
         ),
         ("settled", "UPDATE link_targets SET reviewed=1"),
-    ] {
-        let rig = Rig::new().await?;
+    ]) {
+        let rig = Rig::new(reports).await?;
         let out = rig
             .gap(async |rig, attempt| {
                 if name == "stop" {
@@ -275,8 +287,8 @@ async fn the_last_look_asks_what_the_claim_asks() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn saved_options_before_the_first_byte() -> Result<()> {
-    for changed in [false, true] {
-        let rig = Rig::new().await?;
+    for (changed, reports) in twice([false, true]) {
+        let rig = Rig::new(reports).await?;
         let list = json!([{"value":"small","name":"small"},{"value":"large","name":"large"}]);
         rig.tell(json!({"event":"config_options","options":[
             {"id":"model","currentValue":"small","options":list}]}));
@@ -308,5 +320,86 @@ async fn saved_options_before_the_first_byte() -> Result<()> {
             rig.sent(&out, "saved option");
         }
     }
+    Ok(())
+}
+
+impl Rig {
+    /// What a long session leaves behind, all of it done: attempts, problems
+    /// that a person has reviewed and changes of one option.
+    fn history(&self) -> Result<()> {
+        let db = rusqlite::Connection::open(self._root.path().join("db/ledger.sqlite"))?;
+        db.execute_batch(
+            r#"PRAGMA foreign_keys=OFF;
+            BEGIN;
+            CREATE TEMP TABLE k AS WITH RECURSIVE k(i) AS
+                (VALUES(1) UNION ALL SELECT i+1 FROM k WHERE i<30000) SELECT i FROM k;
+            INSERT INTO attempts(attempt_id,scope,number,destination,epoch,item,outcome)
+                SELECT 'old-'||i,scope,1000000+i,destination,epoch,1000000+i,
+                CAST('{"tag":"written"}' AS BLOB) FROM k,(SELECT * FROM attempts LIMIT 1);
+            INSERT INTO link_targets(id,worker,action) SELECT 'old-'||i,worker,action
+                FROM k,(SELECT * FROM link_targets LIMIT 1);
+            INSERT INTO service_unbound(session,worker,position)
+                SELECT 'n-a','old',i FROM k WHERE i<=300;
+            INSERT INTO service_answer_refusals(session,worker,position)
+                SELECT 'n-a','old',i FROM k WHERE i<=300;
+            INSERT INTO service_reviews SELECT 'n-a','u'||id,'unbound:'||id,x'' FROM service_unbound;
+            INSERT INTO service_reviews SELECT 'n-a','r'||id,'refusal:'||id,x''
+                FROM service_answer_refusals;
+            INSERT INTO service_changes(session,worker,name,value,after_seq,repeated)
+                SELECT 'n-a','w','model',CASE i WHEN 3000 THEN '"small"' ELSE '"v'||i||'"' END,0,0
+                FROM k WHERE i<=3000;
+            COMMIT;"#,
+        )?;
+        Ok(())
+    }
+}
+
+/// The last look runs while the worker waits for its prompt, and everybody
+/// else waits for the ledger. What it reads must not grow with the session.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn the_last_look_reads_no_history() -> Result<()> {
+    let mut looks = Vec::new();
+    for long in [false, true] {
+        let rig = Rig::new(true).await?;
+        if long {
+            rig.history()?;
+        }
+        let list = json!([{"value":"small","name":"small"}]);
+        rig.tell(json!({"event":"config_options","options":[
+            {"id":"model","currentValue":"small","options":list}]}));
+        rig.db.write_with(|tx| {
+            tx.execute(
+                "INSERT INTO service_options(session,name,desired,revision) VALUES('n-a','model','\"small\"',1)",
+                [],
+            )?;
+            Ok(())
+        })?;
+        rig.service.follow("n-a", "w", 2).await?;
+        let prompt = rig.service.reserve("n-a")?.unwrap();
+        rig.peer.stall_after(rig.peer.bytes());
+        let mut sending = Box::pin(prompt.send(&rig.link));
+        let mut look = async || {
+            std::future::poll_fn(|cx| {
+                let begun = std::time::Instant::now();
+                assert!(sending.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(begun.elapsed())
+            })
+            .await
+        };
+        look().await;
+        // The best of many is the work itself, without the load of this host.
+        let mut best = std::time::Duration::MAX;
+        for _ in 0..40 {
+            rig.report();
+            best = best.min(look().await);
+        }
+        looks.push(best);
+        rig.peer.resume();
+        let out = sending.await?;
+        rig.sent(&out, "after the looks");
+    }
+    eprintln!("last look: {looks:?}");
+    assert!(looks[1] < looks[0] * 2, "{looks:?}");
     Ok(())
 }

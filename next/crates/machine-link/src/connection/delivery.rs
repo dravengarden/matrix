@@ -6,6 +6,7 @@ use account_authority::{Authority, Kind, Reason, Sent, Stream};
 use actor_contract::{Attempt, Outcome};
 use std::{
     io,
+    sync::atomic::{AtomicBool, Ordering},
     task::{Context, Poll},
     time::Duration,
 };
@@ -39,6 +40,8 @@ struct Writer<'a, L: Ledger> {
     execution: Option<std::sync::Arc<dyn crate::Execution>>,
     floor: Option<crate::Vendor>,
     started: bool,
+    /// The last look got the link. Without it the first byte waits.
+    looked: &'a AtomicBool,
     /// The socket took nothing at the last try.
     blocked: bool,
     request: &'a Request,
@@ -69,8 +72,7 @@ impl<L: Ledger> Stream for Writer<'_, L> {
         if !self.started && !disconnected && i.floor(self.floor).is_err() {
             i.changed = true;
         }
-        // The look finds this lock taken now and then. Then it comes first.
-        let looked = std::mem::take(&mut i.looked);
+        let looked = self.looked.swap(false, Ordering::SeqCst);
         if !self.started && (disconnected || i.changed || i.moved || !looked) {
             drop(waiter);
             cx.waker().wake_by_ref();
@@ -177,6 +179,7 @@ impl<L: Ledger> Link<L> {
             Ok(Err(done)) => return done,
             Err(_) => return unknown(),
         };
+        let looked = AtomicBool::new(false);
         let mut writer = Writer {
             execution,
             link: self,
@@ -184,6 +187,7 @@ impl<L: Ledger> Link<L> {
             finished: false,
             floor,
             started: false,
+            looked: &looked,
             blocked: false,
             request: &req,
         };
@@ -204,6 +208,7 @@ impl<L: Ledger> Link<L> {
                         timeout,
                         lease.send(&mut writer, frame.as_bytes(), || {
                             if self.0.inner.try_lock().is_ok_and(|mut i| {
+                                looked.store(true, Ordering::SeqCst);
                                 i.look_again(&req, &frame, &first);
                                 i.connection != conn
                                     || i.pending.is_none()
@@ -302,12 +307,10 @@ impl<L: Ledger> Inner<L> {
         Ok(())
     }
     /// A frame of the worker came between the claim of a prompt, or of text for
-    /// its turn, and the first byte. It refuses the text only if it would not
-    /// be claimed and prepared as the same frame now. An attempt is admitted once, so a
-    /// refusal hands the text back to a person. There is at most one look for
-    /// each frame that arrived, and none after the write limit.
+    /// its turn, and the first byte. It refuses the text only if it would not be claimed and
+    /// prepared as the same frame now. An attempt is admitted once, so a
+    /// refusal hands the text back to a person. None runs after the write limit.
     fn look_again(&mut self, req: &Request, frame: &str, first: &First) {
-        self.looked = true;
         let moved = std::mem::take(&mut self.moved);
         // An End or a pause can be accepted without any frame of the worker,
         // so a prompt asks at each look: one read of a few rows by their key.
@@ -587,7 +590,6 @@ impl<L: Ledger> Inner<L> {
         self.pending = Some(session.clone());
         self.changed = false;
         self.moved = false;
-        self.looked = false;
         Ok(Ok(Box::new(Write {
             execution,
             floor,

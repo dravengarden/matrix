@@ -41,6 +41,10 @@ struct Durable {
     carrier: Option<machine_wire::TraceCarrier>,
     /// Every question of a worker is over. Counts how often that was asked.
     over: Option<usize>,
+    /// An End was accepted, so no prompt may leave.
+    ended: bool,
+    /// Runs once when a writer checks its guard.
+    at_guard: Option<Box<dyn FnOnce() + Send>>,
 }
 
 #[derive(Clone)]
@@ -99,6 +103,14 @@ impl Store {
     pub fn pause(&self) {
         self.0.lock().unwrap().paused = true;
     }
+    /// A person ends the worker. No frame tells the link.
+    pub fn end(&self) {
+        self.0.lock().unwrap().ended = true;
+    }
+    /// Let a test act between the last look and the write that follows it.
+    pub fn at_guard(&self, run: impl FnOnce() + Send + 'static) {
+        self.0.lock().unwrap().at_guard = Some(Box::new(run));
+    }
     pub fn fail_commit(&self, edge: Edge) {
         self.0.lock().unwrap().fail = Some(edge);
     }
@@ -147,6 +159,10 @@ impl Store {
 pub struct Guard(Store);
 impl Gate for Guard {
     fn valid(&self) -> bool {
+        let run = self.0.0.lock().unwrap().at_guard.take();
+        if let Some(run) = run {
+            run();
+        }
         !self.0.0.lock().unwrap().paused
     }
 }

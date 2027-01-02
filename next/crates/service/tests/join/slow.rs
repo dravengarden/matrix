@@ -110,23 +110,14 @@ fn name(n: usize) -> String {
 async fn said(ws: &mut Socket, id: &str, seq: u64, body: Value) -> Result<()> {
     send(ws,json!({"type":"worker_event","session_id":id,"worker_epoch":"w","runtime_seq":seq,"event":body})).await
 }
-/// Names the account only when there are two. A busy session is asked again
-/// with the same operation.
+/// Names the account only when there are two.
 pub(super) async fn ask(host: &Process, command: &Value) -> Result<Value> {
-    let mut last = Ok(Value::Null);
-    for _ in 0..20 {
-        last = api(host, command).await;
-        match &last {
-            Err(e) if e.to_string().contains("session busy") => {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            Err(e) if e.to_string().contains("ambiguous") => {
-                return accounts::scoped(host, UUID, command).await;
-            }
-            _ => break,
+    match api(host, command).await {
+        Err(e) if e.to_string().contains("ambiguous") => {
+            accounts::scoped(host, UUID, command).await
         }
+        reply => reply,
     }
-    last
 }
 async fn upload(host: &Process, data: &str) -> Result<String> {
     let digest = format!("{:x}", Sha256::digest(data));
@@ -138,7 +129,7 @@ async fn upload(host: &Process, data: &str) -> Result<String> {
     s.write_all(head.as_bytes()).await?;
     s.write_all(data.as_bytes()).await?;
     let mut reply = String::new();
-    timeout(Duration::from_secs(20), s.read_to_string(&mut reply)).await??;
+    awaited(s.read_to_string(&mut reply)).await?;
     ensure!(reply.starts_with("HTTP/1.1 200"), "{reply}");
     Ok(digest)
 }
@@ -155,6 +146,16 @@ async fn next_prompt(ws: &mut Socket) -> Result<Value> {
             return Ok(frame["frame"]["command"].clone());
         }
     }
+}
+/// The frame is on its way, and the stopped line holds it there.
+async fn sending(host: &Process) -> Result<()> {
+    awaited(async {
+        while state(host).await? != "sending" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok(())
+    })
+    .await
 }
 async fn state(host: &Process) -> Result<String> {
     let page = ask(host, &json!({"tag":"history","session":"n-a"})).await?;
@@ -185,12 +186,17 @@ async fn silent_sockets_keep_nobody_out() -> Result<()> {
     for _ in 0..600 {
         silent.push(TcpStream::connect(host.addr).await?);
     }
-    assert_eq!(host.health().await?["blocked"], false);
-    let (key, enc) = enroll(&host, root.path()).await?;
-    let mut ws = online(&host, &key, &enc).await?;
-    let create = json!({"tag":"create","session":"n-a","operation":"one","provider":"codex"});
-    ask(&host, &create).await?;
-    workers::next(&mut ws, "ensure_session").await?;
+    let claim = "others get in beside the silent ones, not when their 75 s are over";
+    let _ws = within(Duration::from_secs(40), claim, async {
+        assert_eq!(host.health().await?["blocked"], false);
+        let (key, enc) = enroll(&host, root.path()).await?;
+        let mut ws = online(&host, &key, &enc).await?;
+        let create = json!({"tag":"create","session":"n-a","operation":"one","provider":"codex"});
+        ask(&host, &create).await?;
+        workers::next(&mut ws, "ensure_session").await?;
+        anyhow::Ok(ws)
+    })
+    .await?;
     drop(silent);
     host.stop().await
 }
@@ -233,8 +239,7 @@ async fn slow_machine_gets_the_largest_picture_once() -> Result<()> {
     let mut r = rig(root.path(), 15_000, 1, prepare(root.path())?).await?;
     r.path.stop();
     let data = picture(&r.host, 8 << 20).await?;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(state(&r.host).await?, "sending");
+    sending(&r.host).await?;
     for seq in 2..40 {
         r.ws.send(Message::Ping(b"there?".to_vec().into())).await?;
         said(&mut r.ws, "n-a", seq, json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}}})).await?;
@@ -271,7 +276,7 @@ async fn slow_machine_gets_the_largest_picture_once() -> Result<()> {
         &json!({"tag":"prompt","session":"n-a","operation":"after","text":"AFTER"}),
     )
     .await?;
-    let next = timeout(Duration::from_secs(8), async {
+    let next = awaited(async {
         loop {
             match r.ws.next().await.context("closed")?? {
                 Message::Pong(p) => pong |= &p[..] == b"there?",
@@ -285,13 +290,13 @@ async fn slow_machine_gets_the_largest_picture_once() -> Result<()> {
             }
         }
     })
-    .await??;
+    .await?;
     assert_eq!(next["content"][0]["text"], "AFTER");
     assert!(pong, "the answer to the ping is missing");
     r.host.stop().await
 }
 async fn next_prompt_or_pong(ws: &mut Socket) -> Result<Value> {
-    timeout(Duration::from_secs(20), async {
+    awaited(async {
         loop {
             if let Message::Text(t) = ws.next().await.context("closed")?? {
                 let v: Value = serde_json::from_str(&t)?;
@@ -301,7 +306,7 @@ async fn next_prompt_or_pong(ws: &mut Socket) -> Result<Value> {
             }
         }
     })
-    .await?
+    .await
 }
 
 /// Another Machine and its account work while the first one is stuck in the
@@ -311,7 +316,7 @@ async fn next_prompt_or_pong(ws: &mut Socket) -> Result<Value> {
 #[ignore = "staged session Pack"]
 async fn slow_machine_does_not_hold_up_another() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mut r = rig(root.path(), 6_000, 1, accounts::pair(root.path(), true)?).await?;
+    let mut r = rig(root.path(), 10_000, 1, accounts::pair(root.path(), true)?).await?;
     let host = &r.host;
     let mut second = accounts::second_line(host, root.path()).await?;
     accounts::other(host, json!({"tag":"open","number":1,"approval":"allowed"})).await?;
@@ -325,8 +330,7 @@ async fn slow_machine_does_not_hold_up_another() -> Result<()> {
     said(&mut second, "n-other", 1, json!({"event":"ready"})).await?;
     r.path.stop();
     picture(host, 8 << 20).await?;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let began = std::time::Instant::now();
+    sending(host).await?;
     accounts::scoped(
         host,
         accounts::SECOND,
@@ -335,15 +339,16 @@ async fn slow_machine_does_not_hold_up_another() -> Result<()> {
     .await?;
     let prompt = next_prompt(&mut second).await?;
     assert_eq!(prompt["session_id"], "n-other");
-    assert!(began.elapsed() < Duration::from_secs(3));
+    // So the second Machine did not wait for the end of the stuck write.
     sending(host).await?;
-    timeout(Duration::from_secs(12), async {
+    let claim = "the write limit of 10 s ends the stuck line, not the 30 s of silence";
+    within(Duration::from_secs(18), claim, async {
         while host.health().await?["machine_away_since_ms"]["fixture"].is_null() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     // The interrupted send settles in a step of its own, after the Machine is away.
     timeout(Duration::from_secs(5), async {
         while state(host).await? != "unknown" {

@@ -235,9 +235,11 @@ impl Joined {
                     {
                         bail!("foreign start")
                     }
-                    Some((_, _, Some(Outcome::Written(_)))) => Start::Ready(Ready {
-                        tag: ReadyTag::Ready,
-                    }),
+                    Some((_, _, Some(Outcome::Written(_)))) => {
+                        self.waiting_turn(session)?.unwrap_or(Start::Ready(Ready {
+                            tag: ReadyTag::Ready,
+                        }))
+                    }
                     Some((_, _, Some(Outcome::NotWritten(n)))) => Start::Refused(Refused {
                         tag: RefusedTag::Refused,
                         reason: self.readable_proof(n.proof),
@@ -394,6 +396,8 @@ impl Joined {
                 reason: if n.proof == machine::UNDELIVERED || n.proof == attempt.attempt_id {
                     "The worker did not send this prompt. You can decide whether to send it again."
                         .into()
+                } else if n.proof == calls::TAKEN_BACK {
+                    "Its call ended before this prompt was sent.".into()
                 } else {
                     n.proof
                 },
@@ -408,7 +412,7 @@ impl Joined {
                     )?)
                 })?;
                 if ended {
-                    match replies.get(&id, || self.answer(session, &id, 0)) {
+                    match replies.get(&id, || self.shown_answer(session, &id)) {
                         Ok(Some(reply)) => {
                             return Ok(Visible::Delivered(Delivered {
                                 tag: DeliveredTag::Delivered,
@@ -421,7 +425,15 @@ impl Joined {
                     }
                     return Ok(Visible::Ended(Ended {
                         tag: EndedTag::Ended,
-                        reason: "sent, turn ended without a reply".into(),
+                        reason: if self
+                            .stop_reason(session, &id)?
+                            .is_some_and(|r| events::Ending::of(&r) == events::Ending::Failed)
+                        {
+                            "sent, turn ended with an error and without a reply"
+                        } else {
+                            "sent, turn ended without a reply"
+                        }
+                        .into(),
                     }));
                 }
                 // A question the worker closed itself must not hide a later one.

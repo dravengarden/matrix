@@ -1580,6 +1580,53 @@ fn a_reader_wakes_the_waiting_lease_without_an_interrupted_write() {
     assert_eq!(peer.commands().len(), 1);
 }
 
+/// Nothing wakes the link when a person ends the worker. A prompt asks the
+/// ledger right before its first byte, also when another reader had the link.
+#[test]
+fn a_quiet_end_keeps_the_prompt_back() {
+    use std::task::{Context, Poll, Waker};
+    for busy in [false, true] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        open(&link, &peer, "read", vec![worker(0)]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("text".into()));
+        peer.stall_after(0);
+        run(async {
+            let mut pending = std::pin::pin!(link.write(&a, "text"));
+            stalled(pending.as_mut(), &peer, 0).await;
+            store.end();
+            peer.resume();
+            let mut out = Poll::Pending;
+            if busy {
+                // The reader has the link at the last look and has left it
+                // when the write begins.
+                let barrier = store.hold_one_page();
+                let (done, left) = std::sync::mpsc::channel();
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        run(link.follow("n-a", "")).unwrap();
+                        done.send(()).unwrap();
+                    });
+                    barrier.wait();
+                    store.at_guard(move || {
+                        barrier.wait();
+                        left.recv().unwrap();
+                    });
+                    out = pending
+                        .as_mut()
+                        .poll(&mut Context::from_waker(Waker::noop()));
+                });
+            }
+            let out = match out {
+                Poll::Ready(out) => out,
+                Poll::Pending => pending.await,
+            };
+            assert!(matches!(out, Outcome::NotWritten(_)), "{busy}: {out:?}");
+        });
+        assert!(peer.commands().is_empty(), "{busy}");
+    }
+}
+
 #[test]
 fn leaving_reasks_for_the_same_attempt_without_a_second_claim() {
     let (store, link) = setup(Some("w"));

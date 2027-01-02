@@ -19,6 +19,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS agent_call_text ON agent_calls(account,text_di
 CREATE INDEX IF NOT EXISTS agent_call_children ON agent_calls(caller,child);
 CREATE INDEX IF NOT EXISTS agent_call_time ON agent_calls(created_ms);
 CREATE INDEX IF NOT EXISTS agent_call_budget ON agent_calls(caller,created_ms);
+-- Accepted stops that their turn may still have to hear of.
+CREATE INDEX IF NOT EXISTS agent_call_stops ON agent_calls(account)
+ WHERE cancel_operation IS NOT NULL AND state IN ('open','unclear','needs_person');
 CREATE INDEX IF NOT EXISTS agent_call_due ON agent_calls(notice) WHERE notice='owed';
 
 -- Per-attempt deadlines survive restart and unrelated session activity.
