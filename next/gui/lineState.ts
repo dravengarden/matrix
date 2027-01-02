@@ -431,7 +431,8 @@ export abstract class LineState {
     }
     if (this.send != null) this.seedReview(summary, this.send);
     this.titles.set(summary.session, summary.title);
-    const { approvals, questions, context, start } = summary;
+    const { questions, context, start, installs = 0 } = summary;
+    const approvals = summary.approvals + installs;
     const read = this.sessions.get(summary.session)?.context;
     const usage = read?.usage ?? context;
     const commands = this.#commands.show(summary, this.openedSessions.has(summary.session));
@@ -497,6 +498,7 @@ export abstract class LineState {
     const transient = waits && reasons.size === 0;
     if (waits) reasons.add(network);
     const step = this.#step(summary, reasons);
+    const asks = installs === 0 ? {} : { installs };
     const sleeping = lateSleep(summary, reasons);
     return {
       ...this.actions.show(summary),
@@ -540,10 +542,10 @@ export abstract class LineState {
         listing === undefined ? this.actions.row(summary.parent) : listing.get(summary.parent)),
       ...automationMeta(summary, title),
       ...(needsPerson
-        ? { attention: { approvals, questions, other: 1 } }
+        ? { attention: { approvals, questions, other: 1, ...asks } }
         : approvals + questions === 0
           ? {}
-          : { attention: { approvals, questions } }),
+          : { attention: { approvals, questions, ...asks } }),
       ...(queuedEnd(summary) || summary.issue?.input_id?.startsWith("worker:check:") === true ? { next_delivery_check: true }
         : (reload || gap !== undefined || isTruthy(recovery) || isTruthy(deliveryAttempt(summary))) && !isTruthy(summary.holds?.length) ? { resource_wait_action: "reload" } : {}),
       ...(gap !== undefined ? { next_start: gap } : (step != null && step !== "") ? { next_wait_step: step } : {}),

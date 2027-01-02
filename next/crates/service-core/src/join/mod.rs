@@ -722,7 +722,9 @@ impl Joined {
             let starter = (control.as_ref()).map_or_else(|| caller.clone(), control::Order::by);
             if !starter.signed_in() {
                 let source = fork.as_ref().map(|order| &order.q);
-                self.may_begin(&starter, c, source, call.is_some())?;
+                let answered =
+                    (call.as_ref()).map_or(agent_use::Answered::Nothing, calls::Record::answered);
+                self.may_begin(&starter, c, source, answered)?;
             }
             if !(self.gateway_account && c.provider == "claude-deepseek") {
                 Self::check_name(&c.provider)?;

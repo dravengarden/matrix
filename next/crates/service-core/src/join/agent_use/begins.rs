@@ -42,6 +42,7 @@ fn lab() -> Result<(tempfile::TempDir, Joined)> {
             .with_profiles(true)
             .with_offers(offers());
         Arc::make_mut(&mut service.provider_kinds).insert("c".into(), ProviderKind::Claude);
+        Arc::make_mut(&mut service.provider_kinds).insert("d".into(), ProviderKind::Codex);
         (scope, (provider.to_owned(), service))
     });
     let mut root = Joined::new(db.clone(), Arc::default(), "of-codex".into())
@@ -53,6 +54,7 @@ fn lab() -> Result<(tempfile::TempDir, Joined)> {
         for (session, provider, digest) in [
             ("n-codex", "codex", "d"),
             ("n-grok", "grok", "g"),
+            ("n-high", "codex", "d"),
             ("n-claude", "claude-code", "c"),
         ] {
             let scope = format!("project/of-{provider}/demo");
@@ -70,7 +72,7 @@ fn lab() -> Result<(tempfile::TempDir, Joined)> {
     })?;
     // They rest, with nothing in their queues.
     let state = json!({"cursor":{"queue":[]}}).to_string();
-    for session in ["n-codex", "n-grok", "n-claude"] {
+    for session in ["n-codex", "n-grok", "n-high", "n-claude"] {
         let turn = json!({"actor":format!("session:{session}"),"input_id":"i","source_pos":1,"expected_rev":0,
             "proposal":{"answer":{"tag":"accepted"},"state":state,"log":[],"messages":[],"timers":[],"effects":[]}});
         let input = json!({"tag":"message","payload":"{}"});
@@ -238,39 +240,70 @@ async fn the_store_asks_again() -> Result<()> {
     })
 }
 
-const FABLE: &str = "fable_explicit_user_request_required";
-const MODEL: &str = "claude-fable-5-2[1m]";
-
-fn on_fable(s: &Joined, session: &str) -> Result<()> {
-    s.db.write_with(|tx| {
-        let model = json!({"model":MODEL});
-        super::super::options::create(tx, session, model.as_object().unwrap())
-    })
+/// What only a person starts at a provider.
+struct Persons {
+    provider: &'static str,
+    /// A session that runs it.
+    source: &'static str,
+    model: &'static str,
+    effort: Option<&'static str>,
+    code: &'static str,
 }
 
-/// A saved agent of the owner for Claude.
-fn saved(s: &Joined, model: Option<&str>) -> Result<Value> {
-    let id = model.map_or("plain", |_| "fable");
-    let body = json!({"id":id,"revision":1,"slug":id,"archived":false,"name":id,"runtime":"claude-code",
-        "backend":"claude-code","account_id":"of-claude-code","model":model,"effort":null,"allow_session_override":true});
-    s.db.write_with(|tx| {
-        tx.execute(
-            "INSERT OR REPLACE INTO service_agents VALUES('me',?,?,?)",
-            (id, id, serde_json::to_vec(&body)?),
-        )?;
-        Ok(())
-    })?;
-    Ok(json!({"id":id,"revision":1}))
-}
+const FABLE: Persons = Persons {
+    provider: "claude-code",
+    source: "n-claude",
+    model: "claude-fable-5-2[1m]",
+    effort: None,
+    code: "fable_explicit_user_request_required",
+};
+const ASTRA: Persons = Persons {
+    provider: "codex",
+    source: "n-high",
+    model: "gpt-6.3-astra[1m]",
+    effort: Some("max"),
+    code: "astra_max_approval_required",
+};
 
-/// Where a change of the agent or a linked copy goes, with these parts more.
-fn target(more: &Value) -> Result<ForkTarget> {
-    let mut all =
-        json!({"provider":"claude-code","account":"of-claude-code","project":"demo","linked":true});
-    for (name, value) in more.as_object().unwrap() {
-        all[name] = value.clone();
+impl Persons {
+    /// Claude is there only in the opened build.
+    fn all() -> impl Iterator<Item = Self> {
+        [ASTRA, FABLE]
+            .into_iter()
+            .filter(|p| p.provider == "codex" || cfg!(feature = "claude-open"))
     }
-    Ok(serde_json::from_value(all)?)
+
+    fn target(&self, more: &Value) -> Result<ForkTarget> {
+        let mut all = json!({"provider":self.provider,"account":format!("of-{}", self.provider),
+            "project":"demo","linked":true});
+        for (name, value) in more.as_object().unwrap() {
+            all[name] = value.clone();
+        }
+        Ok(serde_json::from_value(all)?)
+    }
+
+    fn named(&self) -> Value {
+        self.effort.map_or_else(
+            || json!({"model":self.model}),
+            |effort| json!({"model":self.model,"effort":effort}),
+        )
+    }
+
+    /// A saved agent of the owner.
+    fn saved(&self, s: &Joined, model: Option<&str>, effort: Option<&str>) -> Result<Value> {
+        let id = format!("a-{}-{}", model.is_some(), effort.unwrap_or("none"));
+        let body = json!({"id":id,"revision":1,"slug":id,"archived":false,"name":id,"runtime":self.provider,
+            "backend":self.provider,"account_id":format!("of-{}", self.provider),"model":model,"effort":effort,
+            "allow_session_override":true});
+        s.db.write_with(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO service_agents VALUES('me',?,?,?)",
+                (&id, &id, serde_json::to_vec(&body)?),
+            )?;
+            Ok(())
+        })?;
+        Ok(json!({"id":id,"revision":1}))
+    }
 }
 
 fn change(more: &Value) -> Result<Handoff> {
@@ -286,13 +319,13 @@ fn order() -> Order {
 }
 
 /// The person stages the change, and `by` sends it: a session or the person.
-async fn sent(s: &Joined, more: &Value, by: Option<Order>) -> Result<String> {
+async fn sent(s: &Joined, p: &Persons, more: &Value, by: Option<Order>) -> Result<String> {
     let now = s
         .hand_over(change(&json!({"action":"read"}))?, None)
         .await?;
     let stage = change(
         &json!({"action":"stage","revision":now.revision,"sources":["n-codex"],
-        "target":target(more)?,"machine":"node"}),
+        "target":p.target(more)?,"machine":"node"}),
     )?;
     let staged = s.hand_over(stage, None).await?;
     let send = change(&json!({"action":"send","revision":staged.revision,
@@ -301,24 +334,63 @@ async fn sent(s: &Joined, more: &Value, by: Option<Order>) -> Result<String> {
 }
 
 #[tokio::test]
-async fn a_session_never_sends_what_a_person_staged_on_fable() -> Result<()> {
-    if !cfg!(feature = "claude-open") {
-        return Ok(());
+async fn a_session_never_sends_what_a_person_staged_for_himself() -> Result<()> {
+    for p in Persons::all() {
+        let (_dir, s) = lab()?;
+        tick(&s, "codex", &["codex", "claude-code"], true)?;
+        for staged in [
+            p.named(),
+            json!({"agent":p.saved(&s, Some(p.model), p.effort)?}),
+        ] {
+            assert_eq!(
+                sent(&s, &p, &staged, Some(order())).await?,
+                p.code,
+                "{staged}"
+            );
+            // Sent by the person, it goes on to the provider, which is not here.
+            let person = sent(&s, &p, &staged, None).await?;
+            assert!(person.contains("plugin unavailable"), "{staged}: {person}");
+        }
+        let usual = match p.provider {
+            "codex" => json!({"model":p.model,"effort":"high"}),
+            _ => json!({"model":"opus"}),
+        };
+        for staged in [usual, json!({"agent":p.saved(&s, None, None)?})] {
+            let said = sent(&s, &p, &staged, Some(order())).await?;
+            assert!(said.contains("plugin unavailable"), "{staged}: {said}");
+        }
     }
+    Ok(())
+}
+
+/// The model and the effort can come from different places.
+#[tokio::test]
+async fn a_half_named_choice_takes_the_rest_from_its_agent_or_source() -> Result<()> {
     let (_dir, s) = lab()?;
-    tick(&s, "codex", &["codex", "claude-code"], true)?;
-    for staged in [
-        json!({"model":MODEL}),
-        json!({"agent":saved(&s, Some(MODEL))?}),
+    let high = json!({"model":ASTRA.model,"reasoning_effort":"max"});
+    s.db.write_with(|tx| super::super::options::create(tx, "n-high", high.as_object().unwrap()))?;
+    let agent = ASTRA.saved(&s, Some(ASTRA.model), None)?;
+    for (source, more, refused) in [
+        ("n-codex", json!({"effort":"max"}), true),
+        ("n-high", json!({"model":"gpt-6.3-astra"}), true),
+        ("n-high", json!({"agent":agent}), true),
+        ("n-codex", json!({"agent":agent,"effort":"ultra"}), true),
+        ("n-codex", json!({"agent":agent}), false),
+        ("n-high", json!({"effort":"high"}), false),
+        ("n-high", json!({"model":"gpt-6.3-sol"}), false),
+        ("n-high", json!({"inherit":false}), false),
     ] {
-        assert_eq!(sent(&s, &staged, Some(order())).await?, FABLE, "{staged}");
-        // Sent by the person, it goes on to the provider, which is not here.
-        let person = sent(&s, &staged, None).await?;
-        assert!(person.contains("plugin unavailable"), "{staged}: {person}");
-    }
-    for staged in [json!({"model":"opus"}), json!({"agent":saved(&s, None)?})] {
-        let said = sent(&s, &staged, Some(order())).await?;
-        assert!(said.contains("plugin unavailable"), "{staged}: {said}");
+        let wish = Fork {
+            tag: ForkTag::Fork,
+            operation: "mcp:one".into(),
+            session: "n-copy".into(),
+            source: source.into(),
+            message: None,
+            target: Some(ASTRA.target(&more)?),
+        };
+        let said = code(s.copy_now(wish, &order()).await);
+        assert_eq!(said == ASTRA.code, refused, "{source} {more}: {said}");
+        assert!(refused || said.contains("plugin unavailable"), "{said}");
     }
     Ok(())
 }
@@ -327,17 +399,25 @@ async fn a_session_never_sends_what_a_person_staged_on_fable() -> Result<()> {
 /// `accept_all` or in the first worker, which are rows here too.
 #[tokio::test]
 async fn every_road_asks_for_the_model() -> Result<()> {
-    if !cfg!(feature = "claude-open") {
-        return Ok(());
+    for p in Persons::all() {
+        every_road(&p).await?;
     }
+    Ok(())
+}
+
+async fn every_road(p: &Persons) -> Result<()> {
     let (_dir, s) = lab()?;
     tick(&s, "codex", &["codex", "claude-code"], true)?;
-    on_fable(&s, "n-claude")?;
-    let agent = saved(&s, Some(MODEL))?;
-    let named = json!({"model":MODEL});
+    let mut runs = json!({"model":p.model});
+    if let Some(effort) = p.effort {
+        runs["reasoning_effort"] = json!(effort);
+    }
+    s.db.write_with(|tx| super::super::options::create(tx, p.source, runs.as_object().unwrap()))?;
+    let agent = p.saved(&s, Some(p.model), p.effort)?;
+    let named = p.named();
     let by_agent = json!({"agent":agent});
     let wanted = |delegation| Wanted {
-        agent: Some("fable".into()),
+        agent: Some(agent["id"].as_str().unwrap().into()),
         project: Some("demo".into()),
         machine: Some("node".into()),
         first: Some("work".into()),
@@ -345,7 +425,7 @@ async fn every_road_asks_for_the_model() -> Result<()> {
         ..Wanted::default()
     };
     let task = serde_json::from_value(
-        json!({"planner":"n-codex","provider":"claude-code","launch":null,"goal":null}),
+        json!({"planner":"n-codex","provider":p.provider,"launch":null,"goal":null}),
     )?;
     let copy = |source: &str, target: Option<ForkTarget>| Fork {
         tag: ForkTag::Fork,
@@ -356,25 +436,26 @@ async fn every_road_asks_for_the_model() -> Result<()> {
         target,
     };
     let options = Options {
-        model: Some(MODEL.into()),
-        effort: None,
+        model: Some(p.model.into()),
+        effort: p.effort.map(Into::into),
     };
-    let claude = s.members["of-claude-code"].1.clone();
+    let member = s.members[&format!("of-{}", p.provider)].1.clone();
     let caller = Principal::Agent("n-codex".into());
-    let mut bare = create("claude-code");
-    let mut of_agent = create("claude-code");
+    let mut bare = create(p.provider);
+    let mut of_agent = create(p.provider);
     if let (Request::Create(bare), Request::Create(of_agent)) = (&mut bare, &mut of_agent) {
-        bare.model = Some(MODEL.into());
+        bare.model = Some(p.model.into());
+        bare.effort = p.effort.map(Into::into);
         of_agent.agent = Some(serde_json::from_value(agent.clone())?);
     }
     let waiting = || {
         s.db.write_with(|tx| {
             tx.execute(
-                "INSERT OR REPLACE INTO service_ops(session,id,principal) VALUES('n-claude',?,?)",
-                (command("one"), serde_json::to_vec(&caller)?),
+                "INSERT OR REPLACE INTO service_ops(session,id,principal) VALUES(?,?,?)",
+                (p.source, command("one"), serde_json::to_vec(&caller)?),
             )?;
-            let reg = Joined::registration_in(tx, "n-claude")?.unwrap();
-            let said = claude.refuses_first_start(tx, "n-claude", &reg)?;
+            let reg = Joined::registration_in(tx, p.source)?.unwrap();
+            let said = member.refuses_first_start(tx, p.source, &reg)?;
             Ok(said.map_or("ready", |no| no.0).to_owned())
         })
     };
@@ -389,42 +470,42 @@ async fn every_road_asks_for_the_model() -> Result<()> {
         ),
         (
             "copy with a model",
-            code(s.native_copy("n-claude", "mcp:one", (Some("m".into()), false), &options)),
+            code(s.native_copy(p.source, "mcp:one", (Some("m".into()), false), &options)),
         ),
         (
             "copy",
-            code(s.copy_now(copy("n-claude", None), &order()).await),
+            code(s.copy_now(copy(p.source, None), &order()).await),
         ),
         (
             "linked copy",
             code(
-                s.copy_now(copy("n-claude", Some(target(&json!({}))?)), &order())
+                s.copy_now(copy(p.source, Some(p.target(&json!({}))?)), &order())
                     .await,
             ),
         ),
         (
             "linked copy with a model",
             code(
-                s.copy_now(copy("n-codex", Some(target(&named)?)), &order())
+                s.copy_now(copy("n-codex", Some(p.target(&named)?)), &order())
                     .await,
             ),
         ),
         (
             "linked copy with an agent",
             code(
-                s.copy_now(copy("n-codex", Some(target(&by_agent)?)), &order())
+                s.copy_now(copy("n-codex", Some(p.target(&by_agent)?)), &order())
                     .await,
             ),
         ),
-        ("send", sent(&s, &named, Some(order())).await?),
+        ("send", sent(&s, p, &named, Some(order())).await?),
         (
             "send with an agent",
-            sent(&s, &by_agent, Some(order())).await?,
+            sent(&s, p, &by_agent, Some(order())).await?,
         ),
         (
             "the store",
             code(
-                claude
+                member
                     .accept_all(caller.clone(), &bare, None, None, None, None)
                     .await,
             ),
@@ -432,7 +513,7 @@ async fn every_road_asks_for_the_model() -> Result<()> {
         (
             "the store, for a person",
             code(
-                claude
+                member
                     .accept_all(
                         Principal::Person("me".into()),
                         &of_agent,
@@ -447,22 +528,22 @@ async fn every_road_asks_for_the_model() -> Result<()> {
         ("the first worker", waiting()?),
     ];
     for (road, said) in roads {
-        assert_eq!(said, FABLE, "{road}");
+        assert_eq!(said, p.code, "{} {road}", p.provider);
     }
     // What the person chose for the waiting session stands.
     let chosen = SetOption {
         tag: SetOptionTag::SetOption,
         operation: "o".into(),
-        session: "n-claude".into(),
-        option: "model".into(),
-        value: json!(MODEL),
+        session: p.source.into(),
+        option: p.effort.map_or("model", |_| "effort").into(),
+        value: json!(p.effort.unwrap_or(p.model)),
     };
-    let options = claude.clone().with_options(true);
+    let options = member.clone().with_options(true);
     options.store_option(&Principal::Person("me".into()), &chosen)?;
     assert_eq!(waiting()?, "ready");
     // A linked copy that takes nothing from its source is not on its model.
-    let fresh = target(&json!({"inherit":false}))?;
-    let said = code(s.copy_now(copy("n-claude", Some(fresh)), &order()).await);
+    let fresh = p.target(&json!({"inherit":false}))?;
+    let said = code(s.copy_now(copy(p.source, Some(fresh)), &order()).await);
     assert!(said.contains("plugin unavailable"), "{said}");
     Ok(())
 }

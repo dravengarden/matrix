@@ -182,35 +182,19 @@ pub struct CallAgent {
     pub route: Option<Value>,
 }
 
-/// Astra efforts that never need the approval of a person.
-const OPEN_EFFORTS: &[&str] = &["low", "medium", "high", "default", "none", "minimal"];
-
 /// Retired models, and efforts that only a person may choose.
 fn allowed(choice: &Choice) -> Result<()> {
-    if agent_use::persons_model(&choice.provider, choice.model.as_deref()) {
-        return Err(No(agent_use::PERSONS_MODEL, None).into());
-    }
-    if choice.provider != "codex" {
-        return Ok(());
-    }
-    // The size of the context follows the name, as in the old rule.
-    let model = choice
-        .model
-        .as_deref()
-        .map(|m| m.split('[').next().unwrap_or(m));
-    if model.is_some_and(|m| m.starts_with("gpt-6.2-")) {
+    // The size of the context follows the name.
+    if choice.provider == "codex"
+        && (choice.model.as_deref()).is_some_and(|m| m.starts_with("gpt-6.2-"))
+    {
         return Err(No("model_retired", None).into());
     }
-    // Without a model Codex takes its default, which is Astra.
-    if model.is_none_or(|m| m.ends_with("-astra"))
-        && choice
-            .effort
-            .as_deref()
-            .is_some_and(|e| !OPEN_EFFORTS.contains(&e))
-    {
-        return Err(No("astra_max_approval_required", None).into());
+    let (model, effort) = (choice.model.as_deref(), choice.effort.as_deref());
+    match agent_use::persons_choice(&choice.provider, model, effort) {
+        Some(code) => Err(No(code, None).into()),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 pub(super) fn admitted(provider: &str, model: Option<&str>, effort: Option<&str>) -> Result<()> {
@@ -622,7 +606,12 @@ impl Joined {
             effort: choice.effort,
             mode: None,
         };
-        service.may_begin(&Principal::Agent(caller.to_owned()), &request, None, false)?;
+        service.may_begin(
+            &Principal::Agent(caller.to_owned()),
+            &request,
+            None,
+            agent_use::Answered::Nothing,
+        )?;
         if Request::Create(request.clone()).validate().is_err() {
             return no(
                 "invalid_argument",

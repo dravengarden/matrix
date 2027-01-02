@@ -194,6 +194,13 @@ impl Record {
         self.image.is_some()
     }
 
+    pub(super) fn answered(&self) -> agent_use::Answered {
+        match self.chosen {
+            Some(managed::Chosen::Asked) => agent_use::Answered::Preset,
+            _ => agent_use::Answered::Tick,
+        }
+    }
+
     // Only a validated managed call owns this record. Long text and literal
     // digest-shaped text use the native prompt sidecar, never upload rights.
     pub(super) fn long_text(&self, request: &Request) -> Option<uploads::More> {

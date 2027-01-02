@@ -253,6 +253,25 @@ pub(in crate::join) fn describe(
     }))
 }
 
+/// The preset that the owner allowed for the call that made this child.
+pub(in crate::join) fn allowed(
+    tx: &Transaction<'_>,
+    child: &str,
+) -> Result<Option<call_presets::Preset>> {
+    let first: Option<(String, String)> = tx
+        .query_row(
+            "SELECT caller,operation FROM agent_calls WHERE child=? ORDER BY rowid LIMIT 1",
+            [child],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((caller, op)) = first else {
+        return Ok(None);
+    };
+    let ask = Ask::of(tx, &caller, &op)?.filter(|a| a.state == State::Once && a.settled);
+    Ok(ask.and_then(|ask| call_presets::restricted(&ask.provider, &ask.preset)))
+}
+
 /// In the write that accepts the call. An answer is good for one start.
 pub(super) fn spend(
     tx: &Transaction<'_>,

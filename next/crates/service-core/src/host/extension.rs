@@ -2,7 +2,10 @@
 //! Mutation requests name a displayed target. The Machine journals that exact operation.
 pub mod agent;
 mod catalog;
+mod fetch;
 mod history;
+pub(crate) mod reconcile;
+pub mod request;
 use super::{
     Config,
     machine::{Machines, extensions::visible},
@@ -28,6 +31,7 @@ use machine_wire::{
     PluginInventory, PluginKind,
     removal::{StepLookup, StepOutcome, UninstallStep},
 };
+use reconcile::{End, Step};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -63,13 +67,14 @@ pub(super) struct Manager {
     machines: Arc<Machines>,
     service: String,
     releases: Vec<catalog::Release>,
-    plans: Mutex<BTreeMap<String, UninstallStep>>,
+    /// Each with the person it was made for. Nobody else can use it.
+    plans: Mutex<BTreeMap<String, (String, UninstallStep)>>,
 }
 
 /// Who asked for a change. It is checked again before the command leaves.
 enum Approval {
-    /// A person in a browser that signed in just now.
-    Browser(HeaderMap),
+    /// A person, by the subject, in a browser that signed in just now.
+    Browser(String, HeaderMap),
     /// A session of that person, for a removal only. Its receipt opens with
     /// the claim.
     Session(Box<crate::join::control::plugins::Right>),
@@ -77,25 +82,32 @@ enum Approval {
 
 impl Approval {
     /// The exclusive end in Unix seconds.
+    fn person(&self) -> Result<String> {
+        match self {
+            Self::Browser(person, _) => Ok(person.clone()),
+            Self::Session(right) => right.person().ok_or(Code::FORBIDDEN),
+        }
+    }
+
     fn deadline(&self, auth: &SignIn) -> Result<u64> {
         match self {
-            Self::Browser(headers) => auth.recent_browser(headers),
+            Self::Browser(_, headers) => auth.recent_browser(headers),
             Self::Session(right) => Ok(right.until_ms / 1000),
         }
     }
 
     fn claim(&self, db: &Journal, cmd: &Cmd) -> Result<()> {
         match self {
-            Self::Browser(_) => history::claim(db, cmd).map(drop),
+            Self::Browser(..) => history::claim(db, cmd).map(drop),
             Self::Session(right) => right
-                .begin(|tx| history::claim_in(tx, cmd))
+                .begin(|tx, asked| history::claim_in(tx, cmd, Some(asked)))
                 .map_err(|_| STALE),
         }
     }
 
     fn dispatches(&self, auth: &SignIn) -> Result<()> {
         match self {
-            Self::Browser(headers) => auth.recent_browser(headers).map(drop),
+            Self::Browser(_, headers) => auth.recent_browser(headers).map(drop),
             Self::Session(right) if now() < right.until_ms => Ok(()),
             Self::Session(_) => Err(STALE),
         }
@@ -157,8 +169,11 @@ pub(super) fn routes(
     auth: SignIn,
     db: Journal,
     catalog: Catalog,
+    root: crate::join::Joined,
+    stop: tokio::sync::watch::Receiver<bool>,
 ) -> anyhow::Result<Router> {
-    if !catalog.available() || db.needs_review() {
+    let offered = catalog.available();
+    if !offered && cfg.extension_requests.is_empty() || db.needs_review() {
         return Ok(Router::new());
     }
     let releases = catalog.releases;
@@ -174,6 +189,11 @@ pub(super) fn routes(
         releases,
         plans: Mutex::default(),
     });
+    tasks::spawn(state.clone().reconcile(stop.clone()));
+    let questions = request::routes(cfg, state.clone(), root, stop)?;
+    if !offered {
+        return Ok(questions);
+    }
     machines.manages_extensions(&state);
     Ok(Router::new()
         .route("/v1/extension-management", get(list))
@@ -185,13 +205,13 @@ pub(super) fn routes(
             "/v1/extension-management/{machine}/{plugin}/{action}",
             post(change),
         )
-        .with_state(state))
+        .with_state(state)
+        .merge(questions))
 }
-fn person(caller: Caller) -> Result<()> {
-    if matches!(caller, Caller::Person { .. }) {
-        Ok(())
-    } else {
-        Err(Code::FORBIDDEN)
+fn person(caller: Caller) -> Result<String> {
+    match caller {
+        Caller::Person { subject } => Ok(subject),
+        Caller::AgentSession { .. } => Err(Code::FORBIDDEN),
     }
 }
 async fn list(
@@ -291,11 +311,13 @@ impl Manager {
         Ok((target, row))
     }
 
-    async fn confirm(&self, id: String, outcome: Value) -> Result<()> {
-        let db = self.db.clone();
-        tasks::blocking(move || history::complete(&db, &id, outcome))
-            .await
-            .map_err(|_| UNKNOWN)?
+    /// The answer to a command that was just sent. Only an end that it proves is
+    /// written; the history is looked after until there is one.
+    async fn settle(&self, step: Step, reply: Result<Event>) -> Result<()> {
+        let end = self.end_of(&step, reply).await.ok_or(UNKNOWN)?;
+        let applied = matches!(end, End::Applied(_));
+        self.close(step.id().to_owned(), end).await?;
+        if applied { Ok(()) } else { Err(STALE) }
     }
 
     async fn send(
@@ -387,9 +409,8 @@ async fn change(
     headers: HeaderMap,
     Json(req): Json<ExtensionAction>,
 ) -> Result<Response> {
-    person(caller)?;
     // A page that leaves during a long installation must not lose its receipt.
-    let approval = Approval::Browser(headers);
+    let approval = Approval::Browser(person(caller)?, headers);
     let done = tasks::spawn(apply(m, machine, plugin, action, approval, req))
         .await
         .map_err(|_| UNKNOWN)??;
@@ -418,7 +439,7 @@ async fn apply(
     .await
     .map_err(|_| UNKNOWN)??;
     let expires_at_ms = match &approval {
-        Approval::Browser(_) => now()
+        Approval::Browser(..) => now()
             .saturating_add(60_000)
             .min(deadline.saturating_mul(1000)),
         // The plan of an agent outlives the request that made it.
@@ -440,9 +461,10 @@ async fn apply(
     if digest(&target)? != req.target {
         return Err(STALE);
     }
+    let person = approval.person()?;
     let request_id = nonce()?;
     match (action.as_str(), req.install, req.removal) {
-        ("install", Some(ask), None) if matches!(approval, Approval::Browser(_)) => {
+        ("install", Some(ask), None) if matches!(approval, Approval::Browser(..)) => {
             if !(16..=128).contains(&ask.operation_id.len())
                 || !ask
                     .operation_id
@@ -495,30 +517,31 @@ async fn apply(
                 step: Box::new(step.clone()),
                 plugin: Box::new(desired.clone()),
             };
-            let Event::PluginInstallationStep { observation, .. } =
-                m.send(&machine, request_id, cmd, approval).await?
-            else {
-                return Err(UNKNOWN);
-            };
-            let InstallLookup::Found { receipt } = observation.result else {
-                return Err(UNKNOWN);
-            };
-            verify_step(&step, &receipt.step, &receipt.request_digest)?;
-            if !matches!(receipt.outcome, InstallOutcome::Applied { .. }) {
-                return Err(UNKNOWN);
-            }
-            m.confirm(step.operation_id, json!(receipt.outcome)).await?;
+            let reply = m.send(&machine, request_id, cmd, approval).await?;
+            m.settle(Step::Install(Box::new(step)), Ok(reply)).await?;
         }
         ("uninstall-plan", None, None) => {
-            return removal_plan(&m, machine, plugin, current, target, expires_at_ms);
+            return removal_plan(
+                &m,
+                person,
+                (machine, plugin),
+                current,
+                target,
+                expires_at_ms,
+            );
         }
         ("uninstall", None, Some(ask)) => {
-            let step = m
-                .plans
-                .lock()
-                .map_err(|_| UNKNOWN)?
-                .remove(&ask.plan_id)
-                .ok_or(STALE)?;
+            let step = {
+                let mut plans = m.plans.lock().map_err(|_| UNKNOWN)?;
+                // A wrong person does not use it up.
+                match plans.remove(&ask.plan_id).ok_or(STALE)? {
+                    (owner, step) if owner == person => step,
+                    other => {
+                        plans.insert(ask.plan_id, other);
+                        return Err(STALE);
+                    }
+                }
+            };
             let row = current.as_ref().ok_or(STALE)?;
             // As in the old Matrix no session ends with an extension, so there
             // is nothing to confirm. The Machine ends its own browsers.
@@ -534,19 +557,8 @@ async fn apply(
                 request_id: request_id.clone(),
                 step: Box::new(step.clone()),
             };
-            let Event::PluginUninstallStep { observation, .. } =
-                m.send(&machine, request_id, cmd, approval).await?
-            else {
-                return Err(UNKNOWN);
-            };
-            let StepLookup::Found { receipt } = observation.result else {
-                return Err(UNKNOWN);
-            };
-            verify_step(&step, &receipt.step, &receipt.request_digest)?;
-            if !matches!(receipt.outcome, StepOutcome::Applied {}) {
-                return Err(UNKNOWN);
-            }
-            m.confirm(step.operation_id, json!(receipt.outcome)).await?;
+            let reply = m.send(&machine, request_id, cmd, approval).await?;
+            m.settle(Step::Uninstall(Box::new(step)), Ok(reply)).await?;
         }
         _ => return Err(Code::BAD_REQUEST),
     }
@@ -556,8 +568,8 @@ async fn apply(
 
 fn removal_plan(
     m: &Manager,
-    machine: String,
-    plugin: String,
+    person: String,
+    (machine, plugin): (String, String),
     current: Option<PluginInventory>,
     target: InstallTarget,
     expires_at_ms: i64,
@@ -578,11 +590,11 @@ fn removal_plan(
         expires_at_ms,
     };
     let mut plans = m.plans.lock().map_err(|_| UNKNOWN)?;
-    plans.retain(|_, s| s.expires_at_ms > now() as i64);
+    plans.retain(|_, (_, s)| s.expires_at_ms > now() as i64);
     if plans.len() >= 128 {
         return Err(Code::TOO_MANY_REQUESTS);
     }
-    plans.insert(plan_id.clone(), step);
+    plans.insert(plan_id.clone(), (person, step));
     Ok(Some(
         json!({"machine_id":machine,"plugin_id":plugin,"plan_id":plan_id,"affected_sessions":[],"active_session_ids":[],"warning":format!("Remove {plugin} from {machine}?")}),
     ))

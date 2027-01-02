@@ -11,11 +11,6 @@ pub(super) const PART: Part = Part {
     open: |_| true,
     operations: &[
         Operation {
-            name: "plugins.install",
-            write: true,
-            input: "{machine:string,plugin:string,version:string,digest:string}; only a person installs an extension, in Settings under Manage extensions",
-        },
-        Operation {
             name: "plugins.uninstall_plan",
             write: true,
             input: "{machine:string,plugin:string}; prepares a plan that can be used once within ten minutes; removes nothing",
@@ -62,12 +57,6 @@ fn refusal((code, detail): Refusal) -> Error {
 }
 
 async fn change(write: Write) -> Value {
-    if write.name == "plugins.install" {
-        return write.refused(refusal((
-            "capability_disabled",
-            "only a person installs an extension here, in Settings under Manage extensions".into(),
-        )));
-    }
     let (machine, plugin, wish) = match wish(&write.name, &write.input) {
         Ok(asked) => asked,
         Err(error) => return write.refused(error),

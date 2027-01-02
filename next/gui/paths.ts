@@ -133,6 +133,9 @@ export async function inspect(req: Request, allowLinks = false, supplied?: strin
       return req.method === "POST" && url.search === "" && req.body === null ? "new" : "refused";
     if (/^\/api\/sessions\/n-[\w.:-]+\/draft-copies\/[\w.:-]+$/.test(path))
       return req.method === "DELETE" && url.search === "" ? "new" : "refused";
+    // The answer names the asking session and goes to this page's own route.
+    if (path === "/api/extension-requests")
+      return ["GET", "POST"].includes(req.method) && url.search === "" ? "old" : "refused";
     if (dismissPath(path))
       return req.method === "POST" && url.search === "" && ((await dismissInput(req)) != null) ? "new" : "refused";
     if (approvalPath(path))

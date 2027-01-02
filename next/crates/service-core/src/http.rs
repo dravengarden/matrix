@@ -725,6 +725,9 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
         if !reads("extensions") {
             row.extensions = None;
         }
+        if !reads("installs") {
+            row.installs = None;
+        }
         if !reads("repository") {
             row.repository = None;
             row.worktree = None;

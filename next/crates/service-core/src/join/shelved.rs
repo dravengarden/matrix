@@ -395,6 +395,7 @@ mod tests {
             "/v1/extension-management/{machine}/{plugin}/{action}",
             "host/extension.rs",
         ),
+        (Else, "/v1/extension-requests", "host/extension/request.rs"),
         (Reads, "/v1/extensions", "host/checkout.rs"),
         (Reads, "/v1/file", "host/checkout.rs"),
         (Reads, "/v1/files", "host/files.rs"),

@@ -7,6 +7,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# An issuer that a test hands in. Only dev-dependencies name it, and a build
+# without debug assertions refuses it, so no installed program can hold it.
+simulated = []
+
 [dependencies]
 aside = { path = "../aside" }
 tasks = { path = "../tasks" }

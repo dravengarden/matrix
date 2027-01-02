@@ -408,6 +408,7 @@ impl Response {
                             changes: None,
                             pulls: None,
                             extensions: None,
+                            installs: None,
                             repository: None,
                             worktree: None,
                             calls: None,

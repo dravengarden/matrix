@@ -9,6 +9,14 @@ fn hash(v: &Value) -> String {
 // Sign a complete synthetic release. For the negative case even the
 // publisher signs the incorrect artifact digest and the operator pins it.
 pub fn package(root: &Path, wrong: bool, browser: bool) -> Result<Value> {
+    signed(root, wrong, browser, ["demo", "1", "test"])
+}
+pub fn signed(
+    root: &Path,
+    wrong: bool,
+    browser: bool,
+    [id, version, publisher]: [&str; 3],
+) -> Result<Value> {
     let key = root.join("publisher");
     ensure!(
         Command::new("ssh-keygen")
@@ -28,19 +36,19 @@ pub fn package(root: &Path, wrong: bool, browser: bool) -> Result<Value> {
             "entrypoint":"launcher","probe":{"args":["--probe"],"timeout_ms":5000}});
         ("machine_browser", 7, "1.30.0", json!([part]))
     } else {
-        ("workspace_extension", 3, "1.0.0", json!([]))
+        ("workspace_extension", 3, "1.9.0", json!([]))
     };
     let platform = json!({"os":"linux","architecture":"x86_64"});
     let contract =
-        json!({"id":"demo","version":"1","schema_version":1,"supported_platforms":[platform]});
-    let manifest = json!({"kind":kind,"id":"demo","version":"1","schema_version":1,"component_release":"one","publisher":"test","components":[{"id":"cowboy.plugin-sdk","version":sdk}]});
+        json!({"id":id,"version":version,"schema_version":1,"supported_platforms":[platform]});
+    let manifest = json!({"kind":kind,"id":id,"version":version,"schema_version":1,"component_release":"one","publisher":publisher,"components":[{"id":"cowboy.plugin-sdk","version":sdk}]});
     let mut package = json!({"manifest":manifest,"component_release":"one","payload":{"kind":kind,"contract":contract}});
     let fingerprint = hash(&package);
     package["contract_fingerprint"] = json!(fingerprint);
     package["package_schema"] = json!(1);
     let bytes = serde_json::to_vec(&package)?;
     let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
-    let mut release = json!({"release_schema":schema,"plugin_id":"demo","plugin_version":"1","plugin_kind":kind,"package_digest":digest,"publisher":"test","contract_fingerprint":fingerprint,"component_release":"one","supported_platforms":[platform],"runtime_artifacts":[{"os":"linux","architecture":"x86_64","components":parts}]});
+    let mut release = json!({"release_schema":schema,"plugin_id":id,"plugin_version":version,"plugin_kind":kind,"package_digest":digest,"publisher":publisher,"contract_fingerprint":fingerprint,"component_release":"one","supported_platforms":[platform],"runtime_artifacts":[{"os":"linux","architecture":"x86_64","components":parts}]});
     let artifact = if wrong {
         format!("sha256:{}", "0".repeat(64))
     } else {
@@ -48,7 +56,15 @@ pub fn package(root: &Path, wrong: bool, browser: bool) -> Result<Value> {
     };
     let ns = "cowboy-plugin-release-v1";
     let mut proof = format!("{ns}\n");
-    for field in ["demo", "1", &digest, &artifact, "test", &fingerprint, "one"] {
+    for field in [
+        id,
+        version,
+        &digest,
+        &artifact,
+        publisher,
+        &fingerprint,
+        "one",
+    ] {
         proof.push_str(&format!("{}:{field}\n", field.len()));
     }
     let path = root.join("proof");
@@ -66,9 +82,7 @@ pub fn package(root: &Path, wrong: bool, browser: bool) -> Result<Value> {
     release["signature"] = json!(fs::read_to_string(root.join("proof.sig"))?);
     let file = root.join("pin");
     fs::write(&file,json!({"release":release,"publisher_public_key":public,"package_base64":STANDARD.encode(bytes)}).to_string())?;
-    Ok(
-        json!({"file":file,"publisher_public_key":public,"artifact_digest":artifact,"plugin_id":"demo"}),
-    )
+    Ok(json!({"file":file,"publisher_public_key":public,"artifact_digest":artifact,"plugin_id":id}))
 }
 
 async fn check(case: &str) -> Result<()> {
