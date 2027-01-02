@@ -51,7 +51,8 @@ impl Node {
         }
         let own = root.join("settings.json");
         edit(config, &own, |c| {
-            c["role"] = json!({"node":{"main":format!("http://{main}"),"credential":credential}});
+            c["role"] = json!({"node":{"main":format!("http://{main}"),"credential":credential,
+                "shadow":name == "shadow"}});
             c["listen"] = json!(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
             c["ledger"] = json!(root.join("ledger"));
             c["signin"]["state_dir"] = json!(root.join("auth"));

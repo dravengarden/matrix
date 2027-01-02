@@ -484,6 +484,52 @@ fn a_commit_that_is_moved_before_it_is_counted_is_not_lost() -> Result<()> {
     Ok(())
 }
 
+/// A page that changed without anybody telling, on either side, is found. The
+/// copies then compare, and have what the ledger has.
+#[test]
+fn a_page_that_changed_in_silence_is_found() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = Journal::create(&tmp.path().join("main"), &tmp.path().join("stamp"))?;
+    let mut dice = Dice(7);
+    for _ in 0..30 {
+        change(&db, &mut dice)?;
+    }
+    let feed = db.feed()?;
+    let mut node = Node::new(tmp.path().join("copy"))?;
+    node.same(&feed, &db, &mut dice)?;
+    let copy = node.copy.as_ref().context("copy")?;
+    let whole = || -> Result<bool> {
+        let mut next = Some(1);
+        while let Some(from) = next {
+            let same;
+            (same, next) = copy.check(from)?;
+            if !same {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    assert!(feed.check()? && whole()?);
+    let open = |dir: &str| rusqlite::Connection::open(tmp.path().join(dir).join("ledger.sqlite"));
+    let file = open("copy")?;
+    // Then all of it is in the file, and a byte there is a byte of a page.
+    file.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    drop(file);
+    let file = std::fs::File::options()
+        .write(true)
+        .open(tmp.path().join("copy/ledger.sqlite"))?;
+    std::os::unix::fs::FileExt::write_all_at(&file, b"spoiled", 9 * PAGE as u64 - 20)?;
+    assert!(!whole()?);
+    // On the main something else than its writer wrote. No position is known
+    // after that was found, so nobody goes on from one.
+    open("main")?.execute_batch("CREATE TABLE silent(a)")?;
+    let at = copy.at();
+    assert!(!feed.check()?);
+    assert!(matches!(feed.after(at, false)?, Answer::Unknown));
+    assert!(feed.check()?);
+    Ok(())
+}
+
 /// The main came back from an earlier, smaller copy of itself. Nothing of that
 /// is written over the copy, which is made anew.
 #[test]

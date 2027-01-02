@@ -144,6 +144,22 @@ impl Way {
 
     /// A question of the node itself. The answer begins within `begins`.
     pub(super) async fn ask(&self, path: &str, body: Vec<u8>, begins: Duration) -> Result<Bytes> {
+        self.asked(path, body, begins, true).await
+    }
+
+    /// The same without which the copy is still good. An older main does not
+    /// know the question, and that says nothing about this node.
+    pub(super) async fn asks(&self, path: &str, body: Vec<u8>, begins: Duration) -> Result<Bytes> {
+        self.asked(path, body, begins, false).await
+    }
+
+    async fn asked(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        begins: Duration,
+        counts: bool,
+    ) -> Result<Bytes> {
         let answer = self
             .client
             .post(self.to(path)?)
@@ -157,7 +173,7 @@ impl Way {
             answer.status(),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
         );
-        if refused && !self.refused.swap(true, Ordering::SeqCst) {
+        if refused && counts && !self.refused.swap(true, Ordering::SeqCst) {
             self.marked(|mark| std::fs::File::create(mark)?.sync_all())
                 .await;
         }

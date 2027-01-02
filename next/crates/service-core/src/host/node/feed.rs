@@ -5,7 +5,10 @@
 //! network thread, and nothing is packed while a reading is open.
 use super::{
     super::{access, now},
-    wire::{self, FORMAT, Has, Head, LEDGER, Message, Packed, Part, Rows, SQLITE, What},
+    check,
+    wire::{
+        self, FORMAT, Has, Head, LEDGER, Message, Packed, Part, Question, Rows, SQLITE, Told, What,
+    },
 };
 use crate::join::Joined;
 use anyhow::{Context, Result};
@@ -50,6 +53,8 @@ pub(in crate::host) struct Feed {
     auth: SignIn,
     person: String,
     pages: Pages,
+    /// The same reads as the page has, for `check`.
+    reads: Router,
     rows: Mutex<Known>,
     stop: watch::Receiver<bool>,
 }
@@ -89,6 +94,7 @@ impl Feed {
             began: service.notices.next(),
             mark: service.restore_mark()?,
             pages: journal.feed()?,
+            reads: crate::http::commands(service.clone()).merge(service.clone().read_routes()),
             service,
             auth,
             person,
@@ -353,14 +359,15 @@ impl Feed {
     }
 
     fn routes(self: Arc<Self>) -> Router {
-        let (next, compare, parts) = (self.clone(), self.clone(), self);
+        let (next, compare, parts) = (self.clone(), self.clone(), self.clone());
+        let (check, read) = (self.clone(), self);
         Router::new()
             .route(
-                wire::NEXT,
+                super::NEXT,
                 post(async move |Json(has): Json<Has>| next.next(has).await),
             )
             .route(
-                wire::COMPARE,
+                super::COMPARE,
                 post(async move |body: Bytes| {
                     blocking(move || {
                         let (groups, _) = body.as_chunks();
@@ -372,10 +379,20 @@ impl Feed {
                 }),
             )
             .route(
-                wire::PARTS,
+                super::PARTS,
                 post(async move |Json(numbers): Json<Vec<u32>>| {
                     blocking(move || Ok(parts.pages.parts(&numbers)?.pages.bytes())).await
                 }),
+            )
+            .route(
+                super::CHECK,
+                post(async move || {
+                    blocking(move || Ok(serde_json::to_vec(&check.pages.check()?)?)).await
+                }),
+            )
+            .route(
+                super::READ_AT,
+                post(async move |Json(asked): Json<Question>| read.told(&asked).await),
             )
             .layer(axum::middleware::from_fn(
                 async |request: Request, next: Next| match request.extensions().get::<OfNode>() {
@@ -416,6 +433,31 @@ impl Feed {
             }
         }
         blocking(move || self.message(&has, None)?.context("a message")?.bytes()).await
+    }
+
+    /// The digest of one read for the person of this service. A node has all that
+    /// it is made of.
+    async fn told(&self, asked: &Question) -> Response {
+        if !super::serve::compared(asked) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        for _ in 0..5 {
+            let at = self.pages.at();
+            let Ok((status, digest)) = check::digest(&self.reads, &self.person, asked).await else {
+                break;
+            };
+            let order = self.service.notices.told();
+            if self.pages.at() == at {
+                return Json(Told {
+                    at,
+                    order,
+                    status,
+                    digest,
+                })
+                .into_response();
+            }
+        }
+        StatusCode::SERVICE_UNAVAILABLE.into_response()
     }
 
     fn persons_moved(&self) -> Result<bool> {
