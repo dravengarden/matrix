@@ -499,6 +499,18 @@ function usePresentedTimelineCatchup(
   return presentedTimeline;
 }
 
+/** A command that waits for an approval does not run yet. */
+function useRunningCommand(
+  active: boolean,
+  items: Parameters<typeof openCommand>[0],
+  timeline: Parameters<typeof openCommand>[1],
+): string | undefined {
+  return useMemo(
+    () => active ? openCommand(items, timeline)?.id : undefined,
+    [active, items, timeline],
+  );
+}
+
 export function useTranscriptPresentation(input: UseTranscriptPresentationInput) {
   const {
     sessionId,
@@ -574,10 +586,7 @@ export function useTranscriptPresentation(input: UseTranscriptPresentationInput)
   const lastItem = lastIdx >= 0 ? items[lastIdx] : undefined;
   const lastSig = itemProgressSignature(lastItem, items.length);
   const waitingOnHuman = useMemo(() => hasUnresolvedPermission(items), [items]);
-  const runningCommand = useMemo(
-    () => working && !waitingOnHuman ? openCommand(allItems, presentedTimeline)?.id : undefined,
-    [working, waitingOnHuman, allItems, presentedTimeline],
-  );
+  const runningCommand = useRunningCommand(working && !waitingOnHuman, allItems, presentedTimeline);
   const quietMin = useQuietMinutes(sessionId, lastSig, working, waitingOnHuman);
   const lastIsStreamingAssistant = isCurrentTurnStreamingItem(working, lastItem, timeline);
   const streamingRowKey = lastIsStreamingAssistant ? (lastItem?.key ?? null) : null;
