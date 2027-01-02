@@ -207,7 +207,8 @@ pub struct Joined {
     pub(crate) floor: Arc<std::sync::OnceLock<machine_link::FloorCheck>>,
     /// Whether the Machine has a line now.
     pub(crate) line: Arc<std::sync::OnceLock<machine_link::LineCheck>>,
-    launches: Arc<std::sync::Mutex<calls_notice::Launches>>,
+    /// When this process first looked after the open calls.
+    looked: Arc<std::sync::OnceLock<u64>>,
     paid_ready: Arc<std::sync::Mutex<Option<machine_link::CheckReady>>>,
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
     pub(crate) notices: order::Notices,
@@ -365,7 +366,7 @@ impl Joined {
             }),
             floor: Default::default(),
             line: Default::default(),
-            launches: Default::default(),
+            looked: Default::default(),
             paid_ready: Default::default(),
             absence: Default::default(),
             notices: order::Notices::new(),
@@ -472,6 +473,10 @@ impl Joined {
         let Some(done) = &self.recovered else {
             return Ok(());
         };
+        if wait::IN_PASS.try_with(|()| ()).is_ok() {
+            ensure!(self.db.next(actor, (self.now)())?.is_none(), BUSY);
+            return Ok(());
+        }
         self.wake_dispatch();
         let drain = async {
             let mut head = None;
@@ -1455,6 +1460,33 @@ async fn a_command_waits_for_every_due_input() -> Result<()> {
     let waited = service.wait_for_input("session/n-a").await;
     dispatcher.abort();
     waited
+}
+
+/// Only the dispatcher takes a due input. Before, each notice that it still
+/// owed waited a second for the dispatcher itself, and every session with it.
+#[tokio::test(start_paused = true)]
+async fn the_dispatcher_never_waits_for_itself() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let input = serde_json::to_vec(&json!({"tag":"timer","timer_id":"t","payload":"start"}))?;
+    rusqlite::Connection::open(dir.path().join("db/ledger.sqlite"))?.execute(
+        "INSERT INTO deliveries(recipient,input_id,due_at_ms,payload) VALUES('session/n-a','t',0,?)",
+        [&input],
+    )?;
+    let service = Joined::new(db, Arc::default(), "one".into()).hosted("one");
+    let began = tokio::time::Instant::now();
+    wait::IN_PASS
+        .scope((), async {
+            for _ in 0..30 {
+                let refused = service.wait_for_input("session/n-a").await.unwrap_err();
+                assert_eq!(refused.to_string(), BUSY);
+            }
+            assert!(service.wait_for_input("session/n-b").await.is_ok());
+        })
+        .await;
+    assert_eq!(began.elapsed(), std::time::Duration::ZERO);
+    Ok(())
 }
 
 #[tokio::test]

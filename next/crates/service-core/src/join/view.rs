@@ -236,9 +236,11 @@ impl Joined {
                     {
                         bail!("foreign start")
                     }
-                    Some((_, _, Some(Outcome::Written(_)))) => Start::Ready(Ready {
-                        tag: ReadyTag::Ready,
-                    }),
+                    Some((_, _, Some(Outcome::Written(_)))) => {
+                        self.waiting_turn(session)?.unwrap_or(Start::Ready(Ready {
+                            tag: ReadyTag::Ready,
+                        }))
+                    }
                     Some((_, _, Some(Outcome::NotWritten(n)))) => Start::Refused(Refused {
                         tag: RefusedTag::Refused,
                         reason: self.readable_proof(n.proof),
@@ -395,6 +397,8 @@ impl Joined {
                 reason: if n.proof == machine::UNDELIVERED || n.proof == attempt.attempt_id {
                     "The worker did not send this prompt. You can decide whether to send it again."
                         .into()
+                } else if n.proof == calls::TAKEN_BACK {
+                    "Its call ended before this prompt was sent.".into()
                 } else {
                     n.proof
                 },

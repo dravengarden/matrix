@@ -381,6 +381,10 @@ pub(crate) fn storage(error: anyhow::Error) -> Error {
     if error.is::<Changed>() {
         return Error::Busy;
     }
+    // A stop took the prompt back first. That is no fault of the line.
+    if error.is::<ledger::Claimed>() {
+        return Error::Unclaimed;
+    }
     // A row that cannot be read belongs to one session, like a bad stream.
     // The line goes on for all others of its Machine.
     if error.is::<serde_json::Error>() {
@@ -1151,6 +1155,10 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         .is_some_and(|t| now.up_ms.saturating_sub(t.up_ms) < policy.first_start_ms);
                 self.service.wait_for(attempt, &state, reopening, r);
             }
+        }
+        if attempt.kind == ac::Kind::Turn {
+            self.service
+                .turn_waits(attempt, &state, answer.as_ref().err());
         }
         answer.map_err(|_| Error::Account)?;
         Ok(())
