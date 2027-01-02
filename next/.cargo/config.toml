@@ -1,0 +1,3 @@
+# A test of the whole service polls it on its own thread, in a debug build.
+[env]
+RUST_MIN_STACK = "16777216"

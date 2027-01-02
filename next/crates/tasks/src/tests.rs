@@ -1,5 +1,5 @@
 //! The same expectations of real and of simulated work.
-use crate::*;
+use crate::{Ended, Group, Next, Runtime, blocking, named, run, spawn, thread, watch};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -27,7 +27,7 @@ fn work_gives_its_result_or_its_panic() {
         drop(blocking(move || tell.send(3)));
         assert_eq!(told.recv().await, Some(3));
         assert_eq!(thread(|| 4).join().unwrap(), 4);
-        let name = || thread::current().name().map(str::to_owned);
+        let name = || std::thread::current().name().map(str::to_owned);
         let named = named("one", name).unwrap();
         assert_eq!(named.join().unwrap().as_deref(), Some("one"));
     });
@@ -97,30 +97,28 @@ fn a_simulated_run_is_the_same_every_time() {
     }
 }
 
-#[test]
-fn time_passes_while_a_test_waits_and_a_killed_program_says_nothing() {
-    simulated(async {
-        let begin = clock::Instant::now();
-        let (tell, mut told) = unbounded_channel();
-        let group = Group::default();
-        let all = group.spawn(async move {
-            let here = Runtime::current();
-            thread(move || {
-                here.spawn(async move {
-                    for n in 0..u64::MAX {
-                        clock::sleep(Duration::from_secs(60)).await;
-                        tell.send(n).unwrap();
-                    }
-                })
+#[crate::test]
+async fn time_passes_while_a_test_waits_and_a_killed_program_says_nothing() {
+    let begin = clock::Instant::now();
+    let (tell, mut told) = unbounded_channel();
+    let group = Group::default();
+    let all = group.spawn(async move {
+        let here = Runtime::current();
+        thread(move || {
+            here.spawn(async move {
+                for n in 0..u64::MAX {
+                    clock::sleep(Duration::from_secs(60)).await;
+                    tell.send(n).unwrap();
+                }
             })
-            .join()
-            .unwrap();
-            std::future::pending::<()>().await;
-        });
-        assert_eq!((told.recv().await, told.recv().await), (Some(0), Some(1)));
-        assert_eq!(begin.elapsed(), Duration::from_secs(120));
-        group.kill().await;
-        assert!(all.await.unwrap_err().is_cancelled());
-        assert_eq!(told.recv().await, None);
+        })
+        .join()
+        .unwrap();
+        std::future::pending::<()>().await;
     });
+    assert_eq!((told.recv().await, told.recv().await), (Some(0), Some(1)));
+    assert_eq!(begin.elapsed(), Duration::from_secs(120));
+    group.kill().await;
+    assert!(all.await.unwrap_err().is_cancelled());
+    assert_eq!(told.recv().await, None);
 }
