@@ -22,8 +22,8 @@ pub struct Sleep {
     at: Instant,
     /// Made at the first poll, so it belongs to the runtime that waits.
     real: Option<Pin<Box<tokio::time::Sleep>>>,
-    #[cfg(feature = "by-hand")]
-    place: crate::hand::Place,
+    #[cfg(feature = "simulated")]
+    place: Option<crate::sim::Place>,
 }
 
 impl Sleep {
@@ -45,9 +45,9 @@ impl Future for Sleep {
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this = &mut *self;
-        #[cfg(feature = "by-hand")]
-        if let Some(due) = this.place.poll(this.at.0, cx.waker()) {
-            return if due { Poll::Ready(()) } else { Poll::Pending };
+        #[cfg(feature = "simulated")]
+        if let Some(place) = &mut this.place {
+            return place.poll(this.at.0, cx.waker());
         }
         let at = this.at.0.into();
         this.real
@@ -65,8 +65,8 @@ pub fn sleep_until(at: Instant) -> Sleep {
     Sleep {
         at,
         real: None,
-        #[cfg(feature = "by-hand")]
-        place: Default::default(),
+        #[cfg(feature = "simulated")]
+        place: crate::sim::current().map(crate::sim::Place::new),
     }
 }
 

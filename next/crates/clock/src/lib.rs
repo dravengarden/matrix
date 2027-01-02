@@ -1,17 +1,20 @@
 //! The one clock of every program here: wall time, elapsed time and timers.
-//! It is the real one, until a test takes it into its hand (`by_hand`). Then it
-//! stands still until the test moves it, for all threads and timers together.
+//!
+//! A program is handed its clock at the start (`Clock::enter`), and everything
+//! that runs on its threads asks that one. Without one it is the real clock.
+//! A test hands in a simulated one (`sim::run`). It stands still until the test
+//! moves it. Then the timers fire one by one, in order, and the program comes to
+//! rest after each, so each run of a test is the same.
+//!
 //! Product code reads no other clock. Clippy refuses it, see `next/clippy.toml`.
-#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
+#![allow(clippy::disallowed_methods)]
 
-#[cfg(all(feature = "by-hand", not(debug_assertions)))]
+#[cfg(all(feature = "simulated", not(debug_assertions)))]
 compile_error!("a released program has the real clock only");
 
-#[cfg(feature = "by-hand")]
-mod hand;
+#[cfg(feature = "simulated")]
+pub mod sim;
 mod timer;
-#[cfg(feature = "by-hand")]
-pub use hand::{advance, by_hand, next_timer};
 pub use timer::{
     Elapsed, Interval, MissedTickBehavior, Sleep, interval, interval_at, sleep, sleep_until,
     timeout, timeout_at,
@@ -26,10 +29,73 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+/// The clock of a program. A new thread gets it from the one that starts it.
+#[derive(Clone, Debug, Default)]
+pub struct Clock {
+    #[cfg(feature = "simulated")]
+    sim: Option<sim::Sim>,
+}
+
+/// Until this is dropped, its thread has the clock that it was handed.
+#[must_use]
+pub struct Entered {
+    #[cfg(feature = "simulated")]
+    before: Option<sim::Sim>,
+    thread: std::marker::PhantomData<*const ()>,
+}
+
+impl Clock {
+    /// The clock of this thread.
+    pub fn current() -> Self {
+        Self {
+            #[cfg(feature = "simulated")]
+            sim: sim::current(),
+        }
+    }
+    pub fn enter(&self) -> Entered {
+        Entered {
+            #[cfg(feature = "simulated")]
+            before: sim::replace(self.sim.clone()),
+            thread: std::marker::PhantomData,
+        }
+    }
+    /// Work beside the runtime, such as a job on a thread of its own. While one
+    /// of these lives, the program is not at rest. Its owner first hands over
+    /// the result, and then drops this.
+    pub fn busy(&self) -> Busy {
+        Busy {
+            #[cfg(feature = "simulated")]
+            sim: self.sim.clone().inspect(sim::Sim::begin),
+        }
+    }
+}
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        #[cfg(feature = "simulated")]
+        sim::replace(self.before.take());
+    }
+}
+
+#[must_use]
+#[derive(Debug)]
+pub struct Busy {
+    #[cfg(feature = "simulated")]
+    sim: Option<sim::Sim>,
+}
+impl Drop for Busy {
+    fn drop(&mut self) {
+        #[cfg(feature = "simulated")]
+        if let Some(sim) = &self.sim {
+            sim.end();
+        }
+    }
+}
+
 /// The time of day.
 pub fn wall() -> SystemTime {
-    #[cfg(feature = "by-hand")]
-    if let Some(now) = hand::wall() {
+    #[cfg(feature = "simulated")]
+    if let Some(now) = sim::wall() {
         return now;
     }
     SystemTime::now()
@@ -41,8 +107,8 @@ pub struct Instant(std::time::Instant);
 
 impl Instant {
     pub fn now() -> Self {
-        #[cfg(feature = "by-hand")]
-        if let Some(now) = hand::now() {
+        #[cfg(feature = "simulated")]
+        if let Some(now) = sim::now() {
             return Self(now);
         }
         // That of Tokio also follows a runtime that a test has paused.
@@ -100,23 +166,22 @@ impl Sub for Instant {
 
 /// Keeps this thread, never one that serves the network.
 pub fn block(duration: Duration) {
-    #[cfg(feature = "by-hand")]
-    if hand::block(duration) {
-        return;
+    #[cfg(feature = "simulated")]
+    if let Some(sim) = sim::current() {
+        return sim.block(duration);
     }
     std::thread::sleep(duration);
 }
 
 /// Waits on this thread for a message.
 pub fn recv_timeout<T>(from: &Receiver<T>, limit: Duration) -> Result<T, RecvTimeoutError> {
-    #[cfg(feature = "by-hand")]
-    if let Some(now) = hand::now() {
+    #[cfg(feature = "simulated")]
+    if let Some(now) = sim::now() {
         let end = now.checked_add(limit);
         loop {
             // The sender does not wake the clock, nor the clock the sender.
             match from.recv_timeout(Duration::from_millis(1)) {
-                Err(RecvTimeoutError::Timeout) if end.is_none_or(|end| hand::now() < Some(end)) => {
-                }
+                Err(RecvTimeoutError::Timeout) if end.is_none_or(|end| sim::now() < Some(end)) => {}
                 other => return other,
             }
         }
@@ -126,8 +191,8 @@ pub fn recv_timeout<T>(from: &Receiver<T>, limit: Duration) -> Result<T, RecvTim
 
 /// Waits for a notice. It can return early, so the caller looks again.
 pub fn wait<'a, T>(on: &Condvar, guard: MutexGuard<'a, T>, limit: Duration) -> MutexGuard<'a, T> {
-    #[cfg(feature = "by-hand")]
-    let limit = if hand::now().is_some() {
+    #[cfg(feature = "simulated")]
+    let limit = if sim::now().is_some() {
         Duration::from_millis(1)
     } else {
         limit
@@ -137,13 +202,5 @@ pub fn wait<'a, T>(on: &Condvar, guard: MutexGuard<'a, T>, limit: Duration) -> M
         .0
 }
 
-/// A program calls this first. In a test build, a test that names a socket in
-/// `CLOCK_LINE` takes the clock of this process: each line it writes there
-/// moves the clock by that many milliseconds, and is answered when that is done.
-pub fn start() {
-    #[cfg(feature = "by-hand")]
-    hand::line();
-}
-
-#[cfg(all(test, feature = "by-hand"))]
+#[cfg(test)]
 mod tests;
