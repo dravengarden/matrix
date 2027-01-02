@@ -53,6 +53,11 @@
         cargo = rustToolchain;
         rustc = rustToolchain;
       };
+      # Development only. No package takes this, so LLVM builds what goes live.
+      # next/.cargo/config.toml chooses the code generator.
+      developmentRust = rustToolchain.override {
+        extensions = [ "clippy" "rustfmt" "rustc-codegen-cranelift-preview" ];
+      };
       bun = import ./nix/bun.nix { inherit pkgs; };
       vascoPkg = vasco.packages.${system}.default;
       cowboy-nodejs = import ./nix/nodejs.nix { inherit pkgs; };
@@ -1775,7 +1780,8 @@
         buildInputs = [ pkgs.openssl ];
         nativeBuildInputs = with pkgs; [
           pkg-config
-          rustToolchain
+          developmentRust
+          wild
           sccache
           cargo-nextest
           cargo-deny
