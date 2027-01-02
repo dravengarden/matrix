@@ -200,6 +200,9 @@ async fn application(
         if offers.agent_create {
             db.write_with(crate::join::control::routes::install)?;
         }
+        if offers.installs {
+            db.write_with(crate::join::control::installs::install)?;
+        }
         if offers.renewal {
             db.write_with(crate::join::renewal::install)?;
         }
@@ -305,7 +308,15 @@ async fn application(
             stop.clone(),
         );
     }
-    let extensions = extension::routes(cfg, peers.clone(), auth.clone(), db.clone(), pins)?;
+    let extensions = extension::routes(
+        cfg,
+        peers.clone(),
+        auth.clone(),
+        db.clone(),
+        pins,
+        service.clone(),
+        stop.clone(),
+    )?;
     let machines = peers.clone();
     tasks::spawn(service.clone().look_at_records(stop.clone()));
     let vital = vital::Vital::watch(db.clone(), stop.clone());

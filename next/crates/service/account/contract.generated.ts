@@ -1,7 +1,153 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, type T_Id, decodeId, type T_Flag, decodeFlag, type T_Count, decodeCount, type T_Detail, decodeDetail, array, type T_Holds, decodeHolds, type T_AccountReading, decodeAccountReading, type T_CapacityRows, decodeCapacityRows, brand } from "./contract.part1.generated.ts";
+import { Refusal, record, refusal, type T_Id, decodeId, type T_ExtensionInstall, decodeExtensionInstall, type T_ExtensionRemoval, decodeExtensionRemoval, type T_Flag, decodeFlag, type T_Detail, decodeDetail, type T_CardName, decodeCardName, type T_Count, decodeCount, array, type T_Holds, decodeHolds, type T_AccountReading, decodeAccountReading, type T_CapacityRows, decodeCapacityRows, brand } from "./contract.part1.generated.ts";
 
+
+export type T_ExtensionAction = { readonly target: T_Id; readonly install?: T_ExtensionInstall; readonly removal?: T_ExtensionRemoval };
+
+export function decodeExtensionAction(raw: unknown): T_ExtensionAction | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["target", "install", "removal"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "target")) return new Refusal("target", "required");
+  const v_target = decodeId(raw["target"]);
+  if (v_target instanceof Refusal) return v_target.at("target");
+  const v_install = Object.hasOwn(raw, "install") ? decodeExtensionInstall(raw["install"]) : undefined;
+  if (v_install instanceof Refusal) return v_install.at("install");
+  const v_removal = Object.hasOwn(raw, "removal") ? decodeExtensionRemoval(raw["removal"]) : undefined;
+  if (v_removal instanceof Refusal) return v_removal.at("removal");
+  return { target: v_target, ...(v_install === undefined ? {} : { install: v_install }), ...(v_removal === undefined ? {} : { removal: v_removal }) };
+}
+
+export type T_InstallAnswer = { readonly session: T_Id; readonly operation: T_Id; readonly binding: T_Id; readonly install: T_Flag };
+
+export function decodeInstallAnswer(raw: unknown): T_InstallAnswer | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "operation", "binding", "install"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "binding")) return new Refusal("binding", "required");
+  const v_binding = decodeId(raw["binding"]);
+  if (v_binding instanceof Refusal) return v_binding.at("binding");
+  if (!Object.hasOwn(raw, "install")) return new Refusal("install", "required");
+  const v_install = decodeFlag(raw["install"]);
+  if (v_install instanceof Refusal) return v_install.at("install");
+  return { session: v_session, operation: v_operation, binding: v_binding, install: v_install };
+}
+
+export type T_InstallSource = "catalog" | "url" | "file";
+
+export function decodeInstallSource(raw: unknown): T_InstallSource | Refusal {
+  return raw === "catalog" || raw === "url" || raw === "file" ? raw : new Refusal("", "catalog | url | file", raw);
+}
+
+export type T_InstallKind = "workspace_extension" | "machine_browser";
+
+export function decodeInstallKind(raw: unknown): T_InstallKind | Refusal {
+  return raw === "workspace_extension" || raw === "machine_browser" ? raw : new Refusal("", "workspace_extension | machine_browser", raw);
+}
+
+export type T_InstallCard = { readonly session: T_Id; readonly operation: T_Id; readonly binding: T_Id; readonly machine: T_Id; readonly title: T_Detail; readonly reason: T_CardName; readonly source: T_InstallSource; readonly address: T_CardName; readonly kind: T_InstallKind; readonly plugin: T_Id; readonly version: T_Detail; readonly publisher: T_Detail; readonly key: T_Detail; readonly known: T_Flag; readonly digest: T_Id; readonly replaces?: T_Detail; readonly replaces_publisher?: T_Detail; readonly replaces_unknown?: T_Flag; readonly fetched?: T_CardName; readonly sessions: T_Count; readonly asked_ms: T_Count; readonly until_ms: T_Count };
+
+export function decodeInstallCard(raw: unknown): T_InstallCard | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "operation", "binding", "machine", "title", "reason", "source", "address", "kind", "plugin", "version", "publisher", "key", "known", "digest", "replaces", "replaces_publisher", "replaces_unknown", "fetched", "sessions", "asked_ms", "until_ms"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "binding")) return new Refusal("binding", "required");
+  const v_binding = decodeId(raw["binding"]);
+  if (v_binding instanceof Refusal) return v_binding.at("binding");
+  if (!Object.hasOwn(raw, "machine")) return new Refusal("machine", "required");
+  const v_machine = decodeId(raw["machine"]);
+  if (v_machine instanceof Refusal) return v_machine.at("machine");
+  if (!Object.hasOwn(raw, "title")) return new Refusal("title", "required");
+  const v_title = decodeDetail(raw["title"]);
+  if (v_title instanceof Refusal) return v_title.at("title");
+  if (!Object.hasOwn(raw, "reason")) return new Refusal("reason", "required");
+  const v_reason = decodeCardName(raw["reason"]);
+  if (v_reason instanceof Refusal) return v_reason.at("reason");
+  if (!Object.hasOwn(raw, "source")) return new Refusal("source", "required");
+  const v_source = decodeInstallSource(raw["source"]);
+  if (v_source instanceof Refusal) return v_source.at("source");
+  if (!Object.hasOwn(raw, "address")) return new Refusal("address", "required");
+  const v_address = decodeCardName(raw["address"]);
+  if (v_address instanceof Refusal) return v_address.at("address");
+  if (!Object.hasOwn(raw, "kind")) return new Refusal("kind", "required");
+  const v_kind = decodeInstallKind(raw["kind"]);
+  if (v_kind instanceof Refusal) return v_kind.at("kind");
+  if (!Object.hasOwn(raw, "plugin")) return new Refusal("plugin", "required");
+  const v_plugin = decodeId(raw["plugin"]);
+  if (v_plugin instanceof Refusal) return v_plugin.at("plugin");
+  if (!Object.hasOwn(raw, "version")) return new Refusal("version", "required");
+  const v_version = decodeDetail(raw["version"]);
+  if (v_version instanceof Refusal) return v_version.at("version");
+  if (!Object.hasOwn(raw, "publisher")) return new Refusal("publisher", "required");
+  const v_publisher = decodeDetail(raw["publisher"]);
+  if (v_publisher instanceof Refusal) return v_publisher.at("publisher");
+  if (!Object.hasOwn(raw, "key")) return new Refusal("key", "required");
+  const v_key = decodeDetail(raw["key"]);
+  if (v_key instanceof Refusal) return v_key.at("key");
+  if (!Object.hasOwn(raw, "known")) return new Refusal("known", "required");
+  const v_known = decodeFlag(raw["known"]);
+  if (v_known instanceof Refusal) return v_known.at("known");
+  if (!Object.hasOwn(raw, "digest")) return new Refusal("digest", "required");
+  const v_digest = decodeId(raw["digest"]);
+  if (v_digest instanceof Refusal) return v_digest.at("digest");
+  const v_replaces = Object.hasOwn(raw, "replaces") ? decodeDetail(raw["replaces"]) : undefined;
+  if (v_replaces instanceof Refusal) return v_replaces.at("replaces");
+  const v_replaces_publisher = Object.hasOwn(raw, "replaces_publisher") ? decodeDetail(raw["replaces_publisher"]) : undefined;
+  if (v_replaces_publisher instanceof Refusal) return v_replaces_publisher.at("replaces_publisher");
+  const v_replaces_unknown = Object.hasOwn(raw, "replaces_unknown") ? decodeFlag(raw["replaces_unknown"]) : undefined;
+  if (v_replaces_unknown instanceof Refusal) return v_replaces_unknown.at("replaces_unknown");
+  const v_fetched = Object.hasOwn(raw, "fetched") ? decodeCardName(raw["fetched"]) : undefined;
+  if (v_fetched instanceof Refusal) return v_fetched.at("fetched");
+  if (!Object.hasOwn(raw, "sessions")) return new Refusal("sessions", "required");
+  const v_sessions = decodeCount(raw["sessions"]);
+  if (v_sessions instanceof Refusal) return v_sessions.at("sessions");
+  if (!Object.hasOwn(raw, "asked_ms")) return new Refusal("asked_ms", "required");
+  const v_asked_ms = decodeCount(raw["asked_ms"]);
+  if (v_asked_ms instanceof Refusal) return v_asked_ms.at("asked_ms");
+  if (!Object.hasOwn(raw, "until_ms")) return new Refusal("until_ms", "required");
+  const v_until_ms = decodeCount(raw["until_ms"]);
+  if (v_until_ms instanceof Refusal) return v_until_ms.at("until_ms");
+  return { session: v_session, operation: v_operation, binding: v_binding, machine: v_machine, title: v_title, reason: v_reason, source: v_source, address: v_address, kind: v_kind, plugin: v_plugin, version: v_version, publisher: v_publisher, key: v_key, known: v_known, digest: v_digest, ...(v_replaces === undefined ? {} : { replaces: v_replaces }), ...(v_replaces_publisher === undefined ? {} : { replaces_publisher: v_replaces_publisher }), ...(v_replaces_unknown === undefined ? {} : { replaces_unknown: v_replaces_unknown }), ...(v_fetched === undefined ? {} : { fetched: v_fetched }), sessions: v_sessions, asked_ms: v_asked_ms, until_ms: v_until_ms };
+}
+
+export type T_InstallCards = readonly T_InstallCard[];
+
+export function decodeInstallCards(raw: unknown): T_InstallCards | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 8) return new Refusal("", "length <= 8", raw.length);
+  const values = new Array<T_InstallCard>();
+  for (const item of raw) {
+    const value = decodeInstallCard(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_InstallQuestions = { readonly cards: T_InstallCards };
+
+export function decodeInstallQuestions(raw: unknown): T_InstallQuestions | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["cards"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "cards")) return new Refusal("cards", "required");
+  const v_cards = decodeInstallCards(raw["cards"]);
+  if (v_cards instanceof Refusal) return v_cards.at("cards");
+  return { cards: v_cards };
+}
 
 export type T_MachineRow = { readonly machine: T_Id; readonly connected: T_Flag; readonly since_ms: T_Count; readonly version?: T_Detail; readonly generation?: T_Id; readonly maximum?: T_Count; readonly used: T_Count };
 

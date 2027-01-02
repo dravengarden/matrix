@@ -46,6 +46,7 @@ struct Rig {
     lost: Option<&'static str>,
     cfg: PathBuf,
     line: (PathBuf, String),
+    extensions: control::installs::Extensions,
 }
 fn worker_of(start: &Value, seq: u64) -> Value {
     let mut launch = start.clone();
@@ -116,6 +117,7 @@ impl Rig {
             lost: None,
             cfg,
             line: (key, enc),
+            extensions: Default::default(),
         })
     }
     fn ep(&self, s: &str) -> String {
@@ -156,6 +158,15 @@ impl Rig {
                 serde_json::from_str::<Value>(m.to_text()?)?
             };
             let c = &v["command"];
+            if let Some(event) = self.extensions.answer(c)? {
+                if !event.is_null() {
+                    let event = json!({"type":"event","event":event});
+                    self.ws
+                        .send(Message::Text(event.to_string().into()))
+                        .await?;
+                }
+                continue;
+            }
             if let Some(left) = &mut self.orders
                 && c["command"] != "managed_call_reply"
             {
@@ -194,7 +205,11 @@ impl Rig {
                     let ack = json!({"type":"event","event":{"event":"execution_response","request_id":c["request_id"],"response":{"kind":"call_gateway"}}});
                     self.ws.send(Message::Text(ack.to_string().into())).await?;
                 }
-                Some("observe_plugin_installation" | "uninstall_plugin_step") => {
+                Some(
+                    "observe_plugin_installation"
+                    | "uninstall_plugin_step"
+                    | "query_plugin_uninstall_step",
+                ) => {
                     if let Some(event) = control::plugins::answer(c, &mut self.other) {
                         let event = json!({"type":"event","event":event});
                         self.ws

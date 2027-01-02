@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { currentCallApproval, useCallApprovalRevisions } from "../../callApproval";
+import { useInstallRequests } from "../../installRequest";
 import type { Envelope, SessionMeta } from "../../protocol";
 import { sidebarParentId } from "../../sessions/sessionChildGroups";
 import { peekSession, type State, useStoreSelector } from "../../store";
@@ -7,6 +8,7 @@ import {
   type AttentionRequest,
   attentionOwner,
   callAttention,
+  installAttention,
   permissionsForOwner,
   sessionAttentionCount,
   sessionCanWait,
@@ -180,7 +182,14 @@ export function useAttentionSources(visible: readonly string[], onlySession?: st
     const owner = attentionOwner(id, session, parent ? sessions.get(parent) : undefined);
     return [callAttention(owner, approval)];
   });
-  const raw = [...projection.requests, ...calls];
+  const installs = useInstallRequests().flatMap((card) => {
+    const session = sessions.get(card.session);
+    if (!session || (onlySession && card.session !== onlySession)) return [];
+    const parent = sidebarParentId(session);
+    const owner = attentionOwner(card.session, session, parent ? sessions.get(parent) : undefined);
+    return [installAttention(owner, card)];
+  });
+  const raw = [...projection.requests, ...calls, ...installs];
   const order = useRef(createAttentionOrder());
   const last = useRef<{
     raw: readonly AttentionRequest[];
