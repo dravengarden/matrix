@@ -1,6 +1,9 @@
 # All ignored tests across the workspace, except explicit separate harnesses.
 # test-kills.py owns these crash cases. The other three write recordings or
 # require the sandbox rather than a staged Pack.
+# A line that begins with "release:" names what needs the installed release, so
+# only release/tests.sh runs it. tools/native.py reads these lines too.
+# release: (package(=service) & binary(=host) & test(=websocket::projects::programs::sandboxed_program_of_an_agent))
 not (
   (package(=service) & binary(=joined) & (test(=recovery) | test(=aside::recovery_interrupt) | test(=aside::recovery_check)))
   | (package(=account-authority) & test(=record))
