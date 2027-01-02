@@ -375,7 +375,9 @@ async fn only_a_write_goes_on_when_its_client_leaves() {
 
 #[tokio::test(start_paused = true)]
 async fn a_command_that_only_reads_ends_with_its_client() {
-    use crate::generated::{Problem, Request as Command, Response};
+    use crate::generated::{
+        Lookup, LookupTag, Problem, Rename, RenameTag, Request as Command, Response,
+    };
     use crate::http::{Backend, Caller};
     struct Slow(tokio::sync::mpsc::Sender<()>);
     impl Backend for Slow {
@@ -385,16 +387,19 @@ async fn a_command_that_only_reads_ends_with_its_client() {
             Err(crate::problem("operation", "never accepted", ""))
         }
     }
-    for (body, waits) in [
-        (
-            r#"{"tag":"lookup","session":"n-a","operation":"one"}"#,
-            false,
-        ),
-        (
-            r#"{"tag":"prompt","session":"n-a","operation":"two","text":"hello"}"#,
-            true,
-        ),
-    ] {
+    let read = Command::Lookup(Lookup {
+        tag: LookupTag::Lookup,
+        session: "n-a".into(),
+        operation: "one".into(),
+    });
+    let write = Command::Rename(Rename {
+        tag: RenameTag::Rename,
+        session: "n-a".into(),
+        operation: "two".into(),
+        title: "hello".into(),
+    });
+    for (command, waits) in [(read, false), (write, true)] {
+        let body = serde_json::to_string(&command).unwrap();
         let (mut client, server) = tokio::io::duplex(1024);
         let (_shutdown, closing) = watch::channel(false);
         let (entered, mut admission) = tokio::sync::mpsc::channel(1);
