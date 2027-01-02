@@ -332,6 +332,7 @@ impl Feed {
                     async move {
                         let token = request.headers_mut().remove(wire::TOKEN);
                         let state = request.headers_mut().remove(wire::STATE);
+                        let device = request.headers_mut().remove(wire::DEVICE);
                         let Some(token) = token else {
                             return next.run(request).await;
                         };
@@ -341,6 +342,11 @@ impl Feed {
                             return next.run(request).await;
                         }
                         request.extensions_mut().insert(OfNode);
+                        // The edge here only saw the line. All others could write
+                        // any address, so this counts from a node alone.
+                        if let Some(device) = device {
+                            request.headers_mut().insert("x-forwarded-for", device);
+                        }
                         let mut answer = next.run(request).await;
                         if !super::super::changes() {
                             answer
@@ -406,6 +412,16 @@ impl Feed {
         if has.ledger().is_none() {
             // The node says so, and goes on with what it has.
             return StatusCode::NOT_ACCEPTABLE.into_response();
+        }
+        if !has.left.is_empty() {
+            let (auth, left) = (self.auth.clone(), has.left.clone());
+            // The node says it again until the answer tells that they are gone.
+            if !matches!(
+                tasks::blocking(move || auth.end_left(&left)).await,
+                Ok(Ok(()))
+            ) {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
         }
         // A node that knows all so far waits for the next change.
         if has.order >= self.began && has.ledger().is_some_and(|one| !one.plain) {

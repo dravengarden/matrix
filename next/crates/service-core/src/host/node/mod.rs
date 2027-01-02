@@ -5,13 +5,12 @@
 //! The main knows of no node: each asks for what came after the state it has.
 //! So any number of them may ask, and one that is slow or gone holds up nobody.
 //!
-//! `feed` is the main's side, `follow` keeps the copy, `passing` is the way to
-//! the main, and `serve` decides which of both answers a request. `check` looks
-//! whether both still say the same.
+//! `feed` is the main's side, `follow` keeps the copy, `node_wire::passing` is
+//! the way to the main, and `serve` decides which of both answers a request.
+//! `check` looks whether both still say the same.
 mod check;
 pub(super) mod feed;
 mod follow;
-mod passing;
 pub(super) mod serve;
 
 use node_wire as wire;

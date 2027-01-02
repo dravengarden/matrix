@@ -2,6 +2,8 @@
 //! number to a later one. It names its stores, each with its kind and its own
 //! position, so that only the store itself knows what a position means. Today
 //! there is one: the ledger, of the kind `sqlite`.
+pub mod passing;
+
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -18,6 +20,9 @@ pub const STATE: &str = "matrix-state";
 pub const ANSWER: &str = "matrix-answer";
 /// On the answer to it: the request changed nothing.
 pub const READ: &str = "matrix-read";
+
+/// The device that asked the node, by its address on the overlay.
+pub const DEVICE: &str = "matrix-device";
 
 /// A read that both sides answer, see `check`.
 #[derive(Debug, Serialize, Deserialize)]
@@ -45,6 +50,10 @@ pub struct Has {
     /// The checksums of its rows, after the main said that it began anew.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<String>,
+    /// Sessions that a person ended at the node while the main was away. Each
+    /// has one name for ever, so to say it twice ends nothing else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -69,6 +78,7 @@ impl Has {
                 plain: false,
             }],
             rows: None,
+            left: Vec::new(),
         }
     }
     pub fn ledger(&self) -> Option<&Position> {

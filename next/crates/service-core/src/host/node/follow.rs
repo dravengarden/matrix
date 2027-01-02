@@ -2,7 +2,6 @@
 //! brings it: the line that always asks for more, or the answer to a change.
 use super::{
     super::now,
-    passing::Way,
     wire::{self, Has, Message, Packed, Rows, What},
 };
 use crate::join::{
@@ -16,6 +15,7 @@ use aside::Mutex;
 use axum::body::Bytes;
 use futures_util::StreamExt;
 use ledger::copy::{Another, Applied, Compared, Copy, Increment, Parts, Stage, lost};
+use node_wire::passing::Way;
 use signin::SignIn;
 use std::{
     path::{Path, PathBuf},
@@ -399,6 +399,8 @@ impl Followed {
             .await?;
         }
         let mut has = self.has();
+        let auth = self.auth.clone();
+        has.left = blocking(move || Ok(auth.left()?)).await?;
         let mut names = None;
         if next == Next::Rows {
             let own = self.clone();

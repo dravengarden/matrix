@@ -7,7 +7,6 @@ use super::{
     Main,
     check::{Checks, Counts},
     follow::{self, Followed},
-    passing::Way,
     wire::Question,
 };
 use crate::{
@@ -24,6 +23,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use hyper::service::Service;
+use node_wire::passing::Way;
 use signin::SignIn;
 use std::{
     os::unix::fs::DirBuilderExt,
@@ -40,6 +40,8 @@ const AGE: &str = "matrix-age";
 /// So long the main may think before an earlier answer of it is shown. A good
 /// line needs less. Whoever got the earlier one is told when it was wrong.
 const THINKS: Duration = Duration::from_millis(600);
+/// So long a sign-out waits for the main. It holds here before that.
+const SIGNS_OUT: Duration = Duration::from_secs(3);
 /// Pages are told so at most this often.
 const TELLS_MS: u64 = 10_000;
 const SILENT_MS: u64 = 8_000;
@@ -88,7 +90,7 @@ pub(in crate::host) async fn application(
     let store = Arc::new(store);
     let catalog = Arc::new(cfg.catalog().await?);
     let node = Arc::new(Node {
-        way: Way::new(main, &cfg.public_name, &cfg.ledger)?,
+        way: Way::new(&main.main, &main.credential, &cfg.public_name, &cfg.ledger)?,
         auth: auth.clone(),
         store: store.clone(),
         here: OnceLock::new(),
@@ -285,7 +287,14 @@ impl Node {
         let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else {
             return StatusCode::BAD_REQUEST.into_response();
         };
+        if parts.method == Method::POST && parts.uri.path() == signin::SIGN_OUT {
+            return self.sign_out(parts, body).await;
+        }
         let person = (self.auth.identify(&parts.method, &parts.headers)).is_ok();
+        // The main may not know yet that this session ended here.
+        if !person && parts.uri.path().starts_with("/v1/") && self.auth.has_left(&parts.headers) {
+            return signin::Refusal::BadCredential.into_response();
+        }
         let here = self.here().filter(|_| person && local(&parts, &body));
         let Some(here) = here else {
             return self.pass(parts, body, person).await;
@@ -308,6 +317,21 @@ impl Node {
             return aged(answer, age);
         }
         self.pass(parts, body, person).await
+    }
+
+    /// First here, where it is kept, then at the main. If that does not answer,
+    /// the person is signed out all the same, and the line tells it later.
+    async fn sign_out(self: Arc<Self>, parts: Parts, body: Bytes) -> Response {
+        let (auth, headers) = (self.auth.clone(), parts.headers.clone());
+        let here = tasks::blocking(move || auth.leave(&headers)).await;
+        let main = self.ask(parts, body, None);
+        let Ok(Ok(Some(here))) = here else {
+            return main.await;
+        };
+        match clock::timeout(SIGNS_OUT, main).await {
+            Ok(answer) if answer.status().is_success() => answer,
+            _ => here,
+        }
     }
 
     /// The main answers. Only what it said about a read before can take its

@@ -7,7 +7,6 @@
 //! of it. So no text goes over the line or into a log.
 use super::{
     follow::{Followed, blocking},
-    passing::Way,
     wire::{Question, Told},
 };
 use crate::http::{Caller, READS};
@@ -16,6 +15,7 @@ use aside::Mutex;
 use axum::{Router, body::Body, extract::Request};
 use clock::Instant;
 use hyper::service::Service;
+use node_wire::passing::Way;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};

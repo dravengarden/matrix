@@ -539,6 +539,108 @@ async fn a_node_gives_nothing_without_a_session() -> Result<()> {
     .await
 }
 
+/// A person signs out at a node without its line. It holds there at once and
+/// over a restart, and the main hears it later, of this session alone.
+#[tasks::test]
+#[ignore = "requires the staged session Pack"]
+async fn a_sign_out_without_the_line_holds_and_is_told_later() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = prepare(root.path())?;
+    node::allow(&cfg)?;
+    let settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    let persons =
+        Path::new(settings["signin"]["state_dir"].as_str().context("state")?).join("persons");
+    let name = |browser: &str| {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(browser.as_bytes()))
+    };
+    fs::copy(
+        persons.join(name("synthetic")),
+        persons.join(name("leaves")),
+    )?;
+    let main = Process::start(&cfg).await?;
+    let line = line(&main)?;
+    let node = node::Node::start(&cfg, main.addr, "one").await?;
+    let list = json!({"tag":"list"});
+    let reads = async |node: &node::Node, browser: &str| -> Result<u16> {
+        let got = ask_as(browser, &node.address(), service::PATH, &list, 0).await?;
+        ensure!(
+            got.status != 200 || got.number("matrix-age").is_some(),
+            "not from the copy"
+        );
+        Ok(got.status)
+    };
+    let both = async |node: &node::Node, leaves: u16| {
+        awaited(async {
+            while reads(node, "synthetic").await? != 200 || reads(node, "leaves").await? != leaves {
+                clock::sleep(Duration::from_millis(50)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await
+    };
+    both(&node, 200).await?;
+
+    line.send_replace(Line::Cut);
+    let out = ask_as("leaves", &node.address(), "/auth/sign-out", &json!({}), 0).await?;
+    assert_eq!(out.status, 204);
+    assert!(out.head.contains("__host-session=; "), "{}", out.head);
+    assert_eq!(reads(&node, "leaves").await?, 401);
+    assert_eq!(reads(&node, "synthetic").await?, 200);
+    node.kill().await?;
+    let node = node::Node::begin(&cfg, main.addr, "one").await?;
+    both(&node, 401).await?;
+    assert!(
+        persons.join(name("leaves")).exists(),
+        "the main cannot know it"
+    );
+
+    line.send_replace(Line::To(main.address()));
+    awaited(async {
+        while persons.join(name("leaves")).exists() {
+            clock::sleep(Duration::from_millis(50)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await?;
+    let asked = ask_as("leaves", &main.address(), service::PATH, &list, 0).await?;
+    assert_eq!(asked.status, 401);
+    let asked = ask_as("synthetic", &main.address(), service::PATH, &list, 0).await?;
+    assert_eq!(asked.status, 200);
+    // Once the main said that it is gone, nothing is left to tell.
+    let own = root.path().join("one/auth/persons");
+    awaited(async {
+        while own.join(format!(".left-{}", name("leaves"))).exists() {
+            clock::sleep(Duration::from_millis(50)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await?;
+    both(&node, 401).await?;
+
+    // Started sign-ins count by device, which only a node may name.
+    let busy = async |at: &stand::Address, device: &str| -> Result<bool> {
+        let mut stream = at.connect().await?;
+        let ask = format!(
+            "GET /auth/sign-in HTTP/1.1\r\nHost: {NAME}\r\nMatrix-Device: {device}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(ask.as_bytes()).await?;
+        let mut text = String::new();
+        awaited(stream.read_to_string(&mut text)).await?;
+        Ok(text.contains("too many started"))
+    };
+    let mut made_up = Vec::new();
+    for device in ["a", "b", "c"] {
+        made_up.push(busy(&main.address(), device).await?);
+    }
+    assert_eq!(made_up, [false, false, true]);
+    assert!(
+        !busy(&node.address(), "d").await?,
+        "the node names its device"
+    );
+    Ok(())
+}
+
 /// Answers for nodes that nobody takes off the line: the main has made them,
 /// and keeps neither its writer nor a state of the ledger for them.
 #[tasks::test]

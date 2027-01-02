@@ -1702,10 +1702,19 @@ name = "node-wire"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "base64 0.22.1",
+ "clock",
+ "futures-util",
+ "hyper",
+ "hyper-util",
+ "net",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tasks",
+ "tokio",
  "zstd",
 ]
 

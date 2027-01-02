@@ -9,8 +9,21 @@ workspace = true
 
 [dependencies]
 anyhow = "1"
+axum = { version = "0.8", default-features = false }
 base64 = "0.22"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
+clock = { path = "../clock" }
+futures-util = "0.3"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+net = { path = "../net" }
+reqwest = { version = "0.12", default-features = false }
+tasks = { path = "../tasks" }
+tokio = { version = "1", features = ["io-util", "macros"] }
 zstd = "0.13"
+
+[dev-dependencies]
+net = { path = "../net", features = ["simulated"] }
+tasks = { path = "../tasks", features = ["simulated"] }
