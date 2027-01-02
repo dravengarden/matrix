@@ -786,7 +786,13 @@ impl Joined {
         })?;
         for child in &old {
             self.db.write_with(|tx| {
-                if rested(tx, child)? {
+                // A call can have continued it since the look.
+                let busy = tx
+                    .prepare(
+                        "SELECT 1 FROM agent_calls WHERE child=? AND (state='open' OR ended_ms>?)",
+                    )?
+                    .exists((child, before))?;
+                if !busy && rested(tx, child)? {
                     end(tx, child, now)?;
                 }
                 Ok(())

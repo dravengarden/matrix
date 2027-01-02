@@ -123,7 +123,9 @@ impl Reads {
         if round {
             return Ok(Self::Round(input(&tree.context(NO_TREE)?)));
         }
-        if start.child.is_some() {
+        if let Some(child) = &start.child {
+            let ended = root.db.read_with(|tx| rounds::ended(tx, child))?;
+            ensure!(ended.is_none(), CLOSED);
             ensure!(!review, STALE);
             ensure!(start.context == rounds::Context::default(), CODEX_ONLY);
             return Ok(Self::Kept);

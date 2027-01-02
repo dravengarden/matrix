@@ -260,7 +260,7 @@ impl Record {
         let preset = self.policy.named.map(|p| p.id);
         match &self.chosen {
             Some(managed::Chosen::Asked) => {
-                asks::spend(tx, caller, &self.operation, &self.input_digest, preset)?;
+                asks::spend(tx, caller, &self.operation, &self.input_digest, preset, now)?;
             }
             Some(managed::Chosen::Agent(agent)) => {
                 let owner = self.defaults.as_ref().map(|(owner, ..)| owner.as_str());

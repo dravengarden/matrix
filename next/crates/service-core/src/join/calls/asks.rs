@@ -98,9 +98,13 @@ impl Ask {
         Ok(Self::of(tx, caller, op)?.filter(|ask| match ask.state {
             State::Waiting => ask.waits(now),
             // A start that failed has used its answer.
-            State::Once => !ask.settled,
-            State::Declined => now.saturating_sub(ask.decided.unwrap_or(0)) < DECIDED_MS,
+            State::Once => !ask.settled && !ask.late(now),
+            State::Declined => !ask.late(now),
         }))
+    }
+    /// Its answer is too old to start anything.
+    fn late(&self, now: u64) -> bool {
+        now.saturating_sub(self.decided.unwrap_or(0)) >= DECIDED_MS
     }
     fn waits(&self, now: u64) -> bool {
         self.state == State::Waiting && now.saturating_sub(self.seen) < WAITING_MS
@@ -279,11 +283,13 @@ pub(super) fn spend(
     op: &str,
     digest: &str,
     preset: Option<&str>,
+    now: u64,
 ) -> Result<()> {
     let mut ask = Ask::of(tx, caller, op)?.context(PresetDenied)?;
     ensure!(
         ask.state == State::Once
             && !ask.settled
+            && !ask.late(now)
             && ask.digest == digest
             && Some(ask.preset.as_str()) == preset,
         PresetDenied
@@ -361,20 +367,23 @@ impl Joined {
                 [TOGETHER],
             )
         })?;
+        // What is wrong with one caller keeps no other from its start.
+        let mut done = Ok(());
         for (caller, ask) in due {
-            self.start_one(caller, ask, limits).await?;
+            let one = self.start_one(caller, ask, limits).await;
+            done = done.and(one);
         }
-        Ok(())
+        done
     }
 
     async fn start_one(&self, caller: String, due: Ask, limits: Limits) -> Result<()> {
-        let late = (self.now)().saturating_sub(due.decided.unwrap_or(0)) >= DECIDED_MS;
+        let late = due.late((self.now)());
         let gone = self
             .db
             .read_with(|tx| Ok(manage::trashed(tx, &caller)?.is_some()))?;
         // Its Machine may still be on its way after a restart. A call that
-        // starts without it fails at once.
-        let away = !gone && route(self, &self.registration(&caller)?)?.offline();
+        // starts without it fails at once. A late one ends, also without a place.
+        let away = !gone && !late && route(self, &self.registration(&caller)?)?.offline();
         // An answer of long ago starts nothing, also after a way back.
         let result = if gone {
             Ok(Value::Null)
@@ -461,6 +470,77 @@ pub(in crate::join) fn park(tx: &Transaction<'_>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        collections::BTreeMap,
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering::Relaxed},
+        },
+    };
+    fn add(
+        tx: &Transaction<'_>,
+        caller: &str,
+        (id, op): (&str, &str),
+        state: State,
+        notice: &str,
+        decided: u64,
+    ) -> Result<()> {
+        let ask = json!({"call":id,"operation":op,"digest":"d","provider":"codex",
+            "start":{"image":null,"provider":"codex","account":null,"chosen":"asked","ask":true,
+                "about":"","purpose":"review","instruction":"x","child":null,
+                "context":{"files":[],"root":null,"task":null,"base":null,"fresh":false},
+                "title":"","preset":"astra-6-3-max","risk":null,"reason":null,"notify":true},
+            "purpose":"review","preset":"astra-6-3-max","summary":"","seen":1,"decided":decided,
+            "revision":1,"state":state,"settled":false,"notice":notice,"notice_text":"told"});
+        tx.execute(
+            "INSERT INTO agent_operations VALUES(?,'ask/'||?,'d',1,?)",
+            (caller, id, ask.to_string()),
+        )?;
+        Ok(())
+    }
+
+    /// The account of the first caller has no place any more.
+    #[tasks::test]
+    async fn a_caller_without_an_account_keeps_no_other_from_its_start() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = ledger::Journal::create(&dir.path().join("db"), &dir.path().join("stamp"))?;
+        Joined::install_events(&db)?;
+        let now = Arc::new(AtomicU64::new(DECIDED_MS + 1));
+        let clock = now.clone();
+        let member = Joined::new(db.clone(), Arc::default(), "of-codex".into());
+        let root = Joined::new(db.clone(), Arc::default(), "of-codex".into())
+            .directory(BTreeMap::from([("of-codex".into(), ("codex".into(), member))]))
+            .with_clock(move || clock.load(Relaxed));
+        db.write_with(|tx| {
+            control::install(tx)?;
+            for (s, provider, decided) in [("n-lost", "grok", 2), ("n-late", "codex", 1)] {
+                let reg = json!({"owner":{"Person":"me"},"provider":provider,"digest":"d",
+                    "creation":"one","scope":format!("account/of-{provider}")});
+                tx.execute(
+                    "INSERT INTO service_sessions VALUES(?,?)",
+                    (s, serde_json::to_vec(&reg)?),
+                )?;
+                add(tx, s, (&format!("apr-{s}"), "one"), State::Once, "none", decided)?;
+            }
+            Ok(())
+        })?;
+        let ended = |s: &str| {
+            db.read_with(|tx| {
+                let ask = Ask::of(tx, s, "one")?.context("ask")?;
+                Ok((ask.settled, ask.notice))
+            })
+        };
+        let limits = Limits::default();
+        assert!(root.start_approved(limits).await.is_err());
+        assert_eq!(ended("n-lost")?, (false, "none".into()));
+        assert_eq!(ended("n-late")?, (true, "owed".into()));
+        // Its own answer ends as well.
+        now.fetch_add(1, Relaxed);
+        root.start_approved(limits).await?;
+        assert_eq!(ended("n-lost")?, (true, "owed".into()));
+        Ok(())
+    }
+
     #[test]
     fn an_answer_starts_one_call_and_none_after_a_restore() -> Result<()> {
         let mut db = rusqlite::Connection::open_in_memory()?;
@@ -468,27 +548,19 @@ mod tests {
         tx.execute_batch("CREATE TABLE service_sessions(session TEXT PRIMARY KEY);")?;
         control::install(&tx)?;
         tx.execute_batch("INSERT INTO service_sessions VALUES('p');")?;
-        let add = |id: &str, op: &str, state, notice: &str| -> Result<()> {
-            let ask = json!({"call":id,"operation":op,"digest":"d","provider":"codex",
-                "start":{"image":null,"provider":"codex","account":null,"chosen":"asked","ask":true,
-                    "about":"","purpose":"review","instruction":"x","child":null,
-                    "context":{"files":[],"root":null,"task":null,"base":null,"fresh":false},
-                    "title":"","preset":"astra-6-3-max","risk":null,"reason":null,"notify":true},
-                "purpose":"review","preset":"astra-6-3-max","summary":"","seen":1,"revision":1,
-                "state":state,"settled":false,"notice":notice,"notice_text":"told"});
-            tx.execute(
-                "INSERT INTO agent_operations VALUES('p','ask/'||?,'d',1,?)",
-                (id, ask.to_string()),
-            )?;
-            Ok(())
-        };
+        let add = |id: &str, op: &str, state, notice: &str| add(&tx, "p", (id, op), state, notice, 1);
         add("apr-1", "one", State::Once, "none")?;
         add("apr-2", "two", State::Once, "none")?;
         add("apr-3", "three", State::Waiting, "owed")?;
-        let spend = |op, digest, preset| super::spend(&tx, "p", op, digest, Some(preset));
+        let spend = |op, digest, preset| super::spend(&tx, "p", op, digest, Some(preset), 2);
         assert!(spend("one", "other", "astra-6-3-max").is_err());
         assert!(spend("one", "d", "astra-6-3-ultra").is_err());
         assert!(spend("three", "d", "astra-6-3-max").is_err());
+        // The answer counts for half an hour, for the gate and for the write.
+        let end = 1 + DECIDED_MS;
+        assert!(super::spend(&tx, "p", "one", "d", Some("astra-6-3-max"), end).is_err());
+        assert!(Ask::live(&tx, "p", "one", end)?.is_none());
+        assert!(Ask::live(&tx, "p", "one", end - 1)?.is_some());
         spend("one", "d", "astra-6-3-max")?;
         assert!(spend("one", "d", "astra-6-3-max").is_err());
 
