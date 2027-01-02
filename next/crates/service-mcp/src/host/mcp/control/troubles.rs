@@ -1,8 +1,8 @@
 //! What went wrong in the turns of a session, and when: turns that failed,
 //! workers that stopped within one, and a prompt cache that was lost. The old
 //! Matrix kept a log of its own for these. The ledger has all of it.
-use serde_json::{Value, json};
 use crate::join::control::troubles::End;
+use serde_json::{Value, json};
 
 /// A cache that answered is expected to answer again within this time.
 const WARM_MS: u64 = 30 * 60_000;
