@@ -944,6 +944,10 @@ pub struct AutomationResult {
     pub proposed_digest: Option<UploadDigest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runs_a_day: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runs_with: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused_why: Option<Detail>,
     pub rows: AutomationRows,
     pub runs: AutomationRuns,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -965,6 +969,10 @@ impl<'de> serde::Deserialize<'de> for AutomationResult {
             proposed_digest: Option<UploadDigest>,
             #[serde(default, deserialize_with = "present")]
             runs_a_day: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            runs_with: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            paused_why: Option<Detail>,
             rows: AutomationRows,
             runs: AutomationRuns,
             #[serde(default, deserialize_with = "present")]
@@ -996,6 +1004,22 @@ impl<'de> serde::Deserialize<'de> for AutomationResult {
                 return Err(serde::de::Error::custom(format!(
                     "AutomationResult.runs_a_day: expected 0..=9007199254740991, got {:?}",
                     value
+                )));
+            }
+        }
+        for value in wire.runs_with.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "AutomationResult.runs_with: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.paused_why.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "AutomationResult.paused_why: expected length <= 512, got {:?}",
+                    value.chars().count()
                 )));
             }
         }
@@ -1045,6 +1069,8 @@ impl<'de> serde::Deserialize<'de> for AutomationResult {
             proposed_plan: wire.proposed_plan,
             proposed_digest: wire.proposed_digest,
             runs_a_day: wire.runs_a_day,
+            runs_with: wire.runs_with,
+            paused_why: wire.paused_why,
             rows: wire.rows,
             runs: wire.runs,
             plan: wire.plan,

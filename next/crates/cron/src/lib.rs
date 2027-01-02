@@ -6,6 +6,9 @@ use jiff::civil::DateTime;
 use jiff::tz::{Disambiguation, TimeZone};
 use jiff::{Timestamp, ToSpan as _};
 
+pub mod plan;
+pub mod wait;
+
 /// `automations.min_interval` of the old Matrix.
 const SHORTEST_MS: i64 = 5 * 60_000;
 /// A start up to a minute late is on time, also when missed slots are skipped.

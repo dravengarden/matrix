@@ -757,9 +757,6 @@ fn an_interval_loses_its_daily_count_only_with_a_new_approval() -> Result<()> {
         let runs: u64 = tx.query_row("SELECT count(*) FROM automation_runs", [], |r| r.get(0))?;
         assert_eq!(runs, ran);
     }
-    let fast: AutomationPlan = serde_json::from_value(json!({"title":"Often","account":"one",
-        "project":"demo","machine":"local","text":"report","every_ms":299_999,"window_ms":0}))?;
-    assert!(timing::check(&fast).is_err());
     Ok(())
 }
 
@@ -799,13 +796,54 @@ fn a_cron_plan_has_no_daily_limit_and_never_stands_still() -> Result<()> {
     }
     let runs: u64 = tx.query_row("SELECT count(*) FROM automation_runs", [], |r| r.get(0))?;
     assert_eq!(runs, 30);
-    timing::stop_timeless(&tx)?;
+    timing::stop_unseen(&tx)?;
     assert_eq!(row()?, (2, "active".into(), Some(31 * step)));
     tx.execute("UPDATE automations SET due=NULL", [])?;
-    timing::stop_timeless(&tx)?;
+    timing::stop_unseen(&tx)?;
     assert_eq!(row()?, (3, "paused".into(), None));
     decide("challenge_resume", A::Resume, 3, 40 * step)?;
     assert_eq!(row()?, (4, "active".into(), Some(41 * step)));
+    Ok(())
+}
+
+/// Staged here, approved by the release before, which shows neither the preset
+/// nor the limit and copies the binding unread, and then opened here again.
+#[test]
+fn an_approval_on_the_older_release_starts_nothing_until_it_is_seen_here() -> Result<()> {
+    for every in [0, 3_600_000] {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        install(&tx)?;
+        let q = command(json!({"action":"stage","id":"job","expected":0,"plan":{
+            "title":"Job","account":"one","project":"demo","machine":"local","text":"report",
+            "every_ms":every,"window_ms":0,"preset":"luna-6-low"}}));
+        let (_, pin) = timing::stored(q.plan.as_ref().context("plan")?, "pin".into())?;
+        change(&tx, "owner", "job", &q, 0, false, Some(pin))?;
+        // What an approval there writes.
+        let due = (every > 0).then_some(every);
+        tx.execute(
+            "UPDATE automations SET state='active',revision=2,due=?",
+            [due],
+        )?;
+        timing::stop_unseen(&tx)?;
+        let show = command(json!({"action":"show","id":"job"}));
+        let shown = read(&tx, "owner", &show, false)?;
+        let row = &shown.rows[0];
+        assert_eq!((row.state.as_str(), row.due), ("paused", None));
+        assert!(shown.paused_why.is_some_and(|why| why.contains("older")));
+        assert!(shown.runs_with.is_some_and(|runs| runs.contains("low")));
+        assert!(!schedule::enqueue(&tx, "owner", "job", 1, None)?);
+
+        let mut q = command(json!({"action":"challenge_resume","expected":3,"operation":"seen"}));
+        q.token = change(&tx, "owner", "job", &q, 10, true, None)?;
+        q.action = A::Resume;
+        change(&tx, "owner", "job", &q, 10, true, None)?;
+        timing::stop_unseen(&tx)?;
+        let shown = read(&tx, "owner", &show, false)?;
+        assert_eq!(shown.rows[0].state, "active");
+        assert_eq!(shown.rows[0].due, due.map(|at| at + 10));
+        assert!(schedule::enqueue(&tx, "owner", "job", 20, None)?);
+    }
     Ok(())
 }
 

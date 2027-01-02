@@ -204,6 +204,9 @@ function revisions(current: T_AutomationInfo, result: T_AutomationResult) {
   };
 }
 
+/** What each open card shows, by the operation that it would confirm. */
+const shown = new Map<string, string | undefined>();
+
 function intent(data: T_AutomationResult, row: T_AutomationInfo, key: string) {
   const action = key.split("-")[0];
   const decision = action === "approve" || action === "reject";
@@ -211,7 +214,10 @@ function intent(data: T_AutomationResult, row: T_AutomationInfo, key: string) {
   const plan = replacement ? data.proposed_plan : data.plan;
   const digest = replacement ? data.proposed_digest : data.digest;
   const revision = replacement ? row.proposal : row.revision;
-  const often = replacement || row.proposal === undefined ? data.runs_a_day : undefined;
+  const described = replacement || row.proposal === undefined;
+  const often = described ? data.runs_a_day : undefined;
+  const model = described ? data.runs_with : undefined;
+  const why = replacement ? undefined : data.paused_why;
   if (
     plan === undefined || revision === undefined ||
     !((decision && (replacement || row.state === "pending")) ||
@@ -220,13 +226,15 @@ function intent(data: T_AutomationResult, row: T_AutomationInfo, key: string) {
     key !== action + "-" + String(revision)
   )
     return fail();
+  const operation = crypto.randomUUID();
+  shown.set(operation, digest);
   return Response.json({
     automation: definition(row),
     intent: {
       action,
       automation_id: row.id,
       revision_id: String(revision),
-      operation_id: crypto.randomUUID(),
+      operation_id: operation,
       expected_definition_digest: digest,
       expected_pause_epoch: revision,
     },
@@ -241,6 +249,8 @@ function intent(data: T_AutomationResult, row: T_AutomationInfo, key: string) {
       definition_digest: digest,
       prompt_text: plan.text,
       context_files_json: JSON.stringify({
+        ...(why === undefined ? {} : { "Why it is paused": why + " It starts again only after a new approval." }),
+        ...(model === undefined ? {} : { Model: model }),
         ...(often === undefined ? {} : {
           "How often": "On a day it runs, it starts by itself at most " +
             (often === 1 ? "once." : String(often) + " times."),
@@ -424,6 +434,7 @@ async function automationAction(
     if (method === "challenges") {
       const action = body["action"];
       if (action !== "approve" && action !== "reject" && action !== "resume_circuit" && action !== "archive") return fail();
+      const decision = action === "approve" || action === "reject";
       const result = await send({
         action: action === "approve" ? "challenge" : action === "reject" ? "challenge_reject" : action === "resume_circuit" ? "challenge_resume" : "challenge_archive",
         id,
@@ -431,13 +442,17 @@ async function automationAction(
         operation,
       });
       if ((result.token == null || result.token === "")) return fail();
+      const digest = decision ? result.proposed_digest ?? result.digest : result.digest;
+      const seen = shown.get(String(operation));
+      if (seen !== undefined && seen !== digest)
+        return fail("This plan would do something else now than shown here. Open it again and read it.");
       return Response.json({
         automation_id: id,
         action,
         revision_id: String(expected),
         operation_id: operation,
         expected_pause_epoch: expected,
-        expected_definition_digest: (action === "approve" || action === "reject") ? result.proposed_digest ?? result.digest : result.digest,
+        expected_definition_digest: digest,
         challenge_id: operation,
         token: result.token,
       });

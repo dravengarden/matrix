@@ -727,11 +727,11 @@ export function decodeAutomationRuns(raw: unknown): T_AutomationRuns | Refusal {
   return values;
 }
 
-export type T_AutomationResult = { readonly proposed_plan?: T_AutomationPlan; readonly proposed_digest?: T_UploadDigest; readonly runs_a_day?: T_Count; readonly rows: T_AutomationRows; readonly runs: T_AutomationRuns; readonly plan?: T_AutomationPlan; readonly token?: T_Id; readonly digest?: T_UploadDigest; readonly fresh: T_CallFlag };
+export type T_AutomationResult = { readonly proposed_plan?: T_AutomationPlan; readonly proposed_digest?: T_UploadDigest; readonly runs_a_day?: T_Count; readonly runs_with?: T_Detail; readonly paused_why?: T_Detail; readonly rows: T_AutomationRows; readonly runs: T_AutomationRuns; readonly plan?: T_AutomationPlan; readonly token?: T_Id; readonly digest?: T_UploadDigest; readonly fresh: T_CallFlag };
 
 export function decodeAutomationResult(raw: unknown): T_AutomationResult | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["proposed_plan", "proposed_digest", "runs_a_day", "rows", "runs", "plan", "token", "digest", "fresh"];
+  const keys: readonly string[] = ["proposed_plan", "proposed_digest", "runs_a_day", "runs_with", "paused_why", "rows", "runs", "plan", "token", "digest", "fresh"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   const v_proposed_plan = Object.hasOwn(raw, "proposed_plan") ? decodeAutomationPlan(raw["proposed_plan"]) : undefined;
   if (v_proposed_plan instanceof Refusal) return v_proposed_plan.at("proposed_plan");
@@ -739,6 +739,10 @@ export function decodeAutomationResult(raw: unknown): T_AutomationResult | Refus
   if (v_proposed_digest instanceof Refusal) return v_proposed_digest.at("proposed_digest");
   const v_runs_a_day = Object.hasOwn(raw, "runs_a_day") ? decodeCount(raw["runs_a_day"]) : undefined;
   if (v_runs_a_day instanceof Refusal) return v_runs_a_day.at("runs_a_day");
+  const v_runs_with = Object.hasOwn(raw, "runs_with") ? decodeDetail(raw["runs_with"]) : undefined;
+  if (v_runs_with instanceof Refusal) return v_runs_with.at("runs_with");
+  const v_paused_why = Object.hasOwn(raw, "paused_why") ? decodeDetail(raw["paused_why"]) : undefined;
+  if (v_paused_why instanceof Refusal) return v_paused_why.at("paused_why");
   if (!Object.hasOwn(raw, "rows")) return new Refusal("rows", "required");
   const v_rows = decodeAutomationRows(raw["rows"]);
   if (v_rows instanceof Refusal) return v_rows.at("rows");
@@ -754,7 +758,7 @@ export function decodeAutomationResult(raw: unknown): T_AutomationResult | Refus
   if (!Object.hasOwn(raw, "fresh")) return new Refusal("fresh", "required");
   const v_fresh = decodeCallFlag(raw["fresh"]);
   if (v_fresh instanceof Refusal) return v_fresh.at("fresh");
-  return { ...(v_proposed_plan === undefined ? {} : { proposed_plan: v_proposed_plan }), ...(v_proposed_digest === undefined ? {} : { proposed_digest: v_proposed_digest }), ...(v_runs_a_day === undefined ? {} : { runs_a_day: v_runs_a_day }), rows: v_rows, runs: v_runs, ...(v_plan === undefined ? {} : { plan: v_plan }), ...(v_token === undefined ? {} : { token: v_token }), ...(v_digest === undefined ? {} : { digest: v_digest }), fresh: v_fresh };
+  return { ...(v_proposed_plan === undefined ? {} : { proposed_plan: v_proposed_plan }), ...(v_proposed_digest === undefined ? {} : { proposed_digest: v_proposed_digest }), ...(v_runs_a_day === undefined ? {} : { runs_a_day: v_runs_a_day }), ...(v_runs_with === undefined ? {} : { runs_with: v_runs_with }), ...(v_paused_why === undefined ? {} : { paused_why: v_paused_why }), rows: v_rows, runs: v_runs, ...(v_plan === undefined ? {} : { plan: v_plan }), ...(v_token === undefined ? {} : { token: v_token }), ...(v_digest === undefined ? {} : { digest: v_digest }), fresh: v_fresh };
 }
 
 export type T_Broken = "interrupted" | "failed_start";
