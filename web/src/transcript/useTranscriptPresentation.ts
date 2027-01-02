@@ -41,6 +41,7 @@ import { columnReverseDistanceFromLatest, restoreFreezeAnchor } from "../transcr
 import { shouldPaintTranscriptLifecycle } from "../transcriptLoadingPresentation";
 import { deferHistoryPrepend, shouldShowClearedConversationEmptyState } from "../transcriptViewport";
 import { completedTurnForkPointMap } from "../turnForkPoints";
+import { openCommand } from "../openCommand";
 import { hasUnresolvedPermission, isCurrentTurnStreamingItem, shouldPreviewAssistantLinks } from "../turnWaiting";
 import { useBackgroundTasks, useStopStates } from "../useBackgroundTasks";
 import {
@@ -573,6 +574,10 @@ export function useTranscriptPresentation(input: UseTranscriptPresentationInput)
   const lastItem = lastIdx >= 0 ? items[lastIdx] : undefined;
   const lastSig = itemProgressSignature(lastItem, items.length);
   const waitingOnHuman = useMemo(() => hasUnresolvedPermission(items), [items]);
+  const runningCommand = useMemo(
+    () => working && !waitingOnHuman ? openCommand(allItems, presentedTimeline)?.id : undefined,
+    [working, waitingOnHuman, allItems, presentedTimeline],
+  );
   const quietMin = useQuietMinutes(sessionId, lastSig, working, waitingOnHuman);
   const lastIsStreamingAssistant = isCurrentTurnStreamingItem(working, lastItem, timeline);
   const streamingRowKey = lastIsStreamingAssistant ? (lastItem?.key ?? null) : null;
@@ -627,6 +632,7 @@ export function useTranscriptPresentation(input: UseTranscriptPresentationInput)
     isLive,
     desktopForkPoints,
     lastSig,
+    runningCommand,
     waitingOnHuman,
     quietMin,
     streamingRowKey,
