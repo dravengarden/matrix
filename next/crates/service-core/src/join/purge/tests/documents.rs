@@ -48,6 +48,7 @@ fn prepare(service: &Joined, binding: &Session, op: &str) -> Result<Prepared> {
         binding.clone(),
         op.into(),
         Some(json!({"source":{"kind":"workspace_file","path":"note.md"}})),
+        false,
     )
 }
 fn capture(service: &Joined, binding: &Session, op: &str) -> Result<Capture> {
@@ -147,5 +148,48 @@ async fn docs_present_removed_pin_is_gone_from_pages_and_unpacked_backup() -> Re
         }
     }
     assert!(leaked.is_empty(), "removed text survived in {leaked:?}");
+    Ok(())
+}
+
+#[test]
+fn a_message_from_before_a_clear_is_gone() -> Result<()> {
+    let (shelf, binding) = workspace()?;
+    let service = shelf.service();
+    let text = |id: &str| {
+        let args = json!({"source":{"kind":"session_message","message_id":id}});
+        let found = service.prepare_document(
+            binding.clone(),
+            format!("o-{}", id.len()),
+            Some(args),
+            false,
+        );
+        match found {
+            Ok(Prepared::Read(c)) => match c.origin {
+                crate::join::present::Origin::Transcript(text, _) => Some(text),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    shelf.db().write_with(|tx| {
+        // More than one slice after the message.
+        for n in 1..=600_u64 {
+            let said = if n == 1 { "before" } else { "x" };
+            let id = if n == 1 { "old" } else { "later" };
+            let frame = json!({"type":"runtime","frame":{"type":"worker_event","session_id":"n-doc","worker_epoch":"w","runtime_seq":n,
+                "event":{"event":"update","update":{"sessionUpdate":"agent_message_chunk","messageId":id,"content":{"type":"text","text":said}}}}});
+            let log = transcript::Stream::new("n-doc", "w")?;
+            log.receive(tx, frame.to_string())?;
+            let event = log.next(tx)?.context("missing event")?;
+            reads::advance(tx, "n-doc", "w", &event, 1)?;
+        }
+        Ok(())
+    })?;
+    assert_eq!(text("old").as_deref(), Some("before"));
+    assert_eq!(text("n-doc:1").as_deref(), Some("before"));
+    assert_eq!(text("later").map(|t| t.len()), Some(599));
+    shelf.run("INSERT INTO service_cleared VALUES('n-doc',0,2,1)")?;
+    assert_eq!((text("old"), text("n-doc:1")), (None, None));
+    assert_eq!(text("later").map(|t| t.len()), Some(598));
     Ok(())
 }
