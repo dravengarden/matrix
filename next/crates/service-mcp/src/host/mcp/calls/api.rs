@@ -233,6 +233,7 @@ pub(super) fn finish(door: &Door, result: anyhow::Result<Value>) -> Value {
         }
         Err(e) if e.is::<No>() => no(agent_use::DENIED),
         Err(e) if e.is::<calls::Changed>() => account_changed(),
+        Err(e) if e.is::<calls::Halted>() => caller_stopped(),
         Err(_) => uncertain(),
     }
 }

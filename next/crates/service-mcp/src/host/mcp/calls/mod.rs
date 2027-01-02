@@ -286,6 +286,7 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
                 return match writes {
                     false => no("call_unavailable"),
                     true if error.is::<calls::Changed>() => account_changed(),
+                    true if error.is::<calls::Halted>() => caller_stopped(),
                     // A failed read-back can follow a committed operation.
                     true => uncertain(),
                 };
@@ -325,7 +326,14 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
 fn account_changed() -> Value {
     refused(
         "account_changed",
-        "The account changed while this was checked. Nothing was started or stopped. Repeat it with the same operation ID.",
+        "The account changed while this was checked. This operation started or stopped nothing. Repeat it with the same operation ID.",
+    )
+}
+
+fn caller_stopped() -> Value {
+    refused(
+        "caller_stopped",
+        "The turn that asked was stopped or has ended. Nothing was started.",
     )
 }
 
