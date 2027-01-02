@@ -3,6 +3,7 @@
 // SIGUSR1 takes way a away and brings it back, SIGHUP both, SIGUSR2 the timings.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { get } from "node:http";
 import type { Server, Socket } from "node:net";
 import { join } from "node:path";
 import { Collector, here, lineArgs, need, sleep, socksDoor, sshdRules } from "../../next/place/stand.mts";
@@ -62,11 +63,15 @@ if (node) {
     signin: { ...settings.signin, state_dir: join(own, "auth") },
     role: { node: { main: "http://127.0.0.1:7603", credential: join(own, "credential") } } }));
   keep("node", need("SERVICE"), ["--config", join(own, "settings.json")]);
+  const since = Date.now();
   for (;;) {
-    const health = await fetch(`http://${service}/healthz`, { headers: { host: name } }).then((reply) => reply.json(), () => ({})) as { copy?: boolean };
-    if (health.copy === true) break;
+    if (Date.now() - since > 120_000) throw new Error("the node got no copy");
+    // `fetch` names no host but that of the address.
+    const health = await new Promise<string>((done) => get(`http://${service}/healthz`, { headers: { host: name } }, (reply) => { let text = ""; reply.on("data", (part) => { text += part; }).on("end", () => done(text)); }).on("error", () => done("")));
+    if (health.includes('"copy":true')) break;
     await sleep(100);
   }
+  console.log(`copy after ${Date.now() - since} ms`);
 }
 
 let collector: Collector | undefined;

@@ -464,7 +464,9 @@ fn frame(kind: &str) -> Value {
         .unwrap()
 }
 async fn challenge(process: &Process) -> Result<(Socket, Value)> {
-    let mut req = format!("ws://{}/api/machine/connect", process.addr).into_client_request()?;
+    // Machines have a way of their own, never through a node.
+    let to = process.node.as_ref().map_or(process.addr, |node| node.main);
+    let mut req = format!("ws://{to}/api/machine/connect").into_client_request()?;
     req.headers_mut().insert("host", NAME.parse()?);
     let (mut socket, _) = connect_async(req).await?;
     let challenge = read(&mut socket).await?;

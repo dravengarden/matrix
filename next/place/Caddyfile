@@ -132,7 +132,8 @@
 }
 
 # Only for the node on this host: its way to the service over the lines.
-http://127.0.0.1:{$PLACE_MAIN_PORT:7603} {
+# A question comes with the name of the service, so none is matched here.
+http://:{$PLACE_MAIN_PORT:7603} {
 	bind 127.0.0.1
 	import main
 }

@@ -2,6 +2,8 @@
 # install host                                 at the host of the service, as root
 # install gateway /nix/store/...-caddy-...     at the place, as root
 # install page DIR                             at the place: parts of the page beside the gateway
+# install node /nix/store/...-SERVICE DIR      at the place: the service with a copy, and its page DIR
+#                                              beside /etc/matrix-place/{main.json,node.key}; needs no gateway
 # install watch on|off                         at the place: timings, apart from all others
 # The files under /etc/matrix-place come first; this names what is missing. It
 # changes no network setting and starts nothing that is not of the place.
@@ -48,6 +50,47 @@ case ${1:-} in
       rsync -r --ignore-existing --include='*.br' --exclude='*' --chmod=D755,F644 --chown=root:root "$from/packed/" /opt/matrix-place/page/assets/
     fi
     ;;
+  node)
+    service=${2:?the store path of the service} page=${3:?the directory of its page}
+    need /etc/matrix-place/{main.json,node.key} "$service/bin/service" "$page/index.html"
+    nix store verify --recursive --sigs-needed 1 "$service"
+    user matrix-place-node
+    install -d -m 755 /opt/matrix-place /opt/matrix-place/app
+    # Parts of older pages stay for who still has one open.
+    rsync -r --chmod=D755,F644 --chown=root:root "$page/" /opt/matrix-place/app/
+    python3 -I - /etc/matrix-place/main.json /etc/matrix-place/node.json <<'MAKE'
+import json, os, sys
+settings = json.load(open(sys.argv[1]))
+state, keys = "/var/lib/matrix-place-node", "/run/credentials/matrix-place-node.service"
+settings.update(
+    role={"node": {"main": "http://127.0.0.1:7603", "credential": f"{keys}/node.key"}},
+    listen="127.0.0.1:7604", page="/opt/matrix-place/app",
+    ledger=f"{state}/ledger", backup=f"{state}/backup", witness=f"{state}/witness/generation")
+signin = settings["signin"]
+signin["state_dir"] = f"{state}/signin"
+for name in ("client_secret_file", "v1_seed_file"):
+    if name in signin:
+        signin[name] = f"{keys}/{os.path.basename(signin[name])}"
+with open(os.open(sys.argv[2] + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
+    json.dump(settings, out, indent=1)
+os.replace(sys.argv[2] + ".new", sys.argv[2])
+MAKE
+    chmod 600 /etc/matrix-place/{main.json,node.key}
+    install -d -m 700 -o matrix-place-node -g matrix-place-node /var/lib/matrix-place-node{,/backup,/witness}
+    "$service/bin/service" --check-config /etc/matrix-place/node.json
+    ln -sfn "$service" /opt/matrix-place/node
+    # The settings name parts of the release too. The collector leaves them all.
+    roots=/nix/var/nix/gcroots/matrix-place-node
+    rm -rf "$roots.new"; mkdir "$roots.new"
+    for path in "$service" $(grep -o '/nix/store/[^/"]*' /etc/matrix-place/node.json | sort -u); do
+      ln -sf "$path" "$roots.new/"
+    done
+    rm -rf "$roots"; mv "$roots.new" "$roots"
+    install -m 644 "$here/matrix-place-node.service" /etc/systemd/system/
+    systemctl daemon-reload
+    systemctl enable matrix-place-node.service
+    systemctl restart matrix-place-node.service
+    ;;
   watch)
     case ${2:-} in
       on) need /etc/matrix-place/exits.json; getent group matrix-timings >/dev/null || { echo "the collector comes first" >&2; exit 1; }; user matrix-place-watch; chmod 600 /etc/matrix-place/exits.json
@@ -55,5 +98,5 @@ case ${1:-} in
       off) systemctl disable --now matrix-place-watch.service ;;
       *) echo "on or off" >&2; exit 2 ;;
     esac ;;
-  *) sed -n 2,7p "$0" >&2; exit 2 ;;
+  *) sed -n 2,9p "$0" >&2; exit 2 ;;
 esac

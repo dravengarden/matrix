@@ -296,7 +296,8 @@ impl More {
 }
 impl Joined {
     pub(crate) fn with_link(mut self, owner: &str) -> Result<Self> {
-        if self.uploads && !self.db.needs_review() {
+        // A copy has what the main installed.
+        if self.uploads && self.copied.is_none() && !self.db.needs_review() {
             self.db.write_with(transfer::install)?;
         }
         self.link_owner = Some(owner.into());

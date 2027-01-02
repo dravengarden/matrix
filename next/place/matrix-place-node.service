@@ -8,10 +8,16 @@ StartLimitIntervalSec=0
 [Service]
 User=matrix-place-node
 Group=matrix-place-node
-# The settings of the main with `role`, `listen`, `ledger` and `signin.state_dir`
-# of its own. The credential beside them proves this host to the main.
-ExecStart=/opt/matrix-place/node/bin/service --config /etc/matrix-place/node.json
-StateDirectory=matrix-place-node
+# `install node` makes the settings from those of the main. The key proves this
+# host to the main. The other two are the sign-in keys of the service.
+ExecStart=/opt/matrix-place/node/bin/service --config %d/node.json
+LoadCredential=node.json:/etc/matrix-place/node.json
+LoadCredential=node.key:/etc/matrix-place/node.key
+LoadCredential=signin-key.json:/etc/matrix-place/signin-key.json
+SetCredential=signin-key.json:missing
+LoadCredential=signin-v1-seed:/etc/matrix-place/signin-v1-seed
+SetCredential=signin-v1-seed:missing
+StateDirectory=matrix-place-node matrix-place-node/backup matrix-place-node/witness
 StateDirectoryMode=0700
 Restart=always
 RestartSec=1s

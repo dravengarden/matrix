@@ -23,6 +23,7 @@ pub(super) fn allow(config: &Path) -> Result<()> {
 
 pub(super) struct Node {
     pub(super) addr: SocketAddr,
+    pub(super) main: SocketAddr,
     _child: tokio::process::Child,
 }
 
@@ -64,6 +65,7 @@ impl Node {
         let addr = awaited(lines.next_line()).await?.context("no listener")?;
         Ok(Self {
             addr: addr.parse()?,
+            main,
             _child: child,
         })
     }

@@ -13,6 +13,7 @@ use crate::join::{
 use anyhow::{Context, Result, ensure};
 use aside::Mutex;
 use axum::body::Bytes;
+use futures_util::StreamExt;
 use ledger::copy::{Applied, Compared, Copy, Increment, Parts, Stage};
 use signin::SignIn;
 use std::{
@@ -27,8 +28,12 @@ use tokio::sync::watch;
 
 /// Longer than the main keeps a question without news, and a slow answer.
 const PATIENCE: Duration = Duration::from_secs(45);
+/// The list of all pages of a large ledger, over a bad line.
+const LIST: Duration = Duration::from_secs(600);
 /// In one question of a first copy, so that a cut costs little.
 const PAGES: usize = 64;
+/// So many questions are on the way at once. The line is long.
+const QUESTIONS: usize = 8;
 /// Text that was erased leaves the log of the copy within this time.
 const FOLD: Duration = Duration::from_secs(600);
 
@@ -74,7 +79,7 @@ async fn fetched(
 ) -> Result<(Stage, Increment)> {
     let groups = followed.map(|f| f.copy.groups()).unwrap_or_default();
     let groups = groups.into_iter().flat_map(u64::to_le_bytes).collect();
-    let all = way.ask(wire::COMPARE, groups, PATIENCE).await?;
+    let all = way.ask(wire::COMPARE, groups, LIST).await?;
     let all: Compared = wire::open(&all)?;
     let (own, at) = (followed.cloned(), all.at);
     let directory = directory.to_owned();
@@ -84,10 +89,15 @@ async fn fetched(
         Ok((stage, missing))
     })
     .await?;
-    for numbers in missing.chunks(PAGES) {
-        let part = way
-            .ask(wire::PARTS, serde_json::to_vec(numbers)?, PATIENCE)
-            .await?;
+    let questions = (missing.chunks(PAGES))
+        .map(serde_json::to_vec)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    let parts = futures_util::stream::iter(questions)
+        .map(|numbers| way.ask(wire::PARTS, numbers, PATIENCE))
+        .buffer_unordered(QUESTIONS);
+    let mut parts = std::pin::pin!(parts);
+    while let Some(part) = parts.next().await {
+        let part = part?;
         stage = blocking(move || {
             let pages = Increment::parse(&part)?;
             stage.add(&Parts {

@@ -60,6 +60,7 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
     // The nodes find it there again after a restart.
     let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     settings["listen"] = json!(main.addr);
+    settings["link"] = json!({});
     fs::write(&cfg, settings.to_string())?;
     let (key, encryption) = enroll(&main, root.path()).await?;
     let mut ws = online(&main, &key, &encryption).await?;

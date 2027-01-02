@@ -63,11 +63,14 @@ struct Known {
 }
 
 impl Known {
-    fn put(&mut self, key: String, value: Option<String>, order: u64) {
+    /// Whether it is another value.
+    fn put(&mut self, key: String, value: Option<String>, order: u64) -> bool {
         let old = self.rows.get(&key);
-        if old.and_then(|(value, _)| value.as_deref()) != value.as_deref() {
+        let other = old.and_then(|(value, _)| value.as_deref()) != value.as_deref();
+        if other {
             self.rows.insert(key, (value.map(Into::into), order));
         }
+        other
     }
 }
 
@@ -109,33 +112,50 @@ impl Feed {
         String::from_utf8(row).ok()
     }
 
-    /// One session after the other, first fast and then slowly.
+    /// One session after the other. Slowly, but fast at the start and after a
+    /// change that can concern all of them, such as an account on hold.
     async fn look(self: Arc<Self>) {
-        loop {
+        let mut since = 0;
+        'rounds: loop {
+            let notices = &self.service.notices;
+            let whole = self.rows().whole;
+            let fast = !whole || notices.general(since);
+            since = notices.next();
             let feed = self.clone();
             let all = tokio::task::spawn_blocking(move || feed.service.sessions()).await;
             let Ok(Ok(all)) = all else {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             };
-            let whole = self.rows().whole;
-            let pause = match whole {
-                true => ROUND / u32::try_from(all.len()).unwrap_or(u32::MAX).max(1),
-                false => Duration::from_millis(1),
-            };
+            let pause = ROUND / u32::try_from(all.len()).unwrap_or(u32::MAX).max(1);
             for session in all {
                 let feed = self.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     let mut known = feed.rows();
                     let order = feed.service.notices.next();
                     let row = feed.row(&session);
-                    known.put(format!("s/{session}"), row, order);
+                    let other = known.put(format!("s/{session}"), row, order);
+                    drop(known);
+                    // Nobody had told it. A page at a node has to read it again.
+                    if other && whole {
+                        feed.service.notices.send(session);
+                    }
                 })
                 .await;
-                tokio::time::sleep(pause).await;
+                if fast {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    continue;
+                }
+                tokio::select! {
+                    () = notices.told_general(since) => continue 'rounds,
+                    () = tokio::time::sleep(pause) => {}
+                }
             }
             self.rows().whole = true;
-            if pause.is_zero() || whole {
+            if fast {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            } else {
+                // Also without any session.
                 tokio::time::sleep(TOGETHER).await;
             }
         }

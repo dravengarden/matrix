@@ -154,7 +154,7 @@ impl Joined {
         for session in person.keys() {
             self.changed(session);
         }
-        if self.notices.receiver_count() == 0 {
+        if !self.notices.wanted() {
             return;
         }
         // The socket owner holds the presence lock. Read the affected names

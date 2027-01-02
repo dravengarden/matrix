@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
-# remove gateway | host: takes away what `install` brought. The files under
+# remove gateway | node | host: takes away what `install` brought. The files under
 # /etc/matrix-place stay, they hold the keys.
 set -euo pipefail
 case ${1:-} in
+  node)
+    # First the two lines PLACE_ANSWERS and PLACE_NODE of gateway.env, or the
+    # gateway has nobody behind it. The copy goes too: it is made anew.
+    ! grep -q '^PLACE_ANSWERS=node' /etc/matrix-place/gateway.env || { echo "gateway.env still names the node" >&2; exit 1; }
+    systemctl disable --now matrix-place-node.service || true
+    rm -f /etc/systemd/system/matrix-place-node.service /opt/matrix-place/node /etc/matrix-place/node.json
+    rm -rf /nix/var/nix/gcroots/matrix-place-node /var/lib/matrix-place-node /opt/matrix-place/app
+    systemctl daemon-reload ;;
   gateway)
     units=(matrix-place-{gateway,watch,prefer}.service matrix-place-link@{a,b}-{calls,long}.service)
     systemctl disable --now "${units[@]}" || true

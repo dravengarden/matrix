@@ -26,7 +26,7 @@ use std::{
     os::unix::fs::DirBuilderExt,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -34,9 +34,12 @@ use tokio::sync::watch;
 
 /// How old a state is, in milliseconds. Without it, it is the state of now.
 const AGE: &str = "matrix-age";
-/// So long the main may think before an earlier answer of it is shown.
-const THINKS: Duration = Duration::from_millis(1500);
-const SILENT_MS: u64 = 12_000;
+/// So long the main may think before an earlier answer of it is shown. A good
+/// line needs less. Whoever got the earlier one is told when it was wrong.
+const THINKS: Duration = Duration::from_millis(600);
+/// Pages are told so at most this often.
+const TELLS_MS: u64 = 10_000;
+const SILENT_MS: u64 = 8_000;
 const KEPT: usize = 2 << 20;
 
 struct Node {
@@ -47,7 +50,15 @@ struct Node {
     here: OnceLock<Here>,
     /// When a change last went to the main from here.
     changed: AtomicU64,
+    /// When the pages were last told to read such answers again.
+    told: AtomicU64,
+    /// One waits for the line and tells them then.
+    waits: AtomicBool,
 }
+
+/// At an answer of the main: it is not the one from before.
+#[derive(Clone)]
+struct Other;
 
 struct Here {
     followed: Arc<Followed>,
@@ -72,6 +83,8 @@ pub(in crate::host) async fn application(
         store: store.clone(),
         here: OnceLock::new(),
         changed: AtomicU64::new(0),
+        told: AtomicU64::new(0),
+        waits: AtomicBool::new(false),
     });
     let reads = {
         let (scope, uploads, link) = (cfg.scope.clone(), cfg.uploads, cfg.link.is_some());
@@ -259,14 +272,54 @@ impl Node {
         let changed = at <= self.changed.load(Ordering::SeqCst);
         let patience = match (silent, changed) {
             (true, _) => Duration::ZERO,
-            (_, true) => Duration::from_secs(10),
+            (_, true) => Duration::from_secs(3),
             _ => THINKS,
         };
         // It goes on behind, and the next question gets its answer.
-        let asked = tokio::spawn(asked);
-        match tokio::time::timeout(patience, asked).await {
-            Ok(Ok(answer)) if answer.status() != StatusCode::BAD_GATEWAY => answer,
-            _ => aged(before, now().saturating_sub(at)),
+        let mut asked = tokio::spawn(asked);
+        let in_time = tokio::time::timeout(patience, &mut asked).await;
+        match in_time {
+            Ok(Ok(answer)) if answer.status() != StatusCode::BAD_GATEWAY => return answer,
+            Ok(_) => drop(tokio::spawn(self.correct(None))),
+            Err(_) => drop(tokio::spawn(self.correct(Some(asked)))),
+        }
+        aged(before, now().saturating_sub(at))
+    }
+
+    /// A page got an earlier answer. It reads again once the main said something
+    /// else, or can be asked again.
+    async fn correct(self: Arc<Self>, asked: Option<tokio::task::JoinHandle<Response>>) {
+        let answer = match asked {
+            Some(asked) => asked.await.ok(),
+            None => None,
+        };
+        let known = now();
+        match answer.filter(|answer| answer.status() != StatusCode::BAD_GATEWAY) {
+            Some(answer) if answer.extensions().get::<Other>().is_none() => return,
+            Some(_) => {}
+            None if self.waits.swap(true, Ordering::SeqCst) => return,
+            None => loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if (self.here()).is_none_or(|h| h.followed.age_ms() < SILENT_MS) {
+                    self.waits.store(false, Ordering::SeqCst);
+                    break;
+                }
+            },
+        }
+        let told = self.told.load(Ordering::SeqCst);
+        let wait = (told + TELLS_MS).saturating_sub(now());
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        // One of several says it for all.
+        let last = self.told.load(Ordering::SeqCst);
+        if last > known
+            || (self.told)
+                .compare_exchange(last, now(), Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return;
+        }
+        if let Some(here) = self.here() {
+            here.followed.notices.general_now();
         }
     }
 
@@ -318,8 +371,16 @@ impl Node {
         kept.extend(kind.as_bytes());
         kept.extend(&body);
         let store = self.store.clone();
-        tokio::task::spawn_blocking(move || store.keep(&key, now(), &kept));
-        Response::from_parts(parts, body.into())
+        let other = tokio::task::spawn_blocking(move || {
+            let before = store.answer(&key).ok().flatten();
+            let _ = store.keep(&key, now(), &kept);
+            before.is_none_or(|(_, before)| before != kept)
+        });
+        let mut answer = Response::from_parts(parts, body.into());
+        if !matches!(other.await, Ok(false)) {
+            answer.extensions_mut().insert(Other);
+        }
+        answer
     }
 }
 

@@ -37,6 +37,8 @@ struct Notes {
     trail: Trail,
     pages: Wrote,
     lost: bool,
+    /// The last commit whose end was found where the writer had left it.
+    checked: u64,
 }
 
 impl Commits {
@@ -74,6 +76,7 @@ impl Commits {
             trail,
             pages: Wrote::new(),
             lost: false,
+            checked: count.unwrap_or(0),
         });
         Ok(count)
     }
@@ -90,6 +93,12 @@ impl Commits {
         if let Some(notes) = &mut *self.notes() {
             if !matches!(notes.trail.read(until, &mut notes.pages), Ok(true)) {
                 notes.lost = true;
+            }
+            // Something else than the writer wrote too: the count says nothing.
+            let last = self.last();
+            if notes.trail.count == last.count && notes.checked < last.count {
+                notes.checked = last.count;
+                notes.lost |= notes.trail.frames != last.frames;
             }
         }
     }

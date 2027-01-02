@@ -104,8 +104,9 @@ impl Notices {
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<(String, u64)> {
         held(&self.tell).subscribe()
     }
-    pub(crate) fn receiver_count(&self) -> usize {
-        held(&self.tell).receiver_count()
+    /// Whether a page or a copy hears them.
+    pub(crate) fn wanted(&self) -> bool {
+        held(&self.shared.told).is_some() || held(&self.tell).receiver_count() > 0
     }
     /// From now on `changed` knows what was told.
     pub(crate) fn remember(&self) {
@@ -127,6 +128,16 @@ impl Notices {
                 .any(|(_, at)| *at > since)
         };
         self.until(any).await;
+    }
+    /// Whether something was told after `since` that can concern every session.
+    pub(crate) fn general(&self, since: u64) -> bool {
+        let told = held(&self.shared.told);
+        told.as_ref()
+            .and_then(|told| told.get(""))
+            .is_some_and(|at| *at > since)
+    }
+    pub(crate) async fn told_general(&self, since: u64) {
+        self.until(|| self.general(since)).await;
     }
     async fn until(&self, done: impl Fn() -> bool) {
         loop {
@@ -167,6 +178,10 @@ impl Notices {
         }
         drop(tell);
         self.shared.wake.notify_waiters();
+    }
+    /// Something beside the sessions is not as a page was told.
+    pub(crate) fn general_now(&self) {
+        let _ = held(&self.tell).send((String::new(), self.next()));
     }
     /// Until the copy has at least this state.
     pub(crate) async fn at_least(&self, order: u64) {
