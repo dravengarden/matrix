@@ -12770,6 +12770,8 @@ impl TryFrom<String> for SidebarDetachTag {
 pub struct SortRows {
     pub tag: SortRowsTag,
     pub order: RowKeys,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub named: Option<CallFlag>,
 }
 impl<'de> serde::Deserialize<'de> for SortRows {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -12778,6 +12780,8 @@ impl<'de> serde::Deserialize<'de> for SortRows {
         struct Wire {
             tag: SortRowsTag,
             order: RowKeys,
+            #[serde(default, deserialize_with = "present")]
+            named: Option<CallFlag>,
         }
         let wire: Wire = object(d)?;
 
@@ -12804,6 +12808,7 @@ impl<'de> serde::Deserialize<'de> for SortRows {
         Ok(Self {
             tag: wire.tag,
             order: wire.order,
+            named: wire.named,
         })
     }
 }
@@ -12828,6 +12833,8 @@ impl TryFrom<String> for SortRowsTag {
 pub struct SortSessions {
     pub tag: SortSessionsTag,
     pub order: RowKeys,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub named: Option<CallFlag>,
 }
 impl<'de> serde::Deserialize<'de> for SortSessions {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -12836,6 +12843,8 @@ impl<'de> serde::Deserialize<'de> for SortSessions {
         struct Wire {
             tag: SortSessionsTag,
             order: RowKeys,
+            #[serde(default, deserialize_with = "present")]
+            named: Option<CallFlag>,
         }
         let wire: Wire = object(d)?;
 
@@ -12862,6 +12871,7 @@ impl<'de> serde::Deserialize<'de> for SortSessions {
         Ok(Self {
             tag: wire.tag,
             order: wire.order,
+            named: wire.named,
         })
     }
 }

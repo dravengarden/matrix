@@ -241,11 +241,11 @@ async fn two(l: &mut Lab) -> Result<(String, String)> {
 }
 
 /// After Trash the worker leaves. The next session then takes its place.
-async fn rest(l: &mut Lab, seq: u64) -> Result<()> {
+async fn rest(l: &mut Lab, seq: u64, why: &str) -> Result<()> {
     soon(&l.host, &change("trash", "away")).await?;
     workers::next(&mut l.ws, "hibernate_session").await?;
     let at = version(&l.host, "n-a").await?;
-    kept(&l.host, "n-a", &at, "still ending").await?;
+    kept(&l.host, "n-a", &at, why).await?;
     send(
         &mut l.ws,
         json!({"type":"snapshot","worker":slept(&l.start,seq)}),
@@ -284,7 +284,7 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
         "already deleted",
     )
     .await?;
-    rest(&mut l, 7).await?;
+    rest(&mut l, 7, "still ending").await?;
     let next = workers::next(&mut l.ws, "ensure_session").await?;
     assert_eq!(next["session"]["session_id"], "n-b");
     // A free place does not prove the old exit is in the transcript.
@@ -411,7 +411,7 @@ async fn again(l: &mut Lab, inventory: Vec<Value>) -> Result<()> {
 async fn what_came_after_the_question_stays() -> Result<()> {
     let mut l = shelf().await?;
     two(&mut l).await?;
-    rest(&mut l, 7).await?;
+    rest(&mut l, 7, "still ending").await?;
     workers::next(&mut l.ws, "ensure_session").await?;
     // At rest the number stays, or nothing could ever be deleted.
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -475,7 +475,7 @@ async fn a_kill_during_the_deletion_leaves_all_or_nothing() -> Result<()> {
     for wait in [0, 1, 2, 4, 6, 9, 14, 40] {
         let mut l = shelf().await?;
         two(&mut l).await?;
-        rest(&mut l, 7).await?;
+        rest(&mut l, 7, "still ending").await?;
         workers::next(&mut l.ws, "ensure_session").await?;
         let at = version(&l.host, "n-a").await?;
         let ask = plan("one", "n-a", &at).to_string();
@@ -545,7 +545,7 @@ async fn work_that_is_open_keeps_a_session() -> Result<()> {
     .await?;
     workers::next(&mut l.ws, "cancel_turn").await?;
     finish(&mut l).await?;
-    rest(&mut l, 4).await?;
+    rest(&mut l, 4, "prompts are waiting").await?;
     let at = version(&l.host, "n-a").await?;
     at_last(&l.host, "n-a", "prompts are waiting").await?;
     let page = api_reading(

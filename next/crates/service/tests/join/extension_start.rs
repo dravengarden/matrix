@@ -8,7 +8,7 @@ fn hash(v: &Value) -> String {
 
 // Sign a complete synthetic release. For the negative case even the
 // publisher signs the incorrect artifact digest and the operator pins it.
-fn package(root: &Path, wrong: bool, browser: bool) -> Result<Value> {
+pub fn package(root: &Path, wrong: bool, browser: bool) -> Result<Value> {
     let key = root.join("publisher");
     ensure!(
         Command::new("ssh-keygen")

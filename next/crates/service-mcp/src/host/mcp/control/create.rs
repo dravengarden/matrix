@@ -85,6 +85,29 @@ fn wanted(body: &Value) -> Result<Wanted, Error> {
     })
 }
 
+/// The agent that goes on with a session: `of` has its project and Machine.
+pub(super) fn wanted_target(body: &Value, of: (Option<String>, String)) -> Result<Wanted, Error> {
+    let keys = [
+        "provider",
+        "provider_account_id",
+        "machine_id",
+        "cwd",
+        "runtime_machine_id",
+        "preset",
+    ];
+    let mut named = json!({});
+    for key in keys {
+        named[key] = body[key].clone();
+    }
+    let mut wanted = wanted(&named)?;
+    if wanted.provider.is_none() {
+        return Err(argument("provider is required"));
+    }
+    wanted.project = wanted.project.or(of.0);
+    wanted.machine = wanted.machine.or(Some(of.1));
+    Ok(wanted)
+}
+
 async fn create(write: Write) -> Value {
     if let Err(error) = only_keys(&write.input, &["body", "notify", "wait_ms_before_async"]) {
         return write.refused(error);
