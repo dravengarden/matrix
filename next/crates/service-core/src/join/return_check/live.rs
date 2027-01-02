@@ -9,7 +9,10 @@ type Tables = BTreeMap<String, BTreeSet<String>>;
 /// `table: column column`, in `new.txt` with ` | way back` behind it.
 fn read(text: &str, explained: bool) -> Result<Tables> {
     let mut tables = Tables::new();
-    for line in text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+    for line in text
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
         let (names, back) = line.split_once('|').unwrap_or((line, ""));
         ensure!(
             explained != back.trim().is_empty(),
