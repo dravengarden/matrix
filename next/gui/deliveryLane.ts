@@ -8,6 +8,7 @@ export const numbered:ReadonlySet<string> = new Set([
 const routes = new Set([
   "/v1/drafts/order", "/v1/drafts/library/mutations", "/v1/folders", "/v1/pins", "/v1/queue/lease",
   "/v1/settings/agents", "/v1/settings/skills", "/v1/settings/layout",
+  "/v1/settings/cache", "/v1/cache/choice",
 ]);
 export type Data = string | Uint8Array<ArrayBuffer>;
 export type Write = { path: string; method: string; headers: [string,string][]; body: Data };

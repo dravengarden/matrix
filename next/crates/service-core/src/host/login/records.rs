@@ -74,6 +74,9 @@ impl Row {
     pub fn open(&self) -> bool {
         matches!(self.state.as_str(), "sending" | "sent")
     }
+    pub fn expired(&self, time: u64) -> bool {
+        time >= self.created.saturating_add(900_000)
+    }
 }
 #[derive(Debug)]
 pub(super) struct IdentityConflict;
@@ -271,6 +274,13 @@ impl Records {
     }
     pub fn browser_reset(&self, pending: bool) -> Result<()> {
         self.db.write_with(|tx| {
+            // Made by its first row: the release before deletes nothing for
+            // good while this table is there.
+            if pending {
+                tx.execute_batch(include_str!("resets.sql"))?;
+            } else if !tx.table_exists(None, "subscription_resets")? {
+                return Ok(());
+            }
             let sql = if pending {
                 "INSERT OR IGNORE INTO subscription_resets(scope) VALUES(?)"
             } else {
@@ -289,7 +299,10 @@ impl Records {
         adopt: Option<u64>,
     ) -> Result<Row> {
         self.db.write_with(|tx| {
-            if protected::admits(&b.provider) && adopt.is_none() {
+            if protected::admits(&b.provider)
+                && adopt.is_none()
+                && tx.table_exists(None, "subscription_resets")?
+            {
                 let pending: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM subscription_resets WHERE scope=?)",
                     [&self.scope],
@@ -499,6 +512,17 @@ impl Records {
             tx.execute(
                 "INSERT INTO native_logins VALUES(?,?,?,?,'',?,'failed',NULL)",
                 params![self.scope, key, number, binding, now()],
+            )?;
+            Ok(())
+        })
+    }
+    /// End the open key entry, if there is one. At most one row is open.
+    pub fn end_entry(&self) -> Result<()> {
+        self.db.write_with(|tx| {
+            tx.execute(
+                "UPDATE native_logins SET state='cancelled'
+                 WHERE scope=? AND state IN ('sending','sent')",
+                [&self.scope],
             )?;
             Ok(())
         })

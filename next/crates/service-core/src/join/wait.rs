@@ -53,6 +53,10 @@ impl Flight {
 pub(super) struct Runtime {
     // Last nonzero report on this line, scoped to a single worker.
     pub(super) background: BTreeMap<String, (String, u32)>,
+    /// What a planner called the work of its child. It never changes.
+    pub(super) tasks: BTreeMap<String, Option<String>>,
+    /// Release switches begun by this process. Only for display.
+    pub(super) updating: BTreeMap<String, Updating>,
     pub(super) credentials: super::renewed::Tracking,
     pub(super) goals: BTreeMap<String, control::Progress>,
     pub(super) direct: Option<super::direct::Permit>,
@@ -71,6 +75,9 @@ pub(super) struct Runtime {
     pub(super) gates: BTreeMap<String, std::mem::Discriminant<StartGate>>,
     pub(super) retry_idle: BTreeMap<String, Instant>,
     pub(super) idle: BTreeMap<String, (String, u64, Instant)>,
+    /// When to look again whether a session rested too long, and which did.
+    pub(super) cache_look: BTreeMap<String, Instant>,
+    pub(super) cache_due: std::collections::BTreeSet<String>,
     pub(super) person: BTreeMap<String, person_send::Sent>,
 }
 

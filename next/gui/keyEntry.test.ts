@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { fieldAt, readObject } from "./fixture/inspect.ts";
+import type { Observed } from "./holds.ts";
 import { keyEntry } from "./keyEntry.ts";
 import { catalog } from "./providerMarks.ts";
 
@@ -15,7 +16,11 @@ const offered = (provider: string) => ({
   settings_providers: true, settings_login: true,
   accounts: [{ provider, scope: "paid", machine: "one" }],
 });
-interface Sent { readonly tag: unknown; readonly operation: unknown; readonly request_id: unknown; readonly code: unknown }
+interface Sent {
+  readonly tag: unknown; readonly operation: unknown; readonly request_id: unknown; readonly code: unknown;
+  /** Never kept in the browser, and alive after the page. */
+  readonly direct?: boolean; readonly keepalive?: boolean;
+}
 const commandOf = (body: unknown): Sent => {
   const { tag, operation, request_id, code } = readObject(body);
   return { tag, operation, request_id, code };
@@ -29,7 +34,7 @@ const asks = (provider: string, request: string) => view(request, "sent", {
   verification_url: ADDRESS[provider], input_required: true, expires_at_ms: Date.now() + 60_000,
 });
 
-async function enter(provider: string, answer: Answer, body: unknown = { method: "api-key", secret: SECRET }, raw: unknown = offered(provider)) {
+async function enter(provider: string, answer: Answer, body: unknown = { method: "api-key", secret: SECRET }, raw: unknown = offered(provider), page = new EventTarget()) {
   const sent: Sent[] = [];
   const reply = await keyEntry(
     new Request("https://fixture.invalid/api/provider-accounts/bound-paid/credentials", { method: "POST", body: JSON.stringify(body) }),
@@ -39,11 +44,13 @@ async function enter(provider: string, answer: Answer, body: unknown = { method:
       const headers = new Headers(init.headers);
       expect(headers.get("x-matrix-account")).toBe("paid");
       expect(headers.has("x-matrix-provider-digest")).toBe(false);
-      const command = commandOf(init.body);
+      const observed: Observed = init;
+      const command = { ...commandOf(init.body), direct: observed.direct === true, keepalive: init.keepalive === true };
       sent.push(command);
       return answer(command);
     },
     async () => {},
+    page,
   );
   const text = reply === undefined ? "" : await reply.text();
   expect(text).not.toContain(SECRET);
@@ -77,12 +84,43 @@ test("a lost answer is read back and the key is never submitted again", async ()
 test("without a matching request nothing receives the key", async () => {
   const other = (c: Sent) => view(String(c.operation), "sent", {
     verification_url: "https://example.test/api-keys", input_required: true, expires_at_ms: Date.now() + 60_000 });
-  for (const answer of [other, () => asks("matrix-pi-openai", "someone-else"), () => new Response(null, { status: 409 }),
+  for (const answer of [other, () => asks("matrix-pi-openai", "someone-else"),
     (): Response => { throw new Error("offline"); }]) {
     const { status, sent } = await enter("matrix-pi-openai", answer);
     expect(status).toBe(409);
-    expect(sent.map((c) => c.tag)).toEqual(["begin_login"]);
+    // What may have been opened is ended.
+    expect(sent.map((c) => c.tag)).toEqual(["begin_login", "cancel_login"]);
+    expect(sent[1]?.request_id).toBe(sent[0]?.operation);
   }
+  const { status, sent } = await enter("matrix-pi-openai", () => new Response(null, { status: 409 }));
+  expect(status).toBe(409);
+  expect(sent.map((c) => c.tag)).toEqual(["begin_login"]);
+});
+
+test("a page that closes before the key leaves ends its request", async () => {
+  const page = new EventTarget();
+  const { sent } = await enter("matrix-pi-deepseek", (c) => {
+    if (c.tag === "begin_login") {
+      page.dispatchEvent(new Event("pagehide"));
+      throw new Error("closed");
+    }
+    return new Response(null, { status: 409 });
+  }, undefined, undefined, page);
+  expect(sent[1]).toMatchObject({ tag: "cancel_login", request_id: sent[0]?.operation, direct: true, keepalive: true });
+  // From the key on, its end decides. Closing takes nothing back.
+  const late = await enter("matrix-pi-deepseek", (c) => {
+    if (c.tag === "begin_login") return asks("matrix-pi-deepseek", String(c.operation));
+    page.dispatchEvent(new Event("pagehide"));
+    return view(String(c.request_id), "completed");
+  }, undefined, undefined, page);
+  expect(late.status).toBe(204);
+  expect(late.sent.map((c) => c.tag)).toEqual(["begin_login", "submit_login_code"]);
+});
+
+test("the browser keeps no key entry to open later", async () => {
+  const { sent } = await enter("deepseek-harness", (c) =>
+    c.tag === "begin_login" ? asks("deepseek-harness", String(c.operation)) : view(String(c.request_id), "completed"));
+  expect(sent[0]).toMatchObject({ tag: "begin_login", direct: true });
 });
 
 test("a refused key is reported as not saved", async () => {
@@ -90,7 +128,8 @@ test("a refused key is reported as not saved", async () => {
     c.tag === "begin_login" ? asks("codex-deepseek", String(c.operation)) : new Response(null, { status: 409 }));
   expect(status).toBe(409);
   expect(text).not.toContain("key_unconfirmed");
-  expect(sent).toHaveLength(2);
+  expect(sent.map((c) => c.tag)).toEqual(["begin_login", "submit_login_code", "cancel_login"]);
+  expect(sent[2]?.request_id).toBe(sent[0]?.operation);
 });
 
 test("only a whole key of a key account with open sign-in reaches the service", async () => {

@@ -347,6 +347,8 @@ export class Delivery {
 
   async call(path: string, init: RequestInit): Promise<Response> {
     const { method, body } = init;
+    const observed: Observed = init;
+    if (observed.direct === true) return this.#call(path, init);
     if ((method == null || method === "") || !(typeof body === "string" || (body instanceof Uint8Array && body.buffer instanceof ArrayBuffer)))
       return this.#call(path,init);
     const write: Write = {path, method, body: typeof body === "string" ? body : new Uint8Array(body),
@@ -382,7 +384,6 @@ export class Delivery {
     const row:Entry = {...write, id:crypto.randomUUID(), lane, owner, mark};
     if (command(path) || path==="/v1/handoff" || path==="/v1/reviews")
       row.providers=this.resends.capture(path,q,new Headers(write.headers));
-    const observed: Observed = init;
     const seen = observed.observedHold;
     if (validMark(seen)) row.observedHold=seen;
     return this.#track(row.id, this.#lock.request(row.id, async () => {

@@ -109,7 +109,10 @@ impl Joined {
             Ok((open,members))
         })?;
         let ids = || members.iter().map(|m| m.id.clone()).collect();
-        if open && members.iter().all(|m| m.may_wait(now)) {
+        if open
+            && members.iter().all(|m| m.may_wait(now))
+            && !self.reminded(parent, now, members.iter().map(|m| m.since).min())?
+        {
             return Ok(ids());
         }
         if members.len() < 2 {
