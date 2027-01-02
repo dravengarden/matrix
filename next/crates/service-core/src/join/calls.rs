@@ -9,6 +9,16 @@ enum Plan {
     Native(Option<Box<selection::Plan>>),
     Managed(Box<managed::Start>, String),
 }
+
+impl Plan {
+    fn digest(&self, action: &str, args: &Value) -> Result<String> {
+        match self {
+            Self::Native(Some(plan)) => Ok(plan.digest.clone()),
+            Self::Native(None) => digest((action, args)),
+            Self::Managed(_, hash) => Ok(hash.clone()),
+        }
+    }
+}
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
@@ -21,10 +31,11 @@ impl std::fmt::Display for PresetDenied {
 }
 impl std::error::Error for PresetDenied {}
 
-/// The account or the prompt moved between the look and the write. Nothing was
-/// accepted, so the same operation may look again.
+/// The account, the session or the prompt moved between the look and the write. Nothing was
+/// accepted, so the same operation may look again. Outside this module it also
+/// says that the operation has no receipt: `invoke_as` looked after the move.
 #[derive(Debug)]
-struct Moved(&'static str);
+pub struct Moved(&'static str);
 impl std::fmt::Display for Moved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.0)
@@ -963,16 +974,15 @@ async fn invoke_as(
     limits: Limits,
     plan: Plan,
 ) -> Result<Value> {
-    // Starts and ends of workers move the account under a new call, the end of
-    // a worker keeps its session busy for a moment, and the prompt moves from
-    // the queue to its turn under a stop. Each refusal changed nothing, so the
-    // same operation looks again. Its receipt is read first each time, so it
-    // is never accepted twice.
-    let repeats = matches!(action, "calls.start" | "calls.continue" | "calls.cancel");
+    // The prompt moves from the queue to its turn under a stop, and the end of a
+    // worker keeps its session busy for a moment. Each refusal changed nothing,
+    // so the same stop looks again. Its receipt is read first each time. A start
+    // never looks again by itself: its caller may have been stopped meanwhile.
+    let repeats = action == "calls.cancel";
     let mut pauses = [20, 40, 80, 160, 320, 320, 320, 320, 320]
         .into_iter()
         .filter(|_| repeats);
-    loop {
+    let result = loop {
         let result = invoke_once(
             root,
             who.clone(),
@@ -984,13 +994,30 @@ async fn invoke_as(
         )
         .await;
         if !matches!(&result, Err(e) if e.is::<Moved>() || control::busy(&e.to_string())) {
-            return result;
+            break result;
         }
         let Some(pause) = pauses.next() else {
-            return result;
+            break result;
         };
         tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+    };
+    // The account can also move before the receipt of an operation that was
+    // accepted earlier was looked for. Only without one nothing happened.
+    if let (Err(error), Some(op)) = (&result, &operation)
+        && (error.is::<Moved>() || control::busy(&error.to_string()))
+    {
+        if let Some(row) = receipt(root, &who.1, op)? {
+            ensure!(
+                row.digest == plan.digest(action, &args)?,
+                "operation conflict"
+            );
+            return row.view(root);
+        }
+        if !error.is::<Moved>() {
+            return Err(Moved("session busy").into());
+        }
     }
+    result
 }
 
 async fn invoke_once(
@@ -1093,13 +1120,10 @@ async fn invoke_once(
         "invalid operation"
     );
     let id = call_id(&parent, &op)?;
-    let (selected, managed, input_digest) = match plan {
-        Plan::Native(Some(p)) => {
-            let hash = p.digest.clone();
-            (Some(*p), None, hash)
-        }
-        Plan::Native(None) => (None, None, digest((action, &args))?),
-        Plan::Managed(q, hash) => (None, Some(q), hash),
+    let input_digest = plan.digest(action, &args)?;
+    let (selected, managed) = match plan {
+        Plan::Native(plan) => (plan.map(|plan| *plan), None),
+        Plan::Managed(q, _) => (None, Some(q)),
     };
     if let Some(row) = receipt(root, &parent, &op)? {
         ensure!(row.digest == input_digest, "operation conflict");
