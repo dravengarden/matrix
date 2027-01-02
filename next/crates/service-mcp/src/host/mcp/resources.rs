@@ -59,7 +59,6 @@ async fn automation_mutations_enforce_placement_replay_and_no_approval() -> anyh
     for action in [
         "automations.approve",
         "automations.resume",
-        "automations.run_now",
         "automations.report_outcome",
     ] {
         assert_eq!(
@@ -67,6 +66,30 @@ async fn automation_mutations_enforce_placement_replay_and_no_approval() -> anyh
             "error"
         );
     }
+    // A run by hand: the plan is active, on this Machine and of this owner.
+    let run =
+        |id: &str, op: &str| invoke("automations.run_now", json!({"automation":id}), Some(op));
+    assert_eq!(run("a", "r").await["error"]["code"], "not_runnable");
+    for id in ["b", "c", "none"] {
+        assert_eq!(run(id, "r").await["state"], "error");
+    }
+    _dir.1.write_with(|tx| {
+        tx.execute("UPDATE automations SET state='active' WHERE id='a'", [])?;
+        Ok(())
+    })?;
+    let first = run("a", "r1").await;
+    assert_eq!(first["value"]["run"]["state"], "queued", "{first}");
+    let again = run("a", "r1").await;
+    assert_eq!(again["value"]["replayed"], true);
+    assert_eq!(again["value"]["run"], first["value"]["run"]);
+    assert_eq!(
+        run("a", "r2").await["error"]["code"],
+        "manual_run_rate_limited"
+    );
+    let runs: u32 = _dir.1.read_with(|tx| {
+        Ok(tx.query_row("SELECT count(*) FROM automation_runs", [], |r| r.get(0))?)
+    })?;
+    assert_eq!(runs, 1);
     Ok(())
 }
 

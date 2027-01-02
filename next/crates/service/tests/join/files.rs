@@ -32,7 +32,7 @@ pub(super) async fn asked_for(ws: &mut Socket, payload: Value) -> Result<Value> 
     Ok(command["request_id"].clone())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn files_are_searched_in_the_own_checkout_only() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -122,7 +122,7 @@ async fn files_are_searched_in_the_own_checkout_only() -> Result<()> {
         host.request("/v1/files", Some(&request), &person),
         host.request("/v1/files", Some(&request), &person),
         async {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            clock::sleep(Duration::from_millis(500)).await;
             host.request("/v1/files", Some(&request), &person).await
         },
     );
@@ -139,7 +139,7 @@ async fn files_are_searched_in_the_own_checkout_only() -> Result<()> {
     assert_eq!(host.request("/healthz", None, "").await?.0, 200);
 
     // A Machine that goes away ends the search at once.
-    let start = std::time::Instant::now();
+    let start = clock::Instant::now();
     let (reply, _) = tokio::join!(
         host.request("/v1/files", Some(&request), &person),
         async move {

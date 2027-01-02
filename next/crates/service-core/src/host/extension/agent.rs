@@ -85,7 +85,7 @@ impl Machines {
         m.removable(machine, plugin)?;
         let (service, asked) = (root.clone(), order.clone());
         let until = now().saturating_add(APPROVED_MS);
-        let right = tokio::task::spawn_blocking(move || service.plugin_right(asked, until))
+        let right = tasks::blocking(move || service.plugin_right(asked, until))
             .await
             .map_err(|_| why(UNKNOWN))?
             .map_err(|_| {
@@ -95,16 +95,16 @@ impl Machines {
                 )
             })?;
         let (service, asked) = (root.clone(), order.clone());
-        let work = tokio::spawn(m.change_for(
+        let work = tasks::spawn(m.change_for(
             root.clone(),
             order,
             (machine.to_owned(), plugin.to_owned()),
             wish,
             right,
         ));
-        match tokio::time::timeout(ANSWER, work).await {
+        match clock::timeout(ANSWER, work).await {
             Ok(Ok(done)) => done,
-            Ok(Err(_)) => tokio::task::spawn_blocking(move || failed(&service, &asked, UNKNOWN))
+            Ok(Err(_)) => tasks::blocking(move || failed(&service, &asked, UNKNOWN))
                 .await
                 .map_err(unclear)?,
             Err(_) => Ok(()),
@@ -176,7 +176,7 @@ impl Manager {
         let approval = Approval::Session(Box::new(right));
         let (m, at) = (self.clone(), (machine.clone(), plugin.clone()));
         let done = apply(m, at.0, at.1, action.into(), approval, ask).await;
-        tokio::task::spawn_blocking(move || match done {
+        tasks::blocking(move || match done {
             Ok(Some(mut plan)) => {
                 let step = plan["plan_id"].as_str().and_then(|id| {
                     let plans = self.plans.lock().ok()?;

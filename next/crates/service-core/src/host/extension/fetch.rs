@@ -91,7 +91,7 @@ pub(super) fn address(text: &str) -> Result<reqwest::Url, Refused> {
 
 /// The file, and the address that gave it after every redirect.
 pub(super) async fn file(net: &impl Net, text: &str) -> Result<(Vec<u8>, reqwest::Url), Refused> {
-    tokio::time::timeout(WHOLE, follow(net, address(text)?))
+    clock::timeout(WHOLE, follow(net, address(text)?))
         .await
         .map_err(|_| SLOW)?
 }
@@ -128,7 +128,7 @@ pub(super) struct Web;
 
 impl Net for Web {
     async fn lookup(&self, host: &str) -> Option<Vec<IpAddr>> {
-        let found = tokio::time::timeout(CONNECT, tokio::net::lookup_host((host, PORT)))
+        let found = clock::timeout(CONNECT, tokio::net::lookup_host((host, PORT)))
             .await
             .ok()?
             .ok()?;
@@ -229,7 +229,7 @@ mod tests {
         (done, net.asked.into_inner().unwrap())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn only_checked_public_addresses_are_asked() {
         const OUT: &[&str] = &["93.184.216.34"];
         let (done, asked) = run("https://a.test/x", &[("a.test", OUT)], &[]).await;

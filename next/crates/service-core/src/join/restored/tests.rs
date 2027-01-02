@@ -373,7 +373,8 @@ fn every_table_is_named_once() -> Result<()> {
         assert!(seen.insert(name), "{name} is named twice");
     }
     let (_dir, db) = super::super::return_check::reference()?;
-    let mut found = super::super::return_check::written()?;
+    let mut found: std::collections::BTreeSet<_> =
+        super::super::return_check::written()?.into_keys().collect();
     assert!(found.len() > 120, "{}", found.len());
     found.extend(tables(&db)?);
     let open: Vec<_> = found

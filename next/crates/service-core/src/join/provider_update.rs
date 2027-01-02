@@ -74,7 +74,7 @@ impl Joined {
         {
             return Ok(None);
         }
-        let scheduled=tx.query_row("SELECT EXISTS(SELECT 1 FROM service_provider_updates WHERE session=? AND epoch=? AND source=? AND target=? AND started=0)",
+        let scheduled=tx.kept_row("SELECT EXISTS(SELECT 1 FROM service_provider_updates WHERE session=? AND epoch=? AND source=? AND target=? AND started=0)",
             (s,view.binding.epoch,&launch.provider_generation_digest,digest),|r|r.get(0))?;
         Ok(Some(UpdatePlan {
             current: launch.provider_version.clone(),
@@ -91,6 +91,7 @@ impl Joined {
         caller: &Principal,
         q: &Hibernate,
         wish: &UpdateWish,
+        order: Option<&control::Order>,
     ) -> Result<Response> {
         let s = &q.session;
         let reg = self.registration(s)?;
@@ -100,7 +101,10 @@ impl Joined {
         );
         let (revision, state) = self.latest(s)?;
         let open = matches!((self.gate)(s), StartGate::Open);
-        self.store_once(caller, ("hibernate", &q.operation, s), q, |tx| {
+        let sender = order.map(control::Order::by);
+        let sender = sender.as_ref().unwrap_or(caller);
+        let mut mark = None;
+        let stored = self.store_once(sender, ("hibernate", &q.operation, s), q, |tx| {
             Self::check_revision(tx, s, revision)?;
             let plan = self.update_plan(tx, s, &reg)?.context(CHANGED)?;
             ensure!(
@@ -115,7 +119,7 @@ impl Joined {
                     "DELETE FROM service_provider_updates WHERE session=? AND started=0",
                     [s],
                 )?;
-                return Ok(());
+                return control::Order::also(order, tx, self, s);
             }
             ensure!(!plan.scheduled && open, "not accepted: update unavailable");
             let by = serde_json::to_vec(caller)?;
@@ -133,10 +137,12 @@ impl Joined {
                 ),
             )?;
             if immediate {
-                self.begin_update(tx, s, &state, &plan, (&q.operation, &by), false)?;
+                mark = Some(self.begin_update(tx, s, &state, &plan, (&q.operation, &by), false)?);
             }
-            Ok(())
-        })
+            control::Order::also(order, tx, self, s)
+        })?;
+        self.show_update(s, mark);
+        Ok(stored)
     }
 
     pub(super) fn begin_update(
@@ -147,7 +153,7 @@ impl Joined {
         plan: &UpdatePlan,
         (op, caller): (&str, &[u8]),
         automatic: bool,
-    ) -> Result<()> {
+    ) -> Result<Updating> {
         let cursor = &state["cursor"];
         self.check_rest(tx, s, cursor)?;
         ensure!(
@@ -159,16 +165,21 @@ impl Joined {
             (s, plan.epoch, op, caller),
         )?;
         tx.execute("INSERT INTO service_rest VALUES(?,?)", (s, plan.epoch))?;
-        self.runtime.lock().unwrap().updating.insert(
-            s.into(),
-            Updating {
-                source: plan.current.clone(),
-                target: plan.version.clone(),
-                automatic,
-                since: (self.now)(),
-            },
-        );
-        Ok(())
+        Ok(Updating {
+            source: plan.current.clone(),
+            target: plan.version.clone(),
+            automatic,
+            since: (self.now)(),
+        })
+    }
+
+    /// Once the start of the update is stored. Until then `mark_update` tells it
+    /// from the ledger.
+    pub(super) fn show_update(&self, s: &str, mark: Option<Updating>) {
+        if let Some(mark) = mark {
+            let mut rt = self.runtime.lock().unwrap();
+            rt.updating.insert(s.into(), mark);
+        }
     }
 
     // Never adopt a different release after an interrupted reload. Destructive
@@ -225,7 +236,8 @@ impl Joined {
         {
             return Ok(false);
         }
-        self.db.write_with(|tx|{
+        let mut mark = None;
+        let done = self.db.write_with(|tx|{
                 if !tx.query_row("SELECT EXISTS(SELECT 1 FROM service_provider_updates WHERE session=? AND operation=? AND started=?)",
                    (s,op,started),|r|r.get::<_,bool>(0))? {return Ok(false)}
                 if !started && current && reg.owner==serde_json::from_slice::<Principal>(by)?
@@ -235,7 +247,7 @@ impl Joined {
                         || Self::check_revision(tx,s,rev).is_err() || self.check_rest(tx,s,&state["cursor"]).is_err(){
                         return Ok(false)
                     }
-                    self.begin_update(tx,s,&state,&plan,(op,by),true)?;
+                    mark = Some(self.begin_update(tx,s,&state,&plan,(op,by),true)?);
                     tx.execute("UPDATE service_provider_updates SET started=1 WHERE session=?",[s])?;
                 }else{
                     if started && tx.execute("DELETE FROM service_reloads WHERE session=? AND operation=?",(s,op))?==1{
@@ -244,7 +256,9 @@ impl Joined {
                     tx.execute("DELETE FROM service_provider_updates WHERE session=?",[s])?;
                 }
                 Ok(true)
-            })
+            })?;
+        self.show_update(s, mark);
+        Ok(done)
     }
 
     pub(super) fn guard_update(&self, tx: &Transaction<'_>, s: &str, id: &str) -> Result<()> {

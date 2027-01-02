@@ -89,7 +89,7 @@ export const TRASHED = "This session is in Trash. Restore it to continue.";
 const clear = (reason: string): string => (reason === IN_TRASH ? TRASHED : reason);
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes,call_rounds,order,review_model,senders,planner,sidebar,found_by,child_states,installs";
+const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes,call_rounds,order,review_model,senders,planner,sidebar,found_by,child_states,installs,began,stopping";
 const post = (body: unknown, patience: number | AbortSignal = 15000, reads = READS): RequestInit => ({
   method: "POST",
   signal: typeof patience === "number" ? AbortSignal.timeout(patience) : patience,
@@ -100,6 +100,7 @@ const post = (body: unknown, patience: number | AbortSignal = 15000, reads = REA
   body: JSON.stringify(body),
 });
 
+import { Covered } from "./covered.ts";
 import { download, policy, type Link } from "./link.ts";
 import { put, restore, Attachments } from "./uploads.ts";
 import type { Shelved } from "./trash.ts";
@@ -109,7 +110,7 @@ export type Listings = Map<string, {version:string; page:T_Listing}>;
 // A conditional list reply has no JSON body. Only its orders are new.
 // Only backwards references to literal menus on this page. Expand before
 // contract validation so early list reads and conditional reads agree.
-function expandChoices(view: unknown, bytes: number): unknown {
+export function expandChoices(view: unknown, bytes: number): unknown {
   if (!record(view) || view["tag"] !== "listing" || !Array.isArray(view["sessions"])) return view;
   const menus = new Map<number, { value: unknown; bytes: number }>();
   for (const [i, row] of view["sessions"].entries()) {
@@ -267,6 +268,13 @@ export class Service {
     answer.catch(() => undefined);
     this.#early.set("folders", answer);
   }
+  /** The newest frames and the state of a conversation that is about to open.
+   *  Before the offers arrive there is no throughput estimate for `limit`. */
+  earlyConversation(session: string, limit = 32, call?: Call, cancel?: AbortSignal): void {
+    this.early("/v1/commands", { tag: "history", session }, true, call, cancel)?.catch(() => undefined);
+    if (!this.expects(session))
+      this.early("/v1/transcript", { session, limit }, false, call, cancel)?.catch(() => undefined);
+  }
   /** Whether the newest frames of a session were asked for already. */
   expects(session: string): boolean {
     return this.#expected(session) !== undefined;
@@ -290,6 +298,7 @@ export class Service {
       if (key.startsWith("/v1/transcript") && key.includes(`"session":${JSON.stringify(session)}`) && key.includes('"after"'))
         this.#early.delete(key);
   }
+  readonly covered: Covered = new Covered();
   /** The number of the newest notice of each session. */
   readonly noticed: Map<string, number> = new Map();
   /** Throws if an answer is not of the ledger of the line that takes it. */
@@ -489,6 +498,7 @@ export class Service {
             if (oldest !== undefined) this.#lists.delete(oldest);
           }
           this.#lists.set(JSON.stringify(request), {version, page: body});
+          this.covered.page(request.after?.position ?? 0, reply);
         }
         if (body.tag === "record" && brief) this.versions.set(body, version);
       }
@@ -563,6 +573,7 @@ export class Service {
         return { tag: "refused", reason: "Sign in again. Nothing was changed." };
       const raw = strictJson(early?.text ?? await reply.text(), 8_388_608, 8);
       const folders = reply.ok ? fromService(() => decodeFolders(raw)) : undefined;
+      this.covered.folders(reply);
       if (folders !== undefined && !(folders instanceof Refusal)) return { tag: "ok", folders };
       if (reply.status === 409 && record(raw) && typeof raw["reason"] === "string")
         return { tag: "refused", reason: `Not changed: ${raw["reason"]}` };
@@ -710,18 +721,25 @@ export class Service {
     let greeting = true;
     try {
       for (;;) {
-        // A suspended phone may resume with a half-open stream. A
-        // heartbeat is due every ten seconds. Reconnect for a complete
-        // listing if none arrives, even while other reads still succeed.
-        // A busy shared connection can hold back the beat. Allow one
-        // additional interval on progress, but never lose a dead watch.
+        // A suspended phone may resume with a half-open stream, and WebKit may
+        // not tell of an end. A heartbeat is due every ten seconds. One that is
+        // late can wait on a busy line behind other answers, but not behind the
+        // answer to a question that was asked later: then the watch is dead.
         const since = Date.now();
+        const asked = new AbortController();
+        const cancel = (): void => { reader.cancel().catch(() => undefined); };
         let timer = setTimeout(() => {
-          const cancel = () => { reader.cancel().catch(() => undefined); };
-          if (this.#lastByte > since) timer = setTimeout(cancel, 20000);
-          else cancel();
-        }, 20000);
-        const { done, value } = await reader.read().finally(() => clearTimeout(timer));
+          this.#call("/v1/me", { signal: asked.signal }).then(reply => reply.text())
+            .then(() => { if (!asked.signal.aborted) cancel(); }, () => undefined);
+          timer = setTimeout(() => {
+            if (this.#lastByte > since) timer = setTimeout(cancel, 20000);
+            else cancel();
+          }, 8000);
+        }, 12000);
+        const { done, value } = await reader.read().finally(() => {
+          clearTimeout(timer);
+          asked.abort();
+        });
         if (done) return;
         const lines = (rest + decoder.decode(value, { stream: true })).split("\n");
         rest = lines.pop() ?? "";
@@ -741,6 +759,8 @@ export class Service {
           // The first hint opens the watch. A list prefetched before
           // that greeting still needs the subsequent refresh.
           previousList = list && !greeting;
+          // It says the order as a beat to a page that knows the word.
+          if (greeting && row.session === undefined) this.covered.greeting(row.order);
           greeting = false;
           if (row.session !== undefined && row.order !== undefined)
             this.noticed.set(row.session, Math.max(row.order, this.noticed.get(row.session) ?? 0));

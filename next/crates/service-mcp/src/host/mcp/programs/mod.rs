@@ -94,7 +94,7 @@ pub(super) async fn read(door: Door, program: Program) -> Value {
     }
     let sdk = {
         let door = door.clone();
-        let kinds = tokio::task::spawn_blocking(move || query::kinds(&door)).await;
+        let kinds = tasks::blocking(move || query::kinds(&door)).await;
         let kinds = json!(kinds.unwrap_or_default()).to_string();
         BLITZ_SDK.replace("/*query-kinds*/[]", &kinds)
     };
@@ -159,7 +159,7 @@ impl Drop for Run {
             .clone()
             .program(machine, session, ProgramStep::Cancel { run });
         // Without a runtime or a line the Machine's own lease ends it.
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        if let Some(runtime) = tasks::Runtime::try_current() {
             runtime.spawn(async move {
                 let _ = cancel.await;
             });
@@ -179,7 +179,7 @@ async fn run(door: &Door, session: String, start: ProgramStep) -> Result<Value, 
     // A cancelled caller releases admission immediately. If Start is already
     // on the line, still collect its run ID so Drop can cancel that exact run.
     let (tx, rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(async move {
+    tasks::spawn(async move {
         if !tx.is_closed() {
             let _ = tx.send(run.start(start).await);
         }
@@ -249,14 +249,13 @@ async fn answer(
         door.machine.clone(),
         door.binding.clone(),
     );
-    let open = tokio::task::spawn_blocking(move || {
-        peers.is_some_and(|peers| peers.calls_open(&machine, &binding))
-    });
+    let open =
+        tasks::blocking(move || peers.is_some_and(|peers| peers.calls_open(&machine, &binding)));
     if !open.await.unwrap_or(false) {
         return refuse("permission_denied");
     }
     if operation == query::OPERATION {
-        let found = tokio::task::spawn_blocking(move || query::batch(&door, &budget, &arguments));
+        let found = tasks::blocking(move || query::batch(&door, &budget, &arguments));
         return match found.await.unwrap_or_else(|_| Err("unavailable".into())) {
             Ok(value) => json!({"ok":value}),
             Err(code) => refuse(&code),

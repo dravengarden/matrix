@@ -30,10 +30,13 @@ pub(crate) use translation::{forget_pin, forget_session, install_reader_schema};
 mod machine;
 mod pack;
 mod page;
+pub mod pages;
 mod proof;
 mod push;
 mod storage;
+mod strain;
 pub(crate) use storage::{ROUTES_SCHEMA, UPGRADE_SCHEMA, login::Binding};
+pub use strain::runtime;
 mod transfers;
 mod trust;
 mod updates;
@@ -56,12 +59,12 @@ use std::{
     fs,
     path::Path,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, UNIX_EPOCH},
 };
 use tokio::sync::watch;
 
 fn now() -> u64 {
-    SystemTime::now()
+    clock::wall()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
@@ -128,6 +131,26 @@ pub async fn release_restored(cfg: &Config) -> Result<String> {
         .context("sequence exhausted")?;
     crate::join::restored::release(&db, &cfg.signin.owner, floor, now())?;
     newest(&db)
+}
+
+/// Takes over what the old Matrix knew of agents, folders and the usage bar. The
+/// service is stopped for it, because only one process may write the ledger.
+pub fn carry(cfg: &Config, step: &str, plan: &Path) -> Result<Vec<String>> {
+    use crate::join::profiles::carry::{Step, run};
+    let step = match step {
+        "check" => Step::Check,
+        "apply" => Step::Apply,
+        "back" => Step::Back,
+        _ => anyhow::bail!("expected check, apply or back"),
+    };
+    let plan = serde_json::from_slice(&fs::read(plan)?).context("invalid plan")?;
+    let db = Journal::open(&cfg.ledger, &cfg.witness)?;
+    ensure!(!db.needs_review(), "the ledger is blocked");
+    if step == Step::Check {
+        db.read_with(|tx| run(tx, &cfg.signin.owner, &plan, step))
+    } else {
+        db.write_with(|tx| run(tx, &cfg.signin.owner, &plan, step))
+    }
 }
 
 fn newest(db: &Journal) -> Result<String> {
@@ -198,6 +221,7 @@ async fn application(
         .timings
         .clone()
         .map(|socket| timings::Timings::start(socket, ledger::spent));
+    strain::tell(&db, timings.clone());
     let traces = timings.clone().map(crate::join::traces::Traces::new);
     let (service, peers, account) = storage::connect(
         (push.clone(), enter),
@@ -217,6 +241,12 @@ async fn application(
                 ("machines", away.len() as u64),
                 ("machines_online", online as u64),
             ];
+            let log = journal.log();
+            all.push(("ledger_log_bytes", log.bytes));
+            all.push((
+                "ledger_read_ms",
+                u64::try_from(log.read.took.as_millis()).unwrap_or(u64::MAX),
+            ));
             if let Ok(Some(at)) = journal.last_backup_ms() {
                 all.push(("backup_age_ms", timings::now_ms().saturating_sub(at)));
             }
@@ -231,13 +261,13 @@ async fn application(
         let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone()).merge(
             push::presence(sender.clone(), service.clone(), cfg.signin.owner.clone()),
         );
-        tokio::spawn(sender.run(stop.clone()));
+        tasks::spawn(sender.run(stop.clone()));
         routes
     } else {
         Router::new()
     };
     if cfg.cache_renewal && !db.needs_review() {
-        tokio::spawn(service.clone().read_conversations(stop.clone()));
+        tasks::spawn(service.clone().read_conversations(stop.clone()));
     }
     let hosts = auth.clone();
     let mut browser_end = Router::new();
@@ -282,7 +312,7 @@ async fn application(
         stop.clone(),
     )?;
     let machines = peers.clone();
-    tokio::spawn(service.clone().look_at_records(stop.clone()));
+    tasks::spawn(service.clone().look_at_records(stop.clone()));
     let vital = vital::Vital::watch(db.clone(), stop.clone());
     let away = peers.clone();
     let health = vital::route(
@@ -344,11 +374,14 @@ async fn application(
         .merge(notifications)
         .merge(timings.as_ref().map(reports).unwrap_or_default())
         .fallback(|| async { StatusCode::NOT_FOUND });
+    let pages = pages::Pages::offer(&api, &machines);
     let doors = access::protect(auth.clone(), http::marked(api, mark), left);
     let doors = match device {
         Some(push) => push::forget_on_sign_out(push, auth.clone(), doors),
         None => doors,
     };
+    // They live as long as the page itself.
+    let doors = doors.layer(axum::Extension(pages));
     let router = doors
         .merge(browser_end)
         .merge(routes)
@@ -501,18 +534,43 @@ const MACHINE_BODY: Duration = Duration::from_secs(3);
 const STRANGER: usize = 65536;
 const HEADERS: Duration = Duration::from_secs(75);
 
-pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
-    let began = std::time::Instant::now();
+pub async fn serve(cfg: Config, enter: mcp::Enter) -> Result<()> {
+    let listen = cfg.listen;
+    serve_at(cfg, enter, || async move {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate())?;
+        let listener = tokio::net::TcpListener::bind(listen).await?;
+        Ok((listener, async move {
+            term.recv().await;
+        }))
+    })
+    .await
+}
+
+/// The whole service behind a door that its caller opens when all is ready:
+/// where clients come in, and what ends it.
+pub async fn serve_at<L, E, F>(
+    mut cfg: Config,
+    enter: mcp::Enter,
+    open: impl FnOnce() -> F,
+) -> Result<()>
+where
+    F: Future<Output = Result<(L, E)>>,
+    L: axum::serve::Listener<Addr: std::fmt::Display>,
+    E: Future<Output = ()>,
+{
+    let began = clock::Instant::now();
     ensure!(cfg.witness.is_file(), "missing witness");
     everyday::report();
     cfg.everyday = everyday::Everyday::read(&cfg.ledger)?;
     cfg.everyday.watch(&cfg.ledger);
     let db = Journal::open(&cfg.ledger, &cfg.witness)?;
+    let ledger = db.clone();
     let (shutdown, stop) = watch::channel(false);
     let (app, machines, login) = application(enter, &cfg, db.clone(), stop.clone()).await?;
     let app = machines.fence(&cfg.ledger, app, login)?;
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let mut listener = tokio::net::TcpListener::bind(cfg.listen).await?;
+    let (mut listener, end) = open().await?;
+    let mut end = std::pin::pin!(end);
     let mut request =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
     if let Some(timings) = machines.timings() {
@@ -526,7 +584,7 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     }
     let notes = machines.timings().cloned();
     let mut stopping = stop;
-    tokio::spawn(async move {
+    tasks::spawn(async move {
         let directory = cfg.backup;
         let room = limits::Room::new(&cfg.ledger);
         let mut hourly = backup_schedule();
@@ -537,7 +595,7 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
                 _ = request.recv() => {},
                 _ = hourly.tick() => {},
             }
-            let (since, mut bytes) = (std::time::Instant::now(), 0);
+            let (since, mut bytes) = (clock::Instant::now(), 0);
             let result = if let Some(needed) = room.for_a_copy() {
                 let note = directory.join("room");
                 if std::fs::read_to_string(&note).ok() != Some(needed.to_string())
@@ -560,7 +618,7 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
                             crate::join::restored::backup_reader,
                         )
                     };
-                    match tokio::task::spawn_blocking(copy).await {
+                    match tasks::blocking(copy).await {
                         Ok(Ok(path)) => {
                             bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
                             if path
@@ -609,10 +667,10 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     loop {
         let (tcp, _) = tokio::select! {
             biased;
-            _=term.recv()=>break,
-            accepted=axum::serve::Listener::accept(&mut listener)=>accepted,
+            _=&mut end=>break,
+            accepted=listener.accept()=>accepted,
         };
-        tokio::spawn(newest.serve(connection(tcp, app.clone(), shutdown.subscribe())));
+        tasks::spawn(newest.serve(connection(tcp, app.clone(), shutdown.subscribe())));
     }
     machines.close_admission();
     drop(listener);
@@ -620,7 +678,40 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     drop(machines);
     drop(app);
     drain(shutdown).await;
+    // Work that did not end in time still holds the ledger.
+    let close = tasks::blocking(move || ledger.close());
+    if !matches!(
+        clock::timeout(Duration::from_secs(1), close).await,
+        Ok(Ok(Ok(())))
+    ) {
+        eprintln!("the ledger keeps its log file");
+    }
     Ok(())
+}
+
+/// The clock of the program for hyper.
+struct Timer;
+struct Sleep(clock::Sleep);
+impl Future for Sleep {
+    type Output = ();
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        std::pin::Pin::new(&mut self.0).poll(cx)
+    }
+}
+impl hyper::rt::Sleep for Sleep {}
+impl hyper::rt::Timer for Timer {
+    fn now(&self) -> std::time::Instant {
+        clock::Instant::now().into_std()
+    }
+    fn sleep(&self, duration: Duration) -> std::pin::Pin<Box<dyn hyper::rt::Sleep>> {
+        Box::pin(Sleep(clock::sleep(duration)))
+    }
+    fn sleep_until(&self, at: std::time::Instant) -> std::pin::Pin<Box<dyn hyper::rt::Sleep>> {
+        Box::pin(Sleep(clock::sleep_until(clock::Instant::from_std(at))))
+    }
 }
 
 // Hyper can discard its response future on a peer reset. Keep the one HTTP/1
@@ -670,7 +761,7 @@ async fn connection(
     let progress = flush::Progress::default();
     let stream = progress.observe(stream);
     let connection = hyper::server::conn::http1::Builder::new()
-        .timer(hyper_util::rt::TokioTimer::new())
+        .timer(Timer)
         .header_read_timeout(HEADERS)
         .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
         .with_upgrades();
@@ -710,7 +801,7 @@ mod deadlines;
 
 async fn drain(shutdown: watch::Sender<bool>) {
     shutdown.send_replace(true);
-    if tokio::time::timeout(Duration::from_secs(10), shutdown.closed())
+    if clock::timeout(Duration::from_secs(10), shutdown.closed())
         .await
         .is_err()
     {
@@ -721,8 +812,8 @@ async fn drain(shutdown: watch::Sender<bool>) {
 #[tokio::test(start_paused = true)]
 async fn a_stuck_receiver_cannot_extend_the_drain() {
     let (signal, receiver) = watch::channel(false);
-    let start = tokio::time::Instant::now();
-    tokio::time::timeout(Duration::from_secs(12), drain(signal))
+    let start = clock::Instant::now();
+    clock::timeout(Duration::from_secs(12), drain(signal))
         .await
         .unwrap();
     assert!(*receiver.borrow());
@@ -739,16 +830,17 @@ fn write_backup_result(dir: &Path, result: &str) -> Result<()> {
     Ok(())
 }
 
-fn backup_schedule() -> tokio::time::Interval {
-    let mut hourly = tokio::time::interval(std::time::Duration::from_secs(3600));
-    hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+fn backup_schedule() -> clock::Interval {
+    let mut hourly = clock::interval(std::time::Duration::from_secs(3600));
+    hourly.set_missed_tick_behavior(clock::MissedTickBehavior::Skip);
     hourly
 }
 
 #[tokio::test(start_paused = true)]
 async fn hourly_backup_skips_missed_copies() {
+    use clock::Instant;
     use std::time::Duration;
-    use tokio::time::{Instant, advance};
+    use tokio::time::advance;
     let start = Instant::now();
     let hour = Duration::from_secs(60 * 60);
     let mut schedule = backup_schedule();

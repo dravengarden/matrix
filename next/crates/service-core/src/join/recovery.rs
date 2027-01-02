@@ -52,6 +52,17 @@ impl Joined {
                     .into(),
             }));
         }
+        if matches!(
+            state,
+            Some(State::Closing | State::Closed | State::Held(Reason::UnconfirmedClose))
+        ) {
+            return Ok(Some(InputIssue {
+                input_id: format!("execution:{session}"),
+                state: IssueState::Held,
+                reason: "The workspace of this session was closed to delete it. Delete the session again, or go on in a new one."
+                    .into(),
+            }));
+        }
         if let Some(State::Held(reason)) = state {
             let ticket = self
                 .execution
@@ -88,10 +99,30 @@ impl Joined {
             {
                 return Ok(Some(issue));
             }
+            // Both Machines are there and the worker is not. What a person can
+            // do is to end it, not to reconnect.
+            if ticket.is_none()
+                && reason == Reason::Interrupted
+                && self
+                    .db
+                    .read_with(|tx| machine::view(tx, session))?
+                    .is_some_and(|v| v.unreachable && !v.exited)
+                && let Some(issue) = self.end_issue(session)?
+            {
+                return Ok(Some(issue));
+            }
             let detail = match reason {
+                Reason::WorkerOffline
+                    if self
+                        .db
+                        .read_with(|tx| crate::execution::stopping(tx, session))?
+                        == Some(crate::execution::Stopped::Ended) =>
+                {
+                    "Worker Machine offline. Its commands were stopped on the Machine with the files. The turn ends when the worker Machine is back."
+                }
                 Reason::Lost => "Code Machine lost the workspace process.",
                 Reason::Capacity => {
-                    "Execution is full (64 sessions). End an idle worker to free a place."
+                    "Execution is full. End an idle worker or delete a session for good to free a place."
                 }
                 Reason::Proof => {
                     "Code workspace ownership is unconfirmed. Restore the original workspace and reconnect the Machines."
@@ -104,9 +135,8 @@ impl Joined {
                     "Worker Machine offline. Reconnect it to verify the worker."
                 }
                 Reason::InvalidBinding => {
-                    "Code workspace preparation was refused or did not match. Check the original workspace and reconnect both Machines."
+                    "The workspace was refused, or its project is not set up on that Machine any more. Check the project and the Machine."
                 }
-                Reason::UnconfirmedClose => "Code Machine closure is unconfirmed.",
                 Reason::Storage => "Execution storage unavailable or full.",
                 _ => {
                     "Execution interrupted. Reconnect both Machines to verify the original worker and workspace."
@@ -325,6 +355,7 @@ impl Joined {
         let principal = serde_json::to_vec(owner)?;
         let receipt = Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
+            stopping: None,
             operation: q.operation.clone(),
             session: session.clone(),
             start: None,
@@ -533,7 +564,8 @@ impl Joined {
             self.continue_ends(&mut pending)?;
             self.recover_steers(now, &mut pending)?;
             self.whole("messages", &self.push_rest().await);
-            self.whole("notices", &self.call_notices(now).await);
+            let told = super::wait::IN_PASS.scope((), self.call_notices(now)).await;
+            self.whole("notices", &told);
         }
         pending.sort();
         pending.dedup();
@@ -594,7 +626,7 @@ fn execution_offline_is_visible() -> Result<()> {
         },
     )?;
     let network = joined.execution.as_ref().unwrap();
-    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, _rx) = tasks::Signal::pair();
     network
         .online(
             Line {

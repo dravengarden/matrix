@@ -149,13 +149,13 @@ async fn scenario(
     assert!(s.reserve("n-a")?.is_none());
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn approved_normal_exit() -> Result<()> {
     scenario("codex", Planned, false, true, true).await?;
     scenario("antigravity", Planned, false, false, true).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn no_inferred_restart() -> Result<()> {
     scenario("codex", NoGrant, false, true, false).await?;
@@ -165,7 +165,7 @@ async fn no_inferred_restart() -> Result<()> {
     scenario("other", Planned, false, true, false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn overlap_idle_prompt_with_changed_admission_and_lookup() -> Result<()> {
     scenario("codex", Concurrent, false, false, false).await

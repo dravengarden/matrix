@@ -151,7 +151,7 @@ impl Manager {
     /// session that asked. It may be written already.
     pub(super) async fn close(&self, id: String, end: End) -> Result<()> {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || history::close(&db, &id, &end))
+        tasks::blocking(move || history::close(&db, &id, &end))
             .await
             .map_err(|_| UNKNOWN)?
     }
@@ -163,14 +163,14 @@ impl Manager {
             }
             tokio::select! {
                 _ = stop.changed() => break,
-                _ = tokio::time::sleep(LOOK) => {}
+                _ = clock::sleep(LOOK) => {}
             }
         }
     }
 
     async fn look(&self) {
         let db = self.db.clone();
-        let Ok(Ok(open)) = tokio::task::spawn_blocking(move || history::open(&db)).await else {
+        let Ok(Ok(open)) = tasks::blocking(move || history::open(&db)).await else {
             return;
         };
         for step in open {

@@ -1,8 +1,8 @@
 //! Agent API calls use the same account checks, child and receipt transaction
 //! as the installed gateway. The wire request cannot supply a parent.
-use super::{super::agent_use, *};
+use super::*;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Start {
     pub image: Option<images::Pin>,
     pub provider: String,
@@ -15,8 +15,119 @@ pub struct Start {
     pub reason: Option<String>,
     pub notify: bool,
 }
+
+/// The caller's work cannot be given to the child, so nothing starts.
+#[derive(Debug)]
+pub struct NoSource(pub &'static str);
+impl std::fmt::Display for NoSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for NoSource {}
+
+const NO_TREE: &str =
+    "a review needs a caller with its own Git worktree that is ready; nothing was started";
+const ELSEWHERE: &str = "no account of this provider on the Machine of your worktree can take the call, so the child could not read your change; nothing was started. Choose another provider";
+const STALE: &str = "a review child keeps the copy of your worktree from its start and cannot see later changes; nothing was started. Use a fresh review.start and put the earlier findings in focus";
+const KEPT: &str = "\n\nYour worktree is still the copy from the start of this conversation. Later changes of the caller are not in it.";
+
+const MISSING: &str = "\n\nYour worktree is a copy of the caller's. It lacks ignored files, nested Git repositories and the contents of submodules, and Git LFS files are only pointers: do not report these as missing from the change, but name what you could not read.";
+
+/// What the child of a managed call reads. Only this value gives out the
+/// instruction, so its words and the worktree belong together.
+#[derive(Clone)]
+pub(super) enum Reads {
+    /// A worktree of its own that begins with the commits and the uncommitted
+    /// files of this tree of the caller. The Machine never writes the source.
+    Copy(String),
+    /// The worktree from the start of the conversation.
+    Kept,
+    /// The files which the Machine already copied for a picture.
+    Picture,
+    /// The fixed directory of an account without projects.
+    Folder,
+}
+impl Reads {
+    pub(super) fn of(root: &Joined, parent: &str, start: &Start) -> Result<Self> {
+        let review = start.purpose != "analysis";
+        if start.image.is_some() {
+            return Ok(Self::Picture);
+        }
+        if start.child.is_some() {
+            ensure!(!review, NoSource(STALE));
+            return Ok(Self::Kept);
+        }
+        if root.registration(parent)?.project().is_none() {
+            ensure!(!review, NoSource(NO_TREE));
+            return Ok(Self::Folder);
+        }
+        let tree = root.db.read_with(|tx| ready_tree(tx, parent))?;
+        Ok(Self::Copy(tree.context(NoSource(NO_TREE))?))
+    }
+    fn instruction(&self, start: &Start) -> String {
+        match self {
+            Self::Kept => format!("{}{KEPT}", start.instruction),
+            Self::Copy(_) if start.purpose != "analysis" => {
+                format!("{}{MISSING}", start.instruction)
+            }
+            _ => start.instruction.clone(),
+        }
+    }
+    /// An account on the caller's Machine must take a call that copies.
+    pub(super) fn local(&self, found: bool) -> Result<()> {
+        ensure!(found || !matches!(self, Self::Copy(_)), NoSource(ELSEWHERE));
+        Ok(())
+    }
+    /// In the write that accepts the call, after the child has its place.
+    pub(super) fn check(&self, tx: &Transaction<'_>, caller: &str, child: &str) -> Result<()> {
+        if let Self::Copy(tree) = self {
+            same_repository(tx, caller, child).context(NoSource(ELSEWHERE))?;
+            ensure!(
+                ready_tree(tx, caller)?.as_ref() == Some(tree),
+                NoSource(NO_TREE)
+            );
+        }
+        Ok(())
+    }
+}
+
+/// One row by its key. The name of a ready tree never changes.
+fn ready_tree(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    Ok(tx
+        .query_row(
+            "SELECT name FROM service_projects JOIN service_worktrees USING(session)
+             WHERE session=? AND cwd IS NOT NULL",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// The tree of the caller with which the one of a managed child begins. One
+/// row by the index of the child. Without that tree it is an error, never
+/// another worktree.
+pub(in crate::join) fn copied_tree(tx: &Transaction<'_>, child: &str) -> Result<Option<String>> {
+    let caller: Option<String> = tx
+        .query_row(
+            "SELECT caller FROM agent_calls WHERE child=? AND instr(input_digest,':')>0 LIMIT 1",
+            [child],
+            |r| r.get(0),
+        )
+        .optional()?;
+    caller
+        .map(|caller| ready_tree(tx, &caller)?.context(NoSource(NO_TREE)))
+        .transpose()
+}
+
 impl Start {
-    pub(super) fn request(&self, root: &Joined, parent: &str, source: &str) -> Result<CallStart> {
+    pub(super) fn request(
+        &self,
+        root: &Joined,
+        parent: &str,
+        source: &str,
+        reads: &Reads,
+    ) -> Result<CallStart> {
         let review = self.purpose != "analysis" && self.image.is_none();
         let provider = if self.provider == "auto" && (!review || !root.review_routing) {
             root.preferred_target(parent)?
@@ -38,7 +149,7 @@ impl Start {
             } else {
                 CallPurpose::Task
             },
-            text: self.instruction.clone(),
+            text: reads.instruction(self),
             title: self.title.clone(),
             preset: self.preset.clone(),
             base: None,
@@ -96,7 +207,12 @@ impl Row {
                 "review"
             })
     }
-    pub(super) fn continuation(root: &Joined, parent: &str, start: &Start) -> Result<CallContinue> {
+    pub(super) fn continuation(
+        root: &Joined,
+        parent: &str,
+        start: &Start,
+        reads: &Reads,
+    ) -> Result<CallContinue> {
         let child = start.child.as_ref().context("missing child")?;
         let row = root.db.read_with(|tx| {
             Ok(tx.query_row(
@@ -119,19 +235,47 @@ impl Row {
         );
         Ok(CallContinue {
             call: row.id,
-            text: start.instruction.clone(),
+            text: reads.instruction(start),
         })
     }
     pub(super) fn summary(&self, root: &Joined) -> Result<Value> {
         let view = self.view(root)?;
-        let (op, created, ended, notice): (String, u64, Option<u64>, String) =
+        let provider = root.registration(&self.child)?.provider;
+        let ((op, created, ended, notice, stopping), set, (began, last), machine) =
             root.db.read_with(|tx| {
-                Ok(tx.query_row(
-                    "SELECT operation,created_ms,ended_ms,notice FROM agent_calls WHERE call=?",
+                let row: (String, u64, Option<u64>, String, bool) = tx.query_row(
+                    "SELECT operation,created_ms,ended_ms,notice,cancel_operation IS NOT NULL
+                     FROM agent_calls WHERE call=?",
                     [&self.id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )?)
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )?;
+                // The first and the last event of the turn of this prompt.
+                let turn: (Option<u64>, Option<String>) = tx
+                    .query_row(
+                        "SELECT (SELECT f.changed FROM service_begin b JOIN service_frames f
+                            ON f.session=b.session AND f.epoch=b.worker AND f.seq=b.position
+                            WHERE b.attempt=o.attempt),
+                         (SELECT t.frame FROM service_end e JOIN transcript_events t
+                            ON t.session=e.session AND t.epoch=e.worker AND t.seq=e.position
+                            WHERE e.attempt=o.attempt)
+                         FROM service_ops o WHERE o.session=? AND o.id=?",
+                        (&self.child, command(&self.prompt)),
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?
+                    .unwrap_or_default();
+                let machine: Option<String> = tx
+                    .query_row(
+                        "SELECT machine FROM service_projects WHERE session=?",
+                        [&self.child],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                Ok((row, configuration(tx, &self.child)?, turn, machine))
             })?;
+        let usage = last
+            .and_then(|frame| serde_json::from_str::<Value>(&frame).ok())
+            .map(|frame| frame["frame"]["event"]["usage"].clone());
         let state = match self.state.as_str() {
             "open" if view["approval_waiting"] == true => "waiting_input",
             "open" if view["reason"].is_string() => "queued",
@@ -142,12 +286,21 @@ impl Row {
             _ => "waiting_input",
         };
         let mut value = json!({"call_id":self.id,"request_id":op,"child_session_id":self.child,"state":state,"purpose":self.managed_purpose(),
-      "provider":root.registration(&self.child)?.provider,"created_at_ms":created,"updated_at_ms":ended.unwrap_or(created),"finished_at_ms":ended});
-        if state == "queued" {
+      "provider":provider,"access":"read-only","created_at_ms":created,"started_at_ms":began,
+      "updated_at_ms":ended.or(began).unwrap_or(created),"finished_at_ms":ended,
+      "provider_account_id":self.account,"runtime_machine_id":machine,
+      "preset":route_review::preset_of(&provider,&set),"configuration":set,
+      "has_result":self.state=="finished","usage":usage,"cancel_requested":stopping});
+        if view["reason"].is_string() {
             value["waiting"] = json!({"reason":view["reason"],"since_ms":created});
         }
         if let Some(code) = view.get("error") {
             value["error"] = json!({"code":code});
+            if code == NO_COPY.code
+                && let Some(why) = root.db.read_with(|tx| copy_reason(tx, &self.id))?
+            {
+                value["error"]["detail"] = json!(why);
+            }
         }
         if images::is_image(self.managed_purpose()) {
             images::project(root, &self.id, &mut value)?;
@@ -165,12 +318,7 @@ pub fn summary(root: &Joined, parent: &str, id: &str) -> Result<Value> {
         .summary(root)
 }
 
-pub(super) fn page(
-    root: &Joined,
-    parent: &str,
-    before: Option<&str>,
-    limit: usize,
-) -> Result<Value> {
+pub fn page(root: &Joined, parent: &str, before: Option<&str>, limit: usize) -> Result<Value> {
     let before = before
         .map(|id| lookup(root, parent, id)?.context("unknown call"))
         .transpose()?
@@ -209,30 +357,20 @@ pub(super) fn answer(root: &Joined, row: &Row, offset: u64) -> Result<Value> {
     Ok(value)
 }
 
-pub(super) fn capabilities(
-    root: &Joined,
-    parent: &str,
-    reg: &Registration,
-    limits: Limits,
-) -> Result<Value> {
-    let Principal::Person(owner) = &reg.owner else {
-        bail!("person required")
-    };
-    root.db.read_with(|tx| {
-        let mut settings = agent_defaults::effective(tx, owner, &reg.provider, limits.open.min(3))?;
-        session_tools::narrow(tx, parent, &reg.provider, &mut settings["calls"])?;
-        let mut policy = settings["calls"].take();
-        let choices = agent_use::read(tx, owner)?;
-        policy["targets"]
-            .as_array_mut()
-            .context("missing targets")?
-            .retain(|v| {
-                v["agent"]
-                    .as_str()
-                    .is_some_and(|p| root.callable(&choices, p))
-            });
-        Ok(policy)
+/// The options that the worker of this session has or gets next.
+pub(in crate::join) fn configuration(
+    tx: &rusqlite::Transaction<'_>,
+    session: &str,
+) -> Result<serde_json::Map<String, Value>> {
+    let mut stmt = tx.prepare("SELECT name,desired FROM service_options WHERE session=?")?;
+    let rows = stmt.query_map([session], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    rows.map(|row| {
+        let (name, value) = row?;
+        Ok((name, serde_json::from_str(&value)?))
     })
+    .collect()
 }
 
 #[derive(Debug)]
@@ -248,6 +386,34 @@ impl std::fmt::Display for TurnLimit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_child_copies_the_tree_of_its_caller_or_nothing() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE service_projects(session,machine,root,cwd);
+      CREATE TABLE service_worktrees(session,name);
+      CREATE TABLE agent_calls(caller,child,input_digest);
+      INSERT INTO service_projects VALUES('p','one','/source','/trees/p'),('c','one','/source',NULL);
+      INSERT INTO service_worktrees VALUES('p','p'),('c','c');
+      INSERT INTO agent_calls VALUES('p','c','silent:review:x'),('p','native','x');",
+        )?;
+        assert_eq!(copied_tree(&tx, "c")?.as_deref(), Some("p"));
+        // The older form pins its commits in its text.
+        assert_eq!(copied_tree(&tx, "native")?, None);
+        let reads = Reads::Copy("p".into());
+        reads.check(&tx, "p", "c")?;
+        let refused = |reads: &Reads| reads.check(&tx, "p", "c").unwrap_err().is::<NoSource>();
+        tx.execute(
+            "UPDATE service_projects SET machine='two' WHERE session='c'",
+            [],
+        )?;
+        assert!(refused(&reads));
+        tx.execute("UPDATE service_projects SET machine='one',cwd=NULL", [])?;
+        assert!(refused(&reads));
+        assert!(copied_tree(&tx, "c").is_err());
+        Ok(())
+    }
     #[test]
     fn only_a_delivered_owner_turn_reopens_the_budget() -> Result<()> {
         let mut db = rusqlite::Connection::open_in_memory()?;

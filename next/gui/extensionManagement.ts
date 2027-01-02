@@ -2,6 +2,7 @@
 // reading can be changed. Never retry a write, including after verification.
 import { array, record } from "../crates/service/contract.generated.ts";
 import { decodeExtensionAction, Refusal } from "../crates/service/account/contract.generated.ts";
+import { freshSignIn } from "./freshSignIn.ts";
 import type { Call } from "./service.ts";
 
 const root = "/v1/extension-management";
@@ -70,10 +71,7 @@ export class ExtensionManagement {
     const result = await call(address + action, {
       ...init, method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(change),
     });
-    if (result.status === 428 && await globalThis.matrixAsk?.({
-      title: "Verify with Cardea", text: "Sign in again, then choose the extension action again.",
-      confirm: "Continue to Cardea", cancel: "Cancel", signal: request.signal,
-    }) === true) window.location.assign("/auth/sign-in");
+    if (result.status === 428) freshSignIn({ place: "extensions", of: machine });
     return result;
   }
 }

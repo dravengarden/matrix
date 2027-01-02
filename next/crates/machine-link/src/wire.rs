@@ -53,6 +53,22 @@ pub struct Found {
     pub trace: Option<machine_wire::TraceCarrier>,
     /// Questions whose turns ended. That does not change again.
     pub ended: Option<Vec<String>>,
+    /// What a person looked at before. Only an End adds to it, and that closes
+    /// the prompt. A later look holds the ledger and may not ask it.
+    pub reviewed: Option<Option<u64>>,
+}
+
+pub fn reviewed(ledger: &impl crate::Ledger, session: &str, worker: &str) -> Option<u64> {
+    ledger.execution()?.reviewed(session, worker)
+}
+
+pub fn hibernate(session_id: String, command_id: String, worker: String) -> CoreCommand {
+    CoreCommand::HibernateSession {
+        ended_questions: None,
+        expected_worker_epoch: Some(worker),
+        session_id,
+        command_id,
+    }
 }
 
 pub fn command(
@@ -76,12 +92,7 @@ pub fn command(
         && (stream.unreachable || stream.binding.worker.is_none())
         && !snapshot.is_some_and(live)
     {
-        CoreCommand::HibernateSession {
-            ended_questions: None,
-            expected_worker_epoch: Some(stream.end_epoch()),
-            session_id,
-            command_id,
-        }
+        hibernate(session_id, command_id, stream.end_epoch())
     } else {
         let s = snapshot.ok_or(Error::Stale)?;
         if !stream.accepts(s)
@@ -140,7 +151,11 @@ pub fn command(
             }
             n
         } else {
-            0
+            // The worker itself still has what was acknowledged before.
+            found
+                .reviewed
+                .unwrap_or_else(|| reviewed(ledger, &session_id, &worker_epoch))
+                .unwrap_or(0)
         };
         match &req.action {
             Action::Hibernate
@@ -179,7 +194,7 @@ pub fn command(
                     trace: found.trace.clone(),
                     echo_artifacts: false,
                     observe_subagents: ledger.observe_subagents(&stream.binding),
-                    acknowledged_uncertain_sequence: None,
+                    acknowledged_uncertain_sequence: (acknowledged > 0).then_some(acknowledged),
                 }
             }
             Action::Hibernate

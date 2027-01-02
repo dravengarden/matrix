@@ -10,6 +10,8 @@ use std::{collections::BTreeSet, time::Duration};
 pub(super) struct Evidence {
     welcome: Option<Instant>,
     live: BTreeSet<String>,
+    /// The workers in the inventory of this line.
+    listed: BTreeSet<String>,
     stops: BTreeMap<String, (String, Instant, Connection)>,
     detached: BTreeMap<String, (String, Connection)>,
     opened: Option<Instant>,
@@ -32,6 +34,7 @@ impl Evidence {
         for w in workers {
             self.snapshot(w);
         }
+        self.listed = self.live.clone();
     }
     pub(super) fn placeholder(&mut self, w: &WorkerSnapshot, now: Instant) {
         use machine_wire::WorkerState::{Crashed, Exited};
@@ -119,6 +122,63 @@ impl<L: Ledger> Inner<L> {
             self.session_result(&id, settled)?;
         }
         self.retry_reports()
+    }
+
+    /// The idle End of this worker, if the Machine was asked and has neither
+    /// confirmed nor refused it. Asking again under the same ID is safe: the
+    /// Machine takes one command of a session after the other, stops only this
+    /// worker, and refuses while it works.
+    pub(super) fn unanswered_sleep(
+        &self,
+        v: &crate::View,
+    ) -> Result<Option<machine_wire::CoreCommand>, Error> {
+        let session = &v.binding.launch.session_id;
+        let mut ends = self.ledger.idle_ends()?.into_iter();
+        let Some((_, end)) = ends.find(|(id, _)| id == session) else {
+            return Ok(None);
+        };
+        Ok(self
+            .ledger
+            .receipt(&end)?
+            .filter(|r| {
+                r.request.action == crate::Action::Hibernate
+                    && r.request.attempt.epoch == v.binding.epoch
+                    && r.worker == v.binding.worker
+                    && matches!(r.outcome, Outcome::Unknown(_))
+                    && !r.reviewed
+            })
+            .map(|_| wire::hibernate(session.clone(), end, v.end_epoch())))
+    }
+
+    /// The report of a hibernation was lost with its line or its Machine, and
+    /// this line never listed the worker. The Machine was asked to end it, so
+    /// its session sleeps, and a prompt that waits may wake it.
+    pub(super) fn settle_asleep(&mut self) -> Result<(), Error> {
+        let now = (self.clock)();
+        for (id, _) in self.ledger.idle_ends()? {
+            if self.pending.as_ref() == Some(&id)
+                || self.workers.contains_key(&id)
+                || self.evidence.listed.contains(&id)
+                || !self.evidence.absent(&id, now)
+            {
+                continue;
+            }
+            let settled = self.settle_sleep(&id);
+            self.session_result(&id, settled)?;
+        }
+        self.retry_reports()
+    }
+
+    fn settle_sleep(&mut self, id: &str) -> Result<(), Error> {
+        if let Some(v) = self.ledger.view(id)?
+            && (v.unreachable || v.exited)
+            && !v.crashed
+            && !v.worker_fault
+            && self.unanswered_sleep(&v)?.is_some()
+        {
+            self.ledger.hibernated(&v, v.cursor())?;
+        }
+        Ok(())
     }
 
     fn settle_lost(&mut self, id: &str) -> Result<(), Error> {

@@ -43,18 +43,23 @@ async fn kept(host: &Process, s: &str, version: &Value, why: &str) -> Result<()>
 /// The same once the service has heard of all that goes before it.
 async fn at_last(host: &Process, s: &str, why: &str) -> Result<()> {
     awaited(async {
-        while kept(host, s, &version(host, s).await?, why).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        while kept(host, s, &version(host, s).await?, why).await.is_err() {}
         Ok(())
     })
     .await
 }
+/// The service may still be writing what follows from the last command.
 async fn version(host: &Process, s: &str) -> Result<Value> {
     let ask = json!({"tag":"history","session":s});
-    let page = api_reading(host, &ask, "trash_kept").await?;
-    let row = &page["summary"];
-    Ok(json!({"version":row["trash_version"],"content":row["trash_content"]}))
+    let (mut last, mut same) = (Value::Null, 0);
+    while same < 20 {
+        let page = api_reading(host, &ask, "trash_kept").await?;
+        let row = &page["summary"];
+        let now = json!({"version":row["trash_version"],"content":row["trash_content"]});
+        same = if now == last { same + 1 } else { 0 };
+        last = now;
+    }
+    Ok(last)
 }
 /// Gone as soon as its worker has ended.
 async fn erased(host: &Process, s: &str) -> Result<Value> {
@@ -65,14 +70,14 @@ async fn erased(host: &Process, s: &str) -> Result<Value> {
             if answer["gone"] != json!([]) {
                 return Ok(answer);
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
 }
 async fn put(host: &Process, data: &str) -> Result<String> {
     let digest = format!("{:x}", Sha256::digest(data));
-    let mut stream = TcpStream::connect(host.addr).await?;
+    let mut stream = host.connect().await?;
     let request = format!(
         "PUT /v1/uploads/{digest} HTTP/1.1\r\nHost: {NAME}\r\n{}Content-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
         person(),
@@ -169,8 +174,13 @@ fn others(root: &Path, session: &str) -> Result<Rows> {
     Ok(all)
 }
 fn mentions(root: &Path, text: &str) -> Result<bool> {
-    let bytes = fs::read(root.join("ledger/ledger.sqlite"))?;
-    Ok(bytes.windows(text.len()).any(|w| w == text.as_bytes()))
+    for file in ["ledger.sqlite", "ledger.sqlite-wal"] {
+        let bytes = fs::read(root.join("ledger").join(file))?;
+        if bytes.windows(text.len()).any(|w| w == text.as_bytes()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The first turn has ended.
@@ -241,11 +251,11 @@ async fn two(l: &mut Lab) -> Result<(String, String)> {
 }
 
 /// After Trash the worker leaves. The next session then takes its place.
-async fn rest(l: &mut Lab, seq: u64) -> Result<()> {
+async fn rest(l: &mut Lab, seq: u64, why: &str) -> Result<()> {
     soon(&l.host, &change("trash", "away")).await?;
     workers::next(&mut l.ws, "hibernate_session").await?;
     let at = version(&l.host, "n-a").await?;
-    kept(&l.host, "n-a", &at, "still ending").await?;
+    kept(&l.host, "n-a", &at, why).await?;
     send(
         &mut l.ws,
         json!({"type":"snapshot","worker":slept(&l.start,seq)}),
@@ -256,14 +266,14 @@ async fn rest(l: &mut Lab, seq: u64) -> Result<()> {
 async fn wait_for(root: &Path, table: &str, count: usize) -> Result<()> {
     awaited(async {
         while rows(root)?.get(table).map_or(0, Vec::len) != count {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            clock::sleep(Duration::from_millis(50)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
     .await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
     let mut l = shelf().await?;
@@ -284,7 +294,7 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
         "already deleted",
     )
     .await?;
-    rest(&mut l, 7).await?;
+    rest(&mut l, 7, "still ending").await?;
     let next = workers::next(&mut l.ws, "ensure_session").await?;
     assert_eq!(next["session"]["session_id"], "n-b");
     // A free place does not prove the old exit is in the transcript.
@@ -299,7 +309,7 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
     send(&mut l.ws, json!({"type":"worker_event","session_id":"n-b","worker_epoch":"other","runtime_seq":1,"event":{"event":"status","state":"running"}})).await?;
     awaited(async {
         while history(&l.host, "n-b").await?["summary"]["last"] != 1 {
-            tokio::time::sleep(Duration::from_millis(15)).await;
+            clock::sleep(Duration::from_millis(15)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -406,18 +416,18 @@ async fn again(l: &mut Lab, inventory: Vec<Value>) -> Result<()> {
 }
 
 /// The person saw it without the draft that another device then left in it.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn what_came_after_the_question_stays() -> Result<()> {
     let mut l = shelf().await?;
     two(&mut l).await?;
-    rest(&mut l, 7).await?;
+    rest(&mut l, 7, "still ending").await?;
     workers::next(&mut l.ws, "ensure_session").await?;
     // At rest the number stays, or nothing could ever be deleted.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    clock::sleep(Duration::from_secs(1)).await;
     let at = version(&l.host, "n-a").await?;
     history(&l.host, "n-a").await?;
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    clock::sleep(Duration::from_secs(5)).await;
     assert_eq!(version(&l.host, "n-a").await?, at);
     // No device adds a text there, also one that was offline until now.
     let restore = "this session is in Trash, restore it first";
@@ -445,7 +455,7 @@ async fn what_came_after_the_question_stays() -> Result<()> {
         [days],
     )?;
     again(&mut l, vec![]).await?;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    clock::sleep(Duration::from_secs(3)).await;
     let ask = json!({"tag":"history","session":"n-a"});
     assert!(waited(&api_reading(&l.host, &ask, "trash_kept").await?) >= Some(days));
     let at = version(&l.host, "n-a").await?;
@@ -468,25 +478,25 @@ async fn what_came_after_the_question_stays() -> Result<()> {
 
 /// The service can be killed at any moment. Either all of it is still there
 /// or nothing, and asking again finishes the deletion once.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_kill_during_the_deletion_leaves_all_or_nothing() -> Result<()> {
     let mut whole = 0;
     for wait in [0, 1, 2, 4, 6, 9, 14, 40] {
         let mut l = shelf().await?;
         two(&mut l).await?;
-        rest(&mut l, 7).await?;
+        rest(&mut l, 7, "still ending").await?;
         workers::next(&mut l.ws, "ensure_session").await?;
         let at = version(&l.host, "n-a").await?;
         let ask = plan("one", "n-a", &at).to_string();
-        let mut stream = TcpStream::connect(l.host.addr).await?;
+        let mut stream = l.host.connect().await?;
         let request = format!(
             "POST /v1/trash HTTP/1.1\r\nHost: {NAME}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ask}",
             person(),
             ask.len()
         );
         stream.write_all(request.as_bytes()).await?;
-        tokio::time::sleep(Duration::from_millis(wait)).await;
+        clock::sleep(Duration::from_millis(wait)).await;
         again(&mut l, vec![]).await?;
         let left = trash_api(&l.host, &json!({"tag":"gone","sessions":["n-a","n-b"]})).await?;
         if left.1["gone"] == json!([]) {
@@ -496,7 +506,15 @@ async fn a_kill_during_the_deletion_leaves_all_or_nothing() -> Result<()> {
             assert!(mentions(l.root(), SECRET)?);
         } else {
             assert_eq!(left.1["gone"], json!([{"session":"n-a","archived":false}]));
-            assert!(!mentions(l.root(), SECRET)?, "after {wait} ms");
+            // The deletion was decided, but nobody was told yet. A new service
+            // overwrites what is left by itself.
+            awaited(async {
+                while mentions(l.root(), SECRET)? {
+                    tokio::task::yield_now().await;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await?;
         }
         // The receipt says the same, and closes a plan that is still on its way.
         let receipt = trash_api(&l.host, &json!({"tag":"erased","operation":"one"})).await?;
@@ -516,8 +534,8 @@ async fn a_kill_during_the_deletion_leaves_all_or_nothing() -> Result<()> {
             );
             // What was shown before the restart is no longer good.
             kept(&l.host, "n-a", &at, "changed since").await?;
-            let at = version(&l.host, "n-a").await?;
-            let answer = erase(&l.host, "n-a", &at).await?;
+            // The Machine may still be reporting after the restart.
+            let answer = erased(&l.host, "n-a").await?;
             assert_eq!(answer["gone"][0]["session"], "n-a", "{answer}");
         }
         assert!(!mentions(l.root(), SECRET)?);
@@ -531,7 +549,7 @@ async fn a_kill_during_the_deletion_leaves_all_or_nothing() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn work_that_is_open_keeps_a_session() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -545,7 +563,7 @@ async fn work_that_is_open_keeps_a_session() -> Result<()> {
     .await?;
     workers::next(&mut l.ws, "cancel_turn").await?;
     finish(&mut l).await?;
-    rest(&mut l, 4).await?;
+    rest(&mut l, 4, "prompts are waiting").await?;
     let at = version(&l.host, "n-a").await?;
     at_last(&l.host, "n-a", "prompts are waiting").await?;
     let page = api_reading(
@@ -579,7 +597,7 @@ async fn work_that_is_open_keeps_a_session() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn an_unknown_outcome_keeps_a_session() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -597,7 +615,7 @@ async fn an_unknown_outcome_keeps_a_session() -> Result<()> {
         match api(&l.host, &change("trash", "away")).await {
             Ok(_) => away = Some(true),
             Err(e) if e.to_string().contains("unknown") => away = Some(false),
-            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            Err(_) => clock::sleep(Duration::from_millis(20)).await,
         }
         if away.is_some() {
             break;
@@ -608,7 +626,7 @@ async fn an_unknown_outcome_keeps_a_session() -> Result<()> {
             let at = version(&l.host, "n-a").await?;
             let answer = erase(&l.host, "n-a", &at).await?;
             assert_eq!(answer["gone"], json!([]), "{answer}");
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         let at = version(&l.host, "n-a").await?;
         kept(&l.host, "n-a", &at, "outcome is unknown").await?;
@@ -618,7 +636,7 @@ async fn an_unknown_outcome_keeps_a_session() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn the_waiting_time_is_one_choice_for_all_devices() -> Result<()> {
     let l = lab_with(600_000, false, true).await?;
@@ -683,13 +701,13 @@ async fn copy_of(host: &Process, ws: &mut Socket, s: &str) -> Result<Value> {
 
 /// The checkout goes only with the Machine's word that it holds nothing
 /// unsaved, and a copy keeps the part of the conversation it began with.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_copy_keeps_its_beginning_and_a_checkout_its_work() -> Result<()> {
     copy_keeps_its_beginning(false).await
 }
 /// The same where conversations can be handed to another service.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_copy_keeps_its_beginning_with_links_on() -> Result<()> {
     copy_keeps_its_beginning(true).await
@@ -788,10 +806,9 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     let read_source = |host: &Process| {
         let ask = json!({"session":"n-a","limit":50}).to_string();
         let headers = person();
-        let addr = host.addr;
+        let address = host.address();
         async move {
-            let host = addr;
-            let mut stream = TcpStream::connect(host).await?;
+            let mut stream = address.connect().await?;
             let request = format!(
                 "POST /v1/transcript HTTP/1.1\r\nHost: {NAME}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ask}",
                 ask.len()
@@ -956,7 +973,7 @@ fn note(id: &str, revision: u64, at: &Value) -> Value {
     json!({"targets":[{"id":id,"expected_revision":revision,"expected_trashed_at_ms":at}]})
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_draft_goes_out_of_its_folder_in_trash() -> Result<()> {
     let (l, shown) = filed().await?;
@@ -988,7 +1005,7 @@ async fn a_draft_goes_out_of_its_folder_in_trash() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_session_goes_out_of_its_folder_in_trash() -> Result<()> {
     let (l, _) = filed().await?;
@@ -1000,7 +1017,7 @@ async fn a_session_goes_out_of_its_folder_in_trash() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_folder_goes_with_its_session_and_its_drafts() -> Result<()> {
     let (mut l, shown) = filed().await?;
@@ -1054,7 +1071,7 @@ async fn a_folder_goes_with_its_session_and_its_drafts() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn managed_picture_cleanup_survives_restart_and_requires_its_own_ack() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1095,7 +1112,7 @@ async fn managed_picture_cleanup_survives_restart_and_requires_its_own_ack() -> 
     let closed = |cmd: &Value| json!({"type":"event","event":{"event":"execution_response","request_id":cmd["request_id"],"response":{"kind":"closed"}}});
     ws.send(Message::Text(closed(&ask).to_string().into()))
         .await?;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    clock::sleep(Duration::from_millis(200)).await;
     assert_eq!(rows(root.path())?["service_image_cleanup"].len(), 1);
     ws.send(Message::Text(closed(&again).to_string().into()))
         .await?;
@@ -1103,7 +1120,7 @@ async fn managed_picture_cleanup_survives_restart_and_requires_its_own_ack() -> 
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn deleted_checkout_reply_does_not_break_another_creation() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1130,7 +1147,7 @@ async fn deleted_checkout_reply_does_not_break_another_creation() -> Result<()> 
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn steer_survives_another_sessions_late_checkout() -> Result<()> {
     let root = tempfile::tempdir()?;

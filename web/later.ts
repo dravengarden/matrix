@@ -48,8 +48,20 @@ export interface LaterPart<T> {
   readonly use: () => T | undefined;
 }
 
-/** A failed read is repeated with growing pauses for as long as the page lives. */
-export function laterPart<T>(load: () => Promise<T>, after: () => Promise<void> = afterReading, rest = pause): LaterPart<T> {
+/** A pause that ends early when the device has a network again. */
+const untilLine = (ms: number): Promise<void> => new Promise((resolve) => {
+  const done = (): void => {
+    clearTimeout(timer);
+    globalThis.removeEventListener("online", done);
+    resolve();
+  };
+  const timer = setTimeout(done, ms);
+  globalThis.addEventListener("online", done);
+});
+
+/** A failed read is repeated with growing pauses for as long as the page lives,
+ *  and at once when the network returns. */
+export function laterPart<T>(load: () => Promise<T>, after: () => Promise<void> = afterReading, rest = untilLine): LaterPart<T> {
   let part: T | undefined;
   let asked = false;
   const arrived = Promise.withResolvers<T>();

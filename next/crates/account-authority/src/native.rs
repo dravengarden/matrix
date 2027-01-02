@@ -1,11 +1,13 @@
 //! The actors of the accounts, and the only way from a decision to a byte.
+use aside::Mutex;
+use clock::Instant;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::poll_fn;
 use std::io;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, MutexGuard, PoisonError, RwLock};
 use std::task::{Context, Poll, Waker};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::policy::{Extra, Policy};
 use crate::rules::{Answer, Op, Reason, Refusal, apply, left, look, over, see_brake};
@@ -116,7 +118,7 @@ struct Account {
     writer: Mutex<()>,
     /// Never held while anything waits.
     inner: Mutex<Inner>,
-    ended: Condvar,
+    ended: clock::Condvar,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -290,7 +292,7 @@ impl Account {
         };
         drop(writer);
         if let Some(writing) = writing {
-            self.wait_for(writing);
+            aside::aside(|| self.wait_for(writing));
         }
         saved.map_err(Failed::NotStored)?;
         Ok((answer, serial))
@@ -309,11 +311,7 @@ impl Account {
                 inner.wake();
                 return;
             };
-            inner = self
-                .ended
-                .wait_timeout(inner, rest)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            inner = self.ended.wait_at_most(inner, rest);
         }
     }
 }
@@ -391,7 +389,7 @@ impl<S: Store, C: Clock> Authority<S, C> {
                 live: None,
                 serials: 0,
             }),
-            ended: Condvar::new(),
+            ended: clock::Condvar::new(),
         };
         actor.heal(&*self.store).map_err(Failed::NotStored)?;
         self.accounts
@@ -452,7 +450,7 @@ impl<S: Store, C: Clock> Authority<S, C> {
             inner.writing()
         };
         if let Some(writing) = writing {
-            account.wait_for(writing);
+            aside::aside(|| account.wait_for(writing));
         }
         saved.map_err(Failed::NotStored)
     }

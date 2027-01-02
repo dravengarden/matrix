@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use actor_contract::{AnswerPermission, AnswerPermissionTag, Attempt, Outcome, WorkerLink};
 use machine_fake::{Edge, Machine, Store};
 use machine_link::{Action, Challenge, Connection, Error, Ledger, Link, Request, Session};

@@ -22,7 +22,7 @@ impl Clock for Time {
                 .parse::<f64>()
                 .unwrap()
                 * 1000.) as u64,
-            day_ms: std::time::SystemTime::now()
+            day_ms: clock::wall()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_millis() as u64,
@@ -122,13 +122,7 @@ fn initialize_account(
     cfg["plugins"][0] = json!({"directory":session,"digest":Directory::read(session)?.digest(),"replay":replay,
         "effects":{"start_worker":"lookup","write_prompt":"lookup","stop":"never_repeat","answer_permission":"never_repeat","notify":"never_repeat"}});
     fs::write(&path, cfg.to_string())?;
-    ensure!(
-        Command::new(binary)
-            .arg("--init")
-            .arg(&path)
-            .status()?
-            .success()
-    );
+    stand::init(binary, &path)?;
     if seed {
         let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
         let method = if provider == "antigravity" {
@@ -185,7 +179,7 @@ async fn api(host: &Process, command: &Value) -> Result<Value> {
         if !last.as_ref().is_err_and(later) {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        clock::sleep(Duration::from_millis(20)).await;
         last = api_once(host, command).await;
     }
     last
@@ -244,7 +238,7 @@ async fn command(
         return Ok(frame["frame"]["command"].clone());
     }
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn dispatch_across_kill() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -284,7 +278,7 @@ async fn dispatch_across_kill() -> Result<()> {
     let history = json!({"tag":"history","session":"n-a"});
     awaited(async {
         while api(&host, &history).await?["items"][0]["state"]["tag"] != "running" {
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            clock::sleep(Duration::from_millis(25)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -294,7 +288,7 @@ async fn dispatch_across_kill() -> Result<()> {
     let approve = json!({"tag":"approve","session":"n-a","operation":"approval","request":"request","epoch":1,"sequence":1,"option":"yes"});
     awaited(async {
         while api(&host, &history).await?["items"][0]["state"]["approval"]["request"] != "request" {
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            clock::sleep(Duration::from_millis(25)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -326,7 +320,7 @@ async fn dispatch_across_kill() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn no_account_stays_held() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -366,7 +360,7 @@ pub(super) async fn enroll(host: &Process, root: &Path) -> Result<(PathBuf, Stri
     Ok((key, encryption))
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn suspension_survives_restart_without_deleting_workers() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -445,7 +439,7 @@ async fn suspension_survives_restart_without_deleting_workers() -> Result<()> {
     host.stop().await?;
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn history_targets_the_exact_worker_for_hibernation() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -524,7 +518,7 @@ async fn history_targets_the_exact_worker_for_hibernation() -> Result<()> {
     send(&mut ws, json!({"type":"snapshot","worker":ended})).await?;
     awaited(async {
         while api(&host, &history).await?["summary"]["worker"]["state"] != "ended" {
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -533,7 +527,7 @@ async fn history_targets_the_exact_worker_for_hibernation() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn h1_controls_during_suspension() -> Result<()> {
     for control in ["stop", "reject", "allow"] {
@@ -563,7 +557,7 @@ async fn h1_controls_during_suspension() -> Result<()> {
         let history = json!({"tag":"history","session":"n-b"});
         awaited(async {
             while api(&host, &history).await?["items"][0]["state"]["tag"] != "running" {
-                tokio::time::sleep(Duration::from_millis(25)).await;
+                clock::sleep(Duration::from_millis(25)).await;
             }
             Ok::<_, anyhow::Error>(())
         })
@@ -610,7 +604,7 @@ async fn h1_controls_during_suspension() -> Result<()> {
                 while api(&host, &history).await?["items"][0]["state"]["approval"]["request"]
                     != "ask"
                 {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    clock::sleep(Duration::from_millis(25)).await;
                 }
                 Ok::<_, anyhow::Error>(())
             })
@@ -772,6 +766,71 @@ fn moved_account_config() -> Result<()> {
     Ok(())
 }
 
+/// A worker Machine without files, with its accounts and the Machines that
+/// hold the projects.
+#[test]
+fn head_config() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = setup(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let token = |name: &str| json!(format!("{:x}", Sha256::digest(name)));
+    let digest = format!("sha256:{}", "a".repeat(64));
+    for name in ["one", "two"] {
+        cfg["machines"][name] = token(name);
+    }
+    cfg["account"] = account();
+    cfg["projects"] = json!([
+        {"name":"alpha","machine":"one","source_path":"/alpha"},
+        {"name":"beta","machine":"two","source_path":"/beta"},
+        {"name":"gamma","machine":"one","source_path":"/gamma"}]);
+    cfg["heads"] = json!({"fixture":{"providers":["codex"],"hands":{"one":digest,"two":digest}}});
+    let accepted = |cfg: &Value| -> Result<bool> {
+        fs::write(&path, cfg.to_string())?;
+        Ok(Config::read(&path).is_ok())
+    };
+    assert!(accepted(&cfg)?);
+    type Change = fn(&mut Value);
+    let changes: [(&str, Change); 10] = [
+        ("no such head", |c| {
+            c["heads"]["none"] = c["heads"]["fixture"].clone();
+        }),
+        ("no such hands", |c| {
+            c["heads"]["fixture"]["hands"] = json!({"none":format!("sha256:{}", "a".repeat(64))});
+        }),
+        ("no hands", |c| {
+            c["heads"]["fixture"]["hands"] = json!({});
+        }),
+        ("its own hands", |c| {
+            c["heads"]["fixture"]["hands"]["fixture"] = json!(format!("sha256:{}", "a".repeat(64)));
+        }),
+        ("bad executor", |c| {
+            c["heads"]["fixture"]["hands"]["one"] = json!("sha256:x");
+        }),
+        ("no provider", |c| {
+            c["heads"]["fixture"]["providers"] = json!([]);
+        }),
+        ("unknown provider", |c| {
+            c["heads"]["fixture"]["providers"] = json!(["grok"]);
+        }),
+        ("account of another provider", |c| {
+            c["heads"]["fixture"]["providers"] = json!(["antigravity"]);
+        }),
+        ("a project on the head", |c| {
+            c["projects"][0]["machine"] = json!("fixture");
+        }),
+        ("beside the dedicated Machine", |c| {
+            c["execution"] = json!({"worker":"fixture","code":"one","service":SERVICE_ID,"workspace":"alpha",
+                "source_path":"/alpha","executor_digest":format!("sha256:{}", "a".repeat(64))});
+        }),
+    ];
+    for (name, change) in changes {
+        let mut bad = cfg.clone();
+        change(&mut bad);
+        assert!(!accepted(&bad)?, "{name}");
+    }
+    Ok(())
+}
+
 /// The Machine of the moved account is one exact ID. A second Machine takes
 /// neither the account nor the permission, however similar its name is.
 #[test]
@@ -838,7 +897,7 @@ fn a_similar_machine_never_gets_the_moved_account() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn provider_kind_required_at_intake_and_dispatch() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -914,13 +973,13 @@ async fn wait_holds(host: &Process) -> Result<Vec<Value>> {
             if !holds.is_empty() {
                 return Ok(holds.clone());
             }
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
     })
     .await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack and source manifests"]
 async fn installed_behavior_allows_ready() -> Result<()> {
     for provider in ["codex", "antigravity"] {
@@ -1015,7 +1074,7 @@ async fn only_people_administer_the_live_account() -> Result<()> {
             if let Ok(v) = account_request(&host, login.clone()).await {
                 return v;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
@@ -1033,7 +1092,7 @@ async fn only_people_administer_the_live_account() -> Result<()> {
         .await?;
     awaited(async {
         while account_request(&host, status.clone()).await.unwrap()["login_confirmed"] != true {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
@@ -1066,7 +1125,7 @@ async fn only_people_administer_the_live_account() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn floor_kind_holds_unclaimed_start_and_explains_why() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1123,7 +1182,7 @@ mod trusted;
 #[path = "waits.rs"]
 mod waits;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn r8_off_and_person_only() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -1168,7 +1227,7 @@ async fn r8_off_and_person_only() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn uploads_and_push_are_independent() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -1284,7 +1343,7 @@ async fn operational_settings_require_an_offer_and_a_person() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn extension_management_is_dark_without_signed_host_pins() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1310,7 +1369,7 @@ async fn extension_management_is_dark_without_signed_host_pins() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn session_login_checks_requester_and_release_across_restart() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1385,7 +1444,7 @@ async fn session_login_checks_requester_and_release_across_restart() -> Result<(
         if r.0 == 200 {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(15)).await;
+        clock::sleep(Duration::from_millis(15)).await;
     }
     ensure!(r.0 == 200);
     let b = read(&mut ws).await?;

@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "context-asker",
+  "description": "Identify missing context and concrete decisions",
+  "version": "1",
+  "purposes": [
+    "context_ask"
+  ],
+  "skills": [
+    {
+      "id": "context-asker",
+      "name": "context-asker",
+      "description": "Identify missing context and concrete decisions",
+      "tags": [
+        "context_ask"
+      ],
+      "examples": [
+        "Identify missing context and concrete decisions"
+      ]
+    }
+  ],
+  "requires": [],
+  "avoid": [
+    {
+      "trait": "security",
+      "behaviour": "security_topic_interruptions"
+    }
+  ],
+  "default_class": "routine",
+  "outcome": "Deliver the role contract with verifiable evidence",
+  "output_contract": "Findings and supporting evidence"
+}

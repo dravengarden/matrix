@@ -77,7 +77,7 @@ async fn rv_handoff_race_and_kill() -> Result<()> {
             handoff_call(&host, x.clone()),
             handoff_call(&host, y.clone()),
             async {
-                tokio::time::sleep(Duration::from_millis(delay)).await;
+                clock::sleep(Duration::from_millis(delay)).await;
                 // SIGKILL in the middle
                 let pid = host.child.id().unwrap();
                 std::process::Command::new("kill")
@@ -147,7 +147,7 @@ async fn rv_handoff_race_and_kill() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_handoff_rights() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -283,7 +283,7 @@ async fn rv_handoff_rights() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_handoff_to_held_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -351,8 +351,8 @@ async fn rv_handoff_to_held_account() -> Result<()> {
         .unwrap()
         .to_owned();
     // The checkout may be prepared, but no worker starts.
-    let end = tokio::time::Instant::now() + Duration::from_millis(3000);
-    while let Ok(f) = tokio::time::timeout_at(end, read(&mut ws)).await {
+    let end = clock::Instant::now() + Duration::from_millis(3000);
+    while let Ok(f) = clock::timeout_at(end, read(&mut ws)).await {
         let Ok(f) = f else { break };
         println!("RV held wire {}", f["command"]["command"]);
         ensure!(f["frame"]["type"] != "core_command", "{f}");
@@ -425,7 +425,7 @@ async fn rv_tools(host: &Process, q: Value) -> Result<Value> {
     ensure!(c == 200, "{c} {b}");
     Ok(serde_json::from_str(&b)?)
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_copy_keeps_the_call_switch() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -501,7 +501,7 @@ async fn rv_copy_keeps_the_call_switch() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn late_handoff_after_restaging_keeps_first_receipt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -538,7 +538,7 @@ async fn late_handoff_after_restaging_keeps_first_receipt() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn cross_provider_replace_without_history_retains_limits() -> Result<()> {
     let root = tempfile::tempdir()?;

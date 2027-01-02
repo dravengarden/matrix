@@ -22,6 +22,8 @@ pub struct Extensions {
     has: Option<(String, String)>,
     /// The Machine installs and its answer is lost.
     silent: bool,
+    /// The Machine never heard of the first one, and says nothing about it.
+    deaf: Option<String>,
     installed: Vec<String>,
     read: usize,
 }
@@ -60,11 +62,17 @@ impl Extensions {
                 let step: InstallStep = serde_json::from_value(c["step"].clone())?;
                 if name == "install_plugin_step" {
                     self.installed.push(step.plugin_id.clone());
+                    if self.deaf.as_deref() == Some("") {
+                        self.deaf = Some(step.operation_id.clone());
+                    }
                     if self.silent {
                         return Ok(Some(Value::Null));
                     }
                 } else {
                     self.read += 1;
+                }
+                if self.deaf.as_ref() == Some(&step.operation_id) {
+                    return Ok(Some(Value::Null));
                 }
                 let receipt = json!({"step":step,"request_digest":digest(&step)?,
                     "outcome":{"state":"applied","revision":revision}});
@@ -76,21 +84,22 @@ impl Extensions {
     }
 }
 
-/// Where the person signs in.
+/// Where the person signs in: a local program that is the issuer.
 struct Issuer {
-    child: tokio::process::Child,
-    program: PathBuf,
+    at: SocketAddr,
+    _child: tokio::process::Child,
 }
 
 impl Issuer {
-    /// Changes the settings, and starts the service behind a local issuer.
-    async fn start(root: &Path, cfg: &Path, service: &Path) -> Result<Self> {
+    /// Changes the settings, so that the service asks this issuer.
+    async fn start(root: &Path, cfg: &Path) -> Result<Self> {
+        let _busy = clock::Clock::current().busy();
         // Its files have the names of the files of the Machine.
         let own = root.join("issuer");
         fs::create_dir(&own)?;
         let mut child = tokio::process::Command::new("node")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/signin.mjs"))
-            .args([service, cfg, Path::new("serve")])
+            .args([Path::new(BIN), cfg, Path::new("serve")])
             .current_dir(own)
             .kill_on_drop(true)
             .stdin(std::process::Stdio::piped())
@@ -100,42 +109,68 @@ impl Issuer {
         BufReader::new(child.stdout.as_mut().context("output")?)
             .read_line(&mut line)
             .await?;
-        ensure!(line == "ready\n", "{line}");
-        Ok(Self {
-            child,
-            program: Self::behind(root, service)?,
-        })
-    }
-    fn behind(root: &Path, service: &Path) -> Result<PathBuf> {
-        let at: Value = serde_json::from_slice(&fs::read(root.join("issuer/issuer.json"))?)?;
-        let name = service.to_string_lossy();
-        let program = root.join(format!("service-{:x}", Sha256::digest(name.as_bytes())));
-        fs::write(
-            &program,
-            format!(
-                "#!/usr/bin/env bash\nexport SSL_CERT_DIR= SSL_CERT_FILE={} HTTPS_PROXY={} https_proxy={1}\nexec {} \"$@\"\n",
-                at["cert"], at["proxy"], name
-            ),
-        )?;
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
-        Ok(program)
+        let at = line.trim().parse().context("no issuer")?;
+        let settings: Value = serde_json::from_slice(&fs::read(cfg)?)?;
+        let state = settings["signin"]["state_dir"].as_str().context("state")?;
+        signin::simulated::answer(
+            Path::new(state),
+            Box::new(move |request| {
+                Box::pin(async move { asked(at, request).await.map_err(std::io::Error::other) })
+            }),
+        );
+        Ok(Self { at, _child: child })
     }
     /// The cookie of a browser that signs in now.
-    async fn sign_in(&mut self, host: &Process) -> Result<String> {
-        let input = self.child.stdin.as_mut().context("input")?;
-        input
-            .write_all(format!("{}\n", host.addr).as_bytes())
-            .await?;
-        let mut line = String::new();
-        let output = self.child.stdout.as_mut().context("output")?;
-        timeout(
-            Duration::from_secs(10),
-            BufReader::new(output).read_line(&mut line),
-        )
-        .await??;
-        Ok(line.trim().into())
+    async fn sign_in(&self, host: &Process) -> Result<String> {
+        let _busy = clock::Clock::current().busy();
+        let now = clock::wall()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        self.state(now).await?;
+        let pending = cookie(&get(host, "/auth/sign-in", "").await?)?;
+        let state = self.state(now).await?;
+        let back = format!(
+            "/auth/callback?state={state}&code=local&iss=https%3A%2F%2Fcardea.stormbird.xyz%2Foidc%2Fv1"
+        );
+        cookie(&get(host, &back, &format!("Cookie: {pending}\r\n")).await?)
     }
+    /// Tells it the time, and reads the state of the sign-in that began last.
+    async fn state(&self, now: u64) -> Result<String> {
+        let to = stand::Address::Socket(self.at);
+        Ok(exchange(to, &format!("GET /{now}"), "", "").await?.1)
+    }
+}
+
+/// What the service asks the issuer. That is a real program, so time stands
+/// still until it has answered.
+async fn asked(
+    at: SocketAddr,
+    request: axum::http::Request<Vec<u8>>,
+) -> Result<axum::http::Response<Vec<u8>>> {
+    let _busy = clock::Clock::current().busy();
+    let what = format!("{} {}", request.method(), request.uri().path());
+    let body = std::str::from_utf8(request.body())?;
+    let (head, body) = exchange(stand::Address::Socket(at), &what, "", body).await?;
+    Ok(axum::http::Response::builder()
+        .status(&head[9..12])
+        .header("content-type", "application/json; charset=utf-8")
+        .body(body.into_bytes())?)
+}
+
+async fn get(host: &Process, path: &str, headers: &str) -> Result<String> {
+    Ok(
+        exchange(host.address(), &format!("GET {path}"), headers, "")
+            .await?
+            .0,
+    )
+}
+
+fn cookie(head: &str) -> Result<String> {
+    let set = head
+        .lines()
+        .find_map(|l| l.strip_prefix("set-cookie: "))
+        .with_context(|| format!("no cookie: {head}"))?;
+    Ok(set.split(';').next().unwrap_or_default().to_owned())
 }
 
 fn browser(cookie: &str) -> String {
@@ -192,8 +227,8 @@ impl Rig {
         let body = json!({"session":card["session"],"operation":card["operation"],
             "binding":card["binding"],"install":install})
         .to_string();
-        let (at, cookie) = (self.host.addr, browser(cookie));
-        let asked = tokio::spawn(async move { post(at, &body, &cookie).await });
+        let (at, cookie) = (self.host.address(), browser(cookie));
+        let asked = tasks::spawn(async move { post(at, &body, &cookie).await });
         while !asked.is_finished() {
             self.pump(50).await?;
         }
@@ -201,21 +236,32 @@ impl Rig {
     }
 }
 
-async fn post(at: SocketAddr, body: &str, headers: &str) -> Result<(u16, String)> {
-    let mut stream = TcpStream::connect(at).await?;
+async fn post(at: stand::Address, body: &str, headers: &str) -> Result<(u16, String)> {
+    let (head, body) = exchange(at, &format!("POST {PATH}"), headers, body).await?;
+    Ok((head[9..12].parse()?, body))
+}
+
+/// The head and the body of an answer.
+async fn exchange(
+    at: stand::Address,
+    what: &str,
+    headers: &str,
+    body: &str,
+) -> Result<(String, String)> {
+    let mut stream = at.connect().await?;
     let request = format!(
-        "POST {PATH} HTTP/1.1\r\nHost: {NAME}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{what} HTTP/1.1\r\nHost: {NAME}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(request.as_bytes()).await?;
     let mut text = String::new();
     let _ = tokio::io::AsyncReadExt::read_to_string(&mut stream, &mut text).await;
     let (head, body) = text.split_once("\r\n\r\n").context("no answer")?;
-    Ok((head[9..12].parse()?, body.to_owned()))
+    Ok((head.to_owned(), body.to_owned()))
 }
 
 /// Two sessions on a Machine that takes extensions, behind a local issuer.
-async fn desk(root: &Path, service: &Path) -> Result<(Rig, Issuer)> {
+async fn desk(root: &Path) -> Result<(Rig, Issuer)> {
     let cfg = config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     fs::create_dir(root.join("known"))?;
@@ -238,7 +284,7 @@ async fn desk(root: &Path, service: &Path) -> Result<(Rig, Issuer)> {
     v["account"]["policy"]["write_ms"] = json!(15_000);
     v["account"]["policy"]["lease_ms"] = json!(10_000);
     fs::write(&cfg, v.to_string())?;
-    let issuer = Issuer::start(root, &cfg, service).await?;
+    let issuer = Issuer::start(root, &cfg).await?;
     let v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     let person = root
         .join("auth/persons")
@@ -246,7 +292,7 @@ async fn desk(root: &Path, service: &Path) -> Result<(Rig, Issuer)> {
     let mut synthetic: Value = serde_json::from_slice(&fs::read(&person)?)?;
     synthetic["issuer"] = v["signin"]["v1_profile"]["issuer"].clone();
     fs::write(person, synthetic.to_string())?;
-    let mut r = Rig::launch(root, cfg, &issuer.program).await?;
+    let mut r = Rig::launch(root, cfg, Path::new(BIN)).await?;
     for id in ["one", "two", "three"] {
         let dir = root.join(id);
         fs::create_dir(&dir)?;
@@ -264,12 +310,12 @@ async fn desk(root: &Path, service: &Path) -> Result<(Rig, Issuer)> {
     Ok((r, issuer))
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_extension_is_installed_once_and_only_by_a_person_who_signed_in_just_now() -> Result<()>
 {
     let root = tempfile::tempdir()?;
-    let (mut r, mut issuer) = desk(root.path(), Path::new(BIN)).await?;
+    let (mut r, issuer) = desk(root.path()).await?;
     let asked = r.wants("n-a", "one", json!({"file":"one.json"})).await?;
     assert_eq!(asked["value"]["phase"], "waiting_for_person", "{asked}");
     ensure!(asked["value"]["install"].is_null(), "{asked}");
@@ -292,8 +338,8 @@ async fn an_extension_is_installed_once_and_only_by_a_person_who_signed_in_just_
 
     // Two clicks are one command.
     let body = json!({"session":"n-a","operation":"one","binding":card["binding"],"install":true});
-    let (at, text, headers) = (r.host.addr, body.to_string(), browser(&person));
-    let twin = tokio::spawn(async move { post(at, &text, &headers).await });
+    let (at, text, headers) = (r.host.address(), body.to_string(), browser(&person));
+    let twin = tasks::spawn(async move { post(at, &text, &headers).await });
     let first = r.decides(&card, true, &person).await?.0;
     let both = [first, twin.await??.0];
     ensure!(both == [204, 409] || both == [409, 204], "{both:?}");
@@ -309,13 +355,13 @@ async fn an_extension_is_installed_once_and_only_by_a_person_who_signed_in_just_
     r.wants("n-a", "two", json!({"file":"two.json"})).await?;
     let card = r.cards().await?[0].clone();
     let body = json!({"session":"n-a","operation":"two","binding":card["binding"],"install":true});
-    let (at, text, headers) = (r.host.addr, body.to_string(), browser(&person));
-    let lost = tokio::spawn(async move { post(at, &text, &headers).await });
+    let (at, text, headers) = (r.host.address(), body.to_string(), browser(&person));
+    let lost = tasks::spawn(async move { post(at, &text, &headers).await });
     r.until("no installation", |r| r.extensions.installed.len() == 2)
         .await?;
     r.host.child.kill().await?;
     ensure!(lost.await?.is_err());
-    r.host = Process::start_with(&r.cfg, &issuer.program).await?;
+    r.host = Process::start_with(&r.cfg, Path::new(BIN)).await?;
     r.managed(&["n-a", TARGET]).await?;
     r.granted().await?;
     r.until("the step was not read", |r| r.extensions.read > 0)
@@ -341,12 +387,12 @@ async fn an_extension_is_installed_once_and_only_by_a_person_who_signed_in_just_
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_requested_extension_cannot_pass_for_another_and_a_refusal_holds_for_every_session()
 -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (mut r, _issuer) = desk(root.path(), Path::new(BIN)).await?;
+    let (mut r, _issuer) = desk(root.path()).await?;
     for (file, parts) in [
         ("path", ["path", "1.0.0", "../../up"]),
         ("ours", ["new", "1.0.0", "O-urs"]),
@@ -410,23 +456,78 @@ async fn a_requested_extension_cannot_pass_for_another_and_a_refusal_holds_for_e
     r.host.stop().await
 }
 
+/// Nobody learns the end of an install. The next one waits until the Machine can
+/// no longer start the lost one. Then a press installs what its card shows, once.
+#[tasks::test]
+#[ignore = "staged service"]
+async fn a_person_goes_on_after_a_lost_end_and_never_installs_twice() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut r, issuer) = desk(root.path()).await?;
+    let person = issuer.sign_in(&r.host).await?;
+    r.extensions.deaf = Some(String::new());
+    r.wants("n-a", "lost", json!({"file":"two.json"})).await?;
+    let card = r.cards().await?[0].clone();
+    assert_eq!(r.decides(&card, true, &person).await?.0, 504);
+    assert_eq!(r.extensions.installed, ["two"]);
+    assert_eq!(r.decides(&card, true, &person).await?.0, 409);
+
+    r.wants(TARGET, "next", json!({"file":"two.json"})).await?;
+    let card = r.cards().await?[0].clone();
+    let (status, why) = r.decides(&card, true, &person).await?;
+    ensure!(
+        status == 409 && why.contains("no known end"),
+        "{status} {why}"
+    );
+    assert_eq!(r.cards().await?, std::slice::from_ref(&card));
+    assert_eq!(r.extensions.installed.len(), 1);
+
+    r.pump(125_000).await?;
+    let person = issuer.sign_in(&r.host).await?;
+    assert_eq!(r.decides(&card, true, &person).await?.0, 204);
+    assert_eq!(r.extensions.installed, ["two", "two"]);
+    assert_eq!(r.decides(&card, true, &person).await?.0, 409);
+
+    // The Machine speaks of the lost one again. That changes only its receipt.
+    r.extensions.deaf = None;
+    r.pump(12_000).await?;
+    assert_eq!(r.control_receipt("lost").await?["status"], "accepted");
+    assert_eq!(r.extensions.installed.len(), 2);
+
+    // The lost one was applied after all. The card shows an empty place.
+    r.extensions.deaf = Some(String::new());
+    r.wants("n-a", "late", json!({"file":"three.json"})).await?;
+    let card = r.cards().await?[0].clone();
+    assert_eq!(r.decides(&card, true, &person).await?.0, 504);
+    r.wants(TARGET, "again", json!({"file":"three.json"}))
+        .await?;
+    let card = r.cards().await?[0].clone();
+    r.pump(125_000).await?;
+    r.extensions.changed = true;
+    let person = issuer.sign_in(&r.host).await?;
+    assert_eq!(r.decides(&card, true, &person).await?.0, 409);
+    assert_eq!(r.extensions.installed.len(), 3);
+    let (_, left) = r.host.request(PATH, None, &browser(&person)).await?;
+    assert_eq!(left, r#"{"cards":[]}"#);
+    r.host.stop().await
+}
+
 /// The release before knows neither the question nor the setting. It changes
 /// nothing, and the way forward finds the open card again and only reads the
 /// install that a person confirmed.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_open_and_a_confirmed_extension_survive_the_release_before() -> Result<()> {
     let before = std::env::var_os("RETURN_SERVICE").map(PathBuf::from);
     let before = before.as_deref().unwrap_or(Path::new(BIN));
     let root = tempfile::tempdir()?;
-    let (mut r, mut issuer) = desk(root.path(), Path::new(BIN)).await?;
+    let (mut r, issuer) = desk(root.path()).await?;
     let person = issuer.sign_in(&r.host).await?;
     r.extensions.silent = true;
     r.wants("n-a", "sent", json!({"file":"two.json"})).await?;
     let card = r.cards().await?[0].clone();
     let body = json!({"session":"n-a","operation":"sent","binding":card["binding"],"install":true});
-    let (at, text, headers) = (r.host.addr, body.to_string(), browser(&person));
-    let lost = tokio::spawn(async move { post(at, &text, &headers).await });
+    let (at, text, headers) = (r.host.address(), body.to_string(), browser(&person));
+    let lost = tasks::spawn(async move { post(at, &text, &headers).await });
     r.until("no installation", |r| r.extensions.installed.len() == 1)
         .await?;
     r.wants(TARGET, "open", json!({"file":"one.json"})).await?;
@@ -441,8 +542,7 @@ async fn an_open_and_a_confirmed_extension_survive_the_release_before() -> Resul
     let settings = fs::read(&r.cfg)?;
     r.check_return(before)?;
     let read = r.extensions.read;
-    let program = Issuer::behind(root.path(), before)?;
-    r.host = Process::start_with(&r.cfg, &program).await?;
+    r.host = Process::start_with(&r.cfg, before).await?;
     r.managed(&["n-a", TARGET]).await?;
     r.pump(1500).await?;
     assert_eq!(r.extensions.installed, ["two"]);
@@ -450,7 +550,7 @@ async fn an_open_and_a_confirmed_extension_survive_the_release_before() -> Resul
 
     r.host.child.kill().await?;
     fs::write(&r.cfg, settings)?;
-    r.host = Process::start_with(&r.cfg, &issuer.program).await?;
+    r.host = Process::start_with(&r.cfg, Path::new(BIN)).await?;
     r.managed(&["n-a", TARGET]).await?;
     r.granted().await?;
     assert_eq!(r.cards().await?, open);

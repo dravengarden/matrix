@@ -227,6 +227,10 @@ impl<L: Ledger> Inner<L> {
             if missing {
                 if r.request.action == Action::Hibernate {
                     self.ledger.settle(a, &r.outcome, text, None)?;
+                    // The same proof as an inventory without this worker.
+                    if v.exited && !v.crashed {
+                        self.ledger.hibernated(&v, v.cursor())?;
+                    }
                     self.evidence
                         .acknowledged(session, id, (self.clock)(), self.connection);
                 }
@@ -492,6 +496,8 @@ impl<L: Ledger> Inner<L> {
             .commit_with(source, v, &next, written, pending)?;
         if next.exited {
             self.retire(&v.binding.launch.session_id);
+            let now = (self.clock)();
+            (self.evidence).answered(&v.binding.launch.session_id, now);
         }
         if next.exited
             && !v.exited

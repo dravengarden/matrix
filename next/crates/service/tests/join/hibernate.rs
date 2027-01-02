@@ -5,7 +5,7 @@ use trash::{again, change, older, refused, soon};
 async fn until_running(host: &Process) -> Result<()> {
     awaited(async {
         while history(host, "n-a").await?["items"][0]["state"]["tag"] != "running" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
@@ -50,7 +50,7 @@ async fn asleep(kill: usize) -> Result<()> {
     }
     awaited(async {
         while history(&l.host, "n-a").await?["summary"]["worker"]["state"] != "ended" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -83,7 +83,7 @@ async fn asleep(kill: usize) -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn hibernate_survives_a_kill_at_each_step() -> Result<()> {
     for kill in 0..5 {
@@ -92,7 +92,7 @@ async fn hibernate_survives_a_kill_at_each_step() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn hibernate_yields_to_a_newer_prompt() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -111,13 +111,13 @@ async fn hibernate_yields_to_a_newer_prompt() -> Result<()> {
     // The Machine is away, so nothing can end before the prompt arrives.
     awaited(async {
         while history(&l.host, "n-a").await?["items"][0]["state"]["tag"] != "ended" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
     .await?;
     l.ws.close(None).await?;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    clock::sleep(Duration::from_millis(200)).await;
     soon(&l.host, &change("hibernate", "rest")).await?;
     soon(&l.host, &more("later")).await?;
     let alive = vec![worker(&l.start, 4)];
@@ -129,7 +129,7 @@ async fn hibernate_yields_to_a_newer_prompt() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn reload_resumes_the_same_thread_once_after_proven_exit() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -193,7 +193,7 @@ fn install_next(l: &Lab) -> Result<String> {
     Ok(target)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn provider_update_after_a_turn_is_pinned_and_cancellable() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -248,7 +248,7 @@ async fn provider_update_after_a_turn_is_pinned_and_cancellable() -> Result<()> 
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn automatic_release_survives_restart_and_waits_for_idle() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -282,6 +282,80 @@ async fn automatic_release_survives_restart_and_waits_for_idle() -> Result<()> {
     l.host.stop().await
 }
 
+/// The everyday file of the old service moves every quiet session.
+#[tasks::test]
+#[ignore = "staged Pack"]
+async fn automatic_for_everyone_after_four_quiet_hours() -> Result<()> {
+    const MINUTE: u64 = 60_000;
+    let mut l = lab_with(600_000, false, true).await?;
+    until_running(&l.host).await?;
+    let target = install_next(&l)?;
+    let everyday = |l: &Lab, text: &str| -> Result<()> {
+        let dir = l.root().join("config");
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("new"), format!("schema = 1\n{text}"))?;
+        Ok(fs::rename(
+            dir.join("new"),
+            dir.join("matrix-service.toml"),
+        )?)
+    };
+    let quiet_for = |l: &Lab, ms: u64| -> Result<()> {
+        let now = clock::wall().duration_since(std::time::UNIX_EPOCH)?;
+        let at = u64::try_from(now.as_millis())? - ms;
+        let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        let set = "UPDATE service_activity SET changed=? WHERE session='n-a'";
+        ensure!(db.execute(set, [at])? == 1);
+        Ok(())
+    };
+    let on = "[plugins]\nauto_update_idle_sessions = true\nauto_update_idle_after = \"4h\"\n";
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    everyday(&l, on)?;
+    // The file alone does nothing: service.json allows it first.
+    let alive = vec![worker(&l.start, 4)];
+    again(&mut l, true, alive.clone()).await?;
+    quiet_for(&l, 241 * MINUTE)?;
+    ensure!(frames(&mut l.ws, 2500).await?.is_empty());
+    quiet_for(&l, 0)?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    cfg["automatic_updates"] = json!(true);
+    fs::write(&l.cfg, cfg.to_string())?;
+    again(&mut l, true, alive).await?;
+    // Used a while ago, or by nobody for longer than the limit of 12 h.
+    for minutes in [0, 238, 721] {
+        quiet_for(&l, minutes * MINUTE)?;
+        ensure!(frames(&mut l.ws, 2500).await?.is_empty(), "{minutes}");
+    }
+    // An edit of the file counts without a restart.
+    everyday(&l, "")?;
+    ensure!(frames(&mut l.ws, 7000).await?.is_empty());
+    quiet_for(&l, 241 * MINUTE)?;
+    ensure!(frames(&mut l.ws, 2500).await?.is_empty());
+    everyday(&l, on)?;
+    let mut seen = vec![];
+    for _ in 0..30 {
+        seen = kinds_of(&frames(&mut l.ws, 300).await?);
+        if !seen.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(seen, ["hibernate_session"]);
+    // It is not the session's own choice.
+    let q = json!({"tag":"history","session":"n-a"});
+    assert_eq!(
+        api_reading(&l.host, &q, "automatic").await?["summary"]["automatic"],
+        json!({"enabled":false,"revision":0})
+    );
+    let gone = vec![slept(&l.start, 4)];
+    again(&mut l, true, gone).await?;
+    let next = workers::next(&mut l.ws, "ensure_session").await?;
+    assert_eq!(next["session"]["agent_session_id"], "thread");
+    assert_eq!(next["session"]["provider_generation_digest"], target);
+    quiet(&mut l.ws).await?;
+    l.host.stop().await
+}
+
 async fn restart_with_offer(l: &mut Lab) -> Result<Value> {
     until_running(&l.host).await?;
     install_next(l)?;
@@ -294,7 +368,7 @@ async fn restart_with_offer(l: &mut Lab) -> Result<Value> {
             if !p.is_null() {
                 break p;
             }
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
     })
     .await;
@@ -310,7 +384,7 @@ fn update_request(plan: &Value, op: &str, wait: Option<bool>) -> Value {
 }
 
 /// A question waits, then prompts wait: a scheduled update never interrupts them.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn provider_update_waits_for_question_and_queue() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -324,7 +398,7 @@ async fn provider_update_waits_for_question_and_queue() -> Result<()> {
     api(&l.host, &update_request(&plan, "later", Some(true))).await?;
     event(&mut l.ws, 4, json!({"event":"permission_request","request_id":"ask","tool_call":{"title":"t"},"options":[{"optionId":"yes","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]})).await?;
     quiet(&mut l.ws).await?;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    clock::sleep(Duration::from_millis(1500)).await;
     quiet(&mut l.ws).await?;
     // a prompt waits behind the turn
     api(&l.host, &more("queued")).await?;
@@ -376,7 +450,7 @@ async fn provider_update_waits_for_question_and_queue() -> Result<()> {
 }
 
 /// A held account cannot start a replacement worker.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn provider_update_does_not_replace_a_worker_while_held() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -401,7 +475,7 @@ async fn provider_update_does_not_replace_a_worker_while_held() -> Result<()> {
     )
     .await?;
     quiet(&mut l.ws).await?;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    clock::sleep(Duration::from_millis(1500)).await;
     quiet(&mut l.ws).await?;
     for h in holds {
         account_request(
@@ -417,7 +491,7 @@ async fn provider_update_does_not_replace_a_worker_while_held() -> Result<()> {
 }
 
 /// Immediate update; the service dies after the worker was told to end.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn provider_update_now_kill_each_step() -> Result<()> {
     for kill in 0..3 {
@@ -476,13 +550,13 @@ async fn enable_automatic(l: &mut Lab) -> Result<String> {
     api(&l.host, &set("on", 0, true)).await?;
     Ok(target)
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn automatic_question_queue_and_leaving() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
     let target = enable_automatic(&mut l).await?;
     event(&mut l.ws, 4, json!({"event":"permission_request","request_id":"ask","tool_call":{"title":"t"},"options":[{"optionId":"yes","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]})).await?;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    clock::sleep(Duration::from_millis(1500)).await;
     quiet(&mut l.ws).await?;
     api(&l.host, &more("queued")).await?;
     event(
@@ -526,7 +600,7 @@ async fn automatic_question_queue_and_leaving() -> Result<()> {
     quiet(&mut l.ws).await?;
     l.host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn automatic_hold_and_background() -> Result<()> {
     // The turn ends on a usage limit: the account is held, nothing may move.
@@ -585,7 +659,7 @@ fn kinds_of(f: &[Value]) -> Vec<String> {
         .map(|v| v["command"].as_str().unwrap_or("?").to_owned())
         .collect()
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn automatic_failed_start_does_not_repeat() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -640,7 +714,7 @@ async fn states(l: &Lab) -> Result<Value> {
 }
 
 /// Only a turn without its own end was interrupted. Rest is no fault.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn an_exit_in_a_turn_is_told_from_rest() -> Result<()> {
     for finished in [false, true] {
@@ -662,7 +736,7 @@ async fn an_exit_in_a_turn_is_told_from_rest() -> Result<()> {
                 if row["again"] == "offered" {
                     return Ok::<_, anyhow::Error>(row);
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                clock::sleep(Duration::from_millis(20)).await;
             }
         })
         .await?;

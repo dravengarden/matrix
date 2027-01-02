@@ -39,7 +39,8 @@ const { n, e, kty } = rsa.publicKey.export({ format: "jwk" });
 const idKey = { n, e, kty, use: "sig", alg: "RS256", kid: digest(JSON.stringify({ e, kty, n })) };
 const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
 const decode = value => JSON.parse(Buffer.from(value, "base64url"));
-const now = () => Math.floor(Date.now() / 1000);
+let clock;
+const now = () => clock ?? Math.floor(Date.now() / 1000);
 const seen = new Set();
 let pushed, uri, scenario, exchanges = 0;
 function answer(path, body) {
@@ -94,7 +95,16 @@ const stub = tlsServer({ key: readFileSync("key"), cert: readFileSync("cert") },
     res.setHeader("Content-Type", scenario === "html" ? "text/html" : "application/json; charset=utf-8");
     res.end(JSON.stringify(data));
 });
-const proxy = createServer();
+// A test with a clock of its own asks the issuer here, without the proxy. For
+// `/SECONDS` that sets the time, and the answer is the state of the sign-in that
+// began last.
+const proxy = createServer(async (req, res) => {
+    let body = "";
+    for await (const bytes of req) body += bytes;
+    if (req.url.startsWith("/oidc/")) return res.end(JSON.stringify(answer(req.url, body)));
+    clock = Number(req.url.slice(1));
+    res.end(pushed?.state ?? "");
+});
 proxy.on("connect", (req, socket) => {
     assert.equal(req.url, "cardea.stormbird.xyz:443");
     socket.write("HTTP/1.1 200 OK\r\n\r\n");
@@ -164,20 +174,9 @@ async function batch(cases) {
     }
 }
 if (serve) {
-    writeFileSync("issuer.json", JSON.stringify({ proxy: address, cert: resolve("cert") }));
-    console.log("ready");
-    // Each line is the address of the service where the person signs in.
-    for await (const listen of createInterface({ input: process.stdin })) {
-        const ask = async (path, cookie = "") => {
-            const headers = { host: settings.public_name, cookie };
-            const [res] = await once(get("http://" + listen + path, { headers }), "response");
-            res.resume();
-            return res.headers["set-cookie"][0].split(";")[0];
-        };
-        const pending = await ask("/auth/sign-in");
-        const params = new URLSearchParams({ state: pushed.state, code: "local", iss: issuer });
-        console.log(await ask("/auth/callback?" + params, pending));
-    }
+    console.log("127.0.0.1:" + proxy.address().port);
+    // It ends with the test that started it.
+    for await (const _ of process.stdin);
     process.exit();
 }
 try {

@@ -59,6 +59,7 @@ if sys.argv[1] == "test":
 elif sys.argv[1] == "gate":
     now = time.monotonic()
     run(".", "tools/check-isolation")
+    run(".", "python3", "-B", "tools/ledger_calls.py")
     # The workspace and CLI test dependencies both enable the server.
     # Check the shipping client without either source of feature unification.
     run(".", "cargo", "check", "--locked", "-p", "cli", "--bin", "cli")

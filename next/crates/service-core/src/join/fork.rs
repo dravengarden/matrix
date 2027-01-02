@@ -117,6 +117,7 @@ impl Joined {
             q,
             None,
             crate::http::action(&Request::Fork(q.clone())),
+            None,
         )
         .await
     }
@@ -127,6 +128,7 @@ impl Joined {
         q: &Fork,
         handoff: Option<Handoff>,
         browser: Option<crate::http::Browser>,
+        control: Option<control::Order>,
     ) -> Result<Response> {
         self.check_person(&caller, &q.source)?;
         ensure!(self.offers.fork, "not accepted: forking is not available");
@@ -146,6 +148,7 @@ impl Joined {
             let reg = self.registration(&q.session)?;
             return Ok(Response::Accepted(Accepted {
                 tag: AcceptedTag::Accepted,
+                stopping: None,
                 session: q.session.clone(),
                 operation: q.operation.clone(),
                 start: Some(self.summary(&q.session, &reg)?.start),
@@ -232,11 +235,12 @@ impl Joined {
             revision,
             cursor: state["cursor"].take(),
         };
+        let by = control.as_ref().map_or(caller, control::Order::by);
         // Only the copy explicitly requested by this browser inherits its grant.
         let answer = crate::http::BROWSER
             .scope(
                 browser.map(|b| (b, create.clone())),
-                self.accept_with(caller, &create, None, None, Some(order)),
+                self.accept_all(by, &create, None, None, Some(order), control),
             )
             .await?;
         // The list of folders can have the new session as well.
@@ -440,13 +444,17 @@ impl Joined {
     /// The worktree that the one of this session begins with.
     pub(crate) fn fork_tree(&self, session: &str) -> Result<Option<String>> {
         self.db.read_with(|tx| {
-            Ok(tx
+            let fork = tx
                 .query_row(
                     "SELECT tree FROM service_forks WHERE session=?",
                     [session],
                     |r| r.get(0),
                 )
-                .optional()?)
+                .optional()?;
+            match fork {
+                Some(tree) => Ok(Some(tree)),
+                None => calls::managed::copied_tree(tx, session),
+            }
         })
     }
 }
@@ -458,7 +466,7 @@ pub(super) fn describe(tx: &Transaction<'_>, row: &mut Summary) -> Result<()> {
         return Ok(());
     }
     row.forked = tx
-        .query_row(
+        .kept_row(
             "SELECT source,before FROM service_forks WHERE session=?",
             [&row.session],
             |r| {

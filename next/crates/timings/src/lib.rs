@@ -18,6 +18,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
 };
+use clock::Instant;
 use serde_json::{Map, Value, json};
 use std::{
     io::Read,
@@ -25,7 +26,7 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex, atomic::Ordering},
     task::{Context, Poll},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, UNIX_EPOCH},
 };
 
 pub use host::Packed;
@@ -126,7 +127,7 @@ impl Row {
 }
 
 pub fn now_ms() -> u64 {
-    SystemTime::now()
+    clock::wall()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |t| t.as_millis() as u64)
 }
@@ -150,6 +151,12 @@ fn parent(headers: &HeaderMap) -> (Option<String>, Option<String>) {
                 .then(|| (trace.to_owned(), span.to_owned()))
         });
     found.map_or((None, None), |(trace, span)| (Some(trace), Some(span)))
+}
+
+/// By which place near the person a request came. Absent for one that came
+/// straight. Anybody can send the header; it only sorts records.
+fn way(headers: &HeaderMap) -> Option<&'static str> {
+    (headers.get("matrix-place")?.as_bytes() == b"gz").then_some("gz")
 }
 
 /// How the route of a request is named in a record. Accounts are mounted under
@@ -200,11 +207,11 @@ impl Timings {
             worst: Duration::ZERO,
         }));
         let beaten = Arc::downgrade(&thread);
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             while let Some(thread) = beaten.upgrade() {
                 lock(&thread).beat();
                 drop(thread);
-                tokio::time::sleep(BEAT).await;
+                clock::sleep(BEAT).await;
             }
         });
         Self {
@@ -214,17 +221,35 @@ impl Timings {
         }
     }
 
+    /// A call of the ledger that waited or held it longer than it may.
+    pub fn ledger(&self, place: &str, writes: bool, waited: Duration, held: Duration) {
+        let mut attributes = Map::new();
+        attributes.insert("code.location".into(), json!(place));
+        attributes.insert("writes".into(), json!(writes));
+        attributes.insert("db_wait_ms".into(), ms(waited));
+        attributes.insert("db_ms".into(), ms(held));
+        self.out.put(Row {
+            service: "matrix-next",
+            event: "ledger.over_limit",
+            at_ms: now_ms(),
+            trace: None,
+            span: None,
+            bad: true,
+            attributes,
+        });
+    }
+
     /// Take over a report of a signed-in page, which began to arrive at `arrived`.
     pub fn report(&self, arrived: Option<Arrived>, headers: &HeaderMap, body: &[u8]) -> StatusCode {
         let now = arrived.map_or_else(now_ms, |Arrived(at)| at);
         match headers.get(header::CONTENT_ENCODING).map(|v| v.as_bytes()) {
-            None => page::take(&self.out, now, body),
+            None => page::take(&self.out, now, way(headers), body),
             Some(b"gzip") => {
                 // No further than one byte past the limit, whatever it claims.
                 let mut whole = Vec::new();
                 let mut plain = flate2::read::GzDecoder::new(body).take(LIMIT as u64 + 1);
                 match plain.read_to_end(&mut whole) {
-                    Ok(_) => page::take(&self.out, now, &whole),
+                    Ok(_) => page::take(&self.out, now, way(headers), &whole),
                     Err(_) => StatusCode::BAD_REQUEST,
                 }
             }
@@ -251,10 +276,12 @@ impl Timings {
                     let work = Arc::new(work::Work::default());
                     let (trace, span) = parent(request.headers());
                     let head = request.method() == Method::HEAD;
+                    let way = way(request.headers());
                     let mut open = Open {
                         out: timings.out.clone(),
                         route,
                         method: method(request.method()),
+                        way,
                         trace,
                         span,
                         at_ms: now_ms(),
@@ -306,6 +333,7 @@ struct Open {
     out: ship::Sender,
     route: String,
     method: &'static str,
+    way: Option<&'static str>,
     trace: Option<String>,
     span: Option<String>,
     at_ms: u64,
@@ -332,6 +360,9 @@ impl Drop for Open {
         attributes.insert("http.route".into(), json!(self.route));
         attributes.insert("http.request.method".into(), json!(self.method));
         attributes.insert("outcome".into(), json!(self.outcome));
+        if let Some(way) = self.way {
+            attributes.insert("way".into(), json!(way));
+        }
         attributes.insert("duration_ms".into(), ms(self.since.elapsed()));
         attributes.insert("bytes".into(), json!(self.bytes));
         attributes.insert("thread_wait_ms".into(), ms(self.thread_wait));

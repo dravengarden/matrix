@@ -20,4 +20,5 @@ account-authority = { path = "../account-authority" }
 tokio = { version = "1", features = ["rt", "time"] }
 
 [dev-dependencies]
+clock = { path = "../clock" }
 tokio = { version = "1", features = ["test-util"] }

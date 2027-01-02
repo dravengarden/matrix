@@ -88,7 +88,7 @@ async fn setup_with(root: &Path, mode: &str, stopping: bool, fork: bool) -> Resu
     let prompt = workers::ready(&mut ws, &start, "w").await?;
     Ok((host, ws, g, cfg, key, enc, start, prompt))
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn agent_list_does_not_admit_tasks() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -107,7 +107,7 @@ async fn agent_list_does_not_admit_tasks() -> Result<()> {
     host.stop().await
 }
 /// The Machine forwards what the agent wrote. The line serves all its workers.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn arguments_beyond_the_tree_limits_refuse_only_their_request() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -149,7 +149,7 @@ async fn arguments_beyond_the_tree_limits_refuse_only_their_request() -> Result<
     assert!(page["summary"]["issue"].is_object(), "{page}");
     host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn closed_actions_have_no_receipt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -218,10 +218,27 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
     ] {
         assert_eq!(ask(&mut ws, &g, bad).await?["state"], "error");
     }
+    let status = ask(&mut ws, &g, json!({"kind":"agent_status"})).await?;
+    assert_eq!(status["state"], "ok", "{status}");
+    assert_eq!(status["session"]["id"], "n-a", "{status}");
+    assert_eq!(status["session"]["drafts"], 0);
+    assert_eq!(status["calls"]["enabled"], true);
+    assert_eq!(status["control"]["writes"], true);
+    let blitz = help(&mut ws, &g, "blitz").await?["value"].take();
     assert_eq!(
-        ask(&mut ws, &g, json!({"kind":"agent_status"})).await?["state"],
-        "ok"
+        blitz["manifest_revision"],
+        status["blitz_manifest_revision"]
     );
+    assert_eq!(blitz["revision"], status["revision"]);
+    let manifest = &blitz["help"]["manifest"]["operations"];
+    assert!(manifest.as_array().is_some_and(|all| {
+        all.iter()
+            .any(|op| op["name"] == "calls.start" && op["action"]["long_running"] == true)
+    }));
+    let card = help(&mut ws, &g, "models.facts.gpt-6.2-sol").await?;
+    assert_eq!(card["value"]["vendor"], "openai", "{card}");
+    let none = help(&mut ws, &g, "models.facts.none").await?;
+    assert_eq!(none["error"]["code"], "unknown_topic", "{none}");
     for topic in ["actions", "calls", "review", "calls.start", "receipts.get"] {
         let help = help(&mut ws, &g, topic).await?;
         assert!(
@@ -271,6 +288,22 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
             "control.describe",
             "control.read",
             "control.apply",
+            "accounts.update",
+            "accounts.revoke",
+            "accounts.login_start",
+            "accounts.promote_native_login",
+            "accounts.login_cancel",
+            "accounts.login_cancel_request",
+            "accounts.reconcile",
+            "accounts.transition_plan",
+            "accounts.transition_reconcile",
+            "accounts.login_options",
+            "accounts.logins",
+            "accounts.login_status",
+            "accounts.revocation_status",
+            "accounts.transition_status",
+            "accounts.browser",
+            "browsers.list",
             "session.info",
             "session.usage",
             "session.queue",
@@ -325,14 +358,19 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
                 .is_some_and(|s| s.contains("is not available in the new Matrix"))
         );
     }
-    // The new Matrix has no code queries, so it does not know their names.
+    // The owner left out the code queries, and the answer says so.
     for dropped in ["code.search", "calls,code"] {
         let answer = help(&mut ws, &g, dropped).await?;
-        assert_eq!(answer["error"]["code"], "invalid_help", "{answer}");
+        assert_eq!(answer["error"]["code"], "capability_disabled", "{answer}");
+        assert!(
+            answer["error"]["message"]
+                .to_string()
+                .contains("owner left this out")
+        );
     }
     for (name, code) in [
         ("process.run", "unknown_operation"),
-        ("code.search", "unknown_operation"),
+        ("code.search", "capability_disabled"),
     ] {
         let answer = ask(&mut ws, &g, invoke(name, json!({}))).await?;
         assert_eq!(answer["error"]["code"], code);
@@ -374,7 +412,7 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn task_receipt_and_legacy_reads_share_the_parent() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -409,7 +447,7 @@ pub(in super::super) async fn grant(ws: &mut Socket) -> Result<Value> {
     Ok(g)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn missing_policy_installs_no_gateway() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -428,7 +466,7 @@ async fn missing_policy_installs_no_gateway() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn person_can_prompt_a_task_child() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -439,13 +477,13 @@ async fn person_can_prompt_a_task_child() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn review_continuation_after_mode_change() -> Result<()> {
     continuation("review").await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn task_continuation_after_mode_change() -> Result<()> {
     continuation("task").await
@@ -621,7 +659,7 @@ async fn anchors_survive_return(root: &Path, cfg: &Path, older: &Path) -> Result
 #[path = "notice_limits.rs"]
 mod notice_limits;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn person_review_uses_one_gateway_receipt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -683,7 +721,7 @@ async fn person_review_uses_one_gateway_receipt() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_started_call_stands_once_in_the_callers_transcript() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -735,13 +773,13 @@ async fn a_started_call_stands_once_in_the_callers_transcript() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn person_stop_names_the_original_call() -> Result<()> {
     stop_child(Parent::Running).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn person_stop_ignores_start_restrictions() -> Result<()> {
     for scenario in [
@@ -757,13 +795,13 @@ async fn person_stop_ignores_start_restrictions() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn person_stop_after_parent_exit() -> Result<()> {
     stop_child(Parent::Exited).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn person_stop_after_parent_sleep() -> Result<()> {
     stop_child(Parent::Asleep).await
@@ -811,7 +849,7 @@ async fn sleep_parent(
             {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await?;
@@ -829,7 +867,7 @@ async fn sleep_parent(
     send(ws, json!({"type":"snapshot","worker":ended})).await?;
     awaited(async {
         while api(host, &history).await?["summary"]["worker"]["state"] != "ended" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -974,7 +1012,7 @@ async fn stop_child(parent: Parent) -> Result<()> {
             if h["items"][0]["state"]["tag"] == "running" {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
     })
     .await;
@@ -998,7 +1036,7 @@ async fn stop_child(parent: Parent) -> Result<()> {
                 [],
                 |r| r.get::<_, bool>(0),
             )? {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                clock::sleep(Duration::from_millis(10)).await;
             }
             Ok::<_, anyhow::Error>(())
         })
@@ -1068,7 +1106,7 @@ async fn stop_child(parent: Parent) -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn person_clear_only_settled_calls_and_restore_once() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1139,7 +1177,7 @@ async fn person_clear_only_settled_calls_and_restore_once() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1258,6 +1296,51 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
             assert_eq!(x["value"]["preferences"]["scope"], scope, "{x}");
         }
     }
+    let create = json!({"operation":"folder","change":{"tag":"create","id":"f-1","name":"Work"}});
+    let (status, body) = host
+        .request("/v1/folders", Some(&create.to_string()), &headers)
+        .await?;
+    assert_eq!(status, 200, "{body}");
+    let code = |expected: Value, change: Value| json!({"scope":"code","folder_id":"f-1","expected":expected,"change":change});
+    let automatic = json!({"directory":null});
+    for (n, (args, want)) in [
+        (code(json!({}), json!({"directory":"project"})), "ok"),
+        (code(json!({}), automatic.clone()), "revision_conflict"),
+        (
+            code(json!({"directory":"project"}), json!({"directory":"/etc"})),
+            "invalid_argument",
+        ),
+        (
+            code(json!({"directory":"project"}), json!({})),
+            "invalid_argument",
+        ),
+        (
+            code(json!({"directory":"project"}), automatic.clone()),
+            "ok",
+        ),
+        (
+            json!({"scope":"code","expected":{},"change":automatic}),
+            "capability_disabled",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut q = invoke("preferences.update", args);
+        q["operation"] = json!(format!("code-{n}"));
+        let done = ask(&mut ws, &g, q.clone()).await?;
+        let said = done["error"]["code"].as_str().unwrap_or("ok");
+        assert_eq!(said, want, "{done}");
+        if want == "ok" {
+            assert_eq!(ask(&mut ws, &g, q).await?, done);
+        }
+    }
+    let code = observation(&mut ws, &g, "preferences.get", json!({"scope":"code"})).await?;
+    assert_eq!(
+        code["value"]["directories"][0]["override"],
+        json!({"directory":null}),
+        "{code}"
+    );
     let usage = observation(&mut ws, &g, "usage.list", json!({})).await?;
     assert_eq!(usage["value"]["refresh_interval_ms"], 300_000, "{usage}");
     let scope = &usage["value"]["accounts"][0]["account"];
@@ -1344,7 +1427,7 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn editor_off_preserves_saved_refusal_across_restart() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1380,7 +1463,7 @@ async fn editor_off_preserves_saved_refusal_across_restart() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn disabled_session_tiers_refuse_an_inherited_task_before_submission() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1414,7 +1497,7 @@ async fn disabled_session_tiers_refuse_an_inherited_task_before_submission() -> 
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn session_tier_is_owner_selected_and_saved_with_child() -> Result<()> {
     tier(false, "astra-6-3-medium", "gpt-6.3-astra", "medium").await?;
@@ -1514,6 +1597,27 @@ async fn tier(explicit: bool, preset: &str, model: &str, effort: &str) -> Result
     let result = ask(&mut ws, &g, invoke("calls.start", args)).await?;
     assert_eq!(result["state"], "ok", "{result}");
     let child = result["value"]["child"].as_str().context("child")?;
+    let call = &result["value"]["call"];
+    let seen = observation(&mut ws, &g, "calls.inspect", json!({"call_id":call})).await?;
+    assert_eq!(seen["value"]["preset"], preset, "{seen}");
+    assert_eq!(seen["value"]["configuration"]["model"], model);
+    let intents = json!({"intents":[{"role":"analyst","child_session_id":child},
+        {"role":"analyst","escalated_from":call},{"role":"analyst","escalated_from":"other"},
+        {"role":"implementer"}]});
+    let rows =
+        observation(&mut ws, &g, "models.resolve", intents).await?["value"]["resolutions"].clone();
+    assert_eq!(
+        rows[0]["binding"],
+        json!({"provider":"codex","preset":preset,"model":model,"effort":effort})
+    );
+    assert_eq!(
+        rows[0]["why"][1],
+        json!({"step":"continuation","locked":true})
+    );
+    // The owner chose one preset, so nothing is above it.
+    assert_eq!(rows[1]["refusal"]["code"], "preset_unavailable", "{rows}");
+    assert_eq!(rows[2]["refusal"]["code"], "route_receipt_unavailable");
+    assert_eq!(rows[3]["binding"]["preset"], "astra-6-3-medium");
     drop(ws);
     host.stop().await?;
     let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;
@@ -1539,7 +1643,7 @@ fn tool_refusal(answer: &Value) {
     );
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn session_tool_limits_refuse_at_the_gateway_even_after_editor_shutdown() -> Result<()> {
     for rules in [
@@ -1627,7 +1731,7 @@ async fn session_tool_limits_refuse_at_the_gateway_even_after_editor_shutdown() 
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn agent_defaults_route_requires_proof_for_wider_limits() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1667,7 +1771,7 @@ pub(super) async fn start_memory_child(ws: &mut Socket, g: &Value) -> Result<Str
     let child = a["value"]["child"].as_str().context("child")?.to_owned();
     Ok(child)
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn preset_withdrawn_offer_and_agent() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1774,7 +1878,7 @@ async fn preset_withdrawn_offer_and_agent() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn call_model_agrees_on_receipt_and_worker_start() -> Result<()> {
     let medium = "astra-6-3-medium";
@@ -1858,6 +1962,26 @@ async fn call_model_case(
         );
         args["preset"] = json!(expected);
     }
+    // What capabilities names beforehand is what the call then gets.
+    let caps = observation(&mut ws, &g, "calls.capabilities", json!({})).await?["value"].clone();
+    let route = if review { "routine" } else { "analysis" };
+    assert_eq!(
+        caps["auto_routing"][route],
+        json!([{"provider":"codex","preset":expected}]),
+        "{caps}"
+    );
+    let codex = &caps["providers"][0];
+    assert!(
+        codex["presets"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|p| p["id"] == expected))
+    );
+    assert_eq!(caps["providers"][1]["reason"], "policy_denied", "{caps}");
+    assert_eq!(
+        caps["quota"]["accounts"][0]["status"], "unavailable",
+        "{caps}"
+    );
+    assert_eq!(caps["round_budgets"]["high_per_task"], 3);
     let frame = json!({"type":"event","event":{"event":"managed_call","request_id":"ask","grant":g,"action":invoke("calls.start",args)}});
     ws.send(Message::Text(frame.to_string().into())).await?;
     let mut prepared = None;
@@ -1921,7 +2045,7 @@ async fn call_model_case(
     })
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn docs_present_uses_only_the_granted_checkout_and_one_durable_card() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2008,15 +2132,20 @@ async fn docs_present_uses_only_the_granted_checkout_and_one_durable_card() -> R
     assert!(pin.as_str().unwrap().starts_with("n-pin-"));
     let list = observation(&mut ws, &g, "docs.list", json!({})).await?;
     assert_eq!(list["value"]["docs"][0]["id"], *pin, "{list}");
-    let doc = observation(
-        &mut ws,
-        &g,
-        "docs.read",
-        json!({"doc_id":pin,"offset":2,"chars":2}),
-    )
-    .await?;
-    assert_eq!(doc["value"]["text"], "Pl", "{doc}");
-    assert_eq!(doc["value"]["range"]["next"], 4);
+    // A Machine that does not show the file leaves the snapshot.
+    let reading = json!({"kind":"agent_invoke","action":"docs.read","arguments":{"doc_id":pin,"offset":2,"chars":2}});
+    for (why, state) in [
+        ("a file named like a secret stays closed", "unavailable"),
+        ("no such file here", "removed"),
+    ] {
+        ws.send(present(&reading)).await?;
+        let id = files::asked_for(&mut ws, payload.clone()).await?;
+        files::answer(&mut ws, &id, false, json!(why)).await?;
+        let doc = control(&mut ws).await?["response"]["value"].clone();
+        assert_eq!(doc["state"], state, "{doc}");
+        assert_eq!(doc["text"], "Pl", "{doc}");
+        assert_eq!(doc["range"]["next"], 4);
+    }
     for (args, code) in [
         (
             json!({"doc_id":pin,"session":"n-other"}),
@@ -2084,7 +2213,7 @@ mod call_placement;
 #[path = "images.rs"]
 mod images;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn managed_calls_use_the_grant_and_one_receipt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2159,7 +2288,7 @@ async fn managed_calls_use_the_grant_and_one_receipt() -> Result<()> {
     })
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn docs_present_vasco_by_id_and_path() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2177,7 +2306,7 @@ async fn docs_present_vasco_by_id_and_path() -> Result<()> {
     reply(&mut ws, id, "/worktrees/n-a", true).await?;
     let g = grant(&mut ws).await?;
     let start = workers::next(&mut ws, "ensure_session").await?;
-    workers::ready(&mut ws, &start, "w").await?;
+    let prompt = workers::ready(&mut ws, &start, "w").await?;
     let present = |a: &Value| {
         Message::Text(json!({"type":"event","event":{"event":"managed_call","request_id":"spec","grant":g,"action":a}}).to_string().into())
     };
@@ -2241,6 +2370,98 @@ async fn docs_present_vasco_by_id_and_path() -> Result<()> {
         let receipt = json!({"kind":"agent_invoke","action":"receipts.get","arguments":{"domain":"docs","operation":action["operation"]}});
         assert_eq!(ask(&mut ws, &g, receipt).await?["value"]["result"], done);
     }
+    let list = observation(&mut ws, &g, "docs.list", json!({})).await?["value"].clone();
+    assert_eq!(list["active_spec_id"], "chg-01abcd", "{list}");
+    assert_eq!(list["docs"][0]["source_kind"], "vasco_spec");
+    let pin = list["docs"][0]["id"].clone();
+
+    // A message can be presented while its turn still runs.
+    let said = |id: &str, text: &str| json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","messageId":id,"content":{"type":"text","text":text}}});
+    for (seq, body) in [
+        (
+            2,
+            json!({"event":"turn_started","command_id":prompt["command_id"],"turn_id":prompt["command_id"]}),
+        ),
+        (3, said("before", "No.")),
+        (4, said("plan", "# The pl")),
+        (
+            5,
+            json!({"event":"update","update":{"sessionUpdate":"usage_update","used":1,"size":2}}),
+        ),
+        (6, said("plan", "an\nDo it.")),
+        (7, said("after", "Yes.")),
+    ] {
+        event(&mut ws, seq, body).await?;
+    }
+    action["operation"] = json!("message");
+    action["arguments"]["source"] = json!({"kind":"session_message","message_id":"plan"});
+    let done = ask(&mut ws, &g, action.clone()).await?;
+    assert_eq!(done["state"], "ok", "{done}");
+    let read = json!({"doc_id":done["value"]["doc_id"],"chars":4000});
+    let read = observation(&mut ws, &g, "docs.read", read).await?["value"].clone();
+    assert_eq!(read["text"], "# The plan\nDo it.", "{read}");
+    assert_eq!(read["state"], "live");
+    assert_eq!(read["doc"]["title"], "The plan");
+    assert_eq!(read["doc"]["message_id"], "plan");
+    action["operation"] = json!("missing");
+    action["arguments"]["source"]["message_id"] = json!("pla");
+    assert_eq!(
+        ask(&mut ws, &g, action.clone()).await?["error"]["code"],
+        "not_found"
+    );
+
+    // The next version keeps the document, its first card and both receipts.
+    action["operation"] = json!("update");
+    action["arguments"] = json!({"source":{"kind":"resource","uri":"specs/changes/chg-01abcd-example"},"update_doc_id":pin});
+    let mut foreign = action.clone();
+    foreign["arguments"]["update_doc_id"] = json!("n-pin-0");
+    assert_eq!(
+        ask(&mut ws, &g, foreign).await?["error"]["code"],
+        "not_found"
+    );
+    ws.send(present(&action)).await?;
+    let id = files::asked_for(&mut ws, file.clone()).await?;
+    let second = json!({"size":8,"revision":"v2","text":"# Spec 2"});
+    files::answer(&mut ws, &id, true, second).await?;
+    let done = control(&mut ws).await?["response"].clone();
+    assert_eq!(done["value"]["doc_id"], pin, "{done}");
+    let receipt = json!({"kind":"agent_invoke","action":"receipts.get","arguments":{"domain":"docs","operation":"path"}});
+    assert_eq!(ask(&mut ws, &g, receipt).await?["value"]["doc_id"], pin);
+    ws.send(present(
+        &json!({"kind":"agent_invoke","action":"docs.read","arguments":{"doc_id":pin}}),
+    ))
+    .await?;
+    let id = files::asked_for(&mut ws, file.clone()).await?;
+    let third = json!({"size":8,"revision":"v3","text":"# Spec 3"});
+    files::answer(&mut ws, &id, true, third).await?;
+    let id = files::asked_for(&mut ws, json!({"type":"log","root":"/worktrees/n-a"})).await?;
+    let head = "a".repeat(40);
+    let log = json!({"commits":[],"head":head,"branch":"topic","truncated":false});
+    files::answer(&mut ws, &id, true, log).await?;
+    let read = control(&mut ws).await?["response"]["value"].clone();
+    assert_eq!(read["text"], "# Spec 3", "{read}");
+    assert_eq!(read["disk_changed"], true);
+    assert_eq!(
+        read["provenance"],
+        json!({"machine_id":"fixture","branch":"topic","head_sha":head})
+    );
+    assert_eq!(
+        read["doc"]["previous_snapshot_sha"],
+        list["docs"][0]["snapshot_sha"]
+    );
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (_, page) = host
+        .request("/v1/transcript", Some(r#"{"session":"n-a"}"#), &headers)
+        .await?;
+    let page: Value = serde_json::from_str(&page)?;
+    let cards: Vec<_> = page["events"]
+        .as_array()
+        .context("events")?
+        .iter()
+        .filter(|e| e["card"]["id"] == pin)
+        .collect();
+    assert_eq!(cards.len(), 2, "{page}");
+    assert!(cards.iter().all(|e| e["card"]["first"] == e["position"]));
     host.stop().await
 }
 
@@ -2253,7 +2474,7 @@ async fn observation(ws: &mut Socket, g: &Value, action: &str, arguments: Value)
     .await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn background_commands_require_split_antigravity() -> Result<()> {
     // The old fallback exists only for split Antigravity. The relay rejects
@@ -2305,7 +2526,7 @@ async fn background_commands_require_split_antigravity() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn g3_machines() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2347,7 +2568,7 @@ async fn g3_machines() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn g3_accounts() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2374,12 +2595,12 @@ async fn g3_accounts() -> Result<()> {
     );
     assert_eq!(
         observation(&mut ws, &g, "accounts.logins", json!({})).await?["error"]["code"],
-        "capability_disabled"
+        "invalid_argument"
     );
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn g3_models() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2403,7 +2624,7 @@ async fn g3_models() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn g3_configuration() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2442,7 +2663,7 @@ async fn g3_configuration() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn widget_decision_and_receipt_survive_return() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2515,7 +2736,78 @@ async fn widget_decision_and_receipt_survive_return() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
+#[ignore = "staged Pack"]
+async fn widget_image_from_a_file_of_the_worktree() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["agent_calls"] = json!({"mode":"tasks"});
+    data["agent_widgets"] = json!(true);
+    data["file_view"] = json!(["fixture"]);
+    fs::write(&cfg, data.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let id = request(&mut ws, "n-a").await?;
+    reply(&mut ws, id, "/worktrees/n-a", true).await?;
+    let g = grant(&mut ws).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    workers::ready(&mut ws, &start, "w").await?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    // An image of the worktree: the Machine sends it, and a retry asks nothing.
+    let doc = json!({"schema":"cowboy.widget/1","title":"Shot","root":{"type":"gallery","images":[
+        {"alt":"a","src":{"kind":"file","path":"out/a.png"}},
+        {"alt":"b","src":{"kind":"file","path":"/elsewhere/b.png"}}]}});
+    let mut shot = invoke(
+        "widgets.publish",
+        json!({"widget_id":"shot","document":doc}),
+    );
+    let send = |a: &Value| {
+        Message::Text(json!({"type":"event","event":{"event":"managed_call","request_id":"shot","grant":g,"action":a}}).to_string().into())
+    };
+    for operation in ["outside", "inside"] {
+        shot["operation"] = json!(operation);
+        ws.send(send(&shot)).await?;
+        let mut view = json!({"type":"file","root":"/worktrees/n-a","path":"out/a.png","offset":0});
+        for (text, next) in [("YWJj", json!(3)), ("ZGVm", Value::Null)] {
+            let id = files::asked_for(&mut ws, view.clone()).await?;
+            let mut part = json!({"size":6,"revision":"v1","media":"image/png","text":text});
+            if next == 3 {
+                part["next"] = next;
+            }
+            files::answer(&mut ws, &id, true, part).await?;
+            view["offset"] = json!(3);
+            view["revision"] = json!("v1");
+        }
+        let said = control(&mut ws).await?["response"].take();
+        if operation == "outside" {
+            assert_eq!(said["error"]["path"], "root.images[1].src.path", "{said}");
+            shot["arguments"]["document"]["root"]["images"]
+                .as_array_mut()
+                .context("images")?
+                .pop();
+        } else {
+            assert_eq!(said["state"], "ok", "{said}");
+            assert_eq!(ask(&mut ws, &g, shot.clone()).await?, said);
+        }
+    }
+    let read = observation(&mut ws, &g, "widgets.read", json!({"widget_id":"shot"})).await?;
+    let resolved: Value =
+        serde_json::from_str(read["value"]["document"].as_str().context("no document")?)?;
+    let url = resolved["root"]["images"][0]["src"]["url"]
+        .as_str()
+        .context("not stored")?
+        .replace("/api/artifacts/", "/v1/images/");
+    assert_eq!(
+        host.request(&url, None, &headers).await?,
+        (200, "abcdef".to_string())
+    );
+    host.stop().await
+}
+
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn widget_image_from_message_and_later_tool_result() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2552,7 +2844,7 @@ async fn widget_image_from_message_and_later_tool_result() -> Result<()> {
             if raw.contains("tool_call_update") {
                 break serde_json::from_str::<Value>(&raw).map_err(anyhow::Error::from);
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await?;
@@ -2609,7 +2901,7 @@ async fn widget_image_from_message_and_later_tool_result() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn managed_call_cannot_be_forked() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2629,13 +2921,13 @@ async fn managed_call_cannot_be_forked() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn long_gateway_wait_returns_the_running_child_instead_of_unknown() -> Result<()> {
     wait_for_running_child(false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn shutdown_answers_a_pending_wait_before_closing_the_line() -> Result<()> {
     wait_for_running_child(true).await
@@ -2668,7 +2960,7 @@ async fn wait_for_running_child(stopping: bool) -> Result<()> {
     });
     let answer = if stopping {
         let shutdown = async {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            clock::sleep(Duration::from_millis(300)).await;
             host.stop().await
         };
         let (response, status) = tokio::join!(answer, shutdown);
@@ -2686,7 +2978,7 @@ async fn wait_for_running_child(stopping: bool) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn release_socket_is_private_and_the_caller_holds_the_gate() -> Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -2717,7 +3009,7 @@ async fn release_socket_is_private_and_the_caller_holds_the_gate() -> Result<()>
         let reply = ask(&mut ws, &g, invoke("calls.start", task())).await?;
         assert_eq!(reply["error"]["admission"], "not_submitted", "{reply}");
         drop(lines);
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        clock::sleep(Duration::from_millis(100)).await;
     }
     let list = ask(&mut ws, &g, invoke("calls.list", json!({}))).await?;
     assert_eq!(list["value"]["calls"], json!([]), "{list}");
@@ -2738,13 +3030,13 @@ async fn restart_reply(ws: &mut Socket) -> Result<Value> {
     .await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn restart_read_waits_for_the_new_grant() -> Result<()> {
     restart_poll(0).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn restart_read_charges_authorization_to_the_original_wait() -> Result<()> {
     restart_poll(50000).await
@@ -2788,7 +3080,7 @@ async fn restart_poll(ms: u64) -> Result<()> {
     assert_eq!(refused["response"]["error"]["admission"], "not_submitted");
     if ms != 0 {
         // A full seven-second poll would now exceed the eight-second deadline.
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        clock::sleep(Duration::from_secs(2)).await;
     }
     ws.send(ack(&install["request_id"])).await?;
     let read = restart_reply(&mut ws).await?;
@@ -2799,7 +3091,7 @@ async fn restart_poll(ms: u64) -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn restart_read_cannot_outlive_or_override_the_grant() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2820,7 +3112,7 @@ async fn restart_read_cannot_outlive_or_override_the_grant() -> Result<()> {
         Message::Text(json!({"type":"event","event":{"event":"execution_response","request_id":install["request_id"],"response":{"kind":kind}}}).to_string().into())
     };
     ws.send(send_read("expired")).await?;
-    let before = std::time::Instant::now();
+    let before = clock::Instant::now();
     let reply = restart_reply(&mut ws).await?;
     assert!(before.elapsed() >= Duration::from_secs(7));
     assert_eq!(reply["request_id"], "expired");

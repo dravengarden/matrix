@@ -119,7 +119,7 @@ fn rv_end_everywhere() -> Result<()> {
         .build()?
         .block_on(async {
             let (release, hold) = std::sync::mpsc::channel::<()>();
-            let busy = tokio::task::spawn_blocking(move || hold.recv());
+            let busy = tasks::blocking(move || hold.recv());
             {
                 let mut request = Box::pin(app.clone().oneshot(request));
                 assert!(futures_util::poll!(&mut request).is_pending());
@@ -144,7 +144,7 @@ fn rv_end_everywhere() -> Result<()> {
             release.send(())?;
             busy.await??;
             assert_eq!(separate.await?.status(), StatusCode::FORBIDDEN);
-            tokio::task::spawn_blocking(|| ()).await?;
+            tasks::blocking(|| ()).await?;
             assert_eq!(devices()?, 0);
             Ok(())
         })

@@ -3,11 +3,14 @@
 //! Action spellings from the protocol at 68e580ad7ad79c634f211474a3e522253b27a265.
 //!
 //! A family is one constant in its own file and one line in [`FAMILIES`].
+mod absent;
 mod calls;
 mod commands;
 mod control;
 mod documents;
+mod evidence;
 mod help;
+mod manifest;
 mod own;
 mod programs;
 mod query;
@@ -28,6 +31,9 @@ const FAMILIES: &[Family] = &[
     calls::FAMILY,
     widgets::FAMILY,
     control::FAMILY,
+    control::ACCOUNTS,
+    control::LOGINS,
+    control::PROMOTIONS,
     documents::FAMILY,
     resources::DOCUMENTS,
     own::FAMILY,
@@ -102,11 +108,9 @@ async fn enter(mut door: Door, raw: Value) -> Value {
         });
     };
     match action {
-        Action::AgentStatus {} => {
-            let mode = door.policy.mode;
-            json!({"schema":1,"state":"ok","actions":true,"calls":true,"list_only":mode==Mode::List,"reviews":mode==Mode::Reviews,
-                "peer_wait_limit_ms":control::WAIT_LIMIT_MS})
-        }
+        Action::AgentStatus {} => tasks::blocking(move || manifest::status(door))
+            .await
+            .unwrap_or_else(|_| no("unavailable")),
         Action::AgentRead {
             code,
             language,
@@ -184,7 +188,9 @@ async fn dispatch(door: Door, ask: Ask) -> Value {
             (calls::FAMILY.answer)(door, ask).await
         }
         None if ask.action == "commands.start" => commands::start(&door, ask.operation.as_deref()),
-        None if help::known_before(&ask.action) => help::missing(&ask.action),
+        None if help::known_before(&ask.action) || absent::reason(&ask.action).is_some() => {
+            help::missing(&ask.action)
+        }
         None => no("unknown_operation"),
     }
 }

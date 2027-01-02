@@ -200,6 +200,19 @@ impl TurnHost for Host {
         let mut current: Value = serde_json::from_str(&state).unwrap_or_default();
         self.others = pausing::others(&current)
             && (self.editing.is_none() || current["paused_by_stop"] == true);
+        // The worker was going to sleep when this prompt was taken, and it no
+        // longer is. The same operation finds it awake.
+        if let a::Input::Message(m) = &input {
+            let cmd: Value = serde_json::from_str(&m.payload)?;
+            let cursor = &current["cursor"];
+            ensure!(
+                cmd["tag"] != "submit"
+                    || cmd["defer"].is_null()
+                    || (cmd["defer"] == cursor["epoch"]
+                        && matches!(cursor["phase"].as_str(), Some("ready" | "cold"))),
+                BUSY
+            );
+        }
         if self.editing.is_some()
             && let a::Input::Message(m) = &input
         {
@@ -424,6 +437,9 @@ impl Ledger for Host {
             {
                 record.save(tx, &self.service.scope, session, self.now, i.create)?;
             }
+            if self.intake.as_ref().is_some_and(|i| i.stop.is_some()) {
+                crate::execution::wish(tx, session)?;
+            }
             if let Some((ref id, ref attempt)) = link {
                 ensure!(!clearing::waits(tx, session)?, clearing::WAIT);
                 ensure!(tx.execute("UPDATE service_ops SET attempt=?1 WHERE session=?2 AND id=?3 AND attempt IS NULL AND NOT EXISTS(SELECT 1 FROM service_dropped WHERE session=?2 AND id=?3)",(attempt,session,id))?==1,"prompt already bound");
@@ -497,7 +513,7 @@ impl Ledger for Host {
                     }
                     service.pin_project(tx,session,&i.registration)?;
                     if let Some(order) = &i.fork {
-                        service.store_fork(tx, order, &i.registration, &i.caller)?;
+                        service.store_fork(tx, order, &i.registration, &i.registration.owner)?;
                     }
                     service.inherit_limits(tx, session, i)?;
                 }
@@ -671,7 +687,7 @@ impl Joined {
         // The task also owns the fallback if its caller disappears.
         let service = self.clone();
         let session = session.to_owned();
-        tokio::spawn(async move { service.durable(&session, now, event, None).await }).await?
+        tasks::spawn(async move { service.durable(&session, now, event, None).await }).await?
     }
 
     pub(super) async fn durable(

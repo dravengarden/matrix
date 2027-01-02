@@ -132,7 +132,7 @@ async fn a_silent_backend_costs_a_bounded_wait() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = format!("http://{}", listener.local_addr().unwrap());
     let all = client(&file(dir.path(), 0o600, &binding(&at)));
-    let began = tokio::time::Instant::now();
+    let began = clock::Instant::now();
     let who = asked("codex", "next-one", Some("cow"));
     assert_eq!(all.ask(&who, &recall()).await.status, 503);
     assert!(began.elapsed() <= TURN + Duration::from_secs(1));

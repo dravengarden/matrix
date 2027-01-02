@@ -13,10 +13,7 @@ use crate::join::{
 };
 use machine_wire::{CheckoutView, DesiredPlugin};
 use std::{fs, io::Write, os::unix::fs::PermissionsExt, path::PathBuf};
-use tokio::{
-    sync::{Semaphore, watch},
-    task::spawn_blocking,
-};
+use tokio::sync::{Semaphore, watch};
 
 type Held<T> = std::result::Result<T, Refusal>;
 
@@ -93,7 +90,7 @@ fn broken<E>(_: E) -> Refusal {
 async fn off<T: Send + 'static>(
     work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
 ) -> anyhow::Result<T> {
-    spawn_blocking(work).await?
+    tasks::blocking(work).await?
 }
 
 pub(super) fn routes(
@@ -126,7 +123,7 @@ pub(super) fn routes(
         manager,
     });
     let _ = desk.manager.machines.installs.set(Arc::downgrade(&desk));
-    tokio::spawn(desk.clone().run(stop));
+    tasks::spawn(desk.clone().run(stop));
     Ok(Router::new()
         .route("/v1/extension-requests", get(cards).post(decide))
         .with_state(desk))
@@ -253,12 +250,12 @@ impl Desk {
                 },
             );
         }
-        let work = tokio::spawn(async move {
+        let work = tasks::spawn(async move {
             let _busy = busy;
             self.prepare(&session, &operation).await;
         });
         // It goes on without this answer.
-        let _ = tokio::time::timeout(FIRST, work).await;
+        let _ = clock::timeout(FIRST, work).await;
         Ok(())
     }
 
@@ -287,7 +284,7 @@ impl Desk {
     async fn show(self: Arc<Self>, asked: &Asked) -> Held<()> {
         let (bytes, from) = self.bytes(asked).await?;
         let (desk, row) = (self.clone(), asked.clone());
-        let (release, known, digest) = spawn_blocking(move || {
+        let (release, known, digest) = tasks::blocking(move || {
             let digest = hash(&bytes);
             let checked = desk.check(&bytes)?;
             desk.keep(&row, &bytes).map_err(broken)?;
@@ -563,7 +560,7 @@ type Answer = std::result::Result<Response, (Code, &'static str)>;
 async fn cards(State(desk): State<Arc<Desk>>, Extension(caller): Extension<Caller>) -> Answer {
     let failed = (UNKNOWN, "The questions cannot be read now");
     person(caller.clone()).map_err(|code| (code, "person required"))?;
-    let cards = spawn_blocking(move || -> anyhow::Result<_> {
+    let cards = tasks::blocking(move || -> anyhow::Result<_> {
         let mut cards = Vec::new();
         for asked in desk.root.installs_open()? {
             if asked.install.stage == Stage::Waiting
@@ -638,7 +635,7 @@ async fn decide(
     Json(answer): Json<InstallAnswer>,
 ) -> Response {
     // A page that leaves must not cut the command from its receipt.
-    let done = tokio::spawn(desk.decided(caller, headers, answer)).await;
+    let done = tasks::spawn(desk.decided(caller, headers, answer)).await;
     match done.unwrap_or(Err(OPEN_END)) {
         Ok(()) => Code::NO_CONTENT.into_response(),
         Err((code, reason)) => (code, Json(json!({"reason":reason}))).into_response(),
@@ -679,7 +676,7 @@ impl Desk {
             return Ok(());
         }
         let auth = self.manager.auth.clone();
-        let pressed = spawn_blocking(move || Pressed::by(&auth, &caller, headers))
+        let pressed = tasks::blocking(move || Pressed::by(&auth, &caller, headers))
             .await
             .map_err(|_| AWAY)?
             .map_err(|code| match code {
@@ -698,7 +695,7 @@ impl Desk {
     ) -> std::result::Result<(), (Code, &'static str)> {
         let card = asked.install.card.clone().ok_or(GONE)?;
         let (desk, row, seen) = (self.clone(), asked.clone(), card.clone());
-        let kept = spawn_blocking(move || desk.kept(&row, &seen))
+        let kept = tasks::blocking(move || desk.kept(&row, &seen))
             .await
             .map_err(|_| AWAY)?;
         let (release, known) = match kept {
@@ -880,7 +877,7 @@ impl Desk {
             }
             tokio::select! {
                 _ = stop.changed() => break,
-                _ = tokio::time::sleep(LOOK) => {}
+                _ = clock::sleep(LOOK) => {}
             }
         }
     }

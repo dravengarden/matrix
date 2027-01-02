@@ -5,7 +5,7 @@ use rusqlite::{OptionalExtension, Transaction};
 
 pub(super) fn root(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
     Ok(tx
-        .query_row(
+        .kept_row(
             "SELECT m.root_version FROM service_trash_children m
         JOIN service_trash_moves c ON c.version=m.child_version AND c.session=m.session
         JOIN service_trash_moves p ON p.version=m.root_version
@@ -26,6 +26,28 @@ fn owns(tx: &Transaction<'_>, s: &str, caller: &Principal) -> Result<()> {
     Ok(())
 }
 
+fn active(tx: &Transaction<'_>, s: &str) -> Result<bool> {
+    Ok(tx
+        .prepare_cached(
+            "SELECT 1 FROM agent_calls WHERE (caller=?1 OR child=?1)
+             AND state IN ('open','unclear','needs_person')",
+        )?
+        .exists([s])?)
+}
+
+/// The sessions of its calls that are not in the Trash, also those of theirs.
+pub(super) fn called(tx: &Transaction<'_>, parent: &str) -> Result<Vec<String>> {
+    Ok(tx
+        .prepare_cached(
+            "WITH RECURSIVE tree(id) AS (SELECT ?1
+             UNION SELECT a.child FROM agent_calls a JOIN tree t ON a.caller=t.id)
+             SELECT id FROM tree WHERE id<>?1 AND id NOT IN (SELECT session FROM service_trash)
+             ORDER BY id",
+        )?
+        .query_map([parent], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 impl Joined {
     pub(super) fn take_children(
         &self,
@@ -34,7 +56,6 @@ impl Joined {
         parent: &str,
         since: u64,
     ) -> Result<()> {
-        let root = purge::version(tx, parent)?.context("missing move")?;
         // The original sidebar folds unfiled forks under their source. An
         // explicit placement elsewhere or Detach starts a separate subtree.
         let reg = Self::registration_in(tx, parent)?.context("missing parent")?;
@@ -44,13 +65,48 @@ impl Joined {
             (parent, reg.project().unwrap_or(&reg.provider)),
             |row| row.get(0),
         )?;
-        let group = family(tx, parent, &folder)?;
+        self.take(tx, who, parent, since, family(tx, parent, &folder)?)
+    }
+
+    /// The sessions of its calls. While one of them is at work, none goes along,
+    /// and a deletion says that.
+    pub(super) fn take_called(
+        &self,
+        tx: &Transaction<'_>,
+        who: &Principal,
+        parent: &str,
+        called: Vec<String>,
+    ) -> Result<()> {
+        let since = tx.query_row(
+            "SELECT since FROM service_trash WHERE session=?",
+            [parent],
+            |r| r.get(0),
+        )?;
+        for s in called.iter().map(String::as_str).chain([parent]) {
+            if active(tx, s)? {
+                return Ok(());
+            }
+        }
+        self.take(tx, who, parent, since, called)
+    }
+
+    fn take(
+        &self,
+        tx: &Transaction<'_>,
+        who: &Principal,
+        parent: &str,
+        since: u64,
+        group: Vec<String>,
+    ) -> Result<()> {
+        let root = purge::version(tx, parent)?.context("missing move")?;
         ensure!(group.len() <= 1000, "not accepted: too many child sessions");
         for child in group {
             let s = child.as_str();
             owns(tx, s, who)?;
-            ensure!(!tx.prepare("SELECT 1 FROM agent_calls WHERE (caller=?1 OR child=?1) AND state IN ('open','unclear','needs_person')")?.exists([s])?,
-                "not accepted: a call is still active or needs review");
+            ensure!(
+                !active(tx, s)?,
+                "not accepted: a call is still active or needs review"
+            );
             if s == parent {
                 continue;
             }

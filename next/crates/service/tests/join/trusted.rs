@@ -25,7 +25,7 @@ pub(super) async fn connect(
     ws.send(Message::Text(inv.to_string().into())).await?;
     Ok(ws)
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn workspace_gate_follows_authenticated_inventory() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -93,7 +93,7 @@ async fn refusal(build: &str, path: &str, known: bool) -> Result<()> {
     let history = json!({"tag":"history","session":"n-a"});
     awaited(async {
         while api(&host, &history).await?["summary"]["issue"].is_null() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -129,7 +129,7 @@ async fn refusal(build: &str, path: &str, known: bool) -> Result<()> {
                 match api(&host, &resume).await {
                     Ok(_) => break,
                     Err(e) if e.to_string().contains("session busy") => {
-                        tokio::time::sleep(Duration::from_millis(10)).await
+                        clock::sleep(Duration::from_millis(10)).await
                     }
                     Err(e) => return Err(e),
                 }
@@ -143,19 +143,19 @@ async fn refusal(build: &str, path: &str, known: bool) -> Result<()> {
     }
     host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn exact_workspace_refusal() -> Result<()> {
     refusal("0.1.0", "/code/session", true).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn other_directory_or_build_is_unknown_with_reason() -> Result<()> {
     refusal("0.1.0", "/code/session extra", false).await?;
     refusal("untested", "/code/session", false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn project_requires_its_advertised_source_before_preparation() -> Result<()> {
     let root = tempfile::tempdir()?;

@@ -36,7 +36,7 @@ Compared with main at 444e09200a. Paths are relative to web/src.
 | `bundleRecovery.ts` | Recover a failed application bundle. |
 | `clientUpdateLifecycle.test.ts` | Check delayed startup and the worker update listener. |
 | `crashRecovery.ts` | Recover the last usable shell on a failed load. |
-| `localStorageInventory.txt` | Register the startup and crash recovery messages and the tab restored by the adapter. |
+| `localStorageInventory.txt` | Register the startup and crash recovery messages, the way back from a fresh sign-in and the tab restored by the adapter. |
 | `main.tsx` | Register the worker after a deferred start and detect stalled surface imports. |
 | `moduleRecovery.test.ts` | Check shell recovery after stalled and deferred imports. |
 | `readingParts.ts` | Load the Markdown renderer separately from the first screen. |

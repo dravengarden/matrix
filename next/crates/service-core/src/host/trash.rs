@@ -13,9 +13,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use clock::Instant;
 use signin::SignIn;
 use std::{sync::Arc, time::Duration};
-use tokio::{sync::watch, time::Instant};
+use tokio::sync::watch;
 
 pub(super) const PATH: &str = "/v1/trash";
 pub(super) const LIMIT: usize = 1 << 20;
@@ -42,7 +43,7 @@ pub(super) fn routes(service: Joined, peers: Arc<Machines>, offered: bool) -> Ro
                 let Caller::Person { subject } = caller else {
                     return refused(StatusCode::FORBIDDEN, "person required");
                 };
-                match tokio::task::spawn_blocking(move || clocks.trash_clocks(&subject)).await {
+                match tasks::blocking(move || clocks.trash_clocks(&subject)).await {
                     Ok(Ok(rows)) => {
                         ([(header::CACHE_CONTROL, "no-store")], Json(rows)).into_response()
                     }
@@ -56,9 +57,7 @@ pub(super) fn routes(service: Joined, peers: Arc<Machines>, offered: bool) -> Ro
                 let Caller::Person { subject } = caller else {
                     return refused(StatusCode::FORBIDDEN, "person required");
                 };
-                match tokio::task::spawn_blocking(move || peers.checkout_status(&status, &subject))
-                    .await
-                {
+                match tasks::blocking(move || peers.checkout_status(&status, &subject)).await {
                     Ok(Ok(rows)) => {
                         ([(header::CACHE_CONTROL, "no-store")], Json(rows)).into_response()
                     }
@@ -94,12 +93,11 @@ async fn answer(
     if !matches!(caller, Caller::Person { .. }) {
         return refused(StatusCode::FORBIDDEN, "person required");
     }
-    let result: Result<anyhow::Result<TrashState>, _> =
-        tokio::task::spawn_blocking(move || match ask {
-            Some(ask) => service.trash_change(&caller, &ask),
-            None => service.trash_waits(),
-        })
-        .await;
+    let result: Result<anyhow::Result<TrashState>, _> = tasks::blocking(move || match ask {
+        Some(ask) => service.trash_change(&caller, &ask),
+        None => service.trash_waits(),
+    })
+    .await;
     match result {
         Ok(Ok(state)) => ([(header::CACHE_CONTROL, "no-store")], Json(state)).into_response(),
         // Only this proves that nothing was written.
@@ -121,11 +119,12 @@ pub(super) fn run(
     mut stop: watch::Receiver<bool>,
 ) {
     let start = Instant::now();
-    tokio::spawn(async move {
+    tasks::spawn(async move {
         let mut next = start + FIRST;
         let first = service.clone();
         if !matches!(
-            tokio::task::spawn_blocking(move || first.recall_deletions()).await,
+            tasks::blocking(move || first.recall_deletions().and_then(|()| first.settle_rest()))
+                .await,
             Ok(Ok(()))
         ) {
             eprintln!("Trash cleanup cannot read what is left");
@@ -134,14 +133,14 @@ pub(super) fn run(
             tokio::select! {
                 biased;
                 _ = stop.wait_for(|v| *v) => return,
-                _ = tokio::time::sleep(TICK) => {},
+                _ = clock::sleep(TICK) => {},
             }
             let sweep = Instant::now() >= next;
             if sweep {
                 next = Instant::now() + SWEEP;
             }
             let (service, peers, auth) = (service.clone(), peers.clone(), auth.clone());
-            let done = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            let done = tasks::blocking(move || -> anyhow::Result<()> {
                 let fresh = service.fresh_deletions(sweep);
                 // No step and no session waits for one that fails.
                 let mut done: Vec<anyhow::Result<()>> = Vec::new();
@@ -156,6 +155,7 @@ pub(super) fn run(
                 }
                 if sweep {
                     done.push(service.erase_late(&fresh));
+                    done.push(service.settle_rest());
                 }
                 done.push(peers.reclaim(&service));
                 if sweep {

@@ -90,19 +90,6 @@ export async function endEverywhere(call: Call, request: Request, enabled: boole
   return new Response("Sign-out of all sessions could not be confirmed.", { status: 503 });
 }
 
-declare global {
-  /** The page asks in its own dialog. Absent until it is drawn. */
-  var matrixAsk:
-    | ((question: {
-        readonly title: string;
-        readonly text: string;
-        readonly confirm: string;
-        readonly cancel: string;
-        readonly signal: AbortSignal;
-      }) => Promise<boolean>)
-    | undefined;
-}
-
 export async function logout(
   network: Call, req: Request, allBrowsers: boolean,
   notices: import("./push.ts").Subscription, waiting: Pick<import("./waiting.ts").Waiting,"clear">,

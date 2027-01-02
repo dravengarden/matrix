@@ -8,6 +8,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+tasks = { path = "../tasks" }
+clock = { path = "../clock" }
 actor-contract.workspace = true
 anyhow = "1"
 serde_json.workspace = true

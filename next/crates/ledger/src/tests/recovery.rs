@@ -309,7 +309,7 @@ fn take_waits_for_poll_and_excludes_other_processes() {
             });
             wait.recv().unwrap();
             assert!(matches!(
-                result.recv_timeout(std::time::Duration::from_millis(30)),
+                clock::recv_timeout(&result, std::time::Duration::from_millis(30)),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout)
             ));
         }));
@@ -375,18 +375,18 @@ fn releasing_the_same_image_twice_changes_the_review_generation() {
 fn a_sweep_holds_only_effects_without_a_reservation() {
     let (_dir, path, mut db) = fixture();
     let open = |db: &Journal| {
-        db.read_with(|tx| {
-            Ok(
-                tx.query_row("SELECT count(*) FROM unclaimed_effects", [], |r| {
-                    r.get::<_, u32>(0)
-                })?,
-            )
-        })
-        .unwrap()
+        // Only the writer's connection has it.
+        db.lock()
+            .unwrap()
+            .db
+            .query_row("SELECT count(*) FROM unclaimed_effects", [], |r| {
+                r.get::<_, u32>(0)
+            })
+            .unwrap()
     };
     assert_eq!(open(&db), 0);
     // A watcher replaces its own triggers when it begins.
-    db.watch(|_| String::new()).unwrap();
+    db.watch(|_| String::new(), None).unwrap();
     prepared(&mut db);
     assert_eq!(open(&db), 1);
     assert_eq!(db.unclaimed(0, 9).unwrap().len(), 1);

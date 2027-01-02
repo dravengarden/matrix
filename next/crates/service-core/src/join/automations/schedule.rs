@@ -36,6 +36,30 @@ pub(super) fn enqueue(
         ON CONFLICT(owner,id,due) DO NOTHING",(owner,id,session,now,due))?==1)
 }
 
+/// `automations.manual_run_min_interval` of the old Matrix.
+const MANUAL_MS: u64 = 60_000;
+
+/// A run that an agent asks for, with the limits of the old Matrix: only an
+/// approved, active plan, one a minute by hand, and none beside another.
+pub(super) fn run_by_agent(tx: &Transaction<'_>, owner: &str, id: &str, now: u64) -> Result<()> {
+    let state: String = tx.query_row(
+        "SELECT state FROM automations WHERE owner=? AND id=?",
+        (owner, id),
+        |r| r.get(0),
+    )?;
+    ensure!(state == "active", "not_runnable");
+    let recent: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM automation_runs WHERE owner=?1 AND id=?2 AND due IS NULL AND created>?3)
+         OR EXISTS(SELECT 1 FROM automation_spent WHERE owner=?1 AND id=?2 AND due IS NULL AND created>?3)",
+        (owner, id, now.saturating_sub(MANUAL_MS)),
+        |r| r.get(0),
+    )?;
+    ensure!(!recent, "manual_run_rate_limited");
+    // Also a run under way and the limit of a day refuse.
+    ensure!(enqueue(tx, owner, id, now, None)?, "not_runnable");
+    Ok(())
+}
+
 /// `automations.max_consecutive_failures` of the old Matrix.
 const FAILURES: usize = 5;
 
@@ -199,7 +223,9 @@ impl Joined {
         })?;
         for (session, state) in rows {
             let done = self.run_status(&session).and_then(|next| {
-                if next != state {
+                // It is made of several reads. What happened between them
+                // shows in the second look.
+                if next != state && self.run_status(&session)? == next {
                     self.set_run(&session, &state, next)?;
                 }
                 Ok(())

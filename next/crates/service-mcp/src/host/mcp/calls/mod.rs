@@ -50,7 +50,7 @@ pub(super) const TOPIC: Topic = Topic {
 };
 
 const START: &str = "// matrix_execute({action:'calls.start',operation,arguments:{provider?, preset?, purpose?:'analysis'|'review'|'design_review', instruction?, focus?, fresh?, child_session_id?, risk?, reason?, role?, category?, paths?, traits?, escalated_from?, escalation_trigger?, notify?:bool, title?}})\n\
-             // Ask: scoped reviews use focus, continued reviews and other asks use instruction.\n\
+             // Ask: reviews use focus, other asks use instruction. child_session_id continues an analysis. A review child cannot be continued: start a fresh review with the earlier findings in focus.\n\
              // risk:'high' needs reason. notify:true for long asks. See help(\"calls\") for owner choices and the older form with text.\n";
 const RESULT: &str = "// matrix_execute({action:'calls.result',arguments:{call_id,offset?,chars?,compact?}})\n\
              // chars default 1000, max 12000, auto-fitted to 16 KiB. compact defaults true.\n\
@@ -67,7 +67,7 @@ export interface Cowboy {
     list(q?:{before?:string;limit?:number}):Promise<{calls:CallSummary[];next_before:string|null}>; // newest first; default20/max100
     capabilities():Promise<CallCapabilities>;
     inspect(call_id: string):Promise<CallView>;
-    wait(call_id: string, timeout_ms?: number):Promise<CallView>;
+    wait(call_id: string, timeout_ms?: number):Promise<CallView>; // as a direct action about 7 s, then the running view; the full wait only in a read program
     result(call_id: string, q?: TextWindow & {compact?:boolean}):Promise<CallView>; // chars<=12000 (fit 16KiB), compact defaults true
     observe(request_id: string):Promise<CallView>;
   };
@@ -226,7 +226,7 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
     {
         return no("provider_refused");
     }
-    let started = tokio::time::Instant::now();
+    let started = clock::Instant::now();
     let deadline = started + Duration::from_millis(direct.unwrap_or(0));
     loop {
         let result = calls::invoke(
@@ -276,16 +276,20 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
             return json!({"schema":1,"state":"error","call_id":args["call"],"error":{"code":cause.code,"admission":"accepted",
                 "message":format!("The call failed: {} and its prompt was not sent.", cause.text)}});
         }
-        let Ok(value) = result else {
-            // No automatic retry. A failed read-back can follow a committed operation.
-            return if matches!(
-                name.as_str(),
-                "calls.start" | "calls.continue" | "calls.cancel"
-            ) {
-                uncertain()
-            } else {
-                no("call_unavailable")
-            };
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => {
+                let writes = matches!(
+                    name.as_str(),
+                    "calls.start" | "calls.continue" | "calls.cancel"
+                );
+                return match writes {
+                    false => no("call_unavailable"),
+                    true if error.is::<calls::Moved>() => account_changed(),
+                    // A failed read-back can follow a committed operation.
+                    true => uncertain(),
+                };
+            }
         };
         if direct.is_none() {
             return ok(value);
@@ -318,12 +322,15 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
     }
 }
 
-async fn poll_again(
-    started: tokio::time::Instant,
-    deadline: tokio::time::Instant,
-    stopping: bool,
-) -> bool {
-    let now = tokio::time::Instant::now();
+fn account_changed() -> Value {
+    refused(
+        "account_changed",
+        "The account or the session changed while this was checked. This operation started or stopped nothing. Repeat it with the same operation ID.",
+    )
+}
+
+async fn poll_again(started: clock::Instant, deadline: clock::Instant, stopping: bool) -> bool {
+    let now = clock::Instant::now();
     if now >= deadline {
         return false;
     }
@@ -337,16 +344,16 @@ async fn poll_again(
         }
         return false;
     }
-    tokio::time::sleep_until(deadline.min(now + Duration::from_millis(500))).await;
+    clock::sleep_until(deadline.min(now + Duration::from_millis(500))).await;
     true
 }
 
 #[tokio::test]
 async fn stop_poll_does_not_spin_on_a_running_call() {
-    let start = tokio::time::Instant::now();
+    let start = clock::Instant::now();
     for _ in 0..3 {
-        let end = tokio::time::Instant::now() + Duration::from_secs(7);
-        assert!(!poll_again(tokio::time::Instant::now(), end, true).await);
+        let end = clock::Instant::now() + Duration::from_secs(7);
+        assert!(!poll_again(clock::Instant::now(), end, true).await);
     }
     assert!(
         start.elapsed() >= Duration::from_millis(600),
@@ -357,7 +364,7 @@ async fn stop_poll_does_not_spin_on_a_running_call() {
 
 #[tokio::test]
 async fn stop_poll_respects_short_and_already_spent_budgets() {
-    use tokio::time::{Instant, timeout};
+    use clock::{Instant, timeout};
     let now = Instant::now();
     for (start, end) in [
         (now, now),

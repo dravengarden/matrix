@@ -68,7 +68,7 @@ alias Directory = List<Skill, 8>;
 model SkillRead { dataset: Id; revision: Count; configs: Configs; defaults: Configs; skills: Directory; }
 alias Description = Text<256>;
 alias Digest = Text<80>;
-alias Markdown = Text<4096>;
+alias Markdown = Text<8192>;
 alias EffortName = Text<16>;
 
 model Reader { enabled: Flag; default_mode: Id; }

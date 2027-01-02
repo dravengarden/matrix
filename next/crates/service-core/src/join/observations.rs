@@ -137,7 +137,7 @@ impl Joined {
 async fn run(
     f: impl FnOnce() -> Result<ChildPage> + Send + 'static,
 ) -> Result<Json<ChildPage>, Code> {
-    tokio::task::spawn_blocking(f)
+    tasks::blocking(f)
         .await
         .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
         .map(Json)

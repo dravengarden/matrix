@@ -16,39 +16,39 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-const SKILLS: [(&str, &str, &str, &str); 5] = [
-    (
-        "review",
-        "review",
-        "Review a specified change or design.",
-        "Use the supplied scope. Follow the review tiers and skip categories. For a code review require both exact commit IDs and a clean isolated checkout. Report findings with paths, impact and tests. Never change the reviewed files.",
-    ),
+/// The texts of the old Matrix, unchanged: the same bytes that the client
+/// serves under skill:// (tools/check-isolation compares them).
+const SKILLS: [(&str, &str, &str); 5] = [
+    ("review", "review", include_str!("skills/review.md")),
     (
         "prepare-delegation",
         "delegation",
-        "Prepare a delegation plan.",
-        "Identify the goal, dependencies, verification and acceptance criteria. Assign disjoint files to executors. Keep the configured decisions with the planner. Present the plan without starting any work.",
+        include_str!("skills/prepare-delegation.md"),
     ),
     (
         "dispatch-plan",
         "delegation",
-        "Execute an approved delegation plan.",
-        "Only dispatch an approved plan. Respect the executor list and parallel limit. Check each result and run the integrated tests. Keep responsibility for the final acceptance and report unresolved work.",
+        include_str!("skills/dispatch-plan.md"),
     ),
-    (
-        "perf",
-        "review",
-        "Diagnose performance with measured evidence.",
-        "Reproduce the slow path with fixtures. Record the workload, timing distribution and resource use. Change one cause at a time, rerun the same measurements and report regressions.",
-    ),
-    (
-        "upgrade",
-        "delegation",
-        "Audit and plan component upgrades.",
-        "Check pinned versions and compatibility. Prepare a reversible update with tests and independent review. Do not deploy or access accounts without explicit authorization.",
-    ),
+    ("perf", "perf", include_str!("skills/perf.md")),
+    ("upgrade", "upgrade", include_str!("skills/upgrade.md")),
 ];
-const RULES: &str = "Explicit instructions take priority over defaults. Configuration is guidance only. Check calls help and the installed capabilities first. Use only authorized targets, never issue a second operation after an uncertain result, and never fall back to a paid or unapproved account.";
+/// The operations that those texts name and this Matrix does not have. A test
+/// compares them with the operations it offers.
+pub const GONE: &[&str] = &["plugins.recovery_assessment"];
+/// What else is different here. The only place for it: it goes beside the
+/// text in skills.load and into help("skills").
+pub(crate) fn here() -> String {
+    format!(
+        "skill_md is the text of the first Matrix, unchanged. Different in this one: \
+(1) Providers are codex and antigravity. Claude, its presets and Fable cannot be called, reviewed with or delegated to, and there is no claude-code plugin. \
+(2) routing_source is always skills. \
+(3) For a review, give only the keys that help(\"review\") declares; root, base, task and files are refused where it does not name them. \
+(4) These operations are not here, and help of each says why: {}. \
+(5) `cowboy operator`, docs/upgrades/README.md and `just check-compact` belong to the first Matrix: never use them to change or release this one. Its releases are described in next/overlay/README.md and next/release/README.md of the matrix repository.",
+        GONE.join(", ")
+    )
+}
 
 pub fn requested(code: &str) -> Option<&'static str> {
     SKILLS.iter().find_map(|(id, ..)| {
@@ -64,17 +64,19 @@ pub fn requested(code: &str) -> Option<&'static str> {
 pub fn directory() -> Directory {
     SKILLS
         .iter()
-        .map(|(id, group, description, text)| {
-            let skill_md = format!("# {id}\n\n{text}\n\n{RULES}\n");
-            Skill {
-                id: id.to_string(),
-                config_group: group.to_string(),
-                description: description.to_string(),
-                digest: format!("sha256:{:x}", Sha256::digest(skill_md.as_bytes())),
-                skill_md,
-            }
+        .map(|(id, group, text)| Skill {
+            id: id.to_string(),
+            config_group: group.to_string(),
+            description: described(text).to_string(),
+            digest: format!("sha256:{:x}", Sha256::digest(text.as_bytes())),
+            skill_md: text.to_string(),
         })
         .collect()
+}
+fn described(text: &str) -> &str {
+    text.lines()
+        .find_map(|line| line.strip_prefix("description: "))
+        .unwrap_or_default()
 }
 /// The tiers of the old system for the two providers that calls may use.
 fn defaults() -> Result<Configs> {
@@ -248,12 +250,6 @@ pub(crate) fn write(
     Ok(None)
 }
 
-pub(crate) fn group(skill: &Skill) -> &str {
-    match skill.id.as_str() {
-        "perf" | "upgrade" => &skill.id,
-        _ => &skill.config_group,
-    }
-}
 pub(crate) fn configuration(c: &Configs, group: &str) -> Option<Value> {
     Some(match group {
         "review" => json!(c.review),
@@ -270,9 +266,9 @@ pub(crate) fn uri(skill: &Skill) -> String {
 }
 pub(crate) fn load(skill: &Skill, revision: u64, c: &Configs) -> Value {
     let id = &skill.id;
-    let group = group(skill);
+    let group = &skill.config_group;
     json!({"id":id,"slash_command":format!("/matrix:{id}"),"legacy_slash_commands":[format!("/cowboy:{id}")],
- "skill_md":skill.skill_md,"digest":skill.digest,"uri":uri(skill),"config_group":group,"config":configuration(c,group),"config_revision":revision,"routing_source":"skills","migrated":true})
+ "skill_md":skill.skill_md,"digest":skill.digest,"uri":uri(skill),"config_group":group,"config":configuration(c,group),"config_revision":revision,"routing_source":"skills","migrated":true,"here":here()})
 }
 
 #[cfg(test)]

@@ -4,7 +4,6 @@
 use crate::{Catalog, Priority};
 use actor_contract::{Commit, Ledger, Turn};
 use anyhow::{Result, ensure};
-use tokio::task::spawn_blocking;
 
 /// A native read for one accepted operation. Input is the original ActorInput JSON.
 pub struct Snapshot {
@@ -69,11 +68,11 @@ impl Catalog {
         let catalog = self.clone();
         let (plugin, actor, key) = (plugin.to_owned(), actor.to_owned(), key.to_owned());
         // Dropping the caller's join handle leaves the native turn running.
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             let lane = catalog.lanes.enter(&key, priority).await?;
             let pin = catalog.pin(&plugin)?;
             pin.check_actor(&actor)?;
-            let (mut host, lane, pin, key, snapshot) = spawn_blocking(move || {
+            let (mut host, lane, pin, key, snapshot) = tasks::blocking(move || {
                 host.selected(&pin);
                 let snapshot = host.prepare(&key, pin.digest())?;
                 Ok::<_, anyhow::Error>((host, lane, pin, key, snapshot))
@@ -83,7 +82,7 @@ impl Catalog {
                 return Ok(Commit::AlreadyApplied);
             };
             let answer = pin.evaluate(&snapshot.input).await;
-            spawn_blocking(move || {
+            tasks::blocking(move || {
                 let _held = (pin, lane);
                 let (input_id, proposal) = match answer {
                     Ok(answer) => answer,

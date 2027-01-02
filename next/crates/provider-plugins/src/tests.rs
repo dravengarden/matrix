@@ -27,7 +27,7 @@ fn key() -> String {
     format!("ssh-ed25519 {}", STANDARD.encode(b))
 }
 fn fixture(version: &str) -> Fixture {
-    let root = std::env::temp_dir().join(format!("package-{}", getrandom::u64().unwrap()));
+    let root = std::env::temp_dir().join(format!("package-{}", ids::u64().unwrap()));
     fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
     fs::create_dir(root.join("plugin")).unwrap();
     Fixture {
@@ -282,7 +282,7 @@ fn sealing_binds_request_and_recipient() {
     let mut f = fixture("1");
     f.manifest["requested_rights"] = json!(["login", "service_login"]);
     let p = f.check().unwrap();
-    let secret = EphemeralSecret::random_from_rng(rand_core::OsRng);
+    let secret = EphemeralSecret::random_from_rng(crate::seal::Random);
     let public = PublicKey::from(&secret).to_bytes();
     let pending = |recipient| {
         p.service_login("request".into(), named(), 2, destination(recipient))

@@ -2,6 +2,7 @@ import { isTruthy, nonEmpty } from "./truth.ts";
 // The form uses the stable agent id. Only the service resolves and pins the
 // selected revision under the session creation lock.
 import { array, record, decodeAgentRef, Refusal } from "../crates/service/contract.generated.ts";
+import { freshSignIn } from "./freshSignIn.ts";
 import { accountName, accountOf, labelled } from "./names.ts";
 import type { Json } from "./wire.ts";
 
@@ -123,7 +124,10 @@ export async function profileRequest(
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ operation: "agent-" + crypto.randomUUID(), edit }),
   });
-  if (response.status === 428) return error("Sign in again to confirm this change.", 428);
+  if (response.status === 428) {
+    freshSignIn({ place: "agents" });
+    return error("Sign in again to confirm this change.", 428);
+  }
   if (response.status === 409)
     return error("Check the agent, account and revision. Reload before editing again.");
   if (!response.ok) return response;

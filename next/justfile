@@ -22,6 +22,8 @@ bindings flag="":
 isolation:
     tools/check-isolation
     python3 -B tools/isolation_test.py
+    python3 -B tools/ledger_calls.py
+    python3 -B tools/ledger_calls_test.py
 
 build:
     bash tools/with-c-cache cargo build --locked --workspace
@@ -45,7 +47,7 @@ claude-guards:
     bash tools/with-c-cache bash crates/service/test-claude-open.sh --guards
 
 gate:
-    bash tools/with-c-cache python3 -B tools/measure gate
+    tools/with-llvm bash tools/with-c-cache python3 -B tools/measure gate
 
 # What the legacy page can ask, in the page of the real new service.
 # CADDY names a Caddy program. See tools/gap-audit/answers.py.

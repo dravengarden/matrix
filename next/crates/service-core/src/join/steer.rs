@@ -112,12 +112,12 @@ fn target(tx: &Transaction<'_>, s: &str) -> Result<Option<(String, String, u64, 
     if modes::changed(tx, s)? {
         return Ok(None);
     }
-    Ok(tx.query_row("SELECT substr(o.id,9),l.turn,r.epoch,r.worker FROM steer_live l
+    Ok(tx.query_row(&format!("SELECT substr(o.id,9),l.turn,r.epoch,r.worker FROM steer_live l
         JOIN service_cursor c USING(session) JOIN service_runs r USING(session) JOIN service_ops o USING(session)
         WHERE l.session=? AND c.active=l.turn AND o.attempt=l.turn AND r.exited=0 AND r.worker IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM service_ends WHERE session=l.session AND epoch=r.epoch)
-        AND NOT EXISTS(SELECT 1 FROM link_targets t JOIN attempts a ON t.id=a.attempt_id WHERE a.destination=l.session AND t.turn=l.turn AND t.action=?)",
-        (s,serde_json::to_vec(&Action::Cancel)?),|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?)
+        AND NOT EXISTS(SELECT 1 FROM link_targets t JOIN attempts a ON t.id=a.attempt_id WHERE a.destination=l.session AND t.turn=l.turn AND t.action={})", machine::CANCEL),
+        [s],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?)
 }
 
 // A single prompt and all its additions must fit on one history page.
@@ -223,6 +223,7 @@ impl Joined {
         let person = serde_json::to_vec(owner)?;
         let receipt = Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
+            stopping: None,
             session: s.clone(),
             operation: q.operation.clone(),
             start: None,
@@ -378,11 +379,7 @@ pub(super) fn claim(tx: &Transaction<'_>, request: &machine_link::Request, v: &V
     } = &request.action
     {
         ensure!(
-            (!*checkpoint || checkpoint_live(tx, &a.session)?)
-                && target(tx, &a.session)?
-                    .is_some_and(|(_, t, e, w)| t == *turn && e == a.epoch && w == *worker)
-                && v.turn() == Some(turn)
-                && v.binding.worker.as_ref() == Some(worker),
+            fits(tx, a, worker, turn, *checkpoint, v)?,
             machine::Changed("turn changed")
         );
         ensure!(tx.execute("UPDATE service_steers SET state='sending' WHERE effect=? AND state='waiting' AND worker=? AND turn=? AND text=?",
@@ -393,6 +390,49 @@ pub(super) fn claim(tx: &Transaction<'_>, request: &machine_link::Request, v: &V
         stop(tx, &a.session, turn)?;
     }
     Ok(())
+}
+
+/// The worker still runs this turn, and no End was accepted for it.
+fn fits(
+    tx: &Transaction<'_>,
+    a: &a::Attempt,
+    worker: &str,
+    turn: &str,
+    checkpoint: bool,
+    v: &View,
+) -> Result<bool> {
+    Ok((!checkpoint || checkpoint_live(tx, &a.session)?)
+        && target(tx, &a.session)?
+            .is_some_and(|(_, t, e, w)| t == turn && e == a.epoch && w == worker)
+        && v.turn() == Some(turn)
+        && v.binding.worker.as_deref() == Some(worker))
+}
+
+/// Claimed text for a turn may still leave. An accepted Stop counts from its
+/// commit, before its own command is claimed.
+pub(super) fn stands(
+    tx: &Transaction<'_>,
+    request: &machine_link::Request,
+    v: &View,
+) -> Result<bool> {
+    let Action::Steer {
+        worker,
+        turn,
+        checkpoint,
+        ..
+    } = &request.action
+    else {
+        return Ok(true);
+    };
+    let a = &request.attempt;
+    Ok(fits(tx, a, worker, turn, *checkpoint, v)?
+        && !machine::stopped(tx, &a.session, turn)?
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_steers
+             WHERE effect=? AND state='sending' AND stopped=0)",
+            [&a.attempt_id],
+            |r| r.get(0),
+        )?)
 }
 
 fn stop(tx: &Transaction<'_>, s: &str, turn: &str) -> Result<()> {

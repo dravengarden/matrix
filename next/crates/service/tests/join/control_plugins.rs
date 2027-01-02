@@ -83,7 +83,7 @@ impl Rig {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_agent_removes_an_extension_once_and_only_from_a_machine_that_reaches_all() -> Result<()>
 {

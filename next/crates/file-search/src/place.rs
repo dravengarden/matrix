@@ -2,11 +2,11 @@
 //! The rules are those of the search: ignored and hidden files stay out and
 //! links are not followed. The content of a file named like a secret stays
 //! closed also when the project keeps it.
+use clock::Instant;
 use std::{
     collections::BTreeSet,
     fs::File,
     path::{Component, Path, PathBuf},
-    time::Instant,
 };
 
 use anyhow::{Context as _, Result, ensure};

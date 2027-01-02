@@ -1,5 +1,6 @@
 //! A bounded queue and one task that empties it into the collector.
 use crate::{Row, now_ms};
+use clock::{sleep, timeout};
 use serde_json::{Map, Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -13,7 +14,6 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
     sync::mpsc,
-    time::{sleep, timeout},
 };
 
 /// More than that is lost while the collector is away.
@@ -67,7 +67,7 @@ pub(crate) fn start(socket: PathBuf) -> Sender {
     let lost = Arc::new(AtomicU64::new(0));
     let held = Arc::new(AtomicUsize::new(0));
     let told = Arc::new(Told::default());
-    tokio::spawn(run(socket, queue, lost.clone(), held.clone(), told.clone()));
+    tasks::spawn(run(socket, queue, lost.clone(), held.clone(), told.clone()));
     Sender {
         rows,
         lost,

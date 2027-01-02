@@ -7,6 +7,7 @@ use crate::{
     set_cookie,
     store::{Person, Persons, Secret, browser_key},
 };
+use aside::Mutex;
 use axum::{
     Router,
     extract::{Query, State, rejection::QueryRejection},
@@ -18,8 +19,8 @@ use serde::Deserialize;
 use std::{
     collections::HashMap,
     io,
-    sync::{Arc, Mutex, PoisonError},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{Arc, PoisonError},
+    time::UNIX_EPOCH,
 };
 use subtle::ConstantTimeEq;
 
@@ -40,7 +41,7 @@ const MAX_LIFETIME: u64 = 30 * 24 * 3600;
 
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 pub fn unix_now() -> u64 {
-    SystemTime::now()
+    clock::wall()
         .duration_since(UNIX_EPOCH)
         .map_or(u64::MAX, |d| d.as_secs())
 }
@@ -186,14 +187,13 @@ impl Inner {
         let namespace = scope.clone();
         let earlier = cookies(headers, SESSION_COOKIE)?;
         let this = Arc::clone(self);
-        let secret = tokio::task::spawn_blocking(move || {
-            this.open_session(&scope, subject, approved, &earlier)
-        })
-        .await
-        .map_err(io::Error::other)
-        .flatten()
-        .map_err(|_| Refusal::Unavailable("session store"))?
-        .ok_or(Refusal::SignIn("approval ended, sign in again"))?;
+        let secret =
+            tasks::blocking(move || this.open_session(&scope, subject, approved, &earlier))
+                .await
+                .map_err(io::Error::other)
+                .flatten()
+                .map_err(|_| Refusal::Unavailable("session store"))?
+                .ok_or(Refusal::SignIn("approval ended, sign in again"))?;
         {
             let mut starts = self.starts();
             let now = (self.clock)();
@@ -339,7 +339,7 @@ async fn end(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Respons
     let tokens = cookies(&headers, SESSION_COOKIE)?;
     let scope = signin.0.scope(signin.address(&headers)?).to_owned();
     let inner = Arc::clone(&signin.0);
-    tokio::task::spawn_blocking(move || {
+    tasks::blocking(move || {
         tokens
             .iter()
             .try_for_each(|token| inner.persons.remove(&scope, token).map(drop))
@@ -451,7 +451,7 @@ impl SignIn {
                     .clone()
                     .try_acquire_owned()
                     .map_err(|_| StatusCode::CONFLICT)?;
-                tokio::task::spawn_blocking(move || {
+                tasks::blocking(move || {
                     let _priority = priority;
                     auth.end_all(headers, clear)
                 })
@@ -568,7 +568,7 @@ impl SignIn {
         Router::new().route(
             "/v1/settings/security",
             get(move |headers: HeaderMap| async move {
-                tokio::task::spawn_blocking(move || auth.inventory(&headers))
+                tasks::blocking(move || auth.inventory(&headers))
                     .await
                     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
             }),

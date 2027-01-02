@@ -14,6 +14,7 @@ use super::{
 use crate::account_contract::ExtensionAction;
 use crate::http::Caller;
 use anyhow::ensure;
+use aside::Mutex;
 use axum::{
     Extension, Json, Router,
     extract::{Path, State},
@@ -37,7 +38,7 @@ use sha2::{Digest, Sha256};
 use signin::SignIn;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 type Result<T> = std::result::Result<T, Code>;
@@ -57,7 +58,7 @@ fn digest<T: Serialize>(row: &T) -> Result<String> {
 }
 fn nonce() -> Result<String> {
     let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|_| UNKNOWN)?;
+    ids::fill(&mut bytes).map_err(|_| UNKNOWN)?;
     Ok(format!("ext-{:032x}", u128::from_be_bytes(bytes)))
 }
 pub(super) struct Manager {
@@ -188,7 +189,7 @@ pub(super) fn routes(
         releases,
         plans: Mutex::default(),
     });
-    tokio::spawn(state.clone().reconcile(stop.clone()));
+    tasks::spawn(state.clone().reconcile(stop.clone()));
     let questions = request::routes(cfg, state.clone(), root, stop)?;
     if !offered {
         return Ok(questions);
@@ -350,7 +351,7 @@ impl Manager {
         };
         let auth = self.auth.clone();
         let db = self.db.clone();
-        let (cmd, approval) = tokio::task::spawn_blocking(move || {
+        let (cmd, approval) = tasks::blocking(move || {
             approval.claim(&db, &cmd)?;
             Ok::<_, Code>((cmd, approval))
         })
@@ -410,7 +411,7 @@ async fn change(
 ) -> Result<Response> {
     // A page that leaves during a long installation must not lose its receipt.
     let approval = Approval::Browser(person(caller)?, headers);
-    let done = tokio::spawn(apply(m, machine, plugin, action, approval, req))
+    let done = tasks::spawn(apply(m, machine, plugin, action, approval, req))
         .await
         .map_err(|_| UNKNOWN)??;
     Ok(match done {
@@ -431,7 +432,7 @@ async fn apply(
         return Err(UNKNOWN);
     }
     let auth = m.auth.clone();
-    let (approval, deadline) = tokio::task::spawn_blocking(move || {
+    let (approval, deadline) = tasks::blocking(move || {
         let deadline = approval.deadline(&auth)?;
         Ok::<_, Code>((approval, deadline))
     })
@@ -619,7 +620,7 @@ async fn await_inventory(
         {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        clock::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
 

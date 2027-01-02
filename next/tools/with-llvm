@@ -1,0 +1,7 @@
+#!/bin/sh
+# with-llvm CMD...: undo .cargo/config.toml, for the release gate and for what a
+# guest runs. Cargo then calls the compiler with the flags of before.
+export CARGO_PROFILE_DEV_CODEGEN_BACKEND=llvm
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc
+export NEXTEST_PROFILE=llvm
+exec "$@"

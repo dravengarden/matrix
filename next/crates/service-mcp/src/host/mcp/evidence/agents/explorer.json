@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "explorer",
+  "description": "Investigate code and report evidence",
+  "version": "1",
+  "purposes": [
+    "delegate"
+  ],
+  "skills": [
+    {
+      "id": "explorer",
+      "name": "explorer",
+      "description": "Investigate code and report evidence",
+      "tags": [
+        "delegate"
+      ],
+      "examples": [
+        "Investigate code and report evidence"
+      ]
+    }
+  ],
+  "requires": [],
+  "avoid": [
+    {
+      "trait": "security",
+      "behaviour": "security_topic_interruptions"
+    }
+  ],
+  "default_class": "routine",
+  "outcome": "Deliver the role contract with verifiable evidence",
+  "output_contract": "STATUS and EVIDENCE"
+}

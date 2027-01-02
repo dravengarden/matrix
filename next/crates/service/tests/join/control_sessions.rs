@@ -23,7 +23,7 @@ impl Rig {
 }
 
 /// Without its setting nothing of this is there.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn acting_on_sessions_is_closed_without_its_setting() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -34,14 +34,19 @@ async fn acting_on_sessions_is_closed_without_its_setting() -> Result<()> {
     }
     let no = r.apply("trash", trash(&[TARGET])).await?;
     assert_eq!(no["error"]["code"], "capability_disabled", "{no}");
-    let list = r.ask("n-a", "", "control.list", json!({})).await?;
-    // Only the read of the placements.
-    assert_eq!(list["value"]["domains"]["sessions"], 1, "{list}");
+    let list = json!({"domain":"sessions"});
+    let list = r.ask("n-a", "", "control.list", list).await?;
+    let all = list["value"]["operations"].as_array().context("no list")?;
+    // Only reads.
+    ensure!(
+        !all.is_empty() && all.iter().all(|op| op["write"] == false),
+        "{list}"
+    );
     ensure!(r.other.is_empty() && !r.trashed(TARGET).await?);
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_cancel_ends_the_turn_once_and_the_queue_goes_on() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -79,7 +84,7 @@ async fn a_cancel_ends_the_turn_once_and_the_queue_goes_on() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_session_is_sent_to_sleep_and_woken_without_a_prompt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -141,7 +146,7 @@ async fn a_session_is_sent_to_sleep_and_woken_without_a_prompt() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_wake_keeps_to_the_places_of_a_full_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -176,7 +181,7 @@ async fn a_wake_keeps_to_the_places_of_a_full_account() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn all_named_sessions_go_to_the_trash_or_none() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -254,7 +259,7 @@ async fn all_named_sessions_go_to_the_trash_or_none() -> Result<()> {
 }
 
 /// A folder can hold a child whose root is of nobody, or of someone else.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_folder_with_a_session_of_someone_else_stays() -> Result<()> {
     let root = tempfile::tempdir()?;

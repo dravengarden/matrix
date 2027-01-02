@@ -1,22 +1,32 @@
 // Messages between sessions through control.apply, against the real service.
 use super::*;
 
+#[path = "control_accounts.rs"]
+mod accounts_of_the_owner;
 #[path = "control_apart.rs"]
 mod apart;
 #[path = "control_create.rs"]
 mod created;
 #[path = "control_delegated.rs"]
 mod delegated;
+#[path = "control_edits.rs"]
+mod edits;
 #[path = "control_installs.rs"]
 pub mod installs;
 #[path = "control_more.rs"]
 mod more;
+#[path = "control_pages.rs"]
+mod pages;
 #[path = "control_plugins.rs"]
 pub mod plugins;
+#[path = "control_purge.rs"]
+mod purged;
 #[path = "control_reset.rs"]
 mod reset;
 #[path = "control_sessions.rs"]
 mod sessions;
+#[path = "control_wide.rs"]
+mod wide;
 
 const TARGET: &str = "n-b";
 
@@ -196,7 +206,7 @@ impl Rig {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_message_arrives_once_when_its_answer_is_lost() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -210,7 +220,7 @@ async fn a_message_arrives_once_when_its_answer_is_lost() -> Result<()> {
     // Nobody reads the answer. The service stores the message and dies.
     awaited(async {
         while r.hist(TARGET).await?["items"].as_array().map(Vec::len) != Some(2) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         anyhow::Ok(())
     })
@@ -275,7 +285,7 @@ async fn a_message_arrives_once_when_its_answer_is_lost() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_message_waits_for_a_place_of_a_full_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -310,7 +320,7 @@ async fn a_message_waits_for_a_place_of_a_full_account() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_message_wakes_a_sleeping_session_and_a_withdrawn_one_is_told() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -341,7 +351,7 @@ async fn a_message_wakes_a_sleeping_session_and_a_withdrawn_one_is_told() -> Res
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_silent_turn_is_reported_once_before_its_end() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -372,7 +382,7 @@ async fn a_silent_turn_is_reported_once_before_its_end() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_message_joins_the_running_turn_or_says_that_it_did_not() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -418,7 +428,7 @@ async fn a_message_joins_the_running_turn_or_says_that_it_did_not() -> Result<()
 }
 
 /// It replaces the turn it names, once, and nothing else of the queue.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_interrupt_replaces_the_turn_it_names() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -537,7 +547,7 @@ async fn an_interrupt_stops_its_turn_after_a_crash() -> Result<()> {
 }
 
 /// It passes a pause alone. The others behind it wait on.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_forced_message_passes_the_turn_and_the_pause() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -580,7 +590,7 @@ async fn a_forced_message_passes_the_turn_and_the_pause() -> Result<()> {
 }
 
 /// The blocks of the old Matrix arrive as text and attachments.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_message_carries_images_and_files() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -613,7 +623,7 @@ async fn a_message_carries_images_and_files() -> Result<()> {
 }
 
 /// What another message uses stays, also when the same file comes again.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_refused_message_leaves_no_file_behind() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -641,7 +651,7 @@ async fn a_refused_message_leaves_no_file_behind() -> Result<()> {
 }
 
 /// A page that does not know the field yet gets the answer it knows.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_message_shows_which_session_sent_it() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -684,7 +694,7 @@ impl Rig {
 
 /// The notice is the fallback of an answer that waited. It stays away only
 /// after the answer arrived and the sender went on.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_answer_can_wait_for_the_result() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -772,7 +782,7 @@ async fn an_answer_can_wait_for_the_result() -> Result<()> {
 }
 
 /// A person puts the waiting message into the running turn.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_watched_message_that_a_person_adds_to_a_turn_ends_with_it() -> Result<()> {
     for outcome in ["injected", "not_delivered"] {
@@ -820,7 +830,7 @@ async fn a_watched_message_that_a_person_adds_to_a_turn_ends_with_it() -> Result
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_repeat_at_the_same_time_says_only_what_is_known() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -867,7 +877,7 @@ async fn a_repeat_at_the_same_time_says_only_what_is_known() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn only_open_sessions_of_the_same_person_take_messages() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -912,7 +922,7 @@ async fn only_open_sessions_of_the_same_person_take_messages() -> Result<()> {
 
 /// Back to the release before this one, which knows only the tables, and
 /// forward again. Without RETURN_SERVICE it is a plain restart.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn stored_messages_survive_a_return_to_the_release_before() -> Result<()> {
     let before = std::env::var_os("RETURN_SERVICE").map(PathBuf::from);
@@ -964,7 +974,7 @@ async fn stored_messages_survive_a_return_to_the_release_before() -> Result<()> 
 /// A Stop is still owed. The release before gives it once, or does not know it
 /// and lets the turn end. The message goes once, and the way forward stops no
 /// later turn.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_open_interrupt_survives_a_return_to_the_release_before() -> Result<()> {
     const CRASH: &str = "CREATE TRIGGER crash BEFORE INSERT ON service_ops
@@ -1024,7 +1034,7 @@ async fn an_open_interrupt_survives_a_return_to_the_release_before() -> Result<(
 }
 
 /// Release 31 accepts no message this large, but reads and delivers one.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_large_picture_survives_a_return_to_the_release_before() -> Result<()> {
     use sha2::{Digest, Sha256};
@@ -1035,7 +1045,7 @@ async fn a_large_picture_survives_a_return_to_the_release_before() -> Result<()>
     let mut r = pair(root.path(), |v| v["uploads"] = json!(true)).await?;
     let data = "*".repeat(9 * 1024 * 1024 + 1);
     let digest = format!("{:x}", Sha256::digest(&data));
-    let mut stream = tokio::net::TcpStream::connect(r.host.addr).await?;
+    let mut stream = r.host.connect().await?;
     let request = format!(
         "PUT /v1/uploads/{digest} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
         data.len()
@@ -1077,7 +1087,7 @@ async fn a_large_picture_survives_a_return_to_the_release_before() -> Result<()>
 }
 
 /// Without the setting the operation is as if missing, and nothing is stored.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn no_session_writes_to_another_without_the_setting() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1101,7 +1111,7 @@ async fn no_session_writes_to_another_without_the_setting() -> Result<()> {
 }
 
 /// Without the setting no agent publishes a widget and no page can answer one.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn no_session_publishes_a_widget_without_the_setting() -> Result<()> {
     let document = json!({"schema":"cowboy.widget/1","title":"Q","root":{"type":"button","id":"yes","label":"Yes","action":{"kind":"prompt"}}});
@@ -1151,7 +1161,7 @@ async fn no_session_publishes_a_widget_without_the_setting() -> Result<()> {
 }
 
 /// "far" is a second Machine. Only the ledger says who is there.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_message_leaves_its_machine_only_from_a_named_one() -> Result<()> {
     for (reach, moved, allowed) in [
@@ -1183,13 +1193,14 @@ async fn a_message_leaves_its_machine_only_from_a_named_one() -> Result<()> {
     Ok(())
 }
 
-/// The same requests as the recording of the old Matrix (444e09200a), with
+/// The same requests as the recording of the old Matrix (444e09200a; the
+/// skills come from its catalog code), with
 /// its answers in control-answers.json. Every difference is named here.
 #[tokio::test]
 #[ignore = "staged service"]
 async fn answers_are_those_of_the_old_matrix() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mut r = pair(root.path(), |_| {}).await?;
+    let mut r = pair(root.path(), |v| v["settings_integration"] = json!(true)).await?;
     let requests: Vec<(String, String, Value, Option<String>)> =
         serde_json::from_str(include_str!("../data/control-requests.json"))?;
     let old: BTreeMap<String, Value> =
@@ -1275,7 +1286,7 @@ fn compare(old: &Value, new: &Value) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn agent_stages_over_an_approved_plan_through_the_gateway() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1323,7 +1334,7 @@ async fn agent_stages_over_an_approved_plan_through_the_gateway() -> Result<()> 
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn shutdown_returns_the_inline_receipt_and_preserves_one_notice() -> Result<()> {
     let root = tempfile::tempdir()?;

@@ -1,11 +1,8 @@
 //! What a session may do with the extensions of a Machine: the same as in the
 //! old Matrix, asked again in the transaction that claims the operation.
-use super::*;
+use super::{served::OPEN, *};
 use crate::host::extension::reconcile::End;
 use machine_wire::removal::UninstallStep;
-
-/// The state of a receipt whose effect nobody has confirmed yet.
-const OPEN: &str = "pending";
 
 /// A session of a person, as it was when it asked.
 pub struct Right {

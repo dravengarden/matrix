@@ -73,7 +73,7 @@ async fn backed_up(l: &Lab) -> Result<()> {
     let result = l.root().join("backups/backup-result");
     timeout(Duration::from_secs(10), async {
         while !result.exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
@@ -131,7 +131,7 @@ async fn the_release_that_runs_does_all_its_work_on_this_ledger() -> Result<()> 
     l.host = Process::start(&l.cfg).await?;
     l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 4)]).await?;
     two(&mut l).await?;
-    rest(&mut l, 7).await?;
+    rest(&mut l, 7, "still ending").await?;
     let next = workers::next(&mut l.ws, "ensure_session").await?;
     assert_eq!(next["session"]["session_id"], "n-b");
     confirmed_sleep(l.root()).await?;

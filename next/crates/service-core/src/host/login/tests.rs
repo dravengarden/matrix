@@ -270,6 +270,7 @@ fn lost_line_queries_once_per_reconnect_and_requires_bound_evidence() -> Result<
     plugins[0].contract_fingerprint.push('0');
     assert!(!login.image_ready(machine, &launch, &plugins));
     login.live.lock().unwrap().installed = true;
+    login.installed.store(true, Ordering::Release);
     let view = op(
         &route,
         json!({"tag":"begin_login","operation":"second"}),
@@ -836,7 +837,7 @@ async fn limits_are_read_at_start_and_again_after_a_lost_answer() -> Result<()> 
             if let Some(answer) = open.lock().unwrap().pop() {
                 return answer;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            clock::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("nobody asked")
     };
@@ -847,7 +848,7 @@ async fn limits_are_read_at_start_and_again_after_a_lost_answer() -> Result<()> 
 
     let quotas = start();
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    let timer = tokio::spawn(quotas.clone().run(stopped));
+    let timer = tasks::spawn(quotas.clone().run(stopped));
     let answer = asked().await;
     assert!(quotas.state("scope")?.unwrap().busy);
     // Two pages press while the question of the timer is open.
@@ -859,7 +860,7 @@ async fn limits_are_read_at_start_and_again_after_a_lost_answer() -> Result<()> 
         if !quotas.state("scope")?.unwrap().busy {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        clock::sleep(std::time::Duration::from_millis(10)).await;
     }
     let state = quotas.state("scope")?.unwrap();
     assert_eq!(state.failed.as_deref(), Some("no_reading"));
@@ -876,7 +877,7 @@ async fn limits_are_read_at_start_and_again_after_a_lost_answer() -> Result<()> 
         tx.execute("UPDATE settings_quota SET attempted=attempted-300000", [])?;
         Ok(())
     })?;
-    let press = tokio::spawn({
+    let press = tasks::spawn({
         let quotas = quotas.clone();
         async move { quotas.refresh("scope").await }
     });
@@ -998,14 +999,14 @@ fn a_failed_question_for_limits_does_not_block_recovery() {
     peer.cut_next();
     let (told, ended) = std::sync::mpsc::channel();
     let (failing, accounts) = (link.clone(), store.authority());
-    std::thread::spawn(move || {
+    tasks::thread(move || {
         let profile = Box::new(google_profile("antigravity", "google-subscription"));
         let result = failing.read_limits(conn, "read".into(), profile, |send| {
             accounts.unheld(&account, send).unwrap()
         });
         told.send(result).unwrap();
     });
-    let result = ended.recv_timeout(std::time::Duration::from_secs(10));
+    let result = clock::recv_timeout(&ended, std::time::Duration::from_secs(10));
     assert_eq!(
         result.expect("recovery hangs"),
         Err(machine_link::Error::Closed)

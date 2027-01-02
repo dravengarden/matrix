@@ -12,7 +12,7 @@ fn creation() -> Value {
     json!({"tag":"create","session":"n-a","provider":"codex","operation":"one","first":"first","model":"small","effort":"low"})
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn r7_off() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -21,13 +21,13 @@ async fn r7_off() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn r7_options() -> Result<()> {
     options_and_turn(false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn r7_options_and_steer() -> Result<()> {
     options_and_turn(true).await
@@ -128,7 +128,7 @@ async fn options_and_turn(steer: bool) -> Result<()> {
                 assert_eq!(page["summary"]["activity"], "busy");
                 return Ok::<_, anyhow::Error>(page);
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await?;
@@ -147,7 +147,7 @@ async fn options_and_turn(steer: bool) -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn locked_agent_options_refuse_session_edits() -> Result<()> {
     let root = tempfile::tempdir()?;
