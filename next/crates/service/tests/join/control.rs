@@ -15,10 +15,10 @@ mod edits;
 mod more;
 #[path = "control_pages.rs"]
 mod pages;
-#[path = "control_purge.rs"]
-mod purged;
 #[path = "control_plugins.rs"]
 pub mod plugins;
+#[path = "control_purge.rs"]
+mod purged;
 #[path = "control_reset.rs"]
 mod reset;
 #[path = "control_sessions.rs"]

@@ -10,8 +10,7 @@ const ADMISSION: &str = "Nothing here reads such a document. The environment of 
 const TOOLS: &str = "Tools are set for a session here, not in shared profiles.";
 const SIGNALS: &str = "The daily digest keeps no state of a finding here. Read diagnostics.signal_digest again after a fix.";
 const REVERT: &str = "sessions.config_revert shows the values before a change; set each of them back with sessions.configure. The access mode is for a person.";
-const LINEAGE: &str =
-    "Read the earlier session of sessions.lineage itself while it exists; there is no copy of it here once it was cleared or deleted.";
+const LINEAGE: &str = "Read the earlier session of sessions.lineage itself while it exists; there is no copy of it here once it was cleared or deleted.";
 
 /// What the help says once, so that nobody looks for it.
 pub(super) const NAMES: &str = "code, superagent, experiments, workflows and swarm are not part of the new Matrix (owner's decision). Any other old name that is missing says why.";
