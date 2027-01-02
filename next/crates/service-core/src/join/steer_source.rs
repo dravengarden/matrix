@@ -229,7 +229,7 @@ pub(super) fn settle(tx: &Transaction<'_>, effect: &str) -> Result<()> {
 #[derive(Default, PartialEq)]
 pub(super) struct Slots(Vec<(String, bool)>);
 pub(super) fn slots(tx: &Transaction<'_>, s: &str) -> Result<Slots> {
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare_cached(
         "SELECT r.id,s.state='taken' FROM steer_reservations r
         JOIN service_steers s USING(session,operation)
         WHERE r.session=? AND r.body IS NULL ORDER BY r.id",

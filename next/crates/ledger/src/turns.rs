@@ -1,4 +1,5 @@
 //! Adapted from actor_ledger/ledger.rs and delivery.rs at 68e580ad7ad79c634f211474a3e522253b27a265.
+use crate::Kept;
 use crate::{Journal, MAX, decode, encode, id};
 use actor_contract::{Commit, Input, Ledger, Turn};
 use anyhow::{Result, ensure};
@@ -38,7 +39,7 @@ impl Journal {
         let db = self.lock()?;
         let row = db
             .db
-            .query_row(
+            .kept_row(
                 "SELECT input_id,payload FROM deliveries
              WHERE recipient=?1 AND consumed IS NULL AND parked=0 AND due_at_ms<=?2
              AND NOT EXISTS(SELECT 1 FROM deliveries WHERE recipient=?1 AND parked=1 AND critical=1)
@@ -66,7 +67,7 @@ impl Journal {
         revision: Option<u64>,
     ) -> Result<Option<Turn>> {
         let row = db
-            .query_row(
+            .kept_row(
                 "SELECT body,revision,input_id,source_pos FROM log WHERE actor=?1
              AND (?2 IS NULL OR revision=?2) ORDER BY revision DESC LIMIT 1",
                 params![actor, revision],

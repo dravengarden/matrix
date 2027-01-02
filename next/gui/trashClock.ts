@@ -39,6 +39,17 @@ export class TrashClock {
     }
   }
 
+  #trashed = true;
+  /** Starts the read unless the last stores had nothing in the Trash. What is
+   *  returned waits for it once a store says whether it has something there. */
+  beside(call: Call): (trashed: boolean) => Promise<void> {
+    const reading = this.#trashed ? this.read(call) : undefined;
+    return async trashed => {
+      this.#trashed = trashed;
+      if (trashed) await (reading ?? this.read(call));
+    };
+  }
+
   learn(list: readonly unknown[], now: number): void {
     const moves = new Map<string, Stamp>();
     for (const row of list) {

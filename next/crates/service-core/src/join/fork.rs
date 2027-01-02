@@ -462,7 +462,7 @@ pub(super) fn describe(tx: &Transaction<'_>, row: &mut Summary) -> Result<()> {
         return Ok(());
     }
     row.forked = tx
-        .query_row(
+        .kept_row(
             "SELECT source,before FROM service_forks WHERE session=?",
             [&row.session],
             |r| {
