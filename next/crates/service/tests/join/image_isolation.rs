@@ -157,3 +157,130 @@ async fn picture(allowed: bool, mode: bool) -> Result<()> {
     }
     Ok(())
 }
+
+/// After a return from a later release, a worker can still run whose profile only
+/// that release starts. The report of its Machine names it beside all others.
+#[tasks::test]
+#[ignore = "requires the staged session Pack"]
+async fn a_reading_worker_of_a_later_release_is_reported_and_gets_nothing() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = prepare(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["image_generations"] = json!([cfg["account"]["provider_generation_digest"]]);
+    fs::write(&path, cfg.to_string())?;
+    let mut host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    for s in ["n-a", "n-p"] {
+        api(
+            &host,
+            &json!({"tag":"create","session":s,"operation":"one","provider":"codex","first":"one"}),
+        )
+        .await?;
+    }
+    let mut ws = online(&host, &key, &enc).await?;
+    let mut workers = std::collections::BTreeMap::new();
+    let mut ended = 0;
+    while ended < 2 {
+        let v = read(&mut ws).await?;
+        let cmd = &v["frame"]["command"];
+        let event = |s: &Value, seq: u64, event: Value| json!({"type":"worker_event","session_id":s,"worker_epoch":format!("w-{}", s.as_str().unwrap()),"runtime_seq":seq,"event":event});
+        if cmd["command"] == "ensure_session" {
+            let s = &cmd["session"]["session_id"];
+            let mut w = snapshot(cmd);
+            w["worker_epoch"] = json!(format!("w-{}", s.as_str().context("session")?));
+            send(&mut ws, json!({"type":"snapshot","worker":w})).await?;
+            send(&mut ws, event(s, 1, json!({"event":"ready"}))).await?;
+            w["last_runtime_seq"] = json!(3);
+            workers.insert(s.as_str().context("session")?.to_owned(), w);
+        } else if cmd["command"] == "prompt" {
+            let (s, id) = (&cmd["session_id"], &cmd["command_id"]);
+            send(
+                &mut ws,
+                event(
+                    s,
+                    2,
+                    json!({"event":"turn_started","turn_id":id,"command_id":id}),
+                ),
+            )
+            .await?;
+            send(
+                &mut ws,
+                event(
+                    s,
+                    3,
+                    json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+                ),
+            )
+            .await?;
+            ended += 1;
+        }
+    }
+    for s in ["n-a", "n-p"] {
+        let ask = json!({"tag":"history","session":s});
+        awaited(async {
+            while api(&host, &ask).await?["summary"]["last"] != 3 {
+                clock::sleep(Duration::from_millis(20)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await?;
+    }
+    drop(ws);
+    host.child.kill().await?;
+
+    // What the later release leaves: an open call, and its child in the words
+    // that this release reads.
+    let cwd = "/managed/n-a/workspace";
+    let mut child = json!({"schema":1,"phase":"managed_child","session_id":"n-a","parent_session_id":"n-p","machine_id":"fixture","workspace_id":"demo","cwd":cwd,"profile":"image_v1"});
+    let pin = json!({"binding":child,"generation":"","account":"fixture"});
+    child["schema"] = json!(2);
+    let db = rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?;
+    db.execute("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms) VALUES('c','n-p','op','silent:review:d','review','fixture','n-a','two','t',1)", [])?;
+    db.execute(
+        "INSERT INTO agent_image_rounds(call,binding) VALUES('c',?)",
+        [serde_json::to_vec(&pin)?],
+    )?;
+    db.execute(
+        "UPDATE link_views SET body=CAST(json_set(CAST(body AS TEXT),'$.binding.launch.cwd',?1,
+         '$.binding.launch.execution_binding',json(?2)) AS BLOB) WHERE session='n-a'",
+        (cwd, child.to_string()),
+    )?;
+    drop(db);
+    child["schema"] = json!(1);
+    child["profile"] = json!("read_only_v1");
+    let reading = &mut workers.get_mut("n-a").context("child")?["launch"];
+    reading["cwd"] = json!(cwd);
+    reading["execution_binding"] = child;
+
+    host = Process::start(&path).await?;
+    let mut ws =
+        waits::idle_recovery::line(&host, &key, &enc, workers.into_values().collect()).await?;
+    // It may refuse the first of them, and never sends it.
+    let _ = api(
+        &host,
+        &json!({"tag":"prompt","session":"n-a","operation":"two","text":"to the child"}),
+    )
+    .await;
+    api(
+        &host,
+        &json!({"tag":"prompt","session":"n-p","operation":"two","text":"to the caller"}),
+    )
+    .await?;
+    let mut told = Vec::new();
+    let heard = clock::timeout(Duration::from_secs(20), async {
+        loop {
+            let cmd = read_any(&mut ws).await?["frame"]["command"].take();
+            let named = [&cmd["session_id"], &cmd["session"]["session_id"]];
+            ensure!(!named.iter().any(|s| **s == "n-a"), "{cmd}");
+            if cmd["command"] == "prompt" {
+                told.push(cmd["session_id"].clone());
+            }
+        }
+    });
+    if let Ok(broken) = heard.await {
+        let never: Result<()> = broken;
+        return never;
+    }
+    assert_eq!(told, ["n-p"]);
+    host.stop().await
+}

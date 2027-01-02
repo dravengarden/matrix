@@ -110,6 +110,10 @@ pub struct ImageChild {
 pub enum ImageProfile {
     #[serde(rename = "image_v1")]
     ImageV1,
+    /// Only read here: a later release starts such a child, and after a return
+    /// the report of its Machine still names it.
+    #[serde(rename = "read_only_v1")]
+    ReadOnlyV1,
 }
 impl ImageChild {
     pub fn accepts(&self, session: &str, machine: &str, cwd: &str) -> bool {
