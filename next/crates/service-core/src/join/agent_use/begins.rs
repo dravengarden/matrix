@@ -5,10 +5,10 @@ use super::super::control::{
     create::{No, Wanted},
 };
 use super::*;
-use crate::generated::{Create, CreateTag, Fork, ForkTag, ForkTarget, Request};
+use crate::generated::{Create, CreateTag, Fork, ForkTag, ForkTarget, Prompt, PromptTag, Request};
 use crate::join::ProviderKind;
 use crate::join::project::Project;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
 
 fn lab() -> Result<(tempfile::TempDir, Joined)> {
@@ -24,7 +24,8 @@ fn lab() -> Result<(tempfile::TempDir, Joined)> {
         let scope = format!("of-{provider}");
         let mut service = Joined::new(db.clone(), Arc::default(), scope.clone())
             .with_projects(std::slice::from_ref(&project), "node")
-            .with_own_subscription(provider == "claude-code");
+            // The host gives an account of its own only to the opened build.
+            .with_own_subscription(cfg!(feature = "claude-open") && provider == "claude-code");
         Arc::make_mut(&mut service.provider_kinds).insert("c".into(), ProviderKind::Claude);
         (scope, (provider.to_owned(), service))
     });
@@ -252,10 +253,20 @@ fn no_session_switches_claude_to_fable() -> Result<()> {
 
     let (claude, codex) = (s.registration("n-claude")?, s.registration("n-codex")?);
     for text in ["/model fable", " / Model claude-fable-5-2[1m]", "/model"] {
-        let prompt: Request = serde_json::from_value::<Value>(
-            json!({"tag":"prompt","operation":"p","session":"n-claude","text":text}),
-        )
-        .and_then(serde_json::from_value)?;
+        let prompt = Request::Prompt(Prompt {
+            tag: PromptTag::Prompt,
+            operation: "p".into(),
+            session: "n-claude".into(),
+            text: text.into(),
+            content: None,
+            after_stop: None,
+            front: None,
+            wrap: None,
+            draft: None,
+            held: None,
+            own_holds: None,
+            pause_mark: None,
+        });
         let said = code(s.check_command(&claude, &prompt, false));
         assert!(said.contains("only a person"), "{said}");
         s.check_command(&claude, &prompt, true)?;

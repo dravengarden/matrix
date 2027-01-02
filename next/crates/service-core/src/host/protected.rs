@@ -262,6 +262,11 @@ mod tests {
         let mut a = account("claude-code");
         a.claude_handover = None;
         a.fresh_subscription = true;
+        // The other build has no account of its own.
+        assert_eq!(a.fresh(), cfg!(feature = "claude-open"));
+        if !a.fresh() {
+            return Ok(());
+        }
         let mut before = state(
             vec![ac::Step::OwnLogin {
                 approval: approval(&a),
