@@ -286,6 +286,8 @@ sideQuestion
 signInDevice
 signInSlowPress
 signInSteps
+signInWaiting
+signInWaitingOther
 silent
 silentSteer
 slash
