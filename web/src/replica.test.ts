@@ -42,7 +42,7 @@ function memoryDatabase(): ReplicaDatabase & { readonly data: Map<string, unknow
         },
       };
     },
-    cacheSessions: (state: "tail" | "delivery") =>
+    cacheSessions: (state: "tail" | "older" | "delivery") =>
       Promise.resolve(
         [...data.keys()]
           .filter((key) => key.startsWith("session:") && key.endsWith(`:${state}`))
@@ -124,12 +124,13 @@ test("[PERF-CI-13] replica coalesces bursts into one write and lands immediate c
   );
   await replica.flush();
   await tick();
-  assertEquals(db.saves, 2);
+  // The tail and its row in the index.
+  assertEquals(db.saves, 3);
   assertEquals((await session.loadTail())?.lastSeq, 2);
   // A null producer means "nothing to persist" and writes nothing.
   session.scheduleTail(() => null, { immediate: true });
   await replica.flush();
-  assertEquals(db.saves, 2);
+  assertEquals(db.saves, 3);
 });
 
 test("replica retains only listed sessions and forgets everything on discardAll", async () => {
@@ -142,7 +143,7 @@ test("replica retains only listed sessions and forgets everything on discardAll"
   );
   await replica.flush();
   await replica.retainSessions(new Set(["a"]));
-  assertEquals([...db.data.keys()].sort(), ["session:a:delivery"]);
+  assertEquals([...db.data.keys()].filter((key) => key.startsWith("session:")), ["session:a:delivery"]);
   assertEquals((await replica.session("a").loadDelivery())?.held, ["m1"]);
   replica.recordMachines(3, []);
   await replica.discardAll();
@@ -254,4 +255,42 @@ test("explicit index debounce overrides the slower default", async () => {
   await new Promise((resolve) => setTimeout(resolve, 30));
   assertEquals(db.data.has("service:sessions"), true);
   replica.seal();
+});
+
+test("a tail and its row in the index are written together, and copies of an earlier release get one", async () => {
+  const db = memoryDatabase();
+  db.data.set("session:before:tail", { receivedAt: 1, lastSeq: 1, reachedStart: true, events: [event(1)] });
+  const gone: string[] = [];
+  const replica = createReplica(db, { debounceMs: 1, maxWaitMs: 5, onRoom: (ids) => gone.push(...ids) });
+  assertEquals(await replica.listTailSessions(), ["before"]);
+  replica.session("a").scheduleTail(() => ({ receivedAt: 7, lastSeq: 2, reachedStart: true, events: [event(1), event(2)], through: 9 }));
+  await replica.flush();
+  const index = db.data.get("service:tails") as Record<string, { at: number; through?: number }>;
+  assertEquals([index["before"]?.at, index["a"]?.at, index["a"]?.through], [0, 7, 9]);
+  // More sessions than the device carries: the one nobody used goes, with all of it.
+  for (let at = 0; at < 63; at++)
+    replica.session(`s${String(at)}`).scheduleTail(() => ({ receivedAt: 10 + at, lastSeq: 1, reachedStart: true, events: [event(1)] }));
+  await replica.flush();
+  await replica.flush();
+  assertEquals(gone, ["before"]);
+  assertEquals([db.data.has("session:before:tail"), db.data.has("session:a:tail")], [false, true]);
+});
+
+test("a full device gives up half of its copies once", async () => {
+  const db = memoryDatabase();
+  const cache = db.cache;
+  let full = false;
+  db.cache = <T,>(scope: ProductCacheScope): ProductCache<T> => {
+    const real = cache<T>(scope);
+    return { ...real, update: (merge) => full ? Promise.reject(Object.assign(new Error("full"), { name: "QuotaExceededError" })) : real.update(merge) };
+  };
+  const replica = createReplica(db, { debounceMs: 1, maxWaitMs: 5 });
+  const tail = (at: number) => () => ({ receivedAt: at, lastSeq: 1, reachedStart: true, events: [event(1)] });
+  for (let at = 1; at <= 4; at++) replica.session(`s${String(at)}`).scheduleTail(tail(at));
+  await replica.flush();
+  full = true;
+  replica.session("s4").scheduleTail(tail(9));
+  await replica.flush();
+  await tick();
+  assertEquals([...db.data.keys()].filter((key) => key.endsWith(":tail")).sort(), ["session:s3:tail", "session:s4:tail"]);
 });

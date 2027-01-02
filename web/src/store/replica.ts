@@ -14,7 +14,10 @@ import { reportClientLog } from "../observability";
 import { pendingEditsDurable } from "../pendingEditStore";
 import { type ProductSyncScope, productSyncDatabase as syncDatabase } from "../productSyncDatabase";
 import { type ReplicaTail } from "../replica";
+import type { HistoryPage } from "../historyFetch";
+import { olderPage, type ReplicaOlder } from "../replicaOlder";
 import { replicaTailConflicts, trimReplicaTail } from "../replicaTail";
+import { standing } from "./standing";
 import { sessionActionSnapshot } from "../sessionActionWait";
 import { type OrderList, type TitleMap } from "../sessionDerivation";
 import { EMPTY_SESSION_FOLDERS, type SessionFoldersValue, sessionFolderMutators } from "../sessionFolders";
@@ -25,7 +28,7 @@ import { type ArgsOf, type ClientSnapshot, type LocalPersistence, type Mutators,
 import { IdbPersistenceError } from "@cowboy/state-sync-idb";
 import { useSyncExternalStore } from "react";
 import { type HeldDeliverySummary, NO_OBLIGATIONS, type QValue, type QueuedMessage, type SessionObligations, type State, type TranscriptSource, newCmid, orderMutators, titleMutators } from "./types";
-import { cachedTailListeners, clearBoundaries, clearOptTimers, completeQuestionPages, emitInteractive, isRemovedSession, liveness, notify, outage, qClients, qFailure, qNativeReceipts, qStatus, reconnect, replica, replicaTails, rt, setInteractiveState, setState, syncBase, syncClients, syncStatusListeners, transcriptEpoch, transcriptIsCached } from "./state";
+import { cachedTailListeners, clearBoundaries, clearOptTimers, closedGaps, completeQuestionPages, emitInteractive, isRemovedSession, liveness, notify, outage, qClients, qFailure, qNativeReceipts, qStatus, reconnect, replica, replicaTails, rt, setInteractiveState, setState, snapshotGapFills, syncBase, syncClients, syncStatusListeners, transcriptEpoch, transcriptIsCached } from "./state";
 
 export function withoutReplicaSyncedAt(current: State): Omit<State, "replicaSyncedAt"> {
   const { replicaSyncedAt: _replicaSyncedAt, ...rest } = current;
@@ -162,13 +165,51 @@ function buildReplicaTail(sessionId: string): ReplicaTail | null {
   const events = trimReplicaTail(timeline);
   const pagination = rt.state.pagination.get(sessionId);
   const configOptions = rt.state.configOptions.get(sessionId);
+  const through = standing(sessionId)?.given;
+  // What falls out of the tail must not leave a hole behind what was read.
+  if (events.length < timeline.length && (events[0]?.seq ?? 0) > (olderThrough.get(sessionId) ?? 0)) keepOlder(sessionId);
   return {
     receivedAt: Date.now(),
     lastSeq: events[events.length - 1]?.seq ?? 0,
     reachedStart: pagination?.reachedStart === true && events.length === timeline.length,
     events,
     ...(configOptions !== undefined ? { configOptions } : {}),
+    ...(through === undefined ? {} : { through }),
   };
+}
+
+/** How far the stored part before the tail reaches, for this page. */
+const olderThrough = new Map<string, number>();
+
+/** The unbroken run on the screen, while the service confirms it. */
+function buildOlder(sessionId: string): ReplicaOlder | null {
+  const page = rt.state.pagination.get(sessionId);
+  if (
+    page === undefined || rt.state.transcriptSources.get(sessionId)?.source !== "live" ||
+    snapshotGapFills.get(sessionId) !== closedGaps.get(sessionId)
+  ) return null;
+  // Question pages read by themselves lie before this and do not join it.
+  const from = page.reachedStart ? 0 : page.beforeSeq;
+  if (from === null) return null;
+  const events = (rt.state.timelines.get(sessionId) ?? []).filter((event) => event.seq >= from);
+  const last = events.at(-1);
+  if (last === undefined) return null;
+  olderThrough.set(sessionId, last.seq);
+  return { events, before: page.reachedStart ? null : page.beforeSeq, reachedStart: page.reachedStart };
+}
+
+export function keepOlder(sessionId: string): void {
+  if (rt.productSessionAbandoned || !transcriptIsCached(sessionId)) return;
+  replica.session(sessionId).scheduleOlder(() => buildOlder(sessionId));
+}
+
+/** The page before `beforeSeq` from this device, or nothing. */
+export async function keptOlderPage(sessionId: string, beforeSeq: number): Promise<HistoryPage | null> {
+  if (!replica.kept(sessionId)?.older) return null;
+  // A store that hangs must not hold up the service.
+  const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1000));
+  const run = await Promise.race([replica.session(sessionId).loadOlder(), late]);
+  return run === null ? null : olderPage(run, beforeSeq);
 }
 
 export function scheduleReplicaTail(sessionId: string, immediate: boolean): void {

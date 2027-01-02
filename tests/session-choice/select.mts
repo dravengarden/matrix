@@ -37,6 +37,8 @@ const results = process.env["RESULTS"];
 const rounds = Number(process.env["ROUNDS"] ?? "2");
 
 const sessions = new Map<string, Prompt[]>();
+/** What an agent said, one message each, beside the prompts. */
+const replies = new Map<string, readonly string[]>();
 let asks = new Questions();
 let commands: Json[] = [];
 const checks: Json[] = [];
@@ -279,7 +281,7 @@ function summary(id: string): Json {
     } : recovering === "ended" ? { again: "offered", worker: {state:"ended",attempt_id:lostAttempt} } : {}),
     ...(offers.has("confirmModel") ? { issue:{input_id:"options",state:"waiting",reason:"Waiting for the worker to confirm model and effort before the next prompt."} } : {}),
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
-    last: id === failedStart?.id || copies.has(id) || offers.has("emptied:" + id) ? 3 * prompts.length : 1 + (offers.has("presented") && id === presentation.session ? 1 : 0) + (offers.has("addresses") ? 6 : 0) + (offers.has("links") ? 1 : 0) + (offers.has("callRows") && id === "n-first" ? startedCall().length : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
+    last: id === failedStart?.id || copies.has(id) || offers.has("emptied:" + id) ? 3 * prompts.length : 1 + (offers.has("presented") && id === presentation.session ? 1 : 0) + (offers.has("addresses") ? 6 : 0) + (offers.has("links") ? 1 : 0) + (offers.has("callRows") && id === "n-first" ? startedCall().length : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length + (replies.get(id)?.length ?? 0),
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
     ...(offers.has("drafts") || drafted.has(id) ? { drafts: draftTexts(id).length } : {}),
     ...(offers.has("files") ? { files: true } : {}),
@@ -423,8 +425,11 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
       ...(offers.has("pi") ? { usage: { input_tokens: 12, output_tokens: 2, total_tokens: 14, cached_input_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0 } } : {}),
     });
   }
+  for (const [n, text] of (replies.get(id) ?? []).entries())
+    put({ event: "update", update: { sessionUpdate: "agent_message_chunk", messageId: `said-${String(n)}`, content: { type: "text", text } } });
+  const end = Math.min(events.length, before - 1);
   return {
-    events: events.slice(after, Math.min(after + limit, before - 1)),
+    events: after > 0 ? events.slice(after, Math.min(after + limit, end)) : events.slice(Math.max(0, end - limit), end),
     first: Math.min(1, events.length),
     last: events.length,
   };
@@ -5905,6 +5910,60 @@ const cases: Readonly<
     assert.equal(await read(page, phone), "half a thought");
     assert.deepEqual(prompts(), [], "sent by itself");
   },
+  // What was read before the newest part stays readable without a line, and a
+  // conversation that changed while the app was closed is kept without being opened.
+  async offlineRead(context, url, phone) {
+    const page = await opened(context, url, phone);
+    await until("the copy of a session nobody opened", () => stored(page, "n-third", history("n-third")));
+    replies.set("n-second", Array.from({ length: 300 }, (_, n) => `Line ${String(n)}.`));
+    await page.goto(url + "?session=n-second");
+    await page.getByText("Line 299.").filter({ visible: true }).first().waitFor();
+    await back(page, "Line 5.");
+    await until("the part that was read", () => stored(page, "n-second", "Line 5."));
+    await page.goto("about:blank");
+    replies.set("n-third", ["Told while away"]);
+    await page.goto(url + "?session=n-first");
+    await until("the new part of the other session", () => stored(page, "n-third", "Told while away"));
+    await page.goto("about:blank");
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    await page.getByText("Line 299.").filter({ visible: true }).first().waitFor();
+    await back(page, "Line 5.");
+    await page.goto(url + "?session=n-third", { waitUntil: "commit" });
+    await page.getByText("Told while away").filter({ visible: true }).first().waitFor();
+    // The line returns and breaks off three times while the rest arrives.
+    replies.set("n-third", ["Told while away", ...Array.from({ length: 300 }, (_, n) => `Line ${String(n)}.`)]);
+    unreachable = false;
+    await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
+    for (let cut = 0; cut < 3; cut++) {
+      const asked = requests.length;
+      await until("a request of the catch-up", () => requests.slice(asked).some((path) => path.startsWith("/v1/")), 60_000);
+      for (const line of lines) line.destroy();
+    }
+    await page.getByText("Line 299.").filter({ visible: true }).first().waitFor({ timeout: 60_000 });
+    // WebKit can keep a cut line for a while before it opens a new one.
+    await back(page, "Line 150.", 90_000);
+    const shown = (await page.getByText(/^Line \d+\.$/).allInnerTexts()).map((text) => Number(/\d+/.exec(text)?.[0])).sort((a, b) => a - b);
+    assert.deepEqual(shown, shown.map((_, at) => (shown[0] ?? 0) + at), "a hole or a repeat");
+  },
+  // A device without room gives up old copies. What is open and typed stays.
+  async offlineFull(context, url, phone) {
+    const page = await opened(context, url, phone);
+    for (const id of ["n-fourth", "n-fifth", "n-sixth"]) sessions.set(id, []);
+    await page.reload();
+    await until("the copies", async () => (await heldTails(page)).length === 6);
+    await type(page, phone, "still here");
+    await page.addInitScript(() => {
+      // As on a full device: nothing more is written, and deleting still works.
+      IDBObjectStore.prototype.put = () => { throw new DOMException("full", "QuotaExceededError"); };
+    });
+    replies.set("n-first", Array.from({ length: 120 }, (_, n) => `Line ${String(n)}. ` + "long ".repeat(200)));
+    await page.reload();
+    await page.getByText("Line 119.").filter({ visible: true }).first().waitFor();
+    await until("room", async () => (await heldTails(page)).length <= 3);
+    assert.equal(await read(page, phone), "still here");
+  },
   // The local 24-hour cache deadline can pass while the service sign-in
   // is still valid. The saved conversation must open before either GET wins.
   async rvReloads(context, url, phone) {
@@ -9106,6 +9165,32 @@ const runs = async (page: Page, dist: string): Promise<boolean> => {
   return (await page.content().then(build, () => "")) === wanted;
 };
 /** The earlier page, stored as after some days of use. */
+/** The sessions whose newest part is on this device. */
+function heldTails(page: Page): Promise<string[]> {
+  return page.evaluate(() => new Promise<string[]>((resolve) => {
+    const request = indexedDB.open("shared-utils-sync");
+    request.onsuccess = () => {
+      const keys = request.result.transaction("clients").objectStore("clients").getAllKeys();
+      keys.onsuccess = () => { request.result.close(); resolve(keys.result.map(String).filter((key) => key.endsWith(":tail"))); };
+    };
+  }));
+}
+/** Scrolls up until this text is on the screen. */
+async function back(page: Page, text: string, within = 30_000): Promise<void> {
+  const goal = page.getByText(text, { exact: true }).filter({ visible: true }).first();
+  await until("earlier text " + text, async () => {
+    if (await goal.count() > 0) return true;
+    await page.getByText(/^Line \d+\.$/).filter({ visible: true }).first().evaluate((row) => {
+      let at: Element | null = row;
+      while (at !== null && (at.scrollHeight <= at.clientHeight + 1 || getComputedStyle(at).overflowY === "visible")) at = at.parentElement;
+      if (at === null) return;
+      // The page follows the newest text until a hand moves it.
+      row.dispatchEvent(new WheelEvent("wheel", { deltaY: -at.clientHeight, bubbles: true, cancelable: true }));
+      at.scrollBy(0, -at.clientHeight);
+    }).catch(() => undefined);
+    return false;
+  }, within);
+}
 /** Whether the saved list has this session in this state. */
 function storedRow(page: Page, id: string, status: string): Promise<boolean> {
   return page.evaluate(([id, status]) => new Promise<boolean>((resolve) => {
@@ -9718,6 +9803,7 @@ async function stored(page: Page, id: string, text: string): Promise<boolean> {
 /** What the service holds when a case begins. */
 function start(offered: readonly string[]): void {
   layoutRevision = 0;
+  replies.clear();
   layoutValues = {};
   renews = { revision: 0, values: { ...renewalValues }, choice: null };
   uploadRefusal = undefined;

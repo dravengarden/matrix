@@ -15,6 +15,7 @@ import {
   seededCreatedLineage,
   sessionHydrationRetryTimers,
   setInteractiveState,
+  replica,
   touchTranscriptSession,
   notify,
   rt,
@@ -150,6 +151,7 @@ export function openSession(id: string, { reassert = true } = {}): void {
   // Keep an in-flight prefetch for this session and yield other work to it.
   prioritizeOpening(id);
   touchTranscriptSession(id);
+  replica.used(id);
   const source = rt.state.transcriptSources.get(id);
   if (source && readAheadSources.has(source)) {
     const transcriptSources = new Map(rt.state.transcriptSources);

@@ -16,8 +16,8 @@ import { streamEpoch } from "../streamFold";
 import { retainTimelineState, retainedEventCountForRows } from "../timelineRetention";
 import { transcriptNeedsHydration, transcriptRetryDelay } from "../transcriptHydrationPolicy";
 import { ACTIVE_HISTORY_HIGH_WATER, ACTIVE_HISTORY_RENDER_ROWS, ACTIVE_HISTORY_TAIL, INACTIVE_HISTORY_TAIL, SESSION_HYDRATION_RETRY_DELAYS_MS } from "./types";
-import { completeQuestionPages, configOptionsRevisions, holdStorePresentation, inFlightLoadOlder, notify, peekedSessions, qClients, qFailure, qStatus, recentHydrations, rt, sessionHydrationRetryTimers, sessionHydrations, setInteractiveState, setState, snapshotGapFills, transcriptEpoch, transcriptIsCached } from "./state";
-import { persistHeld, scheduleReplicaTail, setTranscriptSyncState } from "./replica";
+import { closedGaps, completeQuestionPages, configOptionsRevisions, holdStorePresentation, inFlightLoadOlder, notify, peekedSessions, qClients, qFailure, qStatus, recentHydrations, replica, rt, sessionHydrationRetryTimers, sessionHydrations, setInteractiveState, setState, snapshotGapFills, transcriptEpoch, transcriptIsCached } from "./state";
+import { keepOlder, keptOlderPage, persistHeld, scheduleReplicaTail, setTranscriptSyncState } from "./replica";
 
 // Immutable pages survive Web deploys. Bump only for incompatible history payloads.
 const HISTORY_SCHEMA_VERSION = "history-v1";
@@ -39,9 +39,19 @@ export async function fillSnapshotJoinGap(
   untilSeq: number,
 ): Promise<void> {
   const epoch = transcriptEpoch.get(sessionId) ?? 0;
-  const fillId = snapshotGapFills.get(sessionId) ?? 0;
-  snapshotGapFills.set(sessionId, fillId + 1);
-  const thisFill = fillId + 1;
+  const thisFill = (snapshotGapFills.get(sessionId) ?? 0) + 1;
+  snapshotGapFills.set(sessionId, thisFill);
+  await joinGap(sessionId, beforeSeq, untilSeq, epoch, thisFill);
+  closedGaps.set(sessionId, thisFill);
+}
+
+async function joinGap(
+  sessionId: string,
+  beforeSeq: number,
+  untilSeq: number,
+  epoch: number,
+  thisFill: number,
+): Promise<void> {
   let cursor = beforeSeq;
   // Lowest seq known to be contiguous with the snapshot tail. When the join
   // cannot be closed, everything older is dropped rather than left as a silent
@@ -133,6 +143,7 @@ export function dropClearedPrefix(sessionId: string, boundarySeq: number): void 
   const pagination = new Map(rt.state.pagination);
   pagination.delete(sessionId);
   setState({ ...rt.state, timelines, pagination });
+  void replica.session(sessionId).discardOlder();
 }
 
 export function commitOlderPage(sessionId: string, data: NonNullable<Awaited<ReturnType<typeof fetchHistoryPage>>>): void {
@@ -144,6 +155,7 @@ export function commitOlderPage(sessionId: string, data: NonNullable<Awaited<Ret
   // Save the joined tail within the same event and byte caps.
   if ((timelines.get(sessionId)?.length ?? 0) - data.events.length < REPLICA_TAIL_MAX_EVENTS)
     scheduleReplicaTail(sessionId, true);
+  keepOlder(sessionId);
 }
 
 export function loadOlder(sessionId: string): Promise<boolean> {
@@ -162,7 +174,8 @@ export function loadOlder(sessionId: string): Promise<boolean> {
   setPagination(sessionId, { ...pg, loadingOlder: true });
   const promise = (async (): Promise<boolean> => {
     try {
-      const data = await fetchHistoryPage(sessionId, beforeSeq, controller.signal);
+      const data = await keptOlderPage(sessionId, beforeSeq) ??
+        await fetchHistoryPage(sessionId, beforeSeq, controller.signal);
       if ((transcriptEpoch.get(sessionId) ?? 0) !== epoch) return false;
       if (controller.signal.aborted || !data) { setPagination(sessionId, { ...pg, loadingOlder: false }); return false; }
       commitOlderPage(sessionId, data);
