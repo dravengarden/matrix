@@ -210,6 +210,14 @@ class Native(unittest.TestCase):
                 for name in ("aside::recovery_check", "aside::recovery_interrupt", "sandboxed_program_of_an_agent"):
                     self.assertIn(name, chosen.split(" & not (")[1])
 
+    def test_a_landing_of_recorded_texts_compares_them(self):
+        """Only a landing of skills or control, which the recording holds."""
+        recorded = "answers_are_those_of_the_old_matrix"
+        for file, compared in [("join/skills.rs", True), ("join/skills/review.md", True),
+                               ("join/control.rs", True), ("join/calls.rs", False)]:
+            reached, _ = native.areas({"next/crates/service-core/src/" + file})
+            self.assertEqual(recorded in native.through_service((), True, reached), compared, file)
+
     def test_too_many_through_the_service_are_refused(self):
         def listed(count):
             cases = {str(n): {"filter-match": {"status": "matches"}} for n in range(count)}
@@ -238,7 +246,7 @@ class Native(unittest.TestCase):
         text = "".join(f.read_text() for f in (home / "service/tests").rglob("*.rs"))
         table = native.TABLE
         rows = [*table["area"].values(), table["fixed"], table["late"], table["way_back"]]
-        for name in [n for r in rows for key in ("host", "joined", "rollback") for n in r.get(key, [])]:
+        for name in [n for r in rows for key in ("host", "joined", "rollback", "landing") for n in r.get(key, [])]:
             last = name.removesuffix("::*").split("::")[-1]
             self.assertTrue(last == "*" or re.search(rf"\b(fn|mod) {last}\b", text), name)
         fixed = table["fixed"]

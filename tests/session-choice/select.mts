@@ -6620,6 +6620,45 @@ const cases: Readonly<
       lost = false;
     }
   },
+  // The same tap before the first of the two: the field is empty already, and
+  // the send still waits for its shortest time.
+  async tapAfterSend(context, url, phone) {
+    if (!phone) return;
+    const page = await opened(context, url, phone);
+    const editor = editorOf(page, phone);
+    await type(page, phone, "first text");
+    await editor.evaluate((input) => {
+      const later = window.setTimeout;
+      const waiting: { run: () => void; delay: number }[] = [];
+      // A loss then names its writer.
+      const wrote: string[] = [];
+      Reflect.set(window, "wrote", wrote);
+      for (const name of ["focusin", "focusout", "input", "pointerdown"])
+        document.addEventListener(name, () => wrote.push(name + " " + (input as HTMLTextAreaElement).value), true);
+      const blur = input.blur;
+      input.blur = function () { wrote.push("blur by " + String(new Error().stack)); blur.call(this); };
+      window.addEventListener("click", () => {
+        Reflect.set(window, "setTimeout", (run: () => void, delay = 0) => { waiting.push({ run, delay }); return 0; });
+      }, { once: true, capture: true });
+      input.addEventListener("pointerup", () => {
+        window.setTimeout = later;
+        // A send lasts 90 ms at least. Its progress mark comes after 180 ms.
+        for (const { run, delay } of waiting) if (delay <= 100) run(); else later(run, delay);
+      }, { once: true });
+    });
+    await send(page, phone, 5000);
+    await until("the field is empty", async () => await read(page, phone) === "");
+    const box = await editor.boundingBox();
+    assert(box);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    // The end of the send needs some paints, as does a person before the first key.
+    await page.evaluate(async () => {
+      for (let paint = 0; paint < 30; paint++) await new Promise(requestAnimationFrame);
+    });
+    await page.keyboard.insertText("second text");
+    assert.equal(await read(page, phone), "second text", String(await page.evaluate(() => JSON.stringify(Reflect.get(window, "wrote")))));
+    assert.deepEqual(prompts().map(row => row["text"]), ["first text"]);
+  },
   earlyStay: (...it) => early(...it, "stay", false),
   earlyReload: (...it) => early(...it, "reload", false),
   earlyClose: (...it) => early(...it, "close", false),

@@ -1,3 +1,27 @@
+// The last press or key went into a text field. An answer that comes later must
+// not take the field from a person who has gone on writing.
+let inField = false;
+if (typeof document !== "undefined") {
+  const field = (event: Event): boolean =>
+    event.target instanceof Element && event.target.closest("textarea, input, [contenteditable='true']") !== null;
+  document.addEventListener("pointerdown", (event) => { inField = field(event); }, true);
+  document.addEventListener("keydown", (event) => {
+    // This key sends the text and ends the writing.
+    inField = field(event) && !(event.key === "Enter" && (event.metaKey || event.ctrlKey));
+  }, true);
+}
+
+export function personWritesOn(): boolean {
+  return inField;
+}
+
+/** For code that runs after an answer or on a later paint. */
+export function endMobileWriting(): void {
+  if (inField) return;
+  dismissMobileSoftwareKeyboard();
+  releaseMobileComposerFocus();
+}
+
 /**
  * End the active Mobile composer editing session without touching unrelated
  * inputs. iOS keeps the software keyboard open while the focused native
@@ -71,6 +95,7 @@ export function shouldPresentMobileKeyboardSurface(
 let mobileKeyboardDismissed = false;
 
 export function noteMobileKeyboardDismissed(): void {
+  inField = false;
   mobileKeyboardDismissed = true;
 }
 
