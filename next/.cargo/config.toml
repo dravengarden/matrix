@@ -1,3 +1,26 @@
+# Development and tests: Cranelift and a fast linker, never LLVM (the owner, 2
+# January 2027). Nothing that goes live reads this file: the Nix packages do not
+# hold it, and the release gate runs behind tools/with-llvm. See tools/native.md.
+[unstable]
+codegen-backend = true
+
+[profile.dev]
+codegen-backend = "cranelift"
+
+[target.x86_64-unknown-linux-gnu]
+linker = "tools/cc-fast"
+
+# Packages that Cranelift does not serve, each with its reason. They are built once.
+# Compiled code names a missing instruction as "is not yet supported".
+# poly1305: shifts with a variable count (AVX2) abort the program.
+[profile.dev.package.poly1305]
+codegen-backend = "llvm"
+
+# sha2: correct, but every SHA instruction becomes a call. Hashing took three
+# times as long and the service tests 10.8 s instead of 7.3 s.
+[profile.dev.package.sha2]
+codegen-backend = "llvm"
+
 # A test of the whole service polls it on its own thread, in a debug build.
 [env]
 RUST_MIN_STACK = "16777216"

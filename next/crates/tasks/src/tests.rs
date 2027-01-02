@@ -17,11 +17,10 @@ fn both<F: Future<Output = ()>>(test: impl Fn() -> F) {
 }
 
 #[test]
-fn work_gives_its_result_or_its_panic() {
+fn work_gives_its_result() {
     both(|| async {
         assert_eq!(spawn(async { 1 }).await.unwrap(), 1);
         assert_eq!(blocking(|| 2).await.unwrap(), 2);
-        assert!(blocking(|| panic!("planned")).await.unwrap_err().is_panic());
         // A job goes on when nobody waits for it.
         let (tell, mut told) = unbounded_channel();
         drop(blocking(move || tell.send(3)));
@@ -30,6 +29,14 @@ fn work_gives_its_result_or_its_panic() {
         let name = || std::thread::current().name().map(str::to_owned);
         let named = named("one", name).unwrap();
         assert_eq!(named.join().unwrap().as_deref(), Some("one"));
+    });
+}
+
+/// Named in .config/nextest.toml: development builds do not unwind.
+#[test]
+fn work_gives_its_panic() {
+    both(|| async {
+        assert!(blocking(|| panic!("planned")).await.unwrap_err().is_panic());
     });
 }
 

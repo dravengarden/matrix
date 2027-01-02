@@ -23,13 +23,15 @@ export function noneYet(method: string, path: string): Response | undefined {
   });
 }
 
-/** The same for reads and reports that name no session. With `null` the page
- * shows none of it, as after an error, but reports no fault of the line. */
+/** The browsers of a service that offers none. With `null` the page shows none
+ * of them, as after an error, but reports no fault of the line. */
+export const noBrowsers = (method: string, path: string): Response | undefined =>
+  method === "GET" && (path === "/api/browsers" || path === "/api/browser-index") ? Response.json(null) : undefined;
+
+/** The same for reports that name no session. */
 export class Nowhere {
   #told = false;
   answer(method: string, path: string): Response | undefined {
-    if (method === "GET" && (path === "/api/browsers" || path === "/api/browser-index"))
-      return Response.json(null);
     // Nobody collects these here, the service has timings of its own. The page
     // counts each refused report as lost evidence. Once says it for all of them.
     if (method !== "POST" || !/^\/api\/telemetry\/v1\/(logs|metrics|traces)$/.test(path)) return undefined;

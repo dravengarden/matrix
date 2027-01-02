@@ -223,6 +223,12 @@ let hanging = false;
 let dropped = false;
 const cuts: Json[] = [];
 let beats: ReturnType<typeof setInterval> | undefined;
+/** As the service does on every open watch. */
+function beat(ms: number): void {
+  beats = setInterval(() => {
+    for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
+  }, ms);
+}
 let issuer: "approve" | "cancel" = "approve";
 /** Changes of this device's push address. */
 let devices: Json[] = [];
@@ -1869,9 +1875,7 @@ async function reviewPost(context: BrowserContext, url: string, phone: boolean,
   forkCut = cut;
   // Keep the replacement watch healthy between the copies, as for ordinary
   // Send. Only the POST connection is cut.
-  beats = setInterval(() => {
-    for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
-  }, 8000);
+  beat(8000);
   try {
     await page.locator(phone ? "[data-review-ask-review]" : "[data-review-delegate]").filter({visible:true}).first().click();
     await until("fork question posted", () => prompts().length > 0);
@@ -2025,9 +2029,7 @@ async function commandOutcome(
   const seen = (text:string) => page.getByText(text).filter({visible:true}).first();
   await seen(history("n-second")).waitFor();
   commandFailure = fault;
-  beats = setInterval(() => {
-    for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
-  }, 8000);
+  beat(8000);
   commands = [];
   const text = "command " + fault;
   await type(page, phone, text);
@@ -3454,13 +3456,18 @@ const cases: Readonly<
     await page.getByText(/Sessions with a held/).filter({ visible: true }).first().waitFor();
     assert(requests.includes("/v1/settings/evals"));
   },
-  async observeSessions(context, url, _phone) {
+  async observeSessions(context, url, phone) {
     const page = await openWorkSession(context, url, ["observe"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "logs" } }));
     });
     await page.getByText(/Last session update/).filter({ visible: true }).first().waitFor();
     assert(requests.includes("/v1/settings/observability"));
+    // The logs of the page are kept. Only their size, age and limits are unknown.
+    await page.getByRole("tab", { name: /Storage & Health/ }).click();
+    await page.getByText("Size, age and limits are not reported.").waitFor();
+    assert.equal(await page.getByText("Available", { exact: true }).count(), 1);
+    await pictures(page, phone, "observe-storage");
   },
   async maintain(context, url, phone) {
     const page = await openWorkSession(context, url, ["maintain"]);
@@ -4107,6 +4114,8 @@ const cases: Readonly<
   },
   async slowTakeBack(context,url,phone) {
     const page=await openWorkSession(context,url,["slowReceipt","spaceShort"]);
+    // Without beats the page rightly opens a new watch.
+    beat(10_000);
     await page.evaluate(()=>{
       Object.defineProperty(navigator,"clipboard",{value:{writeText:async (value:string)=>{sessionStorage.setItem("copied",value);}}});
     });
@@ -5010,7 +5019,7 @@ const cases: Readonly<
     running = "n-first";
     const page = context.pages()[0] ?? await context.newPage();
     await page.goto(url + "?session=n-first");
-    await page.getByText(/Wait for this Steer/).filter({visible:true}).first().waitFor({timeout:10000});
+    await page.getByText(/Waiting for the previous Steer/).filter({visible:true}).first().waitFor({timeout:10000});
     assert.doesNotMatch(await page.locator("body").innerText(), /Steer · taken/);
   },
   async holderTitle(context, url, _phone) {
@@ -9125,9 +9134,7 @@ async function early(
   let answers = 0;
   slow = () => (++answers % 3 === 0 ? 4000 : 300);
   dropped = cut;
-  beats = setInterval(() => {
-    for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
-  }, 10_000);
+  beat(10_000);
   commands = [];
   await page.goto(url + "?session=n-second");
   const text = "early text";

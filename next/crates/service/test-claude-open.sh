@@ -8,6 +8,8 @@ trap 'rm -rf -- "$stage"' EXIT
 wasm=$(bash crates/session-core/build-wasm.sh | tail -1)
 bash packs/session/stage.sh "$wasm" "$stage/session"
 export SESSION_FIXTURE="$stage/session"
+# As the main thread of the service. Unoptimized, one long test needs over 2 MiB.
+export RUST_MIN_STACK=8388608
 if [ "${1-}" = --breaks ]; then
   python3 crates/service/test-claude-open-breaks.py "$stage/copy"
   exit

@@ -144,6 +144,20 @@ impl Drop for Upkeep {
     }
 }
 
+/// Lets commits gather. Ends at once for who waits until this thread is done:
+/// at the end, and after an erasure.
+fn pause(bell: &Bell) {
+    let until = Instant::now() + PAUSE;
+    let mut wish = bell.wish();
+    while !wish.stop && wish.gone == wish.asked {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        wish = clock::wait(&bell.ring, wish, left);
+    }
+}
+
 fn run(db: &Connection, line: &Line, readers: &Readers, strain: &Record, bell: &Bell) {
     // When to try again what a read stopped.
     let mut again: Option<Duration> = None;
@@ -212,6 +226,6 @@ fn run(db: &Connection, line: &Line, readers: &Readers, strain: &Record, bell: &
                 }
             }
         }
-        clock::block(PAUSE);
+        pause(bell);
     }
 }
