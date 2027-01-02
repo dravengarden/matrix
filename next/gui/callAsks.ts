@@ -32,7 +32,7 @@ export class CallAsks {
     this.#told.clear();
   }
   /** What the page does not know yet of these rows. */
-  news(rows: readonly T_Summary[], now = Date.now()): Json[] {
+  news(rows: readonly T_Summary[], now: number = Date.now()): Json[] {
     return rows.flatMap((row): Json[] => {
       const asks = row.call_asks;
       const text = asks === undefined ? "" : JSON.stringify(asks);

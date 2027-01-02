@@ -29,7 +29,7 @@ test("an answer names what the page showed, and nothing else passes", async () =
   const req = (body: unknown) => new Request("http://x/api/sessions/n-a/calls/approval", { method: "POST", body: JSON.stringify(body) });
   const sent: unknown[] = [];
   const reply = await decideCalls(async (path, init) => {
-    sent.push(path, JSON.parse(String(init?.body)));
+    sent.push(path, await new Response(init?.body).json());
     return new Response(null, { status: 409 });
   }, req({ decision: "once", presented: ["apr-1"], prompt_revision: 4 }));
   expect(reply.status).toBe(409);
