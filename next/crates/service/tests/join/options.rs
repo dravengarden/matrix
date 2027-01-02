@@ -121,7 +121,7 @@ async fn options_and_turn(steer: bool) -> Result<()> {
         json!({"event":"turn_started","turn_id":id,"command_id":id}),
     )
     .await?;
-    let page = timeout(Duration::from_secs(4), async {
+    let page = awaited(async {
         loop {
             let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
             if page["summary"]["last"] == 5 {
@@ -131,7 +131,7 @@ async fn options_and_turn(steer: bool) -> Result<()> {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await??;
+    .await?;
     let more = json!({"tag":"steer","session":"n-a","operation":"follow","prompt":"one","text":"additional"});
     if steer {
         assert_eq!(page["summary"]["steer"]["prompt"], "one", "{page}");

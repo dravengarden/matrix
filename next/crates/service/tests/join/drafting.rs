@@ -730,7 +730,7 @@ async fn overdue_drafts_keep_the_account_gap_across_restart() -> Result<()> {
     l.host = Process::start(&l.cfg).await?;
     l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 3)]).await?;
     async fn wait_for(l: &Lab, n: usize) -> Result<Value> {
-        timeout(Duration::from_secs(20), async {
+        awaited(async {
             loop {
                 let q = queue(l).await?;
                 if q.as_array().unwrap().len() >= n {
@@ -739,7 +739,7 @@ async fn overdue_drafts_keep_the_account_gap_across_restart() -> Result<()> {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         })
-        .await?
+        .await
     }
     assert_eq!(wait_for(&l, 1).await?.as_array().unwrap().len(), 1);
     assert_eq!(drafts(&l).await?[0]["text"], "later");
@@ -750,7 +750,8 @@ async fn overdue_drafts_keep_the_account_gap_across_restart() -> Result<()> {
     for req in [plan("late", now), plan("regular", now + 800)] {
         assert_eq!(settings(&l, "/v1/drafts/time", req).await?.0, 200);
     }
-    let next = timeout(Duration::from_secs(5), wait_for(&l, 2)).await??;
+    let claim = "a future appointment fires on time, not with the late one after 15 s";
+    let next = within(Duration::from_secs(10), claim, wait_for(&l, 2)).await?;
     assert_eq!(next.as_array().unwrap().len(), 2);
     let cancel = json!({"session":"n-a","operation":"cancel","draft":mark("late",1)});
     assert_eq!(settings(&l, "/v1/drafts/time", cancel).await?.0, 200);

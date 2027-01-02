@@ -762,13 +762,12 @@ fn lost_ack_still_blocks_a_second_stop_of_the_same_turn() {
 }
 
 async fn until(mut test: impl FnMut() -> bool) {
-    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+    awaited(async {
         while !test() {
             tokio::task::yield_now().await;
         }
     })
-    .await
-    .expect("dispatch did not progress");
+    .await;
 }
 
 #[tokio::test]

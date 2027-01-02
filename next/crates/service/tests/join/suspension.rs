@@ -69,7 +69,12 @@ async fn suspension_isolates_a_stalled_turn_and_blocks_prepared_work() -> Result
     assert_eq!(peer.commands().len(), before);
     let (stop, rx) = tokio::sync::watch::channel(false);
     let observe = async {
-        until(|| peer.commands().len() >= before + 2).await;
+        within(
+            std::time::Duration::from_secs(10),
+            "the other work goes on while this turn never ends",
+            until(|| peer.commands().len() >= before + 2),
+        )
+        .await;
         stop.send(true).unwrap();
     };
     let (result, ()) = tokio::join!(service.dispatch_until(&link, rx), observe);

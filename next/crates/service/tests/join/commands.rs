@@ -10,7 +10,7 @@ fn list(names: &[&str]) -> Value {
 }
 /// The position of the newest list once it is another one than before.
 async fn after(host: &Process, before: &Value) -> Result<Value> {
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         loop {
             let page = history(host, "n-a").await?;
             let now = &page["summary"]["commands"];
@@ -20,7 +20,7 @@ async fn after(host: &Process, before: &Value) -> Result<Value> {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
-    .await?
+    .await
 }
 
 #[tokio::test]
@@ -34,13 +34,13 @@ async fn the_newest_command_list_is_named_and_sent_as_a_prompt() -> Result<()> {
         json!({"event":"turn_ended","turn_id":l.start["turn"],"stop_reason":"EndTurn"}),
     )
     .await?;
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while history(&l.host, "n-a").await?["summary"]["last"] != 5 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     assert!(
         history(&l.host, "n-a").await?["summary"]["commands"].is_null(),
         "not offered"

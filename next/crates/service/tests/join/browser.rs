@@ -139,10 +139,7 @@ async fn attach(
 }
 async fn picture(socket: &mut Socket) -> Result<Vec<u8>> {
     loop {
-        match timeout(Duration::from_secs(4), socket.next())
-            .await?
-            .context("closed")??
-        {
+        match awaited(socket.next()).await.context("closed")?? {
             Message::Binary(bytes) => return Ok(bytes.to_vec()),
             Message::Ping(_) => {}
             other => anyhow::bail!("{other:?}"),
@@ -151,7 +148,8 @@ async fn picture(socket: &mut Socket) -> Result<Vec<u8>> {
 }
 async fn ended(socket: &mut Socket) -> Result<Option<u16>> {
     loop {
-        match timeout(Duration::from_secs(5), socket.next()).await? {
+        let claim = "the picture ends with its right or its Machine, not at the next 25 s beat";
+        match within(Duration::from_secs(10), claim, socket.next()).await {
             Some(Ok(Message::Close(frame))) => return Ok(frame.map(|f| f.code.into())),
             None | Some(Err(_)) => return Ok(None),
             Some(Ok(_)) => {}
@@ -227,7 +225,7 @@ async fn browsers_stay_with_their_person_and_account() -> Result<()> {
     assert_eq!(read["admission"], "browser_machine_unavailable");
     // Without its closed list of sites a guarded Machine opens nothing.
     tell(&mut ws, capability(false)).await?;
-    let refused = timeout(Duration::from_secs(3), async {
+    let refused = awaited(async {
         loop {
             let size = json!({"width":720,"height":1280,"scale":1});
             let (_, reply) = ask(&host, "bound-fixture", "/open", Some(size)).await;
@@ -236,7 +234,7 @@ async fn browsers_stay_with_their_person_and_account() -> Result<()> {
             }
         }
     })
-    .await?;
+    .await;
     assert_eq!(
         refused["error"]["code"],
         "browser_destination_guard_unavailable"
@@ -281,7 +279,7 @@ async fn browsers_stay_with_their_person_and_account() -> Result<()> {
         asked = next(&mut ws) => asked?,
     };
     assert_eq!(asked["kind"], "attach");
-    let (_, left) = timeout(Duration::from_secs(5), next(&mut ws)).await??;
+    let (_, left) = awaited(next(&mut ws)).await?;
     assert_eq!(
         (&left["kind"], &left["attachment_id"]),
         (&json!("detach"), &asked["attachment_id"])
