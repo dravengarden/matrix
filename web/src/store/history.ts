@@ -42,7 +42,7 @@ export async function fillSnapshotJoinGap(
   const thisFill = (snapshotGapFills.get(sessionId) ?? 0) + 1;
   snapshotGapFills.set(sessionId, thisFill);
   await joinGap(sessionId, beforeSeq, untilSeq, epoch, thisFill);
-  closedGaps.set(sessionId, thisFill);
+  closedGaps.set(sessionId, Math.max(thisFill, closedGaps.get(sessionId) ?? 0));
 }
 
 async function joinGap(
