@@ -1,4 +1,4 @@
-import { test } from "../next/gui/fixture/time.ts";
+import { test } from "./src/time.fixture.ts";
 import { assertEquals } from "../tools/test-assert.ts";
 import { laterPart } from "./later";
 

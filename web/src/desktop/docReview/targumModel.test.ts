@@ -1,4 +1,4 @@
-import { test } from "../../../../next/gui/fixture/time.ts";
+import { test } from "../../time.fixture.ts";
 import assert from "node:assert/strict";
 import type { UnitState } from "../../vendor/targum/api";
 import type { Row } from "../../vendor/targum/client";

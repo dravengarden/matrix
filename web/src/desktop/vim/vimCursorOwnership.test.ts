@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { spyOn } from "bun:test";
-import { sleep, test } from "../../../../next/gui/fixture/time.ts";
+import { sleep, test } from "../../time.fixture.ts";
 import { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { Vim } from "@replit/codemirror-vim";

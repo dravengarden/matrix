@@ -1,5 +1,5 @@
 import { expect, mock } from "bun:test";
-import { sleep, test } from "../next/gui/fixture/time.ts";
+import { sleep, test } from "./src/time.fixture.ts";
 
 type Args = Record<string, unknown>;
 const rows: { id: string; args: Args }[] = [];

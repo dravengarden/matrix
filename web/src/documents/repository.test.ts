@@ -1,4 +1,4 @@
-import { test } from "../../../next/gui/fixture/time.ts";
+import { test } from "../time.fixture.ts";
 import { assertEquals, assertRejects } from "../../../tools/test-assert.ts";
 import type { ClientSnapshot, LocalPersistence } from "@cowboy/state-sync";
 import { configureInactivePayloadBudget, MIB } from "../clientResources/payloadBudget";

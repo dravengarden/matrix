@@ -24,7 +24,7 @@ const RUNS = ["justfile", "package.json", "web/package.json", "web/justfile", "n
   "tests/next-release/**", ".github/**", "tools/*"];
 /** A test that takes `test` from here runs on the fake clock, and so do its timers.
  *  The trace of the page's connection (storeConnection.fixture.ts) has a clock of its own. */
-const SIMULATED = /import \{[^}]*\btest\b[^}]*\} from\s"[^"]*fixture\/time\.ts"|^installVirtualClock\(\);$/m;
+const SIMULATED = /import \{[^}]*\btest\b[^}]*\} from\s"[^"]*(?:fixture\/time|time\.fixture)\.ts"|^installVirtualClock\(\);$/m;
 
 export function waits(source: string): number {
   const code = source.replace(/^\s*\/\/.*$/gm, "");
@@ -43,7 +43,7 @@ if (import.meta.main) {
   // One pattern for each root: Bun's Glob finds nothing for a slash inside braces.
   const files = ["web", "next/gui", "next/packs", "next/install", "tests"]
     .flatMap(root => [...new Bun.Glob(`${root}/**/*.{ts,tsx,mts}`).scanSync(".")])
-    .filter(file => !file.includes("node_modules/") && !file.includes("/dist/") && !["next/gui/fixture/time.ts", "tests/session-choice/clock.mts"].includes(file) &&
+    .filter(file => !file.includes("node_modules/") && !file.includes("/dist/") && !["next/gui/fixture/time.ts", "web/src/time.fixture.ts", "tests/session-choice/clock.mts"].includes(file) &&
       (/\.test\.tsx?$|\.isolated\.ts$|^tests\//.test(file) || file.startsWith("next/gui/fixture/"))).sort();
   if (files.length === 0) throw new Error("No tests found. Run this from the composed root.");
   for (const file of MEASURING) if (!existsSync(file)) wrong.push(`${file}: named as a measuring tool, but not there.`);
@@ -57,7 +57,7 @@ if (import.meta.main) {
     const count = waits(readFileSync(file, "utf8")) - (REAL_SERVICE[file] ?? 0);
     if (count > 0) now[file] = count;
     if (count > (listed.get(file) ?? 0)) wrong.push(`${file}: ${String(count)} real waits, ${String(listed.get(file) ?? 0)} allowed. ` +
-      "Take `test` and `sleep` from next/gui/fixture/time.ts.");
+      "Take `test` and `sleep` from next/gui/fixture/time.ts, in web from its copy web/src/time.fixture.ts.");
   }
   const lower = [...listed].filter(([file, count]) => (now[file] ?? 0) < count);
   if (wrong.length === 0 && process.argv.includes("--update")) writeFileSync(LIST, JSON.stringify(now, null, 2) + "\n");

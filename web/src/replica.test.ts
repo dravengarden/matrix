@@ -1,4 +1,4 @@
-import { test } from "../../next/gui/fixture/time.ts";
+import { test } from "./time.fixture.ts";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import type { ProductCache, ProductCacheScope } from "./productSyncDatabase.ts";
 import type { Envelope, MachineSummary, SessionMeta } from "./protocol.ts";

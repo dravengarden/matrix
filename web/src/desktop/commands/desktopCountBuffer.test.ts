@@ -1,4 +1,4 @@
-import { sleep, test } from "../../../../next/gui/fixture/time.ts";
+import { sleep, test } from "../../time.fixture.ts";
 import assert from "node:assert/strict";
 import { createDesktopCountBuffer } from "./desktopCountBuffer";
 import { listPageTarget } from "./listNavigation";

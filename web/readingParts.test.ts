@@ -1,4 +1,4 @@
-import { test } from "../next/gui/fixture/time.ts";
+import { test } from "./src/time.fixture.ts";
 import { assert, assertEquals, assertThrows } from "../tools/test-assert.ts";
 import { looseStylesheets, readingAssetPaths, repeatedReads } from "./bootAssets";
 import { lazyParts, ownPart, type Preload } from "./lazyParts";

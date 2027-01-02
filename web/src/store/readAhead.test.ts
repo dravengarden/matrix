@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { test } from "../../../next/gui/fixture/time.ts";
+import { test } from "../time.fixture.ts";
 import "../store";
 import type { SessionMeta } from "../protocol";
 import { type BoundSocketContext, handleBoundSocketReady } from "./connection";

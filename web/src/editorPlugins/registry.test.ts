@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { test } from "../../../next/gui/fixture/time.ts";
+import { test } from "../time.fixture.ts";
 import { assert, assertEquals, assertRejects } from "../../../tools/test-assert.ts";
 import type { EditorPort } from "../editorExtensions/contract.ts";
 import {

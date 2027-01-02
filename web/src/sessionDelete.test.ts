@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { test } from "../../next/gui/fixture/time.ts";
+import { test } from "./time.fixture.ts";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import { movedToTrash } from "./trashFeedback.ts";
 import { isPinnedTrashRefusal } from "./trashModel";

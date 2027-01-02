@@ -1,4 +1,4 @@
-import { sleep, test } from "../../next/gui/fixture/time.ts";
+import { sleep, test } from "./time.fixture.ts";
 import { assertEquals } from "../../tools/test-assert.ts";
 import { type PeerWatch, readPeerWatches } from "./api/peerWatchesApi";
 import { peerWatchReads } from "./peerWatchReads";

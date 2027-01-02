@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { test } from "../../../../next/gui/fixture/time.ts";
+import { test } from "../../time.fixture.ts";
 import { surfaceKey } from "./DesktopTilingWorkStage";
 import { createInactiveHistoryTrimmer } from "../../app/useAppWorkspaceState";
 

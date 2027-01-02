@@ -39,5 +39,5 @@
     "noEmit": true
   },
   "include": ["src", "composerDraft.ts", "draftArrival.ts", "WaitingDecision.tsx", "ReviewModel.tsx", "steerQueue.ts", "steerDraft.ts", "promptRecovery.ts", "checkedPrompt.ts", "sidebarArrivals.ts"],
-  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/**/*.isolated.ts"]
+  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/**/*.isolated.ts", "src/time.fixture.ts"]
 }

@@ -1,4 +1,4 @@
-import { test } from "../../../next/gui/fixture/time.ts";
+import { test } from "../time.fixture.ts";
 import { assertEquals, assertRejects } from "../../../tools/test-assert.ts";
 import { ResponseError } from "../api/responseFailure.ts";
 import { currentCardeaReview, subscribeCardeaReview } from "./cardeaReview.ts";

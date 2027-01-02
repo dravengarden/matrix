@@ -621,7 +621,6 @@
         fileset = pkgs.lib.fileset.unions [
           web-build-fileset
           ./tools/test-assert.ts
-          ./next/gui/fixture/time.ts
           ./tools/color-usage-audit.ts
           ./tools/frontend-performance-delivery.ts
           ./contracts
