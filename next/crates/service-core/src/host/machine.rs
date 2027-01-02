@@ -165,6 +165,7 @@ pub struct Machines {
     draining: std::sync::atomic::AtomicBool,
     shared: Vec<Arc<Shared>>,
     reclaims: Mutex<reclaim::Reclaims>,
+    pub(super) extensions: std::sync::OnceLock<std::sync::Weak<super::extension::Manager>>,
 }
 impl Machines {
     pub(super) fn new(
@@ -225,6 +226,7 @@ impl Machines {
             draining: false.into(),
             shared,
             reclaims: Default::default(),
+            extensions: Default::default(),
         }))
     }
 
