@@ -43,7 +43,8 @@ let
         preBuild = old.preBuild + "\nchmod u+w ../components/config\n" + lib.concatMapStrings (path:
           let file = lib.escapeShellArg ("../" + lib.path.removePrefix ../. path); in ''
           mkdir -p "$(dirname ${file})"
-          echo 'pub fn main() {}' > ${file}
+          # Not public: a crate of macros may export nothing else.
+          echo '#![allow(dead_code)] fn main() {}' > ${file}
         '') targets;
         installPhase = ''
           # No path package, including one outside the workspace, may survive.
@@ -93,6 +94,8 @@ build {
   # setup hook requests system libraries after the initial environment.
   preBuild = "unset LIBSQLITE3_SYS_USE_PKG_CONFIG ZSTD_SYS_USE_PKG_CONFIG";
   preCheck = ''export SSL_CERT_FILE="${caFile}"'';
+  # The same as every build in this workspace: the source above has no `.cargo`.
+  env = { inherit ((fromTOML (builtins.readFile ./.cargo/config.toml)).env) LIBSQLITE3_FLAGS; };
   # One dependency is a pinned private repository, fetched as the caller.
   cargoLock = { lockFile = ./Cargo.lock; allowBuiltinFetchGit = true; };
   postInstall = ''

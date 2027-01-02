@@ -230,12 +230,11 @@ host = ["waits::folders", "waits::purge", "waits::trash"]
 # that were open on 2 January 2027 are allowed on top, one row for each. A
 # landing removes its row, and adds what it used to the number.
 [size]
-service-core = 108223
+service-core = 110641
 
 [size.open]
 mcp-depth-2 = 3708
 mcp-repairs = 2899
-install-request = 2485
 google-head = 1632
 maintenance = 1356
 recovery-2 = 853
@@ -254,8 +253,8 @@ erase-pieces = 1366
 # the real clock, and the places that read or wait past the one clock. The
 # numbers only become smaller, and end at zero.
 [time]
-tests = 56
-places = 185
+tests = 29
+places = 182
 
 # They take 12 s and longer, because the page in them waits on its real clock.
 # Until it has a simulated one, only a release runs them, or somebody by name.

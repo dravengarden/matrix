@@ -316,12 +316,23 @@ mod tests {
         version: &str,
         dependencies: Vec<WorkspaceExtensionDependency>,
     ) -> DesiredPlugin {
+        release_by(publisher, "cowboy-first-party", id, version, dependencies)
+    }
+
+    fn release_by(
+        publisher: &crate::machine_auth::MachineIdentity,
+        name: &str,
+        id: &str,
+        version: &str,
+        dependencies: Vec<WorkspaceExtensionDependency>,
+    ) -> DesiredPlugin {
         let mut manifest: cowboy_plugin_sdk::PluginManifest =
             serde_json::from_str(include_str!("../../../../plugins/github/plugin.json")).unwrap();
         let mut contract: WorkspaceExtensionContract =
             serde_json::from_str(include_str!("../../../../plugins/github/contract.json")).unwrap();
         manifest.id = id.into();
         manifest.version = version.into();
+        manifest.publisher = name.into();
         contract.id = id.into();
         contract.version = version.into();
         contract.dependencies = dependencies;
@@ -335,6 +346,7 @@ mod tests {
         let mut desired = super::super::tests::telemetry_release(publisher, "1.0.0");
         desired.release.release_schema = package.minimum_release_schema();
         desired.release.plugin_id = id.into();
+        desired.release.publisher = name.into();
         desired.release.plugin_version = version.into();
         desired.release.plugin_kind = PluginKind::WorkspaceExtension;
         desired.release.component_release = manifest.component_release;
@@ -349,6 +361,37 @@ mod tests {
             .unwrap();
         desired.package_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
         desired
+    }
+
+    #[tokio::test]
+    async fn a_publisher_name_writes_no_other_file_and_never_takes_the_place_of_ours() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let key = |name: &str| {
+            crate::machine_auth::MachineIdentity::load_or_create(&root.join(name)).unwrap()
+        };
+        let (ours, other) = (key("ours"), key("other"));
+        let store =
+            MachinePluginStore::new(&root.join("machine"), Platform::Linux, "x86_64".into())
+                .unwrap();
+        let outside = root.join("outside/file");
+        for name in [
+            outside.to_str().unwrap(),
+            "../../../outside/file",
+            "./cowboy-first-party",
+            "Cowboy First-Party",
+        ] {
+            let desired = release_by(&other, name, "tools", "0.1.0", vec![]);
+            assert!(store.install(&desired).await.is_err(), "{name}");
+        }
+        assert!(!root.join("outside").exists());
+        store
+            .install(&release(&ours, "tools", "0.1.0", vec![]))
+            .await
+            .unwrap();
+        let pins = std::fs::read_dir(store.root.join("trust")).unwrap();
+        let pins: Vec<_> = pins.map(|file| file.unwrap().file_name()).collect();
+        assert_eq!(pins, ["cowboy-first-party.pub"]);
     }
 
     #[tokio::test]

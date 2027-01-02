@@ -328,12 +328,14 @@ impl Session {
             .filter(|item| matches!(item.stage, Stage::Pending))
             .count() as u64;
         Summary {
+            shown: None,
             review_model: None,
             order: None,
             trash_root: None,
             trash_kept: None,
             trash_kept_reason: None,
             trash_version: None,
+            call_asks: None,
             trash_waited_ms: None,
             trash_content: None,
             automation: None,
@@ -370,6 +372,7 @@ impl Session {
             changes: None,
             pulls: None,
             extensions: None,
+            installs: None,
             repository: None,
             worktree: None,
             calls: None,

@@ -21,7 +21,7 @@ import { awaitsDraftSource, commitQueue, durableQueue, needsDraftSource, saveRec
 import { checkUnconfirmedDelivery, clearOptTimers, discardQueued, patchMessage, qAdd } from "./store/queueRecovery";
 import { removeDraft, transmitCurrentTurn } from "./store/queueActions";
 import { applyBootstrapMessage } from "./store/inbound";
-import { abandonProductSocket, connect, recoverSocket, reportAuthActivity, resumeProductSocketAfterAuthCookieChange, send, sendWithAck } from "./store/connection";
+import { abandonProductSocket, allowEarlyReconnect, connect, recoverSocket, reportAuthActivity, resumeProductSocketAfterAuthCookieChange, send, sendWithAck } from "./store/connection";
 import { cancelTurn, reportRetainedClosures } from "./store/sessionActions";
 
 Object.assign(rt.ops, {
@@ -104,7 +104,7 @@ if (typeof document !== "undefined") {
     ) {
       rt.lastForegroundRecoveryAt = now;
       recoverSocket(appleTouchWebView ? "apple_foreground" : "foreground_stale");
-    }
+    } else allowEarlyReconnect();
   };
   document.addEventListener("visibilitychange", recoverForeground);
   globalThis.addEventListener("pageshow", recoverForeground);

@@ -107,6 +107,7 @@ pub(crate) fn take(out: &ship::Sender, now: u64, way: Option<&str>, body: &[u8])
                 put(&mut all, "http.response.status_code", e.status);
                 put(&mut all, "outcome", Some(&e.outcome));
                 put(&mut all, "reason", e.reason.as_ref());
+                put(&mut all, "way", e.way.as_ref());
                 put(&mut all, "purpose", e.purpose.as_ref());
                 let good = e.outcome.as_str() == "ok";
                 Row {

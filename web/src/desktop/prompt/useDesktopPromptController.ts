@@ -51,19 +51,19 @@ function usePromptFocusRequest(
 // fields the desktop editor consumes. Usage ticks belong to the dock.
 export function useDesktopPromptSelection(sessionId: string) {
   const {
-    sessionState, draftList, supportsCurrentTurn, timelineState, callApproval,
+    sessionState, draftList, supportsCurrentTurn, timelineState, callApproval, installRequest,
     approvalDocked, dismissPlan, showPlan, handedOff, predictedPrompt, serverConnected,
   } = useComposerStoreSlices(sessionId);
   const { provider, providerVersion, providerDigest, wrapUpSteering, paused } = sessionState;
   return useMemo(() => ({
     sessionState: { provider, providerVersion, providerDigest, wrapUpSteering, paused },
-    draftList, supportsCurrentTurn, timelineState, callApproval, approvalDocked, dismissPlan,
+    draftList, supportsCurrentTurn, timelineState, callApproval, installRequest, approvalDocked, dismissPlan,
     showPlan, handedOff, predictedPrompt, serverConnected,
     plan: timelineState.plan,
     pendingPermission: timelineState.pendingPermission,
   }), [
     provider, providerVersion, providerDigest, wrapUpSteering, paused, draftList,
-    supportsCurrentTurn, timelineState, callApproval, approvalDocked, dismissPlan,
+    supportsCurrentTurn, timelineState, callApproval, installRequest, approvalDocked, dismissPlan,
     showPlan, handedOff, predictedPrompt, serverConnected,
   ]);
 }

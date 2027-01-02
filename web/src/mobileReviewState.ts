@@ -10,7 +10,13 @@ export interface MobileReviewState {
   readonly open_revision?: number;
   readonly reveal_revision?: number;
   /** What the latest reveal named, bound to the revision it set. */
-  readonly reveal?: { readonly path: string; readonly line?: number; readonly revision: number };
+  readonly reveal?: {
+    readonly path: string;
+    readonly line?: number;
+    readonly revision: number;
+    /** An agent asked for it, not the person. */
+    readonly agent?: boolean;
+  };
   readonly directory?: string | null;
   readonly remote_review?: import("./review/remoteReviewModel").RemoteReviewBinding | null;
   readonly remote_selected?: boolean;

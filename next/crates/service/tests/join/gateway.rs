@@ -9,7 +9,9 @@ pub(super) async fn control(ws: &mut Socket) -> Result<Value> {
             v["frame"]["type"] != "core_command",
             "unexpected worker command"
         );
-        if v["command"]["command"] == "adapter_request" {
+        if v["command"]["command"] == "adapter_request"
+            || v["command"]["request"]["action"]["kind"] == "prepare_managed_round"
+        {
             continue;
         }
         if v["type"] == "command" {

@@ -28,10 +28,12 @@ pub(crate) fn before(place: &'static Location<'static>) {
 }
 
 /// How many steps SQLite took for all changes since this call. Unlike time, it
-/// is the same on every machine.
+/// is the same on every machine and in every run: a commit takes a few less if
+/// another thread was quick enough to prepare it, so none does from here on.
 #[track_caller]
 pub fn count(db: &Journal) -> anyhow::Result<Arc<AtomicU64>> {
     db.turn(Location::caller(), |db| {
+        db.ahead.end();
         let all = Arc::new(AtomicU64::new(0));
         let seen = all.clone();
         db.db.progress_handler(

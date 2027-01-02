@@ -3,6 +3,7 @@ import { pageRequest } from "./pages.ts";
 import { taskMethod } from "./tasks.ts";
 import { dismissPath, dismissInput } from "./callVisibility.ts";
 import { stopPath } from "./callStop.ts";
+import { approvalInput, approvalPath } from "./callAsks.ts";
 import { childPath } from "./children.ts";
 // Present GUI HTTP families at b509b09c71. Every descendant inherits its
 // family's policy. Only two exact conversation reads, the file names, the
@@ -132,8 +133,13 @@ export async function inspect(req: Request, allowLinks = false, supplied?: strin
       return req.method === "POST" && url.search === "" && req.body === null ? "new" : "refused";
     if (/^\/api\/sessions\/n-[\w.:-]+\/draft-copies\/[\w.:-]+$/.test(path))
       return req.method === "DELETE" && url.search === "" ? "new" : "refused";
+    // The answer names the asking session and goes to this page's own route.
+    if (path === "/api/extension-requests")
+      return ["GET", "POST"].includes(req.method) && url.search === "" ? "old" : "refused";
     if (dismissPath(path))
       return req.method === "POST" && url.search === "" && ((await dismissInput(req)) != null) ? "new" : "refused";
+    if (approvalPath(path))
+      return req.method === "POST" && url.search === "" && ((await approvalInput(req)) != null) ? "new" : "refused";
     if (stopPath(path))
       return req.method === "POST" && url.search === "" && req.body === null ? "new" : "refused";
     if ((pageRequest(path, url.searchParams)) != null) return req.method === "GET" ? "new" : "refused";

@@ -66,6 +66,9 @@ const lostAttempt = "a".repeat(64);
 const queuedReason="End is queued. Your background work is still running. Let it finish or stop it yourself. If the worker stays stuck, ask the operator to check it. Do not resend the prompt.";
 let recovering: "lost" | "ended" | undefined;
 let installedExtension = false;
+/** What the person answered to the extension that an agent asks for. */
+let installAnswers: Json[] = [];
+const installAsked = (): boolean => offers.has("installAsk") && !(installAnswers.length > 1);
 /** Fields of a still newer service, which this page does not know. */
 const later = (): Json => (offers.has("later") ? { later: { tag: "new" } } : {});
 const modes = [
@@ -295,6 +298,7 @@ function summary(id: string): Json {
     ...(trashed.has(id) ? { trash_root: trashRoots.get(moves.get(id) ?? -1) } : {}),
     ...(trashed.has(id) && offers.has("empty_trash") ? { trash_waited_ms: Date.now() - (trashed.get(id) ?? 0) } : {}),
     ...(kept.get(id)?.includes("review") ? { trash_kept: true, trash_kept_reason: kept.get(id) } : {}),
+    ...(id === "n-second" && installAsked() ? { installs: 1 } : {}),
     ...(offers.has("hiddenForm") && id === "n-second" ? { last: 2, approvals: 1 } : { approvals: 0 }),
     questions: 0,
     ...((id === "n-second" && offers.has("manualPause")) || offers.has("paused:" + id) ? { paused: true } : {}),
@@ -816,6 +820,21 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (path === "/v1/me" && offers.has("stallNext"))
     await until("release identity", () => !offers.has("stallNext"), 12000);
   if (path === "/v1/me") return json({ person: offers.has("otherIdentity") ? "second" : "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (offers.has("installAsk") && path === "/v1/extension-requests") {
+    const digest = "sha256:" + "1".repeat(64);
+    if (reply.req.method === "GET") return json({ cards: installAsked() ? [{
+      session: "n-second", operation: "ask-1", binding: "sha256:" + "2".repeat(64), machine: "fixture", title: "Second",
+      reason: "I need it to read the open tickets of this project.", source: "url", address: "https://example.com/tickets.json",
+      fetched: "https://xn--gthub-n2e.com/tickets.json", replaces: "0.9.0", replaces_publisher: "fixture",
+      kind: "workspace_extension", plugin: "tickets", version: "1.0.0", publisher: "somebody", key: "SHA256:" + "k".repeat(43),
+      known: false, digest, sessions: 0, asked_ms: Date.now() - 1000, until_ms: Date.now() + 3_600_000,
+    }] : [] });
+    installAnswers.push(JSON.parse(body));
+    // The first press comes with an old sign-in.
+    if (installAnswers.length === 1) return json({ reason: "Sign in again to install." }, 428);
+    reply.writeHead(204).end();
+    return;
+  }
   if (offers.has("manageExtensions") && path.startsWith("/v1/extension-management")) {
     const digest = "sha256:" + "1".repeat(64);
     const identity = { plugin_id: "tools", plugin_kind: "workspace_extension", plugin_version: "1.0.0" };
@@ -2459,6 +2478,8 @@ async function reloadCreate(context: BrowserContext, url: string, phone: boolean
   // The original page stays on the previous session if the Create
   // response never arrives. Explicitly open the saved row before typing.
   await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+  // A row that arrives while the drawer is open waits until it is closed.
+  await page.getByText(title).first().waitFor({ state: "attached" });
   if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
   await rowOf(page, id).filter({ hasText: title }).click();
   await destination(page, phone, id, title);
@@ -3384,6 +3405,43 @@ const cases: Readonly<
     await page.getByText("Extension uninstalled.",{exact:true}).first().waitFor();
     assert.equal(requests.filter(p => p.endsWith("/tools/install")).length,1);
     assert.equal(requests.filter(p => p.endsWith("/tools/uninstall")).length,1);
+  },
+  /** An agent asks, a person signs in again and comes back to the same question. */
+  async extensionRequest(context, url, phone) {
+    const page = await openWorkSession(context, url, ["installAsk"]);
+    const card = () => page.locator('[data-approval-target="install:ask-1"]').filter({ visible: true }).first();
+    const press = async (name: string) => {
+      await card().waitFor();
+      // A press that lands as the card appears does not count. Wait until the card hears one.
+      await card().evaluate(el => new Promise<void>(open => {
+        let heard = false;
+        el.addEventListener("pointerdown", () => { heard = true; });
+        const ask = (): void => {
+          el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+          if (heard) open();
+          else requestAnimationFrame(ask);
+        };
+        ask();
+      }));
+      await card().getByRole("button", { name: new RegExp("^" + name) }).click();
+    };
+    await card().getByText("Install tickets 1.0.0 on ").first().waitFor();
+    await card().getByText(/unknown publisher/).waitFor();
+    for (const text of ["The publisher changes from fixture to somebody.", "https://xn--gthub-n2e.com/tickets.json", "sha256:" + "1".repeat(64)])
+      await card().getByText(text).waitFor();
+    await card().getByText("Reason given by the agent, not checked:").waitFor();
+    assert.equal(await card().getByRole("button", { name: /always/i }).count(), 0);
+    await pictures(page, phone, "extension-request");
+    await press("Install");
+    await card().getByText("Continue to Cardea", { exact: true }).click();
+    await page.getByRole("link", { name: "Continue" }).click();
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    assert.equal(installAnswers.length, 1);
+    await press("Install");
+    await until("the second answer", () => installAnswers.length === 2);
+    await card().waitFor({ state: "detached" });
+    assert.deepEqual(installAnswers[0], installAnswers[1]);
+    assert.deepEqual(installAnswers[1], { session: "n-second", operation: "ask-1", binding: "sha256:" + "2".repeat(64), install: true });
   },
   /** An old sign-in leads to a new one and back to the same place. Nothing is sent again. */
   async freshSignIn(context, url, phone) {
@@ -5540,12 +5598,16 @@ const cases: Readonly<
     if (results !== undefined)
       await page.screenshot({ path: join(results, `cut-${phone ? "phone" : "desktop"}.png`) });
     hanging = false;
+    const cut = [...lines];
     sessions.set("n-meanwhile", []);
     const asked = requests.length;
     const start = Date.now();
     await comesBack(page);
     await until("a new line", () => pages.size > 0 && requests.slice(asked).includes("/v1/watch"));
     const took = Date.now() - start;
+    // The dead connections end now. WebKit on Linux has six for a host, and
+    // otherwise keeps the next command back until one of them is free.
+    for (const line of cut) line.destroy();
     await stays();
     assert(took < 4000, `connected after ${String(took)} ms`);
     await listed(page, "n-meanwhile");
@@ -9558,6 +9620,7 @@ function start(offered: readonly string[]): void {
   gap = undefined;
   offers = new Set(offered);
   installedExtension = false;
+  installAnswers = [];
   Object.assign(signIn, { provider: offers.has("google") ? "antigravity" : offers.has("apiKey") ? "matrix-pi-deepseek" : "codex", id: "", state: "", code: "", until: 0, slow: 0, polls: 0, verdict: "" });
   chosenModes.clear();
   distant.clear();

@@ -22,6 +22,7 @@ import { ProviderQuotaStatus } from "../ProviderQuotaStatus";
 import { SessionSupervisorNotice } from "../supervisor/SessionSupervisorNotice";
 import { PermissionOverlay } from "../PermissionOverlay";
 import { CallApprovalOverlay } from "../CallApprovalOverlay";
+import { InstallRequestOverlay } from "../InstallRequestOverlay";
 import { DesktopApprovalCommands, DesktopApprovalKeycap } from "./DesktopApprovalCommands";
 
 export interface DesktopComposerProps extends ComposerWorkspaceProps {
@@ -152,8 +153,14 @@ function PromptLeadingSlots({
   status: DesktopComposerProps["status"];
   ctrl: ReturnType<typeof useDesktopPromptController>;
 }) {
-  const { sessionState, pendingPermission, callApproval, approvalDocked, timelineState } =
-    ctrl.selection;
+  const {
+    sessionState,
+    pendingPermission,
+    callApproval,
+    installRequest,
+    approvalDocked,
+    timelineState,
+  } = ctrl.selection;
   return (
     <>
       <ProviderQuotaStatus
@@ -179,6 +186,9 @@ function PromptLeadingSlots({
           sessionId={sessionId}
           desktop={APPROVAL_SLOTS}
         />
+      )}
+      {!approvalDocked && !pendingPermission && !callApproval && installRequest && (
+        <InstallRequestOverlay card={installRequest} desktop={APPROVAL_SLOTS} />
       )}
       <DelegatedInputsStrip sessionId={sessionId} desktop />
       <SessionContextCue sessionId={sessionId} desktop />

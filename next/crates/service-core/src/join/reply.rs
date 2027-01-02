@@ -156,7 +156,25 @@ impl Joined {
         offset: u64,
         chars: u64,
     ) -> Result<Option<Answer>> {
-        ensure!(offset <= 9_007_199_254_740_991 - PAGE, "invalid offset");
+        self.part_of_answer(session, id, offset, chars.clamp(1, PAGE))
+    }
+    /// All of it, or a `next` other than 0 when it is longer than `chars`.
+    pub(super) fn whole_answer(
+        &self,
+        session: &str,
+        id: &str,
+        chars: u64,
+    ) -> Result<Option<Answer>> {
+        self.part_of_answer(session, id, 0, chars)
+    }
+    fn part_of_answer(
+        &self,
+        session: &str,
+        id: &str,
+        offset: u64,
+        chars: u64,
+    ) -> Result<Option<Answer>> {
+        ensure!(offset <= 9_007_199_254_740_991 - chars, "invalid offset");
         self.db.read_with(|tx| {
             use rusqlite::OptionalExtension;
             let range: Option<(String, u64, u64)> = tx
@@ -172,7 +190,7 @@ impl Joined {
                 return Ok(None);
             };
             let stream = transcript::Stream::new(session, &worker)?;
-            let mut last = Last::new(offset, chars.clamp(1, PAGE));
+            let mut last = Last::new(offset, chars);
             while after + 1 < end {
                 let page = stream.page(tx, after, 128)?;
                 ensure!(!page.events.is_empty(), "missing transcript");

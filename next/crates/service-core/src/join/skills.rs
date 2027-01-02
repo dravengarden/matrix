@@ -43,9 +43,8 @@ pub(crate) fn here() -> String {
         "skill_md is the text of the first Matrix, unchanged. Different in this one: \
 (1) Providers are codex, antigravity and claude-code. Claude is called only where the person chose it as a target, with opus-default, or opus-high in a review tier that names it. Fable and opus-max cannot be called. \
 (2) routing_source is always skills. \
-(3) For a review, give only the keys that help(\"review\") declares; root, base, task and files are refused where it does not name them. \
-(4) These operations are not here, and help of each says why: {}. \
-(5) `cowboy operator`, docs/upgrades/README.md and `just check-compact` belong to the first Matrix: never use them to change or release this one. Its releases are described in next/overlay/README.md and next/release/README.md of the matrix repository.",
+(3) These operations are not here, and help of each says why: {}. \
+(4) `cowboy operator`, docs/upgrades/README.md and `just check-compact` belong to the first Matrix: never use them to change or release this one. Its releases are described in next/overlay/README.md and next/release/README.md of the matrix repository.",
         GONE.join(", ")
     )
 }

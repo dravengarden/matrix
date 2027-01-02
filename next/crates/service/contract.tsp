@@ -118,7 +118,9 @@ alias MuteTag = "mute";
 model Mute { tag: MuteTag; operation: Id; session: Id; muted: CallFlag; }
 alias ForkTag = "fork";
 model Fork { tag: ForkTag; operation: Id; session: Id; source: Id; message?: Detail; target?: ForkTarget; }
-model ForkTarget { agent?: AgentRef; before?: Count; provider?: Id; account?: Id; project?: Id; linked?: CallFlag; inherit?: CallFlag; `model`?: Detail; effort?: Detail; }
+model ForkTarget { agent?: AgentRef; before?: Count; provider?: Id; account?: Id; project?: Id; linked?: CallFlag; inherit?: CallFlag; `model`?: Detail; effort?: Detail; tree?: CopiedTree; }
+// The worktree with which a copy begins: as it is, or at its last commit.
+enum CopiedTree { whole, committed }
 model Forked { session: Id; before: Count; }
 union Request { Fork, ClearConversation, SaveDraft, DropDraft, Drafts, SendNow, Clear, Pause, Mute, Hibernate, Info, Trash, Restore, RestoreShown, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
@@ -287,7 +289,8 @@ model DraftGone { id: Id; revision: Count; }
 alias DraftsGone = List<DraftGone, 500>;
 model Retention { revision: Count; days: Count; }
 model TrashState { done?: CallFlag; gone: GoneItems; drafts?: DraftsGone; kept: KeptItems; retention?: Retention; }
-model Notice { session?: Id; library?: CallFlag; beat?: CallFlag; order?: Count; }
+// `age_ms` comes with a beat when the state shown is not the one of now.
+model Notice { session?: Id; library?: CallFlag; beat?: CallFlag; order?: Count; age_ms?: Count; }
 enum Activity { idle, busy, starting, stopping }
 model UsageContext { used: Count; size: Count; observed_at_ms?: Count; }
 alias SessionOptions = Json<8192>;
@@ -299,7 +302,7 @@ model CallStart { risk?: Id; reason?: Detail; preset?: Id; provider: Id; account
 model ReviewStart { session: Id; operation: Id; request: CallStart; }
 model ReviewRead { session: Id; before?: Count; result?: CallResult; }
 enum HandoffAction { read, stage, send, resume }
-model Handoff { session: Id; action: HandoffAction; revision?: Count; operation?: Id; text?: PromptText; target?: ForkTarget; machine?: Id; sources?: LinkedSources; }
+model Handoff { session: Id; action: HandoffAction; revision?: Count; operation?: Id; text?: PromptText; target?: ForkTarget; machine?: Id; sources?: LinkedSources; draft?: DraftMark; }
 model HandoffView { available: LinkedSources; revision: Count; applied: Count; target?: ForkTarget; machine?: Id; sources: LinkedSources; operation?: Id; destination?: Id; resumed: CallFlag; }
 model WorkRead { session: Id; }
 // What the sessions that this one started or asked are doing, and what they
@@ -371,7 +374,16 @@ model SplitPlace { runtime: Id; files: Id; }
 enum Broken { interrupted, failed_start }
 /** A Provider release switch under way. An empty `from` is not known any more. */
 model Updating { source: Detail; target: Detail; automatic: CallFlag; since: Count; }
-model Summary { task?: Id; passive?: Count; broken?: Broken; updating?: Updating; split_place?: SplitPlace; background?: Count; watching?: Watching; review_model?: Id; order?: Count; automation?: Detail; automation_state?: Id; trash_root?: Count; trash_kept?: CallFlag; trash_kept_reason?: Detail; trash_version?: Count; trash_content?: Count; trash_waited_ms?: Count; policy_revision?: Count; memory_notice?: Detail; automatic?: AutoPolicy; agent?: AgentRef; update?: UpdatePlan; login_scope?: Id; handoff_version?: Count; fork_account?: Id; continued_from?: Id; handoff_resumed?: CallFlag; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; wrap?: DeliveryTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; extensions?: CallFlag; pulls?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+/** The file that an agent asked last to show. A higher revision is a new wish. */
+model ShownFile { path: FileName; line?: Count; revision: Count; }
+// Calls that wait until the owner allows their preset once.
+model CallAsk { id: Id; agent: Id; purpose: Id; summary: Detail; preset: Id; }
+alias AskRows = List<CallAsk, 8>;
+alias AskIds = List<Id, 32>;
+model CallAsks { items: AskRows; ids: AskIds; revision: Count; until_ms: Count; }
+enum AskDecision { once, decline }
+model PersonDecision { session: Id; decision: AskDecision; presented: AskIds; }
+model Summary { shown?: ShownFile; call_asks?: CallAsks; task?: Id; passive?: Count; broken?: Broken; updating?: Updating; split_place?: SplitPlace; background?: Count; watching?: Watching; review_model?: Id; order?: Count; automation?: Detail; automation_state?: Id; trash_root?: Count; trash_kept?: CallFlag; trash_kept_reason?: Detail; trash_version?: Count; trash_content?: Count; trash_waited_ms?: Count; policy_revision?: Count; memory_notice?: Detail; automatic?: AutoPolicy; agent?: AgentRef; update?: UpdatePlan; login_scope?: Id; handoff_version?: Count; fork_account?: Id; continued_from?: Id; handoff_resumed?: CallFlag; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; wrap?: DeliveryTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; extensions?: CallFlag; installs?: Count; pulls?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";

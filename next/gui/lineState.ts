@@ -1,4 +1,5 @@
 import { isNotice } from "./notices.ts";
+import { CallAsks } from "./callAsks.ts";
 import type { UploadProgress } from "./uploadProgress.ts";
 import { validMark } from "./holds.ts";
 import { isTruthy, nonEmpty } from "./truth.ts";
@@ -118,9 +119,13 @@ export abstract class LineState {
   // once, never replay an empty workspace on reconnect or refresh.
   protected readonly reviewReady: Set<string> = new Set<string>();
   protected seedReview(row: T_Summary, send: Send): void {
-    if (this.reviewReady.has(row.session)) return;
+    if (this.reviewReady.has(row.session)) {
+      const patch = this.review.asked(row.session, row.shown);
+      if (patch !== undefined) send(patch);
+      return;
+    }
     this.reviewReady.add(row.session);
-    send(this.review.seed(row.session, isTruthy(row.tree) && row.changes !== true));
+    send(this.review.seed(row.session, isTruthy(row.tree) && row.changes !== true, row.shown));
   }
   protected readonly list: SessionList = new SessionList();
   protected generation = 0;
@@ -129,6 +134,7 @@ export abstract class LineState {
   protected machineRows: unknown;
   protected machineOffer: Json | undefined;
   refreshMachines: (() => void) | undefined;
+  protected readonly callAsks: CallAsks = new CallAsks();
   protected readonly titles: Map<string,string> = new Map<string,string>();
   protected readonly locations: Map<string, Json> = new Map<string, Json>();
   protected places: ReadonlyMap<string, string> = new Map();
@@ -429,7 +435,8 @@ export abstract class LineState {
     }
     if (this.send != null) this.seedReview(summary, this.send);
     this.titles.set(summary.session, summary.title);
-    const { approvals, questions, context, start } = summary;
+    const { questions, context, start, installs = 0 } = summary;
+    const approvals = summary.approvals + installs;
     const read = this.sessions.get(summary.session)?.context;
     const usage = read?.usage ?? context;
     const commands = this.#commands.show(summary, this.openedSessions.has(summary.session));
@@ -495,6 +502,7 @@ export abstract class LineState {
     const transient = waits && reasons.size === 0;
     if (waits) reasons.add(network);
     const step = this.#step(summary, reasons);
+    const asks = installs === 0 ? {} : { installs };
     const sleeping = lateSleep(summary, reasons);
     return {
       ...this.actions.show(summary),
@@ -538,10 +546,10 @@ export abstract class LineState {
         listing === undefined ? this.actions.row(summary.parent) : listing.get(summary.parent)),
       ...automationMeta(summary, title),
       ...(needsPerson
-        ? { attention: { approvals, questions, other: 1 } }
+        ? { attention: { approvals, questions, other: 1, ...asks } }
         : approvals + questions === 0
           ? {}
-          : { attention: { approvals, questions } }),
+          : { attention: { approvals, questions, ...asks } }),
       ...(queuedEnd(summary) || summary.issue?.input_id?.startsWith("worker:check:") === true ? { next_delivery_check: true }
         : (reload || gap !== undefined || isTruthy(recovery) || isTruthy(deliveryAttempt(summary))) && !isTruthy(summary.holds?.length) ? { resource_wait_action: "reload" } : {}),
       ...(gap !== undefined ? { next_start: gap } : (step != null && step !== "") ? { next_wait_step: step } : {}),

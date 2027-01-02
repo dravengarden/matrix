@@ -217,7 +217,7 @@ impl Store for Journal {
     }
 
     fn while_owned(&self, account: &str, owner: u64, write: &mut dyn FnMut()) -> bool {
-        if crate::attached::reentered() || self.2 != std::process::id() || self.0.db.is_poisoned() {
+        if crate::attached::reentered() || self.2 != std::process::id() || self.poisoned() {
             return false;
         }
         let Ok(owners) = self.1.active.lock() else {

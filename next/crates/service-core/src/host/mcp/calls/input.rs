@@ -1,6 +1,7 @@
 //! Migrated from agent_api/actions and managed_calls at 444e09200a.
 //! Keep parsing separate from account selection and admission.
-use crate::join::calls::managed::Start;
+use crate::host::mcp::sessions::recorded::{self, Scope};
+use crate::join::calls::{managed::Start, rounds::Context};
 use serde::Deserialize;
 use serde_json::{Value, json};
 #[derive(Deserialize)]
@@ -27,7 +28,7 @@ struct CallInput {
     /// A context ask: `[{session_id, after?, before?}]` whose recorded
     /// history the child reads instead of a worktree.
     #[serde(default)]
-    sessions: Vec<Value>,
+    sessions: Vec<Scope>,
     #[serde(default)]
     preset: Option<String>,
     #[serde(default)]
@@ -150,6 +151,7 @@ fn display_label(text: &str) -> String {
     format!("{}…", line[..end].trim_end())
 }
 
+const CONTEXT_FAULT: &str = "image calls take up to 4 files, and image.edit needs files or child_session_id; a base-bound review needs root; sessions takes up to 8 distinct {session_id, after?, before?} with after < before";
 const TASK_NEEDS_BASE: &str = "task binds reuse to a commit and needs base (full SHA from `git rev-parse <ref>`); omit both for an unbound review such as a design document";
 
 /// The request contract reports these context faults as one; name each.
@@ -281,7 +283,7 @@ fn adopt_review_scope(action: &str, input: &mut CallInput) -> Result<bool, CallR
     }
     if input.child_session_id.is_some() {
         return Err(refuse(
-            "focus, task, base and fresh start a fresh review; a review child cannot be continued: omit child_session_id and put the earlier findings in focus",
+            "focus, task, base and fresh start a fresh review; continue a review child with {purpose:\"review\"|\"design_review\", child_session_id, instruction, risk, notify} instead",
         ));
     }
     input.design = input.purpose.as_deref() == Some("design_review");
@@ -508,7 +510,7 @@ impl RoutingMetadata {
         labels
     }
 }
-pub(in crate::host::mcp) fn output_schema() -> Value {
+pub(crate) fn output_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -541,12 +543,31 @@ pub(in crate::host::mcp) fn input_contract(base: &str) -> String {
         "Review input contract: compare the current immutable snapshot against base commit {base}. First confirm that commit exists in the snapshot repository; if it does not, stop without reviewing and report review_complete=false and verdict=incomplete naming the missing base. Read files from the current snapshot, not the source checkout. All requirements and evidence must come from this request or the captured files; do not consult mutable external paths or branch refs. Return JSON matching the supplied output schema. Report review_complete=false and verdict=incomplete only when the base commit is missing, the snapshot has no change against it and no files were supplied, or you could not read the changed code. Anything else that is absent never makes the review incomplete — earlier review rounds or findings, call ids, documents or tools the request mentions but did not supply, or checks you cannot run: review what is present, set review_complete=true, name each gap in the summary and return every finding. A completed review may still have findings and verdict=needs-attention."
     )
 }
+/// A short, human label: the request's labels when it has any, else the
+/// first line of its instruction.
+fn about(labels: &std::collections::BTreeMap<&str, String>, instruction: &str) -> String {
+    let text = if labels.is_empty() {
+        let mut lines = instruction.lines().map(str::trim);
+        lines
+            .find(|line| !line.is_empty())
+            .unwrap_or_default()
+            .to_owned()
+    } else {
+        let pairs: Vec<_> = labels.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        pairs.join(" ")
+    };
+    let mut short: String = text.chars().take(120).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    short
+}
 pub fn parse(action: &str, args: Value, operation: &str) -> Result<Start, CallRefusal> {
     let mut input = parse_call_input(args)?;
     let review = adopt_review_scope(action, &mut input)? || action == "review.start";
     if review && input.child_session_id.is_some() {
         return Err(refuse(
-            "review.start always starts a fresh review, and a review child cannot be continued: omit child_session_id and put the earlier findings in focus",
+            "review.start always starts a fresh review; routine reviews are 1 round per turn, and to continue a high-risk review child (up to 3 rounds while critical/high findings remain) or an explicit user follow-up, use calls.start({purpose:\"review\"|\"design_review\",child_session_id,instruction,risk}) without preset, or omit child_session_id on review.start with the same task, base and root to reuse captured input",
         ));
     }
     if review
@@ -671,14 +692,14 @@ pub fn parse(action: &str, args: Value, operation: &str) -> Result<Start, CallRe
     {
         return Err(refuse("provider or preset is not a valid id"));
     }
-    // Only a selection fork has a captured worktree. Never silently review
-    // another checkout, authorize a preset or reveal a different session.
-    if input.ask || !input.sessions.is_empty() || input.root.is_some() || !input.files.is_empty() {
-        return Err(CallRefusal {
-            code: "unavailable",
-            message: "Requested call context unavailable".into(),
-        });
+    if !recorded::valid(&input.sessions) {
+        return Err(refuse(CONTEXT_FAULT));
     }
+    let instruction = if input.sessions.is_empty() {
+        instruction
+    } else {
+        recorded::prompt(&input.sessions, &instruction)
+    };
     let risk = match input.risk.as_deref() {
         Some("high" | "critical") => Some("high".into()),
         Some(_) => Some("routine".into()),
@@ -691,12 +712,25 @@ pub fn parse(action: &str, args: Value, operation: &str) -> Result<Start, CallRe
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| purpose.clone());
     let reason = input.reason.as_deref().map(display_label);
+    let about = about(&labels, &instruction);
     Ok(Start {
         image: None,
+        account: None,
+        chosen: None,
+        ask: input.ask,
+        about,
         provider: input.provider,
         purpose,
         instruction,
         child: input.child_session_id,
+        context: Context {
+            files: input.files,
+            root: input.root,
+            task: input.task,
+            base: input.base,
+            fresh: input.fresh,
+            sessions: input.sessions,
+        },
         notify: input.notify,
         title,
         risk,

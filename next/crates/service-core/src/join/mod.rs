@@ -62,6 +62,7 @@ mod content;
 mod end;
 mod events;
 mod explain;
+pub(crate) mod facts;
 mod folder_defaults;
 mod folder_erase;
 mod folder_trash;
@@ -214,6 +215,8 @@ pub struct Joined {
     paid_ready: Arc<aside::Mutex<Option<machine_link::CheckReady>>>,
     absence: Arc<aside::Mutex<Option<machine_link::CheckGone>>>,
     pub(crate) notices: order::Notices,
+    /// Set on a copy: what the ledger does not tell about a session.
+    pub(crate) copied: Option<Arc<facts::Store>>,
     dispatch: Arc<tokio::sync::Notify>,
     chunks: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
@@ -383,6 +386,7 @@ impl Joined {
             paid_ready: Default::default(),
             absence: Default::default(),
             notices: order::Notices::new(),
+            copied: None,
             faults: Default::default(),
             dispatch: Arc::default(),
             chunks: Arc::default(),
@@ -722,7 +726,9 @@ impl Joined {
             let starter = (control.as_ref()).map_or_else(|| caller.clone(), control::Order::by);
             if !starter.signed_in() {
                 let source = fork.as_ref().map(|order| &order.q);
-                self.may_begin(&starter, c, source, call.is_some())?;
+                let answered =
+                    (call.as_ref()).map_or(agent_use::Answered::Nothing, calls::Record::answered);
+                self.may_begin(&starter, c, source, answered)?;
             }
             if !(self.gateway_account && c.provider == "claude-deepseek") {
                 Self::check_name(&c.provider)?;
@@ -1528,6 +1534,7 @@ impl Joined {
     }
 }
 
+#[cfg(test)]
 #[tasks::test]
 async fn a_command_waits_for_every_due_input() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -1590,6 +1597,7 @@ async fn the_dispatcher_never_waits_for_itself() -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 #[tasks::test]
 async fn relay_response_wakes_the_registered_account() -> Result<()> {
     use machine_link::{Execution, Line};

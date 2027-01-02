@@ -4,6 +4,8 @@ import { lazy, Suspense } from "react";
 import { answerKeyboardStackSx } from "../answerKeyboardFocus";
 import { CallApprovalOverlay } from "../CallApprovalOverlay";
 import type { useCallApproval } from "../callApproval";
+import type { InstallRequest } from "../installRequest";
+import { InstallRequestOverlay } from "../InstallRequestOverlay";
 import { DelegatedInputsStrip } from "../delegation/DelegatedInputsStrip";
 import { mobileComposerKeyboardGap, mobileComposerStackGap } from "../mobileComposerPrimitives";
 import { PendingPanel } from "../PendingPanel";
@@ -192,6 +194,7 @@ export interface ComposerLeadingSlotsProps {
   pendingPermission: Parameters<typeof PermissionOverlay>[0]["item"] | null;
   pendingPermissionCount: number;
   callApproval: ReturnType<typeof useCallApproval>;
+  installRequest: InstallRequest | null;
   approvalDocked: boolean;
   showPlan: boolean;
   plan: { key: string; entries: PlanEntry[] } | null;
@@ -221,6 +224,7 @@ function ComposerStatusAndApprovals(props: ComposerLeadingSlotsProps): React.JSX
     pendingPermission,
     pendingPermissionCount,
     callApproval,
+    installRequest,
     approvalDocked,
     showPlan,
     plan,
@@ -258,6 +262,11 @@ function ComposerStatusAndApprovals(props: ComposerLeadingSlotsProps): React.JSX
         <CallApprovalOverlay
           approval={callApproval}
           sessionId={sessionId}
+          {...(desktop ? { desktop: DESKTOP_APPROVAL_SLOTS } : {})}
+        />
+      ) : installRequest && !approvalDocked ? (
+        <InstallRequestOverlay
+          card={installRequest}
           {...(desktop ? { desktop: DESKTOP_APPROVAL_SLOTS } : {})}
         />
       ) : !column ? (

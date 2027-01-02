@@ -29,3 +29,39 @@ test("review tabs are confirmed only for the listed checkout and replay once", (
     state.apply({ ...open, id: "m4", name: "setMode", args: { mode: "other" } }),
   ).toBeUndefined();
 });
+
+test("a file that an agent shows opens once, and an older wish never again", () => {
+  const state = new ReviewState();
+  const wish = { path: "src/a", line: 4, revision: 10 };
+  expect(state.seed("n-one", false, wish)).toMatchObject({
+    value: { mode: "files", active: "src/a", reveal: { line: 4, revision: 1 } },
+  });
+  expect(state.asked("n-one", wish)).toBeUndefined();
+  expect(state.asked("n-one", { path: "src/b", revision: 11 })).toMatchObject({
+    value: { active: "src/b", reveal_revision: 2, directory: null },
+  });
+  expect(state.asked("n-one", wish)).toBeUndefined();
+  expect(state.seed("n-one", false, { path: "src/b", revision: 11 })).toMatchObject({
+    value: { reveal_revision: 2 },
+  });
+});
+
+test("a file that the person closed stays closed after a reload", () => {
+  const kept = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => void kept.set(key, value),
+  };
+  const wish = { path: "src/a", revision: 10 };
+  const state = new ReviewState(storage);
+  expect(state.seed("n-one", false, wish)).toMatchObject({ value: { reveal: { agent: true } } });
+  const close = { type: "sync", state: "mobile-review:n-one", name: "close", id: "m1" };
+  state.apply({ ...close, args: { path: "src/a" } });
+  const after = new ReviewState(storage);
+  expect(after.seed("n-one", false, wish)).toMatchObject({ value: { tabs: [] } });
+  expect(after.asked("n-one", { ...wish, revision: 11 })).toMatchObject({
+    value: { active: "src/a" },
+  });
+  // What the person opens is no wish of an agent.
+  expect(after.reveal("n-one", "src/b")?.["value"]).not.toHaveProperty("reveal.agent");
+});

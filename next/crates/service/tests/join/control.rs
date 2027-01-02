@@ -11,6 +11,8 @@ mod created;
 mod delegated;
 #[path = "control_edits.rs"]
 mod edits;
+#[path = "control_installs.rs"]
+pub mod installs;
 #[path = "control_more.rs"]
 mod more;
 #[path = "control_pages.rs"]
@@ -134,9 +136,10 @@ impl Rig {
     /// The way back takes out what the release before does not know.
     fn forget_new_settings(&self) -> Result<()> {
         let mut v: Value = serde_json::from_slice(&fs::read(&self.cfg)?)?;
-        v.as_object_mut()
-            .context("no settings")?
-            .remove("agent_messages");
+        let all = v.as_object_mut().context("no settings")?;
+        for new in ["agent_messages", "extension_requests"] {
+            all.remove(new);
+        }
         fs::write(&self.cfg, v.to_string())?;
         Ok(())
     }

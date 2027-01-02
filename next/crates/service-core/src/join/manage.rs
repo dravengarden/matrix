@@ -76,6 +76,8 @@ pub(crate) struct Offers {
     pub agent_widgets: bool,
     /// Machines whose sessions may write to sessions on every Machine.
     pub reach: BTreeSet<String>,
+    /// A session may ask a person for an extension.
+    pub installs: bool,
     /// A session may act on others of its owner as a whole.
     pub agent_sessions: bool,
     pub agent_create: bool,
@@ -643,6 +645,28 @@ impl Joined {
         folder_trash::restore_one(tx, session)?;
         tx.execute("DELETE FROM service_trash WHERE session=?", [session])?;
         purge::back(tx, session, now)
+    }
+
+    /// The worker that runs now still has work of its own. It writes files
+    /// while the session has no turn.
+    pub(super) fn background_work(&self, session: &str) -> Result<bool> {
+        let known = self
+            .runtime
+            .lock()
+            .unwrap()
+            .background
+            .get(session)
+            .cloned();
+        let Some((worker, _)) = known else {
+            return Ok(false);
+        };
+        self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_runs WHERE session=? AND worker=? AND exited=0)",
+                (session, worker),
+                |r| r.get(0),
+            )?)
+        })
     }
 
     /// Refuses what the end of the worker could interrupt or leave unclear.

@@ -598,6 +598,7 @@ fn creation_and_limit_inventory() {
         target: _,
         machine: _,
         sources: _,
+        draft: _,
     } = serde_json::from_value(rv_send("replace", "continue", 1)).unwrap();
     let creates = match action {
         HandoffAction::Send => true,
@@ -646,6 +647,7 @@ fn creation_and_limit_inventory() {
                 project: _,
                 linked,
                 inherit: _,
+                tree: _,
                 model: _,
                 effort: _,
             }) = target

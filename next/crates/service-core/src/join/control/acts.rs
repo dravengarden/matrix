@@ -191,6 +191,30 @@ impl Joined {
         Ok(())
     }
 
+    /// Opens a file of this session, at a line, in the Review of its person.
+    /// The receipt is the only record. The page reads the newest one.
+    pub fn show_now(
+        &self,
+        session: &str,
+        order: &Order,
+        path: &str,
+        line: Option<u64>,
+    ) -> Result<()> {
+        let service = self.lane(session)?;
+        let mut order = order.clone();
+        order.receipt["shown"] = json!({"session":session,"path":path,"line":line});
+        self.db.write_with(|tx| {
+            order.check(tx, &service, session)?;
+            ensure!(
+                Self::place_in(tx, session, &service.offers.tree)?.is_some(),
+                "not accepted: Files are unavailable for this session."
+            );
+            order.receipt(tx, (self.now)())
+        })?;
+        self.changed(session);
+        Ok(())
+    }
+
     /// The model or the effort from the next message on.
     pub fn choose_now(
         &self,
@@ -424,6 +448,26 @@ impl Joined {
         }
         Ok(())
     }
+}
+
+/// The file that an agent asked last to show in this session. One row by key.
+pub(in crate::join) fn shown(tx: &Transaction<'_>, session: &str) -> Result<Option<ShownFile>> {
+    Ok(tx
+        .kept_row(
+            "SELECT json_extract(receipt,'$.shown.path'),json_extract(receipt,'$.shown.line'),created_ms
+             FROM agent_operations INDEXED BY agent_shown
+             WHERE json_extract(receipt,'$.shown.session')=? AND json_extract(receipt,'$.shown.session') IS NOT NULL
+             ORDER BY rowid DESC LIMIT 1",
+            [session],
+            |r| {
+                Ok(ShownFile {
+                    path: r.get(0)?,
+                    line: r.get(1)?,
+                    revision: r.get(2)?,
+                })
+            },
+        )
+        .optional()?)
 }
 
 fn gone(tx: &Transaction<'_>) -> Result<BTreeSet<String>> {
