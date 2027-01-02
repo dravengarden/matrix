@@ -69,7 +69,57 @@ class Test(unittest.TestCase):
                 host_source=lambda rev, name: {"page.rs": service.LIST, "login/shared.rs": '("grok", "xai-account")'}[name], put=lambda cfg, name: sent.append(cfg),
                 remote=lambda command, stdin=None: (0, "")):
             service.back(dict(new="new", old="old", before="base"))
-        self.assertEqual(sent, [live | dict(plugins=[packs["grok"]], accounts=account("grok", "grok"))])
+        # Asked about first, then used.
+        self.assertEqual(sent, 2 * [live | dict(plugins=[packs["grok"]], accounts=account("grok", "grok"))])
+
+    def test_back_leaves_the_page_alone_while_a_key_is_left(self):
+        row = dict(provider="matrix-pi-deepseek", one_sign_in="pi", provider_policy="/opt/matrix-next/provider/pi/grant.json")
+        live = dict(page="/new", plugins=[dict(directory="/opt/matrix-next/provider/pi/pack", digest="pi")],
+                    provider_kinds=dict(pi="deepseek"), accounts={"pi": row, "pi-far": row})
+        for left in (True, False):
+            order = []
+
+            def remote(command, stdin=None):
+                if "signed_out" in command:
+                    order.append("asked")
+                    return (1, "pi: still signed in") if left else (0, "")
+                if "back.sh" in command:
+                    order.append("back")
+                return 0, ""
+            with self.subTest(left=left), patch.multiple(
+                    page, released=lambda: {}, return_proof=Mock(return_value="{}"), remember=Mock(), source=lambda p: p,
+                    live_page=lambda: "/new", switch=lambda *_, **__: order.append("page")), patch.multiple(
+                    service, current=lambda: "new", manifest=lambda label: {"service": "/" + label}, live_config=lambda: live,
+                    host_source=lambda rev, name: {"page.rs": service.LIST, "login/shared.rs": '("grok", "xai-account")'}[name],
+                    put=Mock(), remote=remote, asked=lambda *_: ""):
+                state = dict(new="new", old="old", before="base", page="/old")
+                if left:
+                    with self.assertRaisesRegex(SystemExit, "still signed in"):
+                        service.back(state)
+                else:
+                    service.back(state)
+            self.assertEqual(order, ["asked"] if left else ["asked", "page", "back"])
+
+    def test_accounts_need_a_provider_that_the_service_before_knows(self):
+        row = dict(provider="matrix-pi-deepseek", one_sign_in="pi", provider_policy="/opt/matrix-next/provider/pi/grant.json")
+        live = dict(page="/page", plugins=[], provider_kinds={}, accounts={}, other=1)
+        wanted = live | dict(plugins=[dict(directory="/opt/matrix-next/provider/pi/pack", digest="pi")],
+                             provider_kinds=dict(pi="deepseek"), accounts={"pi": row, "pi-far": row})
+        for source, file, refusal in (('("grok", "xai-account")', wanted, "one service release later"),
+                                      ('("matrix-pi-deepseek", "api-key")', wanted | dict(other=2), "other"),
+                                      ('("matrix-pi-deepseek", "api-key")', wanted, None)):
+            sent = []
+            with self.subTest(refusal=refusal), patch.multiple(
+                    page, released=lambda: dict(kind="service", old="old", new="new", before="base"), before_change=Mock(),
+                    local=Mock(), healthy=Mock(return_value=[])), patch.multiple(
+                    service, live_config=lambda: live, host_source=lambda *_: source,
+                    setting=lambda name, change, minutes, **_: sent.append(change(live))):
+                if refusal:
+                    with self.assertRaisesRegex(SystemExit, refusal):
+                        service.accounts(file, 1)
+                else:
+                    service.accounts(file, 1)
+            self.assertEqual(sent, [] if refusal else [wanted])
 
     def test_refuses_everything_but_the_page(self):
         self.assertEqual(page.outside(["next/gui/line.ts", "web/shown.ts", "web/src/App.tsx", "next/install/phone-guard.ts",

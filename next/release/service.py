@@ -10,6 +10,8 @@
 
   service.py on NAME=VALUE...             settings that were not there, for the program that runs; `back` takes them out again
   service.py off NAME...                  the same out again, at once
+  service.py accounts CANDIDATE           a candidate of install/paid/share-providers/share.py, never by hand with setting.sh: refused
+                                          while the service that `back` goes to does not know the provider of a new account
   service.py workers                      check the running worker registrations against all account placements
   service.py back                         return any later page first, then the service
 
@@ -233,6 +235,7 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False, ove
     initial = live_config()
     evidence(initial, changed(initial, values or {})[0])
     can_return(old, initial, values or {})
+    keeps_return(initial, changed(initial, values or {})[0], made["base"])
     if remote(f"test -d {HOME}/releases/{label}")[0]:
         run("rsync", "-r", f"{out}/pack/", f"ovh:{pack}/")
         print(asked(f"sudo nice -n 15 ionice -c3 python3 {pack}/release.py stage {pack} --apply"))
@@ -308,21 +311,30 @@ def page_reader(rev):
     return host_source(rev, "page.rs")
 
 
-def known(config, rev):
-    """The settings without the accounts whose provider the service of this commit
-    refuses. back.sh takes them only once each of these accounts is signed out."""
+def unknown(config, rev):
+    """{scope: provider} of the accounts that the service of this commit refuses."""
     paid = {a["one_sign_in"]: a["provider"] for a in config.get("accounts", {}).values()
             if a.get("provider") in PROVIDERS and a.get("one_sign_in")}
-    if not paid:
-        return config
-    source = host_source(rev, "login/shared.rs")
-    for scope, provider in sorted(paid.items()):
-        if f'"{provider}"' not in source:
-            sys.path.insert(0, str(page.HERE.parent / "install/paid/share-providers"))
-            import share
-            config = share.remove(config, scope)
-            step(f"the service before does not know {provider}, without the account {scope}")
+    source = host_source(rev, "login/shared.rs") if paid else ""
+    return {scope: provider for scope, provider in sorted(paid.items()) if f'"{provider}"' not in source}
+
+
+def known(config, rev):
+    """The settings without these accounts. back.sh takes them only once each of
+    the accounts is signed out."""
+    for scope, provider in unknown(config, rev).items():
+        sys.path.insert(0, str(page.HERE.parent / "install/paid/share-providers"))
+        import share
+        config = share.remove(config, scope)
+        step(f"the service before does not know {provider}, without the account {scope}")
     return config
+
+
+def keeps_return(config, wanted, rev):
+    """A new account with a key needs a service before that knows its provider.
+    Otherwise nothing could go back when the new service does not start."""
+    if new := {s: p for s, p in unknown(wanted, rev).items() if s not in config.get("accounts", {})}:
+        no(f"the service before does not know {' '.join(sorted(set(new.values())))}. Add the account one service release later")
 
 
 def returned(state):
@@ -337,6 +349,16 @@ def back(state):
     old, new = state["old"], state["new"]
     if current() != new:
         no(f"{new} is not the release that runs")
+    # The page before may not offer the sign-out that is still missing, so this
+    # is asked while the new page is there.
+    candidate = returned(state)[1]
+    if live_config().get("accounts", {}).keys() - candidate.get("accounts", {}).keys():
+        file = f"service.ask-{old}.json"
+        put(candidate, file)
+        code, text = remote(f"sudo bash -c '. {KIT}/common.sh; signed_out $E/service.json \"$1\"' ask /etc/matrix-next/{file}")
+        remote(f"sudo rm -f /etc/matrix-next/{file}")
+        if code:
+            no(f"nothing changed: {text[-300:]}")
     target = state.get("page")
     if not target and page.released().get("kind") == "page":
         target = json.loads(asked(f"sudo cat /etc/matrix-next/service.of-{old}.json"))["page"]
@@ -432,6 +454,33 @@ def turn_off(names):
     step("off: " + " ".join(names))
 
 
+# What a candidate of share.py can change.
+ACCOUNTS = {"accounts", "plugins", "provider_kinds", "shared_provider_machines", "pi_openai", "display_names"}
+
+
+def accounts(wanted, minutes):
+    """A candidate of install/paid/share-providers/share.py, made from the settings that are live."""
+    was = live_config()
+    if other := sorted(name for name in was.keys() | wanted.keys() if name not in ACCOUNTS and was.get(name) != wanted.get(name)):
+        no(f"more than accounts would change: {other}")
+    keeps_return(was, wanted, under()["before"])
+
+    def replaced(new, old):
+        return lambda config: new if config == old else no("the settings changed meanwhile")
+    before, stamp = page.before_change(), time.strftime("%m%d%H%M%S")
+    setting(f"accounts-{stamp}", replaced(wanted, was), minutes, near=before.again)
+    try:
+        bad = page.healthy(page.local(was["page"]), before)
+    except (Exception, SystemExit) as error:      # a check that cannot be made is red too
+        bad = [f"check failed: {error!r}"]
+    page.unproven(bad)
+    if bad:
+        print("FAULTS", *bad, sep="\n  ")
+        setting(f"undo-accounts-{stamp}", replaced(was, wanted), minutes)
+        no("the settings are as before")
+    step("the accounts are live")
+
+
 def under():
     state = page.released()
     return state if state.get("kind") == "service" else state.get("under") or no("no service release is known that can be taken back")
@@ -458,6 +507,9 @@ if __name__ == "__main__":
     on.add_argument("--wait", type=int, default=15, help="minutes")
     on.add_argument("values", nargs="+", metavar="NAME=VALUE")
     does.add_parser("off").add_argument("names", nargs="+")
+    rows = does.add_parser("accounts", help="put a candidate of share.py live")
+    rows.add_argument("candidate", type=Path)
+    rows.add_argument("--wait", type=int, default=15, help="minutes")
     two = does.add_parser("live")
     two.add_argument("id")
     two.add_argument("--wait", type=int, default=15, help="minutes")
@@ -483,6 +535,9 @@ if __name__ == "__main__":
     elif a.do == "on":
         with page.locked("new settings"):
             turn_on({n: json.loads(v) for n, v in (x.split("=", 1) for x in a.values)}, a.wait)
+    elif a.do == "accounts":
+        with page.locked("new accounts"):
+            accounts(json.loads(a.candidate.read_text()), a.wait)
     elif a.do == "off":
         with page.locked("settings off"):
             turn_off(a.names)
