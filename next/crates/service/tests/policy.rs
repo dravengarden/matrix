@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use account_authority::{Extra, Policy};
 use serde_json::json;
 use service::join::{PrivatePlacement, account_policy};

@@ -32,7 +32,7 @@ pub(crate) struct Notices {
 
 impl Notices {
     pub(crate) fn new() -> Self {
-        let now = std::time::SystemTime::now()
+        let now = clock::wall()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64)
             // Room for a thousand changes in each millisecond, and far

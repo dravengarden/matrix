@@ -11,12 +11,10 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response as Reply},
 };
+use clock::Instant;
 use rusqlite::Transaction;
 use serde::Deserialize;
-use std::{
-    borrow::Cow,
-    time::{Duration, Instant},
-};
+use std::{borrow::Cow, time::Duration};
 
 const FOUND: usize = 30;
 /// Frames of one read, and how long one question may take.

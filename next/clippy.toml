@@ -1,0 +1,19 @@
+# The clock crate is the only clock, so that a test can move the time.
+disallowed-methods = [
+  { path = "std::time::Instant::now", replacement = "clock::Instant::now" },
+  { path = "std::time::Instant::elapsed", replacement = "clock::Instant::elapsed" },
+  { path = "std::time::SystemTime::now", replacement = "clock::wall" },
+  { path = "std::time::SystemTime::elapsed", reason = "compare with clock::wall" },
+  { path = "std::thread::sleep", replacement = "clock::block" },
+  { path = "std::thread::park_timeout", reason = "a test cannot move it" },
+  { path = "std::sync::mpsc::Receiver::recv_timeout", replacement = "clock::recv_timeout" },
+  { path = "std::sync::Condvar::wait_timeout", reason = "a test cannot move it" },
+  { path = "std::sync::Condvar::wait_timeout_while", reason = "a test cannot move it" },
+  { path = "tokio::time::Instant::now", replacement = "clock::Instant::now" },
+  { path = "tokio::time::sleep", replacement = "clock::sleep" },
+  { path = "tokio::time::sleep_until", replacement = "clock::sleep_until" },
+  { path = "tokio::time::timeout", replacement = "clock::timeout" },
+  { path = "tokio::time::timeout_at", replacement = "clock::timeout_at" },
+  { path = "tokio::time::interval", replacement = "clock::interval" },
+  { path = "tokio::time::interval_at", replacement = "clock::interval_at" },
+]

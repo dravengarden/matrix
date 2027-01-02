@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use axum::{Router, routing::post};
 use clap::Parser;
 use cli::Cli;

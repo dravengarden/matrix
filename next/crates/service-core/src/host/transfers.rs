@@ -40,12 +40,12 @@ pub(super) async fn read(
     deadline: Option<Deadline>,
 ) -> Result<axum::body::Bytes, StatusCode> {
     let Some(deadline) = deadline else {
-        return tokio::time::timeout(super::BODY, axum::body::to_bytes(body, max))
+        return clock::timeout(super::BODY, axum::body::to_bytes(body, max))
             .await
             .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
             .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE);
     };
-    let start = tokio::time::Instant::now();
+    let start = clock::Instant::now();
     let idle = Duration::from_secs(if matches!(deadline, Deadline::Upload) {
         15
     } else {
@@ -56,10 +56,10 @@ pub(super) async fn read(
     let mut progress = start;
     loop {
         let end = (start + deadline.total(data.len())).min(progress + idle);
-        if tokio::time::Instant::now() >= end {
+        if clock::Instant::now() >= end {
             return Err(StatusCode::REQUEST_TIMEOUT);
         }
-        let Some(chunk) = tokio::time::timeout_at(end, stream.next())
+        let Some(chunk) = clock::timeout_at(end, stream.next())
             .await
             .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
         else {
@@ -71,7 +71,7 @@ pub(super) async fn read(
         }
         if !chunk.is_empty() {
             data.extend_from_slice(&chunk);
-            progress = tokio::time::Instant::now();
+            progress = clock::Instant::now();
         }
     }
 }
@@ -252,7 +252,7 @@ mod tests {
                     request = request.header("known", "yes");
                 }
                 let answer = app.clone().oneshot(request.body(body).unwrap());
-                let answer = tokio::time::timeout(Duration::from_secs(2), answer).await;
+                let answer = clock::timeout(Duration::from_secs(2), answer).await;
                 let answer = answer.expect(path).unwrap();
                 assert_eq!(answer.status(), status, "{path} {known} {len}");
             }
@@ -418,7 +418,7 @@ mod tests {
         }
         tokio::time::advance(std::time::Duration::from_secs(4)).await;
         for job in pending {
-            let response = tokio::time::timeout(std::time::Duration::from_millis(10), job)
+            let response = clock::timeout(std::time::Duration::from_millis(10), job)
                 .await
                 .unwrap()
                 .unwrap()
@@ -523,7 +523,7 @@ mod tests {
             ("person", "POST", crate::PATH, vec![0, 4], 408),
         ] {
             let chunks = futures_util::stream::iter(delays).then(|secs| async move {
-                tokio::time::sleep(Duration::from_secs(secs)).await;
+                clock::sleep(Duration::from_secs(secs)).await;
                 Ok::<_, std::io::Error>("x")
             });
             let req = Request::builder()
@@ -561,10 +561,10 @@ mod tests {
             person,
         );
         for declared in [true, false] {
-            let start = tokio::time::Instant::now();
+            let start = clock::Instant::now();
             let chunks =
                 futures_util::stream::iter((0..LIMIT).step_by(50_000)).then(|offset| async move {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    clock::sleep(Duration::from_secs(1)).await;
                     Ok::<_, std::io::Error>(vec![42u8; (LIMIT - offset).min(50_000)])
                 });
             let mut req = Request::put("/v1/uploads/a");

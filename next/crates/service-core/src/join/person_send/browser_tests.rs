@@ -128,7 +128,7 @@ impl Pending {
     }
 
     fn write_grant(&self, seconds: u64) -> Result<()> {
-        let now = std::time::SystemTime::now()
+        let now = clock::wall()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
         fs::write(
@@ -191,9 +191,9 @@ async fn browser_revocation_blocks_between_polls() -> Result<()> {
 async fn browser_expiry_without_an_open_stream_ends_the_send() -> Result<()> {
     let p = Pending::new().await?;
     p.write_grant(0)?;
-    tokio::time::timeout(Duration::from_secs(4), async {
+    clock::timeout(Duration::from_secs(4), async {
         while !p.gone() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await?;

@@ -1,8 +1,9 @@
 //! How long a thread waited for the database and held it, for measurements.
+use clock::Instant;
 use std::{
     cell::Cell,
     ops::{Deref, DerefMut},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 thread_local! {

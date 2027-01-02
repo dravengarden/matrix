@@ -63,7 +63,7 @@ struct Write {
     /// The number of this operation at whatever it acts on.
     domain: String,
     /// Until then the answer waits for the result of the message.
-    until: Option<tokio::time::Instant>,
+    until: Option<clock::Instant>,
 }
 
 impl Write {
@@ -79,7 +79,7 @@ impl Write {
         if waits {
             let left = self
                 .until
-                .map(|until| until.saturating_duration_since(tokio::time::Instant::now()));
+                .map(|until| until.saturating_duration_since(clock::Instant::now()));
             order.receipt["waited_ms"] = json!(left.map_or(0, |left| left.as_millis() as u64));
             order.receipt["wait_limit_ms"] = json!(WAIT_LIMIT_MS);
         }
@@ -159,7 +159,7 @@ async fn patient<F: Future<Output = anyhow::Result<()>>>(
             Err(error) if busy(&error.to_string()) => {}
             done => return done,
         }
-        tokio::time::sleep(Duration::from_millis(pause)).await;
+        clock::sleep(Duration::from_millis(pause)).await;
     }
     attempt().await
 }

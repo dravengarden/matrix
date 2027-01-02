@@ -44,7 +44,7 @@ def select(packages, files, desk):
     # A removed edge or member need not exist in the current graph.
     global_change = any(
         f.startswith(("next/contract/", "next/Cargo.", "next/.cargo/", ".cargo/",
-                      "flake.", "rust-toolchain", ".config/nextest", "next/.config/nextest"))
+                      "flake.", "rust-toolchain", "next/clippy.toml", ".config/nextest", "next/.config/nextest"))
         or (f.startswith("next/crates/") and (f.endswith("/Cargo.toml")
             or not f.startswith(tuple(homes.values())))) for f in files)
     if global_change:
@@ -155,6 +155,32 @@ def size():
         raise SystemExit("service-core only shrinks. Put the new code into the crate of its area. See tools/areas.toml")
     if lines < limit - 1000:
         raise SystemExit(f"service-core has shrunk. Lower its number in tools/areas.toml to {lines}")
+
+
+# A wait or a clock of its own in a test. Those of product code are refused by Clippy.
+REAL = re.compile(r"\b(?:sleep|sleep_until|timeout|timeout_at|interval|interval_at|recv_timeout|park_timeout|block|"
+                  r"wait_timeout\w*)\(|\bInstant::now\(|\bSystemTime::now\(")
+
+
+def real_time():
+    """No test waits for real time. The old places only become fewer."""
+    places = 0
+    for file in Path("crates").rglob("*.rs"):
+        if "clock" in file.parts[1:2] or "target" in file.parts:
+            continue
+        text = file.read_text()
+        if file.parts[2] != "tests" and not file.stem.endswith("tests") and "tests" not in file.parts:
+            # Below the product code of a file stand its tests.
+            at = text.find("#[cfg(test)]\nmod ")
+            text = text[at:] if at >= 0 else ""
+        places += len(REAL.findall(text))
+    limit = TABLE["time"]["places"]
+    print(f"real time in tests: {places} places, {limit} allowed", flush=True)
+    if places > limit:
+        raise SystemExit("A test waits for real time. Move the clock instead, see crates/clock. "
+                         "A limit that only ends a broken test is awaited() or NEVER")
+    if places < limit - 50:
+        raise SystemExit(f"Fewer places wait for real time. Lower the number in tools/areas.toml to {places}")
 
 
 def release_only(mode):
@@ -395,8 +421,9 @@ def check(mode, base, record, lines, named=()):
     print(f"{mode}: {sorted(picked)}, areas={sorted(reached)}, reused={reused}", flush=True)
     for file in kernel:
         print(f"  kernel: {file}", flush=True)
-    if mode in ("desk", "related") and picked & SERVICE:
+    if mode in ("desk", "related") and picked:
         size()
+        real_time()
     # The fixed set runs at a landing, or for what every area stands on.
     whole = bool(picked & SERVICE) and (bool(kernel) or not reached)
     if whole or named:

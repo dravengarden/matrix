@@ -34,7 +34,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
-    time::{SystemTime, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 use zeroize::Zeroizing;
 
@@ -649,7 +649,7 @@ fn next(generation: u64) -> Result<u64> {
 }
 
 fn now() -> u64 {
-    SystemTime::now()
+    clock::wall()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |passed| passed.as_millis() as u64)
 }

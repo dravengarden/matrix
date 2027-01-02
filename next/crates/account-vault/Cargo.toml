@@ -8,6 +8,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+clock = { path = "../clock" }
 machine-wire = { path = "../machine-wire" }
 provider-plugins = { path = "../provider-plugins" }
 serde.workspace = true
