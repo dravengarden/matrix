@@ -1,6 +1,7 @@
 // The browser of an account on its Machine. The page, its paths and its texts
 // are the old ones. Only the addresses of the service differ.
 import { array, record } from "../crates/service/contract.generated.ts";
+import { accountName } from "./names.ts";
 import type { Call } from "./service.ts";
 import type { Json } from "./wire.ts";
 
@@ -44,7 +45,38 @@ export async function withBrowsers(raw: unknown, reply: Response, call: Call): P
 
 const refuse = (code: string) => Response.json({ error: { code } }, { status: 409 });
 
+// Older services offer individual account browsers without an index.
+// Match the service's workspace key. Only the bound scope authorizes a request.
+async function workspaceId(owner: string, scope: string): Promise<string> {
+  const bytes = new TextEncoder().encode(`browser-index:${owner}:${scope}`);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  const hex = Array.from(digest.subarray(0, 16), b => b.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
+async function accountIndex(raw: unknown, owner: string): Promise<Response> {
+  const accounts = record(raw) ? raw["accounts"] : undefined;
+  const rows = array(accounts) ? accounts : [];
+  const browsers = await Promise.all(scopes(raw).map(async scope => {
+    const row = rows.find(a => record(a) && a["scope"] === scope);
+    const label = accountName(raw, scope);
+    return {
+      id: await workspaceId(owner, scope), origin: "account", label, machines: [], state: null,
+      pinned: false, pinned_machine: null, deleting: false,
+      accounts: [{ id: "bound-" + scope, label, provider: record(row) ? row["provider"] : "", browser_enabled: true }],
+    };
+  }));
+  return Response.json({ browsers }, { headers: { "cache-control": "no-store" } });
+}
+
 export async function browserRequest(req: Request, path: string, raw: unknown, dataset: Json, call: Call): Promise<Response | undefined> {
+  if (req.method === "GET" && (path === "/api/browser-index" || path === "/api/browsers")) {
+    const owner = dataset["user_id"];
+    if (typeof owner !== "string" || !owner || !browsersOffered(raw)) return undefined;
+    if (path === "/api/browser-index") return accountIndex(raw, owner);
+    return Response.json({ gate: "not_enabled", limit: 0, default_machine: null, capable_machines: [], browsers: [] },
+      { headers: { "cache-control": "no-store" } });
+  }
   const init: RequestInit = { cache: "no-store", redirect: "error",
     signal: AbortSignal.any([req.signal, AbortSignal.timeout(LONGEST_MS)]) };
   if (path === "/api/provider-accounts/left-browsers/reset")
