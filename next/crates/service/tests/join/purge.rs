@@ -526,8 +526,8 @@ async fn a_kill_during_the_deletion_leaves_all_or_nothing() -> Result<()> {
             );
             // What was shown before the restart is no longer good.
             kept(&l.host, "n-a", &at, "changed since").await?;
-            let at = version(&l.host, "n-a").await?;
-            let answer = erase(&l.host, "n-a", &at).await?;
+            // The Machine may still be reporting after the restart.
+            let answer = erased(&l.host, "n-a").await?;
             assert_eq!(answer["gone"][0]["session"], "n-a", "{answer}");
         }
         assert!(!mentions(l.root(), SECRET)?);
