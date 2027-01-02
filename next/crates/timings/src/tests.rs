@@ -607,3 +607,36 @@ async fn a_packed_report_is_read_and_cannot_grow_past_the_limit() {
     assert_eq!(timings.report(None, &of("br"), b"plain"), 415);
     assert_eq!(collected(&listener).await.len(), 1);
 }
+
+#[tokio::test]
+async fn what_came_by_a_place_says_so_and_a_free_word_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("in.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let timings = Timings::start(socket, clock);
+    let app = timings.watch(Router::new().route("/v1/me", get(|| async { "ok" })));
+    for word in [Some("gz"), Some("A title"), None] {
+        let mut request = ask("/v1/me");
+        let mut headers = HeaderMap::new();
+        if let Some(word) = word {
+            request
+                .headers_mut()
+                .insert("matrix-place", word.parse().unwrap());
+            headers.insert("matrix-place", word.parse().unwrap());
+        }
+        app.clone().oneshot(request).await.unwrap();
+        assert_eq!(timings.report(None, &headers, &report(json!({}))), 204);
+    }
+    let mut logs = Vec::new();
+    while logs.len() < 6 {
+        logs.extend(collected(&listener).await);
+    }
+    for event in ["http.server.request", "network.http_completed"] {
+        let ways: Vec<_> = logs
+            .iter()
+            .filter(|log| log["eventName"] == event)
+            .map(|log| attribute(log, "way"))
+            .collect();
+        assert_eq!(ways, [Some(json!("gz")), None, None], "{event}");
+    }
+}
