@@ -1,6 +1,7 @@
 //! The operations as one Blitz v2 manifest with limits, and the status.
 //! Both are those of the old Matrix. Its manifest also carried the list of
-//! the resident tools. Here only the worker has that list, so it is absent.
+//! the resident tools (`resident_discovery`). Here only the worker has that
+//! list, and the service does not guess it.
 use super::{
     Door, FAMILIES, Mode,
     answer::no,
@@ -14,6 +15,8 @@ use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 
 const PROTOCOL: &str = "2";
+/// The first Machine whose relay carries an operation ID (`AGENT_CONTROL_PROTOCOL_VERSION`).
+const CONTROL_PROTOCOL: u16 = 32;
 const PROGRAM_CALLS: u64 = 16;
 const REPLY_BYTES: u64 = 256 * 1024;
 const LOAD_BYTES: u64 = 14_336;
@@ -129,6 +132,6 @@ pub(super) fn status(door: Door) -> Value {
         "actions":true,"session":session["value"],
         "calls":{"enabled":(calls::FAMILY.open)(&door) && mode != Mode::List},
         "list_only":mode == Mode::List,"reviews":mode == Mode::Reviews,
-        "control":{"writes":writes},"peer_wait_limit_ms":control::WAIT_LIMIT_MS,
+        "control":{"writes":writes,"minimum_execution_protocol":CONTROL_PROTOCOL},"peer_wait_limit_ms":control::WAIT_LIMIT_MS,
     })
 }

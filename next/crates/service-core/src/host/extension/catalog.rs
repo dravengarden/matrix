@@ -35,112 +35,127 @@ impl Pin {
         fs::File::open(&self.file)?
             .take(2097153)
             .read_to_end(&mut bytes)?;
-        ensure!(bytes.len() <= 2097152, "extension too large");
+        ensure!(
+            bytes.len() <= super::fetch::MAX_BYTES,
+            "extension too large"
+        );
         let desired: DesiredPlugin = serde_json::from_slice(&bytes)
             .map_err(|_| anyhow::anyhow!("invalid extension envelope"))?;
         self.check(desired)
     }
     fn check(&self, desired: DesiredPlugin) -> Result<Release> {
-        let r = &desired.release;
-        let browser = r.plugin_kind == PluginKind::MachineBrowser;
         ensure!(
-            r.plugin_kind.managed()
-                && r.plugin_id == self.plugin_id
-                && r.artifact_digest == self.artifact_digest
-                && desired.publisher_public_key == self.publisher_public_key
-                && desired.host_bundle_base64.is_none()
-                && r.host_bundle_digest.is_none()
-                && r.artifact_url.starts_with("https://")
-                && r.runtime_artifacts.len() == r.supported_platforms.len()
-                && r.runtime_artifacts.iter().all(|a| if browser {
-                    a.components.len() == 1
-                } else {
-                    a.components.is_empty()
-                })
-                && r.supported_platforms.iter().all(|p| r
-                    .runtime_artifacts
-                    .iter()
-                    .filter(|a| a.os == p.os && a.architecture == p.architecture)
-                    .count()
-                    == 1)
-                && !r.supported_platforms.is_empty()
-                && if browser {
-                    r.release_schema == 7
-                } else {
-                    matches!(r.release_schema, 3 | 8)
-                },
+            desired.release.plugin_id == self.plugin_id
+                && desired.release.artifact_digest == self.artifact_digest
+                && desired.publisher_public_key == self.publisher_public_key,
             "not a pinned extension"
         );
-        let bytes = STANDARD.decode(&desired.package_base64)?;
-        ensure!(hash(&bytes) == r.package_digest, "wrong extension bytes");
-        let pkg: Value = serde_json::from_slice(&bytes)?;
-        let m = &pkg["manifest"];
-        let payload = &pkg["payload"];
-        let c = &payload["contract"];
-        let kind = if browser {
-            "machine_browser"
-        } else {
-            "workspace_extension"
-        };
-        ensure!(
-            c["supported_platforms"] == json!(r.supported_platforms)
-                && m["kind"] == kind
-                && payload["kind"] == kind
-                && m["id"] == r.plugin_id
-                && c["id"] == r.plugin_id
-                && m["version"] == r.plugin_version
-                && c["version"] == r.plugin_version
-                && pkg["contract_fingerprint"] == r.contract_fingerprint
-                && m["publisher"] == r.publisher
-                && pkg["component_release"] == r.component_release
-                && m["component_release"] == r.component_release
-                && pkg["package_schema"] == 1
-                && m["schema_version"] == 1
-                && matches!(
-                    (r.release_schema, c["schema_version"].as_u64()),
-                    (3, Some(1 | 2)) | (7, Some(1)) | (8, Some(3))
-                ),
-            "extension contract mismatch"
-        );
-        let mut identity = serde_json::to_value(r)?;
-        let obj = identity.as_object_mut().context("release")?;
-        for k in ["artifact_digest", "artifact_url", "signature"] {
-            obj.remove(k);
-        }
-        identity.sort_all_objects();
-        let mut contract =
-            json!({"manifest":m,"component_release":r.component_release,"payload":payload});
-        contract.sort_all_objects();
-        ensure!(
-            hash(&serde_json::to_vec(&identity)?) == r.artifact_digest
-                && hash(&serde_json::to_vec(&contract)?) == r.contract_fingerprint,
-            "extension digest mismatch"
-        );
-        let mut proof = format!("{NS}\n");
-        for field in [
-            &r.plugin_id,
-            &r.plugin_version,
-            &r.package_digest,
-            &r.artifact_digest,
-            &r.publisher,
-            &r.contract_fingerprint,
-            &r.component_release,
-        ] {
-            proof.push_str(&format!("{}:{field}\n", field.len()));
-        }
-        verify(&self.publisher_public_key, &r.signature, proof.as_bytes())?;
-        let sdk = m["components"]
-            .as_array()
-            .context("extension components")?
-            .iter()
-            .find(|v| v["id"] == "cowboy.plugin-sdk")
-            .context("missing sdk")?;
-        let public = json!({"package_digest":r.package_digest,"plugin_kind":kind,"plugin_id":r.plugin_id,"plugin_version":r.plugin_version,"artifact_digest":r.artifact_digest,
+        inspect(desired)
+    }
+}
+/// Everything that the envelope alone can prove. Whose key it carries is for
+/// the caller to judge: here it only signs these exact bytes.
+pub(super) fn inspect(desired: DesiredPlugin) -> Result<Release> {
+    let r = &desired.release;
+    let browser = r.plugin_kind == PluginKind::MachineBrowser;
+    ensure!(
+        r.plugin_kind.managed()
+            && desired.host_bundle_base64.is_none()
+            && r.host_bundle_digest.is_none()
+            && r.artifact_url.starts_with("https://")
+            && r.runtime_artifacts.len() == r.supported_platforms.len()
+            && r.runtime_artifacts.iter().all(|a| if browser {
+                a.components.len() == 1
+            } else {
+                a.components.is_empty()
+            })
+            && r.supported_platforms.iter().all(|p| r
+                .runtime_artifacts
+                .iter()
+                .filter(|a| a.os == p.os && a.architecture == p.architecture)
+                .count()
+                == 1)
+            && !r.supported_platforms.is_empty()
+            && if browser {
+                r.release_schema == 7
+            } else {
+                matches!(r.release_schema, 3 | 8)
+            },
+        "not a supported extension"
+    );
+    let bytes = STANDARD.decode(&desired.package_base64)?;
+    ensure!(hash(&bytes) == r.package_digest, "wrong extension bytes");
+    let pkg: Value = serde_json::from_slice(&bytes)?;
+    let m = &pkg["manifest"];
+    let payload = &pkg["payload"];
+    let c = &payload["contract"];
+    let kind = if browser {
+        "machine_browser"
+    } else {
+        "workspace_extension"
+    };
+    ensure!(
+        c["supported_platforms"] == json!(r.supported_platforms)
+            && m["kind"] == kind
+            && payload["kind"] == kind
+            && m["id"] == r.plugin_id
+            && c["id"] == r.plugin_id
+            && m["version"] == r.plugin_version
+            && c["version"] == r.plugin_version
+            && pkg["contract_fingerprint"] == r.contract_fingerprint
+            && m["publisher"] == r.publisher
+            && pkg["component_release"] == r.component_release
+            && m["component_release"] == r.component_release
+            && pkg["package_schema"] == 1
+            && m["schema_version"] == 1
+            && matches!(
+                (r.release_schema, c["schema_version"].as_u64()),
+                (3, Some(1 | 2)) | (7, Some(1)) | (8, Some(3))
+            ),
+        "extension contract mismatch"
+    );
+    let mut identity = serde_json::to_value(r)?;
+    let obj = identity.as_object_mut().context("release")?;
+    for k in ["artifact_digest", "artifact_url", "signature"] {
+        obj.remove(k);
+    }
+    identity.sort_all_objects();
+    let mut contract =
+        json!({"manifest":m,"component_release":r.component_release,"payload":payload});
+    contract.sort_all_objects();
+    ensure!(
+        hash(&serde_json::to_vec(&identity)?) == r.artifact_digest
+            && hash(&serde_json::to_vec(&contract)?) == r.contract_fingerprint,
+        "extension digest mismatch"
+    );
+    let mut proof = format!("{NS}\n");
+    for field in [
+        &r.plugin_id,
+        &r.plugin_version,
+        &r.package_digest,
+        &r.artifact_digest,
+        &r.publisher,
+        &r.contract_fingerprint,
+        &r.component_release,
+    ] {
+        proof.push_str(&format!("{}:{field}\n", field.len()));
+    }
+    verify(
+        &desired.publisher_public_key,
+        &r.signature,
+        proof.as_bytes(),
+    )?;
+    let sdk = m["components"]
+        .as_array()
+        .context("extension components")?
+        .iter()
+        .find(|v| v["id"] == "cowboy.plugin-sdk")
+        .context("missing sdk")?;
+    let public = json!({"package_digest":r.package_digest,"plugin_kind":kind,"plugin_id":r.plugin_id,"plugin_version":r.plugin_version,"artifact_digest":r.artifact_digest,
             "release_state":"ready","supported_platforms":r.supported_platforms,"publisher":r.publisher,
             "compatibility_requirements":{"manifest_schema":m["schema_version"],"package_schema":pkg["package_schema"],"release_schema":r.release_schema,
                 "plugin_sdk_version":sdk["version"],"plugin_kind":kind,"payload_schema":c["schema_version"]}});
-        Ok(Release { desired, public })
-    }
+    Ok(Release { desired, public })
 }
 fn verify(key: &str, signature: &str, proof: &[u8]) -> Result<()> {
     super::super::trust::signing_key(key)?;

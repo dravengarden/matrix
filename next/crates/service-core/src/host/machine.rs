@@ -162,6 +162,9 @@ pub struct Machines {
     draining: std::sync::atomic::AtomicBool,
     shared: Vec<Arc<Shared>>,
     reclaims: Mutex<reclaim::Reclaims>,
+    /// The managed children whose files a Machine copies now.
+    copies: Arc<Mutex<std::collections::BTreeSet<String>>>,
+    pub(super) installs: std::sync::OnceLock<std::sync::Weak<super::extension::request::Desk>>,
     /// What the page reads and changes, for the sessions of its owner.
     pub(super) pages: std::sync::OnceLock<std::sync::Weak<super::pages::Pages>>,
     pub(super) extensions: std::sync::OnceLock<std::sync::Weak<super::extension::Manager>>,
@@ -224,6 +227,8 @@ impl Machines {
             draining: false.into(),
             shared,
             reclaims: Default::default(),
+            copies: Default::default(),
+            installs: Default::default(),
             pages: Default::default(),
             extensions: Default::default(),
         }))

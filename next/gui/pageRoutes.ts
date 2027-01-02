@@ -1,3 +1,4 @@
+import { extensionRequests } from "./extensionRequests.ts";
 import { translationRequest } from "./translation.ts";
 import { isTruthy } from "./truth.ts";
 import { more } from "./more.ts";
@@ -13,6 +14,7 @@ import { located } from "./maintenance.ts";
 import { sessionDraftRequest } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
 import { stopCall, stopPath } from "./callStop.ts";
+import { approvalPath, decideCalls } from "./callAsks.ts";
 import { childPath } from "./children.ts";
 import { documents, documentRequest } from "./documents.ts";
 import { skillRequest } from "./skills.ts";
@@ -171,6 +173,8 @@ export class PageRoutes {
     if (image != null && req.method === "GET") return this.app.call("/v1/images/" + image[1], { signal: req.signal });
     const interaction = widgetRequest(req, path, this.app.call);
     if (interaction != null) return interaction;
+    const asked = await extensionRequests(req, path, this.app.call);
+    if (asked !== undefined) return asked;
     if (path === "/api/plugins" && req.method === "GET" && this.app.choice === undefined)
       await this.readChoice(req.signal).catch(() => false);
     if (record(this.app.choice) && this.app.choice["settings_extension_management"] === true) {
@@ -660,6 +664,7 @@ export class PageRoutes {
             return this.app.no("Call stop unavailable", 409);
           return stopCall(this.app.call, path, req.signal);
         }
+        if (approvalPath(path)) return decideCalls(this.app.call, req);
         const called = callRead(path);
         // A cached selection can ask for its snapshot before the first live list,
         // and for what stands above it. A refusal there offers a needless retry.

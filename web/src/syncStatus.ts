@@ -41,6 +41,8 @@ export interface SyncStatus {
   readonly position?: number;
   /** Last moment the Hub was live for this device, when known. */
   readonly lastLiveAt?: number;
+  /** The service answers, and says that its own state is old. */
+  readonly behind?: true;
   readonly outbox: SyncOutboxSummary;
   readonly updateReady: boolean;
 }
@@ -59,6 +61,8 @@ export interface SyncStatusInput {
   readonly fenced: boolean;
   /** Milliseconds since the last frame on an open socket. */
   readonly silenceMs: number;
+  /** How old the state of the service is, by its own word. 0 when it is the one of now. */
+  readonly behindMs?: number;
   readonly lastLiveAt?: number;
   readonly outbox: SyncOutboxSummary;
   readonly updateReady: boolean;
@@ -67,6 +71,9 @@ export interface SyncStatusInput {
 /** A healthy socket carries a heartbeat every 25 s; beyond this silence the
  * connection is presented as unstable before the 60 s watchdog replaces it. */
 export const SYNC_DEGRADED_SILENCE_MS = 30_000;
+/** A host with a copy hears from the service every 5 s. One that says its state
+ * is older than this has lost the way, whatever the line of this device does. */
+export const SYNC_BEHIND_MS = 12_000;
 /** Outage attempts before a blip is presented as being offline. Matches the
  * connection banner's historical threshold. */
 export const SYNC_OFFLINE_ATTEMPTS = 2;
@@ -85,11 +92,13 @@ export const SYNC_OUTAGE_NOTICE_FAILURES = 3;
 /** How long the green "Synced" confirmation lingers after recovery. */
 export const SYNC_RECOVERED_FLASH_MS = 2_000;
 
+const isBehind = (input: SyncStatusInput): boolean => (input.behindMs ?? 0) > SYNC_BEHIND_MS;
+
 export function deriveSyncPhase(input: SyncStatusInput): SyncPhase {
   if (input.fenced) return "fenced";
   if (input.pausedForAuth) return "auth_required";
   if (input.connected && input.socket === "open") {
-    return input.silenceMs > SYNC_DEGRADED_SILENCE_MS ? "degraded" : "live";
+    return input.silenceMs > SYNC_DEGRADED_SILENCE_MS || isBehind(input) ? "degraded" : "live";
   }
   if (input.capacity === "waiting" || input.capacity === "channel_limit") {
     return "waiting";
@@ -121,6 +130,7 @@ export function deriveSyncStatus(
       : {}),
     ...(input.position !== undefined && phase === "waiting" ? { position: input.position } : {}),
     ...(input.lastLiveAt !== undefined ? { lastLiveAt: input.lastLiveAt } : {}),
+    ...(phase === "degraded" && isBehind(input) ? { behind: true as const } : {}),
   };
   if (
     previous !== undefined &&
@@ -131,6 +141,7 @@ export function deriveSyncStatus(
     previous.retryAt === status.retryAt &&
     previous.position === status.position &&
     previous.lastLiveAt === status.lastLiveAt &&
+    previous.behind === status.behind &&
     previous.updateReady === status.updateReady &&
     previous.outbox.pending === status.outbox.pending &&
     previous.outbox.held === status.outbox.held &&
@@ -216,6 +227,9 @@ export function syncStatusDetail(status: SyncStatus, now: number): string {
     case "waiting":
       return "Another client holds this account's active seat. Matrix retries automatically.";
     case "degraded":
+      if (status.behind === true) {
+        return `The way to Matrix is slow or cut. What you see is the state ${synced === null || synced === "just now" ? "of a moment ago" : `of ${synced}`}; newer changes follow by themselves.${queued}`;
+      }
       return `Last heard from Matrix ${relativeAge(now - 0, now) === "just now" ? "a moment ago" : "recently"}; waiting for a heartbeat.`;
     case "offline":
       return `This device is offline; check its network. ${synced ? `Last synced ${synced}. ` : ""}Everything you write is saved on this device.${queued}`;
@@ -299,6 +313,7 @@ export function syncNoticeDelay(status: SyncStatus, now: number): number | null 
       return Math.max(0, status.since + SYNC_OFFLINE_NOTICE_MS - now);
     // A silent socket has not failed yet, so only its duration counts.
     case "degraded":
+      if (status.behind === true) return Math.max(0, status.since + SYNC_PRESENTATION_DEBOUNCE_MS - now);
       return Math.max(0, status.outageSince + SYNC_OUTAGE_NOTICE_MS - now);
     case "connecting":
     case "unreachable":

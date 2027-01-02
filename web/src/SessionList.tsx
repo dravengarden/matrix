@@ -294,7 +294,7 @@ export function SessionList({
     rowKeys: state.rowKeys,
     rowByKey: state.rowByKey,
     sessionFolders: state.sessionFolders,
-    reading: { sessions: state.byId, activeId, held: mobileDrawer && mobileDrawerOpen },
+    reading: { sessions: state.listedById, activeId, held: mobileDrawer && mobileDrawerOpen },
     mobileDrawer,
     listRef,
     placesRef,

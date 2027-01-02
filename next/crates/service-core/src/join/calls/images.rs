@@ -6,10 +6,49 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use machine_wire::execution::{ImageArtifact, ImageChild, ImageDelivery, ImageProfile, ImageRound};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Kept", into = "Kept")]
 pub struct Pin {
     pub binding: ImageChild,
     pub generation: String,
     pub account: String,
+}
+/// As the ledger has it. The release before knows only the profile of a picture,
+/// and must still be able to clear the folder. A child that reads has no
+/// generation: nothing starts it there.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    binding: ImageChild,
+    generation: String,
+    account: String,
+}
+impl From<Kept> for Pin {
+    fn from(mut kept: Kept) -> Self {
+        if kept.generation.is_empty() {
+            kept.binding.profile = ImageProfile::ReadOnlyV1;
+        }
+        Self {
+            binding: kept.binding,
+            generation: kept.generation,
+            account: kept.account,
+        }
+    }
+}
+impl From<Pin> for Kept {
+    fn from(mut pin: Pin) -> Self {
+        pin.binding.profile = ImageProfile::ImageV1;
+        Self {
+            binding: pin.binding,
+            generation: pin.generation,
+            account: pin.account,
+        }
+    }
+}
+impl Pin {
+    /// Only a picture stays with its release. A reading child resumes with
+    /// the release of its account, like any other session.
+    pub(in crate::join) fn runs(&self, generation: &str) -> bool {
+        self.binding.profile == ImageProfile::ReadOnlyV1 || self.generation == generation
+    }
 }
 /// The signed-in account on the caller's Machine whose worker draws.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,7 +69,7 @@ pub struct Ask<'a> {
 }
 
 pub enum Preparation {
-    Round(ImageRound),
+    Round(Box<ImageRound>),
     /// The earlier worker of the child still holds its folder. It was asked to rest.
     Resting,
     /// This child can take no further round.
@@ -108,32 +147,24 @@ pub fn prepare(
     let source = service
         .db
         .read_with(|tx| caller_root(tx, worker, machine))?;
-    let roots = service.roots.read().unwrap();
-    let ids = roots
-        .iter()
-        .flat_map(|r| &r.workspaces)
-        .filter(|w| w.canonical_path == source)
-        .collect::<Vec<_>>();
-    let [workspace] = ids.as_slice() else {
-        bail!("ambiguous workspace")
-    };
     let call = call_id(parent, ask.operation)?;
     let round = ImageRound {
         parent_session_id: parent.clone(),
         child_session_id: ask.child.map_or_else(|| format!("n-{call}"), str::to_owned),
         call_id: call,
-        workspace_id: workspace.id.clone(),
+        workspace_id: service.workspace_id(&source)?,
         source_cwd: worker.launch.cwd.clone(),
         profile: ImageProfile::ImageV1,
         files: ask.files.to_vec(),
+        output_schema: None,
+        documents: vec![],
     };
-    drop(roots);
     let Some(child) = ask.child else {
         service.db.write_with(|tx| {
             caller_root(tx, worker, machine)?;
             image_cleanup::remember(tx, parent, &round.child_session_id, machine)
         })?;
-        return Ok(Preparation::Round(round));
+        return Ok(Preparation::Round(Box::new(round)));
     };
     let reg = root.registration(child)?;
     let drawing = route(root, &reg)?;
@@ -157,7 +188,7 @@ pub fn prepare(
         let Some(view) =
             machine::view(tx, child)?.filter(|view| !view.exited && view.binding.worker.is_some())
         else {
-            return Ok(Preparation::Round(round));
+            return Ok(Preparation::Round(Box::new(round)));
         };
         if !drawing.host_idle(&reg) {
             return Ok(Preparation::Closed);

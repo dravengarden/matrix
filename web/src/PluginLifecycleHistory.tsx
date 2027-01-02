@@ -209,7 +209,16 @@ export function PluginLifecycleHistory(
           {history?.requires_reconciliation && (
             <Alert severity="warning">
               This installation slot is protected pending reconciliation.
-              Refreshing evidence does not clear it.
+              Refreshing evidence does not clear it. If the end of the change
+              stays unknown, you can choose a new one a few minutes later.
+            </Alert>
+          )}
+          {history && !history.requires_reconciliation &&
+            history.entries.some(({ operation }) => operation.phase === "needs_attention") && (
+            <Alert severity="info">
+              The end of an earlier change stayed unknown, and nothing repeats
+              it. Look at what is installed now, then choose a new change if you
+              still need one.
             </Alert>
           )}
           {history?.entries.length === 0 && (

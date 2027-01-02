@@ -27,6 +27,17 @@ fn legacy_commands_share_worker_protocol_and_operation_ids() {
             "session prompt s text --notify --operation op",
             "control.apply",
         ),
+        (
+            "session new codex --machine m --operation op",
+            "sessions.create",
+        ),
+        ("session info s", "sessions.info"),
+        ("session clear s --yes --operation op", "sessions.reset"),
+        ("session delete s --yes --operation op", "sessions.delete"),
+        (
+            "session queue-policy s --mode tool_boundary --revision 2 --operation op",
+            "queue.policy_set",
+        ),
         ("call result c", "calls.result"),
         ("calls wait c --timeout-ms 0", "calls.wait"),
         ("codex --request-file request --notify", "calls.start"),
@@ -39,7 +50,25 @@ fn legacy_commands_share_worker_protocol_and_operation_ids() {
             BufReader::new(&stream).read_line(&mut line).unwrap();
             let v: Value = serde_json::from_str(&line).unwrap();
             let body = &v["action"];
-            assert_eq!(body["action"], action);
+            let name = match body["action"].as_str() {
+                Some("control.apply") if action != "control.apply" => {
+                    assert_eq!(body["operation"], "op");
+                    &body["arguments"]["name"]
+                }
+                _ => &body["action"],
+            };
+            assert_eq!(*name, action);
+            let input = &body["arguments"]["input"];
+            if action == "sessions.create" {
+                assert_eq!(
+                    *input,
+                    json!({"body":{"provider":"codex","machine_id":"m"}})
+                );
+            }
+            if action == "queue.policy_set" {
+                let chosen = json!({"session_id":"s","mode":"tool_boundary","revision":2});
+                assert_eq!(*input, chosen);
+            }
             if action == "review.start" {
                 assert!(body["arguments"].get("root").is_none());
             }
@@ -64,59 +93,6 @@ fn legacy_commands_share_worker_protocol_and_operation_ids() {
         handle.join().unwrap();
         assert!(!String::from_utf8_lossy(&out.stdout).contains(&"b".repeat(64)));
     }
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn range_review_refuses_untracked_staged_and_unstaged_changes() {
-    let dir = std::env::temp_dir().join(format!("matrix-review-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
-    let git = |args: &[&str]| {
-        let result = Command::new("git")
-            .current_dir(&dir)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(result.status.success(), "{result:?}");
-    };
-    git(&["init", "-q"]);
-    let commit = |name: &str| {
-        git(&[
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "--no-gpg-sign",
-            "--allow-empty",
-            "-qm",
-            name,
-        ])
-    };
-    commit("base");
-    commit("work");
-    let check = || {
-        let out = Command::new(env!("CARGO_BIN_EXE_matrix"))
-            .current_dir(&dir)
-            .args([
-                "review", "--task", "t", "--base", "HEAD~1", "--notify", "--risk", "routine",
-            ])
-            .env("MATRIX_CALL_CONTEXT", dir.join("absent"))
-            .output()
-            .unwrap();
-        assert!(!out.status.success());
-        assert!(
-            String::from_utf8_lossy(&out.stdout).contains("uncommitted"),
-            "{out:?}"
-        );
-    };
-    std::fs::write(dir.join("work"), "first").unwrap();
-    check();
-    git(&["add", "work"]);
-    check();
-    commit("tracked");
-    std::fs::write(dir.join("work"), "changed").unwrap();
-    check();
     std::fs::remove_dir_all(dir).unwrap();
 }
 

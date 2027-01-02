@@ -17,7 +17,7 @@ export function RequestKindGlyph({
   kind,
   risk,
 }: {
-  kind: "permission" | "call" | "question" | "unavailable";
+  kind: "permission" | "call" | "question" | "install" | "unavailable";
   risk: ApprovalRisk;
 }) {
   const tokens = useUiTokens();

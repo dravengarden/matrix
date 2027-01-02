@@ -107,6 +107,10 @@ pub enum MachineCommand {
         step: Box<InstallStep>,
         plugin: Box<DesiredPlugin>,
     },
+    QueryPluginUninstallStep {
+        request_id: String,
+        step: Box<removal::UninstallStep>,
+    },
     QueryPluginInstallStep {
         request_id: String,
         step: Box<InstallStep>,

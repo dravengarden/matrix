@@ -1,6 +1,7 @@
 //! Moves what was committed from the log file into the ledger file, on a
 //! thread and a connection of its own. A commit only appends and never pays
 //! for this.
+use crate::copy::trail::Commits;
 use crate::line::Line;
 use crate::readers::{HOLD, Readers};
 use crate::spent::{LONG_READ, Over, Record};
@@ -84,6 +85,7 @@ impl Upkeep {
         line: Arc<Line>,
         readers: Arc<Readers>,
         strain: Arc<Record>,
+        commits: Arc<Commits>,
     ) -> Result<Self> {
         let db = Connection::open_with_flags(
             ledger,
@@ -91,10 +93,14 @@ impl Upkeep {
         )?;
         db.busy_timeout(Duration::ZERO)?;
         db.execute_batch("PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0;")?;
+        let pin = Pin(Connection::open_with_flags(
+            ledger,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?);
         let bell = Arc::new(Bell::default());
         let hears = bell.clone();
         let thread = tasks::named("ledger-upkeep", move || {
-            run(&db, &line, &readers, &strain, &hears)
+            run((&db, &pin), &line, &readers, &strain, &commits, &hears)
         })?;
         Ok(Self {
             bell,
@@ -138,6 +144,12 @@ impl Upkeep {
     }
 }
 
+impl crate::Journal {
+    pub(crate) fn cut(&self, wait: Duration) -> bool {
+        self.0.upkeep.as_ref().is_some_and(|u| u.cut(wait))
+    }
+}
+
 impl Drop for Upkeep {
     fn drop(&mut self) {
         self.end();
@@ -158,7 +170,37 @@ fn pause(bell: &Bell) {
     }
 }
 
-fn run(db: &Connection, line: &Line, readers: &Readers, strain: &Record, bell: &Bell) {
+/// The log begins anew only when nobody reads in it and all of it was moved.
+/// While this reads, what comes later stays, and is not moved. So whoever
+/// follows the ledger for a copy can note first what the log says.
+struct Pin(Connection);
+
+impl Pin {
+    fn hold<T>(&self, commits: &Commits, work: impl FnOnce() -> T) -> T {
+        if !commits.followed() {
+            return work();
+        }
+        // Without it a feed may have to look at the whole ledger once.
+        let held = self
+            .0
+            .execute_batch("BEGIN; SELECT count(*) FROM sqlite_schema;");
+        let done = work();
+        commits.note();
+        if held.is_ok() {
+            let _ = self.0.execute_batch("COMMIT");
+        }
+        done
+    }
+}
+
+fn run(
+    (db, pin): (&Connection, &Pin),
+    line: &Line,
+    readers: &Readers,
+    strain: &Record,
+    commits: &Commits,
+    bell: &Bell,
+) {
     // When to try again what a read stopped.
     let mut again: Option<Duration> = None;
     let mut told: Option<Instant> = None;
@@ -179,7 +221,11 @@ fn run(db: &Connection, line: &Line, readers: &Readers, strain: &Record, bell: &
             (wish.gone < wish.asked).then_some(wish.asked)
         };
         // Beside the writer and the readers. Nobody waits for it.
-        let move_all = || checkpoint(db, "PASSIVE").unwrap_or((true, 0, i64::MIN));
+        let move_all = || {
+            pin.hold(commits, || {
+                checkpoint(db, "PASSIVE").unwrap_or((true, 0, i64::MIN))
+            })
+        };
         let (_, mut log, _) = move_all();
         readers.hold_at_most(if log >= FAR { LONG_READ } else { HOLD });
         if log >= FAR && told.is_none_or(|at| at.elapsed() >= TOLD) {
@@ -201,6 +247,8 @@ fn run(db: &Connection, line: &Line, readers: &Readers, strain: &Record, bell: &
             let short = |log: i64, done: i64| log.saturating_sub(done) <= REST;
             let cut = || {
                 let _turn = line.enter();
+                // Nobody writes now, and only little came since the last look.
+                commits.note();
                 matches!(checkpoint(db, "TRUNCATE"), Ok((false, ..)))
             };
             let mut is_cut = short(log, done) && cut();

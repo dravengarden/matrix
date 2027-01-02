@@ -217,6 +217,20 @@ pub(crate) fn marked(routes: Router, mark: String) -> Router {
     }))
 }
 
+/// The number of the newest change that a page has seen. It sends the highest
+/// one that any answer told, so that no host shows it an older state.
+pub(crate) const SEEN: &str = "matrix-seen";
+
+pub(crate) fn seen(routes: Router, notices: crate::join::order::Notices) -> Router {
+    routes.layer(axum::middleware::map_response(
+        move |mut answer: axum::response::Response| {
+            // After the state was read: it has no change that is newer.
+            answer.headers_mut().insert(SEEN, notices.told().into());
+            std::future::ready(answer)
+        },
+    ))
+}
+
 async fn command<B: Backend>(
     State(backend): State<Arc<B>>,
     identity: Option<Extension<Caller>>,
@@ -659,6 +673,9 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
         _ => return,
     };
     for row in rows {
+        if !reads("call_asks") {
+            row.call_asks = None;
+        }
         if !reads("sidebar") {
             row.split_place = None;
             row.background = None;
@@ -721,6 +738,9 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
         }
         if !reads("extensions") {
             row.extensions = None;
+        }
+        if !reads("installs") {
+            row.installs = None;
         }
         if !reads("repository") {
             row.repository = None;
@@ -843,6 +863,7 @@ fn classify(error: &anyhow::Error) -> &'static str {
     }
 }
 
+#[cfg(test)]
 #[tasks::test]
 async fn diagnostic_codes_do_not_include_error_text() {
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
@@ -882,6 +903,7 @@ fn quiet_list_changes_in_timestamps_need_no_second_body() {
     assert_eq!(versioned("reader", &mut view, known, true).status(), 200);
 }
 
+#[cfg(test)]
 #[tasks::test]
 async fn list_choices_once() {
     let mut rows = Vec::new();

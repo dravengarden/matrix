@@ -28,6 +28,11 @@ pub(super) fn values(tx: &Transaction<'_>, owner: &str) -> Result<Value> {
     Ok(stored(tx, owner)?.2)
 }
 
+/// As the page shows them, for a session of the same person.
+pub(crate) fn read(tx: &Transaction<'_>, owner: &str) -> Result<Value> {
+    Ok(preferences(tx, owner, None)?.1)
+}
+
 pub(super) fn preferences(
     tx: &Transaction<'_>,
     owner: &str,
