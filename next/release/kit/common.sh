@@ -250,7 +250,39 @@ P
 }
 can_return() {
   signed_out "$E/service.json" "$E/service.of-$1.json" || return 1
-  python3 -IB "$HERE/reader.py" --before "$1" "$E/service.of-$1.json"
+  local how=--before
+  answers || how=--before-down
+  python3 -IB "$HERE/reader.py" "$how" "$1" "$E/service.of-$1.json"
+}
+# The older release would leave the rest of a decided deletion, and the newer one
+# may not start. So its program takes the rest from the stopped ledger. It reads
+# only where the ledger is. Each piece is one commit: after a cut it goes on.
+finish_deletions() { # RELEASE CONFIGURATION [RELEASE CONFIGURATION], the next is asked when one cannot
+  local program said
+  while [ $# -ge 2 ]; do
+    program=$(readlink -f "$H/releases/$1")/service/bin/service
+    if said=$(systemd-run --quiet --pipe --wait --collect -p User=matrix-next -p PrivateNetwork=yes -p PrivateTmp=yes -p ProtectSystem=strict \
+      -p ProtectHome=yes -p NoNewPrivileges=yes -p MemoryMax=1G -p RuntimeMaxSec=900 -p ReadWritePaths=/var/lib/matrix-next -p "LoadCredential=probe:$2" --expand-environment=no \
+      "$(command -v sh)" -ec 'exec "$1" --finish-deletions "$CREDENTIALS_DIRECTORY/probe"' finish "$program" 2>&1 </dev/null); then
+      echo "$1: $said"; return 0
+    fi
+    echo "$1 cannot finish them: $(tail -c 400 <<<"$said")"
+    shift 2
+  done
+  return 1
+}
+no_way_back() { # what a person can do, with the newest copy that the release before can read
+  local copy
+  copy=$(find "$B" -maxdepth 1 -name 'ledger-without-witness-*.sqlite' ! -name '*.needs-newer.*' -printf '%f\n' 2>/dev/null | sort -t- -k4,4n | tail -n 1)
+  cat <<TEXT
+NO: a permanent deletion is not finished, no release could finish it, and $1 must not start over what is left.
+The ledger is whole. What a person can do:
+ 1. Repair the reason above, most often a full disk, then run recover.sh. It goes on where this stopped.
+ 2. Or start a release that knows such deletions, this one or a newer one. It finishes them by itself.
+ 3. Or, as the last way, give $1 a copy of the ledger from before: $B/${copy:-"(none found)"}
+    See "On a new host" in install/README.md. Keep the present ledger. Everything after that copy is then missing,
+    and what was deleted since is there again.
+TEXT
 }
 
 # Keep the marker on refusal. Restore the matching config, units and timers
@@ -280,7 +312,13 @@ settled_ledger() { # on the stopped ledger: may the version before go on with it
     *) return 1 ;;
   esac
   signed_out "$config" "$2" "releases/$current" || return 1
-  python3 -I "$HERE/reader.py" "$current" "$config" "$1" "$2"; }
+  local rc=0
+  python3 -I "$HERE/reader.py" "$current" "$config" "$1" "$2" || rc=$?
+  [ "$rc" = 4 ] || return "$rc"
+  finish_deletions "$current" "$config" "$1" "$2" &&
+    python3 -I "$HERE/reader.py" "$current" "$config" "$1" "$2" && return 0
+  no_way_back "$1"
+  return 1; }
 
 window() {
   python3 -IB "$HERE/window.py" || exit 9

@@ -32,5 +32,10 @@ The service deletes a long session in many short turns, and only the release
 that runs knows what is left. An ordinary switch is not quiet until the last
 turn. Every way to an older release first waits up to three minutes for it, and
 is refused after that. Nothing was changed then, so repeat it a few minutes
-later. On a stopped ledger an older release is refused at once, and the newer
-one is started again and goes on.
+later.
+
+When that release does not answer, nobody is waited for. On the stopped ledger
+its program takes the rest with `service --finish-deletions FILE`, and only then
+the older release starts. The command reads only where the ledger and its witness
+are, so it also works in a release that cannot start. `recover.sh` goes the same
+way. If the command fails too, the kit says what a person can do.

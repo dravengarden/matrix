@@ -7,6 +7,7 @@
 //! session where it is.
 use super::*;
 mod rest;
+pub use rest::finish_deletions;
 use rusqlite::{OptionalExtension, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 use trash_waits::{Held, Swept};
@@ -727,48 +728,43 @@ const ROW: i64 = 1 << 10;
 /// One look for the names of uploads reads for so long at once.
 const PIECE: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// Drop a piece of what no copy shows any more, and records that have nothing
-/// left to say. False when nothing is left to do.
-fn settle_some(tx: &Transaction<'_>) -> Result<bool> {
-    let needed = needed(tx)?;
-    let rows = tx
-        .prepare("SELECT session,archive FROM service_deletions WHERE archive>0")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<Vec<(String, u64)>>>()?;
-    for (session, kept) in rows {
-        let end = needed.get(&session).copied().unwrap_or(0).min(kept);
-        if end < kept {
-            if !trim_some(tx, &session, end)? {
-                trim(tx, &session, end)?;
-                tx.execute(
-                    "UPDATE service_deletions SET archive=? WHERE session=?",
-                    (end, &session),
-                )?;
-            }
-            return Ok(true);
+/// Overwrites a piece of what no copy shows of this deleted session. Without
+/// anything left its record goes too. False once nothing is to be done.
+fn settle_some(tx: &Transaction<'_>, session: &str) -> Result<bool> {
+    let kept = archive(tx, session)?.unwrap_or(0);
+    let end = needed(tx)?.get(session).copied().unwrap_or(0).min(kept);
+    if end < kept {
+        if !trim_some(tx, session, end)? {
+            trim(tx, session, end)?;
+            tx.execute(
+                "UPDATE service_deletions SET archive=? WHERE session=?",
+                (end, session),
+            )?;
         }
+        return Ok(true);
     }
     tx.execute(
-        "DELETE FROM service_deletions WHERE archive=0 AND cleaned=1",
-        [],
+        "DELETE FROM service_deletions WHERE session=? AND archive=0 AND cleaned=1",
+        [session],
     )?;
     Ok(false)
 }
 
-/// Whether `settle_some` has anything to do.
-fn unsettled(tx: &Transaction<'_>) -> Result<bool> {
+/// The deleted sessions for which `settle_some` has anything to do.
+fn unsettled(tx: &Transaction<'_>) -> Result<Vec<String>> {
     let needed = needed(tx)?;
     let mut rows =
         tx.prepare("SELECT session,archive FROM service_deletions WHERE archive>0 OR cleaned=1")?;
     let mut rows = rows.query([])?;
+    let mut found = Vec::new();
     while let Some(row) = rows.next()? {
-        let kept: u64 = row.get(1)?;
-        let end = needed.get(&row.get::<_, String>(0)?).copied().unwrap_or(0);
+        let (session, kept): (String, u64) = (row.get(0)?, row.get(1)?);
+        let end = needed.get(&session).copied().unwrap_or(0);
         if kept == 0 || end < kept {
-            return Ok(true);
+            found.push(session);
         }
     }
-    Ok(false)
+    Ok(found)
 }
 
 /// The newest frames first, then events that never got a position. False when
@@ -951,7 +947,9 @@ fn family(tx: &Transaction<'_>, root: &str) -> Result<Vec<String>> {
     Ok(found)
 }
 
-const CHILDREN: &str = "SELECT DISTINCT child FROM agent_calls WHERE caller=? ORDER BY child";
+/// One that is half deleted is no session any more.
+const CHILDREN: &str = "SELECT DISTINCT child FROM agent_calls WHERE caller=?
+     AND EXISTS(SELECT 1 FROM service_sessions WHERE session=child) ORDER BY child";
 fn add(tx: &Transaction<'_>, sql: &str, of: &str, found: &mut Vec<String>) -> Result<()> {
     let more = tx
         .prepare_cached(sql)?
@@ -1252,7 +1250,7 @@ impl Joined {
                 .read_with(|tx| planned(tx, who, operation, &digest))?
         {
             // The service can have stopped between the decision and this.
-            self.overwrite()?;
+            self.overwrite(&done.gone)?;
             return Ok(Ok(done));
         }
         for _ in 0..AGAIN {
@@ -1267,7 +1265,7 @@ impl Joined {
             };
             match self.decide(&asked)? {
                 Decided::Done(done) => {
-                    self.overwrite()?;
+                    self.overwrite(&done.gone)?;
                     return Ok(Ok(done));
                 }
                 Decided::Kept(kept) => return Ok(Err(kept)),
@@ -1470,8 +1468,8 @@ impl Joined {
 
     /// Nobody is told that it is deleted before all of it is overwritten. What
     /// fails here goes on with the sweep, and with the same question again.
-    fn overwrite(&self) -> Result<()> {
-        self.settle_rest()?;
+    fn overwrite(&self, sessions: &[String]) -> Result<()> {
+        self.settle_these(sessions)?;
         self.db.erase_with(|_, _| Ok(()))
     }
 
@@ -1773,7 +1771,7 @@ impl Joined {
                 })?;
                 match done {
                     Some(done) => {
-                        self.overwrite()?;
+                        self.overwrite(&done.gone)?;
                         self.told(done)
                     }
                     None => Ok(TrashState {
@@ -1783,7 +1781,7 @@ impl Joined {
                 }
             }
             TrashAsk::Gone(q) => {
-                self.settle_rest()?;
+                self.settle_these(&q.sessions)?;
                 let gone = self.db.read_with(|tx| {
                     let mut found = Vec::new();
                     for s in &q.sessions {
@@ -2076,7 +2074,7 @@ impl Joined {
             )?;
             Ok(())
         })?;
-        self.settle_rest()
+        self.settle_these(&[session])
     }
 
     /// Why it stays there, if so, the number of its move, and how long it
@@ -3903,11 +3901,11 @@ pub(crate) mod tests {
                 )?)
             })
         };
-        assert!(db.secure_write_with(settle_some)?);
+        assert!(db.secure_write_with(|tx| settle_some(tx, "a"))?);
         assert_eq!(left()?, (6, 7, 1));
         shelf.joined.settle_rest()?;
         assert_eq!(left()?, (0, 0, 0));
-        assert!(!db.read_with(unsettled)?);
+        assert!(db.read_with(unsettled)?.is_empty());
         Ok(())
     }
 

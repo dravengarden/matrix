@@ -346,10 +346,20 @@ fn inventory(db: &Connection) -> Result<(Vec<String>, Option<String>)> {
     Ok((found, None))
 }
 
+/// A release before this one would leave the rest of a half-done deletion.
 pub(crate) fn backup_reader(db: &Connection) -> Result<ledger::BackupReader> {
-    Ok(match inventory(db)?.1 {
-        Some(_) => ledger::BackupReader::NewerRelease,
-        None => ledger::BackupReader::Current,
+    let half = || -> Result<bool> {
+        Ok(db.table_exists(None, "service_deletions")?
+            && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_deletions WHERE cleaned<0)",
+                [],
+                |r| r.get(0),
+            )?)
+    };
+    Ok(if inventory(db)?.1.is_some() || half()? {
+        ledger::BackupReader::NewerRelease
+    } else {
+        ledger::BackupReader::Current
     })
 }
 

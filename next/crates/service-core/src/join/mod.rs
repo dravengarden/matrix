@@ -84,6 +84,7 @@ mod sleep;
 mod wait;
 mod waking;
 pub use provider::ProviderKind;
+pub use purge::finish_deletions;
 mod automatic;
 mod clearing;
 mod delivery;

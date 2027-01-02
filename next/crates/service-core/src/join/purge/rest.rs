@@ -69,6 +69,37 @@ pub(super) fn finished(tx: &Transaction<'_>, s: &str) -> Result<bool> {
     )?)
 }
 
+/// Where the ledger is. Whatever else the settings hold is not looked at.
+#[derive(serde::Deserialize)]
+struct Place {
+    ledger: std::path::PathBuf,
+    witness: std::path::PathBuf,
+}
+
+/// For a stopped service whose release does not start: the rest of every decided
+/// deletion, so that the release before can take the ledger again. It needs the
+/// ledger and its witness, and no network, sign-in, Pack or other setting.
+pub fn finish_deletions(settings: &std::path::Path) -> Result<()> {
+    let place: Place = serde_json::from_slice(&std::fs::read(settings)?)
+        .map_err(|_| anyhow::anyhow!("the settings do not name the ledger"))?;
+    let db = Journal::open(&place.ledger, &place.witness)?;
+    ensure!(!db.needs_review(), "the ledger awaits a review");
+    let before = db.read_with(unfinished)?.len();
+    let joined = Joined::new(db, Arc::new(Catalog::default()), String::new());
+    let done = joined.settle_rest();
+    let left = joined.db.read_with(unfinished)?.len();
+    if left > 0 {
+        done?;
+        bail!("{left} deletion(s) have rows left");
+    }
+    // The release before knows how to go on with a transcript.
+    if let Err(error) = done {
+        eprintln!("a transcript is left for the next start: {error:#}");
+    }
+    println!("finished {before} deletion(s)");
+    Ok(())
+}
+
 /// What finds the rows of the session `?1`.
 pub(super) fn condition(rule: Rule) -> Option<String> {
     match rule {
@@ -182,40 +213,94 @@ fn there(tx: &Transaction<'_>, table: &str) -> Result<bool> {
 impl Joined {
     /// Deletions whose rows are not all gone, then the transcripts of deleted
     /// sessions, a piece in each turn. The record of a deletion says until the
-    /// end what is still to do, also after a restart.
+    /// end what is still to do, also after a restart. One that fails holds up no
+    /// other. The first error comes at the end.
     pub(crate) fn settle_rest(&self) -> Result<()> {
         if self.db.needs_review() {
             return Ok(());
         }
         let _one = self.settling.lock().expect("settling");
+        let mut failed = None;
+        let mut tried = BTreeSet::new();
         loop {
-            let open = self.db.read_with(unfinished)?;
+            let mut open = self.db.read_with(unfinished)?;
+            open.retain(|s| tried.insert(s.clone()));
+            if open.is_empty() {
+                break;
+            }
+            let mut ready = Vec::new();
+            for s in open {
+                match self.take_own(&s) {
+                    Ok(()) => ready.push(s),
+                    Err(error) => failed = failed.or(Some(error)),
+                }
+            }
+            if self.take_last(&ready).is_err() {
+                for s in &ready {
+                    failed = failed.or(self.take_last(std::slice::from_ref(s)).err());
+                }
+            }
+        }
+        tried.clear();
+        loop {
+            let mut open = self.db.read_with(unsettled)?;
+            open.retain(|s| tried.insert(s.clone()));
             if open.is_empty() {
                 break;
             }
             for s in &open {
-                self.take_rows(s)?;
-                for actor in actors(s) {
-                    let mut walk = self.db.forget(&actor, None)?;
-                    while walk.is_some() {
-                        walk = self.db.forget(&actor, walk)?;
-                    }
-                }
-            }
-            // Only now nothing else of them can name an upload.
-            self.take_attached(&open)?;
-            for s in &open {
-                self.db.write_with(|tx| {
-                    tx.execute(
-                        "UPDATE service_deletions SET cleaned=-1-cleaned WHERE session=? AND cleaned<0",
-                        [s],
-                    )?;
-                    Ok(())
-                })?;
+                failed = failed.or(self.settle_transcript(s).err());
             }
         }
-        while self.db.read_with(unsettled)? {
-            self.db.secure_write_with(settle_some)?;
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// The same for who waits for these. What fails elsewhere is not theirs.
+    pub(super) fn settle_these<S: AsRef<str>>(&self, sessions: &[S]) -> Result<()> {
+        let done = self.settle_rest();
+        if done.is_ok() {
+            return Ok(());
+        }
+        let whole = self.db.read_with(|tx| {
+            let open = unsettled(tx)?;
+            for s in sessions.iter().map(AsRef::as_ref) {
+                if !finished(tx, s)? || open.iter().any(|o| o == s) {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })?;
+        if whole { Ok(()) } else { done }
+    }
+
+    fn settle_transcript(&self, s: &str) -> Result<()> {
+        while self.db.secure_write_with(|tx| settle_some(tx, s))? {}
+        Ok(())
+    }
+
+    /// What only this session has.
+    fn take_own(&self, s: &str) -> Result<()> {
+        self.take_rows(s)?;
+        for actor in actors(s) {
+            let mut walk = self.db.forget(&actor, None)?;
+            while walk.is_some() {
+                walk = self.db.forget(&actor, walk)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Only now nothing else of them can name an upload. Then they are finished.
+    fn take_last(&self, sessions: &[String]) -> Result<()> {
+        self.take_attached(sessions)?;
+        for s in sessions {
+            self.db.write_with(|tx| {
+                tx.execute(
+                    "UPDATE service_deletions SET cleaned=-1-cleaned WHERE session=? AND cleaned<0",
+                    [s],
+                )?;
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -954,14 +1039,29 @@ mod tests {
         let stops = std::mem::take(&mut *stops.lock().expect("stops"));
         assert!(stops.len() > 60, "{}", stops.len());
         let stops = stops.into_iter().collect::<Result<Vec<_>>>()?;
-        let look = |place: usize, stop| -> Result<bool> {
+        let look = |place: usize, stop: &tempfile::TempDir| -> Result<bool> {
+            // Every second one without a start, as the release tool does it.
+            let offline = place % 2 == 1;
+            if offline {
+                let settings = stop.path().join("settings");
+                let (ledger, witness) = (stop.path().join("ledger"), stop.path().join("witness"));
+                let more = json!({"ledger":ledger,"witness":witness,"provider_kinds":7});
+                std::fs::write(&settings, more.to_string())?;
+                finish_deletions(&settings)?;
+            }
             let shelf = Shelf::copy_from(stop)?;
             if shelf.left()? == ["a", "b"] {
                 assert_eq!(all(&shelf)?, before, "{place}");
                 return Ok(true);
             }
             // In the middle of the rows that were many.
-            if place == 31 {
+            if place == 30 {
+                let image = Connection::open(shelf.path.join("ledger.sqlite"))?;
+                assert!(matches!(
+                    restored::backup_reader(&image)?,
+                    ledger::BackupReader::NewerRelease
+                ));
+                drop(image);
                 let whole = copy(&shelf)?;
                 // The other one waits for its whole time again.
                 for (table, rows) in done.iter().filter(|(t, _)| *t != "service_trash_moves") {
@@ -969,7 +1069,9 @@ mod tests {
                 }
                 assert!(!whole.contains_key("service_deletions"));
             }
-            finish(&shelf)?;
+            if !offline {
+                finish(&shelf)?;
+            }
             assert_eq!(all(&shelf)?, done, "{place}");
             Ok(false)
         };
@@ -1000,5 +1102,30 @@ mod tests {
             "{kept:?}"
         );
         Ok(())
+    }
+
+    /// The rest of `a` cannot go, first before its calls and then after them. Its
+    /// parent is deleted all the same, and nobody is told that `a` is gone.
+    #[test]
+    fn a_deletion_that_fails_holds_up_no_other() -> Result<()> {
+        let shelf = long(3, 3)?;
+        let db = Connection::open(shelf.path.join("ledger.sqlite"))?;
+        db.execute_batch(
+            "PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON;
+             UPDATE agent_calls SET caller='b',child='a';
+             CREATE TRIGGER early BEFORE DELETE ON agent_calls
+               WHEN EXISTS(SELECT 1 FROM service_sessions WHERE session='b') BEGIN SELECT RAISE(ABORT,'no'); END;
+             CREATE TRIGGER late BEFORE DELETE ON service_ops WHEN OLD.session='a' BEGIN SELECT RAISE(ABORT,'no'); END;",
+        )?;
+        drop(db);
+        let shelf = again(&shelf.close())?;
+        let plan = shelf.plan(&["a"])?;
+        assert!(shelf.erase_as("one", &plan).is_err());
+        assert_eq!(shelf.left()?, ["b"]);
+        assert_eq!(shelf.erase(&["b"])?, ["b"]);
+        assert_eq!(shelf.db().read_with(unfinished)?, ["a"]);
+        assert!(finish(&shelf).is_err());
+        Connection::open(shelf.path.join("ledger.sqlite"))?.execute_batch("DROP TRIGGER late")?;
+        finish(&shelf)
     }
 }

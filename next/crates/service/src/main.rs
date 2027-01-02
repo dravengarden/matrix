@@ -81,13 +81,14 @@ async fn run() -> Result<()> {
     }
     let [mode, file] = &args[..] else {
         bail!(
-            "usage: service --config|--check-config|--init|--restore|--release-restored FILE or --check-signed-out FILE SCOPE [MACHINE] or credentials FILE issue|revoke host|session NAME or account FILE [--scope SCOPE] ACTION or carry FILE check|apply|back PLAN"
+            "usage: service --config|--check-config|--init|--restore|--release-restored|--finish-deletions FILE or --check-signed-out FILE SCOPE [MACHINE] or credentials FILE issue|revoke host|session NAME or account FILE [--scope SCOPE] ACTION or carry FILE check|apply|back PLAN"
         )
     };
     match mode.as_str() {
         "--check-backup" => service::host::check_backup(Path::new(file)),
         "--check-config" => Config::check(Path::new(file)),
         "--check-return" => service::join::return_check::check(Path::new(file)),
+        "--finish-deletions" => service::join::finish_deletions(Path::new(file)),
         "--check-call-rollback" => check_call_rollback(Path::new(file)),
         "--config" => {
             // The default hook prints arbitrary payloads even for caught task panics.

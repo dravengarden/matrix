@@ -12,6 +12,9 @@ import sys
 import tempfile
 
 HOME, STATE = Path("/opt/matrix-next"), Path("/var/lib/matrix-next")
+ONLY_DELETIONS = 4   # exit code: everything else is fine
+
+
 def main(current, config, target, previous):
     held = os.open(STATE / "store/ledger", os.O_DIRECTORY)
     try:
@@ -101,7 +104,8 @@ def live_copy(work):
 
 
 # The running release takes the rest of a deletion in short turns. An older one
-# does not know that something is left, so it never starts over it.
+# does not know that something is left, so it never starts over it. Once the
+# service is stopped, `finish_deletions` in common.sh takes the rest.
 DELETION_WAIT, DELETION_PAUSE = 180, 10
 
 
@@ -118,7 +122,8 @@ def serving():
     return subprocess.run(["systemctl", "is-active", "--quiet", "matrix-next.service"]).returncode == 0
 
 
-def check(label, configuration, online=False):
+def check(label, configuration, online=False, answers=True):
+    """ANSWERS: the release that runs does, so it can be waited for. Otherwise nothing would ever finish here."""
     until = time.monotonic() + DELETION_WAIT
     while True:
         left = look(label, configuration, online)
@@ -126,7 +131,13 @@ def check(label, configuration, online=False):
             return 1
         if not left:
             return 0
-        if not online or time.monotonic() >= until or not serving():
+        if not online:
+            print(f"{left} permanent deletion(s) not finished")
+            return ONLY_DELETIONS
+        if not answers or not serving():
+            print(f"{left} permanent deletion(s) not finished, they are finished once the service is stopped")
+            return 0
+        if time.monotonic() >= until:
             print(f"NO: {left} permanent deletion(s) not finished, and {label} would leave the rest. "
                   "The release that runs finishes them by itself, so repeat this in a few minutes")
             return 1
@@ -169,7 +180,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "--capture":
         signal.signal(signal.SIGALRM, signal.SIG_DFL)
         capture(Path(sys.argv[2]), watchdog=True)
-    elif sys.argv[1] == "--before":
-        sys.exit(check(*sys.argv[2:], online=True))
+    elif sys.argv[1] in ("--before", "--before-down"):
+        sys.exit(check(*sys.argv[2:], online=True, answers=sys.argv[1] == "--before"))
     else:
         sys.exit(main(*sys.argv[1:]))
