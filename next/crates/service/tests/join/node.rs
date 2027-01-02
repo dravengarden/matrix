@@ -1,7 +1,8 @@
 //! A second host of the service that answers reads from a copy.
 //!
-//! `SERVICE_BEHIND_NODE=1 cargo test -p service --test host` runs every other
-//! test of a whole service against a node with the service behind it.
+//! `SERVICE_BEHIND_NODE=1 TESTS_IN_REAL_TIME=1 cargo test -p service --test host`
+//! runs every other test of a whole service against a node with the service
+//! behind it, each as a program of its own.
 use super::*;
 
 pub(super) fn everywhere() -> bool {
@@ -33,7 +34,7 @@ impl Node {
         let node = Self::begin(config, main, name).await?;
         awaited(async {
             while node.health().await?["copy"] != true {
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                clock::sleep(Duration::from_millis(20)).await;
             }
             anyhow::Ok(())
         })
@@ -71,7 +72,7 @@ impl Node {
     }
 
     pub(super) async fn health(&self) -> Result<Value> {
-        let mut stream = TcpStream::connect(self.addr).await?;
+        let mut stream = tokio::net::TcpStream::connect(self.addr).await?;
         let ask = format!("GET /healthz HTTP/1.1\r\nHost: {NAME}\r\nConnection: close\r\n\r\n");
         stream.write_all(ask.as_bytes()).await?;
         let mut text = String::new();

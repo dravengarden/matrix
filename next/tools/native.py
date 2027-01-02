@@ -20,8 +20,11 @@ import tomllib
 import build_log
 
 SOURCE = ["every_table_is_named_once", "every_table_of_the_service_is_known",
-          "every_route_says_what_it_does_in_the_trash"]
+          "every_route_says_what_it_does_in_the_trash",
+          "the_live_release_knows_every_table_or_its_way_back_is_written_down"]
 THREADS = "24" if platform.node().split(".")[0] == "hawk" else "8"
+# The release gate runs behind tools/with-llvm. Everything else is Cranelift.
+CODEGEN = os.environ.get("CARGO_PROFILE_DEV_CODEGEN_BACKEND", "cranelift")
 # One switch back to scratch files on disk.
 PLAIN = bool(os.environ.get("NEXT_TESTS_PLAIN"))
 RAM = Path("/dev/shm/next-tests")
@@ -157,14 +160,16 @@ def size():
         raise SystemExit(f"service-core has shrunk. Lower its number in tools/areas.toml to {lines}")
 
 
-# A wait or a clock of its own in a test. Those of product code are refused by Clippy.
-REAL = re.compile(r"\b(?:sleep|sleep_until|timeout|timeout_at|interval|interval_at|recv_timeout|park_timeout|block|"
+# A test on the real clock, and a wait or a clock that no test can move. Those of
+# product code are refused by Clippy.
+REAL_TEST = re.compile(r"#\[tokio::test(?![^\]]*start_paused)")
+REAL = re.compile(r"(?<!clock::)\b(?:sleep|sleep_until|timeout|timeout_at|interval|interval_at|recv_timeout|park_timeout|block|"
                   r"wait_timeout\w*)\(|\bInstant::now\(|\bSystemTime::now\(")
 
 
 def real_time():
-    """No test waits for real time. The old places only become fewer."""
-    places = 0
+    """No test waits for real time. The old tests and places only become fewer."""
+    found = {"tests": 0, "places": 0}
     for file in Path("crates").rglob("*.rs"):
         if "clock" in file.parts[1:2] or "target" in file.parts:
             continue
@@ -173,14 +178,16 @@ def real_time():
             # Below the product code of a file stand its tests.
             at = text.find("#[cfg(test)]\nmod ")
             text = text[at:] if at >= 0 else ""
-        places += len(REAL.findall(text))
-    limit = TABLE["time"]["places"]
-    print(f"real time in tests: {places} places, {limit} allowed", flush=True)
-    if places > limit:
-        raise SystemExit("A test waits for real time. Move the clock instead, see crates/clock. "
-                         "A limit that only ends a broken test is awaited() or NEVER")
-    if places < limit - 50:
-        raise SystemExit(f"Fewer places wait for real time. Lower the number in tools/areas.toml to {places}")
+        found["tests"] += len(REAL_TEST.findall(text))
+        found["places"] += len(REAL.findall(text))
+    for what, count in found.items():
+        limit = TABLE["time"][what]
+        print(f"real time: {count} {what}, {limit} allowed", flush=True)
+        if count > limit:
+            raise SystemExit("A test runs on the real clock. Use #[tasks::test], see AGENTS.md. "
+                             "A limit that only ends a broken test is awaited() or NEVER")
+        if count < limit - 50:
+            raise SystemExit(f"Less runs on the real clock. Lower {what} in tools/areas.toml to {count}")
 
 
 def release_only(mode):
@@ -474,7 +481,7 @@ def check(mode, base, record, lines, named=()):
 
 
 def main(mode, base, named=()):
-    record = dict(mode=mode, commit=git("rev-parse", "HEAD"), start=time.monotonic(),
+    record = dict(mode=mode, codegen=CODEGEN, commit=git("rev-parse", "HEAD"), start=time.monotonic(),
                   load=os.getloadavg()[0], threads=int(THREADS), result=1)
     lines = []
     try:
@@ -491,7 +498,8 @@ def main(mode, base, named=()):
 
 # Use a stable path for Cargo's incremental units, never a shared test result.
 # The caller's Git checkout and its tests see the same files inside this mount.
-POOL = Path("/srv/storage/fast0/agent/cache/next-related-v1")
+# Only Cranelift builds use it. v1 holds what LLVM built before.
+POOL = Path("/srv/storage/fast0/agent/cache/next-related-v2")
 LIMIT = 12 * 1024**3
 
 
@@ -607,7 +615,7 @@ def use_shared(mode):
     # Keep existing warm checkouts (including the landing checkout) on
     # their own incremental history. A shared run writes timings only in
     # the mount, so a new checkout continues to use the same slot.
-    return (mode == "related" and THREADS == "24" and not os.environ.get("CARGO_TARGET_DIR")
+    return (mode == "related" and THREADS == "24" and CODEGEN != "llvm" and not os.environ.get("CARGO_TARGET_DIR")
             and not Path("target/cargo-timings").is_dir() and shutil.which("bwrap"))
 
 

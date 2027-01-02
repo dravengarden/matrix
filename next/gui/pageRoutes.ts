@@ -26,7 +26,7 @@ import { tasks, taskMethod } from "./tasks.ts";
 import { record } from "../crates/service/contract.generated.ts";
 import { away } from "./both.ts";
 import { Creation, destination, refuse } from "./create.ts";
-import { noneYet, Nowhere } from "./none.ts";
+import { noBrowsers, noneYet, Nowhere } from "./none.ts";
 import { callRead } from "./called.ts";
 import { checkoutRead } from "./checkout.ts";
 import { inspect } from "./paths.ts";
@@ -261,6 +261,9 @@ export class PageRoutes {
       if (this.app.choice === undefined) await this.readChoice(req.signal).catch(() => false);
       const browser = isTruthy(this.app.descriptor) ? await browserRequest(req, path, this.app.choice, this.app.descriptor, this.app.call) : undefined;
       if (browser != null) return browser;
+      // Only now: a service with browsers of its accounts has answered above.
+      const none = noBrowsers(req.method, path);
+      if (none !== undefined) return none;
       const key = isTruthy(this.app.descriptor) ? await keyEntry(req, this.app.choice, this.app.call) : undefined;
       if (key != null) return key;
       const login = await sessionLogin(req,this.app.choice,this.app.descriptor,this.app.call,sessionStorage,showLoginSteps);

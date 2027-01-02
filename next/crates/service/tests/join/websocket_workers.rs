@@ -46,7 +46,7 @@ pub(super) async fn ready(ws: &mut Socket, start: &Value, epoch: &str) -> Result
     next(ws, "prompt").await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn h2_placeholder_does_not_bind() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -128,7 +128,7 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
             {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -142,7 +142,7 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
     let prompt = json!({"tag":"prompt","session":"n-a","operation":"two","text":"second"});
     awaited(async {
         while api(&host, &prompt).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
@@ -158,7 +158,7 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
     let resume = json!({"tag":"resume","session":"n-a","operation":"res"});
     awaited(async {
         while api(&host, &resume).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
@@ -208,19 +208,19 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn h3_resume_after_upgrade() -> Result<()> {
     resume(true, false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn h4_old_exit_is_not_the_new_worker() -> Result<()> {
     resume(false, false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn h5_untrusted_snapshot_is_local() -> Result<()> {
     for missing in [false, true] {
@@ -245,7 +245,7 @@ async fn h5_untrusted_snapshot_is_local() -> Result<()> {
                 if page["summary"]["issue"]["state"] == "held" {
                     return Ok::<_, anyhow::Error>(());
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                clock::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -262,7 +262,7 @@ mod modes;
 #[path = "options.rs"]
 mod options;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn r7_choice_survives_restart_and_resume() -> Result<()> {
     resume(false, true).await

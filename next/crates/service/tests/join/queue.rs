@@ -25,7 +25,7 @@ async fn finish(db: &Journal, s: &Joined, id: &str) -> Result<()> {
     s.follow("n-a", "w", 4).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn withdraw_preserves_last_text_and_receipt() -> Result<()> {
     let (dir, db, s) = setup().await?;
@@ -59,7 +59,7 @@ async fn withdraw_preserves_last_text_and_receipt() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn reorder_and_replace_win_before_dispatch() -> Result<()> {
     let (_dir, db, s) = setup().await?;
@@ -87,7 +87,7 @@ async fn reorder_and_replace_win_before_dispatch() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn dispatch_wins_before_withdraw_and_replace() -> Result<()> {
     let (_dir, db, s) = setup().await?;
@@ -108,7 +108,7 @@ async fn dispatch_wins_before_withdraw_and_replace() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn only_people_can_edit_and_unclaimed_first_can_be_removed() -> Result<()> {
     let (_dir, db, s) = setup().await?;
@@ -141,7 +141,7 @@ async fn only_people_can_edit_and_unclaimed_first_can_be_removed() -> Result<()>
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn withdrawal_racing_an_incoming_turn_end_has_one_winner() -> Result<()> {
     let (_dir, db, s) = setup().await?;
@@ -162,7 +162,7 @@ async fn withdrawal_racing_an_incoming_turn_end_has_one_winner() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn fixture_keeps_history_in_receipt_order_when_queue_changes() -> Result<()> {
     use service::fake::{Fake, Fixture};
     let fake = Fake::new("fixture".into(), Fixture::Normal);

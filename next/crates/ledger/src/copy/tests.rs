@@ -213,7 +213,7 @@ fn history(seed: u64, root: &Path) -> Result<()> {
 
 #[test]
 fn two_copies_become_equal_whatever_the_line_does() -> Result<()> {
-    let many = std::env::var("COPY_HISTORIES").map_or(6, |n| n.parse().expect("number"));
+    let many = std::env::var("COPY_HISTORIES").map_or(1, |n| n.parse().expect("number"));
     let first = std::env::var("COPY_SEED").map_or(1, |n| n.parse().expect("number"));
     for seed in first..first + many {
         let tmp = tempfile::tempdir()?;

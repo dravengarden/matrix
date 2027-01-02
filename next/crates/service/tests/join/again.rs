@@ -36,7 +36,7 @@ async fn wait_again(host: &Process, want: &str) -> Result<Value> {
             if page["summary"]["again"] == want {
                 return Ok(page);
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
@@ -101,7 +101,7 @@ async fn goes_on(l: &mut Lab) -> Result<()> {
             if matches!(state, Some("ended" | "delivered")) {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
@@ -119,7 +119,7 @@ async fn goes_on(l: &mut Lab) -> Result<()> {
 }
 
 /// Half an answer never looks like a whole one.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn a_cut_answer_does_not_look_complete() -> Result<()> {
     let failed = "error: Internal error: Anthropic stream ended before message_stop";
@@ -163,7 +163,7 @@ async fn a_cut_answer_does_not_look_complete() -> Result<()> {
                 if state["tag"] == "delivered" || state["tag"] == "ended" {
                     return Ok::<_, anyhow::Error>(state);
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                clock::sleep(Duration::from_millis(20)).await;
             }
         })
         .await??;
@@ -224,13 +224,13 @@ async fn recovers(at: usize) -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn one_resume_ends_a_dead_worker_and_sends_what_waits_once() -> Result<()> {
     recovers(usize::MAX).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_stored_resume_survives_a_kill() -> Result<()> {
     for at in 0..2 {
@@ -239,7 +239,7 @@ async fn a_stored_resume_survives_a_kill() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn trash_ends_a_dead_worker_and_restore_offers_resume() -> Result<()> {
     let (mut l, holds) = crashed().await?;
@@ -264,7 +264,7 @@ async fn trash_ends_a_dead_worker_and_restore_offers_resume() -> Result<()> {
 
 /// Only the release lets another session have the place, and the session that
 /// gave it away waits for its person.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_dead_worker_gives_its_place_after_the_release() -> Result<()> {
     let (mut l, holds) = crashed().await?;
@@ -287,7 +287,7 @@ async fn a_dead_worker_gives_its_place_after_the_release() -> Result<()> {
             if page["summary"]["worker"]["state"] == "ended" {
                 return Ok::<_, anyhow::Error>(page);
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await?;
@@ -306,7 +306,7 @@ async fn a_dead_worker_gives_its_place_after_the_release() -> Result<()> {
                 return anyhow::Ok((row, page));
             }
             assert_eq!(row["worker"]["state"], "ending", "{row}");
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
@@ -320,7 +320,7 @@ async fn a_dead_worker_gives_its_place_after_the_release() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pause_mark_survives_restart_during_dead_worker_resume() -> Result<()> {
     let (mut l, holds) = crashed().await?;
@@ -353,7 +353,7 @@ async fn pause_mark_survives_restart_during_dead_worker_resume() -> Result<()> {
             if h["summary"]["queued"] == 2 {
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await

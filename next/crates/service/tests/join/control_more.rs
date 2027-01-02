@@ -32,7 +32,7 @@ impl Rig {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_waiting_message_is_taken_back_or_kept_as_a_draft() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -99,7 +99,7 @@ async fn a_waiting_message_is_taken_back_or_kept_as_a_draft() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_session_pauses_a_queue_and_lets_it_go_on() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -144,7 +144,7 @@ async fn a_session_pauses_a_queue_and_lets_it_go_on() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_session_gets_a_new_worker_a_title_and_its_model() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -267,7 +267,7 @@ async fn a_session_gets_a_new_worker_a_title_and_its_model() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn settings_do_not_go_back_while_a_message_is_prepared() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -307,7 +307,7 @@ async fn settings_do_not_go_back_while_a_message_is_prepared() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn what_went_to_the_trash_comes_back_asleep() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -367,7 +367,7 @@ async fn what_went_to_the_trash_comes_back_asleep() -> Result<()> {
 }
 
 /// The choices for a new session, with the names of the old Matrix.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn the_choices_for_a_new_session_are_read() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -440,7 +440,7 @@ async fn the_choices_for_a_new_session_are_read() -> Result<()> {
 
 /// Every name in the index, the help and the catalogue leads to something
 /// that answers. What is not there says so, and never an empty result.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn the_help_offers_only_what_answers() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -544,7 +544,7 @@ const OFFERED: &[&str] = &[
 
 /// The old Matrix and this one know nothing of each other. An ID of the old
 /// one is a session that does not exist, for reads, writes and receipts.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_id_of_the_old_matrix_leads_nowhere() -> Result<()> {
     const OLD: &str = "sess-hp1abcd4";
@@ -601,7 +601,7 @@ async fn an_id_of_the_old_matrix_leads_nowhere() -> Result<()> {
 
 /// A queue that a session held and let go on again goes on in the release
 /// before, and one that it holds stays held there.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_held_queue_survives_a_return_to_the_release_before() -> Result<()> {
     let before = std::env::var_os("RETURN_SERVICE").map(PathBuf::from);

@@ -159,7 +159,7 @@ impl Drop for Run {
             .clone()
             .program(machine, session, ProgramStep::Cancel { run });
         // Without a runtime or a line the Machine's own lease ends it.
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        if let Some(runtime) = tasks::Runtime::try_current() {
             runtime.spawn(async move {
                 let _ = cancel.await;
             });

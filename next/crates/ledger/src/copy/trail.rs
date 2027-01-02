@@ -2,12 +2,13 @@
 //! The writer only counts. https://sqlite.org/fileformat2.html#walformat
 use super::PAGE;
 use anyhow::{Result, ensure};
+use clock::Condvar;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// The last commit: its number since the start, its mark in the ledger, and how
@@ -130,7 +131,7 @@ impl Commits {
             if last.count > count || left.is_zero() {
                 return last.count > count;
             }
-            last = clock::wait(&self.ring, last, left);
+            last = self.ring.wait_at_most(last, left);
         }
     }
 }

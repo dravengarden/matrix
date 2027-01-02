@@ -99,7 +99,7 @@ async fn waiting_input_uses_the_version_selected_inside_the_lane() -> Result<()>
     let create = json!({"tag":"create","provider":"fixture","session":"n-a","operation":"one","first":"queued"});
     let mut pending = Box::pin(call(&service, create.clone()));
     assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut pending)
+        clock::timeout(Duration::from_millis(100), &mut pending)
             .await
             .is_err()
     );

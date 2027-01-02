@@ -1,5 +1,5 @@
 use super::*;
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn steer_delivery() -> Result<()> {
     for case in [
@@ -18,7 +18,7 @@ async fn steer_delivery() -> Result<()> {
     }
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn steer_cuts() -> Result<()> {
     for case in ["end", "held", "lost", "restart", "timeout", "exit", "late"] {
@@ -49,7 +49,7 @@ async fn refused_before_steering(service: &Joined, request: Value) -> Result<()>
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn steer_source_is_consumed_once_even_on_disconnect() -> Result<()> {
     for case in ["queued", "draft"] {
@@ -57,12 +57,12 @@ async fn steer_source_is_consumed_once_even_on_disconnect() -> Result<()> {
     }
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn steer_restores_queued() -> Result<()> {
     outcomes("queued").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn steer_restores_draft() -> Result<()> {
     outcomes("draft").await
@@ -106,13 +106,13 @@ async fn scenario(whole: &str) -> Result<()> {
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn claim_isolation_steer_mode() -> Result<()> {
     scenario("changed-mode").await
 }
 /// A text that waits in the queue or in the drafts asks for the end like a new one.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn a_waiting_text_can_ask_to_wrap_up() -> Result<()> {
     for case in ["google-wrap-queued", "google-wrap-draft"] {
@@ -121,7 +121,7 @@ async fn a_waiting_text_can_ask_to_wrap_up() -> Result<()> {
     Ok(())
 }
 /// A Stop and the end of its turn come between the check and the write.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn a_waiting_text_never_goes_out_after_a_stop() -> Result<()> {
     for case in ["google-wrap-queued-stop", "google-wrap-draft-stop"] {
@@ -129,17 +129,17 @@ async fn a_waiting_text_never_goes_out_after_a_stop() -> Result<()> {
     }
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn claim_isolation_wrap_revision() -> Result<()> {
     scenario("google-wrap-revision").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn claim_isolation_changed_at_write() -> Result<()> {
     scenario("changed-at-write").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn claim_isolation_storage_cuts() -> Result<()> {
     scenario("failed-write").await
@@ -808,7 +808,7 @@ async fn run(whole: &str) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn steer_kill_after_write() -> Result<()> {
     use std::os::unix::process::ExitStatusExt;
@@ -835,7 +835,7 @@ async fn steer_kill_after_write() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn rv_wrap_late() -> Result<()> {
     scenario("google-wrap-late").await
@@ -853,7 +853,7 @@ fn cut(step: &str) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn steer_source_kill_boundaries() -> Result<()> {
     use std::os::unix::process::ExitStatusExt;

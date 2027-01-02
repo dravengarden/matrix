@@ -71,7 +71,7 @@ impl Rig {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn what_lies_in_the_trash_is_deleted_for_good() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -131,7 +131,7 @@ async fn what_lies_in_the_trash_is_deleted_for_good() -> Result<()> {
 
 /// A batch goes together, a folder with what lies in it, and a session that
 /// works stays.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_folder_and_a_batch_go_whole() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -179,7 +179,7 @@ async fn a_folder_and_a_batch_go_whole() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_session_is_deleted_past_the_trash() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -228,7 +228,7 @@ impl Rig {
 
 const BIN_ROWS: &str = "SELECT count(*) FROM service_trash";
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_waiting_prompt_keeps_its_session_where_it_is() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -281,7 +281,7 @@ async fn a_waiting_prompt_keeps_its_session_where_it_is() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_slow_worker_is_told_in_time_and_a_restored_session_is_not_in_the_trash() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -331,7 +331,7 @@ async fn a_slow_worker_is_told_in_time_and_a_restored_session_is_not_in_the_tras
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_batch_that_reaches_outside_names_that_reason() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -372,7 +372,7 @@ async fn a_batch_that_reaches_outside_names_that_reason() -> Result<()> {
 /// As in the old Matrix, a deletion takes the sessions of its calls along. An
 /// open call does not keep the session out of the Trash, and the answer says
 /// what clears it.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_deleted_session_takes_its_finished_calls_along() -> Result<()> {
     for (state, rest) in [
@@ -426,7 +426,7 @@ async fn a_deleted_session_takes_its_finished_calls_along() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_folder_with_a_draft_says_that_the_draft_keeps_it() -> Result<()> {
     let root = tempfile::tempdir()?;

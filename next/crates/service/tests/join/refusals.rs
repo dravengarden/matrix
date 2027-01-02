@@ -19,7 +19,7 @@ async fn page_refusals_do_not_stall_the_session() -> Result<()> {
         .arg(l.host.addr.to_string())
         .arg(NAME);
     let mut child = driver.kill_on_drop(true).spawn()?;
-    let mut beat = tokio::time::interval(Duration::from_secs(1));
+    let mut beat = clock::interval(Duration::from_secs(1));
     let status = loop {
         tokio::select! {
             s = child.wait() => break s?,

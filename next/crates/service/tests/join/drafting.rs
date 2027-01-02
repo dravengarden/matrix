@@ -73,12 +73,12 @@ async fn keeps(kill: usize) -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn drafting_keeps_every_text() -> Result<()> {
     keeps(usize::MAX).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn drafting_survives_a_kill_at_each_step() -> Result<()> {
     for kill in 0..4 {
@@ -88,7 +88,7 @@ async fn drafting_survives_a_kill_at_each_step() -> Result<()> {
 }
 
 /// The text as it was last changed leaves the queue and is a draft at once.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn drafting_takes_a_queued_prompt() -> Result<()> {
     for kill in [false, true] {
@@ -144,7 +144,7 @@ async fn drafting_takes_a_queued_prompt() -> Result<()> {
 }
 
 /// A draft starts a resting worker like any prompt, and a pause holds it.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn drafting_sends_to_a_resting_session() -> Result<()> {
     let mut l = lab_with(100, false, true).await?;
@@ -187,7 +187,7 @@ async fn drafting_sends_to_a_resting_session() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn drafting_belongs_to_a_person_and_an_offer() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -251,7 +251,7 @@ async fn drafting_belongs_to_a_person_and_an_offer() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn moving_survives_restart_and_rejects_stale_edits() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -283,7 +283,7 @@ async fn moving_survives_restart_and_rejects_stale_edits() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn timer_survives_restart_once_and_can_be_cancelled() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -312,7 +312,7 @@ async fn timer_survives_restart_once_and_can_be_cancelled() -> Result<()> {
     let once = set("due", Time.now().day_ms + 500);
     assert_eq!(post(&l.host, once.clone()).await?, 200);
     kill_host(&mut l, true, 3).await?;
-    tokio::time::sleep(Duration::from_millis(1700)).await;
+    clock::sleep(Duration::from_millis(1700)).await;
     assert_eq!(post(&l.host, once).await?, 200);
     assert_eq!(
         drafts(&l).await?,
@@ -322,7 +322,7 @@ async fn timer_survives_restart_once_and_can_be_cancelled() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn timed_draft_in_trash_keeps_its_time_without_late_delivery() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -340,9 +340,9 @@ async fn timed_draft_in_trash_keeps_its_time_without_late_delivery() -> Result<(
         .await?;
     assert_eq!(status, 200);
     soon(&l.host, &trash::change("trash", "away")).await?;
-    tokio::time::sleep(Duration::from_millis(3000)).await;
+    clock::sleep(Duration::from_millis(3000)).await;
     soon(&l.host, &trash::change("restore_shown", "back")).await?;
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    clock::sleep(Duration::from_millis(1200)).await;
     let kept = drafts(&l).await?;
     assert_eq!(kept[0]["text"], "stay");
     assert_eq!(kept[0]["schedule"], plan);
@@ -352,7 +352,7 @@ async fn timed_draft_in_trash_keeps_its_time_without_late_delivery() -> Result<(
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn library_preserves_conflicts_and_purged_identity() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -427,7 +427,7 @@ async fn library_preserves_conflicts_and_purged_identity() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn timer_follows_a_move_but_stale_cancellation_cannot_change_it() -> Result<()> {
     let l = lab_with(600_000, false, true).await?;
@@ -490,7 +490,7 @@ async fn enable(l: &mut Lab, offer: &str) -> Result<()> {
     again(l, true, vec![live]).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn shared_delivery_policy_is_revisioned_and_durable() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -541,7 +541,7 @@ async fn shared_delivery_policy_is_revisioned_and_durable() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn shared_draft_order_serializes_devices_and_preserves_content() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -647,7 +647,7 @@ async fn shared_draft_order_serializes_devices_and_preserves_content() -> Result
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn timer_removal_on_two_pages_survives_restart_and_reports_admission() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -691,7 +691,7 @@ async fn timer_removal_on_two_pages_survives_restart_and_reports_admission() -> 
     }
     assert_eq!(post(&l.host, &trash("keep")).await?.0, 409);
     kill_host(&mut l, true, 3).await?;
-    tokio::time::sleep(Duration::from_millis(3000)).await;
+    clock::sleep(Duration::from_millis(3000)).await;
     assert_eq!(post(&l.host, &remove).await?.0, 200);
     assert_eq!(post(&l.host, &stop).await?.0, 200);
     assert_eq!(
@@ -711,7 +711,7 @@ async fn timer_removal_on_two_pages_survives_restart_and_reports_admission() -> 
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn overdue_drafts_keep_the_account_gap_across_restart() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -725,7 +725,7 @@ async fn overdue_drafts_keep_the_account_gap_across_restart() -> Result<()> {
         assert_eq!(settings(&l, "/v1/drafts/time", q).await?.0, 200);
     }
     l.host.child.kill().await?;
-    tokio::time::sleep(Duration::from_millis(2100)).await;
+    clock::sleep(Duration::from_millis(2100)).await;
     let before = Time.now().day_ms;
     l.host = Process::start(&l.cfg).await?;
     l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 3)]).await?;
@@ -736,7 +736,7 @@ async fn overdue_drafts_keep_the_account_gap_across_restart() -> Result<()> {
                 if q.as_array().unwrap().len() >= n {
                     return Ok(q);
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                clock::sleep(Duration::from_millis(100)).await;
             }
         })
         .await

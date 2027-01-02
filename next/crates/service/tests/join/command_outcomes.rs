@@ -45,7 +45,7 @@ fn lookup(op: &str) -> Value {
     json!({"tag":"lookup","session":"n-a","operation":op})
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn reply_loss_before_and_after_commit() -> Result<()> {
     let (_root, s) = setup().await?;
@@ -95,7 +95,7 @@ async fn reply_loss_before_and_after_commit() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn busy_writer_and_lookups() -> Result<()> {
     let (root, s) = setup().await?;
@@ -120,7 +120,7 @@ async fn busy_writer_and_lookups() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn poisoned_journal_does_not_prove_absence() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -160,7 +160,7 @@ async fn poisoned_journal_does_not_prove_absence() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pi_create_brake_refuses_before_intake() -> Result<()> {
     use service::join::{ProviderKind, StartGate};

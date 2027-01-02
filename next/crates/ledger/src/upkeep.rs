@@ -6,12 +6,12 @@ use crate::line::Line;
 use crate::readers::{HOLD, Readers};
 use crate::spent::{LONG_READ, Over, Record};
 use anyhow::Result;
-use clock::Instant;
+use clock::{Condvar, Instant};
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use tasks::Thread;
 
 /// 4 MiB of log. So much is moved and synced at once.
 pub(crate) const PAGES: i32 = 1024;
@@ -61,7 +61,7 @@ impl Bell {
 
 pub(crate) struct Upkeep {
     bell: Arc<Bell>,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    thread: Mutex<Option<Thread<()>>>,
 }
 
 pub(crate) fn log_file(ledger: &Path) -> PathBuf {
@@ -126,7 +126,7 @@ impl Upkeep {
             if left.is_zero() {
                 return false;
             }
-            wish = clock::wait(&self.bell.ring, wish, left);
+            wish = self.bell.ring.wait_at_most(wish, left);
         }
         true
     }
@@ -153,6 +153,20 @@ impl crate::Journal {
 impl Drop for Upkeep {
     fn drop(&mut self) {
         self.end();
+    }
+}
+
+/// Lets commits gather. Ends at once for who waits until this thread is done:
+/// at the end, and after an erasure.
+fn pause(bell: &Bell) {
+    let until = Instant::now() + PAUSE;
+    let mut wish = bell.wish();
+    while !wish.stop && wish.gone == wish.asked {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        wish = bell.ring.wait_at_most(wish, left);
     }
 }
 
@@ -195,10 +209,10 @@ fn run(
             let mut wish = bell.wish();
             while !wish.stop && !wish.fold && (again.is_some() || wish.gone == wish.asked) {
                 if let Some(pause) = again.take() {
-                    wish = clock::wait(&bell.ring, wish, pause);
+                    wish = bell.ring.wait_at_most(wish, pause);
                     break;
                 }
-                wish = bell.ring.wait(wish).unwrap_or_else(PoisonError::into_inner);
+                wish = bell.ring.wait(wish);
             }
             if wish.stop {
                 return;
@@ -260,6 +274,6 @@ fn run(
                 }
             }
         }
-        clock::block(PAUSE);
+        pause(bell);
     }
 }

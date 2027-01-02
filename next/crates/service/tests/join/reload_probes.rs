@@ -5,20 +5,20 @@ fn rv_reload(op: &str) -> Value {
     r["reload"] = json!(true);
     r
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_reload_yields_to_prompt_and_second_device() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
     finish(&mut l).await?;
     awaited(async {
         while history(&l.host, "n-a").await?["items"][0]["state"]["tag"] != "ended" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
     .await?;
     l.ws.close(None).await?;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    clock::sleep(Duration::from_millis(200)).await;
     let r = soon(&l.host, &rv_reload("one")).await?;
     refused(&l.host, &rv_reload("two"), "cannot restart").await?;
     let mut other = rv_reload("one");
@@ -37,7 +37,7 @@ async fn rv_reload_yields_to_prompt_and_second_device() -> Result<()> {
     quiet(&mut l.ws).await?;
     l.host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_reload_prompt_during_exit() -> Result<()> {
     // The prompt arrives after the exit order was sent, before the exit is known, with kills around.
@@ -72,7 +72,7 @@ async fn rv_reload_prompt_during_exit() -> Result<()> {
     }
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_reload_then_trash_and_kill_between() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -83,10 +83,10 @@ async fn rv_reload_then_trash_and_kill_between() -> Result<()> {
     let gone = vec![slept(&l.start, 4)];
     again(&mut l, true, gone.clone()).await?;
     quiet(&mut l.ws).await?;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    clock::sleep(Duration::from_millis(1500)).await;
     quiet(&mut l.ws).await?;
     soon(&l.host, &change("restore_shown", "back")).await?;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    clock::sleep(Duration::from_millis(1500)).await;
     quiet(&mut l.ws).await?;
     println!("RV trash cancels reload");
     // new: kill while the exit is known but the resume may be half done
@@ -97,7 +97,7 @@ async fn rv_reload_then_trash_and_kill_between() -> Result<()> {
         workers::next(&mut l.ws, "hibernate_session").await?;
         let gone = vec![slept(&l.start, 4)];
         send(&mut l.ws, json!({"type":"snapshot","worker":gone[0]})).await?;
-        tokio::time::sleep(Duration::from_millis(ms)).await;
+        clock::sleep(Duration::from_millis(ms)).await;
         // Did the start reach the wire before the kill?
         let seen = timeout(Duration::from_millis(1), read(&mut l.ws)).await;
         println!(
@@ -108,8 +108,8 @@ async fn rv_reload_then_trash_and_kill_between() -> Result<()> {
         );
         again(&mut l, true, gone).await?;
         let mut n = 0;
-        let end = tokio::time::Instant::now() + Duration::from_millis(3500);
-        while let Ok(Ok(f)) = tokio::time::timeout_at(end, read(&mut l.ws)).await {
+        let end = clock::Instant::now() + Duration::from_millis(3500);
+        while let Ok(Ok(f)) = clock::timeout_at(end, read(&mut l.ws)).await {
             if f["frame"]["command"]["command"] == "ensure_session" {
                 n += 1;
             }

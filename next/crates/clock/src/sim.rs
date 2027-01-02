@@ -1,12 +1,18 @@
 //! Simulated time. Nothing here sleeps, polls or guesses when a program is at
 //! rest. Its runtime has one thread, and says when that has nothing left to
 //! run. Jobs on other threads are counted (`Busy`).
+pub(crate) mod thread;
+
 use std::{
     cell::RefCell,
     collections::BTreeMap,
     future::{Future, poll_fn},
-    sync::{Arc, Condvar, Mutex, MutexGuard},
-    task::{Poll, Wake, Waker},
+    pin::pin,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll, Wake, Waker},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -43,6 +49,8 @@ struct State {
     next: u64,
     timers: BTreeMap<(Instant, u64), Waker>,
     busy: usize,
+    /// Threads of the program that do not wait.
+    threads: usize,
     /// Counts the jobs that ended. Each may have woken a task just before.
     ended: u64,
     /// `ended` when the runtime last had nothing to run and no job was open.
@@ -66,7 +74,10 @@ pub fn run<F: Future>(test: impl FnOnce(Sim) -> F) -> F::Output {
         sim: Some(sim.clone()),
     };
     let _entered = clock.enter();
-    runtime.enable_io().build().unwrap().block_on(test(sim))
+    thread::is(thread::Who::Runtime);
+    let result = runtime.enable_io().build().unwrap().block_on(test(sim));
+    thread::is(thread::Who::Other);
+    result
 }
 
 impl Sim {
@@ -102,8 +113,11 @@ impl Sim {
         self.state().busy += 1;
     }
     pub(crate) fn end(&self) {
+        self.ended(|state| state.busy -= 1);
+    }
+    fn ended(&self, one: impl FnOnce(&mut State)) {
         let mut state = self.state();
-        state.busy -= 1;
+        one(&mut state);
         state.ended += 1;
         let waits = state.waits.take();
         drop(state);
@@ -119,7 +133,7 @@ impl Sim {
         if state.waits.is_none() {
             return;
         }
-        if state.busy > 0 {
+        if state.busy + state.threads > 0 {
             state.quiet = None;
             return;
         }
@@ -169,6 +183,48 @@ impl Sim {
         fired
     }
 
+    /// Runs a test that only waits for what the program does. Whenever all is
+    /// at rest, the test too, the time moves to the next timer.
+    pub async fn drive<F: Future>(&self, test: F) -> F::Output {
+        struct Progress {
+            made: AtomicBool,
+            root: Waker,
+        }
+        impl Wake for Progress {
+            fn wake(self: Arc<Self>) {
+                self.made.store(true, Ordering::Release);
+                self.root.wake_by_ref();
+            }
+        }
+        let root = poll_fn(|cx| Poll::Ready(cx.waker().clone())).await;
+        let made = AtomicBool::new(true);
+        let progress = Arc::new(Progress { made, root });
+        let waker = Waker::from(progress.clone());
+        let mut test = pin!(test);
+        poll_fn(|cx| {
+            loop {
+                // What the test does now can give the program more to do.
+                if progress.made.swap(false, Ordering::AcqRel) {
+                    let result = test.as_mut().poll(&mut Context::from_waker(&waker));
+                    if result.is_ready() {
+                        return result;
+                    }
+                    let mut state = self.state();
+                    (state.rest, state.quiet) = (false, None);
+                }
+                let mut state = self.state();
+                if !std::mem::take(&mut state.rest) {
+                    state.waits = Some(cx.waker().clone());
+                    return Poll::Pending;
+                }
+                drop(state);
+                assert!(self.fire(None), "all is at rest, and nothing is due");
+                self.state().quiet = None;
+            }
+        })
+        .await
+    }
+
     fn fire(&self, until: Option<Instant>) -> bool {
         let mut state = self.state();
         let Some(first) = state.timers.first_entry() else {
@@ -183,36 +239,6 @@ impl Sim {
         drop(state);
         due.wake();
         true
-    }
-
-    /// Only for a counted thread (`Busy`). While it waits for the time it is at
-    /// rest. What wakes it counts it as
-    /// busy again, before it does.
-    pub(crate) fn block(&self, duration: Duration) {
-        struct Alarm {
-            sim: Sim,
-            over: Mutex<bool>,
-            rings: Condvar,
-        }
-        impl Wake for Alarm {
-            fn wake(self: Arc<Self>) {
-                self.sim.begin();
-                *self.over.lock().unwrap() = true;
-                self.rings.notify_all();
-            }
-        }
-        let alarm = Arc::new(Alarm {
-            sim: self.clone(),
-            over: Mutex::new(false),
-            rings: Condvar::new(),
-        });
-        let waker = Waker::from(alarm.clone());
-        if Place::new(self.clone()).keep(self.now() + duration, &waker) {
-            return;
-        }
-        self.end();
-        let over = alarm.over.lock().unwrap();
-        drop(alarm.rings.wait_while(over, |over| !*over));
     }
 }
 
@@ -244,12 +270,6 @@ impl Place {
         state.timers.insert(key, waker.clone());
         self.key = Some(key);
         Poll::Pending
-    }
-    /// For a thread: its timer stays until it fires. True: it is due already.
-    fn keep(mut self, at: Instant, waker: &Waker) -> bool {
-        let due = self.poll(at, waker).is_ready();
-        self.key = None;
-        due
     }
 }
 impl Drop for Place {

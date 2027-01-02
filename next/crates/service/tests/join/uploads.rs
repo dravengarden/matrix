@@ -44,7 +44,7 @@ async fn upload(
     ))
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn lost_upload_receipt_and_restart_deliver_one_complete_prompt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -159,7 +159,7 @@ async fn lost_upload_receipt_and_restart_deliver_one_complete_prompt() -> Result
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn long_prompt_pages_fit_even_with_json_escaping() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -196,7 +196,7 @@ async fn long_prompt_pages_fit_even_with_json_escaping() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn upload_withdrawn_allows_the_way_back() -> Result<()> {
     let root = tempfile::tempdir()?;

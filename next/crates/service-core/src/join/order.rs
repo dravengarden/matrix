@@ -233,10 +233,10 @@ mod tests {
                     assert!(clock::timeout(wait, notices.turned(false)).await.is_err());
                     notices.heard(now_ms());
                 }
-                let since = clock::Instant::now();
-                notices.turned(false).await;
-                let took = since.elapsed();
-                assert!(took > Duration::from_secs(12) && took < Duration::from_secs(13));
+                let wait = Duration::from_secs(12);
+                assert!(clock::timeout(wait, notices.turned(false)).await.is_err());
+                let soon = Duration::from_secs(1);
+                assert!(clock::timeout(soon, notices.turned(false)).await.is_ok());
                 notices.heard(now_ms());
                 assert!(
                     clock::timeout(Duration::from_secs(2), notices.turned(true))

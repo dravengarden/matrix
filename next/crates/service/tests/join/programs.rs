@@ -67,7 +67,7 @@ async fn said(ws: &mut Socket, id: Value, payload: Value) -> Result<()> {
     send(ws, json!({"type":"event","event":{"event":"adapter_response","request_id":id,"accepted":true,"payload":payload}})).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_scripted_program_gets_reads_and_never_an_effect() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -169,7 +169,7 @@ async fn a_scripted_program_gets_reads_and_never_an_effect() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn scripted_limits_and_a_lost_sandbox() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -375,7 +375,7 @@ async fn sandboxed_program_of_an_agent() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn deep_event_reply_is_a_small_error_and_the_program_continues() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -443,7 +443,7 @@ async fn deep_event_reply_is_a_small_error_and_the_program_continues() -> Result
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn program_cancel_releases_only_the_matching_run_even_during_start() -> Result<()> {
     let root = tempfile::tempdir()?;

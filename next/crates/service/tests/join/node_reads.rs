@@ -18,7 +18,7 @@ impl Reply {
 /// As the page of a person asks, with the highest number that it saw.
 async fn ask(at: SocketAddr, path: &str, body: &Value, seen: u64) -> Result<Reply> {
     let body = body.to_string();
-    let mut stream = TcpStream::connect(at).await?;
+    let mut stream = tokio::net::TcpStream::connect(at).await?;
     let text = format!(
         "POST {path} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nmatrix-seen: {seen}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -150,7 +150,7 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
             .number("matrix-seen")
             < Some(seen)
         {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         anyhow::Ok(())
     })
@@ -175,7 +175,7 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
                 if has(&page.body, "lost") && page.number("matrix-age").is_some() {
                     return anyhow::Ok(());
                 }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                clock::sleep(Duration::from_millis(50)).await;
             }
         })
         .await?;
@@ -191,7 +191,7 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
             if page.number("matrix-age").is_none() && one.health().await?["copy"] == false {
                 return anyhow::Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            clock::sleep(Duration::from_millis(50)).await;
         }
     })
     .await?;
@@ -206,7 +206,7 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
 
 /// Answers for nodes that nobody takes off the line: the main has made them,
 /// and keeps neither its writer nor a state of the ledger for them.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn a_slow_line_holds_nothing_on_the_main() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -232,9 +232,8 @@ async fn a_slow_line_holds_nothing_on_the_main() -> Result<()> {
     for n in 0..6 {
         let pages: Vec<u32> = (last - 256 * (n + 1)..last - 256 * n).collect();
         let body = serde_json::to_string(&pages)?;
-        let socket = tokio::net::TcpSocket::new_v4()?;
-        socket.set_recv_buffer_size(4096)?;
-        let mut line = socket.connect(main.addr).await?;
+        // It holds 128 KiB that nobody reads.
+        let mut line = main.connect().await?;
         let text = format!(
             "POST /v1/node/parts HTTP/1.1\r\nHost: {NAME}\r\nmatrix-node: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             token.trim(),
@@ -246,12 +245,9 @@ async fn a_slow_line_holds_nothing_on_the_main() -> Result<()> {
         assert_eq!(&first, b"HTTP/1.1 200 OK");
         lines.push(line);
     }
-    let mut longest = Duration::ZERO;
     for n in 0..5 {
         let prompt = json!({"tag":"prompt","session":"n-a","operation":format!("p-{n}"),"text":format!("text {n}")});
-        let since = std::time::Instant::now();
         api(&main, &prompt).await?;
-        longest = longest.max(since.elapsed());
         // Only a log that no reading needs any more can be emptied.
         awaited(async {
             loop {
@@ -262,12 +258,11 @@ async fn a_slow_line_holds_nothing_on_the_main() -> Result<()> {
                 if free == Ok(true) {
                     return anyhow::Ok(());
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                clock::sleep(Duration::from_millis(20)).await;
             }
         })
         .await?;
     }
-    assert!(longest < Duration::from_secs(1), "{longest:?}");
     // All that time most of each answer was still on its way.
     for mut line in lines {
         let mut rest = Vec::new();

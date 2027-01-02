@@ -182,7 +182,7 @@ mod tests {
         })
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn retry_has_the_same_body_budget_as_a_prompt() {
         for uploads in [true, false] {
             let app = super::super::requests(

@@ -21,7 +21,7 @@ pub(in crate::websocket) async fn soon(host: &Process, request: &Value) -> Resul
             Ok(receipt) => return Ok(receipt),
             Err(error) => last = format!("{error:#}"),
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        clock::sleep(Duration::from_millis(20)).await;
     }
     anyhow::bail!(last)
 }
@@ -63,7 +63,7 @@ pub(super) async fn again(l: &mut Lab, now: bool, inventory: Vec<Value>) -> Resu
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn trash_frees_the_place() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -132,7 +132,7 @@ async fn waiting(kill: usize) -> Result<()> {
     }
     awaited(async {
         while history(&l.host, "n-a").await?["summary"]["worker"]["state"] != "ended" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -177,12 +177,12 @@ async fn waiting(kill: usize) -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn trash_keeps_waiting_prompts() -> Result<()> {
     waiting(usize::MAX).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn trash_survives_a_kill_at_each_step() -> Result<()> {
     for kill in 0..5 {
@@ -191,7 +191,7 @@ async fn trash_survives_a_kill_at_each_step() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn trash_holds_a_start_that_waits() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -222,7 +222,7 @@ async fn trash_holds_a_start_that_waits() -> Result<()> {
 }
 
 /// Restored and used while the worker is still on its way out.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn trash_restored_before_the_worker_ended() -> Result<()> {
     for stop in [false, true] {

@@ -68,7 +68,7 @@ fn set(revision: &Value, changes: Value) -> Value {
     )
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn the_service_file_changes_only_by_its_revision_and_within_reach() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -135,7 +135,7 @@ async fn the_service_file_changes_only_by_its_revision_and_within_reach() -> Res
 
 /// The owner lowered them in the file. No session raises, lowers or clears
 /// one, also not beside a setting that it may change or under an old number.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_lowered_limit_stays_whatever_a_session_sends() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -206,7 +206,7 @@ async fn a_lowered_limit_stays_whatever_a_session_sends() -> Result<()> {
 }
 
 /// What the turns read from the prompt cache, and the choice of one session.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn the_cache_of_a_session_is_read_and_its_renewal_chosen() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -284,7 +284,7 @@ async fn the_cache_of_a_session_is_read_and_its_renewal_chosen() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn the_other_reads_answer_from_what_the_page_shows() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -378,7 +378,7 @@ async fn the_other_reads_answer_from_what_the_page_shows() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn folders_belong_to_sessions_that_reach_every_machine() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -448,7 +448,7 @@ async fn folders_belong_to_sessions_that_reach_every_machine() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn the_session_list_is_arranged_in_the_old_words() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -508,7 +508,7 @@ async fn the_session_list_is_arranged_in_the_old_words() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_subagent_ends_while_its_turn_goes_on() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -541,7 +541,7 @@ async fn a_subagent_ends_while_its_turn_goes_on() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn only_an_untouched_copy_is_taken_back() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -574,7 +574,7 @@ async fn only_an_untouched_copy_is_taken_back() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn what_only_a_person_decides_is_refused_before_anything_else() -> Result<()> {
     let root = tempfile::tempdir()?;
