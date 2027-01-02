@@ -2,6 +2,7 @@ import { apiFetch, apiFetchText } from "./api/httpClient";
 import { SignalCodes } from "./signalCodes.generated";
 import { createConnectionStore } from "@cowboy/app-shell";
 import { clientNetworkRecovery } from "./networkRecovery";
+import { mayStartAgain, startAgain } from "./ownStarts";
 import { moduleEntryFromHtml } from "./serviceWorkerUpdates";
 import { markClientReloadIntent, reportClientLog } from "./observability";
 import {
@@ -58,10 +59,14 @@ export function createClientConnection() {
   });
   const download = store.downloadUpdate;
   const reload = store.reloadIntoUpdate;
+  let byHand = false;
   store.downloadUpdate = async (progress, retry) => {
     downloaded = undefined;
     const target = available;
     if (!target) return "failed";
+    byHand = retry === true;
+    // The update bar then offers the same build for a press.
+    if (!byHand && !mayStartAgain()) return "rejected";
     if (!retry && updateReloadFailed(storage(), current, target)) {
       reportClientLog("warn", "client_update_no_progress", "The previous update kept the old client build; awaiting a retry", {
         loaded_entry: current.split("/").pop()!,
@@ -76,6 +81,7 @@ export function createClientConnection() {
   };
   store.reloadIntoUpdate = async (result) => {
     if (navigating || !downloaded || downloaded !== available || (result !== "ready" && result !== "unsupported")) return;
+    if (!byHand && !startAgain()) return;
     navigating = true;
     recordUpdateReload(storage(), current, downloaded);
     markClientReloadIntent("deployed_version_detected", downloaded.split("/").pop());

@@ -110,6 +110,8 @@ interface Asked { place: boolean; path: string; from: number; to: number }
 /** Requests to the service, and the longest chain of them one after the other. */
 class Watched {
   rows = new Map<Request, Asked>();
+  /** When the page itself was loaded. A second time means that it began again. */
+  loads: number[] = [];
   constructor(context: BrowserContext) {
     const at = (request: Request) => {
       const row = this.rows.get(request);
@@ -118,6 +120,7 @@ class Watched {
     context.on("request", (request) => {
       const { host, pathname } = new URL(request.url());
       if (host !== "service.invalid" || request.serviceWorker()) return;
+      if (request.isNavigationRequest()) this.loads.push(Date.now());
       let tag = "";
       try { tag = String((JSON.parse(request.postData() ?? "{}") as { tag?: string }).tag ?? ""); } catch { /* bytes */ }
       this.rows.set(request, { place: false, path: pathname.replace(/[0-9a-f]{40,}/, "…") + (tag && " " + tag), from: Date.now(), to: Infinity });
@@ -259,9 +262,10 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       assert.deepEqual([cookie?.domain, cookie?.path, cookie?.httpOnly, cookie?.secure, cookie?.sameSite], ["service.invalid", "/", true, true, "Lax"]);
       report("signin", from, before, { offered, asked, text });
     }
-    const text = await seen(page, from, shown("begins", session(0)));
-    const isLive = await seen(page, from, live);
-    if (wanted.includes("cold")) report("cold", from, before, { text, live: isLive });
+    // All files of the app and the list on a bad line can take minutes.
+    const text = await seen(page, from, shown("begins", session(0)), 240_000);
+    const isLive = await seen(page, from, live, 240_000);
+    if (wanted.includes("cold")) report("cold", from, before, { text, live: isLive, starts: watched.loads.filter((at) => at >= from).length });
     await holds(page, `navigator.serviceWorker.controller?.state === "activated"`);
     // The page writes its own copy of the list up to ten seconds later.
     await pause(14_000);
@@ -788,7 +792,8 @@ if (chosen.includes("queueRows")) {
 } else if (chosen.includes("renewal")) {
   await renewal();
 } else {
-  for (const line of pick(Object.keys(lines) as Line[], ["200", "400", "800"]))
+  // `phone` names a line and a screen. ONLY_LINE takes this line alone.
+  for (const line of pick(Object.keys(lines) as Line[], ["200", "400", "800"]).filter((line) => (process.env["ONLY_LINE"] ?? line) === line))
     for (let round = 1; round <= rounds; round++)
       for (const kind of pick<Kind>(["desktop", "phone", "webkit"], ["desktop", "phone"]))
         await measure(line, kind, round, pick(names, names.filter((name) => GATE !== "" || !GATEWAY.includes(name)))).catch((error: unknown) => {

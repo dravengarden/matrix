@@ -30,7 +30,7 @@ import { Attachments } from "./uploads.ts";
 import { newSession, Service, type Listings } from "./service.ts";
 import type { Json } from "./wire.ts";
 import { accountProvider } from "./placements.ts";
-import { readOffers } from "./offers.ts";
+import { readOffers, unlessEnded } from "./offers.ts";
 import { loadLists } from "./listCopies.ts";
 import { me } from "./address.ts";
 import { Subscription } from "./push.ts";
@@ -38,7 +38,7 @@ import { watchSessionMenus } from "../install/session-menu-guard.ts";
 import { screen } from "../install/prompt-guard.ts";
 import { openingSession, PromptTarget } from "./promptTarget.ts";
 import { Presses, withoutHolds } from "./pressed.ts";
-import { dropCopies, dropScreen, endCopies, PageLedger } from "./pageLedger.ts";
+import { dropCopies, dropScreen, endCopies, PageLedger, startAgain } from "./pageLedger.ts";
 import { Waiting } from "./waiting.ts";
 import { EarlierText } from "./earlierText.ts";
 import { NO_REMOVAL } from "./accountRights.ts";
@@ -125,7 +125,7 @@ const firstSession = (() => {
 })();
 let listings: Listings = new Map();
 let listProgress = 0;
-const page: PageLedger = new PageLedger(saved, () => void anew().catch(error => globalThis.reportError(error)));
+const page: PageLedger = new PageLedger(saved, () => void (startAgain() && anew().catch(error => globalThis.reportError(error))));
 /** Every answer passes here before anything of it is taken over. */
 function same(reply: Response): void {
   const mark = migrating ? undefined : ledger(reply);
@@ -672,10 +672,10 @@ const projects = (signal: AbortSignal): Promise<Response> => {
   const init: RequestInit = { cache: "no-store", redirect: "error", signal };
   const before = preparedProjects;
   preparedProjects = undefined;
-  return before?.catch(() => readOffers(network, saved, init)) ?? readOffers(network, saved, init);
+  return before === undefined ? readOffers(network, saved, init) : unlessEnded(before, signal).catch(() => readOffers(network, saved, init));
 };
 function prepare(): void {
-  preparedProjects = projects(AbortSignal.timeout(ANSWER_MS));
+  preparedProjects = projects(AbortSignal.timeout(4 * ANSWER_MS)); // The line that takes it ends it sooner when it is silent.
   preparedProjects.catch(() => undefined);
   loadLists(saved, listings);
   // With copies here the conversation shows before any answer. 128 frames, as the line asks for.

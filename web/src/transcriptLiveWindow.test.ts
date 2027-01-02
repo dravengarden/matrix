@@ -7,6 +7,7 @@ import {
   needsLiveTranscriptRowMeasurements,
   observedTranscriptBlockSize,
   recycledTranscriptHeight,
+  rowHeightIsKnown,
   shouldWindowLiveTranscript,
   TRANSCRIPT_LIVE_MOUNTED_ROWS,
   TRANSCRIPT_LIVE_VIEWPORT_BUFFER_ROWS,
@@ -29,6 +30,12 @@ test("short long-form pages skip live-window row measurement", () => {
 test("observed row height prefers the asynchronous border box", () => {
   assertEquals(observedTranscriptBlockSize([{ blockSize: 64 }], 52), 64);
   assertEquals(observedTranscriptBlockSize([], 52), 52);
+});
+
+test("a row that is gone or hidden has no height to keep", () => {
+  assertEquals(rowHeightIsKnown(true, 700), true);
+  assertEquals(rowHeightIsKnown(false, 700), false);
+  assertEquals(rowHeightIsKnown(true, 0), false);
 });
 
 test("live window stays off until the reader follows an overflowing tail", () => {

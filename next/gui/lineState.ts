@@ -171,6 +171,7 @@ export abstract class LineState {
     // The watch can be waiting behind this session's serial read. Real
     // incoming bytes also prove liveness, without another network request.
     let heard = performance.now();
+    service.wanted = () => !this.closed;
     service.progress = () => {
       this.progress?.();
       if (performance.now() - heard < 5000) return;
