@@ -5,6 +5,7 @@ use serde_json::json;
 use std::{fs, path::Path, sync::Arc};
 
 pub(super) async fn catalog_for(provider_id: &str) -> Result<Arc<Catalog>> {
+    crate::awaited::chosen();
     let catalog = Arc::new(Catalog::default());
     let directory = Directory::read(Path::new(&std::env::var("SESSION_FIXTURE")?))?;
     let hash = directory.digest().to_owned();

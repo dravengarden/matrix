@@ -158,7 +158,7 @@ impl Joined {
         if !Self::registration_in(tx, s)?.is_some_and(|reg| reg.project().is_some()) {
             return Ok(Checkout::Legacy);
         }
-        tx.query_row(
+        tx.kept_row(
             "SELECT root,cwd,failure,name,ticket FROM service_projects JOIN service_worktrees USING(session) WHERE session=?",
             [s],
             |r| {
@@ -193,6 +193,10 @@ impl Joined {
     }
 }
 
+/// Before the reason of the Machine, for the person who can retry.
+pub(super) const FAILED: &str =
+    "Worktree preparation failed. Fix the cause and retry with the issue ID. ";
+
 pub(crate) fn finish(
     db: &Journal,
     s: &str,
@@ -223,7 +227,7 @@ pub(crate) fn finish(
             Err(reason) => (
                 None,
                 Some(
-                    format!("Worktree preparation failed. Fix the cause and retry with the issue ID. {}", reason.trim())
+                    format!("{FAILED}{}", reason.trim())
                         .chars()
                         .take(512)
                         .collect::<String>(),
@@ -310,7 +314,7 @@ impl Joined {
                 .and_then(|r| r.legacy.clone()));
         }
         let root: String = self.db.read_with(|tx| {
-            Ok(tx.query_row(
+            Ok(tx.kept_row(
                 "SELECT root FROM service_projects WHERE session=?",
                 [s],
                 |r| r.get(0),
@@ -336,7 +340,7 @@ pub(crate) fn project_path(path: &str) -> bool {
 impl Joined {
     pub(super) fn project_issue(&self, s: &str) -> Result<Option<InputIssue>> {
         self.db.read_with(|tx| {
-            Ok(tx.query_row(
+            Ok(tx.kept_row(
             "SELECT ticket,failure FROM service_projects JOIN service_worktrees USING(session)
              WHERE session=? AND failure IS NOT NULL",[s],|r|Ok(InputIssue{
                  input_id:r.get(0)?,state:IssueState::Held,reason:r.get(1)?
