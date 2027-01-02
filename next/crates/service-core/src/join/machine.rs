@@ -71,7 +71,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 }
 
 /// An attempt without an answer, or whose delivery nobody knows. The bytes are
-/// `{"tag":"unknown"}`, as the ledger writes them.
+/// the JSON of `Outcome::Unknown`, as the ledger writes them.
 const OPEN: &str = "outcome IS NULL OR outcome=x'7b22746167223a22756e6b6e6f776e227d'";
 
 /// Whether nobody knows if a prompt of this run arrived, and no person has

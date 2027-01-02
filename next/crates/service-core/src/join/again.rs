@@ -530,10 +530,7 @@ impl Joined {
             )?;
             return Ok(true);
         }
-        // In a crash loop the account decides about this start as about every
-        // Resume: a person may start each session once, and else it says until
-        // when it waits.
-        if self.finishing_end(s)? || !matches!(gate, StartGate::Open | StartGate::CrashUntil(_)) {
+        if self.finishing_end(s)? || !matches!(gate, StartGate::Open) {
             return Ok(true);
         }
         let request = if let Some(sent) = op.strip_prefix(SEND) {
@@ -760,57 +757,62 @@ impl Joined {
     }
 }
 
-/// A session lives for months. Its answered prompts hold here what nobody can
-/// read, so this fails as soon as one of them is touched.
-#[test]
-fn answered_prompts_are_never_read() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let db = Journal::create(&dir.path().join("db"), &dir.path().join("stamp"))?;
-    Joined::install_events(&db)?;
-    let view = View::new(machine_link::Session {
-        account: "account".into(),
-        epoch: 2,
-        worker: Some("worker".into()),
-        launch: machine_wire::StartSession {
-            session_id: "n-a".into(),
-            provider: "codex".into(),
-            provider_version: "1".into(),
-            provider_generation_digest: "digest".into(),
-            generation: "worker".into(),
-            provider_auth_generation: Some(1),
-            ..Default::default()
-        },
-    })
-    .unwrap();
-    let written = br#"{"tag":"written"}"#.as_slice();
-    drop(db);
-    let mut db = rusqlite::Connection::open(dir.path().join("db/ledger.sqlite"))?;
-    db.pragma_update(None, "foreign_keys", false)?;
-    let mut sure = |rows: &[(&[u8], Option<&[u8]>)]| -> Result<bool> {
-        let tx = db.transaction()?;
-        for (n, (action, outcome)) in (1..).zip(rows) {
-            tx.execute(
-                "INSERT INTO attempts VALUES('a'||?1,'account',?1,'n-a',2,?1,?2)",
-                (n, outcome),
-            )?;
-            tx.execute(
-                "INSERT INTO link_targets(id,worker,action) VALUES('a'||?,'worker',?)",
-                (n, action),
-            )?;
-        }
-        certain(&tx, "n-a", &view)
-    };
-    let start = (br#""Start""#.as_slice(), Some(written));
-    let prompt = serde_json::to_vec(&machine_link::Action::Prompt(serde_json::from_value(
-        json!("hello"),
-    )?))?;
-    let unknown = serde_json::to_vec(&a::Outcome::Unknown(a::Unknown {
-        tag: a::UnknownTag::Unknown,
-    }))?;
-    assert!(sure(&[start, (b"no action", Some(written))])?);
-    assert!(sure(&[start, (br#""Cancel""#, None)])?);
-    assert!(!sure(&[start, (&prompt, None)])?);
-    assert!(!sure(&[start, (&prompt, Some(&unknown))])?);
-    assert!(!sure(&[(br#""Start""#, Some(&unknown))])?);
-    Ok(())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session lives for months. Its answered prompts hold here what nobody can
+    /// read, so this fails as soon as one of them is touched.
+    #[test]
+    fn answered_prompts_are_never_read() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Journal::create(&dir.path().join("db"), &dir.path().join("stamp"))?;
+        Joined::install_events(&db)?;
+        let view = View::new(machine_link::Session {
+            account: "account".into(),
+            epoch: 2,
+            worker: Some("worker".into()),
+            launch: machine_wire::StartSession {
+                session_id: "n-a".into(),
+                provider: "codex".into(),
+                provider_version: "1".into(),
+                provider_generation_digest: "digest".into(),
+                generation: "worker".into(),
+                provider_auth_generation: Some(1),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+        let written = br#"{"tag":"written"}"#.as_slice();
+        drop(db);
+        let mut db = rusqlite::Connection::open(dir.path().join("db/ledger.sqlite"))?;
+        db.pragma_update(None, "foreign_keys", false)?;
+        let mut sure = |rows: &[(&[u8], Option<&[u8]>)]| -> Result<bool> {
+            let tx = db.transaction()?;
+            for (n, (action, outcome)) in (1..).zip(rows) {
+                tx.execute(
+                    "INSERT INTO attempts VALUES('a'||?1,'account',?1,'n-a',2,?1,?2)",
+                    (n, outcome),
+                )?;
+                tx.execute(
+                    "INSERT INTO link_targets(id,worker,action) VALUES('a'||?,'worker',?)",
+                    (n, action),
+                )?;
+            }
+            certain(&tx, "n-a", &view)
+        };
+        let start = (br#""Start""#.as_slice(), Some(written));
+        let prompt = serde_json::to_vec(&machine_link::Action::Prompt(serde_json::from_value(
+            json!("hello"),
+        )?))?;
+        let unknown = serde_json::to_vec(&a::Outcome::Unknown(a::Unknown {
+            tag: a::UnknownTag::Unknown,
+        }))?;
+        assert!(sure(&[start, (b"no action", Some(written))])?);
+        assert!(sure(&[start, (br#""Cancel""#, None)])?);
+        assert!(!sure(&[start, (&prompt, None)])?);
+        assert!(!sure(&[start, (&prompt, Some(&unknown))])?);
+        assert!(!sure(&[(br#""Start""#, Some(&unknown))])?);
+        Ok(())
+    }
 }

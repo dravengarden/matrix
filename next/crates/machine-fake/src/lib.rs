@@ -419,7 +419,9 @@ impl Machine {
             ));
         }
         if value["frame"]["type"] == "core_command" {
-            assert!(self.store.leased());
+            // Only the end of a worker without a run of its own needs no lease.
+            let id = value["frame"]["command"]["command_id"].as_str();
+            assert!(self.store.leased() || id.is_some_and(|id| id.starts_with("roll:")));
             assert!(!matches!(
                 value["frame"]["command"]["command"].as_str(),
                 Some("stop_session" | "quiesce_account_session" | "drain_session")

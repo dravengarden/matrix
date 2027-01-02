@@ -87,7 +87,11 @@ impl<L: Ledger> Inner<L> {
         self.invalidate(&id);
         if let Some(old) = prior.as_ref()
             && old.exited
-            && self.workers.get(&id).is_some_and(|w| old.accepts(w))
+            && self
+                .workers
+                .get(&id)
+                // One that still has to end keeps the new one waiting.
+                .is_some_and(|w| old.accepts(w) && !self.rolls.is(&id, &w.worker_epoch))
         {
             self.workers.remove(&id);
         }
