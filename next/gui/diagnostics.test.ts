@@ -108,7 +108,7 @@ test("the overview says whether timings are off, arrive, or stay away", async ()
   const on = { timings: true };
   const told = (last_ms: number | null) => () => Response.json({ arrived: 7, batches: 2, lost: 1, last_ms });
   expect(await overview(on, told(Date.now()))).toMatchObject({ pilot: { enabled: true },
-    storage: { controller_logs: { available: true, health: { accepted: 2, accepted_events: 7, dropped: 1 } } } });
+    storage: { controller_logs: { available: false, health: { accepted: 2, accepted_events: 7, dropped: 1 } } } });
   for (const last of [null, Date.now() - 600_000])
     expect(await overview(on, told(last))).toMatchObject({ pilot: { enabled: false }, storage: { controller_logs: { available: false } } });
   // A service of before knows the setting, but not the question.
