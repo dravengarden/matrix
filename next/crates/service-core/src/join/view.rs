@@ -952,7 +952,7 @@ impl Joined {
             )
         };
         let mut directory = self.db.read_with(|tx| {
-            let mut stmt = tx.prepare(sql)?;
+            let mut stmt = tx.prepare_cached(sql)?;
             let mut rows = if let Some(focus) = focus {
                 stmt.query((start, focus))?
             } else {
@@ -1248,7 +1248,7 @@ impl Joined {
         }
         let page = serde_json::to_string(&sessions.collect::<Vec<_>>())?;
         self.db.read_with(|tx| {
-            let mut stmt = tx.prepare(ASLEEP)?;
+            let mut stmt = tx.prepare_cached(ASLEEP)?;
             let rows = stmt.query_map([page], |r| {
                 Ok((
                     r.get(0)?,
@@ -1299,7 +1299,7 @@ impl Joined {
                     }));
             };
             let end: Option<String> = tx
-                .query_row(
+                .kept_row(
                     "SELECT target FROM service_ends e JOIN service_runs USING(session,epoch)
                      WHERE session=? AND epoch=? AND e.worker=?",
                     (s, v.binding.epoch, w),
@@ -1307,7 +1307,7 @@ impl Joined {
                 )
                 .optional()?;
             if v.exited {
-                let confirmed = tx.query_row(
+                let confirmed = tx.kept_row(
                     "SELECT EXISTS(SELECT 1 FROM service_hibernated WHERE session=? AND worker=?)",
                     (s, w),
                     |r| r.get::<_, bool>(0),

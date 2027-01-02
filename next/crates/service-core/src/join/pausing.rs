@@ -60,7 +60,7 @@ pub(super) fn all(tx: &Transaction<'_>, now: u64) -> Result<()> {
 
 pub(super) fn mark(tx: &Transaction<'_>, session: &str) -> Result<Option<Mark>> {
     Ok(tx
-        .query_row(
+        .kept_row(
             "SELECT next FROM service_paused WHERE session=?",
             [session],
             |r| Ok(Mark { next: r.get(0)? }),

@@ -74,7 +74,7 @@ impl Joined {
         {
             return Ok(None);
         }
-        let scheduled=tx.query_row("SELECT EXISTS(SELECT 1 FROM service_provider_updates WHERE session=? AND epoch=? AND source=? AND target=? AND started=0)",
+        let scheduled=tx.kept_row("SELECT EXISTS(SELECT 1 FROM service_provider_updates WHERE session=? AND epoch=? AND source=? AND target=? AND started=0)",
             (s,view.binding.epoch,&launch.provider_generation_digest,digest),|r|r.get(0))?;
         Ok(Some(UpdatePlan {
             current: launch.provider_version.clone(),

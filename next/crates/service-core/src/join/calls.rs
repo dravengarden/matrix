@@ -480,7 +480,7 @@ const SELECT: &str = "SELECT rowid,caller,call,input_digest,child,prompt,purpose
 fn lookup(s: &Joined, parent: &str, id: &str) -> Result<Option<Row>> {
     s.db.read_with(|tx| {
         Ok(tx
-            .query_row(&format!("{SELECT}AND call=?"), (parent, id), Row::read)
+            .kept_row(&format!("{SELECT}AND call=?"), (parent, id), Row::read)
             .optional()?)
     })
 }
@@ -529,7 +529,7 @@ fn receipt(s: &Joined, parent: &str, op: &str) -> Result<Option<Row>> {
     })
 }
 pub(super) fn describe(tx: &Transaction<'_>, row: &mut Summary) -> Result<()> {
-    let count: u64 = tx.query_row(
+    let count: u64 = tx.kept_row(
         "SELECT count(*) FROM agent_calls WHERE caller=? AND state='open'",
         [&row.session],
         |r| r.get(0),
@@ -537,13 +537,13 @@ pub(super) fn describe(tx: &Transaction<'_>, row: &mut Summary) -> Result<()> {
     if count > 0 {
         row.calls_open = Some(count);
     }
-    if let Some((parent,id,purpose,state,notice))=tx.query_row("SELECT caller,call,purpose,state,notice FROM agent_calls WHERE child=? ORDER BY rowid DESC LIMIT 1",[&row.session],|r|Ok((r.get(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?))).optional()?{
+    if let Some((parent,id,purpose,state,notice))=tx.kept_row("SELECT caller,call,purpose,state,notice FROM agent_calls WHERE child=? ORDER BY rowid DESC LIMIT 1",[&row.session],|r|Ok((r.get(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?))).optional()?{
         let selection=selection::read(tx,&id)?;
         row.parent=Some(parent);
         let mut call:CallView=serde_json::from_value(json!({"id":id,"purpose":purpose,"state":state,"notice":notice}))?;
         call.selection=selection;
         if call.purpose == CallPurpose::Review {
-            call.preset = tx.query_row("SELECT preset FROM agent_call_models WHERE session=?", [&row.session], |r| r.get::<_,Option<String>>(0)).optional()?.flatten();
+            call.preset = tx.kept_row("SELECT preset FROM agent_call_models WHERE session=?", [&row.session], |r| r.get::<_,Option<String>>(0)).optional()?.flatten();
         }
         if call.state == CallState::Failed {
             call.error = unstarted(tx, &call.id)?.map(|cause| cause.code.into());
