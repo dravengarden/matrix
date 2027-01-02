@@ -3,13 +3,13 @@ use idle_recovery::*;
 use trash::{again, change, older, refused, soon};
 
 async fn until_running(host: &Process) -> Result<()> {
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while history(host, "n-a").await?["items"][0]["state"]["tag"] != "running" {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
-    .await?
+    .await
 }
 async fn turn(l: &mut Lab, worker: &str, prompt: &Value) -> Result<()> {
     let id = &prompt["command_id"];
@@ -48,13 +48,13 @@ async fn asleep(kill: usize) -> Result<()> {
     } else {
         send(&mut l.ws, json!({"type":"snapshot","worker":gone[0]})).await?;
     }
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while history(&l.host, "n-a").await?["summary"]["worker"]["state"] != "ended" {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     again(&mut l, kill == 2, gone).await?;
     // The list alone tells that it sleeps. The page opens few sessions.
     let row = listed(&l.host).await?;
@@ -109,13 +109,13 @@ async fn hibernate_yields_to_a_newer_prompt() -> Result<()> {
     assert_eq!(status, 409, "{body}");
     assert!(body.contains("person required"), "{body}");
     // The Machine is away, so nothing can end before the prompt arrives.
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while history(&l.host, "n-a").await?["items"][0]["state"]["tag"] != "ended" {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     l.ws.close(None).await?;
     tokio::time::sleep(Duration::from_millis(200)).await;
     soon(&l.host, &change("hibernate", "rest")).await?;
@@ -288,7 +288,7 @@ async fn restart_with_offer(l: &mut Lab) -> Result<Value> {
     let alive = vec![worker(&l.start, 3)];
     again(l, true, alive).await?;
     let q = json!({"tag":"history","session":"n-a"});
-    let plan = timeout(Duration::from_secs(5), async {
+    let plan = awaited(async {
         loop {
             let p = api_reading(&l.host, &q, "update").await.unwrap()["summary"]["update"].clone();
             if !p.is_null() {
@@ -297,7 +297,7 @@ async fn restart_with_offer(l: &mut Lab) -> Result<Value> {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
     })
-    .await?;
+    .await;
     Ok(plan)
 }
 fn update_request(plan: &Value, op: &str, wait: Option<bool>) -> Value {
@@ -656,7 +656,7 @@ async fn an_exit_in_a_turn_is_told_from_rest() -> Result<()> {
         let exit = json!({"event":"status","state":"exited","detail":"killed"});
         event(&mut l.ws, seq, exit).await?;
         send(&mut l.ws, json!({"type":"snapshot","worker":gone})).await?;
-        let row = timeout(Duration::from_secs(5), async {
+        let row = awaited(async {
             loop {
                 let row = states(&l).await?;
                 if row["again"] == "offered" {
@@ -665,7 +665,7 @@ async fn an_exit_in_a_turn_is_told_from_rest() -> Result<()> {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
-        .await??;
+        .await?;
         let want = if finished {
             Value::Null
         } else {

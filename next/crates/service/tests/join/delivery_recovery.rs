@@ -18,7 +18,7 @@ async fn summary(host: &Process) -> Result<Value> {
 }
 async fn settled(host: &Process, want: impl Fn(&Value) -> bool) -> Result<Value> {
     let mut last = Value::Null;
-    for _ in 0..250 {
+    for () in asking() {
         last = summary(host).await?;
         if want(&last) {
             return Ok(last);

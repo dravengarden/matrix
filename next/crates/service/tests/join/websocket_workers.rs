@@ -111,7 +111,7 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
     }
     // ACK 5 covers receipt. An ordinary exit removes the worker from history
     // before the session necessarily applies it. Check that commit too.
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         let db = rusqlite::Connection::open_with_flags(
             root.path().join("ledger/ledger.sqlite"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -132,7 +132,7 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
         }
     })
     .await
-    .context("waiting for the worker exit to commit")??;
+    .context("waiting for the worker exit to commit")?;
     if preferences {
         for value in ["low", "high", "low"] {
             let q = json!({"tag":"set_option","session":"n-a","operation":value,"option":"effort","value":value});
@@ -140,12 +140,12 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
         }
     }
     let prompt = json!({"tag":"prompt","session":"n-a","operation":"two","text":"second"});
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         while api(&host, &prompt).await.is_err() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await?;
+    .await;
     drop(ws);
     host.child.kill().await?;
     if change {
@@ -156,12 +156,12 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
     let host = Process::start(&cfg).await?;
     let mut ws = online(&host, &key, &enc).await?;
     let resume = json!({"tag":"resume","session":"n-a","operation":"res"});
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         while api(&host, &resume).await.is_err() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await?;
+    .await;
     let mut fresh = next(&mut ws, "ensure_session").await?;
     if preferences {
         assert_eq!(
@@ -239,7 +239,7 @@ async fn h5_untrusted_snapshot_is_local() -> Result<()> {
         event(&mut ws, 1, json!({"event":"status","state":"running"})).await?;
         let other = create(&host, &mut ws, "n-b").await?;
         assert_eq!(other["session"]["session_id"], "n-b");
-        timeout(Duration::from_secs(4), async {
+        awaited(async {
             loop {
                 let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
                 if page["summary"]["issue"]["state"] == "held" {
@@ -249,7 +249,7 @@ async fn h5_untrusted_snapshot_is_local() -> Result<()> {
             }
         })
         .await
-        .context("waiting for the snapshot issue in history")??;
+        .context("waiting for the snapshot issue in history")?;
         host.stop().await?;
     }
     Ok(())

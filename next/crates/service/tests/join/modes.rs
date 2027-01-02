@@ -27,7 +27,7 @@ async fn history(host: &Process) -> Result<Value> {
     api(host, &json!({"tag":"history","session":"n-a"})).await
 }
 async fn until(host: &Process, check: impl Fn(&Value) -> bool) -> Result<Value> {
-    for _ in 0..400 {
+    for () in asking() {
         let page = history(host).await?;
         if check(&page) {
             return Ok(page);
@@ -243,12 +243,12 @@ async fn modes_apply_to_every_new_worker() -> Result<()> {
     )
     .await?;
     let resume = json!({"tag":"resume","session":"n-a","operation":"res"});
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         while api(&host, &resume).await.is_err() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await?;
+    .await;
     let fresh = next(&mut ws, "ensure_session").await?;
     let mut w = snapshot(&fresh);
     w["worker_epoch"] = json!("w2");

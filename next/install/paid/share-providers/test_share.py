@@ -96,6 +96,20 @@ class Share(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     share.remove(after, scope)
 
+    def test_a_removed_account_can_be_staged_again_with_the_same_package(self):
+        for provider in share.KINDS:
+            gone = share.remove(switched(config(), provider, title_request=True), "extra")
+            again = switched(gone, provider, title_request=True)
+            self.assertEqual(again["provider_kinds"], gone["provider_kinds"])
+            self.assertEqual([p["digest"] for p in again["plugins"]], ["c" * 64, "d" * 64])
+            self.assertEqual(share.back(again, gone, "extra"), gone)
+            newer = FACTS | dict(digest="e" * 64)
+            # Back to the version whose kind is still there for its sessions.
+            self.assertEqual(share.update(share.update(again, provider, "extra", "/newer", newer), provider, "extra", "/again", FACTS)
+                             ["plugins"][-1]["digest"], "d" * 64)
+        # The kind of another provider is never taken over.
+        self.refused("matrix-pi-openai", cfg=gone)
+
     def test_an_update_keeps_the_account_and_its_sessions(self):
         after = switched(config(), "matrix-pi-deepseek")
         newer = FACTS | dict(digest="e" * 64, version="0.1.1044", artifact="sha256:b")

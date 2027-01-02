@@ -20,7 +20,7 @@ fn config_for(root: &Path, provider: &str, idle: Option<u64>, pace: u64) -> Resu
     Ok(cfg)
 }
 async fn wait_start(h: &Process, s: &str, tag: &str) -> Result<Value> {
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         loop {
             let page = history(h, s).await?;
             if page["summary"]["start"]["tag"] == tag {
@@ -30,7 +30,6 @@ async fn wait_start(h: &Process, s: &str, tag: &str) -> Result<Value> {
         }
     })
     .await
-    .context(format!("waiting for {s} {tag}"))?
 }
 
 #[tokio::test]
@@ -81,7 +80,7 @@ async fn upgrade_known_refusal_once() -> Result<()> {
     workers::next(&mut ws, "ensure_session").await?;
     let reason = "session workspace is outside this Machine's trusted roots: /";
     send(&mut ws,json!({"type":"command_ack","command_id":"ensure:n-a","session_id":"n-a","accepted":false,"reason":reason})).await?;
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         loop {
             let page = history(&host, "n-a").await?;
             if page["summary"]["start"]["reason"] == reason {
@@ -91,7 +90,7 @@ async fn upgrade_known_refusal_once() -> Result<()> {
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     host.stop().await?;
     // Model the previous ledger, before the one-time upgrade.
     let db = rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?;
@@ -196,7 +195,7 @@ async fn sleep_worker(pressure: bool, terminal: bool) -> Result<()> {
     if terminal {
         seq += 1;
         event(&mut ws, seq, json!({"event":"status","state":"exited"})).await?;
-        timeout(Duration::from_secs(3), async {
+        awaited(async {
             while !db.query_row(
                 "SELECT exited FROM service_runs WHERE session='n-a'",
                 [],
@@ -206,7 +205,7 @@ async fn sleep_worker(pressure: bool, terminal: bool) -> Result<()> {
             }
             Ok::<_, anyhow::Error>(())
         })
-        .await??;
+        .await?;
     }
     let mut ended = snapshot(&start);
     ended["state"] = json!("exited");
@@ -217,14 +216,13 @@ async fn sleep_worker(pressure: bool, terminal: bool) -> Result<()> {
         let start = workers::next(&mut ws, "ensure_session").await?;
         assert_eq!(start["session"]["session_id"], "n-b");
     } else {
-        timeout(Duration::from_secs(3), async {
+        awaited(async {
             while history(&host,"n-a").await?["summary"]["worker"]["state"]!="ended" ||
             !db.query_row("SELECT EXISTS(SELECT 1 FROM service_runs JOIN service_hibernated USING(session,worker) WHERE session='n-a' AND exited=1)",[],|r|r.get::<_,bool>(0))? {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             Ok::<_, anyhow::Error>(())
-        })
-        .await??;
+        }).await?;
         api(
             &host,
             &json!({"tag":"prompt","session":"n-a","operation":"second","text":"more"}),
@@ -304,7 +302,7 @@ async fn lost_start_is_visible_until_the_original_worker_returns() -> Result<()>
     host.child.kill().await?;
     let mut host = Process::start(&cfg).await?;
     let mut ws = online(&host, &key, &enc).await?;
-    let page = timeout(Duration::from_secs(3), async {
+    let page = awaited(async {
         loop {
             let page = history(&host, "n-a").await?;
             if page["summary"]["issue"]["reason"]
@@ -316,7 +314,7 @@ async fn lost_start_is_visible_until_the_original_worker_returns() -> Result<()>
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
-    .await??;
+    .await?;
     assert_eq!(page["summary"]["start"]["tag"], "unknown");
     assert_eq!(
         page["summary"]["start"]["attempt_id"],
@@ -345,7 +343,7 @@ async fn lost_start_is_visible_until_the_original_worker_returns() -> Result<()>
 }
 
 async fn wait_for_issue(host: &Process, expected: &str) -> Result<Value> {
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         loop {
             let page = history(host, "n-a").await?;
             if page["summary"]["issue"]["input_id"] == expected {
@@ -355,7 +353,6 @@ async fn wait_for_issue(host: &Process, expected: &str) -> Result<Value> {
         }
     })
     .await
-    .context(format!("waiting for issue {expected}"))?
 }
 
 #[tokio::test]
@@ -412,7 +409,7 @@ async fn answered_end(lost_again: bool) -> Result<()> {
     if lost_again {
         drop(ws);
         ws = online(&host, &key, &enc).await?;
-        timeout(Duration::from_secs(4), async {
+        awaited(async {
             loop {
                 let page = history(&host, "n-a").await?;
                 if page["summary"]["worker"]["state"] == "unknown" {
@@ -426,7 +423,7 @@ async fn answered_end(lost_again: bool) -> Result<()> {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
-        .await??;
+        .await?;
     }
     api(
         &host,
@@ -486,11 +483,7 @@ async fn queued_end(restart: bool, next_session: &str) -> Result<()> {
     w["generation"] = start["session"]["generation"].clone();
     let mut ws = workers::inventory(&host, &key, &enc, w).await?;
     event(&mut ws, 1, json!({"event":"status","state":"running"})).await?;
-    let end = timeout(
-        Duration::from_secs(4),
-        workers::next(&mut ws, "hibernate_session"),
-    )
-    .await??;
+    let end = awaited(workers::next(&mut ws, "hibernate_session")).await?;
     assert_eq!(end["command_id"], "end:n-a:1");
     assert_eq!(end["expected_worker_epoch"], "w");
     let mut ended = snapshot(&start);
@@ -498,7 +491,7 @@ async fn queued_end(restart: bool, next_session: &str) -> Result<()> {
     ended["state"] = json!("exited");
     ended["exit_detail"] = json!("hibernated");
     send(&mut ws, json!({"type":"snapshot","worker":ended})).await?;
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         loop {
             let page = history(&host, "n-a").await?;
             if page["summary"]["worker"]["state"] == "ended"
@@ -510,7 +503,7 @@ async fn queued_end(restart: bool, next_session: &str) -> Result<()> {
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     if next_session == "n-b" {
         let mut other = create(next_session);
         other["operation"] = json!("other");
@@ -562,7 +555,7 @@ async fn sidebar_line_closed_forgets_background() -> Result<()> {
     event(&mut ws,4,json!({"event":"update","update":{"sessionUpdate":"cowboy_background_tasks","count":1,"workerPins":0}})).await?;
     let ask = json!({"tag":"history","session":"n-a"});
     for expected in [json!(1), Value::Null] {
-        timeout(Duration::from_secs(3), async {
+        awaited(async {
             loop {
                 if api_reading(&host, &ask, "sidebar").await?["summary"]["background"] == expected {
                     return Ok::<_, anyhow::Error>(());
@@ -571,7 +564,7 @@ async fn sidebar_line_closed_forgets_background() -> Result<()> {
             }
         })
         .await
-        .context(format!("expected background {expected}"))??;
+        .context(format!("expected background {expected}"))?;
         if expected == json!(1) {
             ws.close(None).await?;
         }

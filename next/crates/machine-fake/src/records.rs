@@ -93,6 +93,13 @@ impl Store {
             .proof
             .clone()
     }
+    pub fn carry_once(&self, trace: machine_wire::TraceCarrier) {
+        self.0.lock().unwrap().carrier = Some(trace);
+    }
+    /// From now on all questions are over. Returns how often that was asked.
+    pub fn questions_over(&self) -> usize {
+        self.0.lock().unwrap().over.replace(0).unwrap_or_default()
+    }
     pub fn inbox(&self) -> Vec<(String, Outcome)> {
         self.0.lock().unwrap().records.inbox.clone()
     }
@@ -268,9 +275,13 @@ impl Ledger for Store {
     fn rejoined(&self, _: &machine_wire::WorkerSnapshot) -> Result<(), Error> {
         Ok(())
     }
+    fn prompt_trace(&self, _: &Session, _: &str) -> Option<machine_wire::TraceCarrier> {
+        self.0.lock().unwrap().carrier.take()
+    }
     fn questions_ended(&self, _: &View, _: &[String]) -> Result<bool, Error> {
         // The scripted store has no accepted question index.
-        Ok(false)
+        let over = &mut self.0.lock().unwrap().over;
+        Ok(over.as_mut().map(|asked| *asked += 1).is_some())
     }
     fn view(&self, session: &str) -> Result<Option<View>, Error> {
         Ok(self.0.lock().unwrap().records.views.get(session).cloned())
@@ -285,6 +296,19 @@ impl Ledger for Store {
             .get(id)
             .filter(|r| r.claimed)
             .map(Row::receipt))
+    }
+    fn unsent(&self, req: &Request) -> Result<Option<View>, Error> {
+        let d = self.0.lock().unwrap();
+        if d.ended {
+            return Ok(None);
+        }
+        let rows = &d.records;
+        let open = rows
+            .attempts
+            .get(&req.attempt.attempt_id)
+            .is_some_and(|r| r.claimed && !r.reviewed && matches!(r.outcome, Outcome::Unknown(_)));
+        let view = rows.views.get(&req.attempt.session).cloned();
+        Ok(view.filter(|_| open))
     }
     fn start_for(&self, binding: &Session) -> Result<Option<Receipt>, Error> {
         Ok(self
