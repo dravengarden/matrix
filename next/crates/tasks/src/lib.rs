@@ -157,6 +157,13 @@ pub fn run<F: Future>(test: impl FnOnce(clock::sim::Sim) -> F) -> F::Output {
 /// Runs a test that only waits. Time passes when nothing else can happen.
 #[cfg(feature = "simulated")]
 pub fn simulated<F: Future>(test: F) -> F::Output {
+    // By hand only: with other programs beside the test, no time can be simulated.
+    if std::env::var_os("TESTS_IN_REAL_TIME").is_some() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        return runtime.expect("a runtime").block_on(test);
+    }
     run(|sim| async move { sim.drive(test).await })
 }
 

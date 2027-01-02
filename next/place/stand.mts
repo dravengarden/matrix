@@ -157,11 +157,13 @@ export class Stand {
   log = "";
   #service: Server | undefined;
   readonly #children = new Map<string, ChildProcess>();
-  #ports = { service: 0, edge: 0, gateway: 0 };
+  #ports = { service: 0, edge: 0, gateway: 0, door: 0 };
   /** Two ways, each with a line for calls and a long one, and the phone's. */
   aCalls!: Wire; aLong!: Wire; bCalls!: Wire; bLong!: Wire; near!: Wire;
   /** Where the gateway finds the lines, when they are not the wires. */
   at: Record<"A_CALLS" | "A_LONG" | "B_CALLS" | "B_LONG", string> | undefined;
+  /** Where a node of the service is on this host. */
+  node: string | undefined;
   /** With the program that chooses the way. */
   choose = false;
   /** Where `watch.py` or a test listens. */
@@ -192,7 +194,7 @@ export class Stand {
     const file = join(this.dir, NAME);
     execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
       "-subj", `/CN=${NAME}`, "-addext", `subjectAltName=DNS:${NAME}`, "-keyout", `${file}.key`, "-out", `${file}.crt`], { stdio: "ignore" });
-    this.#ports = { service: await free(), edge: await free(), gateway: await free() };
+    this.#ports = { service: await free(), edge: await free(), gateway: await free(), door: await free() };
     for (const name of ["aCalls", "aLong", "bCalls", "bLong"] as const) this[name] = await new Wire(() => this.#ports.edge).listen();
     this.near = await new Wire(() => this.#ports.gateway).listen();
     this.#wires.push(...this.lines, this.near);
@@ -263,6 +265,7 @@ export class Stand {
       PLACE_NAME: NAME, PLACE_ADDRESS: `https://${NAME}:${this.#ports.gateway}`, PLACE_BIND: "127.0.0.1", PLACE_FROM: "127.0.0.1",
       PLACE_CERT: join(this.dir, `${NAME}.crt`), PLACE_KEY: join(this.dir, `${NAME}.key`),
       PLACE_STATE: this.state, PLACE_PAGE: this.page, PLACE_WATCH: this.watch,
+      ...(this.node === undefined ? {} : { PLACE_ANSWERS: "node", PLACE_NODE: this.node }), PLACE_MAIN_PORT: String(this.#ports.door),
       SERVICE_TRUST: `tls_trust_pool file ${join(this.dir, `${NAME}.crt`)}`,
     }, this.#ports.gateway, true);
     // As its unit: once `prefer.py` has ended it, it waits for a way.
@@ -282,7 +285,7 @@ export class Stand {
   /** `prefer.py`, as its unit starts it. */
   startChoice(): void {
     const child = spawn(need("PYTHON"), ["-I", "-B", join(here, "prefer.py")], { stdio: ["ignore", "pipe", "inherit"], env: {
-      ...process.env, ...this.lineEnv, PLACE_NAME: NAME, PLACE_CA: join(this.dir, `${NAME}.crt`), PLACE_STATE: this.state, PLACE_WATCH: this.watch, PLACE_PID: join(this.dir, "pid") } });
+      ...process.env, ...this.lineEnv, PLACE_NAME: NAME, PLACE_CA: join(this.dir, `${NAME}.crt`), PLACE_NODE: this.node ?? "", PLACE_STATE: this.state, PLACE_WATCH: this.watch, PLACE_PID: join(this.dir, "pid") } });
     child.stdout.on("data", (data: Buffer) => { this.said += data.toString(); });
     this.#children.set("choice", child);
   }

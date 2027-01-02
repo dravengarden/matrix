@@ -746,11 +746,13 @@ impl Joined {
         ticks.set_missed_tick_behavior(clock::MissedTickBehavior::Skip);
         let beats = crate::http::reads(headers, "beat");
         let orders = crate::http::reads(headers, "order");
+        let ages = crate::http::reads(headers, "age");
         // The first line then names the last notice that is not in this watch.
         // A list that was begun after that needs no second reading.
         let mut began = crate::http::reads(headers, "began").then(|| self.notices.told());
-        let lines = stream::unfold((rx, ticks), move |(mut rx, mut ticks)| {
-            let began = began.take();
+        let notices = self.notices.clone();
+        let lines = stream::unfold((rx, ticks, false), move |(mut rx, mut ticks, mut old)| {
+            let (began, notices) = (began.take(), notices.clone());
             async move {
                 // A heartbeat never means "reload". End on lag so reconnect
                 // forces a full list read instead of hiding missed updates.
@@ -763,17 +765,21 @@ impl Joined {
                         let (session, order) = change.ok()?;
                         (Some(session).filter(|s| !s.is_empty()), Some(order), None)
                     }
+                    () = notices.turned(old), if ages && beats => (None, None, Some(true)),
                 };
+                let age_ms = notices.age_ms().filter(|_| ages && beat.is_some());
+                old = age_ms.map_or(old, |age| age > super::order::OLD_MS);
                 let library = (session.as_deref() == Some("library")).then_some(true);
                 let session = session.filter(|_| library.is_none());
                 let line = serde_json::to_string(&Notice {
                     order: order.filter(|_| began.is_some() || (orders && session.is_some())),
                     session,
                     library,
+                    age_ms,
                     beat,
                 })
                 .map(|s| s + "\n");
-                Some((line, (rx, ticks)))
+                Some((line, (rx, ticks, old)))
             }
         });
         (

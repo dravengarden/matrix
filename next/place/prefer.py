@@ -9,7 +9,9 @@ program the gateway uses a, and b when a is gone.
 While neither way leads to the service the file `no-way` exists and the gateway
 is ended. Its unit does not start it again before a way is back. So a phone is
 refused here at once, and its browser takes the next address of the name, which
-is the service itself."""
+is the service itself. While a node of the service on this host (PLACE_NODE)
+answers from its copy, the gateway stays: there is something to read here
+without any way."""
 import http.client
 import json
 import os
@@ -117,6 +119,23 @@ def ask(way, address, name, context):
         time.sleep(max(0.2, EVERY - (time.monotonic() - began)))
 
 
+def there(address, name):
+    """Does the node answer from its copy? One that the main refused, or that
+    is too old for what the main stores, only leads to the main."""
+    if not address:
+        return False
+    host, port = address.rsplit(":", 1)
+    try:
+        line = http.client.HTTPConnection(host, int(port), timeout=1)
+        try:
+            line.request("GET", "/healthz", headers={"Host": name})
+            return json.loads(line.getresponse().read(4096)).get("copy") is True
+        finally:
+            line.close()
+    except (OSError, http.client.HTTPException, ValueError, AttributeError):
+        return False
+
+
 def end(file, before):
     """Ends the gateway once. It runs as the same user."""
     try:
@@ -144,7 +163,8 @@ def main():
     shut = state / "no-way"
     mark.unlink(missing_ok=True)
     shut.unlink(missing_ok=True)
-    choice, ended = Choice(), None
+    choice, ended, node_seen = Choice(), None, -GONE
+    node = os.environ.get("PLACE_NODE")
     for key, way in choice.ways.items():
         threading.Thread(target=ask, args=(way, os.environ[f"{key.upper()}_CALLS"], name, context), daemon=True).start()
     told = time.monotonic()
@@ -159,7 +179,11 @@ def main():
                 mark.unlink(missing_ok=True)
             print(f"way {choice.now}: the other one is {why}", flush=True)
             tell(event="gateway.change", way=choice.now, reason=why)
-        if choice.open(at) == shut.exists():
+        leads = choice.open(at)
+        if node and (leads or there(node, name)):
+            node_seen = at
+        # A restart of the node is no reason to close.
+        if (leads or at - node_seen < LOST) == shut.exists():
             if shut.exists():
                 shut.unlink()
             else:
