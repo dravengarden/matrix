@@ -107,9 +107,10 @@ export function LoadingMark({
         boxSizing: "border-box",
         contain: "layout style",
         transformOrigin: "center",
-        animation: still ? "none" : "matrix-loading-rotate 780ms linear infinite",
+        animation: "matrix-loading-rotate 780ms linear infinite",
         animationPlayState: "inherit",
         "@media (prefers-reduced-motion: reduce)": { animation: "none" },
+        ...(still ? { animation: "none" } : {}),
       }}
     />
   );
