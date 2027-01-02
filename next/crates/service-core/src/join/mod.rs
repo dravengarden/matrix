@@ -365,7 +365,7 @@ impl Joined {
             traces: None,
             push: None,
             now: Arc::new(|| {
-                std::time::SystemTime::now()
+                clock::wall()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis()
@@ -541,7 +541,7 @@ impl Joined {
                 next.await;
             }
         };
-        tokio::time::timeout(std::time::Duration::from_secs(1), drain)
+        clock::timeout(std::time::Duration::from_secs(1), drain)
             .await
             .map_err(|_| {
                 anyhow::anyhow!("not accepted: previous input still pending, command not sent")
@@ -1552,7 +1552,7 @@ async fn the_dispatcher_never_waits_for_itself() -> Result<()> {
         [&input],
     )?;
     let service = Joined::new(db, Arc::default(), "one".into()).hosted("one");
-    let began = tokio::time::Instant::now();
+    let began = clock::Instant::now();
     wait::IN_PASS
         .scope((), async {
             for _ in 0..30 {
@@ -1623,7 +1623,7 @@ async fn relay_response_wakes_the_registered_account() -> Result<()> {
         })
         .unwrap();
     let wake = |service: &Joined| {
-        tokio::time::timeout(
+        clock::timeout(
             std::time::Duration::from_millis(10),
             service.dispatch.clone().notified_owned(),
         )

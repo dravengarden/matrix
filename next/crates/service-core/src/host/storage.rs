@@ -16,14 +16,12 @@ use super::{Config, machine::Machines, now};
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
 use account_authority::{self as ac, Clock};
 use anyhow::{Result, ensure};
+use clock::Instant;
 use ledger::Journal;
 use machine_link::{Action, Admission, Error, Gate, Request, Session};
 use machine_wire::StartSession;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 #[derive(serde::Deserialize, Clone)]
@@ -1583,7 +1581,7 @@ pub(super) fn connect(
                     .is_err()
                 {
                     eprintln!("Machine recovery pending");
-                    tokio::select! {_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_secs(1))=>{}}
+                    tokio::select! {_=stop.changed()=>break,_=clock::sleep(Duration::from_secs(1))=>{}}
                 }
 
             }));
@@ -1613,7 +1611,7 @@ async fn close_last(
     let done = tokio::select! {
         () = &mut all => true,
         _ = held.changed() => {
-            tokio::time::timeout(Duration::from_secs(8), all).await.is_ok()
+            clock::timeout(Duration::from_secs(8), all).await.is_ok()
         }
     };
     if !done {
@@ -1641,7 +1639,7 @@ async fn a_planned_stop_closes_the_accounts_before_the_exit() {
             let _ = closed.send(());
         }));
         tokio::task::yield_now().await;
-        let start = tokio::time::Instant::now();
+        let start = clock::Instant::now();
         super::drain(signal).await;
         assert!(start.elapsed() < Duration::from_secs(10));
         let mut seen = seen;
@@ -1675,7 +1673,7 @@ async fn follow_limits(
         }
         tokio::select! {
             _ = stop.changed() => return,
-            _ = tokio::time::sleep(Duration::from_secs(1)), if again => {},
+            _ = clock::sleep(Duration::from_secs(1)), if again => {},
             edit = edits.changed() => if edit.is_err() { return },
         }
     }

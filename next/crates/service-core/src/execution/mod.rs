@@ -2,16 +2,14 @@
 //! including disconnects and a periodic tick. Never route by a payload address.
 use crate::join::ProviderKind;
 use anyhow::{Result, ensure};
+use clock::Instant;
 use ledger::Journal;
 use machine_wire::execution::{
     protocol::{self as p, Command, RuntimeReply, RuntimeRequest, Scope},
     *,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, time::Duration};
 
 mod storage;
 pub(crate) use storage::{SCHEMA, Stopped, closed, go_on, review, stopping, wish};

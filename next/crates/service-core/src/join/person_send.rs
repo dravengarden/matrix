@@ -4,8 +4,9 @@
 //! unsent, and only the same kind of act by a person opens it again. No queue
 //! ever forms.
 use super::*;
+use clock::Instant;
 use machine_link::Action;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Enough for the start spacing and for the workspace on the code Machine.
 pub(super) const WINDOW: Duration = Duration::from_secs(300);
@@ -240,7 +241,7 @@ impl Joined {
         let session = session.to_owned();
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                clock::sleep(Duration::from_secs(1)).await;
                 let Some(runtime) = runtime.upgrade() else {
                     return;
                 };

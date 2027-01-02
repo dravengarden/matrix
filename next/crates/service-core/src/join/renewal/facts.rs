@@ -525,7 +525,7 @@ impl Joined {
                 _ => return,
             }
             tokio::select! {
-                () = tokio::time::sleep(pause) => {}
+                () = clock::sleep(pause) => {}
                 _ = stop.changed() => {}
             }
         }

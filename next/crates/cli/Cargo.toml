@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+clock = { path = "../clock" }
 service-wire = { path = "../service-wire" }
 serde_json.workspace = true
 clap = { version = "4", features = ["derive"] }

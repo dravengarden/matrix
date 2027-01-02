@@ -990,7 +990,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     fn worker_activity(&self, v: &View, working: bool) -> Result<(), Error> {
         let s = &v.binding.launch.session_id;
         let mut rt = self.service.runtime.lock().unwrap();
-        let now = tokio::time::Instant::now();
+        let now = clock::Instant::now();
         let rt = &mut *rt;
         for f in [rt.prompts.get_mut(s), rt.ending.get_mut(s)]
             .into_iter()
@@ -1530,7 +1530,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         if request.action == Action::Start && self.service.recovered.is_some() {
             self.service.runtime.lock().unwrap().sent.insert(
                 a.session.clone(),
-                (a.attempt_id.clone(), std::time::Instant::now()),
+                (a.attempt_id.clone(), clock::Instant::now()),
             );
         }
         Ok(WriteGuard(guard, candidate.first_byte))

@@ -464,7 +464,7 @@ impl Joined {
             .context("not accepted: Machine offline")?;
         let mut result = None;
         let mut first = true;
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = clock::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let status = check(s, &q.end_id, first, &mut |commit| {
                 let r = self.db.write_with(|tx| {
@@ -506,12 +506,12 @@ impl Joined {
                 ok
             });
             if matches!(status, machine_link::InventoryCheck::Finished)
-                || tokio::time::Instant::now() >= deadline
+                || clock::Instant::now() >= deadline
             {
                 break;
             }
             first = false;
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            clock::sleep(std::time::Duration::from_millis(25)).await;
         }
         result.context("not accepted: End anyway requires a missing-worker reply, 60 seconds and a fresh online inventory without this worker.")??;
         self.wake_dispatch();

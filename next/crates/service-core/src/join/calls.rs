@@ -999,7 +999,7 @@ async fn invoke_as(
         let Some(pause) = pauses.next() else {
             break result;
         };
-        tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+        clock::sleep(std::time::Duration::from_millis(pause)).await;
     };
     // The account can also move before the receipt of an operation that was
     // accepted earlier was looked for. Only without one nothing happened.

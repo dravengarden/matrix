@@ -8,6 +8,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+clock = { path = "../clock" }
 axum = { version = "0.8", default-features = false, features = ["matched-path"] }
 flate2 = "1"
 http-body = "1"

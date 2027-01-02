@@ -1,10 +1,8 @@
 //! Keep the request ID through the private gateway. Only reads can repeat.
 use super::*;
 use clap::Args;
-use std::{
-    io::IsTerminal,
-    time::{Duration, Instant},
-};
+use clock::Instant;
+use std::{io::IsTerminal, time::Duration};
 
 #[derive(Subcommand)]
 pub(super) enum Call {
@@ -106,7 +104,7 @@ async fn wait(id: &str, ms: u64) -> Reply {
         if reply["state"] != "running" || Instant::now() >= deadline {
             return Ok(reply);
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        clock::sleep(Duration::from_millis(50)).await;
     }
 }
 async fn submit(action: &str, mut args: Value, op: &str, ms: u64) -> Reply {

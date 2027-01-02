@@ -169,7 +169,7 @@ async fn collect(d: &Door, child: &str, op: &str) -> Result<(), Value> {
     Ok(())
 }
 async fn prepare(d: &Door, target: &Target, ask: images::Ask<'_>) -> Result<ex::ImageRound, Value> {
-    let until = tokio::time::Instant::now() + REST;
+    let until = clock::Instant::now() + REST;
     loop {
         match images::prepare(&d.root, &d.binding, &d.machine, target, &ask) {
             Ok(Preparation::Round(round)) => return Ok(round),
@@ -179,8 +179,8 @@ async fn prepare(d: &Door, target: &Target, ask: images::Ask<'_>) -> Result<ex::
                     "This child cannot continue. Start a new image call and name the picture in files.",
                 ));
             }
-            Ok(Preparation::Resting) if tokio::time::Instant::now() < until => {
-                tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok(Preparation::Resting) if clock::Instant::now() < until => {
+                clock::sleep(Duration::from_millis(200)).await;
             }
             Ok(Preparation::Resting) => {
                 return Err(refused(

@@ -1,6 +1,7 @@
 use super::super::config::FloorPolicy;
+use clock::Instant;
 use machine_floor::{Connection, REFRESH, Refusal, Vendor};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub(super) const SOON: Duration = Duration::from_millis(250);
 

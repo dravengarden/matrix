@@ -1,12 +1,13 @@
 //! One local monotonic deadline per socket. The timer also runs while the
 //! caller is blocked reading a silent socket, outside any async runtime.
 use super::{Error, Inner, Ledger, Link, Phase};
+use clock::Instant;
 use std::{
     sync::{
         Arc,
         mpsc::{self, RecvTimeoutError, TrySendError},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const SILENCE: Duration = Duration::from_secs(30);
@@ -77,7 +78,8 @@ impl<L: Ledger> Link<L> {
                     };
                     match remaining {
                         Some(wait) => {
-                            if rx.recv_timeout(wait) == Err(RecvTimeoutError::Disconnected) {
+                            if clock::recv_timeout(&rx, wait) == Err(RecvTimeoutError::Disconnected)
+                            {
                                 return;
                             }
                         }

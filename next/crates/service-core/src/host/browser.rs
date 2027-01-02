@@ -24,6 +24,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use clock::timeout;
 use futures_util::StreamExt;
 use kept::{Kept, Profile};
 use machine_link::Connection;
@@ -42,7 +43,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{sync::watch, time::timeout};
+use tokio::sync::watch;
 
 const PROTOCOL: &str = "cowboy-browser-v1";
 const SIGN_IN_AGAIN: u16 = 4001;
@@ -848,7 +849,7 @@ impl View {
                 return End::Over;
             }
         }
-        let mut heartbeat = tokio::time::interval(HEARTBEAT);
+        let mut heartbeat = clock::interval(HEARTBEAT);
         heartbeat.tick().await;
         loop {
             tokio::select! {
