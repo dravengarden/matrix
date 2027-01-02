@@ -1007,8 +1007,11 @@ mod tests {
             "witness",
             "witness.lock",
         ] {
-            if shelf.join(name).exists() {
-                std::fs::copy(shelf.join(name), dir.path().join(name))?;
+            // The log can be cut during its copy. Half of it would take back what
+            // the other file has by then, and no lost process leaves that.
+            while let Ok(file) = shelf.join(name).metadata()
+                && std::fs::copy(shelf.join(name), dir.path().join(name))? != file.len()
+            {
             }
         }
         Ok(dir)
@@ -1049,7 +1052,7 @@ mod tests {
                 std::fs::write(&settings, more.to_string())?;
                 finish_deletions(&settings)?;
             }
-            let shelf = Shelf::copy_from(stop)?;
+            let shelf = Shelf::copy_from(stop).with_context(|| place.to_string())?;
             if shelf.left()? == ["a", "b"] {
                 assert_eq!(all(&shelf)?, before, "{place}");
                 return Ok(true);
