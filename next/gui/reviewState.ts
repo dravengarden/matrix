@@ -1,4 +1,5 @@
 import { array, record } from "../crates/service/contract.generated.ts";
+import type { T_ShownFile } from "../crates/service/contract.generated.ts";
 import type { Json } from "./wire.ts";
 
 interface Tab {
@@ -150,11 +151,63 @@ function mutate(value: Value, name: unknown, args: Json): boolean {
   }
 }
 
+const CLOSED = "matrix:shown-closed";
+const MOST_CLOSED = 200;
+
 // Page-local navigation only. A directory or remote selection grants no
 // authority. All reads still resolve the named session on the service.
 export class ReviewState {
   readonly #rows = new Map<string, { value: Value; version: number; seen: Set<string> }>();
-  seed(session: string, files: boolean): Json {
+  readonly #asked = new Map<string, number>();
+  readonly #shown = new Map<string, { path: string; revision: number }>();
+  readonly #storage: Pick<Storage, "getItem" | "setItem"> | undefined;
+  constructor(storage?: Pick<Storage, "getItem" | "setItem">) {
+    this.#storage = storage;
+  }
+  /** The newest wish of each session whose file the person closed here. */
+  #closed(): [string, number][] {
+    try {
+      const kept: unknown = JSON.parse(this.#storage?.getItem(CLOSED) ?? "[]");
+      if (!array(kept)) return [];
+      return kept.flatMap((row): [string, number][] =>
+        array(row) && typeof row[0] === "string" && typeof row[1] === "number"
+          ? [[row[0], row[1]]]
+          : [],
+      );
+    } catch {
+      return [];
+    }
+  }
+  #close(session: string, path: unknown): void {
+    const shown = this.#shown.get(session);
+    if (shown === undefined || shown.path !== path) return;
+    this.#shown.delete(session);
+    const rest = this.#closed().filter(([id]) => id !== session);
+    try {
+      this.#storage?.setItem(
+        CLOSED,
+        JSON.stringify([...rest, [session, shown.revision]].slice(-MOST_CLOSED)),
+      );
+    } catch {
+      // Without storage a reload opens it again, and nothing else is lost.
+    }
+  }
+  /** What an agent asked to show, once. What was asked before the first look
+   * is open then, but takes nobody away from where they are. */
+  asked(session: string, file: T_ShownFile | undefined): Json | undefined {
+    if (file === undefined || file.revision <= (this.#asked.get(session) ?? 0)) return;
+    if (this.#closed().some(([id, revision]) => id === session && revision >= file.revision)) {
+      this.#asked.set(session, file.revision);
+      return;
+    }
+    const patch = this.reveal(session, file.path, file.line, true);
+    if (patch !== undefined) {
+      this.#asked.set(session, file.revision);
+      this.#shown.set(session, { path: file.path, revision: file.revision });
+    }
+    return patch;
+  }
+  seed(session: string, files: boolean, file?: T_ShownFile): Json {
     const state = "mobile-review:" + session;
     const row = this.#rows.get(state) ?? {
       value: {
@@ -168,6 +221,7 @@ export class ReviewState {
       seen: new Set<string>(),
     };
     this.#rows.set(state, row);
+    this.asked(session, file);
     return {
       type: "sync_patch",
       state,
@@ -177,12 +231,13 @@ export class ReviewState {
       resync: true,
     };
   }
-  reveal(session: string, path: string, line?: number): Json | undefined {
+  reveal(session: string, path: string, line?: number, agent = false): Json | undefined {
     const state = "mobile-review:" + session;
     const row = this.#rows.get(state);
     if (row == null) return;
     const next = { ...row.value, tabs: [...row.value.tabs], directory: null };
     if (!mutate(next, "open", { path, line, reveal: true })) return;
+    if (agent) next.reveal = { ...next.reveal, agent: true };
     row.value = next;
     return { type: "sync_patch", state, version: ++row.version, value: next, confirmed: [] };
   }
@@ -204,6 +259,7 @@ export class ReviewState {
       row.value = next;
       row.version++;
       row.seen.add(id);
+      if (name === "close") this.#close(state.slice("mobile-review:".length), args["path"]);
       if (row.seen.size > 1024) row.seen.delete(row.seen.values().next().value ?? "");
     }
     return { type: "sync_patch", state, version: row.version, value: row.value, confirmed: [id] };

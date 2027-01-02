@@ -296,7 +296,8 @@ impl More {
 }
 impl Joined {
     pub(crate) fn with_link(mut self, owner: &str) -> Result<Self> {
-        if self.uploads && !self.db.needs_review() {
+        // A copy has what the main installed.
+        if self.uploads && self.copied.is_none() && !self.db.needs_review() {
             self.db.write_with(transfer::install)?;
         }
         self.link_owner = Some(owner.into());
@@ -398,13 +399,14 @@ impl Joined {
         // The first text of a new session, whoever asked for it.
         let opens = control::is_message(id)
             && id.strip_prefix("command:") == Some(self.registration(session)?.creation.as_str());
-        if (sender.signed_in() || opens)
+        // The links stand first, where the claim looks for them.
+        self.open_renewed(session, &mut text)?;
+        if (sender.signed_in() || control::is_message(id))
             && !intake.is_some_and(|i| i.id == id && i.notice.is_some())
         {
             self.db
                 .read_with(|tx| linked::attach(tx, session, &mut text))?;
         }
-        self.open_renewed(session, &mut text)?;
         let blocks =
             if matches!(sender, Principal::Agent(_)) && more.is_some_and(|m| m.content.is_none()) {
                 // Validated long call text has no attachment to resolve. Do not

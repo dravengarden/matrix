@@ -31,6 +31,7 @@ async fn rig(root: &Path) -> Result<Rig> {
             v[*flag] = json!(true);
         }
         v["agent_reach"] = json!(["fixture"]);
+        v["file_view"] = json!(["fixture"]);
     })
     .await
 }
@@ -40,6 +41,9 @@ impl Rig {
         let said = self.apply(op, args).await?;
         ensure!(said["value"]["status"] == "accepted", "{op} {said}");
         Ok(said)
+    }
+    fn base(&self, session: &str) -> Value {
+        json!([self.bases[session], self.bases[&format!("{session} all")]])
     }
     async fn bad(&mut self, op: &str, args: Value) -> Result<Value> {
         let said = self.apply(op, args).await?;
@@ -354,13 +358,63 @@ async fn a_session_is_copied_and_goes_on_with_another_agent() -> Result<()> {
         .to_owned();
     ensure!(r.hist(&id).await?["summary"].is_object());
     assert_eq!(
-        r.apply("copy", on("sessions.duplicate", TARGET, copy))
+        r.apply("copy", on("sessions.duplicate", TARGET, copy.clone()))
             .await?,
         copied
     );
-    let dirty = json!({"body":{"provider":"codex","copy_workspace":true}});
-    r.bad("dirty", on("sessions.duplicate", TARGET, dirty))
+    // Idle: with its changes. Otherwise as it was committed, or not at all.
+    r.until("no worktree", |r| r.bases.contains_key(&id))
         .await?;
+    assert_eq!(r.base(&id), json!([TARGET, null]));
+    for (op, more, base) in [
+        (
+            "head",
+            json!({"include_uncommitted":false}),
+            json!([TARGET, false]),
+        ),
+        (
+            "clean",
+            json!({"copy_workspace":false}),
+            json!([null, null]),
+        ),
+    ] {
+        let mut body = json!({"provider":"codex"});
+        body.as_object_mut()
+            .context("no body")?
+            .extend(more.as_object().context("no body")?.clone());
+        let made = r
+            .good(op, on("sessions.duplicate", TARGET, json!({"body":body})))
+            .await?;
+        let made = made["value"]["result"]["session_id"]
+            .as_str()
+            .context("no id")?
+            .to_owned();
+        r.until("no worktree", |r| r.bases.contains_key(&made))
+            .await?;
+        assert_eq!(r.base(&made), base, "{op}");
+    }
+    // Work that runs on after the turn still writes files.
+    let work =
+        json!({"event":"update","update":{"sessionUpdate":"cowboy_background_tasks","count":1}});
+    r.ev(TARGET, work).await?;
+    r.pump(1000).await?;
+    let all = json!({"body":{"provider":"codex","include_uncommitted":true}});
+    let all = r.bad("all", on("sessions.duplicate", TARGET, all)).await?;
+    ensure!(all.to_string().contains("background work"), "{all}");
+    let made = r
+        .good("work", on("sessions.duplicate", TARGET, copy))
+        .await?;
+    let made = made["value"]["result"]["session_id"]
+        .as_str()
+        .context("no id")?
+        .to_owned();
+    r.until("no worktree", |r| r.bases.contains_key(&made))
+        .await?;
+    assert_eq!(r.base(&made), json!([TARGET, false]));
+    let over =
+        json!({"event":"update","update":{"sessionUpdate":"cowboy_background_tasks","count":0}});
+    r.ev(TARGET, over).await?;
+    r.pump(1000).await?;
     let stage = |revision: u64, next: Value| {
         on(
             "sessions.context_set",
@@ -374,6 +428,10 @@ async fn a_session_is_copied_and_goes_on_with_another_agent() -> Result<()> {
     ensure!(set["value"]["status"] == "accepted", "{set}");
     r.bad("stale", stage(7, json!({"provider":"codex"})))
         .await?;
+    // Saved before it is known that the work goes elsewhere.
+    let keep = json!({"body":{"text":"later"}});
+    r.good("keep", on("drafts.add", TARGET, keep["body"].clone()))
+        .await?;
     let send = json!({"body":{"revision":1,"text":"go on"}});
     let sent = r
         .apply("go", on("sessions.context_send", TARGET, send))
@@ -385,6 +443,126 @@ async fn a_session_is_copied_and_goes_on_with_another_agent() -> Result<()> {
         .to_owned();
     r.until("it did not start", |r| r.texts(&to).len() == 1)
         .await?;
+    assert!(r.draft_rows().await?.is_empty(), "the draft stayed");
+    r.host.stop().await
+}
+
+/// Links alone go with the next message, whoever of the two sends it, and
+/// only once.
+#[tasks::test]
+#[ignore = "staged service"]
+async fn links_alone_go_with_one_message() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path()).await?;
+    r.finish(TARGET, "EndTurn").await?;
+    r.pump(1000).await?;
+    let set = |revision: u64, sources: Value| {
+        on(
+            "sessions.context_set",
+            TARGET,
+            json!({"body":{"revision":revision,"sources":sources}}),
+        )
+    };
+    let itself = r.bad("self", set(0, json!([TARGET]))).await?;
+    ensure!(itself.to_string().contains("fresh agent"), "{itself}");
+    r.good("link", set(0, json!(["n-a"]))).await?;
+    let send = |text: &str| {
+        on(
+            "sessions.context_send",
+            TARGET,
+            json!({"body":{"revision":1,"text":text}}),
+        )
+    };
+    let sent = r.good("one", send("first")).await?;
+    assert_eq!(sent["value"]["result"]["destination"], TARGET);
+    r.until("it was not sent", |r| r.texts(TARGET).len() == 2)
+        .await?;
+    let text = r.texts(TARGET)[1].to_owned();
+    ensure!(
+        text.starts_with("Linked session excerpts") && text.ends_with("first"),
+        "{text}"
+    );
+    r.finish(TARGET, "EndTurn").await?;
+    r.pump(1000).await?;
+    // Nothing waits any more, and no agent is staged.
+    r.bad("two", send("second")).await?;
+    r.good("three", submit(TARGET, "third", json!({}))).await?;
+    r.until("it was not sent", |r| r.texts(TARGET).len() == 3)
+        .await?;
+    assert_eq!(r.texts(TARGET)[2], "third");
+    r.host.stop().await
+}
+
+/// The queue holds the message, or the drafts do, or the new agent got it.
+#[tasks::test]
+#[ignore = "staged service"]
+async fn a_waiting_message_begins_the_new_agent_once() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path()).await?;
+    r.finish(TARGET, "EndTurn").await?;
+    r.pump(1000).await?;
+    r.good("hold", on("sessions.pause", TARGET, json!({"paused":true})))
+        .await?;
+    let waits = r.good("waits", submit(TARGET, "go on", json!({}))).await?;
+    let waits = waits["value"]["prompt"].clone();
+    let next = json!({"body":{"revision":0,"sources":[],"next_agent":{"provider":"codex"}}});
+    r.good("stage", on("sessions.context_set", TARGET, next))
+        .await?;
+    let send = |text: Value| {
+        on(
+            "sessions.context_send",
+            TARGET,
+            json!({"body":{"revision":1,"text":text,"consume_queued_id":waits}}),
+        )
+    };
+    let other = r.bad("other", send(json!("something else"))).await?;
+    ensure!(other.to_string().contains("changed before"), "{other}");
+    ensure!(r.draft_rows().await?.is_empty());
+    let sent = r.good("go", send(Value::Null)).await?;
+    let to = sent["value"]["result"]["destination"]
+        .as_str()
+        .context("no id")?
+        .to_owned();
+    r.until("it did not start", |r| r.texts(&to).len() == 1)
+        .await?;
+    ensure!(r.texts(&to)[0].ends_with("go on"));
+    assert_eq!(r.apply("go", send(Value::Null)).await?, sent);
+    assert!(r.draft_rows().await?.is_empty(), "it is a draft as well");
+    assert_eq!(r.texts(TARGET).len(), 1);
+    r.host.stop().await
+}
+
+/// The page reads the newest wish from the session and never an older one. A
+/// repeat of the same operation is no new wish.
+#[tasks::test]
+#[ignore = "staged service"]
+async fn a_file_is_shown_to_the_person_once() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path()).await?;
+    let show = |path: &str, line: Value| {
+        on(
+            "sessions.review_open",
+            TARGET,
+            json!({"path":path,"line":line}),
+        )
+    };
+    r.bad("up", show("../secret", json!(1))).await?;
+    r.bad("zero", show("src/a.rs", json!(0))).await?;
+    ensure!(r.hist(TARGET).await?["summary"]["shown"].is_null());
+    let first = r.good("a", show("src/a.rs", json!(4))).await?;
+    clock::sleep(Duration::from_secs(1)).await;
+    r.good(
+        "b",
+        on("sessions.review_open", TARGET, json!({"path":"b.md"})),
+    )
+    .await?;
+    let seen = r.hist(TARGET).await?["summary"]["shown"].clone();
+    assert_eq!(
+        (&seen["path"], &seen["line"]),
+        (&json!("b.md"), &Value::Null)
+    );
+    assert_eq!(r.apply("a", show("src/a.rs", json!(4))).await?, first);
+    assert_eq!(r.hist(TARGET).await?["summary"]["shown"], seen);
     r.host.stop().await
 }
 

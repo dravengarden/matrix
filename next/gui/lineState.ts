@@ -1,4 +1,5 @@
 import { isNotice } from "./notices.ts";
+import { CallAsks } from "./callAsks.ts";
 import type { UploadProgress } from "./uploadProgress.ts";
 import { validMark } from "./holds.ts";
 import { isTruthy, nonEmpty } from "./truth.ts";
@@ -118,9 +119,13 @@ export abstract class LineState {
   // once, never replay an empty workspace on reconnect or refresh.
   protected readonly reviewReady: Set<string> = new Set<string>();
   protected seedReview(row: T_Summary, send: Send): void {
-    if (this.reviewReady.has(row.session)) return;
+    if (this.reviewReady.has(row.session)) {
+      const patch = this.review.asked(row.session, row.shown);
+      if (patch !== undefined) send(patch);
+      return;
+    }
     this.reviewReady.add(row.session);
-    send(this.review.seed(row.session, isTruthy(row.tree) && row.changes !== true));
+    send(this.review.seed(row.session, isTruthy(row.tree) && row.changes !== true, row.shown));
   }
   protected readonly list: SessionList = new SessionList();
   protected generation = 0;
@@ -129,6 +134,7 @@ export abstract class LineState {
   protected machineRows: unknown;
   protected machineOffer: Json | undefined;
   refreshMachines: (() => void) | undefined;
+  protected readonly callAsks: CallAsks = new CallAsks();
   protected readonly titles: Map<string,string> = new Map<string,string>();
   protected readonly locations: Map<string, Json> = new Map<string, Json>();
   protected places: ReadonlyMap<string, string> = new Map();

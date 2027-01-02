@@ -46,7 +46,6 @@ const ABSENT: &[(&str, &str)] = &[
     ("sessions.lineage_question_pages", LINEAGE),
     ("sessions.lineage_question_page", LINEAGE),
     ("sessions.review_fetch", "The review of the new page fetches no remote branch."),
-    ("sessions.review_open", "Not built: nothing here opens a file at a line for the person. Name the path and line in your answer; docs.present shows a whole text document."),
 ];
 
 pub(super) fn reason(name: &str) -> Option<&'static str> {

@@ -39,6 +39,7 @@ pub(crate) struct Database {
     review: Arc<AtomicBool>,
     /// Pages in the log file after the last commit.
     pub(crate) log: Arc<AtomicI32>,
+    commits: Arc<crate::copy::trail::Commits>,
     owner: u32,
 }
 
@@ -292,8 +293,11 @@ impl Journal {
         db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         let log = Arc::new(AtomicI32::new(0));
         let length = log.clone();
+        let commits = Arc::<crate::copy::trail::Commits>::default();
+        let counts = commits.clone();
         db.wal_hook(Some(move |_: &mut rusqlite::hooks::Wal, pages| {
             length.store(pages, Ordering::Relaxed);
+            counts.one();
             Ok(())
         }))?;
         if create {
@@ -317,6 +321,7 @@ impl Journal {
             followers,
             review: review.clone(),
             log,
+            commits: commits.clone(),
             owner: std::process::id(),
             owners: owners.clone(),
             access: crate::attached::Access::install(&mut db)?,
@@ -344,31 +349,63 @@ impl Journal {
             inner.write(crate::attempts::recover)?;
             inner.prepare(generation(&inner.db)?);
         }
+        inner.landed(&generation(&inner.db)?);
         let readers = Arc::new(crate::readers::Readers::new(file.clone()));
         let strain = Arc::<crate::spent::Record>::default();
         Ok(Self(
             Arc::new(Shared {
-                upkeep: crate::upkeep::Upkeep::start(
+                upkeep: Some(crate::upkeep::Upkeep::start(
                     &file,
                     line.clone(),
                     readers.clone(),
                     strain.clone(),
-                )?,
+                    commits.clone(),
+                )?),
+                commits,
                 readers,
                 marks,
                 strain,
                 line,
                 review,
                 copying: Mutex::default(),
-                db: Mutex::new(inner),
+                db: Some(Mutex::new(inner)),
             }),
             owners,
             std::process::id(),
         ))
     }
 
+    /// A copy that others keep, for reading alone.
+    pub(crate) fn copied(file: PathBuf) -> Result<Self> {
+        let readers = Arc::new(crate::readers::Readers::new(file));
+        Ok(Self(
+            Arc::new(Shared {
+                upkeep: None,
+                readers,
+                marks: Arc::default(),
+                strain: Arc::default(),
+                line: Arc::default(),
+                review: Arc::new(AtomicBool::new(false)),
+                copying: Mutex::default(),
+                commits: Arc::default(),
+                db: None,
+            }),
+            crate::snapshots::Owners::default(),
+            std::process::id(),
+        ))
+    }
+
+    /// Whether this is such a copy.
+    pub fn is_copy(&self) -> bool {
+        self.0.db.is_none()
+    }
+
+    pub(crate) fn poisoned(&self) -> bool {
+        self.0.db.as_ref().is_some_and(Mutex::is_poisoned)
+    }
+
     pub fn needs_review(&self) -> bool {
-        self.0.db.is_poisoned() || self.0.review.load(Ordering::Acquire)
+        self.poisoned() || self.0.review.load(Ordering::Acquire)
     }
 
     /// Only after authenticated human review. Supply a verified upper bound
@@ -416,6 +453,7 @@ impl Journal {
             // Do not publish a trusted witness for the old, unreviewed image.
             tx.commit()?;
             witness.publish(&stamp)?;
+            inner.landed(&stamp);
             inner.blocked = false;
             inner.review.store(false, Ordering::Release);
             Ok(())
@@ -436,7 +474,11 @@ impl Journal {
     /// the journal. That work gets errors from here on.
     #[track_caller]
     pub fn close(&self) -> Result<()> {
-        self.0.upkeep.end();
+        let Some(upkeep) = &self.0.upkeep else {
+            self.0.readers.close();
+            return Ok(());
+        };
+        upkeep.end();
         self.0.readers.close();
         self.turn(Location::caller(), |db| {
             db.blocked = true;
@@ -459,8 +501,11 @@ impl Journal {
             let value = work(&mut db);
             let log = db.log.load(Ordering::Relaxed);
             drop(db);
-            if log != before && log >= crate::upkeep::PAGES {
-                self.0.upkeep.fold();
+            if log != before
+                && log >= crate::upkeep::PAGES
+                && let Some(upkeep) = &self.0.upkeep
+            {
+                upkeep.fold();
             }
             value
         })
@@ -481,10 +526,12 @@ impl Journal {
                 "journal callback cannot re-enter"
             );
             ensure!(self.2 == std::process::id(), "process changed");
+            let writer = self.0.db.as_ref();
+            let writer = writer.ok_or_else(|| anyhow::anyhow!("a copy changes nothing"))?;
             let asked = clock::Instant::now();
             let still = crate::Still::enter(self.0.line.clone());
             self.0.strain.waited(place, asked.elapsed());
-            let mut all = (self.0.db)
+            let mut all = writer
                 .lock()
                 .map_err(|_| anyhow::anyhow!("journal unavailable"))?;
             let access = all.access.clone();
@@ -508,9 +555,11 @@ impl Journal {
             "journal callback cannot re-enter"
         );
         ensure!(self.2 == std::process::id(), "process changed");
+        let writer = self.0.db.as_ref();
+        let writer = writer.ok_or_else(|| anyhow::anyhow!("a copy changes nothing"))?;
         Call::wait(&self.0.strain, place, true, || {
             let _turn = self.0.line.enter();
-            let db = (self.0.db)
+            let db = writer
                 .lock()
                 .map_err(|_| anyhow::anyhow!("journal unavailable"))?;
             Ok(Writer { db, _turn })
@@ -541,7 +590,7 @@ fn highest(db: &Connection) -> Result<(u64, u64)> {
     Ok((rows.max(last), hold))
 }
 
-fn generation(db: &Connection) -> Result<Vec<u8>> {
+pub(crate) fn generation(db: &Connection) -> Result<Vec<u8>> {
     let value: Vec<u8> =
         db.query_row("SELECT generation FROM home WHERE singleton=1", [], |r| {
             r.get(0)
@@ -551,6 +600,11 @@ fn generation(db: &Connection) -> Result<Vec<u8>> {
 }
 
 impl Database {
+    /// What the feed of the copies needs of a commit.
+    fn landed(&self, mark: &[u8]) {
+        self.commits.landed(mark, self.log.load(Ordering::Relaxed));
+    }
+
     /// The readers' copy of the watcher's table, after the commit it came with.
     fn tell(&self, anew: bool) {
         let Some(table) = self.watched.table() else {
@@ -656,6 +710,7 @@ impl Database {
             #[cfg(test)]
             crate::tests::cut("after");
             self.blocked = false;
+            self.landed(&new);
             self.prepare(new);
             let anew = watched.is_some();
             if let Some(watched) = watched {

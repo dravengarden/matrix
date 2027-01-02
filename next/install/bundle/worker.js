@@ -185,7 +185,13 @@ globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
     if (!path) return;
     if (!parts.has(path)) {
       parts.set(path, (async () => {
-        const file = await cachedBootAsset(path) ?? await downloadAsset(path);
+        let file = await cachedBootAsset(path);
+        if (!file) {
+          file = await downloadAsset(path);
+          // The stored app needs it too, and then finds it here.
+          const copy = file.clone();
+          await caches.open(ASSET_CACHE).then((cache) => cache.put(path, copy)).catch(() => undefined);
+        }
         add(Object.entries(await file.json()));
       })().catch(() => { parts.delete(path); }));
     }

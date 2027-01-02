@@ -10,6 +10,9 @@ use tokio::sync::oneshot;
 pub(super) struct Inventory {
     observation: Value,
     platform: Value,
+    /// The newest reading of the load. It comes every 20 seconds and is kept
+    /// nowhere else.
+    load: Value,
     plugins: Vec<PluginInventory>,
     pending: BTreeMap<String, oneshot::Sender<Event>>,
 }
@@ -19,6 +22,7 @@ impl Inventory {
         Self {
             observation: json!({"name":h.display_name,"capacity":h.capacity,"workspaces":h.workspaces.iter().map(|w|json!({"id":w.id,"display_name":w.display_name})).collect::<Vec<_>>()}),
             platform: json!({"platform":h.platform,"architecture":h.arch,"plugin_contracts":h.plugin_contracts}),
+            load: Value::Null,
             plugins: h.plugins.clone(),
             pending: BTreeMap::new(),
         }
@@ -31,6 +35,14 @@ impl Inventory {
             Event::PluginInventory { plugins, .. } => {
                 self.plugins.clone_from(plugins);
                 return false;
+            }
+            Event::HostResources {
+                resources,
+                observed_at_ms,
+            } => {
+                self.load = json!(resources);
+                self.load["observed_at_ms"] = json!(observed_at_ms);
+                return true;
             }
             Event::PluginInstallationStep { request_id, .. }
             | Event::PluginInstallationTarget { request_id, .. }
@@ -145,6 +157,17 @@ impl Machines {
                 "generation_digest":v.generation_digest,"state":v.state,"active_session_leases":v.active_session_leases
             })).collect());
             row["capabilities"]=data.platform.clone();
+            if !data.platform.is_null() {
+                // The link speaks one protocol, and that one has all three.
+                row["capabilities"]["capabilities"]=json!({"hibernation":true,"native_fork":true,"fork_workspace_mode":true});
+            }
+            row["resources"]=data.load.clone();
+            let (state,reason)=match (p.active.is_some(),connected) {
+                (true,true)=>("ready","runtime_connected"),
+                (true,false)=>("starting","runtime_starting"),
+                _=>("offline","machine_offline"),
+            };
+            row["health"]=json!({"state":state,"reason":reason});
             row["active_sessions"]=json!(used);
             row["id"]=json!(id);
             row["connected"]=json!(connected);

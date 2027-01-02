@@ -13,6 +13,7 @@ export function followMachines(
   let pending = false;
   let again = false;
   let retry = 0;
+  let waited = true;
   const refresh = () => {
     clearTimeout(timer);
     if (signal.aborted || !enabled() || document.hidden) return;
@@ -24,10 +25,15 @@ export function followMachines(
     void read(AbortSignal.any([signal, AbortSignal.timeout(10000)])).catch(() => undefined).then(rows => {
       pending = false;
       if (signal.aborted || !enabled() || document.hidden) return;
-      retry = rows === undefined ? Math.min(60000, nonEmpty(retry * 2) ?? 4000) : 0;
+      // Several reads can fail in one moment, as at the entry of the settings.
+      // Only a failure after the whole wait makes the next one longer.
+      if (rows !== undefined) retry = 0;
+      else if (waited || retry === 0) retry = Math.min(60000, nonEmpty(retry * 2) ?? 4000);
+      waited = false;
       if (!again || !isTruthy(rows)) publish(rows);
       // Reconcile changes outside this person's session list, too.
-      timer = setTimeout(refresh, again ? 0 : nonEmpty(retry) ?? 30000);
+      const soon = again;
+      timer = setTimeout(() => { waited = !soon; refresh(); }, soon ? 0 : nonEmpty(retry) ?? 30000);
       again = false;
     }).catch(error => globalThis.reportError(error));
   };

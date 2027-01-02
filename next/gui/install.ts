@@ -4,7 +4,7 @@ import { UiLogs } from "./uiLogs.ts";
 import { OpenFirst } from "./openFirst.ts";
 import { keepApproval, offerApproval } from "./approvalRecovery.ts";
 import {guardPending} from "../install/prompt-guard.ts";
-import {submitKey} from "./reviewSubmit.ts";
+import { submitKey, ReviewSubmit } from "./reviewSubmit.ts";
 import { BrowserJournal, Delivery, ledger, type Decision, type SlowMessage } from "./dispatch.ts";
 import { type Drawn } from "./providerMarks.ts";
 import { guardSheetOpening, phoneEdit, phonePin } from "../install/phone-guard.ts";
@@ -40,7 +40,6 @@ import { openingSession, PromptTarget } from "./promptTarget.ts";
 import { Presses, withoutHolds } from "./pressed.ts";
 import { dropCopies, dropScreen, PageLedger } from "./pageLedger.ts";
 import { Waiting } from "./waiting.ts";
-import { ReviewSubmit } from "./reviewSubmit.ts";
 import { EarlierText } from "./earlierText.ts";
 import { NO_REMOVAL } from "./accountRights.ts";
 import { LATER, heldAction, folderTrashConfirmation, removesAccount } from "./held.ts";
@@ -53,6 +52,7 @@ import { movedAccounts } from "../install/claude-guard.ts";
 import type { PageContext } from "./pageContext.ts";
 import { Line } from "./pageSocket.ts";
 import { PageRoutes } from "./pageRoutes.ts";
+import { seeing } from "./seen.ts";
 const extensionManager = new ExtensionManagement();
 let allBrowsers = false;
 // Installed before the GUI bundle. Keep the original signed line and request
@@ -66,7 +66,7 @@ const told = (code: string, level: string): void => timings.fault(code, level);
 let uiLogs = new UiLogs(told);
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
-const timings = new Timings(globalThis.fetch.bind(globalThis),
+const timings = new Timings(seeing(globalThis.fetch.bind(globalThis)),
   /adapter-([0-9a-f]{12})/.exec(document.currentScript?.getAttribute?.("src") ?? "")?.[1] ?? "");
 const network: typeof timings.fetch = migrating ? globalThis.fetch.bind(globalThis) : async (input, init) => {
   const reply = await timings.fetch(input, init);
@@ -276,7 +276,7 @@ function publish(next: Access, finishReply = false): void {
     outgoing = undefined;
     present();
     showSlow();
-    reviewState = new ReviewState();
+    reviewState = new ReviewState(localStorage);
     extensionManager.clear();
     confirmed = 0;
   }
@@ -637,7 +637,7 @@ const BEAT_MS = 15_000;
 /** What waited for the page while it slept arrives within this time. */
 const WAKE_MS = 3000;
 
-let reviewState = new ReviewState();
+let reviewState = new ReviewState(localStorage);
 
 Object.assign(globalThis, {
   WebSocket: new Proxy(Native, {

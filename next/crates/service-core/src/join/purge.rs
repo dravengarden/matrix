@@ -1527,6 +1527,10 @@ impl Joined {
             {
                 (Some(machine), None)
             }
+            // The Machine has removed the files already.
+            Some((machine, _)) if calls::rounds::ended(tx, s)? == Some(true) => {
+                (Some(machine), None)
+            }
             Some((machine, tree)) => (Some(machine), Some(tree)),
             None if tables.iter().any(|t| t.name == "service_routes") => (
                 tx.query_row(
@@ -2037,7 +2041,16 @@ impl Joined {
                             WHERE w.name=d.tree OR (p.machine=d.machine AND (p.cwd=c.checkout OR w.candidate=c.checkout))),
                         c.project,c.checkout,c.proof FROM service_deletions d
                         LEFT JOIN service_checkout_cleanup c ON c.session=d.session AND (c.machine=d.machine OR c.machine IS NULL)
-                     WHERE d.cleaned=0 AND d.machine IS NOT NULL ORDER BY d.session"
+                     WHERE d.cleaned=0 AND d.machine IS NOT NULL
+                 UNION ALL
+                 -- The copied worktree of a managed call that reads no more.
+                 SELECT e.caller,c.machine,w.name,NULL,
+                        EXISTS(SELECT 1 FROM service_worktrees o WHERE o.name=w.name AND o.session<>e.caller),
+                        c.project,c.checkout,c.proof FROM agent_operations e
+                        JOIN service_checkout_cleanup c ON c.session=e.caller
+                        JOIN service_worktrees w ON w.session=e.caller
+                     WHERE e.operation='reads/ended' AND json_extract(e.receipt,'$.removed')=0
+                        AND c.machine IS NOT NULL ORDER BY 1"
             } else {
                 "SELECT session,machine,tree,NULL,archive>0,NULL,NULL,NULL FROM service_deletions
                  WHERE cleaned=0 AND machine IS NOT NULL ORDER BY session"
@@ -2072,7 +2085,7 @@ impl Joined {
                 "UPDATE service_deletions SET cleaned=1 WHERE session=?",
                 [session],
             )?;
-            Ok(())
+            calls::rounds::removed(tx, session)
         })?;
         self.settle_these(&[session])
     }

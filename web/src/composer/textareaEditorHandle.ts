@@ -2,6 +2,7 @@ import type React from "react";
 import type { Attachment } from "../attachments";
 import type { ComposerEditorHandle, ComposerEditorSelection } from "../ComposerEditor";
 import { mapOffset, textChanges } from "../documents/textMerge";
+import { writingHoldsFocus } from "./mobileComposerFocus";
 import { normalizeClipboardText } from "./clipboardPastePolicy";
 import {
   cycleHeading,
@@ -87,7 +88,8 @@ function buildTextareaImageMethods(
         attachments.some((attachment) => attachment.pending === true),
       );
       if (ta) {
-        ta.focus();
+        // A file can be read after the person went on to another field.
+        if (!writingHoldsFocus()) ta.focus();
         // The editing command, not a value write: a paste can land while
         // pinyin is still marked, and a value write kills the keyboard.
         writeUndoableNativeEdit(ta, {

@@ -108,6 +108,8 @@ export const rt = {
   obligationsBySession: new Map<string, SessionObligations>(),
   heldDeliveries: ({ key: "", sessions: [] }) as HeldDeliverySummary,
   syncStatus: (undefined) as SyncStatus | undefined,
+  /** How old the state was that the service showed with its last ping. */
+  stateAgeMs: 0,
   lastEditorInputAt: 0,
   editorComposing: false,
   liveFoldersCache: (null) as { raw: SessionFoldersValue; live: SessionFoldersValue } | null,
@@ -490,10 +492,10 @@ export const transcriptEpoch = new Map<string, number>();
  * messages use. `severity` defaults to "error"; pass "warning" for recoverable
  * conditions (e.g. a persisted focus session that no longer exists on reload).
  */
-export function notify(message: string, severity: "error" | "warning" | "info" = "error", sessionId?: string): void {
+export function notify(message: string, severity: "error" | "warning" | "info" = "error", sessionId?: string, action?: { readonly label: string; readonly run: () => void }): void {
   rt.errorSeq += 1;
   console.warn("cowboy notice:", message);
-  setState({ ...rt.state, lastError: { seq: rt.errorSeq, message, severity, ...(sessionId !== undefined ? { sessionId } : {}) } });
+  setState({ ...rt.state, lastError: { seq: rt.errorSeq, message, severity, ...(sessionId !== undefined ? { sessionId } : {}), ...(action !== undefined ? { action } : {}) } });
 }
 
 /** A Machine wait is transient, not an agent failure. Remove only this

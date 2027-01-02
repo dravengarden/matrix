@@ -2478,6 +2478,8 @@ async function reloadCreate(context: BrowserContext, url: string, phone: boolean
   // The original page stays on the previous session if the Create
   // response never arrives. Explicitly open the saved row before typing.
   await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+  // A row that arrives while the drawer is open waits until it is closed.
+  await page.getByText(title).first().waitFor({ state: "attached" });
   if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
   await rowOf(page, id).filter({ hasText: title }).click();
   await destination(page, phone, id, title);
@@ -5596,12 +5598,16 @@ const cases: Readonly<
     if (results !== undefined)
       await page.screenshot({ path: join(results, `cut-${phone ? "phone" : "desktop"}.png`) });
     hanging = false;
+    const cut = [...lines];
     sessions.set("n-meanwhile", []);
     const asked = requests.length;
     const start = Date.now();
     await comesBack(page);
     await until("a new line", () => pages.size > 0 && requests.slice(asked).includes("/v1/watch"));
     const took = Date.now() - start;
+    // The dead connections end now. WebKit on Linux has six for a host, and
+    // otherwise keeps the next command back until one of them is free.
+    for (const line of cut) line.destroy();
     await stays();
     assert(took < 4000, `connected after ${String(took)} ms`);
     await listed(page, "n-meanwhile");
@@ -6613,6 +6619,70 @@ const cases: Readonly<
     } finally {
       lost = false;
     }
+  },
+  // The same tap before the first of the two: the field is empty already, and
+  // the send still waits for its shortest time.
+  async tapAfterSend(context, url, phone) {
+    if (!phone) return;
+    const page = await opened(context, url, phone);
+    const editor = editorOf(page, phone);
+    await type(page, phone, "first text");
+    await editor.evaluate((input) => {
+      const later = window.setTimeout;
+      const waiting: { run: () => void; delay: number }[] = [];
+      // A loss then names its writer.
+      const wrote: string[] = [];
+      Reflect.set(window, "wrote", wrote);
+      for (const name of ["focusin", "focusout", "input", "pointerdown"])
+        document.addEventListener(name, () => wrote.push(name + " " + (input as HTMLTextAreaElement).value), true);
+      const blur = input.blur;
+      input.blur = function () { wrote.push("blur by " + String(new Error().stack)); blur.call(this); };
+      window.addEventListener("click", () => {
+        Reflect.set(window, "setTimeout", (run: () => void, delay = 0) => { waiting.push({ run, delay }); return 0; });
+      }, { once: true, capture: true });
+      input.addEventListener("pointerup", () => {
+        window.setTimeout = later;
+        // A send lasts 90 ms at least. Its progress mark comes after 180 ms.
+        for (const { run, delay } of waiting) if (delay <= 100) run(); else later(run, delay);
+      }, { once: true });
+    });
+    await send(page, phone, 5000);
+    await until("the field is empty", async () => await read(page, phone) === "");
+    const box = await editor.boundingBox();
+    assert(box);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    // The end of the send needs some paints, as does a person before the first key.
+    await page.evaluate(async () => {
+      for (let paint = 0; paint < 30; paint++) await new Promise(requestAnimationFrame);
+    });
+    await page.keyboard.insertText("second text");
+    assert.equal(await read(page, phone), "second text", String(await page.evaluate(() => JSON.stringify(Reflect.get(window, "wrote")))));
+    assert.deepEqual(prompts().map(row => row["text"]), ["first text"]);
+  },
+  // A file is read while the person has gone on to another text field.
+  async typeWhileFileReads(context, url, phone) {
+    const page = await opened(context, url, phone);
+    await page.evaluate(() => {
+      const other = document.body.appendChild(document.createElement("input"));
+      other.setAttribute("data-other-field", "");
+      other.style.cssText = "position:fixed;top:40%;left:40%;z-index:99999";
+      const read = FileReader.prototype.readAsDataURL;
+      FileReader.prototype.readAsDataURL = function (file) {
+        document.addEventListener("read-file", () => read.call(this, file), { once: true });
+        document.body.setAttribute("data-reading", "");
+      };
+    });
+    await page.locator("input[type=file]").first().setInputFiles({ name: "notes.bin", mimeType: "application/octet-stream", buffer: Buffer.from([1, 2, 3]) });
+    await page.locator("body[data-reading]").waitFor();
+    await page.locator("[data-other-field]").click();
+    await page.keyboard.insertText("one ");
+    await page.evaluate(() => document.dispatchEvent(new Event("read-file")));
+    await page.getByText("notes.bin").filter({ visible: true }).first().waitFor();
+    await page.evaluate(async () => {
+      for (let paint = 0; paint < 5; paint++) await new Promise(requestAnimationFrame);
+    });
+    await page.keyboard.insertText("two");
+    assert.equal(await page.locator("[data-other-field]").inputValue(), "one two");
   },
   earlyStay: (...it) => early(...it, "stay", false),
   earlyReload: (...it) => early(...it, "reload", false),

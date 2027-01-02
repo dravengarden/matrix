@@ -110,6 +110,9 @@ pub struct ImageChild {
 pub enum ImageProfile {
     #[serde(rename = "image_v1")]
     ImageV1,
+    /// A copy of the caller's tree, or the documents of a context ask.
+    #[serde(rename = "read_only_v1")]
+    ReadOnlyV1,
 }
 impl ImageChild {
     pub fn accepts(&self, session: &str, machine: &str, cwd: &str) -> bool {

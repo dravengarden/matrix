@@ -10,13 +10,13 @@ workspace = true
 [dependencies]
 clock = { path = "../clock" }
 ids = { path = "../ids" }
-tasks-test = { path = "../tasks-test", optional = true }
+tasks-test = { path = "../tasks-test" }
 tokio = { version = "1", features = ["rt", "sync"] }
 
 [features]
 # Work that runs in the same order in each run of a test. Only dev-dependencies
 # name it. clock and ids refuse a build without debug assertions.
-simulated = ["clock/simulated", "ids/simulated", "dep:tasks-test"]
+simulated = ["clock/simulated", "ids/simulated"]
 
 [dev-dependencies]
 tasks = { path = ".", features = ["simulated"] }

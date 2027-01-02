@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction};
 
 mod facts;
 mod rules;
-mod settings;
+pub(crate) mod settings;
 mod view;
 pub(in crate::join) use rules::MARKER;
 

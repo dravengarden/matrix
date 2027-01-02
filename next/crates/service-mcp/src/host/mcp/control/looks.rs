@@ -174,7 +174,9 @@ async fn named(door: &Door, input: &Value) -> Result<(Value, Vec<Value>), Error>
 async fn reload_plan(door: &Door, input: &Value) -> Result<Value, Error> {
     only_keys(input, &["session_id"])?;
     let (row, _) = named(door, input).await?;
-    Ok(json!({"session_id":row["session"],"update":row["update"],
+    let update = &row["update"];
+    Ok(json!({"session_id":row["session"],"update":update,
+        "upgrade_available":!update.is_null(),"target_version":update["version"],"target_digest":update["target"],
         "automatic":row["automatic"],"activity":row["activity"],"start":row["start"]}))
 }
 
@@ -214,7 +216,11 @@ async fn context(door: &Door, input: &Value) -> Result<Value, Error> {
     let session = row["session"].as_str().unwrap_or_default();
     let now = door.root.hand_over(reading(session), None).await;
     let now = now.map_err(|_| "unavailable")?;
-    serde_json::to_value(now).map_err(|_| "unavailable".into())
+    let mut now = serde_json::to_value(now).map_err(|_| "unavailable")?;
+    let links = door.root.links(session).map_err(|_| "unavailable")?;
+    now["links"] =
+        json!({"sources":links.sources,"waiting":!links.claimed && !links.sources.is_empty()});
+    Ok(now)
 }
 
 /// The session from which this one came, and how.
@@ -298,7 +304,7 @@ async fn questions(door: &Door, input: &Value) -> Result<Value, Error> {
             json!({"page":n.to_string(),"prompt":entry.prompt,"state":state["tag"],"text":text})
         })
         .collect();
-    Ok(json!({"pages":pages,"next":next}))
+    Ok(json!({"pages":pages,"next":next,"next_before_seq":next}))
 }
 
 async fn question(door: &Door, input: &Value) -> Result<Value, Error> {
