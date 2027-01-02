@@ -10,9 +10,10 @@ export interface WorkspaceBinding {
 export function resolveWorkspaceBinding(
   sessions: readonly SessionMeta[],
   selectedSessionId: string | null,
+  opening: SessionMeta | null = null,
 ): WorkspaceBinding | null {
   const session = sessions.find(({ id }) => id === selectedSessionId) ??
-    sessions[0];
+    (opening !== null && opening.id === selectedSessionId ? undefined : sessions[0]);
   return session
     ? {
       sessionId: session.id,
