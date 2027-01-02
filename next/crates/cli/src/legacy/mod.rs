@@ -341,15 +341,15 @@ mod tests {
             );
         }
     }
-    #[tokio::test]
+    #[tasks::test]
     async fn owner_session_uses_public_requests_and_replays_once() {
         let app = service::fake::Fake::new("fixture".into(), service::fake::Fixture::Normal);
         let app =
             service::http::router(app).layer(axum::Extension(service::http::Caller::Person {
                 subject: "operator".into(),
             }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
+        let listener = net::sim::world().unwrap();
+        let addr = "127.0.0.1:1".to_owned();
         let server = tasks::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });

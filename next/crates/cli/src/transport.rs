@@ -167,7 +167,10 @@ mod tests {
             Endpoint::from_str(&format!("https://client-{}.invalid", std::process::id())).unwrap();
         assert!(endpoint.prepare(None).is_err());
         let target = endpoint.prepare(Some(&path)).unwrap();
-        let request = target.post(&reqwest::Client::new()).build().unwrap();
+        let request = target
+            .post(&net::client(None).build().unwrap())
+            .build()
+            .unwrap();
         let value = &request.headers()[AUTHORIZATION];
         assert!(value.is_sensitive());
         assert!(value == "Bearer synthetic-token");

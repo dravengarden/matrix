@@ -1,5 +1,5 @@
 #![allow(clippy::disallowed_methods)]
-use axum::{Router, routing::post};
+use axum::{Router, extract::Request, routing::post};
 use clap::Parser;
 use cli::Cli;
 use serde_json::{Value, json};
@@ -9,21 +9,36 @@ use service::{
     generated::Response,
     http::{Caller, router},
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
-use tokio::{net::TcpListener, task::JoinHandle};
+use tower::ServiceExt;
+
+thread_local! {
+    /// The servers of a test, by their port.
+    static HOSTS: RefCell<BTreeMap<String, Router>> = RefCell::default();
+    static MADE: Cell<u16> = const { Cell::new(0) };
+}
 
 struct Server {
     endpoint: String,
-    task: JoinHandle<()>,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.task.abort();
+        HOSTS.with_borrow_mut(|hosts| hosts.remove(&self.endpoint));
     }
+}
+
+async fn by_host(request: Request) -> axum::response::Response {
+    let host = request.headers()["host"].to_str().unwrap();
+    let app = HOSTS.with_borrow(|hosts| hosts[host].clone());
+    app.oneshot(request).await.unwrap()
 }
 
 fn agent(session: &str) -> Caller {
@@ -38,12 +53,15 @@ impl Server {
     }
 
     async fn serve(app: Router) -> Self {
-        let socket = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .await
-            .unwrap();
-        let endpoint = socket.local_addr().unwrap().to_string();
-        let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
-        Self { endpoint, task }
+        let number = MADE.get() + 1;
+        MADE.set(number);
+        if number == 1 {
+            let world = net::sim::world().unwrap();
+            tokio::spawn(axum::serve(world, Router::new().fallback(by_host)).into_future());
+        }
+        let endpoint = format!("127.0.0.1:{number}");
+        HOSTS.with_borrow_mut(|hosts| hosts.insert(endpoint.clone(), app));
+        Self { endpoint }
     }
 
     async fn fixture(fixture: Fixture) -> Self {
@@ -91,7 +109,7 @@ const FIRST: &[&str] = &["prompt", "p", "s", "  one\n🫧  "];
 const SECOND: &[&str] = &["prompt", "q", "s", "two"];
 const APPROVE: &[&str] = &["approve", "a", "s", "p", "allow", "1", "1"];
 
-#[tokio::test]
+#[tasks::test]
 async fn every_accepted_prompt_has_one_state_and_full_text() {
     let s = Server::fixture(Fixture::Normal).await;
     s.accept(CREATE).await;
@@ -131,7 +149,7 @@ async fn every_accepted_prompt_has_one_state_and_full_text() {
     assert_eq!(s.page("reasons").await, history[1..]);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn concurrent_replay_does_not_duplicate_or_retarget() {
     let s = Server::fixture(Fixture::Normal).await;
     s.accept(CREATE).await;
@@ -159,7 +177,7 @@ async fn concurrent_replay_does_not_duplicate_or_retarget() {
     assert_eq!(rows[1]["state"], json!({"tag":"kept","reason":"denied"}));
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn uncertainty_is_visible_without_a_second_draft_or_send() {
     let s = Server::fixture(Fixture::LostStart).await;
     let unknown = json!({"tag":"unknown","attempt_id":"c","link":"/sessions/s"});
@@ -190,7 +208,7 @@ async fn uncertainty_is_visible_without_a_second_draft_or_send() {
     assert_eq!(rows[1]["state"]["reason"]["tag"], "queued");
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn full_history_preserves_every_item_and_allows_stop_and_replay() {
     let s = Server::fixture(Fixture::Normal).await;
     s.accept(CREATE).await;
@@ -211,13 +229,13 @@ async fn full_history_preserves_every_item_and_allows_stop_and_replay() {
     );
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn raw_http_rejects_unknown_duplicate_and_oversized_data_before_acceptance() {
     let s = Server::fixture(Fixture::Normal).await;
     s.refuse(&["create", "x", "s", "disabled"], "provider")
         .await;
     s.accept(CREATE).await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = net::client(None).no_proxy().build().unwrap();
     let url = format!("http://{}{PATH}", s.endpoint);
     for body in [
         r#"{"tag":"future"}"#.into(),
@@ -247,7 +265,7 @@ async fn raw_http_rejects_unknown_duplicate_and_oversized_data_before_acceptance
     s.accept(FIRST).await;
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_bad_receipt_or_redirect_is_unknown_and_never_retried() {
     for (code, body) in [
         (
@@ -278,7 +296,7 @@ async fn a_bad_receipt_or_redirect_is_unknown_and_never_retried() {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn create_preserves_first_text_and_only_its_exact_approval_can_settle_it() {
     let create = &["create", "c", "s", "fixture", "begin here"];
     let s = Server::fixture(Fixture::Normal).await;
@@ -304,7 +322,7 @@ async fn create_preserves_first_text_and_only_its_exact_approval_can_settle_it()
     assert_eq!(pending[0]["state"]["reason"]["tag"], "unknown");
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn equal_text_with_a_fresh_id_stays_queued_behind_an_unknown_attempt() {
     let s = Server::fixture(Fixture::LostWrite).await;
     s.accept(CREATE).await;
@@ -317,7 +335,7 @@ async fn equal_text_with_a_fresh_id_stays_queued_behind_an_unknown_attempt() {
     );
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn lookup_is_bound_to_the_original_start_and_cannot_create() {
     let s = Server::fixture(Fixture::LostStartFound).await;
     s.refuse(&["lookup", "s", "c"], "session").await;
@@ -346,7 +364,7 @@ async fn lookup_is_bound_to_the_original_start_and_cannot_create() {
     lost.refuse(FIRST, "session").await;
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn native_reads_survive_pack_failure_without_losing_an_accepted_item() {
     use service::fake::PackFailure;
     let fake = Fake::new("fixture".into(), Fixture::Normal);
@@ -385,7 +403,7 @@ async fn native_reads_survive_pack_failure_without_losing_an_accepted_item() {
     );
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn lookup_only_settles_the_matching_write() {
     let s = Server::fixture(Fixture::LostWriteFound).await;
     s.accept(CREATE).await;
@@ -409,7 +427,7 @@ async fn lookup_only_settles_the_matching_write() {
     assert_eq!(s.page("history").await.len(), 2);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn text_boundary_refuses_before_acceptance_and_keeps_stop_available() {
     let s = Server::fixture(Fixture::Normal).await;
     s.accept(CREATE).await;
@@ -423,7 +441,7 @@ async fn text_boundary_refuses_before_acceptance_and_keeps_stop_available() {
     assert_eq!(s.page("history").await[0]["text"], text);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn replacement_waits_for_the_next_turn_including_queued_text() {
     let fake = Fake::new("fixture".into(), Fixture::Normal);
     let s = Server::signed(fake.clone(), person()).await;
@@ -442,7 +460,7 @@ async fn replacement_waits_for_the_next_turn_including_queued_text() {
     assert_eq!(s.page("history").await, rows);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn failure_and_removal_are_local_and_never_substitute_another_version() {
     use service::fake::PackFailure;
     let fake = Fake::new("fixture".into(), Fixture::Normal);
@@ -468,10 +486,10 @@ async fn failure_and_removal_are_local_and_never_substitute_another_version() {
     assert_eq!(s.page("history").await[0]["state"]["tag"], "delivered");
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn unsigned_commands_cannot_claim_an_identity() {
     let s = Server::serve(router(Fake::new("fixture".into(), Fixture::Normal))).await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = net::client(None).no_proxy().build().unwrap();
     for body in [
         json!({"tag":"list"}),
         json!({"tag":"create","operation":"c","session":"s","provider":"fixture"}),
@@ -490,7 +508,7 @@ async fn unsigned_commands_cannot_claim_an_identity() {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn trusted_caller_owns_reads_changes_and_exact_replays() {
     let fake = Fake::new("fixture".into(), Fixture::Normal);
     let owner = Server::signed(fake.clone(), agent("origin")).await;
@@ -524,7 +542,7 @@ async fn trusted_caller_owns_reads_changes_and_exact_replays() {
     assert_eq!(again.page("history").await.len(), 1);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn empty_identity_and_forged_request_fields_are_refused() {
     let fake = Fake::new("fixture".into(), Fixture::Normal);
     for invalid in [
@@ -540,7 +558,7 @@ async fn empty_identity_and_forged_request_fields_are_refused() {
             .await;
     }
     let s = Server::signed(fake.clone(), agent("origin")).await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = net::client(None).no_proxy().build().unwrap();
     let command = json!({"tag":"create","operation":"c","session":"s","provider":"fixture","first":"by: person"});
     for field in ["caller", "by", "agent_session"] {
         let mut forged = command.clone();
@@ -583,7 +601,7 @@ fn person() -> Caller {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_person_resumes_a_stopped_queue_without_replaying() {
     let s = Server::signed(Fake::new("fixture".into(), Fixture::Normal), person()).await;
     s.accept(CREATE).await;
@@ -603,7 +621,7 @@ async fn a_person_resumes_a_stopped_queue_without_replaying() {
     assert_eq!(rows[1]["state"]["reason"]["tag"], "approval");
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_person_can_see_and_approve_agent_work() {
     let fake = Fake::new("fixture".into(), Fixture::Normal);
     let a = Server::signed(fake.clone(), agent("client")).await;
@@ -692,7 +710,7 @@ impl service::http::Backend for Probe {
 fn probe() -> Probe {
     Probe(Arc::default(), Arc::default(), Arc::default())
 }
-#[tokio::test]
+#[tasks::test]
 async fn a_long_reply_and_a_bad_row_leave_neighbors_visible() {
     let s = Server::serve(router(probe()).layer(axum::Extension(person()))).await;
     let rows = s.page("history").await;
@@ -705,7 +723,7 @@ async fn a_long_reply_and_a_bad_row_leave_neighbors_visible() {
     assert_eq!(rows[1]["text"], "second");
     assert_eq!(rows[2]["text"], "third");
 }
-#[tokio::test]
+#[tasks::test]
 async fn disconnect_never_cancels_an_admitted_command() {
     let backend = probe();
     let s = Server::serve(router(backend.clone()).layer(axum::Extension(person()))).await;
@@ -714,9 +732,9 @@ async fn disconnect_never_cancels_an_admitted_command() {
     backend.0.notified().await;
     task.abort();
     let _ = task.await;
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    clock::sleep(std::time::Duration::from_millis(50)).await;
     backend.1.notify_one();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    clock::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(backend.2.load(Ordering::SeqCst), 1);
 }
 #[test]
@@ -733,7 +751,7 @@ fn cli_parses_wait_and_resume() {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn wait_follows_only_its_prompt_and_never_sends() {
     let s = Server::fixture(Fixture::Normal).await;
     s.accept(CREATE).await;
@@ -741,7 +759,7 @@ async fn wait_follows_only_its_prompt_and_never_sends() {
     s.accept(SECOND).await;
     let wait = s.cli(&["wait", "s", "p", "--seconds", "4"]).output();
     let change = async {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        clock::sleep(std::time::Duration::from_millis(100)).await;
         s.accept(APPROVE).await;
     };
     let (result, ()) = tokio::join!(wait, change);
@@ -764,7 +782,7 @@ async fn wait_follows_only_its_prompt_and_never_sends() {
     assert_eq!(s.page("history").await.len(), 2);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn prompt_and_resume_retry_only_explicit_contention_and_stop_after_three_posts() {
     check_contention(
         FIRST,
@@ -809,7 +827,7 @@ async fn check_contention(args: &[&str], request: Value) {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn create_sends_the_project_separately_from_the_first_prompt() {
     let s = Server::fixture(Fixture::Normal).await;
     // A fixture has no Machine, so project Create must reach its explicit refusal.

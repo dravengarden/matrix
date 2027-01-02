@@ -26,6 +26,8 @@ disallowed-methods = [
   { path = "tokio::task::spawn_blocking", replacement = "tasks::blocking", allow-invalid = true },
   { path = "std::thread::spawn", replacement = "tasks::thread" },
   { path = "std::thread::Builder::spawn", replacement = "tasks::named" },
+  { path = "reqwest::Client::builder", replacement = "net::client", allow-invalid = true },
+  { path = "reqwest::Client::new", replacement = "net::client", allow-invalid = true },
 ]
 disallowed-types = [
   { path = "rand_core::OsRng", reason = "ids is the source of random bytes", allow-invalid = true },

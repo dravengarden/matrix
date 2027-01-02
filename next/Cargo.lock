@@ -434,6 +434,7 @@ dependencies = [
  "axum",
  "clap",
  "clock",
+ "net",
  "reqwest",
  "rustix",
  "serde_json",
@@ -441,6 +442,7 @@ dependencies = [
  "service-wire",
  "tasks",
  "tokio",
+ "tower",
 ]
 
 [[package]]
@@ -2651,6 +2653,7 @@ dependencies = [
  "clock",
  "cookie",
  "ids",
+ "net",
  "percent-encoding",
  "reqwest",
  "serde",
