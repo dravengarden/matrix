@@ -1,6 +1,14 @@
 //! What another thread does between two calls of this one is a matter of luck.
 //! A test sets it here, and it happens before each call of its own thread.
-use std::{cell::RefCell, panic::Location};
+use crate::Journal;
+use std::{
+    cell::RefCell,
+    panic::Location,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+};
 
 type Step = Box<dyn FnMut(&'static Location<'static>)>;
 
@@ -17,4 +25,22 @@ pub(crate) fn before(place: &'static Location<'static>) {
         step(place);
         each(Some(step));
     }
+}
+
+/// How many steps SQLite took for all changes since this call. Unlike time, it
+/// is the same on every machine.
+#[track_caller]
+pub fn count(db: &Journal) -> anyhow::Result<Arc<AtomicU64>> {
+    db.turn(Location::caller(), |db| {
+        let all = Arc::new(AtomicU64::new(0));
+        let seen = all.clone();
+        db.db.progress_handler(
+            1,
+            Some(move || {
+                seen.fetch_add(1, Relaxed);
+                false
+            }),
+        )?;
+        Ok(all)
+    })
 }

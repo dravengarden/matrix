@@ -109,6 +109,8 @@ def main(new, old, *configurations):
         program = lambda label: (HOME / "releases" / label / "service/bin/service").resolve(strict=True)
         closed(new, program(new), "--restore", work / new)
         closed(new, program(new), "--release-restored", work / new)
+        # A copy from the middle of a deletion still has rows that the start takes.
+        closed(new, program(new), "--finish-deletions", work / new)
         before = rows()
         staged = HOME / "releases" / new
         unit_text = (staged / "host/matrix-next-upload.service").read_text()

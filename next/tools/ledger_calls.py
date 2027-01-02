@@ -14,7 +14,7 @@ KNOWN = ROOT / "tools/ledger-calls.txt"
 CRATES = ("account-authority", "ledger", "machine-link", "push", "service", "service-core", "service-mcp", "signin", "transcript")
 
 # A closure given to one of these runs with the turn to write or a snapshot.
-CALL = re.compile(r"\.(?:read|write|secure_write|still|erase|settle|command|accept|backup)_with(?:::<[^;{]*?>)?\(")
+CALL = re.compile(r"\.(?:read|write|secure_write|still|erase|decide|settle|command|accept|backup)_with(?:::<[^;{]*?>)?\(")
 # A function that gets the open change runs in one, too.
 INSIDE = re.compile(r"\bfn\s+(\w+)[^;{]*?&(?:'\w+\s+)?(?:mut\s+)?(?:rusqlite::)?Transaction\b[^;{]*\{", re.S)
 SLOW = {

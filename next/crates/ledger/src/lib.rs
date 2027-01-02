@@ -25,7 +25,7 @@ pub use pages::{Cause, Entry, Pending, Unresolved};
 mod readers;
 mod snapshots;
 mod spent;
-#[cfg(feature = "steps")]
+#[cfg(any(test, feature = "steps"))]
 pub mod steps;
 mod turns;
 mod upkeep;
@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex, RwLock, atomic::AtomicBool};
 
 pub use attempts::{Claimed, Item, Status};
 use database::Database;
-pub use erase::{ERASED, OWN, Table};
+pub use erase::{ERASED, OWN, Table, Walk};
 pub use follow::{Follow, Rows};
 pub use kept::Kept;
 pub use line::Still;

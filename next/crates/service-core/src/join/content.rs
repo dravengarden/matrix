@@ -45,7 +45,7 @@ fn owners(table: &str) -> Option<String> {
                 .collect::<Vec<_>>()
                 .join(" UNION ALL "),
         ),
-        Rule::Where(_, whose) | Rule::Apart(whose) => Some(whose.to_owned()),
+        Rule::One(_, whose) | Rule::Where(_, whose) | Rule::Apart(whose) => Some(whose.to_owned()),
         Rule::Not => None,
     }
 }
@@ -150,7 +150,9 @@ mod tests {
         };
         let own = match TABLES.iter().find(|(name, _)| *name == table) {
             Some((_, Rule::Own(columns))) => columns.first() == Some(&column),
-            Some((_, Rule::Where(..) | Rule::Apart(_))) => ["session", "parent"].contains(&column),
+            Some((_, Rule::One(..) | Rule::Where(..) | Rule::Apart(_))) => {
+                ["session", "parent"].contains(&column)
+            }
             _ => table == "attempts" && column == "destination",
         };
         match kind {
@@ -252,7 +254,7 @@ mod tests {
             if let Some((_, rule)) = TABLES.iter().find(|(known, _)| known == name) {
                 let find = match rule {
                     Rule::Own(columns) => format!("{}=?1", columns[0]),
-                    Rule::Where(sql, _) => (*sql).to_owned(),
+                    Rule::One(sql, _) | Rule::Where(sql, _) => (*sql).to_owned(),
                     _ => "?1 IS NOT NULL".into(),
                 };
                 let found: u64 = db.query_row(

@@ -563,7 +563,8 @@ impl Joined {
             self.end_account_workers(&mut pending)?;
             self.continue_ends(&mut pending)?;
             self.recover_steers(now, &mut pending)?;
-            self.whole("messages", &self.push_rest().await);
+            let pushed = super::wait::IN_PASS.scope((), self.push_rest()).await;
+            self.whole("messages", &pushed);
             let told = super::wait::IN_PASS.scope((), self.call_notices(now)).await;
             self.whole("notices", &told);
         }

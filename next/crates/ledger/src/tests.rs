@@ -411,7 +411,7 @@ fn child() {
                 .unwrap();
         }
         "erase" => {
-            db.erase_with(&["a".into()], |_, _| Ok(())).unwrap();
+            erase::whole(&db, "a");
         }
         "save" => {
             let owner = db.take("s").unwrap().owner;
@@ -501,18 +501,14 @@ fn stop_each(ahead: bool) {
                     db.attempt("e").unwrap().unwrap().2,
                     Some(if applied { written() } else { unknown() })
                 ),
-                // All of it or nothing, whenever the process ends.
+                // Whenever the process ends, it goes on.
                 "erase" => {
-                    let gone = db
-                        .read("a", None)
-                        .unwrap()
-                        .unwrap()
-                        .proposal
-                        .state
-                        .is_empty();
-                    assert_eq!(gone, applied, "{point}");
+                    assert!(db.item("a", "i").unwrap().is_some(), "{point}");
+                    erase::whole(&db, "a");
+                    let turn = db.read("a", None).unwrap().unwrap();
+                    assert!(turn.proposal.state.is_empty(), "{point}");
                     let item = db.item("a", "i").unwrap().unwrap().input;
-                    assert_eq!(item == input(), !applied, "{point}");
+                    assert_ne!(item, input(), "{point}");
                     assert!(db.next("b", 0).unwrap().is_some());
                 }
                 "save" if !db.needs_review() => {
