@@ -12,11 +12,11 @@ import type { OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { text as readText } from "node:stream/consumers";
-import { setTimeout as pause } from "node:timers/promises";
 import { brotliDecompressSync, gzipSync } from "node:zlib";
 import { chromium, webkit, type BrowserContext, type Locator, type Page } from "playwright";
 import { answerAll, asking, freeText, Questions, readWhole, starts } from "./answers.mts";
 import { gaps, gap as deliveryGap, pending as pendingPrompts } from "./gap.mts";
+import { CLOCK, every, follow, pause, time, workerClock } from "./clock.mts";
 import { Arrangement } from "./folders.mts";
 import { lastParagraph, longText, Translator } from "./translator.mts";
 
@@ -93,7 +93,7 @@ const moves = new Map<string, number>();
 const trashRoots = new Map<number, number>();
 /** How often something in it was written since. */
 const contents = new Map<string, number>();
-const move = (id: string, at = Date.now()): number => {
+const move = (id: string, at = time()): number => {
   moveCount += 1;
   moves.set(id, moveCount);
   trashed.set(id, at);
@@ -122,7 +122,7 @@ const cacheView = (session: string, provider: string): Json => {
   const usual = provider === "antigravity" ? 60 : 240;
   const enabled = renews.choice ?? renews.values["enabled"] === true;
   const idle = 5 * 3_600_000;
-  const turn = { turn_end_seq: 1, occurred_at_ms: Date.now() - idle, model: null, stop_reason: "end_turn", prompt_origin: "human", idle_gap_ms: null,
+  const turn = { turn_end_seq: 1, occurred_at_ms: time() - idle, model: null, stop_reason: "end_turn", prompt_origin: "human", idle_gap_ms: null,
     new_worker: false, renewed: false, compacted: false, usage_observed: true, inclusive_input_tokens: 90000, cached_read_tokens: 81000, cache_write_tokens: null,
     uncached_input_tokens: 9000, other_uncached_input_tokens: null, output_tokens: 10, reasoning_tokens: null, cached_input_share: 0.9 };
   const totals = { total_turns: 1, eligible_turns: 1, observed_usage_turns: 1, observed_cache_turns: 1, observed_cache_write_turns: 0, renewed_turns: 0, compacted_turns: 0,
@@ -220,11 +220,11 @@ let hanging = false;
 /** The next prompt is cut on its way and never reaches the service. */
 let dropped = false;
 const cuts: Json[] = [];
-let beats: ReturnType<typeof setInterval> | undefined;
+let beats: (() => void) | undefined;
 let issuer: "approve" | "cancel" = "approve";
 /** Changes of this device's push address. */
 let devices: Json[] = [];
-let at = Date.now() - 60_000;
+let at = time() - 60_000;
 const history = (id: string): string => "History of " + id + (process.env["CHINESE"] || offers.has("chinese") ? " 先读中文内容，再看**重点**。" : "");
 
 function contextDisplay() {
@@ -284,7 +284,7 @@ function summary(id: string): Json {
     activity: id==="n-second" && recovering==="ended" && offers.has("queuedEnd") ? "stopping" : id === running ? "busy" : offers.has("preparing") ? "starting" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id), trash_content: 1 + (contents.get(id) ?? 0) } : {}),
     ...(trashed.has(id) ? { trash_root: trashRoots.get(moves.get(id) ?? -1) } : {}),
-    ...(trashed.has(id) && offers.has("empty_trash") ? { trash_waited_ms: Date.now() - (trashed.get(id) ?? 0) } : {}),
+    ...(trashed.has(id) && offers.has("empty_trash") ? { trash_waited_ms: time() - (trashed.get(id) ?? 0) } : {}),
     ...(kept.get(id)?.includes("review") ? { trash_kept: true, trash_kept_reason: kept.get(id) } : {}),
     ...(offers.has("hiddenForm") && id === "n-second" ? { last: 2, approvals: 1 } : { approvals: 0 }),
     questions: 0,
@@ -497,7 +497,7 @@ function translation(path: string, body: string, reply: ServerResponse, stopped:
   const say = (name: string, data: Json): unknown => reply.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
   say("ready", { revision: 1, degraded });
   if (translator === "budget") return;
-  if (translator === "cut" && !stopped()) return void setTimeout(() => reply.end(), 100); // The service ends it, whatever broke behind it.
+  if (translator === "cut" && !stopped()) return void pause(100).then(() => reply.end()); // The service ends it, whatever broke behind it.
   for (const index of [0, 1])
     say("unit", { type: "unit", revision: 2 + index, unit: { index, generation: 0, status: "verified", translation: "译文" + String(index) } });
 }
@@ -805,7 +805,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (path === "/v1/me" && offers.delete("stallFirst")) return;
   if (path === "/v1/me" && offers.has("stallNext"))
     await until("release identity", () => !offers.has("stallNext"), 12000);
-  if (path === "/v1/me") return json({ person: offers.has("otherIdentity") ? "second" : "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (path === "/v1/me") return json({ person: offers.has("otherIdentity") ? "second" : "fixture", expires_ms: time() + 3_600_000 });
   if (offers.has("manageExtensions") && path.startsWith("/v1/extension-management")) {
     const digest = "sha256:" + "1".repeat(64);
     const identity = { plugin_id: "tools", plugin_kind: "workspace_extension", plugin_version: "1.0.0" };
@@ -975,7 +975,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     }
     const open = signIn.state === "sent" && !signIn.code;
     return json({owner:"new",login_confirmed:false,brake_unseen:false,holds:[],
-      ...(signIn.id ? { login:{request_id:signIn.id,state:signIn.state,generation:1,expires_at_ms:open ? Date.now() + 600_000 : 0,
+      ...(signIn.id ? { login:{request_id:signIn.id,state:signIn.state,generation:1,expires_at_ms:open ? time() + 600_000 : 0,
         ...(open ? { input_required:true,verification_url:"https://platform.deepseek.com/api_keys" } : {})} } : {})});
   }
   if (path === "/v1/machine-browser/bound-fixture" && offers.has("sidebarBrowser"))
@@ -993,13 +993,13 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     assert(record(cmd));
     commands.push(cmd);
     if (cmd["tag"] === "begin_login")
-      Object.assign(signIn, { id: String(cmd["operation"]), state: "sent", code: "", until: Date.now() + 600_000, polls: 0 });
+      Object.assign(signIn, { id: String(cmd["operation"]), state: "sent", code: "", until: time() + 600_000, polls: 0 });
     if (cmd["tag"] === "cancel_login") signIn.state = "cancelled";
     if (cmd["tag"] === "submit_login_code") signIn.code = String(cmd["code"]);
     await pause(signIn.slow);
     if (cmd["tag"] === "login_status" && signIn.verdict && signIn.code && signIn.state === "sent" && ++signIn.polls > 2) signIn.state = signIn.verdict;
     const google = signIn.provider === "antigravity";
-    const open = signIn.state === "sent" && !signIn.code && Date.now() < signIn.until;
+    const open = signIn.state === "sent" && !signIn.code && time() < signIn.until;
     return json({owner:"new",login_confirmed:false,brake_unseen:false,holds:[],
       ...(signIn.id ? { login:{request_id:signIn.id,state:signIn.state,generation:1,expires_at_ms:open ? signIn.until : 0,
         ...(open ? { input_required:google,verification_url:google ? signInAddress : deviceAddress,...(google ? {} : {user_code:"TEST-ONLY"}) } : { detail:"Login unconfirmed" })} } : {})});
@@ -1024,7 +1024,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     if (["/v1/pins/read","/v1/pins/unpin","/v1/pins/repin"].includes(path)) return json({ doc, text: "Pinned evidence" });
   }
   if (offers.has("retryTasks") && path === "/v1/activity" && activityTimes.length < 3) {
-    activityTimes.push(Date.now());
+    activityTimes.push(time());
     if (activityTimes.length < 3) return json({}, 503);
   }
   if (offers.has("queuedEnd") && path === "/v1/activity/stop")
@@ -1279,7 +1279,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       assert.equal(change["revision"], arranged.revision);
       for (const [session, folder] of arranged.places) if (folder === change["id"]) {
         if (change["tag"] === "folder_trash" && change["only"] === true) arranged.places.set(session, undefined);
-        else if (change["tag"] === "folder_trash") trashed.set(session, Date.now());
+        else if (change["tag"] === "folder_trash") trashed.set(session, time());
         else trashed.delete(session);
       }
     }
@@ -1330,8 +1330,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       apiVersion: 1, epoch: "test", allowed: true, runnable: true,
       declared: [{ id: "lint", format: "lines", timeoutSeconds: 10 }],
       runs: checks.map((q) => ({
-        runId: q["operation"], check: "lint", state: "passed", startedAtMs: Date.now(),
-        finishedAtMs: Date.now(), exitCode: 0, diagnostics: [], outputTruncated: false, truncated: false,
+        runId: q["operation"], check: "lint", state: "passed", startedAtMs: time(),
+        finishedAtMs: time(), exitCode: 0, diagnostics: [], outputTruncated: false, truncated: false,
       })),
     });
   }
@@ -1452,7 +1452,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   const file = path === "/" ? "/index.html" : normalize(path);
   if (bundle && file === "/assets/unlisted-12345678.js")
     return void reply.writeHead(200, { "content-type": "text/javascript" }).end("globalThis.unlisted = true;");
-  const bytes = await readFile(join(dist, file)).catch(() => undefined);
+  let bytes = await readFile(join(dist, file)).catch(() => undefined);
+  if (bytes !== undefined && file === "/sw.js") bytes = Buffer.concat([Buffer.from(workerClock), bytes]);
   // The service knows no such address. Before it kept earlier parts it said 401 for them.
   if (bytes === undefined) return json({}, dist !== newest && file.startsWith("/assets/") ? 401 : 404);
   if (offers.has("shellValidator") && !file.startsWith("/assets/")) {
@@ -1546,8 +1547,8 @@ async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?
     const part = packed.subarray(at, at + 4096);
     // The files share one connection, so all of them wait.
     const lost = LOSS > 0 && ++blocks % LOSS === 0 ? 400 : 0;
-    free = Math.max(free, Date.now()) + lost + (part.length / (rate ?? Infinity)) * 1000;
-    await pause(Math.max(1, free - Date.now()));
+    free = Math.max(free, time()) + lost + (part.length / (rate ?? Infinity)) * 1000;
+    await pause(Math.max(1, free - time()));
     if (closed || reply.destroyed) break;
     reply.write(part);
     const sent = lineBytes.get(file);
@@ -1695,9 +1696,9 @@ async function attemptUnavailableSend(page: Page, phone: boolean, timeout: numbe
 const START = /^Start/;
 const prompts = (): Json[] => commands.filter((row) => row["tag"] === "prompt");
 async function until(what: string, check: () => boolean | Promise<boolean>, within = slow === undefined ? 15_000 : 45_000): Promise<void> {
-  const end = Date.now() + within;
+  const end = time() + within;
   while (!(await check())) {
-    if (Date.now() > end) throw new Error("timeout: " + what);
+    if (time() > end) throw new Error("timeout: " + what);
     await pause(50);
   }
 }
@@ -1857,9 +1858,9 @@ async function reviewPost(context: BrowserContext, url: string, phone: boolean,
   forkCut = cut;
   // Keep the replacement watch healthy between the copies, as for ordinary
   // Send. Only the POST connection is cut.
-  beats = setInterval(() => {
+  beats = every(8000, () => {
     for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
-  }, 8000);
+  });
   try {
     await page.locator(phone ? "[data-review-ask-review]" : "[data-review-delegate]").filter({visible:true}).first().click();
     await until("fork question posted", () => prompts().length > 0);
@@ -2013,9 +2014,9 @@ async function commandOutcome(
   const seen = (text:string) => page.getByText(text).filter({visible:true}).first();
   await seen(history("n-second")).waitFor();
   commandFailure = fault;
-  beats = setInterval(() => {
+  beats = every(8000, () => {
     for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
-  }, 8000);
+  });
   commands = [];
   const text = "command " + fault;
   await type(page, phone, text);
@@ -2023,7 +2024,7 @@ async function commandOutcome(
   if (fault === "before") {
     // The service cannot say what became of it. The page keeps the text in
     // sight and repeats it under its one number until there is an answer.
-    for (const end = Date.now() + 12_000; Date.now() < end; await pause(500))
+    for (const end = time() + 12_000; time() < end; await pause(500))
       if (prompts().length > 0) assert(await seen(text).isVisible(), "gone");
     await page.getByRole("button", {name:"Check message",exact:true}).filter({visible:true}).first().waitFor();
     if (results) await page.screenshot({path: join(results, fault + (phone ? "-phone" : "-desktop") + ".png")});
@@ -2529,13 +2530,13 @@ async function rvCached(context: BrowserContext, url: string, phone: boolean): P
   });
   commands = [];
   offers.add("stallIdentity");
-  const start = Date.now();
+  const start = time();
   page.on("console", msg => {
     if (msg.type() === "error" || msg.text().startsWith("rv ")) console.log(msg.text());
   });
   page.on("pageerror", error => console.log("rv page error", error.message));
   page.on("request", request => {
-    if (new URL(request.url()).pathname === "/v1/me") console.log("rv identity", Date.now() - start, offers.has("stallIdentity"));
+    if (new URL(request.url()).pathname === "/v1/me") console.log("rv identity", time() - start, offers.has("stallIdentity"));
   });
   await page.addInitScript(() => {
     const ms = () => Math.round(performance.now());
@@ -2555,14 +2556,14 @@ async function rvCached(context: BrowserContext, url: string, phone: boolean): P
     });
   });
   await page.reload({ waitUntil: "commit" });
-  const committed = Date.now();
-  const painted = async () => console.log("rv cached history visible", Date.now() - committed,
+  const committed = time();
+  const painted = async () => console.log("rv cached history visible", time() - committed,
     "ms after commit", await page.evaluate(() => Math.round(performance.now())), "ms since navigation, identity held", offers.has("stallIdentity"));
   try {
     await tail.waitFor({ timeout: 4000 });
   } catch (error) {
     // Retain the original failure. Observe a late paint without releasing identity.
-    console.error("rv cached history missed 4 s", Date.now() - committed);
+    console.error("rv cached history missed 4 s", time() - committed);
     await tail.waitFor({ timeout: 16000 }).then(painted, () => console.error("rv still missing after 20 s"));
     throw error;
   }
@@ -2822,13 +2823,13 @@ const cases: Readonly<
     if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
     const row = rowOf(page, "n-second");
     await row.waitFor();
-    const tap = Date.now();
+    const tap = time();
     await row.click();
     const text = page.locator('[data-transcript-session="n-second"]').filter({ visible: true }).first();
     await text.waitFor();
     await until("newest text while the old history is slow", async () =>
       (await text.innerText()).includes("CHUNK" + awayEnd), 5000);
-    console.log("tap to newest", awayEnd - 22, Date.now() - tap, "ms");
+    console.log("tap to newest", awayEnd - 22, time() - tap, "ms");
     if (awayEnd - 22 <= 40) await until("one page joins the saved prefix", async () => (await text.innerText()).includes("CHUNK2."));
     const chunks = (await text.innerText()).match(/CHUNK\d+/g)?.map(x => Number(x.slice(5))) ?? [];
     assert(chunks.length);
@@ -4050,9 +4051,9 @@ const cases: Readonly<
     await type(page,phone,"room later");
     await send(page,phone,5000);
     await until("first attempt",()=>prompts().length>0,5000);
-    const start=Date.now();
+    const start=time();
     await page.getByText(/Storage is full/).filter({visible:true}).first().waitFor({timeout:14000});
-    assert(Date.now()-start>=8000);
+    assert(time()-start>=8000);
     await page.getByRole("button",{name:"Check message",exact:true}).click({timeout:4000});
     const dialog=page.getByRole("dialog").filter({hasText:"room later"});
     await dialog.getByRole("button",{name:"Copy text"}).waitFor({timeout:4000});
@@ -5409,10 +5410,10 @@ const cases: Readonly<
     hanging = false;
     sessions.set("n-meanwhile", []);
     const asked = requests.length;
-    const start = Date.now();
+    const start = time();
     await comesBack(page);
     await until("a new line", () => pages.size > 0 && requests.slice(asked).includes("/v1/watch"));
-    const took = Date.now() - start;
+    const took = time() - start;
     await stays();
     assert(took < 4000, `connected after ${String(took)} ms`);
     await listed(page, "n-meanwhile");
@@ -6153,8 +6154,8 @@ const cases: Readonly<
     assert(await button.isEnabled());
     unreachable = false;
     // A person presses again when the page offers it again.
-    for (const end = Date.now() + 120_000; !(await editorOf(page, phone).isVisible().catch(() => false)); await pause(500)) {
-      assert(Date.now() < end, "it never opened");
+    for (const end = time() + 120_000; !(await editorOf(page, phone).isVisible().catch(() => false)); await pause(500)) {
+      assert(time() < end, "it never opened");
       if (await button.isVisible().catch(() => false)) await button.click({ timeout: 2000 }).catch(() => undefined);
     }
   },
@@ -6211,9 +6212,9 @@ const cases: Readonly<
     await page.goto(url + "?session=n-second", { waitUntil: "commit" });
     const waiting = page.locator("[data-mobile-review-loading]");
     await waiting.waitFor({ state: "attached" });
-    for (const end = Date.now() + 90_000; await waiting.count() > 0; await pause(200)) {
+    for (const end = time() + 90_000; await waiting.count() > 0; await pause(200)) {
       assert.equal(await page.getByText("Something went wrong").count(), 0, "a red page");
-      assert(Date.now() < end, "the view never came");
+      assert(time() < end, "the view never came");
     }
     assert.equal(gap.times, 0, "the file was refused");
     assert.equal(await page.getByText("Something went wrong").count(), 0, "a red page");
@@ -6447,7 +6448,7 @@ const cases: Readonly<
     await send(page, phone, 5000);
     await until("in the outbox", async () => !(await read(page, phone))?.includes(text));
     const waits = page.getByText(text, { exact: true }).filter({ visible: true }).first();
-    for (const end = Date.now() + 25_000; Date.now() < end; ) {
+    for (const end = time() + 25_000; time() < end; ) {
       await pause(1500);
       await page
         .getByText(/Connecting to Matrix|Reconnecting|Can't reach Matrix|Waiting for connection|Restoring (earlier|codex) conversation|Taking a while — retry/)
@@ -6997,10 +6998,10 @@ const cases: Readonly<
       companion.rate = 10_000;
       let page = await open();
       await shown(page, "Paragraph 0 keeps").waitFor();
-      const begun = Date.now();
+      const begun = time();
       await shown(page, "译文：Paragraph 0 keeps").waitFor();
-      console.log(`first translated block after ${String(Date.now() - begun)} ms at 10 KB/s`);
-      assert(Date.now() - begun < 20_000);
+      console.log(`first translated block after ${String(time() - begun)} ms at 10 KB/s`);
+      assert(time() - begun < 20_000);
       await shown(page, "译文：Paragraph 1 keeps").waitFor();
       // Both are there, with the same code, link and number.
       const both = reader(page).locator("code").filter({ hasText: /^code --flag-1$/ });
@@ -7302,7 +7303,7 @@ const cases: Readonly<
   },
   async inspectorResult(context,url,phone) {
     await context.addInitScript(()=>localStorage.setItem("matrix.desktop.reviewDelegations.v1",JSON.stringify({
-      "n-second":[{fork:"n-first",task:"desktop-review-fixture",kind:"review",files:[{path:"src/main.rs"}],atMs:Date.now()}]
+      "n-second":[{fork:"n-first",task:"desktop-review-fixture",kind:"review",files:[{path:"src/main.rs"}],atMs:time()}]
     })));
     const page = await openWorkSession(context,url,["inspectorResult","calls","tree","changes","reviews","repository"]);
     if (!phone) {
@@ -7653,7 +7654,7 @@ const cases: Readonly<
       await openTrash(at, phone);
     };
     const sent = () => commands.filter((row) => row["tag"] === "erase").length;
-    for (const id of ["n-second", "n-third"]) move(id, Date.now() - 1000);
+    for (const id of ["n-second", "n-third"]) move(id, time() - 1000);
     for (const id of trashed.keys())
       for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
     kept.set("n-third", "its worker is still ending, try again");
@@ -7716,7 +7717,7 @@ const cases: Readonly<
       arranged.change("move-" + id, { tag: "folder_trash", id });
     }
     arranged.places.set("n-third", "protected");
-    for (const id of ["n-second", "n-third"]) move(id, Date.now());
+    for (const id of ["n-second", "n-third"]) move(id, time());
     kept.set("n-third", "review the folder first");
     const page = context.pages()[0] ?? await context.newPage();
     await page.goto(url + "?session=n-first");
@@ -7747,7 +7748,7 @@ const cases: Readonly<
     for (const [id, parent] of [["one", "work"], ["two", "work"], ["three", "other"], ["else", null]] as const)
       notes.set(id, { revision: 1, parent });
     for (const id of ["work", "other"]) arranged.change("move-" + id, { tag: "folder_trash", id });
-    for (const id of ["n-second", "n-third"]) move(id, Date.now());
+    for (const id of ["n-second", "n-third"]) move(id, time());
     const page = context.pages()[0] ?? await context.newPage();
     await page.goto(url + "?session=n-first");
     await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
@@ -7811,7 +7812,7 @@ const cases: Readonly<
   },
   async shorterTrash(context, url, phone) {
     const page = await opened(context, url, phone, ["trash", "delete_permanently", "empty_trash"]);
-    const now = Date.now();
+    const now = time();
     sessions.set("n-kept", []);
     move("n-second", now - 16 * 86_400_000);
     move("n-third", now - 10 * 86_400_000);
@@ -7844,7 +7845,7 @@ const cases: Readonly<
   async empties(context, url, phone) {
     const page = await opened(context, url, phone, ["trash", "delete_permanently", "empty_trash"]);
     const asks = (tag: string) => commands.filter((row) => row["tag"] === tag);
-    const now = Date.now();
+    const now = time();
     for (const id of ["n-second", "n-third"]) move(id, now - 86_400_000);
     kept.set("n-third", "an outcome is unknown, review it first");
     for (const id of trashed.keys())
@@ -7951,7 +7952,7 @@ const cases: Readonly<
     const tell = (id: string) => {
       for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
     };
-    const at = Date.now() - 86_400_000;
+    const at = time() - 86_400_000;
     const root = move("n-first", at);
     trashRoots.set(move("n-second", at), root);
     tell("n-first");
@@ -8141,7 +8142,7 @@ const cases: Readonly<
   // Taking one back does not let in what another device brought back.
   async returnElsewhere(context, url, phone) {
     const page = await opened(context, url, phone, ["trash", "undo"]);
-    trashed.set("n-third", Date.now());
+    trashed.set("n-third", time());
     for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-third" }) + "\n");
     const menu = await rowMenu(page, phone, "n-second");
     await rowOf(page, "n-third").waitFor({ state: "detached" });
@@ -8394,19 +8395,19 @@ const cases: Readonly<
     latency = LATENCY;
     dist = newest;
     lineBytes.clear();
-    const since = Date.now();
+    const since = time();
     for (let press = 0; press < 3; press++) {
-      const pressed = Date.now();
+      const pressed = time();
       await page.reload({ waitUntil: "commit" });
       await editorOf(page, phone).waitFor();
-      const ms = Date.now() - pressed;
+      const ms = time() - pressed;
       console.log("reload", press + 1, ms, "ms, new:", await runs(page, newest));
       assert(ms < 9_000, `waited ${String(ms)} ms`);
       await pause(1500);
     }
     if (!(await runs(page, newest))) {
       await until("the bar", () => updateButton(page).isVisible(), 200_000);
-      console.log("bar after", Math.round((Date.now() - since) / 1000), "s");
+      console.log("bar after", Math.round((time() - since) / 1000), "s");
       assert(await runs(page, before ?? ""));
       assert.equal(await read(page, phone), "still typing");
       await takeUpdate(page);
@@ -8426,11 +8427,11 @@ const cases: Readonly<
     latency = LATENCY;
     dist = newest;
     lineBytes.clear();
-    const since = Date.now();
+    const since = time();
     // As a person who returns to the tab.
     await page.evaluate(() => dispatchEvent(new Event("focus")));
     await until("the bar", () => updateButton(page).isVisible(), 200_000);
-    console.log("bar after", Math.round((Date.now() - since) / 1000), "s");
+    console.log("bar after", Math.round((time() - since) / 1000), "s");
     assert(await runs(page, before ?? ""));
     assert.equal(await read(page, phone), "still typing");
     await takeUpdate(page);
@@ -8447,8 +8448,8 @@ const cases: Readonly<
     free = 0;
     lineBytes.clear();
     const page = context.pages()[0] ?? await context.newPage();
-    const since = Date.now();
-    const seconds = (from: number): number => Math.round((Date.now() - from) / 100) / 10;
+    const since = time();
+    const seconds = (from: number): number => Math.round((time() - from) / 100) / 10;
     const sum = (): number => [...lineBytes.values()].reduce((sum, [bytes]) => sum + bytes, 0);
     const listed = new Map<string, number>();
     const list = (when: string): void => {
@@ -8473,10 +8474,10 @@ const cases: Readonly<
     const twice = [...lineBytes].filter(([, [, times]]) => times > 1).map(([path, [bytes, times]]) => `${path.replace(/[0-9a-f]{50,}/, "")} ${String(times)}x ${String(bytes)}`);
     console.log("stored after", seconds(since), "s, bytes", sum(), "files", lineBytes.size, "twice:", twice.join(", ") || "none");
     lineBytes.clear();
-    const again = Date.now();
+    const again = time();
     await page.goto(url + "?session=n-second", { waitUntil: "commit" });
     await page.getByText("History of n-second").filter({ visible: true }).first().waitFor({ timeout: 60_000 });
-    console.log("readable again after", Date.now() - again, "ms");
+    console.log("readable again after", time() - again, "ms");
     await pause(8000);
     console.log("bytes of that opening", JSON.stringify([...lineBytes]));
     if (!process.env["COMPARE"]) assert(repeated < 10_000 && lineTimes.every((times) => times < 3), "files came twice: " + twice.join(", "));
@@ -8584,19 +8585,19 @@ const cases: Readonly<
     dist = newest;
     lineBytes.clear();
     const total = (): number => [...lineBytes].filter(([path]) => path.startsWith("/assets/")).reduce((sum, [, [bytes]]) => sum + bytes, 0);
-    const since = Date.now();
+    const since = time();
     await page.evaluate(() => navigator.serviceWorker.controller?.postMessage({ type: "matrix.refresh-shell" }));
     await until("the update on its way", () => total() > 8000, 60_000);
     // The conversation takes a while, like on a line of this kind.
     slow = () => 2500;
-    const tapped = Date.now();
+    const tapped = time();
     await rowOf(page, "n-third").click();
     // What was on the line already.
     await pause(LATENCY + 300);
     const early = total();
     await destination(page, phone, "n-third");
     const meanwhile = total() - early;
-    console.log("conversation after", Date.now() - tapped, "ms, update bytes meanwhile", meanwhile);
+    console.log("conversation after", time() - tapped, "ms, update bytes meanwhile", meanwhile);
     slow = undefined;
     const stored = build(await readFile(join(newest, "index.html"), "utf8"));
     await until("the stored update", () => page.evaluate(async (stored) => {
@@ -8604,7 +8605,7 @@ const cases: Readonly<
         if ((await (await (await caches.open(name)).match("/"))?.text() ?? "").includes(stored)) return true;
       return false;
     }, stored).catch(() => false), 180_000);
-    console.log("stored after", Math.round((Date.now() - since) / 100) / 10, "s, bytes", total());
+    console.log("stored after", Math.round((time() - since) / 100) / 10, "s, bytes", total());
     // The line has a rest of 4 KB pieces at most.
     if (!process.env["COMPARE"]) assert(meanwhile < 10_000, "the update held the line");
   },
@@ -8741,8 +8742,8 @@ const cases: Readonly<
     dist = newest;
     const other = await context.newPage();
     // The first tab holds the old release and its text. This one moves it.
-    for (const end = Date.now() + 30_000; !(await runs(other, newest)); await pause(1000)) {
-      assert(Date.now() < end, "the new page");
+    for (const end = time() + 30_000; !(await runs(other, newest)); await pause(1000)) {
+      assert(time() < end, "the new page");
       await other.goto(url + "?session=n-second");
       await editorOf(other, phone).waitFor();
     }
@@ -8915,9 +8916,9 @@ async function takeUpdate(page: Page): Promise<void> {
   const button = updateButton(page);
   const said = await button.getAttribute("data-update-action") ?? await button.textContent();
   await button.click();
-  const since = Date.now();
+  const since = time();
   await until("the new page after " + String(said), () => runs(page, newest), 120_000);
-  console.log("bar said", said, "and the new page came after", Date.now() - since, "ms");
+  console.log("bar said", said, "and the new page came after", time() - since, "ms");
 }
 /** The service restarts with the new page. */
 function renew(): void {
@@ -8937,7 +8938,7 @@ const version = async (): Promise<string> =>
 async function readingDelay(page: Page, within: number): Promise<number> {
   let since: number | undefined;
   const fonts = new Set<string>();
-  const end = Date.now() + within;
+  const end = time() + within;
   for (;;) {
     const seen = await page.evaluate(() => {
       const root = document.getElementById("root");
@@ -8956,15 +8957,15 @@ async function readingDelay(page: Page, within: number): Promise<number> {
       return undefined;
     }).catch(() => undefined);
     if (seen) {
-      since ??= Date.now();
+      since ??= time();
       assert.deepEqual(seen.look, { bubble: true, wraps: true }, "the look of the conversation");
       fonts.add(seen.fontFamily);
       if (!seen.plain) {
         assert.equal(fonts.size, 1, "the reading font: " + [...fonts].join(" | "));
-        return Date.now() - since;
+        return time() - since;
       }
     }
-    assert(Date.now() < end, "still plain text");
+    assert(time() < end, "still plain text");
     await pause(40);
   }
 }
@@ -9019,10 +9020,10 @@ async function install(
 }
 /** The app opens by itself, and says nothing worse than that it loads. */
 async function opens(page: Page, phone: boolean): Promise<void> {
-  for (const end = Date.now() + 240_000; !(await editorOf(page, phone).isVisible().catch(() => false)); await pause(100)) {
+  for (const end = time() + 240_000; !(await editorOf(page, phone).isVisible().catch(() => false)); await pause(100)) {
     const seen = await page.evaluate(() => document.querySelector("[role=alert]")?.textContent ?? "").catch(() => "");
     assert(!/Something went wrong|Waiting for the connection/.test(seen), "red: " + seen);
-    assert(Date.now() < end, "it never opened");
+    assert(time() < end, "it never opened");
   }
 }
 
@@ -9040,9 +9041,9 @@ async function early(
   let answers = 0;
   slow = () => (++answers % 3 === 0 ? 4000 : 300);
   dropped = cut;
-  beats = setInterval(() => {
+  beats = every(10_000, () => {
     for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
-  }, 10_000);
+  });
   commands = [];
   await page.goto(url + "?session=n-second");
   const text = "early text";
@@ -9067,8 +9068,8 @@ async function early(
     // page says that it is late.
     await until("first copy", () => cuts.length > 0, 75_000);
     // WebKit can take fifteen seconds to notice a lost answer.
-    const begun = Date.now();
-    for (; Date.now() < begun + 12_000 || (cuts.length < 2 && Date.now() < begun + 45_000); await pause(500))
+    const begun = time();
+    for (; time() < begun + 12_000 || (cuts.length < 2 && time() < begun + 45_000); await pause(500))
       assert(await seen(text).isVisible(), "gone");
     await page.getByRole("button", { name: "Check message", exact: true }).filter({ visible: true }).first().waitFor();
     if (results !== undefined)
@@ -9076,7 +9077,7 @@ async function early(
     assert.deepEqual(prompts(), []);
     assert(cuts.length > 1, "it repeats");
     dropped = false;
-  } else for (const end = Date.now() + 75_000; prompts().length === 0 && Date.now() < end; await pause(500))
+  } else for (const end = time() + 75_000; prompts().length === 0 && time() < end; await pause(500))
     assert(await seen(text).isVisible(), "gone");
   slow = undefined;
   await until("one prompt", () => prompts().length > 0);
@@ -9268,12 +9269,12 @@ async function fresh(page: Page, phone: boolean, text: string): Promise<void> {
 }
 async function said(page: Page, phone: boolean, text: string, within = 12_000): Promise<void> {
   const count = prompts().length;
-  const start = Date.now();
+  const start = time();
   await send(page, phone, 5000);
   await until("prompt " + text, () => prompts().length > count);
   await until("empty editor", async () => (await read(page, phone))?.trimEnd() !== text.replace("\u2060", ""));
   await pause(300);
-  assert(Date.now() - start < within, "waited to send");
+  assert(time() - start < within, "waited to send");
   assert.equal(String(prompts().at(-1)?.["text"]).trimEnd(), text);
 }
 async function whole(page: Page, part: Locator): Promise<void> {
@@ -9421,7 +9422,7 @@ function start(offered: readonly string[]): void {
   moved.clear();
   // A completed call gets a named chip for ten minutes. A long suite
   // must start this fixture clock per case, not at process launch.
-  at = Date.now() - 60_000;
+  at = time() - 60_000;
   rate = undefined;
   cutAt = undefined;
   gap = undefined;
@@ -9463,7 +9464,7 @@ function start(offered: readonly string[]): void {
   dropped = false;
   cuts.length = 0;
   commandFailure = undefined;
-  clearInterval(beats);
+  beats?.();
   addOnConnect = false;
   awayEnd = 0;
   busyTail = undefined;
@@ -9600,6 +9601,7 @@ execFileSync(
 const spki = createHash("sha256").update(new X509Certificate(await readFile(cert)).publicKey.export({ type: "spki", format: "der" })).digest("base64");
 const server = createSecureServer({ allowHTTP1: true, key: await readFile(key), cert: await readFile(cert) }, (ask, answer) => {
   const reply = answer as unknown as ServerResponse;
+  if (ask.url === CLOCK) return void reply.writeHead(204).end();
   readText(ask)
     .then((body) => serve(new URL(ask.url ?? "/", "https://localhost").pathname, body, reply))
     .catch((error: unknown) => {
@@ -9687,12 +9689,14 @@ try {
             if (bundle && [remote, missing].includes(new URL(asked.url()).origin)) return;
             if (/^https?:$/.test(protocol) && host !== new URL(url).host && pathname !== "/issuer" && !(name === "linkKinds" && host.endsWith(".example.invalid"))) foreign.push(asked.url());
           });
+          const stopped = await follow(context);
+          const began = performance.now();
           try {
             await run(context, url, phone);
             assertPrivate();
             assert.deepEqual([broken, foreign], [[], []], "policy or foreign requests");
             assert.deepEqual(requests.filter((path) => /^\/(api|ws|v1\/archive)/.test(path)), []);
-            console.log("ok", label, round);
+            console.log("ok", label, round, Math.round(performance.now() - began), "ms");
           } catch (error) {
             failed++;
             if (bundle) console.error("edge", edgeRequests.slice(0, 3), "local", requests.slice(0, 6), "policy", broken.slice(0, 2));
@@ -9703,6 +9707,7 @@ try {
           } finally {
             listGate?.resolve();
             listGate = undefined;
+            await stopped();
             await context.close();
             // Include late requests and drain evidence even if the case itself failed.
             try {
@@ -9715,7 +9720,7 @@ try {
         }
       }
 } finally {
-  clearInterval(beats);
+  beats?.();
   for (const line of lines) line.destroy();
   edge?.close();
   server.close();

@@ -27,7 +27,7 @@ if (import.meta.main) {
   // One pattern for each root: Bun's Glob finds nothing for a slash inside braces.
   const files = ["web", "next/gui", "next/packs", "next/install", "tests"]
     .flatMap(root => [...new Bun.Glob(`${root}/**/*.{ts,tsx,mts}`).scanSync(".")])
-    .filter(file => !file.includes("node_modules/") && !file.includes("/dist/") && file !== "next/gui/fixture/time.ts" &&
+    .filter(file => !file.includes("node_modules/") && !file.includes("/dist/") && !["next/gui/fixture/time.ts", "tests/session-choice/clock.mts"].includes(file) &&
       (/\.test\.tsx?$|\.isolated\.ts$|^tests\//.test(file) || file.startsWith("next/gui/fixture/"))).sort();
   if (files.length === 0) throw new Error("No tests found. Run this from the composed root.");
   for (const file of files) {

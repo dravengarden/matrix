@@ -9,7 +9,7 @@ import { request, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as pause } from "node:timers/promises";
+import { pause } from "./clock.mts";
 
 interface Fake {
   readonly url: string;
