@@ -11,7 +11,22 @@ pub(super) fn unconfirmed(tx: &Transaction<'_>, s: &str) -> Result<Option<String
 }
 /// A worker may take 3 s to stop by itself, its unit 30 s, and the rest of its
 /// processes 20 s (`machine_broker/hibernation.rs`). Longer is not normal.
-const SLEEP_LIMIT_MS: u64 = 60_000;
+const SLEEP_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A decision to end an idle worker, and since when this process knows of it.
+/// One from before a restart counts from its first sight: a warning may come
+/// late, never early.
+pub(super) struct Asleep {
+    effect: String,
+    since: clock::Instant,
+    /// The page was told that it takes too long.
+    pub told: bool,
+}
+impl Asleep {
+    pub fn late(&self, now: clock::Instant) -> bool {
+        now.duration_since(self.since) >= SLEEP_LIMIT
+    }
+}
 
 /// The Machine reports a hibernation once, perhaps while the line is down.
 /// The worker's own exit and a later inventory without it prove the same.
@@ -52,36 +67,38 @@ pub(super) fn pending(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
 }
 
 impl Joined {
+    /// Keeps the first sight of this decision, and says whether it is too old.
+    pub(super) fn sleeping_since(&self, s: &str, effect: &str) -> bool {
+        let now = clock::Instant::now();
+        let mut rt = self.runtime.lock().unwrap();
+        if rt.asleep.get(s).is_none_or(|known| known.effect != effect) {
+            let new = Asleep {
+                effect: effect.into(),
+                since: now,
+                told: false,
+            };
+            rt.asleep.insert(s.into(), new);
+        }
+        rt.asleep[s].late(now)
+    }
+
     /// Every hibernation is unconfirmed until the Machine reports it. That is a
     /// step, and a warning only when it lasts or nobody can report it now.
     /// The line and the runtime have locks of their own, so neither is asked
     /// while the ledger is read.
     pub(super) fn sleep_issue(&self, s: &str) -> Result<Option<InputIssue>> {
-        let Some((id, at, missing)) = self.db.read_with(|tx| {
+        let Some((id, missing)) = self.db.read_with(|tx| {
             let Some(id) = unconfirmed(tx, s)? else {
                 return Ok(None);
             };
-            let at = tx
-                .query_row(
-                    "SELECT at_ms FROM service_idle_ends WHERE session=? AND effect=?",
-                    (s, &id),
-                    |r| r.get::<_, u64>(0),
-                )
-                .optional()?;
             // It came back without this worker, whose end nobody has proved.
             let missing = machine::view(tx, s)?.is_some_and(|v| v.unreachable && !v.exited);
-            Ok(Some((id, at, missing)))
+            Ok(Some((id, missing)))
         })?
         else {
             return Ok(None);
         };
-        // Decided before that table was there: nobody knows how long ago.
-        let left = at.map_or(0, |at| {
-            SLEEP_LIMIT_MS.saturating_sub((self.now)().saturating_sub(at))
-        });
-        let late =
-            (left > 0).then(|| clock::Instant::now() + std::time::Duration::from_millis(left));
-        self.runtime.lock().unwrap().asleep.insert(s.into(), late);
+        let late = self.sleeping_since(s, &id);
         let (state, reason) = if self.offline() {
             (
                 IssueState::Held,
@@ -92,7 +109,7 @@ impl Joined {
                 IssueState::Held,
                 "The Machine does not know this session's worker any more and has not confirmed its hibernation. Wait for that first. If this stays, reconnect the Machine.",
             )
-        } else if left == 0 {
+        } else if late {
             (
                 IssueState::Held,
                 "Going to sleep takes longer than usual: the Machine has not confirmed it for over a minute. You need to do nothing now. If this stays, reconnect the Machine.",
@@ -289,6 +306,48 @@ impl Joined {
             id: command(&format!("idle-wake/{epoch}/{revision}{kind}")),
         };
         self.run_input(s, (self.now)(), None, Some(i)).await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sleep_is_a_warning_only_after_a_minute_of_this_process() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+        Joined::install_events(&db)?;
+        db.write_with(|tx| {
+            tx.execute_batch(
+                "INSERT INTO service_runs(session,revision,epoch,worker) VALUES('n-a',1,1,'w');
+                 INSERT INTO service_ends(session,epoch,worker,target,effect) VALUES('n-a',1,'w','t','end:idle:n-a:1');",
+            )?;
+            Ok(())
+        })?;
+        let new = || Joined::new(db.clone(), Arc::default(), "fixture".into());
+        let state = |it: &Joined| anyhow::Ok(it.sleep_issue("n-a")?.map(|i| i.state));
+        let service = new();
+        assert_eq!(state(&service)?, Some(IssueState::Waiting));
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert_eq!(state(&service)?, Some(IssueState::Waiting));
+        // A new line does not begin the minute again.
+        service.disconnected();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(state(&service)?, Some(IssueState::Held));
+        // After a restart nobody knows how long it took already.
+        let service = new();
+        assert_eq!(state(&service)?, Some(IssueState::Waiting));
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_eq!(state(&service)?, Some(IssueState::Held));
+        // Another decision has its own minute.
+        db.write_with(|tx| {
+            tx.execute("UPDATE service_ends SET effect='end:idle:n-a:2'", [])?;
+            Ok(())
+        })?;
+        assert_eq!(state(&service)?, Some(IssueState::Waiting));
         Ok(())
     }
 }
