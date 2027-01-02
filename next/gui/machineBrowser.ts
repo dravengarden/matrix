@@ -72,7 +72,7 @@ async function accountIndex(raw: unknown, owner: string): Promise<Response> {
 export async function browserRequest(req: Request, path: string, raw: unknown, dataset: Json, call: Call): Promise<Response | undefined> {
   if (req.method === "GET" && (path === "/api/browser-index" || path === "/api/browsers")) {
     const owner = dataset["user_id"];
-    if (typeof owner !== "string" || !owner || !browsersOffered(raw)) return undefined;
+    if (typeof owner !== "string" || owner === "" || !browsersOffered(raw)) return undefined;
     if (path === "/api/browser-index") return accountIndex(raw, owner);
     return Response.json({ gate: "not_enabled", limit: 0, default_machine: null, capable_machines: [], browsers: [] },
       { headers: { "cache-control": "no-store" } });
