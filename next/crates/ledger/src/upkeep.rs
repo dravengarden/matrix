@@ -154,7 +154,7 @@ fn pause(bell: &Bell) {
         if left.is_zero() {
             return;
         }
-        wish = clock::wait(&bell.ring, wish, left);
+        wish = bell.ring.wait_at_most(wish, left);
     }
 }
 

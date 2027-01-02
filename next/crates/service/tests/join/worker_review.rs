@@ -496,14 +496,15 @@ async fn d5_pending_forever_offers_a_safe_end_after_five_minutes() -> Result<()>
     w["last_runtime_seq"] = json!(1);
     w["pending_prompt_count"] = json!(1);
     let snapshot = frame(json!({"type":"snapshot","worker":w}));
-    for n in 1..=5 {
-        clock::sleep(std::time::Duration::from_secs(59)).await;
+    // The line lives while it says something every 30 s.
+    for n in 1..=10 {
+        clock::sleep(std::time::Duration::from_secs(29)).await;
         peer.deliver(&link, c, &snapshot, 5 + n).unwrap();
         let h = history(s).await?;
         assert!(h["summary"]["issue"].is_null(), "{h}");
     }
-    clock::sleep(std::time::Duration::from_secs(6)).await;
-    peer.deliver(&link, c, &snapshot, 11).unwrap();
+    clock::sleep(std::time::Duration::from_secs(12)).await;
+    peer.deliver(&link, c, &snapshot, 16).unwrap();
     let h = history(s).await?;
     assert_eq!(
         h["summary"]["issue"]["input_id"],
@@ -523,7 +524,7 @@ async fn d5_pending_forever_offers_a_safe_end_after_five_minutes() -> Result<()>
     assert_ne!(h["summary"]["again"], "offered");
     let _ = s.reserve(SESSION)?.unwrap().send(&link).await;
     assert_eq!(peer.commands().len(), 2);
-    peer.deliver(&link, c, &snap("w", 1, "running"), 12)
+    peer.deliver(&link, c, &snap("w", 1, "running"), 17)
         .unwrap();
     unknown(s.reserve(SESSION)?.unwrap().send(&link).await?);
     assert_eq!(peer.commands().len(), 3);

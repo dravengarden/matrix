@@ -222,7 +222,7 @@ async fn relay(socket: PathBuf, payload: Value) -> Value {
     .unwrap()
 }
 
-#[tasks::test]
+#[tokio::test]
 #[ignore = "staged Pack, sandbox tools and MATRIX_NEXT_FILES"]
 async fn sandboxed_program_of_an_agent() -> Result<()> {
     let files = std::env::var_os("MATRIX_NEXT_FILES").context("name the file program")?;
