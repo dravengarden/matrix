@@ -63,7 +63,17 @@ function model(d: Descriptor, name: string, shape: Extract<Shape, {kind:"object"
     const rule = validate(d, f.type, name + "." + f.name, f.optional ? "value" : path, f.optional);
     return f.optional && rule !== "" ? "for value in " + path + ".as_slice() {" + rule + "}" : rule;
   });
-  return serialize + "\npub struct " + name + " {" + output.join("\n") + "}\n" +
+  const secret = (type: string): boolean => {
+    const t = d.types[type];
+    return t?.kind === "text" && t.secret === true;
+  };
+  const hidden = shape.fields.some((f) => secret(f.type));
+  const debug = !hidden ? "" : "impl std::fmt::Debug for " + name + " {\n" +
+    "fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n" +
+    "f.debug_struct(" + JSON.stringify(name) + ")" + fields.map((f) =>
+      ".field(" + JSON.stringify(f.name) + ", &" + (secret(f.type) ? 'format_args!("hidden")' : "self." + f.ident) + ")").join("") +
+    ".finish()}}\n";
+  return (hidden ? serialize.replace("Debug, ", "") : serialize) + "\npub struct " + name + " {" + output.join("\n") + "}\n" + debug +
     "impl<'de> serde::Deserialize<'de> for " + name + " {\n" +
     "fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {\n" +
     "#[derive(serde::Deserialize)] #[serde(deny_unknown_fields)] struct Wire {" + input.join("\n") + "}\n" +

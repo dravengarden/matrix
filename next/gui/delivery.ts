@@ -1,3 +1,4 @@
+import { isNotice } from "./notices.ts";
 import { isTruthy } from "./truth.ts";
 // Legacy delivery endpoints. A POST accepts an instruction. Only the
 // worker's receipt can say it was injected into the target turn.
@@ -35,7 +36,7 @@ function sourceOf(saved: Saved | undefined, raw: unknown, text: unknown): T_Stee
   const id = raw["id"];
   if (raw["kind"] === "queued") {
     const row = saved.history?.items.find((item) => item.prompt === id);
-    if (row != null && row.text === text && row.origin == null && !isTruthy(row.content?.length) && saved.history?.queue?.prompts.includes(row.prompt) === true)
+    if (row != null && row.text === text && !isNotice(row) && !isTruthy(row.content?.length) && saved.history?.queue?.prompts.includes(row.prompt) === true)
       return { kind: "queued", id: row.prompt };
   }
   if (raw["kind"] === "draft") {
@@ -52,6 +53,7 @@ export async function delivery(
   receipts?: Pick<Storage, "getItem" | "setItem">,
   saved?: Saved, editing?: T_Editing,
   shared = false, canSubmit?: (session: string) => boolean, refused?: Set<string>,
+  waiting = false,
 ): Promise<Response> {
   if (row === undefined) return new Response(null, { status: 404 });
   if (path === "delivery" && id !== undefined && id !== "") return receipt(service, row.session, id);
@@ -66,7 +68,7 @@ export async function delivery(
     const saved = shared ? await service.deliveryPolicy(row.session) : undefined;
     if (saved instanceof Response) return saved;
     return Response.json({
-      target: target ?? row.wrap ?? null, wrap_up_steering: Boolean(row.wrap), steer: Boolean(target), controls: { version: 1, next_checkpoint: row.steer?.checkpoint === true },
+      target: target ?? row.wrap ?? null, wrap_up_steering: Boolean(row.wrap), steer: Boolean(target), ...(waiting ? { wrap_up_queued_supported: true, wrap_up_draft_supported: true } : {}), controls: { version: 1, next_checkpoint: row.steer?.checkpoint === true },
       editing: isTruthy(editing), editing_id: editing?.id ?? null, editing_token: editing?.token ?? null,
       status: status(row), paused: row.paused === true, hold,
       policy: saved ?? { mode: "next_turn", revision: 0 },

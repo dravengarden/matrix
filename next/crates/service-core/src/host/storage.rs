@@ -1,6 +1,7 @@
 //! A service scope has one native placement. No implicit account or handover.
 #[path = "account.rs"]
 mod admin;
+mod agent_use;
 mod agents;
 mod dashboard;
 pub(super) use dashboard::quotas::Quotas;
@@ -140,10 +141,10 @@ impl Account {
         policy.check().map_err(anyhow::Error::msg)?;
         if matches!(
             self.provider.as_str(),
-            "matrix-pi-openai" | "matrix-pi-anthropic"
+            "matrix-pi-openai" | "matrix-pi-anthropic" | "matrix-pi-deepseek"
         ) {
             ensure!(
-                ((self.provider == "matrix-pi-openai" && self.one_sign_in.is_some())
+                ((self.provider != "matrix-pi-anthropic" && self.one_sign_in.is_some())
                     || (policy.limits.turns_at_once <= 1 && policy.limits.sessions_at_once <= 1))
                     && policy.limits.starts_per_hour <= 6
                     && policy.alone.restarts == 0
@@ -210,6 +211,7 @@ impl Account {
                     "matrix-pi-openai"
                         | "codex-deepseek"
                         | "deepseek-harness"
+                        | "matrix-pi-deepseek"
                         | "claude-deepseek"
                         | "grok"
                         | "codex"
@@ -284,7 +286,10 @@ impl Account {
                 // omitted. Pin it at launch so snapshot equality stays exact.
                 cache_protection: matches!(
                     self.provider.as_str(),
-                    "codex-deepseek" | "deepseek-harness" | "claude-deepseek"
+                    "codex-deepseek"
+                        | "deepseek-harness"
+                        | "matrix-pi-deepseek"
+                        | "claude-deepseek"
                 )
                 .then_some(false),
                 cwd: self.cwd.clone(),
@@ -453,7 +458,7 @@ impl MachineRoute for Route {
             .ok_or(Error::Unclaimed)?;
         if matches!(
             a.provider.as_str(),
-            "matrix-pi-openai" | "matrix-pi-anthropic" | "claude-deepseek"
+            "matrix-pi-openai" | "matrix-pi-anthropic" | "matrix-pi-deepseek" | "claude-deepseek"
         ) && (!matches!(ticket.by(), ac::By::Person) || !a.paid_ready())
         {
             return Err(Error::Account);
@@ -538,6 +543,7 @@ pub(super) fn one_sign_in(cfg: &Config) -> Result<()> {
                             | "matrix-pi-openai"
                             | "codex-deepseek"
                             | "deepseek-harness"
+                            | "matrix-pi-deepseek"
                             | "claude-deepseek"
                     ) && cfg.shared_provider_machines.contains(&a.place.machine)))
                 && a.service_signer.is_some()
@@ -558,6 +564,29 @@ pub(super) fn one_sign_in(cfg: &Config) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Before the account with this scope may leave the configuration: its
+/// credential is gone here and on every Machine that had it. A service without
+/// the account has no sign-out for it and delivers no wipe.
+pub fn check_signed_out(cfg: &Config, scope: &str) -> Result<()> {
+    use account_vault::Remains;
+    use anyhow::Context as _;
+    let account = (cfg.accounts.get(scope))
+        .or(cfg.account.as_ref().filter(|_| cfg.scope == scope))
+        .filter(|a| a.one_sign_in.as_deref() == Some(scope))
+        .context("no account with one sign-in has this scope")?;
+    let vault = cfg.account_vault.as_ref().context("no account vault")?;
+    match account_vault::remains(vault, &account.provider_account_id, &account.provider)? {
+        Remains::Nothing => Ok(()),
+        Remains::SignedIn => anyhow::bail!(
+            "account {scope} is still signed in. Sign out in Settings first and wait for its Machines"
+        ),
+        Remains::Machines(waiting) => anyhow::bail!(
+            "account {scope} is signed out, but these Machines did not confirm yet that the credential is gone: {}",
+            waiting.join(", ")
+        ),
+    }
 }
 
 fn choices(
@@ -607,8 +636,10 @@ fn choices(
                 portable.push((
                     r.scope.clone(),
                     login.clone(),
-                    !matches!(a.provider.as_str(), "matrix-pi-openai" | "claude-deepseek")
-                        || a.admitted,
+                    !matches!(
+                        a.provider.as_str(),
+                        "matrix-pi-openai" | "matrix-pi-deepseek" | "claude-deepseek"
+                    ) || a.admitted,
                     (a.provider == "matrix-pi-openai").then(|| r.service.clone()),
                 ));
             }
@@ -616,6 +647,9 @@ fn choices(
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if browsers && !cfg.machine_browsers.is_empty() {
+        list["machine_browser_index"] = json!(true);
+    }
     if browsers && super::browser::left_behind(cfg) {
         list["machine_browser_left"] = json!(true);
     }
@@ -648,6 +682,8 @@ fn choices(
     }
     if cfg.timings.is_some() {
         list["timings"] = json!(true);
+        // This service also takes faults, smoothness and the purpose of a read.
+        list["timings_more"] = json!(true);
     }
     if cfg.settings_evals {
         list["settings_evals"] = json!(true);
@@ -661,6 +697,9 @@ fn choices(
     let routing = cfg.review_routing;
     let agent_profiles = cfg.agent_profiles && !db.needs_review();
     let agent_settings = agents::settings(cfg, routes);
+    if agent_use::enabled(cfg, &db) {
+        list["settings_agent_use"] = json!(true);
+    }
     let standing = cfg.memory_defaults();
     let live = cfg.everyday.clone();
     if cfg.tools_enabled() {
@@ -701,6 +740,9 @@ fn choices(
         if cfg.settings_quota {
             list["settings_quota"] = json!(true);
             list["settings_limits"] = json!(true);
+            if cfg.settings_reset && !db.needs_review() {
+                list["settings_reset"] = json!(true);
+            }
         }
     }
     if cfg.message_document {
@@ -726,6 +768,9 @@ fn choices(
     {
         list["call_stop"] = json!(true);
     }
+    list["delegated"] = json!(true);
+    // An answer may name the place of the question that the person saw.
+    list["answer_position"] = json!(true);
     if cfg.call_clear && cfg.call_view {
         list["call_clear"] = json!(true);
     }
@@ -850,6 +895,8 @@ fn choices(
     }
     if cfg.send_first {
         list["send_first"] = json!(true);
+        // An open page of this release can meet the release before it.
+        list["wrap_waiting"] = json!(true);
     }
     if !cfg.project_checks.is_empty() {
         list["project_checks"] = json!(true);
@@ -877,6 +924,9 @@ fn choices(
     }
     if cfg.context {
         list["context"] = json!(true);
+    }
+    if cfg.cache_renewal {
+        list["cache_renewal"] = json!(true);
     }
     if cfg.compact && cfg.slash_commands {
         list["compact"] = json!(true);
@@ -1162,8 +1212,10 @@ pub(super) fn connect(
                 };
                 if !gate.valid()
                     || !a.admitted
-                    || (matches!(a.provider.as_str(), "matrix-pi-openai" | "claude-deepseek")
-                        && !a.paid_ready())
+                    || (matches!(
+                        a.provider.as_str(),
+                        "matrix-pi-openai" | "matrix-pi-deepseek" | "claude-deepseek"
+                    ) && !a.paid_ready())
                     || state.admitted == Some(false)
                     || state.owner != ac::Owner::New
                     || !protected::moved(a, &state)
@@ -1178,7 +1230,17 @@ pub(super) fn connect(
                         .get(&a.place.machine)
                         .is_some_and(|l| a.holds_login(l))
                 {
-                    return StartGate::LoginPending;
+                    // A sign-out keeps the entry. A sign-in makes it usable again
+                    // before its admission, and a restart leaves it as it was.
+                    return if state
+                        .logins
+                        .get(&a.place.machine)
+                        .is_some_and(|login| !login.usable)
+                    {
+                        StartGate::LoginLost
+                    } else {
+                        StartGate::LoginPending
+                    };
                 }
                 if state
                     .hold_for(a.groups(&gate_db, session).as_ref())
@@ -1367,6 +1429,7 @@ pub(super) fn connect(
     }
     controls = controls.merge(agents::profiles(cfg, &routes, db.clone())?);
     controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
+    controls = controls.merge(agent_use::routes(cfg, &routes, db.clone()));
     controls = controls.merge(super::skills::routes(cfg, db.clone()));
     if let Some(translation) = translation {
         controls = controls.merge(translation);
@@ -1417,6 +1480,14 @@ pub(super) fn connect(
                 .set(machines.link(&route.machine).floor_reader())
                 .is_ok(),
             "duplicate floor reader"
+        );
+        ensure!(
+            route
+                .service
+                .line
+                .set(machines.link(&route.machine).line_reader())
+                .is_ok(),
+            "duplicate line reader"
         );
         controls = controls.merge(admin::routes(cfg, machines.clone(), route.clone())?);
         let Route {
@@ -1567,7 +1638,7 @@ fn prepare(
         join::ProviderKind::PiOpenAi
     } else if matches!(
         a.provider.as_str(),
-        "codex-deepseek" | "deepseek-harness" | "claude-deepseek"
+        "codex-deepseek" | "deepseek-harness" | "matrix-pi-deepseek" | "claude-deepseek"
     ) {
         join::ProviderKind::DeepSeek
     } else if matches!(a.provider.as_str(), "grok") {

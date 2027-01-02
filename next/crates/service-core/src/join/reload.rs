@@ -47,7 +47,10 @@ impl Joined {
         }
         let gate = (self.gate)(s);
         if self.offers.session_reload
-            && !matches!(gate, StartGate::AccountHold | StartGate::LoginPending)
+            && !matches!(
+                gate,
+                StartGate::AccountHold | StartGate::LoginPending | StartGate::LoginLost
+            )
             && !self.blocked(s)?
             && self.db.read_with(|tx| manage::leaving(tx, s))?
         {
@@ -76,6 +79,8 @@ impl Joined {
                     session: s.into(),
                     operation: format!("reload/{op}"),
                 });
+                // The wish leaves the ledger with this start.
+                self.mark_update(s)?;
                 match self
                     .accept_all(caller, &request, None, None, None, order)
                     .await

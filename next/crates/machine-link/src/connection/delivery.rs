@@ -532,6 +532,7 @@ impl<L: Ledger> Link<L> {
             command,
             machine_wire::MachineCommand::CollectNativeUsage { .. }
                 | machine_wire::MachineCommand::CollectPortableUsage { .. }
+                | machine_wire::MachineCommand::ConsumePortableReset { .. }
         ) {
             return Err(Error::Protocol);
         }
@@ -612,6 +613,24 @@ impl<L: Ledger> Link<L> {
         )
     }
 
+    /// One reset that a person confirmed, on this line at once or never.
+    pub fn spend_reset(
+        &self,
+        conn: Connection,
+        request_id: String,
+        request: Box<machine_wire::PortableResetRequest>,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<bool, Error>) -> Option<Result<bool, Error>>,
+    ) -> Result<(), Error> {
+        self.usage(
+            conn,
+            machine_wire::MachineCommand::ConsumePortableReset {
+                request_id,
+                request,
+            },
+            gate,
+        )
+    }
+
     fn usage(
         &self,
         conn: Connection,
@@ -685,6 +704,13 @@ impl<L: Ledger> Link<L> {
                     && request.auth_generation > 0
                     && request.payload["token_refresh"] == false
             }
+            ConsumePortableReset { request, .. } => {
+                vault = Some((request.plugin_id.clone(), request.account_id.clone()));
+                request.plugin_id == "codex"
+                    && !request.account_id.is_default()
+                    && request.auth_generation > 0
+                    && !request.reset.expected_credit_id.is_empty()
+            }
             CollectNativeUsage { profile, .. } => {
                 profile.provider_id == "antigravity"
                     && profile.method == "google-subscription"
@@ -731,6 +757,7 @@ impl<L: Ledger> Link<L> {
                             | "matrix-pi-openai"
                             | "codex-deepseek"
                             | "deepseek-harness"
+                            | "matrix-pi-deepseek"
                             | "claude-deepseek"
                     ) && envelope.action != machine_wire::ProviderAuthAction::Apply)
                 {
@@ -741,6 +768,7 @@ impl<L: Ledger> Link<L> {
                     envelope.provider_id.as_str(),
                     "codex-deepseek"
                         | "deepseek-harness"
+                        | "matrix-pi-deepseek"
                         | "claude-deepseek"
                         | "grok"
                         | "matrix-pi-openai"
@@ -767,6 +795,7 @@ impl<L: Ledger> Link<L> {
                     super::vendor(provider)
                 }
                 CollectPortableUsage { request, .. } => super::vendor(&request.plugin_id),
+                ConsumePortableReset { request, .. } => super::vendor(&request.plugin_id),
                 CollectNativeUsage { profile, .. } => super::vendor(&profile.provider_id),
                 BeginLogin { provider, .. } if provider == "antigravity" => {
                     Some(crate::Vendor::Google)

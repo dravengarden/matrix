@@ -20,6 +20,7 @@ export type PermissionResponsePhase = "unsent" | "sent" | "stalled";
 
 interface Attempt {
   requestId: string;
+  seq: number | undefined;
   optionId: string;
   phase: PermissionResponsePhase;
 }
@@ -50,10 +51,14 @@ export function permissionResponseNotice(
 export function usePermissionResponse(
   sessionId: string,
   requestId: string,
+  /** The place of the request that is on the screen. */
+  seq?: number,
 ): PermissionResponse {
   const [attempt, setAttempt] = useState<Attempt | null>(null);
-  // Keyed by request: the next request starts unanswered without a reset.
-  const current = attempt?.requestId === requestId ? attempt : null;
+  // Keyed by request: the next request starts unanswered without a reset,
+  // also when a new worker gave it the same ID.
+  const same = (one: Attempt | null): one is Attempt => one?.requestId === requestId && one.seq === seq;
+  const current = same(attempt) ? attempt : null;
   const phase = current?.phase ?? null;
   const optionId = current?.optionId ?? null;
 
@@ -62,25 +67,27 @@ export function usePermissionResponse(
       type: "permission",
       session_id: sessionId,
       request_id: requestId,
+      ...(seq === undefined ? {} : { seq }),
       option_id: option,
-    }), [requestId, sessionId]);
+    }), [requestId, seq, sessionId]);
 
   const latest = useRef(attempt);
   latest.current = attempt;
   const respond = useCallback((option: string): void => {
-    const active = latest.current?.requestId === requestId
+    const active = latest.current?.requestId === requestId && latest.current.seq === seq
       ? latest.current
       : null;
     // One answer per request; only a stalled one may be given again.
     if (active && active.phase !== "stalled") return;
     const next: Attempt = {
       requestId,
+      seq,
       optionId: option,
       phase: deliver(option) ? "sent" : "unsent",
     };
     latest.current = next;
     setAttempt(next);
-  }, [deliver, requestId]);
+  }, [deliver, requestId, seq]);
 
   useEffect(() => {
     if (phase === null || phase === "stalled" || optionId === null) {
@@ -88,7 +95,7 @@ export function usePermissionResponse(
     }
     const settle = (next: PermissionResponsePhase): void =>
       setAttempt((previous) =>
-        previous?.requestId === requestId && previous.optionId === optionId
+        previous?.requestId === requestId && previous.seq === seq && previous.optionId === optionId
           ? { ...previous, phase: next }
           : previous
       );
@@ -103,7 +110,7 @@ export function usePermissionResponse(
       PERMISSION_CONFIRM_TIMEOUT_MS,
     );
     return () => globalThis.clearTimeout(timer);
-  }, [deliver, optionId, phase, requestId]);
+  }, [deliver, optionId, phase, requestId, seq]);
 
   return {
     optionId,

@@ -3,6 +3,7 @@
 mod account;
 mod activity;
 pub(crate) mod agent_defaults;
+pub mod agent_use;
 mod automations;
 mod call_presets;
 mod call_visibility;
@@ -49,6 +50,7 @@ pub(crate) mod manage;
 pub(crate) mod models;
 pub(crate) mod modes;
 pub(crate) mod quota;
+pub(crate) mod renewal;
 mod renewed;
 pub(crate) mod traces;
 mod usage;
@@ -99,6 +101,7 @@ mod reload;
 mod remains;
 mod reply;
 mod resume;
+mod states;
 mod steer_source;
 pub use dispatch::Reservation;
 pub(crate) use dispatch::chunk;
@@ -140,6 +143,8 @@ pub enum StartGate {
     AccountHold,
     /// A configured account still needs a matching Machine login receipt.
     LoginPending,
+    /// It was signed out. Only a person can sign in again.
+    LoginLost,
     Spacing,
     Brake,
     /// UTC deadline for a timed crash brake.
@@ -199,6 +204,9 @@ pub struct Joined {
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     recovered: Option<Arc<tokio::sync::Notify>>,
     pub(crate) floor: Arc<std::sync::OnceLock<machine_link::FloorCheck>>,
+    /// Whether the Machine has a line now.
+    pub(crate) line: Arc<std::sync::OnceLock<machine_link::LineCheck>>,
+    launches: Arc<std::sync::Mutex<calls_notice::Launches>>,
     paid_ready: Arc<std::sync::Mutex<Option<machine_link::CheckReady>>>,
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
     pub(crate) notices: order::Notices,
@@ -285,6 +293,8 @@ struct Intake {
     order: pausing::Order,
     fingerprint: Option<String>,
     retry_fence: Option<String>,
+    /// A waiting text that goes first only while this turn runs.
+    wrap: Option<DeliveryTarget>,
     creation_title: Option<Title>,
     sources: LinkedSources,
     profile: Option<AgentRef>,
@@ -353,6 +363,8 @@ impl Joined {
                     .unwrap_or(u64::MAX)
             }),
             floor: Default::default(),
+            line: Default::default(),
+            launches: Default::default(),
             paid_ready: Default::default(),
             absence: Default::default(),
             notices: order::Notices::new(),
@@ -493,6 +505,13 @@ impl Joined {
         self
     }
 
+    /// Whether the Machine has a line. The host names its own.
+    #[must_use]
+    pub fn with_line(self, line: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        let _ = self.line.set(Arc::new(line));
+        self
+    }
+
     pub fn with_notice_gate(mut self, gate: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
         self.notice_gate = Arc::new(gate);
         self
@@ -608,6 +627,11 @@ impl Joined {
         control: Option<control::Order>,
     ) -> Result<Response> {
         let (op, session) = request.key().context("expected command")?;
+        // Everything else tells a notice by this prefix.
+        ensure!(
+            notice.is_some() || !op.starts_with("notice:"),
+            "not accepted: reserved operation"
+        );
         let mut registration = self.find_registration(session)?;
         let drawing = call.as_ref().is_some_and(calls::Record::draws);
         let create = matches!(request, Request::Create(_));
@@ -626,6 +650,11 @@ impl Joined {
                 caller.signed_in() || !self.person_only(&c.provider, None),
                 "person required"
             );
+            match &control {
+                Some(order) => self.may_start(&Principal::Agent(order.caller.clone()))?,
+                None if !caller.signed_in() => self.may_start(&caller)?,
+                None => {}
+            }
             if !(self.gateway_account && c.provider == "claude-deepseek") {
                 Self::check_name(&c.provider)?;
             }
@@ -774,11 +803,13 @@ impl Joined {
                     ensure!(
                         caller.signed_in()
                             && c.front == Some(true)
-                            && c.draft.is_none()
                             && c.after_stop.is_none()
                             && self.wrap_target(session, reg)? == c.wrap,
-                        "not accepted: wrap up unavailable"
+                        wrap::CHANGED
                     );
+                    if c.draft.is_some() {
+                        self.wraps_waiting(session, None)?;
+                    }
                 }
                 if c.front == Some(true) {
                     ensure!(by == "person" || control.is_some(), "person required");
@@ -893,6 +924,10 @@ impl Joined {
                 json!({"tag":"reorder","by":by,"expected":c.expected,"prompts":c.prompts})
             }
             Request::SendNow(c) => {
+                if c.wrap.is_some() && !repeated {
+                    ensure!(self.wrap_target(session, reg)? == c.wrap, wrap::CHANGED);
+                    self.wraps_waiting(session, Some(&c.prompt))?;
+                }
                 let (body, cold) = self.send_now(reg, c)?;
                 restart = cold;
                 body
@@ -948,6 +983,11 @@ impl Joined {
                 None => delivery::fingerprint(request)?,
             }),
             retry_fence: crate::http::RETRY.try_with(Clone::clone).ok().flatten(),
+            wrap: match request {
+                Request::SendNow(c) => c.wrap.clone(),
+                Request::Prompt(c) if c.draft.is_some() => c.wrap.clone(),
+                _ => None,
+            },
             creation_title: match request {
                 Request::Create(c) => {
                     if let Some(title) = &c.title {
@@ -1030,7 +1070,9 @@ impl Joined {
                     let reason = match gate {
                         StartGate::Brake => "the crash brake needs a person to review it",
                         StartGate::CrashUntil(_) => "the crash brake is temporarily active",
-                        StartGate::LoginPending => "login confirmation is pending",
+                        StartGate::LoginPending | StartGate::LoginLost => {
+                            "login confirmation is pending"
+                        }
                         StartGate::AccountHold => "the account is on hold",
                         StartGate::Spacing => "the account must wait between starts",
                         _ => "the account is unavailable",
@@ -1085,11 +1127,14 @@ impl Joined {
             if let Some(attempt) = refused {
                 self.requested_after_failure(session, &attempt, op);
             }
-            if let Request::Prompt(q) = request
-                && let Some(target) = &q.wrap
-            {
+            let wrap = match request {
+                Request::Prompt(q) => q.wrap.as_ref().map(|target| (&q.operation, target)),
+                Request::SendNow(q) => q.wrap.as_ref().map(|target| (&q.prompt, target)),
+                _ => None,
+            };
+            if let Some((prompt, target)) = wrap {
                 // Optional and payload-free. The front prompt already has its own receipt.
-                let _ = self.wrap_up(q, target, &reg);
+                let _ = self.wrap_up(session, prompt, target, &reg);
             }
         } else {
             self.check_draft_receipt(request)?;
@@ -1267,9 +1312,13 @@ impl Backend for Joined {
             {
                 bail!(shelved::FULL);
             }
-            let service = self
-                .select_account(&request)
-                .context("not accepted: account unavailable or ambiguous")?;
+            let service = match self.select_account(&request) {
+                // Without its record it has no account, but it can be shown.
+                Err(_) if matches!(&request, Request::History(q) if self.unreadable(&q.session)) => {
+                    self.clone()
+                }
+                other => other.context("not accepted: account unavailable or ambiguous")?,
+            };
             let result = service.execute_here(owner.clone(), &request).await;
             // An internal writer or a simultaneous close can win during admission.
             if result.is_err()

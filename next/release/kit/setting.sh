@@ -36,7 +36,8 @@ window
 begin setting "$NAME"
 put "$E/service.set-$NAME.json" $E/service.json
 systemctl restart matrix-next.service
-if steady; then finish; machine_back; echo "SET $NAME"; exit 0; fi
+# Nobody can sign in to an account that left. Somebody could until this restart.
+if steady && signed_out "$E/service.before-$NAME.json" $E/service.json; then finish; machine_back; echo "SET $NAME"; exit 0; fi
 echo "not accepted; the present configuration goes back into place"
 echo "WARNING: automatic return uses the saved settings without a fresh worker check" >&2
 put "$E/service.before-$NAME.json" $E/service.json; mv "$E/service.before-$NAME.json" "$E/service.refused-$NAME.$(date +%s).json"

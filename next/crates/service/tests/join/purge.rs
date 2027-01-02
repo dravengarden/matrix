@@ -1184,3 +1184,6 @@ async fn steer_survives_another_sessions_late_checkout() -> Result<()> {
     assert_eq!(sent["turn_id"], *id);
     host.stop().await
 }
+
+#[path = "way_back.rs"]
+mod way_back;

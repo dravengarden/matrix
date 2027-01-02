@@ -26,6 +26,8 @@ pub const CLEANUP_PREFIX: &str = "reclaim-";
 pub const FLOOR_PREFIX: &str = "matrix.egress_facts.v1:";
 pub use connection::vendor;
 pub use machine_floor::Vendor;
+/// Whether the Machine has a line now.
+pub type LineCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 pub type FloorCheck = Arc<dyn Fn(Vendor) -> Result<(), String> + Send + Sync>;
 pub use connection::execution::{Execution, Line};
 pub use connection::{Challenge, Connection, Link, Trust};
@@ -257,6 +259,9 @@ pub trait Ledger: Send {
         report: Option<PendingReport>,
     ) -> Result<(), Error>;
     fn view(&self, session: &str) -> Result<Option<View>, Error>;
+    /// Nothing more is taken from the worker of this session, since its own
+    /// record cannot be read. A person must be able to see that.
+    fn unreadable(&self, _session: &str) {}
     fn receipt(&self, id: &str) -> Result<Option<Receipt>, Error>;
     /// The unique latest claimed start in this binding, including a ready worker.
     fn start_for(&self, binding: &Session) -> Result<Option<Receipt>, Error>;
