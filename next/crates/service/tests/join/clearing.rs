@@ -126,14 +126,14 @@ async fn clearing_a_resting_session() -> Result<()> {
     finish(&mut l).await?;
     workers::next(&mut l.ws, "hibernate_session").await?;
     let mut rested = slept(&l.start, 4);
-    rested["agent_session_id"] = json!("thread-1");
+    rested["agent_session_id"] = json!("thread");
     send(&mut l.ws, json!({"type":"snapshot","worker":rested})).await?;
     soon(&l.host, &clear("wipe")).await?;
     forgotten(&l).await?;
     // The session no longer knows it, and the provider still has it.
     let left = purge::remains(l.root())?;
     assert_eq!(left.len(), 1, "{left:?}");
-    assert_eq!(left[0]["conversation"], "thread-1");
+    assert_eq!(left[0]["conversation"], "thread");
     quiet(&mut l.ws).await?;
     soon(&l.host, &more("second")).await?;
     let start = workers::next(&mut l.ws, "ensure_session").await?;
