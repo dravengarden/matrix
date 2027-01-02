@@ -116,12 +116,16 @@ pub(super) fn routes(
             } else {
                 cfg.accounts.get(scope)
             };
+            let subscription = configured.is_some_and(|a| a.fresh());
             let place = Place {
                 scope: scope.into(),
-                subscription: configured.is_some_and(|a| a.fresh()),
+                subscription,
                 machine: machine.to_owned(),
                 account: account.clone(),
-                guarded: !cfg.floors.get(machine).is_some_and(|f| f.anthropic),
+                // The browser of a subscription opens its own vendor's sites,
+                // after the network check of the account's Machine.
+                guarded: !subscription
+                    && !cfg.floors.get(machine).is_some_and(|f| f.anthropic),
             };
             (scope.to_owned(), place)
         })
@@ -205,10 +209,11 @@ impl Door {
 
     fn variant(&self, place: &Place) -> Result<Option<PolicyVariant>, Refused> {
         if place.subscription {
-            self.machines
-                .browser_login(&place.machine, &place.account)
+            let (route, _) = self
+                .machines
+                .subscription(&place.account)
                 .ok_or("account_unavailable")?;
-            self.machines.link(&place.machine).floor_reader()(machine_link::Vendor::Anthropic)
+            self.machines.link(&route.machine).floor_reader()(machine_link::Vendor::Anthropic)
                 .map_err(|_| "browser_host_requirements")?;
         }
         let capability = self.machines.browser_ready(&place.machine)?;
@@ -592,8 +597,9 @@ impl Door {
                 let _reset = if place.subscription {
                     Some(
                         self.machines
-                            .browser_login(&place.machine, &place.account)
+                            .subscription(&place.account)
                             .ok_or("account_unavailable")?
+                            .1
                             .resetting()
                             .map_err(|_| "browser_busy")?,
                     )
@@ -618,8 +624,9 @@ impl Door {
                         return Err("browser_command_failed");
                     }
                     self.machines
-                        .browser_login(&place.machine, &place.account)
+                        .subscription(&place.account)
                         .ok_or("account_unavailable")?
+                        .1
                         .reset_confirmed()
                         .map_err(|_| "browser_busy")?;
                 }

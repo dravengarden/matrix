@@ -848,6 +848,9 @@ fn head_config() -> Result<()> {
         serde_json::from_str(include_str!("../../../../host/accounts/claude-own.json"))?;
     cfg["account"]["policy"]["places"] = json!([place]);
     assert_eq!(accepted(&cfg)?, cfg!(feature = "claude-open"));
+    // A head has no screen: the browser of the sign-in may be elsewhere.
+    cfg["machine_browsers"] = json!({cfg["scope"].as_str().unwrap():"one"});
+    assert_eq!(accepted(&cfg)?, cfg!(feature = "claude-open"));
     cfg["account"]["fresh_subscription"] = json!(false);
     assert!(!accepted(&cfg)?, "another service may still own it");
     Ok(())
