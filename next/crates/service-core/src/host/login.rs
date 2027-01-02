@@ -67,7 +67,7 @@ pub(in crate::host) struct Login {
 }
 fn nonce() -> Result<String> {
     let mut id = [0; 16];
-    getrandom::fill(&mut id).map_err(|_| anyhow::anyhow!("randomness unavailable"))?;
+    ids::fill(&mut id).map_err(|_| anyhow::anyhow!("randomness unavailable"))?;
     Ok(format!("control-{:032x}", u128::from_be_bytes(id)))
 }
 type SendFrame<'a> = dyn Fn(Out) -> bool + 'a;

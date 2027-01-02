@@ -53,7 +53,7 @@ static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(Default::default);
 static BOOT: LazyLock<String> = LazyLock::new(|| nonce().expect("check runner entropy"));
 fn nonce() -> Result<String> {
     let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("entropy unavailable"))?;
+    ids::fill(&mut bytes).map_err(|_| anyhow::anyhow!("entropy unavailable"))?;
     Ok(format!("{:032x}", u128::from_ne_bytes(bytes)))
 }
 fn now() -> u64 {

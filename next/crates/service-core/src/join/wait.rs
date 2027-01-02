@@ -82,6 +82,8 @@ fn gap_text(proof: &str) -> &'static str {
 pub(super) struct Runtime {
     // Last nonzero report on this line, scoped to a single worker.
     pub(super) background: BTreeMap<String, (String, u32)>,
+    /// Where a worker asked questions it still lists, one for each session.
+    pub(super) questions: BTreeMap<String, super::answers::Asked>,
     /// What a planner called the work of its child. It never changes.
     pub(super) tasks: BTreeMap<String, Option<String>>,
     /// Release switches begun by this process. Only for display.
@@ -98,6 +100,9 @@ pub(super) struct Runtime {
     // Only diagnostic suppression, never proof that a command took effect.
     pub(super) prompts: BTreeMap<String, Flight>,
     pub(super) ending: BTreeMap<String, Flight>,
+    /// Workers going to sleep as a page last read them, and when that takes too
+    /// long. Nothing else tells the page that time passed.
+    pub(super) asleep: BTreeMap<String, Option<DeliveryInstant>>,
     /// Who holds the places while the caller of an ended call sleeps.
     pub(super) notice: Vec<String>,
     /// Why the notice for a sleeping caller waits.
@@ -203,11 +208,13 @@ impl Joined {
             (s,v.binding.epoch,v.end_epoch(),id,effect),|r|r.get(0))?)
     }
     pub fn disconnected(&self) {
-        let person = {
+        let (person, asleep) = {
             let mut rt = self.runtime.lock().unwrap();
             let old = std::mem::take(&mut *rt);
             rt.prompts = old.prompts;
             rt.ending = old.ending;
+            // What was read of a worker stays true on its next line.
+            rt.questions = old.questions;
             let grace = DeliveryInstant::now() + DELIVERY_GRACE;
             let rt = &mut *rt;
             for f in rt.prompts.values_mut().chain(rt.ending.values_mut()) {
@@ -215,9 +222,9 @@ impl Joined {
                     f.until = grace.min(f.sent + DELIVERY_STALL);
                 }
             }
-            old.person
+            (old.person, old.asleep)
         };
-        for session in person.keys() {
+        for session in person.keys().chain(asleep.keys()) {
             self.changed(session);
         }
         if self.notices.receiver_count() == 0 {

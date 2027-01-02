@@ -65,7 +65,7 @@ impl Store {
         let text = json!({"content":[],"structuredContent":value,"isError":false}).to_string();
         let size = text.len();
         let mut random = [0; 16];
-        getrandom::fill(&mut random).ok()?;
+        ids::fill(&mut random).ok()?;
         // Version 4, variant 1: the shim accepts only a UUID.
         random[6] = random[6] & 0x0f | 0x40;
         random[8] = random[8] & 0x3f | 0x80;

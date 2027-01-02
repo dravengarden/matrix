@@ -17,7 +17,7 @@ base64 = "0.22"
 cardea-core = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "a7547dc9deac562f86356a5810b070441c148367", version = "=0.1.0" }
 cardea-oidc-client = { git = "ssh://git@github.com/dravengarden/cardea.git", rev = "a7547dc9deac562f86356a5810b070441c148367", version = "=0.1.0" }
 cookie = "0.18"
-getrandom = { version = "0.3", features = ["std"] }
+ids = { path = "../ids" }
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 sha2 = "0.10"

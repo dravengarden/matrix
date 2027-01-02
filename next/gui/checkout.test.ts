@@ -1,6 +1,7 @@
 import { fieldAt, readObject, objects } from "./fixture/inspect.ts";
 import { isTruthy } from "./truth.ts";
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { Checkout, checkoutRead } from "./checkout.ts";
 import { inspect } from "./paths.ts";
 import { Service } from "./service.ts";
@@ -128,13 +129,13 @@ test("two questions at a time, and a page that left asks no more", async () => {
   const read = reader(() => new Promise((resolve) => open.push(resolve)));
   const left = new AbortController();
   const all = [read("tree"), read("tree"), read("tree", {}, left.signal)];
-  await Bun.sleep(1);
+  await sleep(1);
   expect(open).toHaveLength(2);
   left.abort();
   open[0]?.(Response.json({ entries: [], truncated: false }));
   expect((await all[0])?.status).toBe(200);
   await expect(all[2]).rejects.toThrow();
-  await Bun.sleep(1);
+  await sleep(1);
   expect(open).toHaveLength(2);
   open[1]?.(Response.json({ entries: [], truncated: false }));
   await all[1];

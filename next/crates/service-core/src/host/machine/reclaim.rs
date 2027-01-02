@@ -36,7 +36,7 @@ pub(super) struct Reclaims {
 
 fn random() -> Option<String> {
     let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).ok()?;
+    ids::fill(&mut bytes).ok()?;
     Some(format!(
         "{}{:032x}",
         machine_link::CLEANUP_PREFIX,

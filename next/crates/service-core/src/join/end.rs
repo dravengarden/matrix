@@ -329,6 +329,13 @@ impl Joined {
                 ensure!(now == more, "worker changed");
                 let v = &now;
                 check(tx)?;
+                if id.starts_with("end:idle:") {
+                    tx.execute(
+                        "INSERT INTO service_idle_ends VALUES(?,?,?) ON CONFLICT(session)
+                         DO UPDATE SET effect=excluded.effect,at_ms=excluded.at_ms",
+                        (s, &id, (self.now)()),
+                    )?;
+                }
                 // Repoint only after the prior control has a durable attempt.
                 // Its receipt remains available under the original operation.
                 ensure!(tx.execute(

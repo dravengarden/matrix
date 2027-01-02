@@ -60,7 +60,7 @@ pub(crate) struct Journey {
 
 fn random() -> Option<String> {
     let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).ok()?;
+    ids::fill(&mut bytes).ok()?;
     Some(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 

@@ -195,9 +195,9 @@ pub trait Ledger: Send {
         Ok(())
     }
     /// Positive evidence for every stale request in a caught-up worker snapshot.
-    /// It reads the turns of this worker that ended, the newest first, until it
-    /// has found every request. While a prompt waits for its first byte, the
-    /// answer of its preparation stands, so no frame makes the link ask again.
+    /// It reads each event of this worker once, in short reads. While a
+    /// prompt waits for its first byte, the answer of its preparation stands,
+    /// so no frame makes the link ask again.
     fn questions_ended(&self, view: &View, requests: &[String]) -> Result<bool, Error>;
     /// A display count only. Never used for admission or retirement.
     fn background(&self, _binding: &Session, _worker: &str, _count: Option<u32>) {}

@@ -20,7 +20,7 @@ dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
  "clock",
- "getrandom 0.3.4",
+ "ids",
  "machine-wire",
  "provider-plugins",
  "rustix",
@@ -843,7 +843,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "clock",
- "getrandom 0.4.4",
+ "ids",
  "ignore",
  "nucleo-matcher",
  "program-runner",
@@ -1315,6 +1315,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ids"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "ids",
+]
+
+[[package]]
 name = "ignore"
 version = "0.4.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1493,7 +1501,7 @@ dependencies = [
  "base64 0.22.1",
  "clock",
  "ed25519-dalek",
- "getrandom 0.3.4",
+ "ids",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1510,7 +1518,7 @@ dependencies = [
  "actor-contract",
  "aside",
  "clock",
- "getrandom 0.4.4",
+ "ids",
  "machine-floor",
  "machine-wire",
  "serde",
@@ -1838,7 +1846,7 @@ version = "0.1.0"
 dependencies = [
  "clock",
  "futures-util",
- "getrandom 0.4.4",
+ "ids",
  "libc",
  "rustix",
  "serde_json",
@@ -1853,7 +1861,7 @@ dependencies = [
  "actor-contract",
  "base64 0.22.1",
  "chacha20poly1305",
- "getrandom 0.3.4",
+ "ids",
  "machine-wire",
  "rand_core 0.6.4",
  "serde",
@@ -2379,6 +2387,7 @@ dependencies = [
  "clap",
  "clock",
  "futures-util",
+ "ids",
  "ledger",
  "machine-fake",
  "machine-link",
@@ -2417,9 +2426,9 @@ dependencies = [
  "clock",
  "flate2",
  "futures-util",
- "getrandom 0.4.4",
  "hyper",
  "hyper-util",
+ "ids",
  "ledger",
  "machine-fake",
  "machine-floor",
@@ -2458,8 +2467,8 @@ dependencies = [
  "base64 0.22.1",
  "clock",
  "futures-util",
- "getrandom 0.4.4",
  "hmac 0.12.1",
+ "ids",
  "ledger",
  "machine-link",
  "machine-wire",
@@ -2613,7 +2622,7 @@ dependencies = [
  "cardea-oidc-client",
  "clock",
  "cookie",
- "getrandom 0.3.4",
+ "ids",
  "percent-encoding",
  "reqwest",
  "serde",

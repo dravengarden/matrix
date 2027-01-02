@@ -113,7 +113,7 @@ function useResilienceSnapshot(
     return {
       recovery: {
         ...recovery,
-        manage: () => current()?.manage(),
+        ...(recovery.manage ? { manage: () => current()?.manage?.() } : {}),
         ...(recovery.refresh ? { refresh: () => current()?.refresh?.() } : {}),
         ...(recovery.acknowledge ? { acknowledge: () => current()?.acknowledge?.() } : {}),
       },
@@ -124,6 +124,7 @@ function useResilienceSnapshot(
     recovery?.account,
     recovery?.detail,
     recovery?.mark,
+    Boolean(recovery?.manage),
     Boolean(recovery?.refresh),
     Boolean(recovery?.acknowledge),
   ]);
