@@ -81,10 +81,7 @@ impl Floor {
             std::os::unix::fs::MetadataExt::uid(&fs::metadata(&path)?) == 0,
             "in the mount of tools/warm.py root owns nothing: add this test to .config/nextest.toml"
         );
-        Ok((
-            path,
-            format!("{:x}", Sha256::digest(&text)),
-        ))
+        Ok((path, format!("{:x}", Sha256::digest(&text))))
     }
     pub fn answer(&self, ping: &[u8]) -> Result<Option<String>> {
         let prefix = machine_link::FLOOR_PREFIX;
