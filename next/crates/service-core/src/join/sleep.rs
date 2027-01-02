@@ -64,6 +64,7 @@ impl Joined {
                 .retry_idle
                 .retain(|_, until| *until > Instant::now());
             runtime.waiting.retain(|s, _| pending.contains(s));
+            runtime.turns.retain(|s, _| pending.contains(s));
             runtime
                 .waiting
                 .values()

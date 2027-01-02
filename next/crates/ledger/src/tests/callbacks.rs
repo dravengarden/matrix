@@ -58,10 +58,14 @@ fn target_and_claim_have_one_commit() {
         })
         .unwrap();
     assert_eq!(a.number, 1);
-    assert!(
+    let again = || {
         db.claim_with("s", "a", None, &r, |_, _| panic!("duplicate"))
-            .is_err()
-    );
+            .unwrap_err()
+    };
+    assert!(again().is::<crate::Claimed>());
+    // Also when the first one is over and its effect has left the queue.
+    db.settle("s", &a, &written()).unwrap();
+    assert!(again().is::<crate::Claimed>());
     drop(db);
     let db = Journal::open(&path, &witness(&path)).unwrap();
     assert_eq!(rows(&db), 1);
