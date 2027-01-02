@@ -95,10 +95,8 @@ fn erased_text_is_in_neither_file_when_the_erasure_returns() {
     notes(&db);
     add(&db, SECRET);
     assert!(holds(&path));
-    db.erase_with(&[], |tx, _| {
-        Ok(tx.execute("DELETE FROM notes WHERE id=2", [])?)
-    })
-    .unwrap();
+    db.erase_with(|tx, _| Ok(tx.execute("DELETE FROM notes WHERE id=2", [])?))
+        .unwrap();
     assert!(!holds(&path));
     // A single text that a person takes back goes right after the answer.
     add(&db, SECRET);
@@ -119,9 +117,7 @@ fn an_older_read_keeps_erased_text_only_until_it_ends() {
         let other = db.clone();
         tasks::thread(move || {
             other
-                .erase_with(&[], |tx, _| {
-                    Ok(tx.execute("DELETE FROM notes WHERE id=2", [])?)
-                })
+                .erase_with(|tx, _| Ok(tx.execute("DELETE FROM notes WHERE id=2", [])?))
                 .unwrap();
         })
         .join()

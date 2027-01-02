@@ -25,3 +25,12 @@ release. A piece that adds a table or column fails the quick tests until
 `new.txt` beside them names it with its way back. The guard sees tables and
 columns only. A new kind of record in a known table still needs the check with
 the release before.
+
+## While a permanent deletion is not finished
+
+The service deletes a long session in many short turns, and only the release
+that runs knows what is left. An ordinary switch is not quiet until the last
+turn. Every way to an older release first waits up to three minutes for it, and
+is refused after that. Nothing was changed then, so repeat it a few minutes
+later. On a stopped ledger an older release is refused at once, and the newer
+one is started again and goes on.

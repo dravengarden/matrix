@@ -1,4 +1,8 @@
 """Exercise the kit with a private ledger and no host units."""
+import contextlib
+from contextlib import closing
+import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -33,6 +37,30 @@ class Return(unittest.TestCase):
             self.addCleanup(copy.close)
             self.assertEqual(copy.execute("SELECT * FROM t").fetchall(), [(1,)])
             self.assertEqual((root/"generation").read_bytes(), b"o"*32)
+
+    def test_no_older_release_starts_over_a_deletion_that_is_not_finished(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp)/"ledger.sqlite"
+            self.assertEqual(reader.unfinished(file), 0)
+            with closing(sqlite3.connect(file)) as db:
+                db.executescript("CREATE TABLE service_deletions(session,cleaned); INSERT INTO service_deletions VALUES('a',-1),('b',0),('c',1)")
+            self.assertEqual(reader.unfinished(file), 1)
+
+        def ask(left, online=True, serving=True):
+            """What it says with these looks, and how long it waited."""
+            now = [0]
+            with patch.object(reader, "look", side_effect=left) as look, patch.object(reader, "serving", return_value=serving), \
+                 patch.object(reader.time, "monotonic", lambda: now[0]), \
+                 patch.object(reader.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds)), \
+                 contextlib.redirect_stdout(io.StringIO()) as said:
+                return reader.check("old", "old.json", online), look.call_count, now[0], said.getvalue()
+        self.assertEqual(ask([0])[:3], (0, 1, 0))
+        self.assertEqual(ask([2, 1, 0])[:3], (0, 3, 20))
+        self.assertEqual(ask([1, None])[:3], (1, 2, 10))
+        for more, waited in ((dict(), reader.DELETION_WAIT), (dict(online=False), 0), (dict(serving=False), 0)):
+            code, _, seconds, said = ask(itertools.repeat(1), **more)
+            self.assertEqual((code, seconds), (1, waited), more)
+            self.assertIn("NO: 1 permanent deletion(s) not finished", said)
 
     def run_kit(self, path, mode):
         with tempfile.TemporaryDirectory() as tmp:

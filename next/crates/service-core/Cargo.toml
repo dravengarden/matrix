@@ -70,6 +70,7 @@ server = [
 ]
 
 [dev-dependencies]
+ledger = { path = "../ledger", features = ["steps"] }
 tokio = { version = "1", features = ["test-util"] }
 futures-util = {version="0.3",features=["sink"]}
 tower = { version = "0.5", features = ["util"] }

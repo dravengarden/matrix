@@ -7,6 +7,7 @@ held crates/service-core/src/execution/network/reconnect.rs acknowledge  one wor
 held crates/service-core/src/execution/network/recover.rs recover_workspace  one workspace's state and its row change together; one short commit, only calls of workspaces wait
 held crates/service-core/src/host/login/shared.rs take  the shared sign-in and its row change together; one short commit
 held crates/service-core/src/host/trust.rs add  one enrolment at a time writes the file of trusted keys; readers take no lock
+held crates/service-core/src/join/purge/rest.rs settle_rest  one at a time takes the rest of a deletion, in turns of at most 256 rows; only another deletion waits
 held crates/service-mcp/src/host/mcp/calls/images.rs start  a lock of tokio for one image call at a time; only a second image call waits
 lock crates/ledger/src/snapshots.rs next_number  a number in memory, never held across work
 lock crates/service-core/src/join/anyway.rs end_issue  a value in memory, held for a few statements without I/O
