@@ -65,7 +65,7 @@ async fn reply(op: &str, calls: usize, deadline: Duration) -> Value {
     reply
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn blitz_broker_errors_explain_the_limit_and_recovery() {
     for (op, count, deadline, code, hints) in [
         (

@@ -204,7 +204,7 @@ fn status(code: u16) -> Response {
     StatusCode::from_u16(code).unwrap().into_response()
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_document_is_opened_followed_steered_and_left() -> Result<()> {
     const STREAM: &str = concat!(
         "event: snapshot\ndata: {\"revision\":1,\"units\":[{\"index\":0,\"generation\":0,\"status\":\"verified\",\"translation\":\"计划\",\"extra\":1}]}\n\n",
@@ -265,7 +265,7 @@ async fn a_document_is_opened_followed_steered_and_left() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn persons_are_apart_and_nothing_leaves_for_one_who_has_it_off() -> Result<()> {
     let lab = lab(|_| opened(json!({}))).await?;
     lab.turn("a", true)?;
@@ -303,7 +303,7 @@ async fn persons_are_apart_and_nothing_leaves_for_one_who_has_it_off() -> Result
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_saved_choice_never_sends_a_document_to_a_different_destination() -> Result<()> {
     let original = lab(|_| opened(json!({}))).await?;
     let mut other = lab(|_| opened(json!({}))).await?;
@@ -330,7 +330,7 @@ async fn a_saved_choice_never_sends_a_document_to_a_different_destination() -> R
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn every_refusal_there_is_one_the_page_understands() -> Result<()> {
     let seed = populated()?.close();
     for (there, here) in [
@@ -368,7 +368,7 @@ async fn every_refusal_there_is_one_the_page_understands() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_redirect_is_not_followed() -> Result<()> {
     let lab = lab(|_| {
         let other = [("location", "http://elsewhere.invalid/v1/translations")];
@@ -382,7 +382,7 @@ async fn a_redirect_is_not_followed() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn broken_and_huge_answers_go_no_further() -> Result<()> {
     let seed = populated()?.close();
     let unit = |from: usize, to: usize| json!([{"index":0,"kind":"prose","from":from,"to":to,"linePrefix":"","key":"a"}]);
@@ -422,7 +422,7 @@ async fn broken_and_huge_answers_go_no_further() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_stream_that_is_cut_or_silent_only_ends() -> Result<()> {
     let cut = lab(|_| {
         stream(Body::from_stream(futures_util::stream::unfold(
@@ -446,7 +446,6 @@ async fn a_stream_that_is_cut_or_silent_only_ends() -> Result<()> {
     silent.turn("a", true)?;
     let answer = silent.listen("a").await;
     assert_eq!(silent.reading.client.streams_left(), 7);
-    tokio::time::pause();
     let begun = clock::Instant::now();
     assert_eq!(text(answer).await, READY);
     assert!(begun.elapsed() >= Duration::from_secs(34) && begun.elapsed().as_secs() < 60);
@@ -465,13 +464,12 @@ fn beating() -> Response {
     stream(Body::from_stream(beats))
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_stream_ends_when_translation_is_turned_off_and_by_its_age() -> Result<()> {
     let lab = lab(|_| beating()).await?;
     lab.turn("a", true)?;
     lab.turn("b", true)?;
     let (a, b) = (lab.listen("a").await, lab.listen("b").await);
-    tokio::time::pause();
     let begun = clock::Instant::now();
     lab.turn("a", false)?;
     text(a).await;
@@ -482,7 +480,7 @@ async fn a_stream_ends_when_translation_is_turned_off_and_by_its_age() -> Result
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_page_that_goes_or_takes_nothing_gives_its_place_back() -> Result<()> {
     let lab = lab(|_| {
         let many = futures_util::stream::repeat_with(|| Ok::<_, std::io::Error>(READY));
@@ -492,7 +490,6 @@ async fn a_page_that_goes_or_takes_nothing_gives_its_place_back() -> Result<()> 
     lab.turn("a", true)?;
     drop(lab.listen("a").await);
     let answer = lab.listen("a").await;
-    tokio::time::pause();
     // Nobody reads this answer.
     clock::sleep(Duration::from_secs(50)).await;
     assert_eq!(lab.reading.client.streams_left(), 8);
@@ -500,7 +497,7 @@ async fn a_page_that_goes_or_takes_nothing_gives_its_place_back() -> Result<()> 
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn one_that_never_answers_costs_a_moment_and_no_queue() -> Result<()> {
     let root = tempfile::tempdir()?;
     let _listener = listener(root.path())?;
@@ -521,7 +518,6 @@ async fn one_that_never_answers_costs_a_moment_and_no_queue() -> Result<()> {
             // Nor does the ledger wait for the translator.
             reading.db.write_with(|_| Ok(()))?;
             assert!(begun.elapsed() < Duration::from_millis(500));
-            tokio::time::pause();
             Ok::<_, anyhow::Error>(refused)
         }
     );
@@ -532,7 +528,6 @@ async fn one_that_never_answers_costs_a_moment_and_no_queue() -> Result<()> {
     );
 
     // A restart of the service does not wait for it either.
-    tokio::time::resume();
     let begun = clock::Instant::now();
     let (answer, ()) = tokio::join!(ask(&reading, "a", "POST", "", sent(TEXT)), async {
         clock::sleep(Duration::from_millis(50)).await;
@@ -543,7 +538,7 @@ async fn one_that_never_answers_costs_a_moment_and_no_queue() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn an_answer_cut_in_the_middle_is_none() -> Result<()> {
     let root = tempfile::tempdir()?;
     let listener = listener(root.path())?;
@@ -576,7 +571,7 @@ async fn ensure_read(socket: &mut tokio::net::UnixStream) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn lasting_failures_start_a_pause_that_ends() -> Result<()> {
     let broken = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let now = broken.clone();
@@ -589,7 +584,6 @@ async fn lasting_failures_start_a_pause_that_ends() -> Result<()> {
     })
     .await?;
     lab.turn("a", true)?;
-    tokio::time::pause();
     // The page asks again after growing pauses.
     let mut asked = 0;
     let begun = clock::Instant::now();
@@ -614,11 +608,10 @@ async fn lasting_failures_start_a_pause_that_ends() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_short_restart_there_starts_no_pause() -> Result<()> {
     let lab = lab(|_| status(503)).await?;
     lab.turn("a", true)?;
-    tokio::time::pause();
     for _ in 0..12 {
         assert_eq!(lab.open("a").await.status(), 503);
         clock::sleep(Duration::from_secs(1)).await;
@@ -626,7 +619,7 @@ async fn a_short_restart_there_starts_no_pause() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn wrong_requests_stay_here() -> Result<()> {
     let lab = lab(|_| status(204)).await?;
     lab.turn("a", true)?;
@@ -685,7 +678,7 @@ fn only_a_socket_and_a_plain_host_are_usable() {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn the_spending_is_shown_as_the_translator_says_it() -> Result<()> {
     let said = json!({"destination":DESTINATION,"model_name":"model-1","stopped":"budget",
         "day_micros":20_000,"day_limit_micros":500_000,"month_micros":70_000,
@@ -767,7 +760,7 @@ fn open_erases(reading: &Reading) -> Result<u64> {
     (reading.db).read_with(|tx| Ok(tx.query_row(sql, [], |r| r.get(0))?))
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn one_library_is_one_document_and_nothing_else_is_sent() -> Result<()> {
     let lab = lab(|_| opened(json!({}))).await?;
     lab.turn("a", true)?;
@@ -812,7 +805,7 @@ async fn one_library_is_one_document_and_nothing_else_is_sent() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn an_erase_is_repeated_until_it_is_done_also_after_a_restart() -> Result<()> {
     let answer = Arc::new(std::sync::atomic::AtomicU16::new(404));
     let now = answer.clone();
@@ -844,7 +837,6 @@ async fn an_erase_is_repeated_until_it_is_done_also_after_a_restart() -> Result<
     };
     // Turned off again: what was sent must go all the same.
     lab.turn("a", false)?;
-    tokio::time::pause();
     let (stop, stopped) = watch::channel(false);
     let first = tasks::spawn(lab.reading.clone().erase_all(stopped));
     clock::sleep(Duration::from_secs(120)).await;
@@ -905,7 +897,7 @@ async fn an_erase_is_repeated_until_it_is_done_also_after_a_restart() -> Result<
 
 /// The page deletes a pinned document. Only that one is erased there, for every
 /// person who read it. The session, its files and its other pins stay.
-#[tokio::test]
+#[tasks::test]
 async fn a_deleted_pin_is_erased_there_and_nothing_beside_it() -> Result<()> {
     let lab = lab(|seen| {
         if seen.line.starts_with("DELETE ") {
@@ -949,7 +941,6 @@ async fn a_deleted_pin_is_erased_there_and_nothing_beside_it() -> Result<()> {
         let mut seen = lab.seen.lock().unwrap();
         seen.drain(..).map(|s| (s.line, s.owner)).collect()
     };
-    tokio::time::pause();
     let (_stop, stopped) = watch::channel(false);
     tasks::spawn(lab.reading.clone().erase_all(stopped));
     clock::sleep(Duration::from_secs(5)).await;
@@ -998,7 +989,7 @@ fn a_fault_in_the_settings_is_named_without_its_content() {
 
 /// As the translator answers: 204 also when nothing is there, the streams of the
 /// library break off, and its IDs are unknown from then on.
-#[tokio::test]
+#[tasks::test]
 async fn an_erase_ends_the_open_reader_and_nothing_comes_back() -> Result<()> {
     let (gone, erased) = watch::channel(false);
     let gone = Arc::new(gone);
@@ -1045,11 +1036,10 @@ async fn an_erase_ends_the_open_reader_and_nothing_comes_back() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_busy_translator_pauses_nobody() -> Result<()> {
     let lab = lab(|_| status(429)).await?;
     lab.turn("a", true)?;
-    tokio::time::pause();
     // The page asks again for as long as it is open.
     for _ in 0..30 {
         assert_eq!(lab.open("a").await.status(), 429);
@@ -1059,7 +1049,7 @@ async fn a_busy_translator_pauses_nobody() -> Result<()> {
 }
 
 /// Nothing bounds the notes, and a deletion holds the ledger while it looks.
-#[tokio::test]
+#[tasks::test]
 async fn a_deletion_finds_its_notes_by_an_index_also_in_an_older_ledger() -> Result<()> {
     let lab = lab(|_| status(204)).await?;
     let db = &lab.reading.db;
@@ -1142,7 +1132,7 @@ async fn a_change_that_waits_for_the_ledger_holds_nobody_else_up() -> Result<()>
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn an_older_answer_of_the_ledger_never_hides_a_newer_change() -> Result<()> {
     let lab = lab(|_| status(204)).await?;
     let r = &lab.reading;

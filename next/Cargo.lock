@@ -448,6 +448,7 @@ name = "clock"
 version = "0.1.0"
 dependencies = [
  "clock",
+ "rustix",
  "tokio",
 ]
 
@@ -1633,6 +1634,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "net"
+version = "0.1.0"
+dependencies = [
+ "clock",
+ "net",
+ "reqwest",
+ "tasks",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "nucleo-matcher"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2399,6 +2412,7 @@ dependencies = [
  "machine-link",
  "machine-wire",
  "matrix-config",
+ "net",
  "pack-host",
  "png",
  "reqwest",
@@ -2442,6 +2456,7 @@ dependencies = [
  "machine-link",
  "machine-wire",
  "matrix-config",
+ "net",
  "pack-host",
  "png",
  "provider-plugins",
@@ -2522,6 +2537,7 @@ dependencies = [
  "base64 0.22.1",
  "clock",
  "ledger",
+ "net",
  "p256",
  "reqwest",
  "rusqlite",

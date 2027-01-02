@@ -576,7 +576,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn only_people_read_settings() {
         for (caller, status) in [
             (

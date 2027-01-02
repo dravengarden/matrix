@@ -763,7 +763,7 @@ async fn resume_at_drain_boundary() -> Result<()> {
     drain_boundary(true).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn resume_at_drain_with_concurrent_input() -> Result<()> {
     drain_boundary(false).await
@@ -866,18 +866,18 @@ async fn race_resume(s: &Joined, resume: &Value) -> Result<()> {
     let delayed = s.clone().with_admission(move |_| {
         if let Some((entered, released)) = pause.lock().unwrap().take() {
             entered.send(()).unwrap();
-            released
-                .recv_timeout(std::time::Duration::from_secs(60))
-                .unwrap();
+            released.recv().unwrap();
         }
         service::join::StartGate::Open
     });
     let request = resume.clone();
-    let raced = tokio::task::spawn_blocking(move || {
-        tokio::runtime::Builder::new_current_thread()
+    let (tell, told) = tokio::sync::oneshot::channel();
+    let raced = tasks::thread(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
-            .build()?
-            .block_on(post(&delayed, request))
+            .build()
+            .unwrap();
+        let _ = tell.send(runtime.block_on(post(&delayed, request)));
     });
     waiting.await?;
     call(
@@ -886,7 +886,8 @@ async fn race_resume(s: &Joined, resume: &Value) -> Result<()> {
     )
     .await?;
     release.send(())?;
-    let (status, reply) = raced.await??;
+    let (status, reply) = told.await??;
+    raced.join().unwrap();
     assert_eq!(status, 409, "{reply:?}");
     assert_eq!(
         serde_json::to_value(reply)?["rule"],

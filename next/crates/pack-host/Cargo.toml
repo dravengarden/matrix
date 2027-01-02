@@ -18,4 +18,5 @@ tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 
 [dev-dependencies]
+tasks = { path = "../tasks", features = ["simulated"] }
 tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }

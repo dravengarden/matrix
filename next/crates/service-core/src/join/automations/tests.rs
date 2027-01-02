@@ -110,7 +110,7 @@ fn pause_limits_and_overlap_are_per_definition() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn removed_account_keeps_the_run_without_starting_or_repeating() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
@@ -243,7 +243,7 @@ fn deleting_a_run_does_not_refund_its_daily_or_due_slot() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn lost_intake_releases_next_slot_but_never_replays_original() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
@@ -319,7 +319,7 @@ fn prior_run_is_not_a_person_after_reopening() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn expired_queue_entry_is_skipped_before_intake() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
@@ -614,7 +614,7 @@ fn pause_invalidates_proposal_confirmation_and_approval_does_not_resume() -> Res
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_run_or_a_schedule_that_cannot_be_read_holds_up_no_other_one() -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;

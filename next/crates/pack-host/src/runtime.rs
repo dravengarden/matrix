@@ -347,7 +347,7 @@ impl Isolate {
 mod tests {
     use super::*;
     use crate::{Cause, Host};
-    #[tokio::test]
+    #[tasks::test]
     async fn isolate_explicitly_denies_all_outbound_networks() -> Result<()> {
         // The default also denies loopback, but allows public destinations.
         let h = host().await?;
@@ -487,7 +487,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_pack_that_dies_while_booting_is_seen_at_once() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut runtime = Runtime::pinned().await?;
@@ -501,7 +501,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn full_queue_and_failed_replay_leave_live_input_unseen() -> Result<()> {
         let mut h = host().await?;
         let all = h

@@ -144,13 +144,12 @@ impl Client {
                 Err(reason) => eprintln!("memory: {provider} is off: {reason}"),
             }
         }
-        let http = reqwest::Client::builder()
+        let http = net::client(Some(CONNECT))
             .no_proxy()
             .http1_only()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .referer(false)
-            .connect_timeout(CONNECT)
             .build()
             .inspect_err(|_| eprintln!("memory: no HTTP client"))
             .ok();
@@ -171,7 +170,9 @@ impl Client {
         let Ok(_place) = self.places.try_acquire() else {
             return MemoryResponse::unavailable();
         };
-        let answer = self.exchange(identity, request).await;
+        let limit = if request.path == "/mcp" { TOOL } else { TURN };
+        let answer = clock::timeout(limit, self.exchange(identity, request)).await;
+        let answer = answer.unwrap_or(Err(Fault::Silent));
         let state = match &answer {
             Ok(got) if got.status < 400 => "answered",
             Ok(got) if got.status < 500 => "refused",
@@ -252,14 +253,12 @@ impl Client {
             body.to_string()
         };
         let url = format!("{}{}", own.endpoint.trim_end_matches('/'), request.path);
-        let limit = if request.path == "/mcp" { TOOL } else { TURN };
         let mut secret = HeaderValue::from_str(&format!("Bearer {}", own.token)).ok()?;
         secret.set_sensitive(true);
         let mut outgoing = self
             .http
             .as_ref()?
             .post(url)
-            .timeout(limit)
             .header("authorization", secret)
             .header(CONTENT_TYPE, "application/json")
             .header("x-zion-binding", binding.to_string());

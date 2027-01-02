@@ -1,6 +1,7 @@
 //! Simulated time. Nothing here sleeps, polls or guesses when a program is at
 //! rest. Its runtime has one thread, and says when that has nothing left to
 //! run. Jobs on other threads are counted (`Busy`).
+mod io;
 pub(crate) mod thread;
 
 use std::{
@@ -40,6 +41,7 @@ struct Inner {
     start: Instant,
     wall: SystemTime,
     state: Mutex<State>,
+    io: io::Unseen,
 }
 
 #[derive(Default)]
@@ -68,14 +70,17 @@ impl std::fmt::Debug for Sim {
 /// Runs a test with a simulated clock. The day begins at a fixed moment.
 pub fn run<F: Future>(test: impl FnOnce(Sim) -> F) -> F::Output {
     let sim = Sim::new(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000));
-    let mut runtime = tokio::runtime::Builder::new_current_thread();
-    sim.attach(&mut runtime);
+    let runtime = sim.0.io.runtime(|| {
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        sim.attach(&mut runtime);
+        runtime.enable_io().build().unwrap()
+    });
     let clock = crate::Clock {
         sim: Some(sim.clone()),
     };
     let _entered = clock.enter();
     thread::is(thread::Who::Runtime);
-    let result = runtime.enable_io().build().unwrap().block_on(test(sim));
+    let result = runtime.block_on(test(sim));
     thread::is(thread::Who::Other);
     result
 }
@@ -86,6 +91,7 @@ impl Sim {
             start: Instant::now(),
             wall,
             state: Mutex::default(),
+            io: io::Unseen::default(),
         }))
     }
     /// The runtime of the program, which must have one thread.
@@ -137,7 +143,9 @@ impl Sim {
             state.quiet = None;
             return;
         }
-        state.rest = state.quiet == Some(state.ended);
+        // What one side of a socket of the test wrote is there for the other at
+        // once, but only the next round of the runtime sees it.
+        state.rest = state.quiet == Some(state.ended) && !self.0.io.any();
         state.quiet = Some(state.ended);
         let waits = state.waits.take();
         drop(state);

@@ -185,7 +185,7 @@ mod tests {
     use serde_json::json;
     use tower::ServiceExt;
 
-    #[tokio::test]
+    #[tasks::test]
     async fn diagnostics_survive_a_restart_only_for_the_same_owner_and_service() -> Result<()> {
         let root = tempfile::tempdir()?;
         std::fs::write(root.path().join("ledger.sqlite"), [])?;
