@@ -131,9 +131,14 @@ impl Joined {
                             {
                                 return Err(StatusCode::PRECONDITION_REQUIRED);
                             }
-                            service
-                                .automation(&owner, q, fresh)
-                                .map_err(|_| StatusCode::CONFLICT)
+                            service.automation(&owner, q, fresh).map_err(|e| {
+                                // The plan itself is refused, whatever its revision.
+                                if e.is::<cron::Refusal>() || e.is::<control::create::No>() {
+                                    StatusCode::UNPROCESSABLE_ENTITY
+                                } else {
+                                    StatusCode::CONFLICT
+                                }
+                            })
                         })
                     })
                     .await
@@ -225,7 +230,8 @@ impl Joined {
                 && project.machine == p.machine
                 && self.access_modes
                 && self.provider_kinds.get(pin.digest()) == Some(&ProviderKind::Codex)
-                && !self.person_only_account("codex"),
+                && !self.person_only_account("codex")
+                && (p.preset.is_none() || self.session_options),
             "unknown placement"
         );
         ensure!(

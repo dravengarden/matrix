@@ -811,6 +811,8 @@ pub struct AutomationPlan {
     pub cron: Option<Detail>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timezone: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<Detail>,
 }
 impl<'de> serde::Deserialize<'de> for AutomationPlan {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -828,6 +830,8 @@ impl<'de> serde::Deserialize<'de> for AutomationPlan {
             cron: Option<Detail>,
             #[serde(default, deserialize_with = "present")]
             timezone: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            preset: Option<Detail>,
         }
         let wire: Wire = object(d)?;
         if wire.title.chars().count() > 512 {
@@ -909,6 +913,14 @@ impl<'de> serde::Deserialize<'de> for AutomationPlan {
                 )));
             }
         }
+        for value in wire.preset.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "AutomationPlan.preset: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
         Ok(Self {
             title: wire.title,
             account: wire.account,
@@ -919,6 +931,7 @@ impl<'de> serde::Deserialize<'de> for AutomationPlan {
             window_ms: wire.window_ms,
             cron: wire.cron,
             timezone: wire.timezone,
+            preset: wire.preset,
         })
     }
 }

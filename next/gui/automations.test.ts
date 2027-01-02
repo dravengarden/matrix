@@ -55,6 +55,9 @@ test("one selected Codex account, fixed-rate skip or bounded catch-up and no ign
   } }, 0)?.["plan"];
   const cron = { kind: "cron", expr: "0 9 * * 1", timezone: "Asia/Shanghai" };
   expect(timed(cron)).toEqual({ ...plan, every_ms: 0, window_ms: 0, cron: cron.expr, timezone: cron.timezone });
+  const own = { ...config, agent: { ...config.agent, preset: "luna-6-low" } };
+  const files2 = { ...files, "automation.jsonc": JSON.stringify(own) };
+  expect(staged(row.id, { ...body, files: files2 }, 0)?.["plan"]).toEqual({ ...plan, preset: "luna-6-low" });
   expect(timed({ kind: "cron", expr: cron.expr })).toBeUndefined();
   expect(timed({ ...cron, every: "1h" })).toBeUndefined();
   expect(timed({ kind: "manual", expr: cron.expr })).toBeUndefined();

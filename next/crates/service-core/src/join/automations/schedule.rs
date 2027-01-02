@@ -255,6 +255,10 @@ impl Joined {
                 self.set_run(&s, "starting", "blocked")?;
                 return Ok(());
             }
+            let Ok((model, effort)) = timing::runs(&plan) else {
+                self.set_run(&s, "starting", "blocked")?;
+                return Ok(());
+            };
             let request = Request::Create(Create {
                 tag: CreateTag::Create,
                 agent: None,
@@ -265,8 +269,8 @@ impl Joined {
                 provider: "codex".into(),
                 project: Some(plan.project),
                 first: Some(plan.text),
-                model: None,
-                effort: None,
+                model,
+                effort,
                 mode: Some("read-only".into()),
             });
             let run = Principal::Automation {

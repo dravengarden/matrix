@@ -1,31 +1,50 @@
-//! When a plan runs. A cron expression stands behind the digest in `binding`,
-//! not in the stored plan: the release before this one reads the plan as it
-//! always did, finds another binding than its own and never starts the run.
+//! What a plan says beside its stored form: a cron expression with its zone,
+//! and a preset. They stand behind the digest in `binding`: the release before
+//! this one reads the plan as it always did, finds another binding than its
+//! own and never starts the run.
 use super::*;
 use cron::Cron;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Cadence {
-    cron: String,
-    timezone: String,
+struct Said {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cron: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preset: Option<String>,
+}
+
+impl Said {
+    fn cron(&self) -> Result<Option<Cron>> {
+        Ok(match (&self.cron, &self.timezone) {
+            (Some(expr), Some(zone)) => Some(Cron::parse(expr, zone)?),
+            _ => None,
+        })
+    }
 }
 
 /// What the binding says beside its digest.
-fn cadence(binding: &str) -> Result<Option<Cadence>> {
-    let said = binding.split_once(' ').map(|(_, said)| said);
-    Ok(said.map(serde_json::from_str).transpose()?)
+fn said(binding: &str) -> Result<Said> {
+    Ok(match binding.split_once(' ') {
+        Some((_, said)) => serde_json::from_str(said)?,
+        None => Said::default(),
+    })
 }
 
 /// The plan as stored and the binding with what the plan does not hold.
 pub(super) fn stored(plan: &AutomationPlan, digest: String) -> Result<(Vec<u8>, String)> {
     let mut plan = plan.clone();
-    let binding = match (plan.cron.take(), plan.timezone.take()) {
-        (Some(cron), Some(timezone)) => {
-            let said = serde_json::to_string(&Cadence { cron, timezone })?;
-            format!("{digest} {said}")
-        }
-        _ => digest,
+    let said = Said {
+        cron: plan.cron.take(),
+        timezone: plan.timezone.take(),
+        preset: plan.preset.take(),
+    };
+    let binding = if said == Said::default() {
+        digest
+    } else {
+        format!("{digest} {}", serde_json::to_string(&said)?)
     };
     Ok((serde_json::to_vec(&plan)?, binding))
 }
@@ -33,14 +52,17 @@ pub(super) fn stored(plan: &AutomationPlan, digest: String) -> Result<(Vec<u8>, 
 /// The plan as it was staged.
 pub(in crate::join) fn plan(bytes: &[u8], binding: &str) -> Result<AutomationPlan> {
     let mut plan: AutomationPlan = serde_json::from_slice(bytes)?;
-    if let Some(Cadence { cron, timezone }) = cadence(binding)? {
-        (plan.cron, plan.timezone) = (Some(cron), Some(timezone));
-    }
+    Said {
+        cron: plan.cron,
+        timezone: plan.timezone,
+        preset: plan.preset,
+    } = said(binding)?;
     Ok(plan)
 }
 
 /// Looks at years of slots: before a write, never inside one.
 pub(super) fn check(plan: &AutomationPlan) -> Result<()> {
+    runs(plan)?;
     match (&plan.cron, &plan.timezone) {
         (None, None) => Ok(()),
         (Some(expr), Some(zone)) if plan.every_ms == 0 => Ok(cron::check(expr, zone)?),
@@ -71,10 +93,19 @@ pub(super) fn stop_timeless(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The model and the effort of the preset. It is asked again at each start: a
+/// preset can be retired after the approval.
+pub(super) fn runs(plan: &AutomationPlan) -> Result<(Option<String>, Option<String>)> {
+    match &plan.preset {
+        Some(id) => control::create::preset_of("codex", id),
+        None => Ok((None, None)),
+    }
+}
+
 /// The first time after an approval or a Resume. One calculation in memory.
 pub(super) fn first(every: u64, binding: &str, now: u64) -> Result<Option<u64>> {
-    Ok(match cadence(binding)? {
-        Some(said) => Cron::parse(&said.cron, &said.timezone)?.next(now),
+    Ok(match said(binding)?.cron()? {
+        Some(cron) => cron.next(now),
         None => (every > 0).then_some(now + every),
     })
 }
@@ -92,11 +123,8 @@ pub(super) struct Due {
 impl Due {
     /// What follows, or none if the row makes no sense.
     pub(super) fn step(&self, now: u64) -> Option<cron::Step> {
-        match cadence(&self.binding).ok()? {
-            Some(said) => {
-                let cron = Cron::parse(&said.cron, &said.timezone).ok()?;
-                cron.step(self.at, self.window, now)
-            }
+        match said(&self.binding).ok()?.cron().ok()? {
+            Some(cron) => cron.step(self.at, self.window, now),
             None => advance(self.at, self.every, self.window, now),
         }
     }
