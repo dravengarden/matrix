@@ -68,7 +68,7 @@ class Sharing(unittest.TestCase):
             share.back(shared, self.cfg, *args)
 
     def add(self, cfg, alias='third', machine='head', seats=2, floor=None):
-        place = dict(machine=machine, network='ipv4_only_v1', exit='192.0.2.10')
+        place = dict(machine=machine, network='any-label', exit='192.0.2.10')
         return share.add(cfg, 'main', alias, place, '/empty', 'head-worker', floor or self.floor, seats)
 
     def test_a_machine_added_later_and_taken_away_again(self):
