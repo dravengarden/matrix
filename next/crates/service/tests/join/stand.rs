@@ -2,6 +2,7 @@
 //! beside the test. Then its clients come through memory, and nothing waits.
 use super::{BIN, Result};
 use axum::serve::Listener;
+use futures_util::FutureExt;
 use service::host::Config;
 use std::{
     path::Path,
@@ -58,13 +59,9 @@ pub fn simulated() -> bool {
 pub fn init(binary: &Path, config: &Path) -> Result<()> {
     if simulated() {
         let config = Config::read(config)?;
-        // The test waits for it like for a process.
-        let made = tasks::thread(move || {
-            let mut runtime = tokio::runtime::Builder::new_current_thread();
-            let runtime = runtime.enable_io().build()?;
-            runtime.block_on(service::host::initialize(&config))
-        });
-        return made.join().expect("the first start");
+        // The start that follows checks the Packs.
+        let made = service_core::host::initialize_with(&config, std::future::ready(Ok(())));
+        return made.now_or_never().expect("nothing to wait for");
     }
     let made = std::process::Command::new(binary)
         .arg("--init")

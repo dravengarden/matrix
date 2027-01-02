@@ -250,7 +250,19 @@ fn only_listed_and_proven_machines_share_the_google_sign_in() -> Result<()> {
 }
 
 async fn admin(cfg: &Path, action: &str, kind: &str, name: &str) -> Result<String> {
-    let _busy = clock::Clock::current().busy();
+    if stand::simulated() {
+        let login = signin::SignIn::open(Config::read(cfg)?.signin)?;
+        let key = if kind == "host" {
+            format!("host:{name}")
+        } else {
+            name.to_owned()
+        };
+        if action == "issue" {
+            return Ok(login.credentials().issue(&key)?.expose().to_owned());
+        }
+        login.credentials().revoke(&key)?;
+        return Ok(String::new());
+    }
     let result = tokio::process::Command::new(BIN)
         .arg("credentials")
         .arg(cfg)
