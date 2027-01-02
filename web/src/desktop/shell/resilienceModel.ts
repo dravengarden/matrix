@@ -5,6 +5,7 @@ import {
   type ConnectionNotice,
 } from "../connectionNotice";
 import {
+  STARTS_HELD_DETAIL,
   SYNC_RECOVERED_FLASH_MS,
   syncNoticeDelay,
   type SyncPhase,
@@ -184,8 +185,8 @@ export function shellConnectionNotice(
     presented === "fenced"
       ? {
           tone: "warning",
-          title: "Stale authority",
-          hint: "Reload to reconnect to the current authority.",
+          title: status.startsHeld === true ? "Reload to try again" : "Stale authority",
+          hint: status.startsHeld === true ? STARTS_HELD_DETAIL : "Reload to reconnect to the current authority.",
           meta: null,
           countdown: null,
           canRetry: false,

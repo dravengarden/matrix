@@ -19,6 +19,7 @@ import { Component, type ErrorInfo, type ReactNode } from "react";
 import { cleanRestart, recoverLatestBundle } from "./bundleRecovery";
 import { offersCleanRestart, readCrashRecovery, recoveryProbeDelayMs } from "./crashRecovery";
 import { isModuleLoadError } from "./moduleRecovery";
+import { startAgain } from "./ownStarts";
 import {
   rollbackToPreviousBuild,
   rolledBackNavigationUrl,
@@ -148,6 +149,10 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, State> 
       "A freshly updated Matrix build crashed; rolling back",
     );
     const result = await rollbackToPreviousBuild();
+    if (result.ok && !startAgain()) {
+      this.setState({ recovering: false });
+      return;
+    }
     if (!result.ok) {
       // No cached predecessor. Fall back to the ordinary forward recovery,
       // which at least retries the deployed build over the network. Release
