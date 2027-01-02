@@ -1743,7 +1743,7 @@ mod recovery {
                 .is_none_or(|t| t.attempt.id != "a")
         );
     }
-    fn t2(raw: String, taken: usize) {
+    fn t2(raw: String, taken: usize, refused: bool) {
         let (store, link) = setup(Some("w"));
         let peer = Machine::new(&store, None);
         let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
@@ -1758,8 +1758,8 @@ mod recovery {
         });
         let alive = peer.deliver(&link, c, &frame(json!({"type":"heartbeat"})), 5);
         alive.unwrap();
-        if taken == 0 {
-            assert!(matches!(out, Outcome::NotWritten(_)));
+        if refused {
+            assert!(matches!(out, Outcome::NotWritten(_)), "{raw}: {out:?}");
             assert_eq!(peer.bytes(), 0);
         } else {
             unknown(out);
@@ -1771,6 +1771,7 @@ mod recovery {
         t2(
             event(1, json!({"event":"context_usage","used":1,"size":2})),
             1,
+            false,
         );
     }
     #[test]
@@ -1778,7 +1779,21 @@ mod recovery {
         t2(
             event(1, json!({"event":"context_usage","used":1,"size":2})),
             0,
+            false,
         );
+    }
+    /// The worker could not take the same prompt after any of these.
+    #[test]
+    fn a_report_that_rules_the_prompt_out_lets_no_byte_out() {
+        for raw in [
+            started(1, "other"),
+            event(1, json!({"event":"status","state":"exited"})),
+            event(1, json!({"event":"status","state":"crashed"})),
+            snap("w", 1, "exited"),
+            snap("w", 1, "crashed"),
+        ] {
+            t2(raw, 0, true);
+        }
     }
     /// A worker reports one change of its options twice in a row.
     #[test]
@@ -1815,7 +1830,7 @@ mod recovery {
     }
     #[test]
     fn t2b_own_snapshot_before_the_first_byte() {
-        t2(snap("w", 1, "running"), 0);
+        t2(snap("w", 1, "running"), 0, false);
     }
     #[test]
     fn t3_killed_worker_can_be_replaced() {
