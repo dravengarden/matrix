@@ -160,6 +160,9 @@ legacyTrashFolder
 legacyUndo
 link
 linkKinds
+apiKey
+keyReload
+keySession
 linkedCreate
 links
 liveActivity

@@ -48,7 +48,8 @@ export async function keyEntry(req: Request, raw: unknown, call: Call, wait: () 
   // Nothing received the key yet, so every other answer is a plain failure.
   if (begun === "refused") return fault(409, "key_not_saved");
   if (challenge(account.provider, begun, Date.now()) === undefined) {
-    cancel(call);
+    // WebKit cuts the begin of a page that goes before it says so.
+    closing();
     return fault(409, "key_not_saved");
   }
 
