@@ -38,10 +38,11 @@ in
     runHook preBuild
     export HOME=$(mktemp -d) SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
     # Each test in a process group of its own: some end whole groups.
+    # retire.rs, which removes checkouts, goes into the store crate.
     cargo nextest run --locked --no-fail-fast --show-progress none \
       --status-level fail --final-status-level fail --no-default-features \
-      --features machine-host -p matrix-machine --lib \
-      -E 'not (${builtins.concatStringsSep " + " (map (name: "test(=${name})") outside)})'
+      --features machine-host -p matrix-machine -p matrix-store --lib \
+      -E '(package(matrix-machine) - (${builtins.concatStringsSep " + " (map (name: "test(=${name})") outside)})) + (package(matrix-store) & test(/^session_workspace::reclaim::/))'
     runHook postBuild
   '';
   doNotPostBuildInstallCargoBinaries = true;
