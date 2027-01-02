@@ -338,10 +338,9 @@ pub fn records(db: &Connection) -> Result<()> {
     }
     for table in ["automations", "automation_runs", "automation_revisions"] {
         if has(db, table)? {
-            scan(db, &format!("SELECT id,plan FROM {table}"), |r| {
-                serde_json::from_slice::<crate::generated::AutomationPlan>(
-                    r.get_ref(1)?.as_blob()?,
-                )?;
+            scan(db, &format!("SELECT id,plan,binding FROM {table}"), |r| {
+                let plan = r.get_ref(1)?.as_blob()?;
+                super::automations::timing::plan(plan, r.get_ref(2)?.as_str()?)?;
                 Ok(())
             })?;
         }

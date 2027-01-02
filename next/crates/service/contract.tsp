@@ -451,8 +451,9 @@ model DeliveryPolicy { mode: DeliveryMode; revision: Count; }
 model PolicyRequest { session: Id; policy?: DeliveryPolicy; }
 alias DraftIds = List<Id, 100>;
 model DraftOrder { session: Id; expected: Count; order: DraftIds; }
-// A fixed-rate interval of zero is manual. A zero window skips missed slots.
-model AutomationPlan { title: Detail; account: Id; machine: Id; project: Id; text: PromptText; every_ms: Count; window_ms: Count; }
+// A fixed-rate interval of zero is manual, unless a cron expression with its
+// IANA time zone stands beside it. A zero window skips missed slots.
+model AutomationPlan { title: Detail; account: Id; machine: Id; project: Id; text: PromptText; every_ms: Count; window_ms: Count; cron?: Detail; timezone?: Detail; }
 enum AutomationAction { list, show, stage, challenge, challenge_reject, challenge_resume, challenge_archive, approve, reject, archive, pause, resume, run, seen }
 model AutomationCommand { action: AutomationAction; id?: Id; operation?: Id; expected?: Count; plan?: AutomationPlan; run?: Id; token?: Id; before?: Count; }
 model AutomationInfo { proposal?: Count; id: Id; title: Detail; revision: Count; state: Id; due?: Count; }

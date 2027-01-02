@@ -9,6 +9,19 @@ fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// One look of the dispatcher.
+fn tick(tx: &Transaction<'_>, now: u64) -> Result<Vec<String>> {
+    let due = timing::due(tx, "one", now)?;
+    let due: Vec<_> = due
+        .into_iter()
+        .map(|row| {
+            let step = row.step(now);
+            (row, step)
+        })
+        .collect();
+    schedule::tick(tx, &due, now)
+}
+
 fn command(value: Value) -> AutomationCommand {
     serde_json::from_value(value).unwrap()
 }
@@ -55,7 +68,7 @@ fn latest_due_once_across_restart_and_clock_steps() -> Result<()> {
             stage(&tx, "skip", 0)?;
             stage(&tx, "catch", hour)?;
         }
-        schedule::tick(&tx, "one", now)?;
+        tick(&tx, now)?;
         tx.execute("UPDATE automation_runs SET state='completed'", [])?;
         let n = tx.query_row("SELECT count(*) FROM automation_runs", [], |r| {
             r.get::<_, usize>(0)
@@ -168,7 +181,7 @@ fn catching_up_just_before_the_next_slot_does_not_start_a_burst() -> Result<()> 
     let hour = 3_600_000;
     stage(&tx, "late", hour)?;
     for now in [48 * hour - 1, 48 * hour, 48 * hour + 60_000, 49 * hour] {
-        schedule::tick(&tx, "one", now)?;
+        tick(&tx, now)?;
         let runs = read(
             &tx,
             "owner",
@@ -408,7 +421,7 @@ fn five_failures_in_a_row_pause_until_a_person_resumes() -> Result<()> {
     );
     assert_eq!(stopped.revision, 3);
     assert!(!finish(&db, &service, 12, "completed")?);
-    db.write_with(|tx| schedule::tick(tx, "one", 48 * 3_600_000))?;
+    db.write_with(|tx| tick(tx, 48 * 3_600_000))?;
     let runs = |tx: &Transaction<'_>| {
         Ok(
             tx.query_row("SELECT count(*) FROM automation_runs", [], |r| {
@@ -522,7 +535,7 @@ fn agent_proposal_preserves_approved_schedule_until_acceptance() -> Result<()> {
         approved()?,
         ("Morning".into(), "active".into(), 2, Some(3600000))
     );
-    schedule::tick(&tx, "one", 3600000)?;
+    tick(&tx, 3600000)?;
     assert_eq!(
         tx.query_row("SELECT title FROM automation_runs", [], |r| r
             .get::<_, String>(0))?,
@@ -652,5 +665,80 @@ async fn a_run_or_a_schedule_that_cannot_be_read_holds_up_no_other_one() -> Resu
     assert_eq!(faults["sessions"], 2, "{faults}");
     assert_eq!(faults["steps"], json!(["automations"]));
     assert_eq!(faults["whole"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn a_cron_plan_runs_once_a_slot_and_an_older_release_never_starts_it() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    install(&tx)?;
+    let hour = 3_600_000;
+    // Each day at nine in Shanghai is one in the morning in UTC.
+    let mut q = command(json!({"action":"stage","id":"daily","expected":0,"plan":{
+        "title":"Daily","account":"one","project":"demo","machine":"local","text":"report",
+        "every_ms":0,"window_ms":0,"cron":"0 9 * * *","timezone":"Asia/Shanghai"}}));
+    let asked = q.plan.clone().context("plan")?;
+    timing::check(&asked)?;
+    let (_, pin) = timing::stored(&asked, "pin".into())?;
+    change(&tx, "owner", "daily", &q, 0, false, Some(pin))?;
+    q = command(json!({"action":"challenge","expected":1,"operation":"accept"}));
+    q.token = change(&tx, "owner", "daily", &q, 0, true, None)?;
+    q.action = A::Approve;
+    change(&tx, "owner", "daily", &q, 0, true, None)?;
+
+    let show = command(json!({"action":"show","id":"daily"}));
+    let shown = read(&tx, "owner", &show, false)?;
+    assert_eq!(shown.plan, Some(asked));
+    assert_eq!(shown.rows[0].due, Some(hour));
+    // The release before this one reads the row and finds a foreign binding.
+    let (plan, binding): (String, String) = tx.query_row(
+        "SELECT CAST(plan AS TEXT),binding FROM automations",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert!(!plan.contains("cron") && !plan.contains("timezone"));
+    assert!(binding != "pin" && binding.starts_with("pin "));
+
+    let runs = |now| -> Result<(Vec<u64>, Option<u64>)> {
+        assert!(tick(&tx, now)?.is_empty());
+        tx.execute("UPDATE automation_runs SET state='completed'", [])?;
+        let shown = read(&tx, "owner", &show, false)?;
+        let slots = shown.runs.iter().filter_map(|run| run.due).collect();
+        Ok((slots, shown.rows[0].due))
+    };
+    assert_eq!(runs(hour - 1)?, (vec![], Some(hour)));
+    assert_eq!(runs(hour)?, (vec![hour], Some(25 * hour)));
+    assert_eq!(runs(hour + 1)?, (vec![hour], Some(25 * hour)));
+    // Three days away and an hour late: the slot is skipped, not made up.
+    assert_eq!(runs(74 * hour)?, (vec![hour], Some(97 * hour)));
+    assert_eq!(
+        runs(97 * hour + 60_000)?,
+        (vec![97 * hour, hour], Some(121 * hour))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_pause_between_the_calculation_and_the_write_starts_nothing() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    install(&tx)?;
+    stage(&tx, "report", 0)?;
+    let hour = 3_600_000;
+    let due: Vec<_> = timing::due(&tx, "one", hour)?
+        .into_iter()
+        .map(|row| {
+            let step = row.step(hour);
+            (row, step)
+        })
+        .collect();
+    assert_eq!(due.len(), 1);
+    let pause = command(json!({"action":"pause","expected":2}));
+    change(&tx, "owner", "report", &pause, hour, false, None)?;
+    schedule::tick(&tx, &due, hour)?;
+    let show = command(json!({"action":"show","id":"report"}));
+    let shown = read(&tx, "owner", &show, false)?;
+    assert!(shown.runs.is_empty() && shown.rows[0].due.is_none());
     Ok(())
 }

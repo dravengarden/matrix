@@ -39,7 +39,13 @@ pub(super) fn stage(
     tx.execute_batch(include_str!("proposals.sql"))?;
     tx.execute(
         "INSERT INTO automation_revisions VALUES(?,?,?,?,?)",
-        (owner, id, revision, serde_json::to_vec(plan)?, pin),
+        (
+            owner,
+            id,
+            revision,
+            timing::stored(plan, String::new())?.0,
+            pin,
+        ),
     )?;
     tx.execute("INSERT INTO automation_proposals VALUES(?,?,?) ON CONFLICT(owner,id) DO UPDATE SET revision=excluded.revision",(owner,id,revision))?;
     tx.execute(
@@ -71,9 +77,10 @@ pub(super) fn decide(
     ensure!(tx.execute("UPDATE automations SET challenge=NULL WHERE owner=? AND id=? AND challenge=? AND operation=? AND expires>? AND expires<=?",(owner,id,token,&q.operation,now,now+120000))?==1,"expired challenge");
     if q.action == A::Approve {
         let p: AutomationPlan = serde_json::from_slice(&bytes)?;
+        let due = timing::first(p.every_ms, &binding, now)?;
         ensure!(tx.execute("UPDATE automations SET title=?,revision=?,account=?,plan=?,every_ms=?,window_ms=?,binding=?,
             due=CASE WHEN state='active' THEN ? ELSE NULL END WHERE owner=? AND id=? AND state IN ('active','paused')",
-            (&p.title,revision.max(pending)+1,&p.account,bytes,p.every_ms,p.window_ms,binding,(p.every_ms>0).then_some(now+p.every_ms),owner,id))?==1,"not active");
+            (&p.title,revision.max(pending)+1,&p.account,bytes,p.every_ms,p.window_ms,binding,due,owner,id))?==1,"not active");
     }
     tx.execute(
         "DELETE FROM automation_proposals WHERE owner=? AND id=?",

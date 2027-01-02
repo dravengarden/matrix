@@ -50,6 +50,14 @@ test("one selected Codex account, fixed-rate skip or bounded catch-up and no ign
   expect(staged(row.id, { ...body, agent_id: "service:claude:one" }, 0)).toBeUndefined();
   expect(staged(row.id, { ...body, files: { ...files, additional: "text" } }, 0)).toBeUndefined();
   expect(staged("other", body, 0)).toBeUndefined();
+  const timed = (trigger: object) => staged(row.id, { ...body, files: {
+    ...files, "automation.jsonc": JSON.stringify({ ...config, trigger }),
+  } }, 0)?.["plan"];
+  const cron = { kind: "cron", expr: "0 9 * * 1", timezone: "Asia/Shanghai" };
+  expect(timed(cron)).toEqual({ ...plan, every_ms: 0, window_ms: 0, cron: cron.expr, timezone: cron.timezone });
+  expect(timed({ kind: "cron", expr: cron.expr })).toBeUndefined();
+  expect(timed({ ...cron, every: "1h" })).toBeUndefined();
+  expect(timed({ kind: "manual", expr: cron.expr })).toBeUndefined();
 });
 
 test("run identity is checked before Continue and never creates a second session", async () => {

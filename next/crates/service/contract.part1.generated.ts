@@ -521,11 +521,11 @@ export function decodePromptText(raw: unknown): T_PromptText | Refusal {
   return makePromptText(raw);
 }
 
-export type T_AutomationPlan = { readonly title: T_Detail; readonly account: T_Id; readonly machine: T_Id; readonly project: T_Id; readonly text: T_PromptText; readonly every_ms: T_Count; readonly window_ms: T_Count };
+export type T_AutomationPlan = { readonly title: T_Detail; readonly account: T_Id; readonly machine: T_Id; readonly project: T_Id; readonly text: T_PromptText; readonly every_ms: T_Count; readonly window_ms: T_Count; readonly cron?: T_Detail; readonly timezone?: T_Detail };
 
 export function decodeAutomationPlan(raw: unknown): T_AutomationPlan | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["title", "account", "machine", "project", "text", "every_ms", "window_ms"];
+  const keys: readonly string[] = ["title", "account", "machine", "project", "text", "every_ms", "window_ms", "cron", "timezone"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "title")) return new Refusal("title", "required");
   const v_title = decodeDetail(raw["title"]);
@@ -548,7 +548,11 @@ export function decodeAutomationPlan(raw: unknown): T_AutomationPlan | Refusal {
   if (!Object.hasOwn(raw, "window_ms")) return new Refusal("window_ms", "required");
   const v_window_ms = decodeCount(raw["window_ms"]);
   if (v_window_ms instanceof Refusal) return v_window_ms.at("window_ms");
-  return { title: v_title, account: v_account, machine: v_machine, project: v_project, text: v_text, every_ms: v_every_ms, window_ms: v_window_ms };
+  const v_cron = Object.hasOwn(raw, "cron") ? decodeDetail(raw["cron"]) : undefined;
+  if (v_cron instanceof Refusal) return v_cron.at("cron");
+  const v_timezone = Object.hasOwn(raw, "timezone") ? decodeDetail(raw["timezone"]) : undefined;
+  if (v_timezone instanceof Refusal) return v_timezone.at("timezone");
+  return { title: v_title, account: v_account, machine: v_machine, project: v_project, text: v_text, every_ms: v_every_ms, window_ms: v_window_ms, ...(v_cron === undefined ? {} : { cron: v_cron }), ...(v_timezone === undefined ? {} : { timezone: v_timezone }) };
 }
 
 export type T_AutomationCommand = { readonly action: T_AutomationAction; readonly id?: T_Id; readonly operation?: T_Id; readonly expected?: T_Count; readonly plan?: T_AutomationPlan; readonly run?: T_Id; readonly token?: T_Id; readonly before?: T_Count };

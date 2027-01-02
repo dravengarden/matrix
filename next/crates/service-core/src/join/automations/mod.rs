@@ -13,6 +13,7 @@ mod agent;
 mod proposal;
 mod schedule;
 mod spacing;
+pub(super) mod timing;
 mod unused;
 pub(super) use spacing::StartWait;
 pub(super) use unused::UNUSED;
@@ -167,6 +168,7 @@ impl Joined {
             let plan = q.plan.as_ref().context("missing plan")?;
             let (provider, service) = self.members.get(&plan.account).context("unknown account")?;
             ensure!(provider == "codex", "unsupported provider");
+            timing::check(plan)?;
             Some(service.binding(plan)?)
         } else {
             None
@@ -230,14 +232,15 @@ impl Joined {
                 && p.window_ms <= 604_800_000,
             "invalid plan"
         );
-        Ok(digest(&serde_json::to_vec(&(
+        let digest = digest(&serde_json::to_vec(&(
             self.automation_account
                 .as_ref()
                 .context("account unavailable")?,
             &project.source_path,
             pin.digest(),
             (self.first_login)().or_else(|| (self.login_generation)()),
-        ))?))
+        ))?);
+        Ok(timing::stored(p, digest)?.1)
     }
 }
 
@@ -288,17 +291,19 @@ fn read(
         fresh,
     };
     if let Some(id) = id {
-        let bytes: Vec<u8> = tx.query_row(
-            "SELECT plan FROM automations WHERE owner=? AND id=?",
+        let (bytes, binding): (Vec<u8>, String) = tx.query_row(
+            "SELECT plan,binding FROM automations WHERE owner=? AND id=?",
             (owner, id),
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        result.digest = Some(digest(&bytes));
-        result.plan = Some(serde_json::from_slice(&bytes)?);
+        let plan = timing::plan(&bytes, &binding)?;
+        result.digest = Some(digest(&serde_json::to_vec(&plan)?));
+        result.plan = Some(plan);
         if result.rows.first().is_some_and(|r| r.proposal.is_some()) {
-            let (_, bytes, _) = proposal::load(tx, owner, id)?.context("missing proposal")?;
-            result.proposed_digest = Some(digest(&bytes));
-            result.proposed_plan = Some(serde_json::from_slice(&bytes)?);
+            let (_, bytes, binding) = proposal::load(tx, owner, id)?.context("missing proposal")?;
+            let plan = timing::plan(&bytes, &binding)?;
+            result.proposed_digest = Some(digest(&serde_json::to_vec(&plan)?));
+            result.proposed_plan = Some(plan);
         }
         let mut runs=tx.prepare("SELECT session,title,revision,created,due,CASE state WHEN 'launch_unknown' THEN 'unknown' ELSE state END,seen,rowid,
             state='failed' AND NOT EXISTS(SELECT 1 FROM service_sessions s WHERE s.session=automation_runs.session)
@@ -376,18 +381,19 @@ fn change(
     ensure!(q.run.is_none() && q.before.is_none(), "invalid command");
     let old = tx
         .query_row(
-            "SELECT revision,state,every_ms FROM automations WHERE owner=? AND id=?",
+            "SELECT revision,state,every_ms,binding FROM automations WHERE owner=? AND id=?",
             key,
             |r| {
                 Ok((
                     r.get::<_, u64>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, u64>(2)?,
+                    r.get::<_, String>(3)?,
                 ))
             },
         )
         .optional()?;
-    let (rev, state, every) = old.unwrap_or_default();
+    let (rev, state, every, pin) = old.unwrap_or_default();
     let pending = Joined::pending_automation_revision(tx, owner, id)?;
     let deciding = pending.is_some()
         && matches!(
@@ -428,7 +434,7 @@ fn change(
             let next = next_revision(tx, owner, id, rev)?;
             tx.execute("INSERT INTO automations(owner,id,title,revision,state,account,plan,every_ms,window_ms,binding)
             VALUES(?,?,?,?,'pending',?,?,?,?,?) ON CONFLICT(owner,id) DO UPDATE SET title=excluded.title,revision=excluded.revision,state='pending',account=excluded.account,plan=excluded.plan,every_ms=excluded.every_ms,window_ms=excluded.window_ms,binding=excluded.binding,due=NULL,challenge=NULL",
-                (owner,id,&p.title,next,&p.account,serde_json::to_vec(p)?,p.every_ms,p.window_ms,binding))?;
+                (owner,id,&p.title,next,&p.account,timing::stored(p,String::new())?.0,p.every_ms,p.window_ms,binding))?;
             tx.execute("INSERT INTO automation_revisions SELECT owner,id,revision,plan,binding FROM automations WHERE owner=? AND id=?",key)?;
         }
         ref action if fresh && challenge_for(action).is_some() => {
@@ -463,8 +469,13 @@ fn change(
                     key,
                 )?;
             }
+            let due = if next == "active" {
+                timing::first(every, &pin, now)?
+            } else {
+                None
+            };
             ensure!(tx.execute("UPDATE automations SET state=?,due=?,revision=revision+1,challenge=NULL WHERE owner=? AND id=? AND challenge=? AND operation=? AND expires>? AND expires<=?",
-                (next,(next=="active" && every>0).then_some(now+every),owner,id,token,&q.operation,now,now+120_000))?==1,"expired challenge");
+                (next,due,owner,id,token,&q.operation,now,now+120_000))?==1,"expired challenge");
         }
         A::Pause if state == "active" => {
             tx.execute("UPDATE automations SET state='paused',due=NULL,challenge=NULL,revision=revision+1 WHERE owner=? AND id=?",key)?;

@@ -1,18 +1,6 @@
 use super::super::events::Ending;
+use super::timing::Due;
 use super::*;
-
-// Consume the whole backlog, retaining at most its newest slot. The old
-// scheduler treats a dispatch up to a minute late as on time even for skip.
-fn advance(due: u64, every: u64, window: u64, now: u64) -> Option<(u64, Option<u64>)> {
-    if due > now || every == 0 {
-        return None;
-    }
-    let latest = now - (now - due) % every;
-    Some((
-        latest.checked_add(every)?,
-        (now - latest <= window.max(60_000)).then_some(latest),
-    ))
-}
 
 pub(super) fn enqueue(
     tx: &Transaction<'_>,
@@ -97,33 +85,23 @@ fn stop_failing(tx: &Transaction<'_>, session: &str) -> Result<()> {
 }
 
 /// One whose row makes no sense is left as it is, and the others go on. The
-/// answer names those.
-pub(super) fn tick(tx: &Transaction<'_>, account: &str, now: u64) -> Result<Vec<String>> {
+/// answer names those. What follows each was calculated before the write.
+pub(super) fn tick(
+    tx: &Transaction<'_>,
+    due: &[(Due, Option<cron::Step>)],
+    now: u64,
+) -> Result<Vec<String>> {
     let mut odd = Vec::new();
-    let mut stmt=tx.prepare("SELECT owner,id,due,every_ms,window_ms FROM automations WHERE account=? AND state='active' AND due<=? ORDER BY due LIMIT 32")?;
-    let due = stmt
-        .query_map((account, now), |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (owner, id, at, every, window) in due {
-        let Some((next, slot)) = advance(at, every, window, now) else {
-            odd.push(id);
+    for (row, step) in due {
+        let Some(step) = step else {
+            odd.push(row.id.clone());
             continue;
         };
-        if let Some(slot) = slot {
-            enqueue(tx, &owner, &id, now, Some(slot))?;
+        if row.moved(tx, step.next)?
+            && let Some(slot) = step.run
+        {
+            enqueue(tx, &row.owner, &row.id, now, Some(slot))?;
         }
-        tx.execute(
-            "UPDATE automations SET due=? WHERE owner=? AND id=?",
-            (next, owner, id),
-        )?;
     }
     Ok(odd)
 }
@@ -159,7 +137,7 @@ impl Joined {
             )
             .optional()?
             .context(machine::Changed("automation no longer active"))?;
-        let plan: AutomationPlan = serde_json::from_slice(&bytes)?;
+        let plan = timing::plan(&bytes, &pin)?;
         let now = (self.now)();
         let refusal = if !current {
             Some("cancelled")
@@ -232,7 +210,15 @@ impl Joined {
             });
             self.apart(&session, "automations", done);
         }
-        for id in self.db.write_with(|tx| tick(tx, &self.scope, now))? {
+        let due = self.db.read_with(|tx| timing::due(tx, &self.scope, now))?;
+        let due: Vec<_> = due
+            .into_iter()
+            .map(|row| {
+                let step = row.step(now);
+                (row, step)
+            })
+            .collect();
+        for id in self.db.write_with(|tx| tick(tx, &due, now))? {
             let odd = Err(anyhow::anyhow!("impossible interval"));
             self.apart::<()>(&format!("{}{id}", apart::SCHEDULE), "automations", odd);
         }

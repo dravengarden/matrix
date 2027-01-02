@@ -66,7 +66,7 @@ export function staged(
     a["provider"] !== "codex" ||
     a["execution_profile"] !== "read_only_offline" ||
     !record(t) ||
-    !only(t, "kind every misfire") ||
+    !only(t, "kind every expr timezone misfire") ||
     !record(target) ||
     !only(target, "machine workspace") ||
     !record(prompt) ||
@@ -86,8 +86,13 @@ export function staged(
     Object.keys(files).length !== 2
   )
     return undefined;
+  const cron = t["kind"] === "cron";
+  if (cron
+    ? t["every"] !== undefined || typeof t["expr"] !== "string" || typeof t["timezone"] !== "string"
+    : t["expr"] !== undefined || t["timezone"] !== undefined)
+    return undefined;
   const every =
-    t["kind"] === "manual" && t["every"] === undefined
+    cron || (t["kind"] === "manual" && t["every"] === undefined)
       ? 0
       : t["kind"] === "interval"
         ? duration(t["every"])
@@ -113,6 +118,7 @@ export function staged(
       text: files[name],
       every_ms: every,
       window_ms: window,
+      ...(cron ? { cron: t["expr"], timezone: t["timezone"] } : {}),
     },
   };
 }
@@ -388,7 +394,7 @@ async function automationAction(
         (account, machine) => placeOf(raw, account, machine));
       if (plan == null)
         return fail(
-          "Choose a manual or fixed interval read-only automation with one prompt and an isolated project.",
+          "Choose a manual, fixed interval or cron read-only automation with one prompt and an isolated project.",
         );
       const result = await send(plan);
       return Response.json({

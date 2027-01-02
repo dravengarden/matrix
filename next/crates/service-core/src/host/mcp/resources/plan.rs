@@ -22,7 +22,7 @@ fields!(Agent {
     provider: String,
     execution_profile: String
 });
-fields!(Trigger{kind:String,every:Option<String>,misfire:Option<Missed>});
+fields!(Trigger{kind:String,every:Option<String>,expr:Option<String>,timezone:Option<String>,misfire:Option<Missed>});
 fields!(Missed{policy:String,window:Option<String>});
 fields!(Prompt { file: String });
 fields!(Target {
@@ -47,7 +47,18 @@ fn duration(s: &str) -> Option<u64> {
         _ => return None,
     })
 }
-pub(super) fn parse(args: &Value, machine: &str, check: bool) -> Option<Value> {
+/// The code of a refusal is that of the old Matrix where it has a plain one.
+pub(super) fn parse(args: &Value, machine: &str, check: bool) -> Result<Value, &'static str> {
+    let cmd = bundle(args, machine, check).ok_or("invalid_automation_bundle")?;
+    if let (Some(expr), Some(zone)) = (
+        cmd["plan"]["cron"].as_str(),
+        cmd["plan"]["timezone"].as_str(),
+    ) {
+        cron::check(expr, zone).map_err(cron::Refusal::code)?;
+    }
+    Ok(cmd)
+}
+fn bundle(args: &Value, machine: &str, check: bool) -> Option<Value> {
     let fields = args.as_object()?;
     if fields.keys().any(|k| {
         !matches!(
@@ -96,12 +107,17 @@ pub(super) fn parse(args: &Value, machine: &str, check: bool) -> Option<Value> {
     {
         return None;
     }
-    let every = match (spec.trigger.kind.as_str(), spec.trigger.every) {
-        ("manual", None) => 0,
-        ("interval", Some(s)) => duration(&s).filter(|v| (60000..=31536000000).contains(v))?,
+    let t = spec.trigger;
+    let (every, cron) = match (t.kind.as_str(), t.every, t.expr, t.timezone) {
+        ("manual", None, None, None) => (0, None),
+        ("interval", Some(s), None, None) => {
+            let every = duration(&s).filter(|v| (60000..=31536000000).contains(v))?;
+            (every, None)
+        }
+        ("cron", None, Some(expr), Some(zone)) => (0, Some((expr, zone))),
         _ => return None,
     };
-    let window = match spec.trigger.misfire {
+    let window = match t.misfire {
         None => 0,
         Some(m) if m.policy == "skip" && m.window.is_none() => 0,
         Some(m) if m.policy == "run_once_within" => {
@@ -114,7 +130,11 @@ pub(super) fn parse(args: &Value, machine: &str, check: bool) -> Option<Value> {
     } else {
         args["agent_id"].as_str()?.strip_prefix("service:codex:")?
     };
-    let cmd = json!({"action":"stage","id":spec.slug,"plan":{"title":spec.title,"account":account,"machine":machine,"project":spec.target.workspace.project,"text":text,"every_ms":every,"window_ms":window}});
+    let mut cmd = json!({"action":"stage","id":spec.slug,"plan":{"title":spec.title,"account":account,"machine":machine,"project":spec.target.workspace.project,"text":text,"every_ms":every,"window_ms":window}});
+    if let Some((expr, zone)) = cron {
+        cmd["plan"]["cron"] = json!(expr);
+        cmd["plan"]["timezone"] = json!(zone);
+    }
     serde_json::from_value::<crate::generated::AutomationCommand>(cmd.clone()).ok()?;
     Some(cmd)
 }
@@ -126,17 +146,29 @@ fn keeps_every_restriction_and_never_infers_a_wider_profile() {
     let plan = parse(&args, "local", false).unwrap();
     assert_eq!(plan["plan"]["every_ms"], 180000);
     assert_eq!(
-        Some(plan),
+        Ok(plan),
         parse(
             &json!({"agent_id":"service:codex:one","files":{"automation.jsonc":spec.to_string(),"task":"test"}}),
             "local",
             false
         )
     );
-    assert!(parse(&args, "remote", false).is_none());
+    assert!(parse(&args, "remote", false).is_err());
     args["spec"]["agent"]["execution_profile"] = json!("full");
-    assert!(parse(&args, "local", false).is_none());
+    assert!(parse(&args, "local", false).is_err());
     args["spec"] = spec;
     args["spec"]["preflight"] = json!(true);
-    assert!(parse(&args, "local", false).is_none());
+    assert!(parse(&args, "local", false).is_err());
+    args["spec"].as_object_mut().unwrap().remove("preflight");
+    args["spec"]["trigger"] = json!({"kind":"cron","expr":"0 9 * * 1","timezone":"Asia/Shanghai"});
+    let plan = parse(&args, "local", false).unwrap();
+    assert_eq!(plan["plan"]["cron"], "0 9 * * 1");
+    assert_eq!(plan["plan"]["every_ms"], 0);
+    args["spec"]["trigger"]["expr"] = json!("* * * * *");
+    assert_eq!(parse(&args, "local", true), Err("below_min_interval"));
+    args["spec"]["trigger"]["every"] = json!("1h");
+    assert_eq!(
+        parse(&args, "local", true),
+        Err("invalid_automation_bundle")
+    );
 }
