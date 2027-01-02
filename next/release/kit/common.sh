@@ -216,11 +216,13 @@ before_link() { if [ -n "$1" ] && [ "$1" != none ]; then ln -sfn "$1" $H/.previo
 # An account leaves the configuration, or stops being shared, only after its
 # sign-out reached the vault and every Machine: no service without it can wipe
 # a copy later. A Machine leaves only when it confirmed that its copies are gone.
-# The program that runs says so, from the files alone.
+# The program of the first configuration says so, from the files alone. After a
+# cut, `current` can already name a release that has no such command.
 # WITH_COPIES=1 is for a return in an emergency: the account stays as a native one
 # and the copies stay too, until the shared settings are back and it signs out.
-signed_out() { # $1 the configuration that runs, $2 the next one. Prints the reason
-  local asked scope machine
+signed_out() { # $1 the configuration that runs, $2 the next one, $3 the release of the first. Prints the reason
+  local asked scope machine program
+  program=$(readlink -f "$H/${3:-current}")/service/bin/service
   asked=$(python3 -I - "$1" "$2" "${WITH_COPIES:-}" <<'P'
 import json, sys
 now, then = (json.load(open(f)) for f in sys.argv[1:3])
@@ -243,7 +245,7 @@ P
   while read -r scope machine; do
     [ -n "$scope" ] || continue
     systemd-run --quiet --pipe --wait --collect -p User=matrix-next -p PrivateNetwork=yes -p ProtectSystem=strict -p "LoadCredential=probe:$1" --expand-environment=no \
-      "$(command -v sh)" -ec 'exec "$1" --check-signed-out "$CREDENTIALS_DIRECTORY/probe" "$2" ${3:+"$3"}' check "$(readlink -f "$H/current")/service/bin/service" "$scope" ${machine:+"$machine"} 2>&1 </dev/null || return 1
+      "$(command -v sh)" -ec 'exec "$1" --check-signed-out "$CREDENTIALS_DIRECTORY/probe" "$2" ${3:+"$3"}' check "$program" "$scope" ${machine:+"$machine"} 2>&1 </dev/null || return 1
   done <<<"$asked"
 }
 can_return() {
@@ -277,7 +279,7 @@ settled_ledger() { # on the stopped ledger: may the version before go on with it
     switch|rolling) current=$to; config=$E/service.to-$to.json ;;
     *) return 1 ;;
   esac
-  signed_out "$config" "$2" || return 1
+  signed_out "$config" "$2" "releases/$current" || return 1
   python3 -I "$HERE/reader.py" "$current" "$config" "$1" "$2"; }
 
 window() {

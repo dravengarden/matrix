@@ -119,6 +119,62 @@ async fn goes_on(l: &mut Lab) -> Result<()> {
     Ok(())
 }
 
+/// Half an answer never looks like a whole one.
+#[tokio::test]
+#[ignore = "staged session"]
+async fn a_cut_answer_does_not_look_complete() -> Result<()> {
+    let failed = "error: Internal error: Anthropic stream ended before message_stop";
+    // One that reaches the limit of a history loses text, never its mark.
+    let long = "é".repeat(9000);
+    let mark = "\n\n[The answer was cut off at the model's length limit.]";
+    let cut = format!("{}{mark}", "é".repeat(8192 - mark.len()));
+    for (text, reason, want) in [
+        (long.as_str(), "MaxTokens", cut.as_str()),
+        (
+            "half",
+            failed,
+            "half\n\n[This turn ended with an error. The answer can be incomplete.]",
+        ),
+        (
+            "half",
+            "MaxTokens",
+            "half\n\n[The answer was cut off at the model's length limit.]",
+        ),
+        ("half", "EndTurn", "half"),
+        (
+            "",
+            failed,
+            "sent, turn ended with an error and without a reply",
+        ),
+        ("", "EndTurn", "sent, turn ended without a reply"),
+    ] {
+        let mut l = lab_with(600_000, false, true).await?;
+        let id = l.start["turn"].clone();
+        let mut seq = 4;
+        if !text.is_empty() {
+            let said = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}});
+            event(&mut l.ws, seq, json!({"event":"update","update":said})).await?;
+            seq += 1;
+        }
+        let end = json!({"event":"turn_ended","turn_id":id,"stop_reason":reason});
+        event(&mut l.ws, seq, end).await?;
+        let state = timeout(Duration::from_secs(5), async {
+            loop {
+                let state = history(&l.host, "n-a").await?["items"][0]["state"].clone();
+                if state["tag"] == "delivered" || state["tag"] == "ended" {
+                    return Ok::<_, anyhow::Error>(state);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await??;
+        let shown = state["reply"].as_str().or(state["reason"].as_str());
+        assert_eq!(shown, Some(want), "{reason}: {state}");
+        l.host.stop().await?;
+    }
+    Ok(())
+}
+
 /// With a kill before one of the steps. Nothing is sent before the press.
 async fn recovers(at: usize) -> Result<()> {
     let (mut l, holds) = crashed().await?;
