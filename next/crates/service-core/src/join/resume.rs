@@ -137,6 +137,22 @@ impl Joined {
         let state: Value = serde_json::from_str(&turn.proposal.state)?;
         Ok(state["cursor"]["stopped"] == true && state["normal_idle"] != true)
     }
+
+    /// The child of a call rests after a full stop by this same caller. Its
+    /// next call lifts that stop, as a person's next prompt would. With a
+    /// waiting prompt or anything unclear the stop stays for a person.
+    pub(super) fn may_go_on(&self, caller: &Principal, session: &str) -> Result<bool> {
+        let (_, state) = self.latest(session)?;
+        Ok(pausing::queue(&state).is_empty()
+            && state["restored"] != true
+            && state["cursor"]["missing_until"] == 0
+            && self.db.read_with(|tx| {
+                Ok(calls::stopped_by(tx, caller, session)?
+                    && machine::view(tx, session)?.is_some_and(|v| {
+                        v.exited && !v.uncertain_effect && v.uncertain_sequence.is_none()
+                    }))
+            })?)
+    }
 }
 
 impl Restart {
