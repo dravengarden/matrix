@@ -117,3 +117,11 @@ test("the reader opens the presented snapshot without reinterpreting it as a rep
   expect(await result?.json()).toMatchObject({text:"# Source",doc:{source_kind:"workspace_file",workspace_path:"demo/plan.md",
     session_id:"n-source",presented_by:"agent",message_id:null,revision_label:"v1",title_source:"agent",summary:"Read"}});
 });
+
+test("a presented message is a message and not a file",async()=>{
+  const doc={id:"n-pin-test",session:"n-source",first:3,last:3,created:5,digest:"a".repeat(64),title:"Plan",
+    presentation:{path:"message:m:1",revision:"Message",agent_title:false,feedback:true}};
+  const result=await documentRequest(new Request("https://example.invalid/api/pinned-docs/n-pin-test"),
+    async()=>Response.json({doc,text:"# Message"}),{message_pins:true});
+  expect(await result?.json()).toMatchObject({doc:{source_kind:"session_message",workspace_path:null,presented_by:"agent"}});
+});

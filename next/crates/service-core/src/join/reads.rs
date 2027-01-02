@@ -166,15 +166,20 @@ pub(super) fn transcript_page(
             } else {
                 let meta: Option<String> = tx
                     .query_row(
-                        "SELECT metadata FROM presented_files f JOIN message_pins USING(session,id)
+                        "SELECT p.metadata FROM presented_files f JOIN message_pins p ON p.session=f.session
+                 AND p.id=iif(instr(f.id,'/'),substr(f.id,1,instr(f.id,'/')-1),f.id)
                  WHERE f.session=? AND f.position=?",
                         (&q.session, position),
                         |r| r.get(0),
                     )
                     .optional()?;
-                let card = meta
+                let mut card = meta
                     .map(|m| serde_json::from_str::<PinMeta>(&m))
                     .transpose()?;
+                // The card of an earlier version opens the newest one.
+                if let Some(card) = &mut card {
+                    (card.first, card.last) = (position, position);
+                }
                 let frame=json!({"type":"runtime","frame":{"type":"worker_event","session_id":q.session,"event":{"event":"presentation"}}}).to_string();
                 (frame, card)
             }

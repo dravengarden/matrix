@@ -2029,15 +2029,20 @@ async fn docs_present_uses_only_the_granted_checkout_and_one_durable_card() -> R
     assert!(pin.as_str().unwrap().starts_with("n-pin-"));
     let list = observation(&mut ws, &g, "docs.list", json!({})).await?;
     assert_eq!(list["value"]["docs"][0]["id"], *pin, "{list}");
-    let doc = observation(
-        &mut ws,
-        &g,
-        "docs.read",
-        json!({"doc_id":pin,"offset":2,"chars":2}),
-    )
-    .await?;
-    assert_eq!(doc["value"]["text"], "Pl", "{doc}");
-    assert_eq!(doc["value"]["range"]["next"], 4);
+    // A Machine that does not show the file leaves the snapshot.
+    let reading = json!({"kind":"agent_invoke","action":"docs.read","arguments":{"doc_id":pin,"offset":2,"chars":2}});
+    for (why, state) in [
+        ("a file named like a secret stays closed", "unavailable"),
+        ("no such file here", "removed"),
+    ] {
+        ws.send(present(&reading)).await?;
+        let id = files::asked_for(&mut ws, payload.clone()).await?;
+        files::answer(&mut ws, &id, false, json!(why)).await?;
+        let doc = control(&mut ws).await?["response"]["value"].clone();
+        assert_eq!(doc["state"], state, "{doc}");
+        assert_eq!(doc["text"], "Pl", "{doc}");
+        assert_eq!(doc["range"]["next"], 4);
+    }
     for (args, code) in [
         (
             json!({"doc_id":pin,"session":"n-other"}),
@@ -2198,7 +2203,7 @@ async fn docs_present_vasco_by_id_and_path() -> Result<()> {
     reply(&mut ws, id, "/worktrees/n-a", true).await?;
     let g = grant(&mut ws).await?;
     let start = workers::next(&mut ws, "ensure_session").await?;
-    workers::ready(&mut ws, &start, "w").await?;
+    let prompt = workers::ready(&mut ws, &start, "w").await?;
     let present = |a: &Value| {
         Message::Text(json!({"type":"event","event":{"event":"managed_call","request_id":"spec","grant":g,"action":a}}).to_string().into())
     };
@@ -2262,6 +2267,98 @@ async fn docs_present_vasco_by_id_and_path() -> Result<()> {
         let receipt = json!({"kind":"agent_invoke","action":"receipts.get","arguments":{"domain":"docs","operation":action["operation"]}});
         assert_eq!(ask(&mut ws, &g, receipt).await?["value"]["result"], done);
     }
+    let list = observation(&mut ws, &g, "docs.list", json!({})).await?["value"].clone();
+    assert_eq!(list["active_spec_id"], "chg-01abcd", "{list}");
+    assert_eq!(list["docs"][0]["source_kind"], "vasco_spec");
+    let pin = list["docs"][0]["id"].clone();
+
+    // A message can be presented while its turn still runs.
+    let said = |id: &str, text: &str| json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","messageId":id,"content":{"type":"text","text":text}}});
+    for (seq, body) in [
+        (
+            2,
+            json!({"event":"turn_started","command_id":prompt["command_id"],"turn_id":prompt["command_id"]}),
+        ),
+        (3, said("before", "No.")),
+        (4, said("plan", "# The pl")),
+        (
+            5,
+            json!({"event":"update","update":{"sessionUpdate":"usage_update","used":1,"size":2}}),
+        ),
+        (6, said("plan", "an\nDo it.")),
+        (7, said("after", "Yes.")),
+    ] {
+        event(&mut ws, seq, body).await?;
+    }
+    action["operation"] = json!("message");
+    action["arguments"]["source"] = json!({"kind":"session_message","message_id":"plan"});
+    let done = ask(&mut ws, &g, action.clone()).await?;
+    assert_eq!(done["state"], "ok", "{done}");
+    let read = json!({"doc_id":done["value"]["doc_id"],"chars":4000});
+    let read = observation(&mut ws, &g, "docs.read", read).await?["value"].clone();
+    assert_eq!(read["text"], "# The plan\nDo it.", "{read}");
+    assert_eq!(read["state"], "live");
+    assert_eq!(read["doc"]["title"], "The plan");
+    assert_eq!(read["doc"]["message_id"], "plan");
+    action["operation"] = json!("missing");
+    action["arguments"]["source"]["message_id"] = json!("pla");
+    assert_eq!(
+        ask(&mut ws, &g, action.clone()).await?["error"]["code"],
+        "not_found"
+    );
+
+    // The next version keeps the document, its first card and both receipts.
+    action["operation"] = json!("update");
+    action["arguments"] = json!({"source":{"kind":"resource","uri":"specs/changes/chg-01abcd-example"},"update_doc_id":pin});
+    let mut foreign = action.clone();
+    foreign["arguments"]["update_doc_id"] = json!("n-pin-0");
+    assert_eq!(
+        ask(&mut ws, &g, foreign).await?["error"]["code"],
+        "not_found"
+    );
+    ws.send(present(&action)).await?;
+    let id = files::asked_for(&mut ws, file.clone()).await?;
+    let second = json!({"size":8,"revision":"v2","text":"# Spec 2"});
+    files::answer(&mut ws, &id, true, second).await?;
+    let done = control(&mut ws).await?["response"].clone();
+    assert_eq!(done["value"]["doc_id"], pin, "{done}");
+    let receipt = json!({"kind":"agent_invoke","action":"receipts.get","arguments":{"domain":"docs","operation":"path"}});
+    assert_eq!(ask(&mut ws, &g, receipt).await?["value"]["doc_id"], pin);
+    ws.send(present(
+        &json!({"kind":"agent_invoke","action":"docs.read","arguments":{"doc_id":pin}}),
+    ))
+    .await?;
+    let id = files::asked_for(&mut ws, file.clone()).await?;
+    let third = json!({"size":8,"revision":"v3","text":"# Spec 3"});
+    files::answer(&mut ws, &id, true, third).await?;
+    let id = files::asked_for(&mut ws, json!({"type":"log","root":"/worktrees/n-a"})).await?;
+    let head = "a".repeat(40);
+    let log = json!({"commits":[],"head":head,"branch":"topic","truncated":false});
+    files::answer(&mut ws, &id, true, log).await?;
+    let read = control(&mut ws).await?["response"]["value"].clone();
+    assert_eq!(read["text"], "# Spec 3", "{read}");
+    assert_eq!(read["disk_changed"], true);
+    assert_eq!(
+        read["provenance"],
+        json!({"machine_id":"fixture","branch":"topic","head_sha":head})
+    );
+    assert_eq!(
+        read["doc"]["previous_snapshot_sha"],
+        list["docs"][0]["snapshot_sha"]
+    );
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (_, page) = host
+        .request("/v1/transcript", Some(r#"{"session":"n-a"}"#), &headers)
+        .await?;
+    let page: Value = serde_json::from_str(&page)?;
+    let cards: Vec<_> = page["events"]
+        .as_array()
+        .context("events")?
+        .iter()
+        .filter(|e| e["card"]["id"] == pin)
+        .collect();
+    assert_eq!(cards.len(), 2, "{page}");
+    assert!(cards.iter().all(|e| e["card"]["first"] == e["position"]));
     host.stop().await
 }
 

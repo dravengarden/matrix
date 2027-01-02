@@ -98,6 +98,20 @@ impl Joined {
         );
         Ok(text)
     }
+    /// The digest of the version before this one.
+    pub(crate) fn earlier_pin(tx: &Transaction<'_>, doc: &PinMeta) -> Result<Option<String>> {
+        let text: Option<Option<String>> = tx
+            .query_row(
+                "SELECT content FROM presented_files WHERE id>?1||'/' AND id<?1||'0' AND session=?2
+                 ORDER BY position DESC LIMIT 1",
+                (&doc.id, &doc.session),
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(text
+            .flatten()
+            .and_then(|t| t.strip_prefix(present::EARLIER).map(str::to_owned)))
+    }
     fn pin(&self, who: Caller, p: PinMessage) -> Result<PinDetail> {
         ensure!(
             self.owns_session(who, &p.session) && !self.db.needs_review(),
@@ -197,7 +211,8 @@ impl Joined {
                 tx.execute("DELETE FROM message_pins WHERE id=?", [&q.id])?;
                 // Preserve the operation receipt, never recreate a deleted snapshot.
                 tx.execute(
-                    "UPDATE presented_files SET content=NULL WHERE id=?",
+                    "UPDATE presented_files SET content=NULL
+                     WHERE id=?1 OR (id>?1||'/' AND id<?1||'0')",
                     [&q.id],
                 )?;
                 crate::host::forget_pin(tx, &q.id)?;
