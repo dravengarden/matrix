@@ -121,7 +121,7 @@ pub(super) async fn ask(host: &Process, command: &Value) -> Result<Value> {
 }
 async fn upload(host: &Process, data: &str) -> Result<String> {
     let digest = format!("{:x}", Sha256::digest(data));
-    let mut s = TcpStream::connect(host.addr).await?;
+    let mut s = host.connect().await?;
     let head = format!(
         "PUT /v1/uploads/{digest} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         data.len()
@@ -163,7 +163,7 @@ async fn state(host: &Process) -> Result<String> {
 }
 
 /// Sockets that never send a request, more than there are places.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn silent_sockets_keep_nobody_out() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -172,7 +172,7 @@ async fn silent_sockets_keep_nobody_out() -> Result<()> {
     let host = Process::start(&cfg).await?;
     let mut silent = Vec::new();
     for _ in 0..600 {
-        silent.push(TcpStream::connect(host.addr).await?);
+        silent.push(host.connect().await?);
     }
     let claim = "others get in beside the silent ones, not when their 75 s are over";
     let _ws = within(Duration::from_secs(40), claim, async {
@@ -190,7 +190,7 @@ async fn silent_sockets_keep_nobody_out() -> Result<()> {
 }
 
 /// More of the longest plain prompts than the kernel takes at once.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn slow_machine_gets_every_longest_prompt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -220,7 +220,7 @@ async fn slow_machine_gets_every_longest_prompt() -> Result<()> {
 
 /// The largest picture, a pause in its middle, and everything the Machine
 /// says meanwhile. The same line goes on afterwards.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn slow_machine_gets_the_largest_picture_once() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -300,7 +300,7 @@ async fn next_prompt_or_pong(ws: &mut Socket) -> Result<Value> {
 /// Another Machine and its account work while the first one is stuck in the
 /// middle of a frame. The write limit ends the stuck line, and nothing of it
 /// is sent again.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn slow_machine_does_not_hold_up_another() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -365,7 +365,7 @@ async fn never_again(host: &Process, ws: &mut Socket) -> Result<()> {
 }
 
 /// The service dies while a part of the frame is out.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn slow_kill_in_the_middle_of_a_frame() -> Result<()> {
     let root = tempfile::tempdir()?;

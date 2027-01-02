@@ -35,7 +35,7 @@ fn snapshot(id: &str, pending: bool) -> Value {
     }
     w
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn same_worker_still_asks() -> Result<()> {
     let (lab, peer, id, request) = cut().await?;
@@ -68,7 +68,7 @@ async fn same_worker_still_asks() -> Result<()> {
     Ok(())
 }
 // After a Machine restart its first inventory can be empty: the worker attaches later.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_worker_back_after_the_inventory_still_asks() -> Result<()> {
     for pending in [true, false] {
@@ -100,7 +100,7 @@ async fn a_worker_back_after_the_inventory_still_asks() -> Result<()> {
     Ok(())
 }
 // The inventory can name a worker that has not reported its state yet.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_worker_listed_before_its_state_still_asks() -> Result<()> {
     for (pending, launch) in [(true, true), (true, false), (false, true), (false, false)] {
@@ -147,7 +147,7 @@ async fn a_worker_listed_before_its_state_still_asks() -> Result<()> {
     }
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn worker_closed_question() -> Result<()> {
     let (lab, peer, id, _) = cut().await?;
@@ -163,7 +163,7 @@ async fn worker_closed_question() -> Result<()> {
     assert_eq!(peer.commands().len(), 3);
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn unknown_allows_stop_and_end() -> Result<()> {
     let (lab, peer, id, _) = cut().await?;
@@ -191,7 +191,7 @@ async fn unknown_allows_stop_and_end() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn another_worker_cannot_reopen_the_question() -> Result<()> {
     let (lab, peer, id, _) = cut().await?;
@@ -207,7 +207,7 @@ async fn another_worker_cannot_reopen_the_question() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn later_inventory_closes_reopened_question() -> Result<()> {
     let (lab, peer, id, _) = cut().await?;

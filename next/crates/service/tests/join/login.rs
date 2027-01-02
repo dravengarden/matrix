@@ -4,7 +4,7 @@ async fn exited() -> Result<(Lab, Machine)> {
     exited_for("fixture", service::join::ProviderKind::Codex).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pi_openai_first_prompt_uses_the_original_person() -> Result<()> {
     let (_, peer) = exited_for("matrix-pi-openai", service::join::ProviderKind::PiOpenAi).await?;
@@ -90,7 +90,7 @@ async fn exited_for(provider: &str, kind: service::join::ProviderKind) -> Result
     Ok((lab.reopen(), peer))
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn login_change_keeps_history_and_refuses_continuation() -> Result<()> {
     let (lab, peer) = exited().await?;
@@ -111,7 +111,7 @@ async fn login_change_keeps_history_and_refuses_continuation() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn login_pin_survives_new_launch_and_reopen() -> Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -150,7 +150,7 @@ async fn login_pin_survives_new_launch_and_reopen() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn shared_google_keeps_the_thread_home_until_sign_out() -> Result<()> {
     for shared in [true, false] {
@@ -194,7 +194,7 @@ async fn shared_google_keeps_the_thread_home_until_sign_out() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn older_native_google_resumes_in_the_same_home() -> Result<()> {
     for shared in [false, true] {
@@ -255,7 +255,7 @@ async fn older_native_google_resumes_in_the_same_home() -> Result<()> {
 }
 
 /// Codex has a home for each native sign-in. The shared one ends none of them.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn older_native_codex_resumes_in_its_own_home_until_sign_out() -> Result<()> {
     // Whether the account is shared, what first goes on, and if it resumes.

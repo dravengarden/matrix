@@ -60,7 +60,7 @@ impl Rig {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_queue_is_edited_ordered_and_cleared() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -126,7 +126,7 @@ async fn a_queue_is_edited_ordered_and_cleared() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_waiting_message_goes_before_the_others_or_now() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -173,7 +173,7 @@ async fn a_waiting_message_goes_before_the_others_or_now() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn drafts_are_kept_moved_timed_and_sent() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -282,7 +282,7 @@ async fn drafts_are_kept_moved_timed_and_sent() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_session_is_cleared_repeated_and_narrowed() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -328,7 +328,7 @@ async fn a_session_is_cleared_repeated_and_narrowed() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_session_is_copied_and_goes_on_with_another_agent() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -390,7 +390,7 @@ async fn a_session_is_copied_and_goes_on_with_another_agent() -> Result<()> {
 
 /// The worker has a message and has not said yet that its turn began. That is
 /// not a doubt for a person, however the other session acts.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_message_on_its_way_is_no_doubt_for_a_person() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -428,7 +428,7 @@ async fn a_message_on_its_way_is_no_doubt_for_a_person() -> Result<()> {
 }
 
 /// Only what the agent got last is sent again, and only if it has no answer.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_message_that_the_agent_never_got_is_not_repeated() -> Result<()> {
     for way in ["clear", "remove", "withdraw", "edit", "draft"] {
@@ -493,7 +493,7 @@ async fn a_message_that_the_agent_never_got_is_not_repeated() -> Result<()> {
 
 /// After End nobody knows what became of the message, and after a reset it is
 /// not part of the conversation.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_ended_or_forgotten_message_is_not_repeated() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -527,7 +527,7 @@ async fn an_ended_or_forgotten_message_is_not_repeated() -> Result<()> {
 
 /// A long conversation costs no more than a short one, and the index goes on
 /// where it stopped.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_long_conversation_is_read_from_its_end() -> Result<()> {
     let root = tempfile::tempdir()?;

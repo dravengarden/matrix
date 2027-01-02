@@ -16,7 +16,7 @@ async fn rule(s: &Joined, body: Value) -> Result<(u16, String)> {
     Ok((status.as_u16(), rule))
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn sf_a_copy_under_way_is_never_told_not_accepted() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -100,7 +100,7 @@ async fn sf_a_copy_under_way_is_never_told_not_accepted() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn sf_a_blocked_ledger_is_not_a_refusal() -> Result<()> {
     let root = tempfile::tempdir()?;

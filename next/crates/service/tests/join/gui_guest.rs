@@ -1,7 +1,7 @@
 // Only for the isolated GUI guest. The service and the Pack are unmodified.
 use super::*;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "persistent synthetic GUI guest only"]
 async fn gui_guest() -> Result<()> {
     if std::env::var_os("GUEST_READY").is_none() {

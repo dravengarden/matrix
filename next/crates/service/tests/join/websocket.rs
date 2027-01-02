@@ -238,7 +238,7 @@ async fn command(
         return Ok(frame["frame"]["command"].clone());
     }
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn dispatch_across_kill() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -320,7 +320,7 @@ async fn dispatch_across_kill() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn no_account_stays_held() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -360,7 +360,7 @@ pub(super) async fn enroll(host: &Process, root: &Path) -> Result<(PathBuf, Stri
     Ok((key, encryption))
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn suspension_survives_restart_without_deleting_workers() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -439,7 +439,7 @@ async fn suspension_survives_restart_without_deleting_workers() -> Result<()> {
     host.stop().await?;
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn history_targets_the_exact_worker_for_hibernation() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -527,7 +527,7 @@ async fn history_targets_the_exact_worker_for_hibernation() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn h1_controls_during_suspension() -> Result<()> {
     for control in ["stop", "reject", "allow"] {
@@ -916,7 +916,7 @@ fn a_similar_machine_never_gets_the_moved_account() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn provider_kind_required_at_intake_and_dispatch() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -998,7 +998,7 @@ async fn wait_holds(host: &Process) -> Result<Vec<Value>> {
     .await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack and source manifests"]
 async fn installed_behavior_allows_ready() -> Result<()> {
     for provider in ["codex", "antigravity"] {
@@ -1144,7 +1144,7 @@ async fn only_people_administer_the_live_account() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn floor_kind_holds_unclaimed_start_and_explains_why() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1201,7 +1201,7 @@ mod trusted;
 #[path = "waits.rs"]
 mod waits;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn r8_off_and_person_only() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -1246,7 +1246,7 @@ async fn r8_off_and_person_only() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn uploads_and_push_are_independent() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -1362,7 +1362,7 @@ async fn operational_settings_require_an_offer_and_a_person() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn extension_management_is_dark_without_signed_host_pins() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1388,7 +1388,7 @@ async fn extension_management_is_dark_without_signed_host_pins() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn session_login_checks_requester_and_release_across_restart() -> Result<()> {
     let root = tempfile::tempdir()?;

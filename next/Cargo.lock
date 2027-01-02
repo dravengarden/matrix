@@ -2772,8 +2772,13 @@ dependencies = [
  "clock",
  "ids",
  "tasks",
+ "tasks-test",
  "tokio",
 ]
+
+[[package]]
+name = "tasks-test"
+version = "0.1.0"
 
 [[package]]
 name = "tempfile"

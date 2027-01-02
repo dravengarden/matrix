@@ -147,7 +147,7 @@ async fn rv_handoff_race_and_kill() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_handoff_rights() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -283,7 +283,7 @@ async fn rv_handoff_rights() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_handoff_to_held_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -425,7 +425,7 @@ async fn rv_tools(host: &Process, q: Value) -> Result<Value> {
     ensure!(c == 200, "{c} {b}");
     Ok(serde_json::from_str(&b)?)
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_copy_keeps_the_call_switch() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -501,7 +501,7 @@ async fn rv_copy_keeps_the_call_switch() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn late_handoff_after_restaging_keeps_first_receipt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -538,7 +538,7 @@ async fn late_handoff_after_restaging_keeps_first_receipt() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn cross_provider_replace_without_history_retains_limits() -> Result<()> {
     let root = tempfile::tempdir()?;
