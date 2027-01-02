@@ -33,6 +33,18 @@ for changed in web/src/View.tsx components/view/index.ts next/gui/automations.ts
   grep -q 'page: RED' result
   [[ $(wc -l <page-checks) == 1 ]]
 done
+# A copy that adapter.sh misses breaks the page, whoever changed it.
+printf '%s\n' '#!/bin/sh' 'exit 0' >next/tools/check-page
+mkdir -p next/install
+printf '%s\n' 'echo Could not resolve sign-in.json' 'exit 1' >next/install/adapter.sh
+for changed in next/crates/service/account/sign-in.json next/gui/signIn.ts web/src/View.tsx; do
+  if bash "$here/related" "$scratch" BASE "$scratch/logs" >result; then
+    echo "accepted a page that does not build after $changed" >&2
+    exit 1
+  fi
+  grep -q 'page: RED' result
+done
+rm next/install/adapter.sh
 changed=notes.md
 : >page-checks
 bash "$here/related" "$scratch" BASE "$scratch/logs" >result

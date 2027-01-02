@@ -28,11 +28,27 @@ typescript() (cd next && tools/check-ts && bun web/build.ts && bun test ./contra
 adapter() (cd next && bun test ./gui)
 rust() (cd next && nice python3 -B tools/native.py related "$base")
 page_inputs='^(web|components|contracts)/|^tools/provider-marks|^(bun\.lock|package\.json|tsconfig.*\.json)$'
-adapter_inputs='^next/(gui/|web/|install/|tools/rules\.mjs$|tools/check-page$|oxlint\.json$|tsconfig.*\.json$|package(-lock)?\.json$|(crates|contract)/.*\.(ts|cts|mts|tsp)$)|^tests/(session-choice/|visual/tsconfig\.json$|next-release/steps$)'
+adapter_inputs='^next/(gui/|web/|install/|tools/rules\.mjs$|tools/check-page$|oxlint\.json$|tsconfig.*\.json$|package(-lock)?\.json$|(crates|contract)/.*\.(ts|cts|mts|tsp|json)$)|^tests/(session-choice/|visual/tsconfig\.json$|next-release/steps$)'
 worker_inputs='\.nix$|^flake\.lock$|^rust-toolchain\.toml$|(^|/)Cargo\.(toml|lock)$|^(src|components|config|contracts|examples|migrations|models|nix/next-machine-copy|packaging|plugins|tests/fixtures)/|^web/src/protocol\.ts$'
 page() (
   next/tools/check-page || exit $?
-  if touched "$page_inputs"; then (cd web && bun run test); fi
+  bundle & built=$!
+  tested=0
+  if touched "$page_inputs"; then (cd web && bun run test) || tested=$?; fi
+  wait "$built" || exit $?
+  exit "$tested"
+)
+# Build the page as a release does. The adapter is bundled from copies that
+# next/install/adapter.sh names, and no type check misses one left out there.
+bundle() (
+  set -e
+  out=$(mktemp -d)
+  trap 'chmod -R u+w "$out"; rm -rf "$out"' EXIT
+  bash next/install/adapter.sh next/gui "$out/adapter.js"
+  touched "$page_inputs|^next/install/" || exit 0
+  cat next/gui/push-worker.js next/gui/off-worker.js >"$out/guard.js"
+  (cd web && node_modules/.bin/vite build --logLevel error --outDir "$out/dist")
+  python3 -B next/install/assemble.py --bundle https://localhost:34871 "$out/dist" "$out/adapter.js" "$out/page" "$(date +%s)" "$out/guard.js"
 )
 # The worker leaves out features that the Rust lane builds with. Nix answers at
 # once when none of its real inputs changed.
