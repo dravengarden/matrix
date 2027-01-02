@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part6.generated.ts";
-import { Refusal, record, refusal, newer, type T_FolderDefaultsTag, decodeFolderDefaultsTag, type T_Id, decodeId, type T_FolderSettings, decodeFolderSettings, type T_InheritedFields, decodeInheritedFields, type T_FolderName, decodeFolderName, type T_FolderProject, decodeFolderProject, array, brand, type T_FolderTrash, decodeFolderTrash, type T_FolderRestore, decodeFolderRestore, type T_SidebarDetach, decodeSidebarDetach, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_Events, decodeEvents, type T_RecordPage, decodeRecordPage, type T_CallFlag, decodeCallFlag, type T_Detail, decodeDetail, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources } from "./contract.part6.generated.ts";
+import { Refusal, record, refusal, newer, type T_FolderDefaultsTag, decodeFolderDefaultsTag, type T_Id, decodeId, type T_FolderSettings, decodeFolderSettings, type T_InheritedFields, decodeInheritedFields, type T_FolderName, decodeFolderName, type T_FolderProject, decodeFolderProject, array, brand, type T_CallFlag, decodeCallFlag, type T_FolderTrash, decodeFolderTrash, type T_FolderRestore, decodeFolderRestore, type T_SidebarDetach, decodeSidebarDetach, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_Events, decodeEvents, type T_RecordPage, decodeRecordPage, type T_Detail, decodeDetail, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources } from "./contract.part6.generated.ts";
 
 
 export type T_FolderDefaults = { readonly tag: T_FolderDefaultsTag; readonly id: T_Id; readonly values: T_FolderSettings; readonly inherit: T_InheritedFields };
@@ -252,11 +252,11 @@ export function decodeRowKeys(raw: unknown): T_RowKeys | Refusal {
   return values;
 }
 
-export type T_SortSessions = { readonly tag: T_SortSessionsTag; readonly order: T_RowKeys };
+export type T_SortSessions = { readonly tag: T_SortSessionsTag; readonly order: T_RowKeys; readonly named?: T_CallFlag };
 
 export function decodeSortSessions(raw: unknown): T_SortSessions | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "order"];
+  const keys: readonly string[] = ["tag", "order", "named"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeSortSessionsTag(raw["tag"]);
@@ -264,7 +264,9 @@ export function decodeSortSessions(raw: unknown): T_SortSessions | Refusal {
   if (!Object.hasOwn(raw, "order")) return new Refusal("order", "required");
   const v_order = decodeRowKeys(raw["order"]);
   if (v_order instanceof Refusal) return v_order.at("order");
-  return { tag: v_tag, order: v_order };
+  const v_named = Object.hasOwn(raw, "named") ? decodeCallFlag(raw["named"]) : undefined;
+  if (v_named instanceof Refusal) return v_named.at("named");
+  return { tag: v_tag, order: v_order, ...(v_named === undefined ? {} : { named: v_named }) };
 }
 
 export type T_SortRowsTag = "sort_rows";
@@ -273,11 +275,11 @@ export function decodeSortRowsTag(raw: unknown): T_SortRowsTag | Refusal {
   return raw === "sort_rows" ? raw : refusal;
 }
 
-export type T_SortRows = { readonly tag: T_SortRowsTag; readonly order: T_RowKeys };
+export type T_SortRows = { readonly tag: T_SortRowsTag; readonly order: T_RowKeys; readonly named?: T_CallFlag };
 
 export function decodeSortRows(raw: unknown): T_SortRows | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "order"];
+  const keys: readonly string[] = ["tag", "order", "named"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeSortRowsTag(raw["tag"]);
@@ -285,7 +287,9 @@ export function decodeSortRows(raw: unknown): T_SortRows | Refusal {
   if (!Object.hasOwn(raw, "order")) return new Refusal("order", "required");
   const v_order = decodeRowKeys(raw["order"]);
   if (v_order instanceof Refusal) return v_order.at("order");
-  return { tag: v_tag, order: v_order };
+  const v_named = Object.hasOwn(raw, "named") ? decodeCallFlag(raw["named"]) : undefined;
+  if (v_named instanceof Refusal) return v_named.at("named");
+  return { tag: v_tag, order: v_order, ...(v_named === undefined ? {} : { named: v_named }) };
 }
 
 export type T_FolderChange = T_FolderTrash | T_FolderRestore | T_SidebarDetach | T_FolderDefaults | T_FolderCreate | T_FolderRename | T_FolderMove | T_FolderSort | T_FolderBind | T_FolderFile | T_FolderRemove | T_SortSessions | T_SortRows;

@@ -242,10 +242,67 @@ async fn a_session_gets_a_new_worker_a_title_and_its_model() -> Result<()> {
         .apply("mode", on("sessions.configure", TARGET, mode))
         .await?;
     assert_eq!(mode["value"]["status"], "rejected", "{mode}");
+    // Back: both at once what the worker still has, and only once.
+    let options = json!([{"id":"model","currentValue":"gpt-6.3-astra"},
+        {"id":"reasoning_effort","currentValue":"medium"}]);
+    r.ev(TARGET, json!({"event":"config_options","options":options}))
+        .await?;
+    r.pump(300).await?;
+    let back = on("sessions.config_revert_restore", TARGET, json!({}));
+    let set = r.apply("back", back.clone()).await?;
+    assert_eq!(set["value"]["status"], "accepted", "{set}");
+    let now = &r.hist(TARGET).await?["summary"]["options"];
+    for option in now.as_array().context("options")? {
+        ensure!(option["currentValue"] == option["nextValue"], "{now}");
+    }
+    assert_eq!(r.apply("back", back.clone()).await?, set);
+    let none = r.apply("none-back", back).await?;
+    assert_eq!(none["value"]["status"], "rejected", "{none}");
     let acts = r.acts(TARGET)?;
+    let set = ["set_option"; 4];
     ensure!(
-        acts == ["hibernate", "rename", "resume", "set_option", "set_option"],
+        acts == [&["hibernate", "rename", "resume"][..], &set].concat(),
         "{acts:?}"
+    );
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn settings_do_not_go_back_while_a_message_is_prepared() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        for flag in ["agent_sessions", "session_options", "queue_control"] {
+            v[flag] = json!(true);
+        }
+    })
+    .await?;
+    let options = |model: &str, effort: &str| {
+        json!({"event":"config_options","options":[
+        {"id":"model","currentValue":model},{"id":"reasoning_effort","currentValue":effort}]})
+    };
+    r.ev(TARGET, options("gpt-6.3-astra", "medium")).await?;
+    r.finish(TARGET, "EndTurn").await?;
+    r.pump(800).await?;
+    for (id, value) in [("model", "gpt-6.3-luna"), ("reasoning_effort", "high")] {
+        let set = json!({"config_id":id,"value":value});
+        let set = r.apply(id, on("sessions.configure", TARGET, set)).await?;
+        assert_eq!(set["value"]["status"], "accepted", "{set}");
+    }
+    r.apply("msg", submit(TARGET, "hello", json!({}))).await?;
+    r.until("no option sent", |r| {
+        r.other.iter().any(|o| o.contains("set_config_option"))
+    })
+    .await?;
+    // The model went to the worker, the effort did not.
+    let back = on("sessions.config_revert_restore", TARGET, json!({}));
+    let back = r.apply("back", back).await?;
+    assert_eq!(back["value"]["status"], "rejected", "{back}");
+    let now = &r.hist(TARGET).await?["summary"]["options"];
+    let next: Vec<_> = now.as_array().context("options")?.iter().collect();
+    ensure!(
+        next[0]["nextValue"] == "gpt-6.3-luna" && next[1]["nextValue"] == "high",
+        "{now}"
     );
     r.host.stop().await
 }

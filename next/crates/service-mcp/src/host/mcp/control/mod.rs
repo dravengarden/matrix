@@ -15,11 +15,13 @@ mod logins;
 mod looks;
 mod more;
 mod page;
+mod plugins;
 mod purge;
 mod queue;
 mod reads;
 mod select;
 mod sessions;
+mod sync;
 mod wide;
 
 use super::{
@@ -60,6 +62,7 @@ const PARTS: &[Part] = &[
     sessions::PART,
     more::PART,
     wide::PART,
+    sync::PART,
     copies::PART,
     create::PART,
     delegate::PART,
@@ -67,6 +70,7 @@ const PARTS: &[Part] = &[
     purge::PART,
     configured::PART,
     cache::PART,
+    plugins::PART,
 ];
 
 pub(super) const FAMILY: Family = Family {

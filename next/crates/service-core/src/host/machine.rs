@@ -167,6 +167,7 @@ pub struct Machines {
     reclaims: Mutex<reclaim::Reclaims>,
     /// What the page reads and changes, for the sessions of its owner.
     pub(super) pages: std::sync::OnceLock<std::sync::Weak<super::pages::Pages>>,
+    pub(super) extensions: std::sync::OnceLock<std::sync::Weak<super::extension::Manager>>,
 }
 impl Machines {
     pub(super) fn new(
@@ -228,6 +229,7 @@ impl Machines {
             shared,
             reclaims: Default::default(),
             pages: Default::default(),
+            extensions: Default::default(),
         }))
     }
 

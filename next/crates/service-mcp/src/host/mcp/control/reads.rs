@@ -59,6 +59,10 @@ pub(super) const ALL: &[(Operation, Answer)] = &[
         },
         placements,
     ),
+    (super::plugins::OPERATIONS, super::plugins::removals),
+    (super::plugins::INSTALLS, super::plugins::installs),
+    (super::plugins::HISTORY, super::plugins::whole),
+    (super::plugins::RECEIPT, super::plugins::confirmed),
 ];
 
 /// The ones that the page answers.

@@ -73,7 +73,7 @@ impl Joined {
             return Ok(None);
         }
         Ok(Some(
-            tx.query_row(
+            tx.kept_row(
                 "SELECT enabled,revision FROM service_auto_policy WHERE session=?",
                 [s],
                 |r| {

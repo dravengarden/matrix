@@ -107,7 +107,7 @@ pub(super) fn everywhere(write: &Write) -> Result<(), Value> {
     }
 }
 
-fn settings(values: &Value) -> Result<Value, Error> {
+pub(super) fn settings(values: &Value) -> Result<Value, Error> {
     let values = values
         .as_object()
         .ok_or_else(|| argument("give the values as an object"))?;
@@ -128,6 +128,11 @@ async fn folder(write: &Write) -> Result<Value, Value> {
         _ => defaults(&write.input),
     };
     let change = change.map_err(|error| sessions::wrong(write, error))?;
+    arranged(write, change).await
+}
+
+/// One change of the folders or of an order, through the route of the page.
+pub(super) async fn arranged(write: &Write, change: Value) -> Result<Value, Value> {
     let body = json!({"operation":write.domain,"change":change});
     // The route only says that the form is wrong, not where.
     serde_json::from_value::<crate::generated::FolderAsk>(body.clone()).map_err(|_| {

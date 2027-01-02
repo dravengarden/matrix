@@ -2,7 +2,6 @@
 //! in its own intake transaction, including when the response is lost.
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
-use std::collections::BTreeSet;
 
 /// The two tables whose rows can owe a session a notice, with the same columns.
 const OWERS: [&str; 2] = ["agent_calls", "agent_watches"];
@@ -29,10 +28,19 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
     let cause = calls::unstarted(tx, id)?.filter(|_| state == "stopped");
     let state = if cause.is_some() { "failed" } else { state };
     let result = match (state, cause) {
-        (_, Some(why)) => format!(
-            "failed, error {}: {} and its prompt was not sent",
-            why.code, why.text
-        ),
+        (_, Some(why)) => {
+            let said = if why.code == calls::NO_COPY.code {
+                calls::copy_reason(tx, id)?.map(|said| format!(" ({said})"))
+            } else {
+                None
+            };
+            format!(
+                "failed, error {}: {}{} and its prompt was not sent",
+                why.code,
+                why.text,
+                said.unwrap_or_default()
+            )
+        }
         ("unclear", _) => "unclear, a person must look".into(),
         ("needs_person", _) => "a person must look".into(),
         (other, _) => other.into(),
@@ -71,6 +79,12 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
     // Its result is stored, so the worker of the child gives its place back at
     // once. The dispatcher ends it once it is idle, also one whose start left
     // while the prompt was taken back. A newer prompt takes this back, and after one that came before the end the usual idle time counts.
+    if changed == 1 {
+        tx.execute(
+            "DELETE FROM service_retired WHERE effect=?",
+            [Clock::row(id)],
+        )?;
+    }
     if changed == 1 && matches!(state, "finished" | "failed" | "stopped") {
         // The stop of this call is a newer command of the child too.
         let stop = tx
@@ -194,36 +208,65 @@ impl Notice {
 /// ever. What `Launches` names does not count.
 const LAUNCH_LIMIT_MS: u64 = 10 * 60_000;
 
-/// Until when the open calls waited for something that has its own end: a hold
-/// of the account, the crash brake, a place or the next permitted start. The
-/// ten minutes count from there, or from the creation of the call.
+/// What the ten minutes of a call count from, over every restart. `Waits`: it
+/// waits for something that has its own end, a hold of the account, the crash
+/// brake, a place or the next permitted start. Otherwise the last of its
+/// creation and the stored end of such a wait.
 ///
-/// Only in memory, as in the old system. After a restart nobody knows what a
-/// call waited for, so its time counts from when the Machine is back, or from
-/// the restart if it does not come back.
-#[derive(Default)]
-pub(super) struct Launches {
-    since: Option<u64>,
-    met: bool,
-    until: BTreeMap<String, u64>,
+/// It is kept among the retired effects, so that the release before reads the
+/// ledger as ever. A call has one row at most, written when this changes and
+/// gone with its end.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Clock {
+    Waits,
+    Since(u64),
 }
-impl Launches {
-    /// Every look, also without an open call. Returns the first one.
-    fn look(&mut self, online: bool, now: u64) -> u64 {
-        self.met |= online;
-        *self.since.get_or_insert(now)
+impl Clock {
+    fn row(call: &str) -> String {
+        format!("launch:{call}")
     }
-    fn late(&mut self, call: &str, created: u64, free: bool, online: bool, now: u64) -> bool {
-        let since = self.look(online, now);
-        let unknown = created < since
-            && (!self.met || now == since)
-            && now.saturating_sub(since) < LAUNCH_LIMIT_MS;
-        if free || unknown {
-            self.until.insert(call.into(), now);
-            return false;
+    fn read(tx: &Transaction<'_>, call: &str) -> Result<Option<Self>> {
+        let text: Option<String> = tx
+            .query_row(
+                "SELECT reason FROM service_retired WHERE effect=?",
+                [Self::row(call)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        text.map(|text| {
+            Ok(match text.as_str() {
+                "waits" => Self::Waits,
+                ms => Self::Since(ms.parse()?),
+            })
+        })
+        .transpose()
+    }
+    fn save(self, tx: &Transaction<'_>, call: &str, child: &str) -> Result<()> {
+        let text = match self {
+            Self::Waits => "waits".into(),
+            Self::Since(ms) => ms.to_string(),
+        };
+        tx.execute(
+            "INSERT INTO service_retired VALUES(?,?,'launch',?,0)
+             ON CONFLICT(effect) DO UPDATE SET reason=excluded.reason",
+            (Self::row(call), child, text),
+        )?;
+        Ok(())
+    }
+    /// `began`: when this service first looked. A call from before it without
+    /// a row is of an older release, and nobody knows what it waited for.
+    fn next(stored: Option<Self>, created: u64, free: bool, began: u64, now: u64) -> Self {
+        match stored {
+            _ if free => Self::Waits,
+            // The wait ended since the last look, or while no service ran.
+            Some(Self::Waits) => Self::Since(now),
+            Some(since) => since,
+            None if created < began => Self::Since(now),
+            None => Self::Since(0),
         }
-        let from = self.until.get(call).map_or(created, |at| created.max(*at));
-        now.saturating_sub(from) > LAUNCH_LIMIT_MS
+    }
+    fn late(self, created: u64, now: u64) -> bool {
+        matches!(self, Self::Since(ms) if now.saturating_sub(ms.max(created)) > LAUNCH_LIMIT_MS)
     }
 }
 
@@ -705,6 +748,10 @@ impl Joined {
         if matches!(status, ledger::Status::Possible(_)) {
             return Ok(None);
         }
+        if matches!(&status, ledger::Status::Recorded(_, a::Outcome::NotWritten(n)) if n.proof == calls::TAKEN_BACK)
+        {
+            return Ok(Some("stopped"));
+        }
         // Nothing of it can be sent any more, whatever its start does.
         if self.db.read_with(|tx| {
             Ok(tx.query_row(
@@ -808,8 +855,18 @@ impl Joined {
         })
     }
 
-    /// Why this call fails now, with nothing of it sent and its start not sent
-    /// either. A lost sign-in fails at once. A place or a permitted start comes
+    /// The Machine refused to copy the caller's tree for this managed child.
+    fn copy_failed(&self, child: &str) -> Result<bool> {
+        self.db.read_with(|tx| {
+            Ok(
+                matches!(Self::checkout_in(tx, child)?, project::Checkout::Failed(_))
+                    && calls::managed::copied_tree(tx, child)?.is_some(),
+            )
+        })
+    }
+
+    /// Why this call fails now, with nothing of it sent: its start did not leave,
+    /// or its worker runs and the account lets no turn of it leave. A lost sign-in fails at once. A place or a permitted start comes
     /// some day, so waiting for one never does.
     fn unstarted(
         &self,
@@ -818,15 +875,24 @@ impl Joined {
         prompt: &str,
         now: u64,
     ) -> Result<Option<&'static calls::Unstarted>> {
-        let (created, unsent): (u64, bool) = self.db.read_with(|tx| {
-            Ok(tx.query_row(
+        let (created, unsent, bound, clock) = self.db.read_with(|tx| {
+            let (created, unsent, bound) = tx.query_row(
                 "SELECT created_ms,cancel_operation IS NULL AND EXISTS(SELECT 1 FROM service_ops
-                 WHERE session=?2 AND id=?3 AND attempt IS NULL) AND NOT EXISTS(
-                 SELECT 1 FROM service_dropped WHERE session=?2 AND id=?3)
+                 WHERE session=?2 AND id=?3 AND NOT EXISTS(
+                 SELECT 1 FROM attempts WHERE attempt_id=attempt)) AND NOT EXISTS(
+                 SELECT 1 FROM service_dropped WHERE session=?2 AND id=?3),
+                 EXISTS(SELECT 1 FROM service_ops WHERE session=?2 AND id=?3 AND attempt IS NOT NULL)
                  FROM agent_calls WHERE call=?1",
                 (call, child, command(prompt)),
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?)
+                |r| {
+                    Ok((
+                        r.get::<_, u64>(0)?,
+                        r.get::<_, bool>(1)?,
+                        r.get::<_, bool>(2)?,
+                    ))
+                },
+            )?;
+            Ok((created, unsent, bound, Clock::read(tx, call)?))
         })?;
         if !unsent {
             return Ok(None);
@@ -839,6 +905,8 @@ impl Joined {
         };
         let cause = if signed_out {
             &calls::SIGNED_OUT
+        } else if self.copy_failed(child)? {
+            &calls::NO_COPY
         } else {
             let free = matches!(
                 gate,
@@ -847,17 +915,19 @@ impl Joined {
                     | StartGate::Brake
                     | StartGate::Spacing
             ) || self.runtime.lock().unwrap().waiting.contains_key(child);
-            let online = !self.offline();
-            if !self
-                .launches
-                .lock()
-                .unwrap()
-                .late(call, created, free, online, now)
-            {
+            let began = *self.looked.get_or_init(|| now);
+            let next = Clock::next(clock, created, free, began, now);
+            if clock != Some(next) {
+                self.db.write_with(|tx| next.save(tx, call, child))?;
+            }
+            if !next.late(created, now) {
                 return Ok(None);
             }
             &calls::LATE
         };
+        if bound {
+            return Ok(Some(cause));
+        }
         let start = self.summary(child, &self.registration(child)?)?.start;
         let waits = match start {
             Start::Pending(_) | Start::Held(_) => true,
@@ -869,10 +939,9 @@ impl Joined {
 
     pub(super) async fn call_notices(&self, now: u64) -> Result<()> {
         self.settle_watches(now)?;
-        self.launches.lock().unwrap().look(!self.offline(), now);
+        self.looked.get_or_init(|| now);
         // One account sweep handles its own children, then its own parents.
         let mut after = 0u64;
-        let mut open = BTreeSet::new();
         loop {
             let rows=self.db.read_with(|tx|{
                 let mut stmt=tx.prepare("SELECT rowid,call,child,prompt FROM agent_calls WHERE account=? AND state='open' AND rowid>? ORDER BY rowid LIMIT 32")?;
@@ -883,7 +952,6 @@ impl Joined {
             }
             for (pos, id, child, prompt) in rows {
                 after = pos;
-                open.insert(id.clone());
                 if let Ok(Some(cause)) = self.unstarted(&id, &child, &prompt, now) {
                     // A refusal leaves it open for the next sweep.
                     let _ = self.expire_call(&id, cause).await;
@@ -896,11 +964,7 @@ impl Joined {
                 }
             }
         }
-        self.launches
-            .lock()
-            .unwrap()
-            .until
-            .retain(|call, _| open.contains(call));
+        self.stop_wished().await?;
         let before = {
             let mut rt = self.runtime.lock().unwrap();
             rt.notice.clear();
@@ -1120,6 +1184,7 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
          CREATE TABLE service_runs(session,epoch,exited);
          CREATE TABLE service_ops(session,id);
          CREATE TABLE service_rest(session PRIMARY KEY,epoch);
+         CREATE TABLE service_retired(effect);
          CREATE TABLE service_creation_titles(session); CREATE TABLE service_activity(session,title);
          INSERT INTO service_creation_titles VALUES('named'); INSERT INTO service_activity VALUES('named','A (b)\nc'),('task','private words');",
     )?;
@@ -1175,29 +1240,32 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
 
 #[cfg(test)]
 #[test]
-fn launches_count_ten_minutes_after_the_last_wait() {
+fn launches_count_ten_minutes_over_every_restart() {
     const MIN: u64 = 60_000;
-    let mut l = Launches::default();
-    l.look(true, 0);
-    // Nothing held it: from its creation.
-    assert!(!l.late("a", MIN, false, true, 11 * MIN));
-    assert!(l.late("a", MIN, false, true, 11 * MIN + 1));
+    let next = |clock, free, now| Clock::next(clock, MIN, free, 0, now);
+    // Nothing held it: from its creation, also after a restart.
+    let clock = next(None, false, 2 * MIN);
+    assert!(!clock.late(MIN, 11 * MIN));
+    assert!(clock.late(MIN, 11 * MIN + 1));
+    assert_eq!(
+        Clock::next(Some(clock), MIN, false, 9 * MIN, 9 * MIN),
+        clock
+    );
     // A place: from the end of the wait, each time anew.
     for end in [30 * MIN, 90 * MIN] {
-        assert!(!l.late("b", MIN, true, true, end));
-        assert!(!l.late("b", MIN, false, true, end + 10 * MIN));
-        assert!(l.late("b", MIN, false, true, end + 10 * MIN + 1));
+        let clock = next(Some(clock), true, end - 1);
+        assert!(!clock.late(MIN, end));
+        let clock = next(Some(clock), false, end);
+        assert!(!clock.late(MIN, end + 10 * MIN));
+        assert!(clock.late(MIN, end + 10 * MIN + 1));
     }
-    // After a restart: from when the Machine is back.
-    let mut l = Launches::default();
-    l.look(false, 100 * MIN);
-    assert!(!l.late("b", MIN, false, false, 104 * MIN));
-    assert!(!l.late("b", MIN, false, true, 105 * MIN));
-    assert!(!l.late("b", MIN, false, true, 114 * MIN));
-    assert!(l.late("b", MIN, false, true, 114 * MIN + 1));
-    // From the restart if it does not come back.
-    let mut l = Launches::default();
-    l.look(false, 100 * MIN);
-    assert!(!l.late("b", MIN, false, false, 109 * MIN));
-    assert!(l.late("b", MIN, false, false, 120 * MIN));
+    // A restart every 9 minutes, the Machine never back: one window, not many.
+    let mut clock = Some(Clock::Waits);
+    for n in 1..=3 {
+        clock = Some(Clock::next(clock, MIN, false, n * 9 * MIN, n * 9 * MIN));
+    }
+    assert!(clock.is_some_and(|c| c.late(MIN, 27 * MIN)));
+    // The release before kept nothing, so its calls begin anew once.
+    let old = Clock::next(None, MIN, false, 100 * MIN, 100 * MIN);
+    assert!(!old.late(MIN, 110 * MIN) && old.late(MIN, 111 * MIN));
 }

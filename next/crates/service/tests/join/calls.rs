@@ -1206,9 +1206,9 @@ async fn calls_snapshot_change() -> Result<()> {
         (
             "write",
             "calls.cancel",
-            StartGate::Open,
-            Some("caller changed"),
-            1,
+            StartGate::AccountHold,
+            Some("account unavailable"),
+            2,
         ),
         (
             "hold",
@@ -1254,6 +1254,127 @@ async fn calls_snapshot_change() -> Result<()> {
     Ok(())
 }
 
+/// An account that moves between the look at it and the claim, as often as the test says.
+struct Moving {
+    db: Journal,
+    s: Joined,
+    moving: Joined,
+    moves: Arc<std::sync::atomic::AtomicUsize>,
+    _root: tempfile::TempDir,
+}
+
+impl Moving {
+    async fn new() -> Result<Self> {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let root = tempfile::tempdir()?;
+        let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
+        Joined::install_events(&db)?;
+        let s = fixture_service(db.clone(), catalog_for("codex").await?, "fixture".into());
+        parent(&s, "n-a").await?;
+        let moves = Arc::new(AtomicUsize::new(0));
+        let (left, writer, peer) = (moves.clone(), db.clone(), s.clone());
+        let moving = s.clone().with_admission(move |_| {
+            if left
+                .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                drop(account::adapter(
+                    writer.clone(),
+                    peer.clone(),
+                    Store::default(),
+                ));
+            }
+            service::join::StartGate::Open
+        });
+        Ok(Self {
+            db,
+            s,
+            moving,
+            moves,
+            _root: root,
+        })
+    }
+    fn moves(&self, n: usize) {
+        self.moves.store(n, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn calls(&self) -> Result<u64> {
+        self.db
+            .read_with(|tx| Ok(tx.query_row("SELECT count(*) FROM agent_calls", [], |r| r.get(0))?))
+    }
+    async fn go(&self, action: &str, args: Value, op: &str) -> Result<Value> {
+        ask(&self.moving, "n-a", action, args, op, Limits::default()).await
+    }
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_start_while_the_account_moves() -> Result<()> {
+    use service::join::calls::Moved;
+    let m = Moving::new().await?;
+    // One move refuses the call and stores nothing. Then the same ID starts it.
+    m.moves(1);
+    let refused = m.go("calls.start", task("a"), "once").await;
+    assert!(refused.unwrap_err().is::<Moved>());
+    assert_eq!(m.calls()?, 0);
+    let first = m.go("calls.start", task("a"), "once").await?;
+    // What was accepted is never called "nothing was started".
+    m.moves(1000);
+    let again = m.go("calls.start", task("a"), "once").await?;
+    assert_eq!(again["call"], first["call"]);
+    assert_eq!(m.calls()?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_cancel_accepted_before_the_account_moved() -> Result<()> {
+    let m = Moving::new().await?;
+    let call = m.go("calls.start", task("a"), "one").await?["call"].clone();
+    let args = json!({"call":call});
+    m.go("calls.cancel", args.clone(), "halt").await?;
+    m.moves(1000);
+    let again = m.go("calls.cancel", args, "halt").await?;
+    assert_eq!(again["call"], call);
+    Ok(())
+}
+
+/// A stop of the caller is the end of what its turn asked for. The worker has
+/// the stop already or not; nothing that waits inside the service starts later.
+#[tokio::test]
+#[ignore = "staged session"]
+async fn no_calls_start_after_an_accepted_stop_of_the_caller() -> Result<()> {
+    for handed in [false, true] {
+        let m = Moving::new().await?;
+        let (s, db) = (&m.s, &m.db);
+        delivered(db, s, "n-a")?;
+        s.step("n-a", 1).await?;
+        let work = json!({"tag":"prompt","session":"n-a","operation":"work","text":"task"});
+        call(s, work).await?;
+        let id = delivered(db, s, "n-a")?;
+        s.step("n-a", 3).await?;
+        receive(db, "n-a", 1, started(0, &id))?;
+        s.follow("n-a", "w", 4).await?;
+        m.moves(usize::MAX);
+        let stop = async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let halt = json!({"tag":"stop","session":"n-a","operation":"halt","prompt":"work"});
+            call(s, halt).await?;
+            if handed {
+                delivered(db, s, "n-a")?;
+                s.step("n-a", 5).await?;
+            }
+            let before = m.calls()?;
+            m.moves(0);
+            Ok::<_, anyhow::Error>(before)
+        };
+        let (answer, before) = tokio::join!(m.go("calls.start", task("a"), "one"), stop);
+        assert_eq!(before?, 0);
+        assert_eq!(m.calls()?, 0, "started after the stop: {answer:?}");
+        assert!(answer.is_err());
+    }
+    Ok(())
+}
+
 /// A call whose start has not left, under a gate and a line that the test moves.
 struct Waiting {
     db: Journal,
@@ -1284,7 +1405,7 @@ impl Waiting {
             })
             .with_line(move || l.load(std::sync::atomic::Ordering::SeqCst));
         parent(&s, "n-a").await?;
-        s.recover(1).await?;
+        s.recover(0).await?;
         let call = ask(
             &s,
             "n-a",
@@ -1383,7 +1504,7 @@ async fn calls_fail_at_once_after_a_lost_sign_in() -> Result<()> {
 }
 
 /// A Machine that is away when the call is made fails it at once. One that
-/// leaves later has ten minutes, and a restart takes nothing of them.
+/// leaves later has ten minutes, over every restart.
 #[tokio::test]
 #[ignore = "staged session"]
 async fn calls_wait_ten_minutes_for_a_machine_that_left() -> Result<()> {
@@ -1397,8 +1518,8 @@ async fn calls_wait_ten_minutes_for_a_machine_that_left() -> Result<()> {
     assert_eq!(row["reason"], "Machine disconnected", "{row}");
     w.failed(10 * MINUTE + 1000, "launch_timeout").await?;
 
-    // After a restart nobody knows that the call waited for a place before, and
-    // the Machine needs a moment to come back.
+    // A call from before this service, of which nothing is stored: nobody knows
+    // that it waited for a place, so its ten minutes begin anew once.
     let w = Waiting::new(true).await?;
     let line = w.line.clone();
     line.store(false, Ordering::SeqCst);

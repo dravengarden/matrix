@@ -1019,6 +1019,52 @@ async fn quiet_list_rechecks_access_and_keeps_fresh_orders_without_a_body() -> R
     Ok(())
 }
 
+/// A page that asks for its list together with the notices reads it again only
+/// when the list may have begun before the notices did.
+#[tokio::test]
+async fn a_list_tells_which_changes_it_cannot_miss() -> Result<()> {
+    let (_root, service) = fixture(1)?;
+    let app = crate::http::router(service.clone())
+        .merge(service.clone().read_routes())
+        .layer(Extension(Caller::Person {
+            subject: "reader".into(),
+        }));
+    let ask = async |path: &str, body: &'static str, reads: &str| {
+        let request = HttpRequest::post(path)
+            .header("content-type", "application/json")
+            .header("matrix-reads", reads)
+            .body(Body::from(body))?;
+        anyhow::Ok(app.clone().oneshot(request).await?)
+    };
+    let began = async |known: &str| -> Result<u64> {
+        let list = ask(crate::PATH, r#"{"tag":"list"}"#, known).await?;
+        Ok(list.headers()["matrix-began"].to_str()?.parse()?)
+    };
+    let greeting = async || -> Result<u64> {
+        // As the page asks.
+        let reply = ask("/v1/watch", "{}", "order,began,beat").await?;
+        let mut watch = reply.into_body().into_data_stream();
+        let line: Value = serde_json::from_slice(&watch.next().await.unwrap()?)?;
+        line["order"].as_u64().context("no order")
+    };
+    // Both were asked for at once, and nothing changed between them.
+    let list = began("began").await?;
+    assert!(list > greeting().await?);
+    // This change is in neither.
+    service.changed("n-0");
+    assert!(list < greeting().await?);
+    assert!(began("began").await? > greeting().await?);
+    // An older page meets neither.
+    let old = ask(crate::PATH, r#"{"tag":"list"}"#, "order").await?;
+    assert!(!old.headers().contains_key("matrix-began"));
+    let mut old = ask("/v1/watch", "{}", "order")
+        .await?
+        .into_body()
+        .into_data_stream();
+    assert_eq!(&old.next().await.unwrap()?[..], b"{}\n");
+    Ok(())
+}
+
 #[tokio::test]
 async fn quiet_recent_list_starts_with_the_newest_and_visits_every_row_once() -> Result<()> {
     let (_root, service) = fixture(59)?;

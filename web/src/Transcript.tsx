@@ -427,6 +427,7 @@ export function Transcript({
               showLiveCompactionRequest={pres.showLiveCompactionRequest}
               compacting={pres.compacting}
               lastSig={pres.lastSig}
+              runningCommand={pres.runningCommand}
               crashDetail={pres.crashDetail}
               conversationContext={conversationContext}
               loading={loading}

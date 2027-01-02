@@ -13,6 +13,7 @@ mod database;
 mod erase;
 mod growth;
 mod hold;
+mod kept;
 mod packed;
 mod pages;
 pub use packed::packed_bound;
@@ -26,9 +27,10 @@ use anyhow::{Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use std::sync::{Arc, Mutex};
 
-pub use attempts::{Item, Status};
+pub use attempts::{Claimed, Item, Status};
 use database::Database;
 pub use erase::{ERASED, Table};
+pub use kept::Kept;
 pub use spent::spent;
 pub use watch::Watch;
 

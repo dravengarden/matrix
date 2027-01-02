@@ -34,7 +34,7 @@ pub(super) const READS: &[(Operation, Read)] = &[
     ),
     looks!(
         "sessions.config_revert",
-        "{session_id:string}; values: what the worker still uses of the settings that were changed since the last sent message; empty once a message is sent. sessions.configure sets a value back",
+        "{session_id:string}; values: what the worker still uses of the settings that were changed since the last sent message; empty once a message is sent. sessions.config_revert_restore sets them back",
         replaced
     ),
     looks!(
@@ -99,6 +99,11 @@ pub(super) const READS: &[(Operation, Read)] = &[
         components
     ),
     looks!("folders.list", "{}", folders),
+    looks!(
+        "sync.read",
+        "{state:'title'|'order'|'workspace-order'|'folders'}; the titles, one of the orders or the folders as sync.apply changes them. The queue of a session is in sessions.queue",
+        super::sync::read
+    ),
     looks!("folders.defaults", "{folder:string}", folder),
     looks!(
         "machines.health",

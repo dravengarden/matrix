@@ -54,15 +54,18 @@ pub fn unresolved(&self, after: i64, limit: u32) -> Result<Vec<Unresolved>>
 pub fn watch(&self, watch: Watch) -> Result<()>
 pub fn with_snapshot( mut self, hook: impl Fn(&rusqlite::Transaction, &str, &State) -> Result<()> + Send + Sync + 'static, ) -> Self
 pub fn write_with<T>(&self, write: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T>
+pub struct Claimed {}
 pub struct Entry { pub cursor: i64, pub input_id: String, pub item: Item, pub tries: u32, pub blocks: bool, pub reason: Option<String>, pub raw: Option<Vec<u8>>, }
 pub struct Item { pub input: Input, pub status: Status, }
 pub struct Journal
 pub struct Pending { pub cursor: i64, pub actor: String, pub revision: u64, pub item: String, pub effect: Effect, }
 pub struct Table { pub name: String, pub columns: Vec<String>, }
 pub struct Unresolved { pub cursor: i64, pub scope: String, pub attempt: Attempt, pub outcome: Option<Outcome>, }
+pub trait Kept {
 pub type Watch = fn(&[Table]) -> String;
-pub use attempts::{Item, Status};
+pub use attempts::{Claimed, Item, Status};
 pub use erase::{ERASED, Table};
+pub use kept::Kept;
 pub use packed::packed_bound;
 pub use pages::{Cause, Entry, Pending, Unresolved};
 pub use spent::spent;

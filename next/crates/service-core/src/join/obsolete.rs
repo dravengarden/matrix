@@ -52,7 +52,7 @@ impl Joined {
         }
         self.db.read_with(|tx| {
             Ok(tx
-                .query_row(
+                .kept_row(
                     "SELECT session FROM service_dispatch_errors WHERE session=?",
                     [session],
                     |_| Ok(broken()),

@@ -4,6 +4,7 @@ use super::{Joined, a};
 use account_authority as ac;
 use anyhow::{Context, Result, ensure};
 use ledger::Journal;
+use ledger::Kept as _;
 use machine_link::{
     Action, Admission, Error, Ledger, PendingReport, Receipt, Request, Session, Source, View,
 };
@@ -362,6 +363,10 @@ pub(crate) fn storage(error: anyhow::Error) -> Error {
     if error.is::<Changed>() {
         return Error::Busy;
     }
+    // A stop took the prompt back first. That is no fault of the line.
+    if error.is::<ledger::Claimed>() {
+        return Error::Unclaimed;
+    }
     // A row that cannot be read belongs to one session, like a bad stream.
     // The line goes on for all others of its Machine.
     if error.is::<serde_json::Error>() {
@@ -376,7 +381,7 @@ pub(crate) fn storage(error: anyhow::Error) -> Error {
 
 pub(super) fn view(tx: &Transaction<'_>, session: &str) -> Result<Option<View>> {
     let raw: Option<Vec<u8>> = tx
-        .query_row(
+        .kept_row(
             "SELECT body FROM link_views WHERE session=?",
             [session],
             |r| r.get(0),
@@ -453,7 +458,7 @@ pub(super) fn check_source(tx: &Transaction<'_>, attempt: &a::Attempt, worker: &
 
 pub(super) fn start_id(tx: &Transaction<'_>, b: &Session) -> Result<Option<String>> {
     let id: Option<String> = tx
-        .query_row(
+        .kept_row(
             "SELECT id FROM attempts JOIN link_targets ON id=attempt_id
                  WHERE scope=? AND destination=? AND epoch=? AND action=?
                  ORDER BY number DESC LIMIT 1",
@@ -516,7 +521,7 @@ pub(super) fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Opt
 // A transcript position stays bound to the original evidence even if the
 // command ID is assigned later. Dismissal records a separate person receipt.
 pub(super) fn answer_refusal(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
-    Ok(tx.query_row(
+    Ok(tx.kept_row(
         "SELECT 'refusal:' || u.id FROM service_answer_refusals u WHERE u.session=? AND NOT EXISTS
          (SELECT 1 FROM service_reviews r WHERE r.session=u.session AND r.input_id='refusal:' || u.id)
          ORDER BY u.id LIMIT 1", [session], |r|r.get(0)
@@ -531,7 +536,7 @@ pub(super) fn pending_review(tx: &Transaction<'_>, session: &str) -> Result<Opti
 }
 
 pub(super) fn unbound(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
-    Ok(tx.query_row(
+    Ok(tx.kept_row(
         "SELECT 'unbound:' || u.id FROM service_unbound u WHERE u.session=? AND NOT EXISTS
          (SELECT 1 FROM service_reviews r WHERE r.session=u.session AND r.input_id='unbound:' || u.id)
          ORDER BY u.id LIMIT 1", [session], |r|r.get(0)
@@ -1128,6 +1133,10 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         .is_some_and(|t| now.up_ms.saturating_sub(t.up_ms) < policy.first_start_ms);
                 self.service.wait_for(attempt, &state, reopening, r);
             }
+        }
+        if attempt.kind == ac::Kind::Turn {
+            self.service
+                .turn_waits(attempt, &state, answer.as_ref().err());
         }
         answer.map_err(|_| Error::Account)?;
         Ok(())

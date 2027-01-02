@@ -182,6 +182,11 @@ fn rules(body: &Value) -> Result<Option<Value>, Error> {
         Ok(part.clone())
     };
     let memory = part("memory", &["tools", "recall"])?;
+    if body["calls"].get("review").is_some() {
+        return Err(argument(
+            "calls.review is not here yet: it orders Claude and GPT reviewers, and no Claude is connected to this Matrix so far. Until then the order of the owner counts for all sessions, see skills.config review. Nothing was changed",
+        ));
+    }
     let calls = part("calls", &["enabled", "targets", "default", "max_per_turn"])?;
     let mut rules = json!({});
     for (from, key, to) in [

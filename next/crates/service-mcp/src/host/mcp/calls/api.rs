@@ -241,7 +241,12 @@ pub(super) fn finish(door: &Door, result: anyhow::Result<Value>) -> Value {
         {
             no("preset_refused")
         }
+        Err(e) if e.is::<calls::managed::NoSource>() => {
+            let why = e.downcast_ref::<calls::managed::NoSource>();
+            refused("source_unavailable", why.map_or("", |e| e.0))
+        }
         Err(e) if e.is::<No>() => no(agent_use::DENIED),
+        Err(e) if e.is::<calls::Moved>() => account_changed(),
         Err(_) => uncertain(),
     }
 }

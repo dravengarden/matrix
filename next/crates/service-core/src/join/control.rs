@@ -14,6 +14,7 @@ pub mod edits;
 mod goal;
 pub mod gone;
 pub mod inline;
+pub mod plugins;
 pub(crate) mod routes;
 pub mod served;
 mod wave;
@@ -612,8 +613,10 @@ impl Joined {
             if let Some(receipt) = receipt.as_object_mut() {
                 receipt.remove("past");
             }
-            if receipt["status"] == "pending" && receipt["delivery"] != "interrupt" {
-                // An addition to a turn is settled by the worker, later.
+            let message = receipt["delivery"].as_str();
+            if receipt["status"] == "pending" && message.is_some_and(|way| way != "interrupt") {
+                // An addition to a turn is settled by the worker, later. An open
+                // receipt of anything else stays pending, as in the old Matrix.
                 let state: Option<String> = tx
                     .query_row(
                         "SELECT state FROM service_steers WHERE session=? AND operation=?",

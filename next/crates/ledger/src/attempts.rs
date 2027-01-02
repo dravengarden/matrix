@@ -1,5 +1,6 @@
 //! Adapted from actor_ledger/effects.rs at 68e580ad7ad79c634f211474a3e522253b27a265.
 //! All classes use one reservation. Only native reconciliation can resolve it.
+use crate::Kept;
 use crate::{Journal, decode, encode, id};
 use actor_contract::{
     Attempt, AttemptRef, CommandAnswer, Effect, EffectResult, EffectResultTag, Input, Outcome,
@@ -17,6 +18,19 @@ pub enum Status {
     Recorded(Attempt, Outcome),
 }
 
+/// Someone else has this claim. Found before the first write of this one, so
+/// this caller committed nothing and may send nothing.
+#[derive(Debug)]
+pub struct Claimed {}
+
+impl std::fmt::Display for Claimed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("already claimed")
+    }
+}
+
+impl std::error::Error for Claimed {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub input: Input,
@@ -28,7 +42,7 @@ pub(crate) fn lookup(
     key: &str,
 ) -> Result<Option<(String, Attempt, Option<Outcome>)>> {
     let row = db
-        .query_row(
+        .kept_row(
             "SELECT scope,destination,epoch,number,outcome FROM attempts WHERE attempt_id=?",
             [key],
             |r| {
@@ -144,6 +158,12 @@ fn reserve(
     number: u64,
 ) -> Result<(Attempt, Effect)> {
     let key = &reference.attempt_id;
+    // Before the effect: one that is claimed and finished is no longer there.
+    ensure!(
+        !tx.prepare_cached("SELECT 1 FROM attempts WHERE attempt_id=?")?
+            .exists([key])?,
+        Claimed {}
+    );
     let (payload, bound, item_id): (Vec<u8>, i64, String) = tx.query_row(
         "SELECT e.payload,e.item,d.input_id FROM dispatchable e JOIN log l USING(receipt)
          JOIN deliveries d ON d.id=e.item WHERE e.effect_id=?1 AND l.actor=?2",

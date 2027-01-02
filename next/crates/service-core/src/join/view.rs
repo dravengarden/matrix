@@ -235,9 +235,11 @@ impl Joined {
                     {
                         bail!("foreign start")
                     }
-                    Some((_, _, Some(Outcome::Written(_)))) => Start::Ready(Ready {
-                        tag: ReadyTag::Ready,
-                    }),
+                    Some((_, _, Some(Outcome::Written(_)))) => {
+                        self.waiting_turn(session)?.unwrap_or(Start::Ready(Ready {
+                            tag: ReadyTag::Ready,
+                        }))
+                    }
                     Some((_, _, Some(Outcome::NotWritten(n)))) => Start::Refused(Refused {
                         tag: RefusedTag::Refused,
                         reason: self.readable_proof(n.proof),
@@ -394,6 +396,8 @@ impl Joined {
                 reason: if n.proof == machine::UNDELIVERED || n.proof == attempt.attempt_id {
                     "The worker did not send this prompt. You can decide whether to send it again."
                         .into()
+                } else if n.proof == calls::TAKEN_BACK {
+                    "Its call ended before this prompt was sent.".into()
                 } else {
                     n.proof
                 },
@@ -906,7 +910,7 @@ impl Joined {
             )
         };
         let mut directory = self.db.read_with(|tx| {
-            let mut stmt = tx.prepare(sql)?;
+            let mut stmt = tx.prepare_cached(sql)?;
             let mut rows = if let Some(focus) = focus {
                 stmt.query((start, focus))?
             } else {
@@ -1202,7 +1206,7 @@ impl Joined {
         }
         let page = serde_json::to_string(&sessions.collect::<Vec<_>>())?;
         self.db.read_with(|tx| {
-            let mut stmt = tx.prepare(ASLEEP)?;
+            let mut stmt = tx.prepare_cached(ASLEEP)?;
             let rows = stmt.query_map([page], |r| {
                 Ok((
                     r.get(0)?,
@@ -1253,7 +1257,7 @@ impl Joined {
                     }));
             };
             let end: Option<String> = tx
-                .query_row(
+                .kept_row(
                     "SELECT target FROM service_ends e JOIN service_runs USING(session,epoch)
                      WHERE session=? AND epoch=? AND e.worker=?",
                     (s, v.binding.epoch, w),
@@ -1261,7 +1265,7 @@ impl Joined {
                 )
                 .optional()?;
             if v.exited {
-                let confirmed = tx.query_row(
+                let confirmed = tx.kept_row(
                     "SELECT EXISTS(SELECT 1 FROM service_hibernated WHERE session=? AND worker=?)",
                     (s, w),
                     |r| r.get::<_, bool>(0),

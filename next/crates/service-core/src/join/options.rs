@@ -79,7 +79,7 @@ pub(super) fn desired(
     initial: bool,
     from: &str,
 ) -> Result<Map<String, Value>> {
-    let mut stmt = tx.prepare(&format!(
+    let mut stmt = tx.prepare_cached(&format!(
         "SELECT name,CASE WHEN ?2 THEN initial ELSE desired END
          FROM {from} WHERE session=?1"
     ))?;
@@ -132,6 +132,48 @@ pub(super) fn launch_options(tx: &Transaction<'_>, s: &str) -> Result<Map<String
         }
     }
     Ok(options)
+}
+
+pub(super) const NOTHING_BACK: &str = "not accepted: nothing to go back to: a message was sent since the change, or only the access mode changed, which is for a person";
+
+/// The model and the effort that the worker reports, where another one waits
+/// for the next message. What went to the worker already is not among them.
+/// While a message is prepared its settings go one after another, so then
+/// nothing goes back: the message would leave with a pair that nobody chose.
+fn replaced(tx: &Transaction<'_>, s: &str) -> Result<Vec<(String, Value)>> {
+    let preparing: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM service_options o JOIN service_runs r ON r.session=o.session AND r.worker=o.sent
+         WHERE o.session=? AND NOT EXISTS(SELECT 1 FROM service_begin b
+           WHERE b.session=o.session AND b.worker=o.sent AND b.position>o.after_seq))",
+        [s],
+        |r| r.get(0),
+    )?;
+    ensure!(!preparing, NOTHING_BACK);
+    let reported = summary::latest(tx, s, "config_options")?.unwrap_or_default();
+    let mut stmt = tx.prepare(
+        "SELECT name,desired FROM service_options
+         WHERE session=? AND sent_revision IS NOT revision ORDER BY name",
+    )?;
+    let rows = stmt
+        .query_map([s], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+    let mut back = Vec::new();
+    for (name, wish) in rows {
+        let wish = stored(&name, &wish)?;
+        let now = reported["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|o| o["id"] == name.as_str())
+            .map(|o| o["currentValue"].clone());
+        if let Some(now) = now
+            && valid(&now)
+            && now != wish
+        {
+            back.push((name, now));
+        }
+    }
+    Ok(back)
 }
 
 impl Joined {
@@ -266,6 +308,66 @@ impl Joined {
             })
         })
     }
+    /// Back: what the worker still uses, instead of what was chosen since the
+    /// last message. All of it in one write. The access mode is for a person.
+    pub(super) fn restore_options(&self, s: &str, id: &str, order: &control::Order) -> Result<()> {
+        let reg = self.registration(s)?;
+        self.check_person(&reg.owner, s)?;
+        self.still_open(s, id)?;
+        ensure!(
+            self.session_options,
+            "not accepted: session options unavailable"
+        );
+        self.check_provider(&reg)?;
+        ensure!(!self.db.needs_review(), "review required");
+        self.db.write_with(|tx| {
+            ensure!(
+                profiles::allows_override(tx, s)?,
+                "not accepted: agent options are fixed"
+            );
+            let back = replaced(tx, s)?;
+            ensure!(!back.is_empty(), NOTHING_BACK);
+            let by = order.by();
+            for (n, (name, value)) in back.iter().enumerate() {
+                let operation = if n == 0 {
+                    id.into()
+                } else {
+                    format!("{id}-{n}")
+                };
+                let wish = SetOption {
+                    tag: SetOptionTag::SetOption,
+                    operation: operation.clone(),
+                    session: s.into(),
+                    option: name.clone(),
+                    value: value.clone(),
+                };
+                Self::once_in(
+                    tx,
+                    &by,
+                    ("set_option", &wish.operation, &wish.session),
+                    &wish,
+                    |tx| {
+                        tx.execute(
+                            "UPDATE service_options SET desired=?,revision=revision+1
+ WHERE session=? AND name=?",
+                            (value.to_string(), s, name),
+                        )?;
+                        Ok(())
+                    },
+                )?;
+            }
+            // Only together are they what the worker has.
+            for (name, value) in &back {
+                control::create::may_choose(tx, &reg.provider, s, name, value)?;
+            }
+            summary::record(tx, s, (self.now)(), None)?;
+            order.save(tx, self, s, id, (self.now)())
+        })?;
+        self.changed(s);
+        self.wake_dispatch();
+        Ok(())
+    }
+
     // The worker only receives stored choices before a prompt. Keep its
     // reported currentValue intact, including for the admission check.
     pub(super) fn describe_choices(
@@ -622,14 +724,14 @@ pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<OptionWai
     let position = transcript::Stream::new(s, worker)?.position(tx)?;
     let caught_up = position.through == position.observed && position.through == v.position;
     let latest = tx
-        .query_row(LATEST, (s, worker), |r| {
+        .kept_row(LATEST, (s, worker), |r| {
             Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?))
         })
         .optional()?;
     let (seq, frame) = latest.unwrap_or_default();
     let frame: Value = serde_json::from_str(&frame).unwrap_or_default();
     for (name, value) in options {
-        let (revision, same_worker, after, same_revision) = tx.query_row(
+        let (revision, same_worker, after, same_revision) = tx.kept_row(
             &format!(
                 "SELECT revision,sent IS ?,coalesce(after_seq,0),sent_revision IS revision FROM {}
              WHERE session=? AND name=?",

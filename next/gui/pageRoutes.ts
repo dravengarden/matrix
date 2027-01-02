@@ -26,7 +26,7 @@ import { tasks, taskMethod } from "./tasks.ts";
 import { record } from "../crates/service/contract.generated.ts";
 import { away } from "./both.ts";
 import { Creation, destination, refuse } from "./create.ts";
-import { noneYet } from "./none.ts";
+import { noneYet, Nowhere } from "./none.ts";
 import { callRead } from "./called.ts";
 import { checkoutRead } from "./checkout.ts";
 import { inspect } from "./paths.ts";
@@ -46,6 +46,7 @@ import type { PageContext } from "./pageContext.ts";
 
 export class PageRoutes {
   readonly app:PageContext;
+  readonly nowhere: Nowhere = new Nowhere();
   constructor(app:PageContext){this.app=app;}
   async waitForList(signal: AbortSignal, conversation = false): Promise<void> {
     const readyLine = () => conversation ? this.app.active?.reading() : this.app.active?.connected();
@@ -164,6 +165,8 @@ export class PageRoutes {
     }
     if (this.app.state !== "ready" || this.app.descriptor === undefined || Date.now() >= this.app.expires)
       return this.app.state === "away" ? this.app.no(away("new")) : this.app.no("Sign in to open sessions.", 401);
+    const nowhere = this.nowhere.answer(req.method, path);
+    if (nowhere !== undefined) return nowhere;
     const image = artifactPath.exec(path);
     if (image != null && req.method === "GET") return this.app.call("/v1/images/" + image[1], { signal: req.signal });
     const interaction = widgetRequest(req, path, this.app.call);
