@@ -13,7 +13,7 @@ python3 "$here/content.py" "${CARGO_TARGET_DIR:-target}/debug/cowboy-plugin-pack
   cd next
   open=()
   if [[ $PROVIDER == claude-code ]]; then open=(--features claude-open); fi
-  cargo build --quiet --locked -p service --bin service "${open[@]}"
+  tools/with-llvm cargo build --quiet --locked -p service --bin service "${open[@]}"
   wasm=$(bash crates/session-core/build-wasm.sh | tail -1)
   bash packs/session/stage.sh "$wasm" "$work/session"
   target=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')

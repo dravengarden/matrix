@@ -118,7 +118,7 @@ async fn evidence(kind: ProviderKind) -> Result<()> {
     );
     assert_ne!(h["summary"]["again"], "offered");
     let refresh = async {
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        clock::sleep(Duration::from_millis(25)).await;
         assert_eq!(
             link.receive(c, &frame(json!({"type":"heartbeat"})), 10),
             Err(Error::Closed)
@@ -375,7 +375,7 @@ async fn end_anyway_renews_for_an_unknown_start_without_an_epoch() -> Result<()>
     refused(&s, agent(), confirm(&id)).await?;
     peer.deliver(&link, c, &beat, 6).unwrap();
     let renew = async {
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        clock::sleep(Duration::from_millis(25)).await;
         assert_eq!(link.receive(c, &beat, 7), Err(Error::Closed));
         open(&link, &peer, "new", vec![]);
     };

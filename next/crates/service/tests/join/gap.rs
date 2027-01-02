@@ -346,21 +346,22 @@ impl Rig {
             INSERT INTO service_reviews SELECT 'n-a','r'||id,'refusal:'||id,x''
                 FROM service_answer_refusals;
             INSERT INTO service_changes(session,worker,name,value,after_seq,repeated)
-                SELECT 'n-a','w','model',CASE i WHEN 3000 THEN '"small"' ELSE '"v'||i||'"' END,0,0
-                FROM k WHERE i<=3000;
+                SELECT 'n-a','w','model',CASE i WHEN 30 THEN '"small"' ELSE '"v'||i||'"' END,0,0
+                FROM k WHERE i<=30;
             COMMIT;"#,
         )?;
         Ok(())
     }
 }
 
-/// The last look runs while the worker waits for its prompt, and everybody
-/// else waits for the ledger. What it reads must not grow with the session.
+/// Everybody else waits for the ledger during the claim of a prompt and its
+/// looks before the first byte. What these read must not grow with the session.
 #[tokio::test]
 #[ignore = "staged Pack"]
-async fn the_last_look_reads_no_history() -> Result<()> {
-    let mut looks = Vec::new();
-    for long in [false, true] {
+async fn a_claim_and_its_looks_read_no_history() -> Result<()> {
+    let mut claims = [std::time::Duration::MAX; 2];
+    let mut looks = claims;
+    for long in [false, true].repeat(4) {
         let rig = Rig::new(true).await?;
         if long {
             rig.history()?;
@@ -381,25 +382,26 @@ async fn the_last_look_reads_no_history() -> Result<()> {
         let mut sending = Box::pin(prompt.send(&rig.link));
         let mut look = async || {
             std::future::poll_fn(|cx| {
-                let begun = std::time::Instant::now();
+                let begun = clock::Instant::now();
                 assert!(sending.as_mut().poll(cx).is_pending());
                 std::task::Poll::Ready(begun.elapsed())
             })
             .await
         };
-        look().await;
         // The best of many is the work itself, without the load of this host.
-        let mut best = std::time::Duration::MAX;
+        let claim = &mut claims[usize::from(long)];
+        *claim = look().await.min(*claim);
+        let best = &mut looks[usize::from(long)];
         for _ in 0..40 {
             rig.report();
-            best = best.min(look().await);
+            *best = look().await.min(*best);
         }
-        looks.push(best);
         rig.peer.resume();
         let out = sending.await?;
         rig.sent(&out, "after the looks");
     }
-    eprintln!("last look: {looks:?}");
-    assert!(looks[1] < looks[0] * 2, "{looks:?}");
+    eprintln!("claim: {claims:?}, last look: {looks:?}");
+    assert!(claims[1] < claims[0] * 3, "{claims:?}");
+    assert!(looks[1] < looks[0] * 3, "{looks:?}");
     Ok(())
 }

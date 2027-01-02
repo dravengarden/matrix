@@ -4,6 +4,26 @@ In the pinned shell, from next/ after `just setup`, use
 `python3 -B tools/native.py desk HEAD` for edits, or replace HEAD with
 the composed base. Landing uses overlay/related, which calls `related`.
 
+Every cargo command in next/ compiles with Cranelift and links with Wild, from
+.cargo/config.toml. The pinned shell holds both. LLVM builds what goes live
+(the Nix packages do not read that file), and the release gate runs behind
+`tools/with-llvm CMD...`, which gives cargo the flags of before. What differs:
+
+- A package that Cranelift does not serve is listed there with its reason. To
+  find one, run `strings` on a test program: a missing instruction is the text
+  "is not yet supported", and reaching it aborts.
+- It does not unwind. After a panic no destructor runs and nothing catches it,
+  so a panic in a task ends its test program instead of the task. The tests
+  about a caught panic are named in .config/nextest.toml. Only the release
+  gate runs them.
+- The two kinds share no build: profile and flags are part of every name that
+  Cargo and sccache use, and the shared target of related takes Cranelift only.
+
+A one-line edit of service-core spends 0.2 s of 5 s on code generation. The
+rest is expansion (1 s), loading and saving the incremental state, and linking
+(0.5 s). In an empty target service-core takes 20 s, because one thread
+translates all of it. Only a smaller crate makes either faster.
+
 Tests of the service are chosen by area. areas.toml says which files belong to
 an area and which tests start the whole service for it. Those run only for a
 name: `python3 -B tools/native.py desk HEAD calls`.

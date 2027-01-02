@@ -3,6 +3,10 @@ use super::*;
 use std::collections::BTreeMap;
 
 struct Rig {
+    /// A slow Machine: it does this many orders, and the others wait in `held`.
+    /// It always reads the answers to its own calls.
+    orders: Option<usize>,
+    held: Vec<Value>,
     /// The start of a child stays unanswered in `late` while this is set.
     defer_start: bool,
     late: Vec<Value>,
@@ -26,7 +30,7 @@ struct Rig {
     epoch: BTreeMap<String, u64>,
     log: BTreeMap<String, Vec<(u64, Value)>>,
     /// A Machine that says nothing for 30 s loses its line.
-    beat: tokio::time::Instant,
+    beat: clock::Instant,
     lag: u64, // ms between a prompt and turn_started, MAX: the test sends it
     /// The worker has its prompt and does not begin the turn.
     mute: bool,
@@ -37,7 +41,7 @@ struct Rig {
     /// How the Machine answers the next notices and the next starts again.
     refuse: Vec<&'static str>,
     refuse_start: usize,
-    refused: Vec<(tokio::time::Instant, String)>,
+    refused: Vec<(clock::Instant, String)>,
     /// The Machine has no worker of this session and says nothing of its start.
     lost: Option<&'static str>,
     cfg: PathBuf,
@@ -80,6 +84,8 @@ impl Rig {
         // A tested build: its refusal of a start proves that nothing ran.
         let ws = trusted::connect(&host, &key, &enc, "0.1.0", &["/", "/source"]).await?;
         Ok(Self {
+            orders: None,
+            held: vec![],
             defer_checkout: false,
             bases: Default::default(),
             no_checkout: None,
@@ -98,7 +104,7 @@ impl Rig {
             n: 0,
             epoch: Default::default(),
             log: Default::default(),
-            beat: tokio::time::Instant::now(),
+            beat: clock::Instant::now(),
             lag: 0,
             mute: false,
             starts: vec![],
@@ -128,17 +134,19 @@ impl Rig {
     }
     // Handle everything that arrives within ms.
     async fn pump(&mut self, ms: u64) -> Result<()> {
-        let end = tokio::time::Instant::now() + Duration::from_millis(ms);
+        let end = clock::Instant::now() + Duration::from_millis(ms);
         loop {
             if self.beat.elapsed() > Duration::from_secs(5) {
-                self.beat = tokio::time::Instant::now();
+                self.beat = clock::Instant::now();
                 let beat = json!({"type":"heartbeat","sent_at_ms":Time.now().day_ms});
                 self.ws.send(Message::Text(beat.to_string().into())).await?;
             }
             let v = if !self.defer_start && !self.late.is_empty() {
                 self.late.remove(0)
+            } else if self.orders != Some(0) && !self.held.is_empty() {
+                self.held.remove(0)
             } else {
-                let m = match tokio::time::timeout_at(end, self.ws.next()).await {
+                let m = match clock::timeout_at(end, self.ws.next()).await {
                     Err(_) => return Ok(()),
                     Ok(m) => m.context("line closed")??,
                 };
@@ -148,6 +156,15 @@ impl Rig {
                 serde_json::from_str::<Value>(m.to_text()?)?
             };
             let c = &v["command"];
+            if let Some(left) = &mut self.orders
+                && c["command"] != "managed_call_reply"
+            {
+                let Some(less) = left.checked_sub(1) else {
+                    self.held.push(v);
+                    continue;
+                };
+                *left = less;
+            }
             match c["command"].as_str() {
                 Some("adapter_request") => {
                     let s = c["payload"]["session_id"].as_str().unwrap().to_owned();
@@ -246,7 +263,7 @@ impl Rig {
                         }
                         if self.refuse_start > 0 && self.epoch.contains_key(&s) {
                             self.refuse_start -= 1;
-                            self.refused.push((tokio::time::Instant::now(), s.clone()));
+                            self.refused.push((clock::Instant::now(), s.clone()));
                             let cwd = c["session"]["cwd"].as_str().unwrap_or_default();
                             let reason = format!(
                                 "session workspace is outside this Machine's trusted roots: {cwd}"
@@ -286,8 +303,7 @@ impl Rig {
                             .unwrap_or_default();
                         if text.starts_with("Call ") && !self.refuse.is_empty() {
                             let reason = self.refuse.remove(0);
-                            self.refused
-                                .push((tokio::time::Instant::now(), text.to_owned()));
+                            self.refused.push((clock::Instant::now(), text.to_owned()));
                             self.refusal(&s, &id, reason).await?;
                             continue;
                         }
@@ -301,7 +317,7 @@ impl Rig {
                             continue;
                         }
                         if self.lag > 0 {
-                            tokio::time::sleep(Duration::from_millis(self.lag)).await;
+                            clock::sleep(Duration::from_millis(self.lag)).await;
                         }
                         if self.mute {
                             continue;
@@ -899,7 +915,7 @@ async fn waiting_checkout_reports_one_bind_during_streaming_and_disconnect() -> 
             r.pump(50).await?;
         }
         drop(r.ws);
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        clock::sleep(Duration::from_secs(2)).await;
         r.host.stop().await
     };
     tokio::select! {

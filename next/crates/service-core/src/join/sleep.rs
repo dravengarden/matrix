@@ -7,6 +7,7 @@ impl Joined {
     pub(super) fn idle_withdrawn(&self, session: &str) {
         let mut rt = self.runtime.lock().unwrap();
         rt.idle.remove(session);
+        rt.asleep.remove(session);
         // Even under place pressure, give the Machine time to report work
         // that caused the refusal before considering a fresh decision.
         rt.retry_idle
@@ -60,9 +61,8 @@ impl Joined {
                     self.changed(session);
                 }
             }
-            for (session, late) in &mut runtime.asleep {
-                if late.is_some_and(|at| now >= at) {
-                    *late = None;
+            for (session, sleep) in &mut runtime.asleep {
+                if sleep.late(now) && !std::mem::replace(&mut sleep.told, true) {
                     self.changed(session);
                 }
             }

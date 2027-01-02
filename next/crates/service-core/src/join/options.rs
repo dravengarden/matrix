@@ -534,12 +534,18 @@ pub(super) struct Change {
 
 // Without the kind index SQLite can walk every text chunk since the worker
 // reported its options. Start with reports, then fetch each exact frame.
-const REPORTS: &str = "SELECT f.seq,e.frame FROM service_frames f INDEXED BY service_frame_kind CROSS JOIN transcript_events e USING(session,epoch,seq)
-         WHERE f.session=? AND f.epoch=? AND f.kind IN ('config_options','error') AND f.seq>?
-         ORDER BY f.position";
+// A worker gets its positions in the order of its events, so its first event
+// (or the first after the change) bounds the walk. Two ordered walks merge,
+// and the reader stops at the answer.
+const REPORTS: &str = "SELECT f.position,f.seq,e.frame FROM service_frames f INDEXED BY service_frame_kind CROSS JOIN transcript_events e USING(session,epoch,seq)
+         WHERE f.session=?1 AND f.epoch=?2 AND f.kind='config_options' AND f.position>=(SELECT position FROM service_frames WHERE session=?1 AND epoch=?2 AND seq>?3 ORDER BY seq LIMIT 1)
+         UNION ALL SELECT f.position,f.seq,e.frame FROM service_frames f INDEXED BY service_frame_kind CROSS JOIN transcript_events e USING(session,epoch,seq)
+         WHERE f.session=?1 AND f.epoch=?2 AND f.kind='error' AND f.position>=(SELECT position FROM service_frames WHERE session=?1 AND epoch=?2 AND seq>?3 ORDER BY seq LIMIT 1)
+         ORDER BY 1";
 
 const LATEST: &str = "SELECT f.seq,e.frame FROM service_frames f INDEXED BY service_frame_kind CROSS JOIN transcript_events e USING(session,epoch,seq)
-         WHERE f.session=? AND f.epoch=? AND f.kind='config_options' ORDER BY f.position DESC LIMIT 1";
+         WHERE f.session=?1 AND f.epoch=?2 AND f.kind='config_options' AND f.position>=(SELECT position FROM service_frames WHERE session=?1 AND epoch=?2 ORDER BY seq LIMIT 1)
+         ORDER BY f.position DESC LIMIT 1";
 
 struct Sent {
     id: i64,
@@ -583,8 +589,8 @@ fn sent_changes(tx: &Transaction<'_>, s: &str, worker: &str, name: &str) -> Resu
     while sent.last().is_some_and(|c| c.answered.is_none())
         && let Some(row) = rows.next()?
     {
-        let seq: u64 = row.get(0)?;
-        let frame: Value = serde_json::from_str(&row.get::<_, String>(1)?).unwrap_or_default();
+        let seq: u64 = row.get(1)?;
+        let frame: Value = serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default();
         let event = &frame["frame"]["event"];
         let failed = event["message"]
             .as_str()
@@ -734,6 +740,18 @@ pub(super) fn changed(tx: &Transaction<'_>, v: &View, claimed: &Saved) -> Result
             || saved(tx, &v.binding.launch.session_id)? != *claimed,
     )
 }
+/// A prompt is claimed, so each saved option has its answer. The answered
+/// changes would be read again for every later prompt.
+pub(super) fn confirmed(tx: &Transaction<'_>, v: &View) -> Result<()> {
+    tx.execute(
+        &format!(
+            "DELETE FROM service_changes WHERE session=?1 AND worker=?2
+             AND name IN (SELECT name FROM {ALL} WHERE session=?1)"
+        ),
+        (&v.binding.launch.session_id, &v.binding.worker),
+    )?;
+    Ok(())
+}
 pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<OptionWait>> {
     let s = &v.binding.launch.session_id;
     let mut options = desired(tx, s, false, ALL)?;
@@ -821,14 +839,15 @@ fn option_work_skips_unrelated_frames() -> Result<()> {
     db.write_with(|tx| {
         tx.execute_batch(
             "INSERT INTO transcript_heads VALUES('n-a','w',50000,50000,50000,0);
+             INSERT INTO transcript_heads VALUES('n-a','old',50000,50000,50000,0);
              INSERT INTO transcript_events VALUES('n-a','w',1,'first'),('n-a','w',2,'second');
-             INSERT INTO service_frames VALUES('n-a',1,'w',1,0,'config_options'),('n-a',2,'w',2,0,'error');",
+             INSERT INTO service_frames VALUES('n-a',50001,'w',1,0,'config_options'),('n-a',50002,'w',2,0,'error');",
         )?;
         let work = || -> Result<_> {
             let mut latest = tx.prepare(LATEST)?;
             let mut reports = tx.prepare(REPORTS)?;
             assert_eq!(latest.query_row(("n-a", "w"), |r| r.get::<_, String>(1))?, "first");
-            let frames = reports.query_map(("n-a", "w", 0), |r| r.get::<_, String>(1))?
+            let frames = reports.query_map(("n-a", "w", 0), |r| r.get::<_, String>(2))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             assert_eq!(frames, ["first", "second"]);
             Ok([latest.get_status(VmStep), reports.get_status(VmStep)])
@@ -836,7 +855,8 @@ fn option_work_skips_unrelated_frames() -> Result<()> {
         let short = work()?;
         tx.execute_batch(
             "WITH RECURSIVE tail(n) AS (VALUES(3) UNION ALL SELECT n+1 FROM tail WHERE n<50000)
-             INSERT INTO service_frames SELECT 'n-a',n,'w',n,0,NULL FROM tail;
+             INSERT INTO service_frames SELECT 'n-a',n+50000,'w',n,0,NULL FROM tail;
+             INSERT INTO service_frames SELECT 'n-a',seq,'old',seq,0,iif(seq%2,'config_options','error') FROM service_frames;
              INSERT INTO transcript_events SELECT session,epoch,seq,'text' FROM service_frames WHERE seq>2;",
         )?;
         let long = work()?;

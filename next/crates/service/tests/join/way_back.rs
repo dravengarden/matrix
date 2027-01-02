@@ -73,7 +73,7 @@ async fn backed_up(l: &Lab) -> Result<()> {
     let result = l.root().join("backups/backup-result");
     timeout(Duration::from_secs(10), async {
         while !result.exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await

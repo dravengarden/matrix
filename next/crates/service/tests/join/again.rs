@@ -36,7 +36,7 @@ async fn wait_again(host: &Process, want: &str) -> Result<Value> {
             if page["summary"]["again"] == want {
                 return Ok(page);
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
@@ -101,7 +101,7 @@ async fn goes_on(l: &mut Lab) -> Result<()> {
             if matches!(state, Some("ended" | "delivered")) {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
@@ -163,7 +163,7 @@ async fn a_cut_answer_does_not_look_complete() -> Result<()> {
                 if state["tag"] == "delivered" || state["tag"] == "ended" {
                     return Ok::<_, anyhow::Error>(state);
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                clock::sleep(Duration::from_millis(20)).await;
             }
         })
         .await??;
@@ -287,7 +287,7 @@ async fn a_dead_worker_gives_its_place_after_the_release() -> Result<()> {
             if page["summary"]["worker"]["state"] == "ended" {
                 return Ok::<_, anyhow::Error>(page);
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await?;
@@ -306,7 +306,7 @@ async fn a_dead_worker_gives_its_place_after_the_release() -> Result<()> {
                 return anyhow::Ok((row, page));
             }
             assert_eq!(row["worker"]["state"], "ending", "{row}");
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
@@ -353,7 +353,7 @@ async fn pause_mark_survives_restart_during_dead_worker_resume() -> Result<()> {
             if h["summary"]["queued"] == 2 {
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
