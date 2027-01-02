@@ -27,6 +27,17 @@ fn legacy_commands_share_worker_protocol_and_operation_ids() {
             "session prompt s text --notify --operation op",
             "control.apply",
         ),
+        (
+            "session new codex --machine m --operation op",
+            "sessions.create",
+        ),
+        ("session info s", "sessions.info"),
+        ("session clear s --yes --operation op", "sessions.reset"),
+        ("session delete s --yes --operation op", "sessions.delete"),
+        (
+            "session queue-policy s --mode tool_boundary --revision 2 --operation op",
+            "queue.policy_set",
+        ),
         ("call result c", "calls.result"),
         ("calls wait c --timeout-ms 0", "calls.wait"),
         ("codex --request-file request --notify", "calls.start"),
@@ -39,7 +50,25 @@ fn legacy_commands_share_worker_protocol_and_operation_ids() {
             BufReader::new(&stream).read_line(&mut line).unwrap();
             let v: Value = serde_json::from_str(&line).unwrap();
             let body = &v["action"];
-            assert_eq!(body["action"], action);
+            let name = match body["action"].as_str() {
+                Some("control.apply") if action != "control.apply" => {
+                    assert_eq!(body["operation"], "op");
+                    &body["arguments"]["name"]
+                }
+                _ => &body["action"],
+            };
+            assert_eq!(*name, action);
+            let input = &body["arguments"]["input"];
+            if action == "sessions.create" {
+                assert_eq!(
+                    *input,
+                    json!({"body":{"provider":"codex","machine_id":"m"}})
+                );
+            }
+            if action == "queue.policy_set" {
+                let chosen = json!({"session_id":"s","mode":"tool_boundary","revision":2});
+                assert_eq!(*input, chosen);
+            }
             if action == "review.start" {
                 assert!(body["arguments"].get("root").is_none());
             }
