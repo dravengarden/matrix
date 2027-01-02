@@ -59,6 +59,12 @@ export function continuationOf(
   }
 }
 
+/** The row of a session that was asked for by a link and is not listed yet. */
+export function openingSession(id: string): SessionMeta {
+  const label = "Opening conversation";
+  return { id, provider: "", cwd: "", title: label, status: "exited", history_unavailable: label };
+}
+
 /** Keep a freshly-created session selected while its WS list broadcast catches
  *  up, and follow a replaced session to its continuation. */
 export function resolveActiveSession(

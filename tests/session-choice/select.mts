@@ -5265,8 +5265,47 @@ const cases: Readonly<
     sessions.set(id, []);
     listGate = Promise.withResolvers<void>();
     commands = [];
+    // Someone types and presses Enter in the very first frame with an editor.
+    await page.addInitScript((editor) => {
+      const seen: (string | undefined)[] = [];
+      let pressedOn: string | undefined;
+      Reflect.set(globalThis, "linkSeen", () => ({ seen, pressedOn }));
+      const look = (): void => {
+        requestAnimationFrame(look);
+        const visible = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)].find((el) => el.getClientRects().length > 0);
+        const shown = visible("[data-transcript-session]")?.dataset["transcriptSession"];
+        if (shown !== undefined && shown !== seen.at(-1)) seen.push(shown);
+        const input = visible(editor);
+        if (pressedOn !== undefined || shown === undefined || input === undefined) return;
+        pressedOn = shown;
+        input.focus();
+        const press = (key: string, code: string, keyCode: number, ctrlKey = false) =>
+          input.dispatchEvent(new KeyboardEvent("keydown", { key, code, keyCode, ctrlKey, bubbles: true, cancelable: true }));
+        // The desktop editor opens for commands, where this key starts typing.
+        if (input.isContentEditable) press("i", "KeyI", 73);
+        document.execCommand("insertText", false, "too early");
+        press("Enter", "Enter", 13);
+        press("Enter", "Enter", 13, true);
+        visible("button:is([aria-label='send' i],[aria-label='Choose delivery'],[aria-label='Enqueue message'])")?.click();
+      };
+      requestAnimationFrame(look);
+    }, phone ? "textarea[data-mobile-native-textarea]" : "[data-desktop-region='prompt.composer'] [contenteditable=true]");
     await page.goto(url + "?session=" + id);
-    await settle(page, phone, id);
+    const early = () => page.evaluate(() => Reflect.get(globalThis, "linkSeen")());
+    await until("pressed early", async () => (await early()).pressedOn !== undefined);
+    await until("the linked conversation", async () => (await early()).seen.at(-1) === id);
+    assert(await sendControl(page, phone).isDisabled(), "Send is on before the live list");
+    listGate.resolve();
+    listGate = undefined;
+    await destination(page, phone, id);
+    await until("Send enabled", () => sendControl(page, phone).isEnabled());
+    assert.deepEqual(await early(), { seen: [id], pressedOn: id });
+    assert.deepEqual(prompts(), [], "sent by the early Enter");
+    const kept = (await read(page, phone))?.trim();
+    assert.equal(kept, "too early");
+    await send(page, phone, 5000);
+    await until("prompt", () => prompts().length > 0);
+    assert.deepEqual(prompts().map((row) => [row["session"], String(row["text"]).trim()]), [[id, "too early"]]);
   },
   // The queue pauses, then the text follows it, also when the line then
   // takes longer to read the session than the page waits for the pause.

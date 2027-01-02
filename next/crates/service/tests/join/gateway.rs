@@ -1884,14 +1884,14 @@ async fn call_model_agrees_on_receipt_and_worker_start() -> Result<()> {
     let medium = "astra-6-3-medium";
     let luna = "luna-6-low";
     for review in [true, false] {
-        for global in [Some(luna), Some(medium), None] {
-            for local in [Some(medium), Some(luna), None] {
-                for explicit in [false, true] {
-                    let expected = local.or(global).unwrap_or(medium);
-                    call_model_case(review, global, local, explicit, expected)
-                        .await.with_context(|| format!("review={review} global={global:?} local={local:?} explicit={explicit}"))?;
-                }
-            }
+        // Which preset wins is a_choice_of_the_session_wins_over_that_of_the_owner.
+        for (global, local, explicit, expected) in [
+            (Some(luna), None, false, luna),
+            (Some(medium), Some(luna), true, luna),
+        ] {
+            call_model_case(review, global, local, explicit, expected)
+                .await
+                .with_context(|| format!("review={review} global={global:?} local={local:?}"))?;
         }
     }
     Ok(())
