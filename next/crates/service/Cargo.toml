@@ -60,7 +60,7 @@ required-features = ["server"]
 
 [dev-dependencies]
 # Its tests move the clock of the program.
-clock = { path = "../clock", features = ["by-hand"] }
+clock = { path = "../clock", features = ["simulated"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 tokio = { version = "1", features = ["test-util"] }
 futures-util = {version="0.3",features=["sink"]}

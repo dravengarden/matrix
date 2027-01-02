@@ -226,11 +226,11 @@ export function decodeStart(raw: unknown): T_Start | Refusal {
   }
 }
 
-export type T_Accepted = { readonly tag: T_AcceptedTag; readonly session: T_Id; readonly operation: T_Id; readonly start?: T_Start };
+export type T_Accepted = { readonly tag: T_AcceptedTag; readonly session: T_Id; readonly operation: T_Id; readonly start?: T_Start; readonly stopping?: T_Detail };
 
 export function decodeAccepted(raw: unknown): T_Accepted | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "session", "operation", "start"];
+  const keys: readonly string[] = ["tag", "session", "operation", "start", "stopping"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeAcceptedTag(raw["tag"]);
@@ -243,7 +243,9 @@ export function decodeAccepted(raw: unknown): T_Accepted | Refusal {
   if (v_operation instanceof Refusal) return v_operation.at("operation");
   const v_start = Object.hasOwn(raw, "start") ? decodeStart(raw["start"]) : undefined;
   if (v_start instanceof Refusal) return v_start.at("start");
-  return { tag: v_tag, session: v_session, operation: v_operation, ...(v_start === undefined ? {} : { start: v_start }) };
+  const v_stopping = Object.hasOwn(raw, "stopping") ? decodeDetail(raw["stopping"]) : undefined;
+  if (v_stopping instanceof Refusal) return v_stopping.at("stopping");
+  return { tag: v_tag, session: v_session, operation: v_operation, ...(v_start === undefined ? {} : { start: v_start }), ...(v_stopping === undefined ? {} : { stopping: v_stopping }) };
 }
 
 export type T_Activity = "idle" | "busy" | "starting" | "stopping";
