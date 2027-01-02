@@ -13,6 +13,7 @@ claude-open = []
 
 [dependencies]
 aside = { path = "../aside" }
+clock = { path = "../clock" }
 machine-floor = { path = "../machine-floor" }
 actor-contract.workspace = true
 serde_json.workspace = true

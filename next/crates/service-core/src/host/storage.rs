@@ -16,14 +16,12 @@ use super::{Config, machine::Machines, now};
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
 use account_authority::{self as ac, Clock};
 use anyhow::{Result, ensure};
+use clock::Instant;
 use ledger::Journal;
 use machine_link::{Action, Admission, Error, Gate, Request, Session};
 use machine_wire::StartSession;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 #[derive(serde::Deserialize, Clone)]
@@ -604,7 +602,7 @@ fn choices(
     routes: &std::collections::BTreeMap<String, Route>,
     translation: bool,
 ) -> axum::Router {
-    use axum::{Extension, Json, http::StatusCode, routing::get};
+    use axum::{Extension, http::StatusCode, routing::get};
     use serde_json::json;
     let projects: Vec<_> = cfg
         .projects
@@ -958,11 +956,13 @@ fn choices(
     axum::Router::new().route(
         "/v1/projects",
         get(
-            move |Extension(caller): Extension<crate::http::Caller>| async move {
+            move |Extension(caller): Extension<crate::http::Caller>,
+                  headers: axum::http::HeaderMap| async move {
                 let mut list = list;
-                if !matches!(caller, crate::http::Caller::Person { .. }) {
+                let crate::http::Caller::Person { subject: person } = &caller else {
                     return Err(StatusCode::FORBIDDEN);
-                }
+                };
+                let person = person.clone();
                 // A Machine is offered once it has the credential of the account.
                 for (scope, login) in further {
                     if let Some(row) = list["accounts"]
@@ -1052,10 +1052,34 @@ fn choices(
                         list["memory_configured"] = json!(origin);
                     }
                 }
-                Ok(Json(list))
+                Ok(unchanged(&person, list, &headers))
             },
         ),
     )
+}
+
+/// The list, or only that the one the page still has is the same. The mark
+/// names the person too. A page that does not know this gets the plain list.
+fn unchanged(
+    person: &str,
+    list: serde_json::Value,
+    headers: &axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::{Json, http::StatusCode, response::IntoResponse};
+    let mark = crate::http::reads(headers, "versions")
+        .then(|| crate::http::version(&(person, &list)))
+        .flatten()
+        .and_then(|v| axum::http::HeaderValue::from_str(&v).ok());
+    let Some(mark) = mark else {
+        return Json(list).into_response();
+    };
+    let mut answer = if headers.get("matrix-known") == Some(&mark) {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        Json(list).into_response()
+    };
+    answer.headers_mut().insert("matrix-version", mark);
+    answer
 }
 
 pub(super) fn connect(
@@ -1534,7 +1558,7 @@ pub(super) fn connect(
                     .is_err()
                 {
                     eprintln!("Machine recovery pending");
-                    tokio::select! {_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_secs(1))=>{}}
+                    tokio::select! {_=stop.changed()=>break,_=clock::sleep(Duration::from_secs(1))=>{}}
                 }
 
             }));
@@ -1564,7 +1588,7 @@ async fn close_last(
     let done = tokio::select! {
         () = &mut all => true,
         _ = held.changed() => {
-            tokio::time::timeout(Duration::from_secs(8), all).await.is_ok()
+            clock::timeout(Duration::from_secs(8), all).await.is_ok()
         }
     };
     if !done {
@@ -1592,7 +1616,7 @@ async fn a_planned_stop_closes_the_accounts_before_the_exit() {
             let _ = closed.send(());
         }));
         tokio::task::yield_now().await;
-        let start = tokio::time::Instant::now();
+        let start = clock::Instant::now();
         super::drain(signal).await;
         assert!(start.elapsed() < Duration::from_secs(10));
         let mut seen = seen;
@@ -1626,7 +1650,7 @@ async fn follow_limits(
         }
         tokio::select! {
             _ = stop.changed() => return,
-            _ = tokio::time::sleep(Duration::from_secs(1)), if again => {},
+            _ = clock::sleep(Duration::from_secs(1)), if again => {},
             edit = edits.changed() => if edit.is_err() { return },
         }
     }

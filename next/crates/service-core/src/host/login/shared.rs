@@ -11,11 +11,12 @@
 use super::*;
 use account_vault::{Account as Vaulted, Bundle, Contract, Refresh, State};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use clock::Instant;
 use machine_wire::{NativeIdentity, ProviderMaterializationState as Files, ProviderReplicaState};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::atomic::AtomicBool,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// Device identity and the portable credential are separate package methods.
@@ -291,7 +292,7 @@ impl Shared {
         let soon = self.soon.swap(false, Ordering::AcqRel);
         tokio::select! {
             () = self.changed.notified() => {}
-            () = tokio::time::sleep(if soon { SOON } else { TICK }) => {}
+            () = clock::sleep(if soon { SOON } else { TICK }) => {}
         }
     }
     fn failed(&self, machine: &str, generation: u64) {

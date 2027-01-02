@@ -57,3 +57,26 @@ export async function untilOffered(
   }
   return;
 }
+
+/** The offers are the largest answer of an opening and seldom change. The
+ *  device keeps the last ones. The service says when they still hold, for this
+ *  person, and only then they are used. */
+export async function readOffers(
+  network: (path: string, init: RequestInit) => Promise<Response>,
+  store: () => { load(key: string): string | null; save(key: string, text: string): void },
+  init: RequestInit,
+): Promise<Response> {
+  let known: string | null = null;
+  // Before the first sign-in of this device there is no store.
+  try { known = store().load("offers"); } catch { /* asked in full */ }
+  const version = known?.slice(0, 64);
+  const reply = await network("/v1/projects", {
+    ...init, headers: { "matrix-reads": "versions", ...(version === undefined ? {} : { "matrix-known": version }) },
+  });
+  const named = reply.headers.get("matrix-version");
+  if (known !== null && reply.status === 204 && named === version)
+    return new Response(known.slice(64), { headers: reply.headers });
+  if (reply.status === 200 && named?.length === 64)
+    void reply.clone().text().then(text => { store().save("offers", named + text); }).catch(() => undefined);
+  return reply;
+}

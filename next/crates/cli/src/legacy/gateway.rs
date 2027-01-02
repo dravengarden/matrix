@@ -1,5 +1,6 @@
 //! Use the same per-worker socket and bounded frame as managed_calls/cli.rs.
 //! A failed exchange never repeats an effect or falls back to the owner.
+use clock::timeout;
 use rustix::{
     fs::{Mode, OFlags, open},
     process::geteuid,
@@ -9,7 +10,6 @@ use std::{io::Read, os::unix::fs::MetadataExt, path::Path, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
-    time::timeout,
 };
 
 pub(super) type Reply = Result<Value, String>;

@@ -1,8 +1,9 @@
 //! A paid turn may be claimed only on the connection and worker of its
 //! original interactive command. The ledger keeps the debit, never a permit.
 use super::*;
+use clock::Instant;
 use rusqlite::Transaction;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub(super) const PROVIDER: &str = "matrix-pi-anthropic";
 const HOUR: u64 = 3_600_000;

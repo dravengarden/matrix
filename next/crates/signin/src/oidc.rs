@@ -20,7 +20,7 @@ use std::{
     collections::HashMap,
     io,
     sync::{Arc, PoisonError},
-    time::{SystemTime, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 use subtle::ConstantTimeEq;
 
@@ -41,7 +41,7 @@ const MAX_LIFETIME: u64 = 30 * 24 * 3600;
 
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 pub fn unix_now() -> u64 {
-    SystemTime::now()
+    clock::wall()
         .duration_since(UNIX_EPOCH)
         .map_or(u64::MAX, |d| d.as_secs())
 }

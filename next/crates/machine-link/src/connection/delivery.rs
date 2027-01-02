@@ -193,18 +193,16 @@ impl<L: Ledger> Link<L> {
         };
         // A busy account keeps this one claim. Sleep outside the link
         // lock. Only admission is retried, never the send.
-        let deadline = tokio::time::Instant::now() + timeout;
+        let deadline = clock::Instant::now() + timeout;
         let sent = loop {
             match authority.admit(&account, &admission) {
-                Err(why)
-                    if why.why == Reason::Leaving && tokio::time::Instant::now() < deadline =>
-                {
-                    tokio::time::sleep(RETRY).await;
+                Err(why) if why.why == Reason::Leaving && clock::Instant::now() < deadline => {
+                    clock::sleep(RETRY).await;
                 }
                 Err(why) => break Sent::NotWritten(why),
                 Ok(lease) => {
                     // Timeout drops the send even when the stream never wakes.
-                    let sent = tokio::time::timeout(
+                    let sent = clock::timeout(
                         timeout,
                         lease.send(&mut writer, frame.as_bytes(), || {
                             if self.0.inner.try_lock().is_ok_and(|mut i| {
@@ -242,7 +240,7 @@ impl<L: Ledger> Link<L> {
             .with(|i| Ok(i.ledger.pending_report()?.is_some()))
             .unwrap_or(false)
         {
-            tokio::time::sleep(RETRY).await;
+            clock::sleep(RETRY).await;
         }
         let result = self.with(|i| {
             if i.connection != conn || i.pending.is_none() {

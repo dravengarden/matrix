@@ -4,6 +4,7 @@
 use super::{Connection, Machines, Peer};
 use aside::Mutex;
 use axum::extract::ws::WebSocket;
+use clock::Instant;
 use machine_link::Error;
 use machine_wire::{
     BrowserCapability, BrowserNetwork, MachineEvent,
@@ -12,7 +13,7 @@ use machine_wire::{
 use std::{
     collections::BTreeMap,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::sync::{oneshot, watch};
 
@@ -338,7 +339,7 @@ impl Machines {
             known.waiting.insert(id.clone(), tx);
         }
         peer.browser_send(line, &id, command).await.ok()?;
-        tokio::time::timeout(patience, answer).await.ok()?.ok()?
+        clock::timeout(patience, answer).await.ok()?.ok()?
     }
 
     /// A renewal has no answer. The next one follows in ten seconds.
@@ -377,7 +378,7 @@ impl Peer {
                 .map_err(|_| Error::Closed)?;
             match sent {
                 Err(Error::Busy) if Instant::now() < end => {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    clock::sleep(Duration::from_millis(50)).await;
                 }
                 sent => return sent,
             }

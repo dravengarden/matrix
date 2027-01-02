@@ -3,6 +3,7 @@
 //! began is in it.
 use crate::{Journal, attached::Access, spent, watch::Seen};
 use anyhow::{Result, ensure};
+use clock::Instant;
 use rusqlite::{Connection, OpenFlags, Transaction};
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
@@ -10,7 +11,7 @@ use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// At once. More wait for a free one, and only reads wait here.
 const MOST: usize = 32;
@@ -162,11 +163,7 @@ impl Readers {
             if left.is_zero() {
                 break;
             }
-            state = self
-                .free
-                .wait_timeout(state, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            state = clock::wait(&self.free, state, left);
         }
         let empty = state.running.is_empty();
         drop(state);
@@ -179,11 +176,7 @@ impl Readers {
             ensure!(!self.closed.load(Ordering::Relaxed), "journal closed");
             let now = Instant::now();
             if let Some(until) = state.gap.filter(|until| *until > now) {
-                state = self
-                    .free
-                    .wait_timeout(state, until - now)
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .0;
+                state = clock::wait(&self.free, state, until - now);
                 continue;
             }
             if let Some(reader) = state.idle.pop() {

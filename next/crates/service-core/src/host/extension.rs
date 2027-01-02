@@ -560,7 +560,7 @@ async fn await_inventory(
         {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        clock::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
 

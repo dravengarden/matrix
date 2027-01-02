@@ -1,6 +1,7 @@
 //! Best effort only. Neither the queue nor the ledger depends on this state.
 //! Match returned diagnostics to a nonce issued for this session and attempt.
 use aside::Mutex;
+use clock::Instant;
 use machine_wire::{SpanRecord, TraceCarrier, TraceContext};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -8,7 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicU16, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 use timings::{
     Timings,

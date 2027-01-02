@@ -10,9 +10,9 @@ tokio::task_local! {
 
 /// A running snapshot may go out if the line remains open. Shutdown must
 /// never wait for this pause. Only direct, read-only waits install the flag.
-pub async fn pause_wait_reply(until: tokio::time::Instant) {
+pub async fn pause_wait_reply(until: clock::Instant) {
     let _ = WAIT_PAUSED.try_with(|paused| paused.store(true, std::sync::atomic::Ordering::Release));
-    tokio::time::sleep_until(until).await;
+    clock::sleep_until(until).await;
     let _ =
         WAIT_PAUSED.try_with(|paused| paused.store(false, std::sync::atomic::Ordering::Release));
 }

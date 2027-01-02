@@ -1,13 +1,13 @@
 //! Questions about the checkout of one session. Nothing is kept, a lost
 //! answer is only asked again by the person.
 use super::*;
+use clock::Instant;
 use machine_wire::{AdapterPayload, CheckoutView, FileSearch, MachineEvent, SearchOperation};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::VecDeque,
     path::{Component, Path},
-    time::Instant,
 };
 
 pub(crate) const FILES: usize = 20;
@@ -244,7 +244,7 @@ impl Machines {
                     }
                     Err(reason) => return Err(reason),
                 }
-                tokio::time::sleep(RETRY).await;
+                clock::sleep(RETRY).await;
             }
         };
         timeout(patience, work).await.unwrap_or(Err(Refusal::Slow))

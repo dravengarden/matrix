@@ -9,6 +9,9 @@ globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
   // One silence for the whole host: files that share a slow line wait for each
   // other, so a single one says nothing about it.
   let heardAt = 0;
+  // A place near the person served this page. It has the files too, and the
+  // static host can be far away or silent from there.
+  let placed = false;
   async function restore() {
     if (plainBoot !== undefined) return;
     restoring ??= (async () => {
@@ -94,6 +97,13 @@ globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
     await restore();
     if (plainBoot && !has(path)) return local(path, cache);
     if (!has(path)) throw new TypeError("Missing release digest");
+    if (!plainBoot && placed) {
+      try {
+        return await nearby(path, cache, local, signal);
+      } catch {
+        signal?.throwIfAborted();
+      }
+    }
     if (!plainBoot && Date.now() >= unavailableUntil) {
       const stop = new AbortController();
       const end = () => stop.abort();
@@ -150,6 +160,7 @@ globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
         source.origin !== self.location.origin || source.pathname !== "/") {
       throw new TypeError("Expected the service index");
     }
+    placed = response.headers.has("matrix-place");
     const block = /<script type="application\/json" id="bundle-hashes">([^<]+)<\/script>/.exec(html);
     if (!block) {
       // Never interpret an incomplete verified page as a switch back.
@@ -160,8 +171,25 @@ globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
       plainBoot = new Set(bootAssetUrls(html));
       return;
     }
-    add(Object.entries(JSON.parse(block[1])));
+    const entries = Object.entries(JSON.parse(block[1]));
+    add(entries);
+    apart = entries.find(([path]) => APART.test(path))?.[0];
     plainBoot = null;
+  }
+  // The page names the files it starts from, and one that names its other files.
+  const APART = /^\/assets\/release-files-[0-9a-f]{64}\.js$/;
+  let apart;
+  const parts = new Map();
+  async function readApart() {
+    const path = apart;
+    if (!path) return;
+    if (!parts.has(path)) {
+      parts.set(path, (async () => {
+        const file = await cachedBootAsset(path) ?? await downloadAsset(path);
+        add(Object.entries(await file.json()));
+      })().catch(() => { parts.delete(path); }));
+    }
+    await parts.get(path);
   }
   // The worker carries no digests itself. A stored page names its own files.
   // An open page of an earlier release can still ask for one of its files after
@@ -181,7 +209,10 @@ globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
       await opening;
       if (has(path) || plainBoot) return has(path);
     }
+    await readApart();
+    if (has(path)) return true;
     await refresh();
+    if (!has(path) && !plainBoot) await readApart();
     if (!has(path) && !plainBoot) await readList();
     return has(path);
   }

@@ -35,6 +35,7 @@ mod side;
 pub mod skills;
 mod timers;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
+use ledger::Kept as _;
 mod actor;
 mod again;
 mod answers;
@@ -341,6 +342,10 @@ impl Intake {
     }
 }
 
+/// So many pages of a session list at once. All reads share one connection, and
+/// threads that take it from each other for every short read are slower.
+static LISTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
 impl Joined {
     pub(crate) fn with_traces(mut self, traces: Option<traces::Traces>) -> Self {
         self.traces = traces;
@@ -356,7 +361,7 @@ impl Joined {
             traces: None,
             push: None,
             now: Arc::new(|| {
-                std::time::SystemTime::now()
+                clock::wall()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis()
@@ -495,7 +500,7 @@ impl Joined {
                 }
             }
         };
-        tokio::time::timeout(std::time::Duration::from_secs(1), drain)
+        clock::timeout(std::time::Duration::from_secs(1), drain)
             .await
             .map_err(|_| {
                 anyhow::anyhow!("not accepted: previous input still pending, command not sent")
@@ -559,7 +564,7 @@ impl Joined {
     ) -> Result<Option<Registration>> {
         use rusqlite::OptionalExtension;
         let bytes = tx
-            .query_row(
+            .kept_row(
                 "SELECT registration FROM service_sessions WHERE session=?",
                 [session],
                 |r| r.get::<_, Vec<u8>>(0),
@@ -1390,9 +1395,31 @@ impl Joined {
             self.reevaluate(&owner, q).await
         } else if request.key().is_some() {
             self.accept(owner, request).await
+        } else if let Request::ListSessions(_) = request {
+            // Many short reads, one page after the other. Not on the thread
+            // that carries every other answer and the notices.
+            let (service, request) = (self.clone(), request.clone());
+            let recent = crate::http::RECENT
+                .try_with(Clone::clone)
+                .unwrap_or_default();
+            // Only these have places of their own (`transfers`). Any other list
+            // holds one that a send may need, and waits for nobody.
+            let place = match &recent {
+                Some(_) => Some(LISTS.acquire().await?),
+                None => None,
+            };
+            tokio::task::spawn_blocking(timings::carry_call(move || {
+                let _place = place;
+                crate::http::RECENT.sync_scope(recent, || service.read(&owner, &request))
+            }))
+            .await?
         } else {
             self.read(&owner, request)
         }
+    }
+    /// See `order::Notices::next`.
+    pub(crate) fn began(&self) -> u64 {
+        self.notices.next()
     }
     fn command_problem(request: &Request, err: anyhow::Error) -> Problem {
         let reason = err.to_string();
@@ -1478,7 +1505,7 @@ async fn the_dispatcher_never_waits_for_itself() -> Result<()> {
         [&input],
     )?;
     let service = Joined::new(db, Arc::default(), "one".into()).hosted("one");
-    let began = tokio::time::Instant::now();
+    let began = clock::Instant::now();
     wait::IN_PASS
         .scope((), async {
             for _ in 0..30 {
@@ -1549,7 +1576,7 @@ async fn relay_response_wakes_the_registered_account() -> Result<()> {
         })
         .unwrap();
     let wake = |service: &Joined| {
-        tokio::time::timeout(
+        clock::timeout(
             std::time::Duration::from_millis(10),
             service.dispatch.clone().notified_owned(),
         )

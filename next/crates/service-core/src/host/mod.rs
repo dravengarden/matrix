@@ -58,12 +58,12 @@ use std::{
     fs,
     path::Path,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, UNIX_EPOCH},
 };
 use tokio::sync::watch;
 
 fn now() -> u64 {
-    SystemTime::now()
+    clock::wall()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
@@ -500,7 +500,7 @@ const STRANGER: usize = 65536;
 const HEADERS: Duration = Duration::from_secs(75);
 
 pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
-    let began = std::time::Instant::now();
+    let began = clock::Instant::now();
     ensure!(cfg.witness.is_file(), "missing witness");
     everyday::report();
     cfg.everyday = everyday::Everyday::read(&cfg.ledger)?;
@@ -536,7 +536,7 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
                 _ = request.recv() => {},
                 _ = hourly.tick() => {},
             }
-            let (since, mut bytes) = (std::time::Instant::now(), 0);
+            let (since, mut bytes) = (clock::Instant::now(), 0);
             let result = if let Some(needed) = room.for_a_copy() {
                 let note = directory.join("room");
                 if std::fs::read_to_string(&note).ok() != Some(needed.to_string())
@@ -717,7 +717,7 @@ mod deadlines;
 
 async fn drain(shutdown: watch::Sender<bool>) {
     shutdown.send_replace(true);
-    if tokio::time::timeout(Duration::from_secs(10), shutdown.closed())
+    if clock::timeout(Duration::from_secs(10), shutdown.closed())
         .await
         .is_err()
     {
@@ -728,8 +728,8 @@ async fn drain(shutdown: watch::Sender<bool>) {
 #[tokio::test(start_paused = true)]
 async fn a_stuck_receiver_cannot_extend_the_drain() {
     let (signal, receiver) = watch::channel(false);
-    let start = tokio::time::Instant::now();
-    tokio::time::timeout(Duration::from_secs(12), drain(signal))
+    let start = clock::Instant::now();
+    clock::timeout(Duration::from_secs(12), drain(signal))
         .await
         .unwrap();
     assert!(*receiver.borrow());
@@ -746,16 +746,17 @@ fn write_backup_result(dir: &Path, result: &str) -> Result<()> {
     Ok(())
 }
 
-fn backup_schedule() -> tokio::time::Interval {
-    let mut hourly = tokio::time::interval(std::time::Duration::from_secs(3600));
-    hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+fn backup_schedule() -> clock::Interval {
+    let mut hourly = clock::interval(std::time::Duration::from_secs(3600));
+    hourly.set_missed_tick_behavior(clock::MissedTickBehavior::Skip);
     hourly
 }
 
 #[tokio::test(start_paused = true)]
 async fn hourly_backup_skips_missed_copies() {
+    use clock::Instant;
     use std::time::Duration;
-    use tokio::time::{Instant, advance};
+    use tokio::time::advance;
     let start = Instant::now();
     let hour = Duration::from_secs(60 * 60);
     let mut schedule = backup_schedule();

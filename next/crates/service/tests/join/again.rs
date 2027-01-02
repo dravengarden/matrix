@@ -296,12 +296,23 @@ async fn a_dead_worker_gives_its_place_after_the_release() -> Result<()> {
         json!(["second", "third"]),
         "{page}"
     );
-    // Its worker may end between the two reads.
-    let row = listed(&l.host, "n-a").await?;
-    let page = wait_again(&l.host, "offered").await?;
+    // The list is read beside the session. It may see an input that the session
+    // is just taking, and then calls the worker ending until the notice of it.
+    let (row, page) = timeout(Duration::from_secs(5), async {
+        loop {
+            let row = listed(&l.host, "n-a").await?;
+            let page = wait_again(&l.host, "offered").await?;
+            if row["worker"] == page["summary"]["worker"] {
+                return anyhow::Ok((row, page));
+            }
+            assert_eq!(row["worker"]["state"], "ending", "{row}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("the list does not follow")??;
     assert_eq!(row["again"], "offered");
     assert_ne!(row["worker"]["state"], "available", "{row}");
-    assert_eq!(row["worker"], page["summary"]["worker"]);
     assert_eq!(row["queued"], 2, "{row}");
     assert_eq!(page["summary"]["queued"], 2, "{page}");
     assert!(listed(&l.host, "n-b").await?.get("worker").is_none());

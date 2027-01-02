@@ -3,11 +3,12 @@
 //! to the exact launch that produced it. No persistent data or new credential.
 use super::finish::{MAX_RESULT_BYTES, largest_fields};
 use aside::Mutex;
+use clock::Instant;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     sync::LazyLock,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const OVERFLOW_ROOT: &str = "cowboy://overflow/";

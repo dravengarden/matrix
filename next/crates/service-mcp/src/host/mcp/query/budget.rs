@@ -1,9 +1,9 @@
 use super::*;
 use aside::Mutex;
+use clock::Instant;
 use std::{
     collections::VecDeque,
     sync::{LazyLock, PoisonError},
-    time::Instant,
 };
 
 #[derive(Default, Clone, serde::Serialize)]

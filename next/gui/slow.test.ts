@@ -47,17 +47,23 @@ const network = async (input: RequestInfo | URL, init?: RequestInit): Promise<Re
   if (path === "/v1/me") return Response.json({ person: "p", expires_ms: Date.now() + 1_000_000 });
   if (path === "/v1/calls/stop") return new Response(null, { status: 202 });
   if (path === "/v1/projects") return Response.json({ accounts: [], projects: [] });
-  if (path === "/v1/watch")
+  if (path === "/v1/watch") {
+    let stop = () => {};
     return new Response(
       new ReadableStream<Uint8Array>({
         start(controller) {
-          drop = () => controller.error(new Error("cut"));
           const say = () => controller.enqueue(new TextEncoder().encode("{}\n"));
+          const beats = setInterval(() => controller.enqueue(new TextEncoder().encode('{"beat":true}\n')), 10_000);
+          const over = () => clearInterval(beats);
+          drop = () => { over(); controller.error(new Error("cut")); };
+          stop = over;
           if ((greeting !== 0 && !Number.isNaN(greeting))) setTimeout(say, greeting);
           else say();
         },
+        cancel: () => stop(),
       }),
     );
+  }
   if (path === "/v1/transcript") return Response.json({ events: [], first: 0, last: 0 });
   if (body.includes('"history"')) return Response.json({ tag: "record", items: [], summary: row("n-1") });
   if (path === "/v1/folders") return Response.json({ revision: 0, folders: [], places: [], sessions: [], rows: [] });
@@ -117,13 +123,14 @@ async function checkSilence(open:()=>Opened,has:(opened:Opened,type:string)=>boo
   expect(said.join("\n")).not.toMatch(/old matrix|across services/i);
   drop();
   expect(await last.closed).toBe(1012);
-  // After the unclean close the watch opens first. Headers, greeting
+  // A cut line leaves no dead connection, so the next attempt asks for all at
+  // once. Once that one stays silent, the watch opens first. Headers, greeting
   // and sign-in are individually within budget but together exceed it.
   silent = undefined;
   greeting = 10_000;
   delay = 12_000;
   // No first byte yet. Widen the retry budget until even this line
-  // gets through, without starting any of the other reads in parallel.
+  // gets through, without starting any of the other reads beside the watch.
   for (const budget of [2500, 5000, 10_000]) {
     const start = Date.now();
     const retry = open();
@@ -131,7 +138,8 @@ async function checkSilence(open:()=>Opened,has:(opened:Opened,type:string)=>boo
     const elapsed = (Date.now() - start) * FASTER;
     expect(elapsed).toBeGreaterThan(budget - 300);
     expect(elapsed).toBeLessThan(budget + 1000);
-    expect(asked).toEqual(["/v1/watch"]);
+    if (budget === 2500) expect(asked).toContain("/v1/commands");
+    else expect(asked).toEqual(["/v1/watch"]);
   }
   const slow = open();
   let ended = false;

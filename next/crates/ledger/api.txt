@@ -79,10 +79,12 @@ pub struct Strain { /// For a turn to write, or for a free connection to read. p
 pub struct Table { pub name: String, pub columns: Vec<String>, }
 pub struct Unresolved { pub cursor: i64, pub scope: String, pub attempt: Attempt, pub outcome: Option<Outcome>, }
 pub type Rows = BTreeSet<(String, i64)>;
+pub trait Kept {
 pub type Watch = fn(&[Table]) -> String;
 pub use attempts::{Claimed, Item, Status};
 pub use erase::{ERASED, OWN, Table};
 pub use follow::{Follow, Rows};
+pub use kept::Kept;
 pub use packed::packed_bound;
 pub use pages::{Cause, Entry, Pending, Unresolved};
 pub use readers::HOLD;

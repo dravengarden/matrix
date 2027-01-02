@@ -564,7 +564,8 @@ async fn seed() -> Result<()> {
     host.stop().await
 }
 
-/// Serve the ledger until the file SLOW_ROOT/stop appears.
+/// Serve the ledger until the file SLOW_ROOT/stop appears. The file
+/// SLOW_ROOT/restart asks for a new process and goes when that answers.
 #[tokio::test]
 #[ignore = "slow line stand"]
 async fn serve() -> Result<()> {
@@ -586,7 +587,7 @@ async fn serve() -> Result<()> {
     if config["floors"].is_object() {
         crate::floor::set(&root)?;
     }
-    let host = Process::start_with(&cfg, &binary()).await?;
+    let mut host = Process::start_with(&cfg, &binary()).await?;
     let mut peer = Peer::default();
     let mut ws = peer.dial(&host, &key, &enc).await?;
     // The person measures in the first session, so its agent runs again.
@@ -610,8 +611,18 @@ async fn serve() -> Result<()> {
     fs::write(root.join("ready"), "")?;
     let stop = root.join("stop");
     let day = Duration::from_secs(86_400);
+    let again = root.join("restart");
     while !stop.exists() {
-        if !peer.run(&mut ws, day, |_| stop.exists()).await? {
+        let mut open = peer
+            .run(&mut ws, day, |_| stop.exists() || again.exists())
+            .await?;
+        if again.exists() {
+            host.stop().await?;
+            host = Process::start_with(&cfg, &binary()).await?;
+            fs::remove_file(&again)?;
+            open = false;
+        }
+        if !open {
             ws = peer.dial(&host, &key, &enc).await?;
         }
     }

@@ -333,7 +333,7 @@ impl Joined {
                 return Ok(held(id,"Worker hibernation is unconfirmed. Prompts are queued until the Machine reports this worker."));
             }
             if let Some(v)=machine::view(tx,s)?.filter(|v|!v.exited)
-                && let Some(id)=tx.query_row("SELECT effect FROM service_ends WHERE session=? AND epoch=? AND worker=?
+                && let Some(id)=tx.kept_row("SELECT effect FROM service_ends WHERE session=? AND epoch=? AND worker=?
                   AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)",(s,v.binding.epoch,v.end_epoch()),|r|r.get::<_,String>(0)).optional()? {
                 let suspended=super::end::suspended(tx, &self.account_scope())?;
                 if !v.unreachable && let Some(n)=v.uncertain_sequence
@@ -354,14 +354,14 @@ impl Joined {
                 }));
             }
             if let Some(v) = machine::view(tx,s)?.filter(|v| !v.exited) {
-                let end = tx.query_row(
+                let end = tx.kept_row(
                     "SELECT target,effect FROM service_ends WHERE session=? AND epoch=? AND worker=?",
                     (s,v.binding.epoch,v.end_epoch()), |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)),
                 ).optional()?;
                 // The missing-worker reply named the synthetic epoch. It
                 // cannot authorize stopping a worker that has since bound.
                 if v.binding.worker.is_some() && end.is_none()
-                    && let Some(effect) = tx.query_row(
+                    && let Some(effect) = tx.kept_row(
                         "SELECT effect FROM service_ends WHERE session=? AND epoch=?
                          AND worker='unbound-start-'||epoch",
                         (s,v.binding.epoch), |r|r.get::<_,String>(0),
@@ -410,14 +410,14 @@ impl Joined {
                     return Ok(held(target, reason));
                 }
             }
-            if let Some((effect,first,last))=tx.query_row(
+            if let Some((effect,first,last))=tx.kept_row(
                 "SELECT effect,first,last FROM service_missing_output JOIN service_forced_ends USING(session,worker)
                  WHERE session=? ORDER BY epoch DESC LIMIT 1",[s],
                  |r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?,r.get::<_,u64>(2)?))).optional()? {
                 return Ok(Some(InputIssue{input_id:effect,state:IssueState::Waiting,
                     reason:format!("The last output of this worker may be missing (events {first}..={last}).")}));
             }
-            let late=tx.query_row(
+            let late=tx.kept_row(
                 "SELECT id FROM service_late_events WHERE session=? ORDER BY id DESC LIMIT 1",
                 [s], |r|r.get::<_,u64>(0),
             ).optional()?;
@@ -463,7 +463,7 @@ impl Joined {
             .context("not accepted: Machine offline")?;
         let mut result = None;
         let mut first = true;
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = clock::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let status = check(s, &q.end_id, first, &mut |commit| {
                 let r = self.db.write_with(|tx| {
@@ -505,12 +505,12 @@ impl Joined {
                 ok
             });
             if matches!(status, machine_link::InventoryCheck::Finished)
-                || tokio::time::Instant::now() >= deadline
+                || clock::Instant::now() >= deadline
             {
                 break;
             }
             first = false;
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            clock::sleep(std::time::Duration::from_millis(25)).await;
         }
         result.context("not accepted: End anyway requires a missing-worker reply, 60 seconds and a fresh online inventory without this worker.")??;
         self.wake_dispatch();

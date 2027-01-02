@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 aside = { path = "../aside" }
+clock = { path = "../clock" }
 anyhow = "1"
 base64 = "0.22"
 ledger = { path = "../ledger" }

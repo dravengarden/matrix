@@ -1,11 +1,12 @@
 //! How long a thread waited for the database and held it, for measurements.
 //! The longest of each is kept with the place in the source that asked.
+use clock::Instant;
 use std::{
     cell::Cell,
     ops::{Deref, DerefMut},
     panic::Location,
     sync::{Mutex, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// Nobody may wait longer for a turn, and nobody may take one for longer.

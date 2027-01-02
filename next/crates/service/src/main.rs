@@ -12,6 +12,7 @@ enum Everyday {
 }
 
 fn main() -> Result<()> {
+    clock::start();
     let runtime = service::host::runtime()?;
     let result = runtime.block_on(run());
     // A blocking task cannot extend the HTTP drain indefinitely.

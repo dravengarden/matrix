@@ -826,7 +826,7 @@ pub(crate) struct Remains {
 }
 
 /// Deletions of the last minutes, and whether they were looked at again.
-pub(super) type Fresh = Arc<aside::Mutex<BTreeMap<String, (std::time::Instant, bool)>>>;
+pub(super) type Fresh = Arc<aside::Mutex<BTreeMap<String, (clock::Instant, bool)>>>;
 /// No request that began before the deletion takes this long.
 const LATE: std::time::Duration = std::time::Duration::from_secs(600);
 
@@ -1239,7 +1239,7 @@ impl Joined {
         self.overwrite();
         let mut fresh = self.erased.lock().expect("fresh deletions");
         for s in &done.gone {
-            fresh.insert(s.clone(), (std::time::Instant::now(), false));
+            fresh.insert(s.clone(), (clock::Instant::now(), false));
             self.changed(s);
         }
         if !done.drafts.is_empty() {
@@ -1407,7 +1407,7 @@ impl Joined {
             let mut after = Some(i64::MIN);
             while let Some(last) = after {
                 after = self.db.read_with(|tx| {
-                    let begun = std::time::Instant::now();
+                    let begun = clock::Instant::now();
                     let mut all = tx.prepare(&sql)?;
                     let width = all.column_count();
                     let mut all = all.query([last])?;
@@ -1721,7 +1721,7 @@ impl Joined {
         let left = self.remains()?;
         let mut fresh = self.erased.lock().expect("fresh deletions");
         for item in left {
-            fresh.insert(item.session, (std::time::Instant::now(), false));
+            fresh.insert(item.session, (clock::Instant::now(), false));
         }
         Ok(())
     }

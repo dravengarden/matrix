@@ -1,4 +1,5 @@
 #![cfg(feature = "server")]
+#![allow(clippy::disallowed_methods)]
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
@@ -289,6 +290,7 @@ impl Process {
         mut child: tokio::process::Child,
         harness: bool,
     ) -> Result<Self> {
+        awaited::chosen();
         let mut lines = BufReader::new(child.stdout.as_mut().unwrap()).lines();
         let addr = awaited(async {
             loop {

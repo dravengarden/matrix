@@ -1,7 +1,7 @@
 import { asking } from "./wireFixtures.ts";
 import { textBody } from "./fixture/inspect.ts";
 import { createHash } from "node:crypto";
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import forms from "./fixture/forms.json";
 import { Matrix, questionKey } from "./line.ts";
 import { Service } from "./service.ts";
@@ -389,6 +389,39 @@ test("a silent watch ends so a reconnect can read the complete list", async () =
     expect((await stream.next()).done).toBe(true);
   } finally {
     Object.assign(globalThis, { setTimeout: wait });
+  }
+});
+
+test("a watch whose beat is late ends when a question asked later is answered, and only then", async () => {
+  jest.useFakeTimers();
+  try {
+    for (const answers of [true, false]) {
+      const say = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+      const service = new Service(async path => path === "/v1/watch"
+        ? new Response(new ReadableStream<Uint8Array>({ start(controller) { say.resolve(controller); } }))
+        : answers ? Response.json({}) : new Promise<Response>(() => undefined));
+      const beat = new TextEncoder().encode('{"beat":true}\n');
+      const stream = service.watch(new AbortController().signal);
+      const first = stream.next();
+      const controller = await say.promise;
+      controller.enqueue(beat);
+      expect((await first).value).toBe("beat");
+      let next = stream.next();
+      jest.advanceTimersByTime(11_000);
+      controller.enqueue(beat);
+      expect((await next).value).toBe("beat");
+      next = stream.next();
+      let ended = false;
+      next.then(({ done }) => { ended = done === true; }, () => undefined);
+      jest.advanceTimersByTime(12_000);
+      for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+      expect(ended).toBe(answers);
+      // A line without any answer keeps the time it had.
+      jest.advanceTimersByTime(8000);
+      expect((await next).done).toBe(true);
+    }
+  } finally {
+    jest.useRealTimers();
   }
 });
 

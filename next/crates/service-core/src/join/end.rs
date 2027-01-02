@@ -573,7 +573,7 @@ impl Joined {
             if v.exited {
                 return Ok(None);
             }
-            Ok(tx.query_row(
+            Ok(tx.kept_row(
                 "SELECT epoch,effect,CASE WHEN effect GLOB 'cancel:*' THEN target ELSE worker END
                  FROM service_ends WHERE session=? AND epoch=? AND worker=?
                  AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)",

@@ -13,9 +13,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use clock::Instant;
 use signin::SignIn;
 use std::{sync::Arc, time::Duration};
-use tokio::{sync::watch, time::Instant};
+use tokio::sync::watch;
 
 pub(super) const PATH: &str = "/v1/trash";
 pub(super) const LIMIT: usize = 1 << 20;
@@ -137,7 +138,7 @@ pub(super) fn run(
             tokio::select! {
                 biased;
                 _ = stop.wait_for(|v| *v) => return,
-                _ = tokio::time::sleep(TICK) => {},
+                _ = clock::sleep(TICK) => {},
             }
             let sweep = Instant::now() >= next;
             if sweep {
