@@ -8,6 +8,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+aside = { path = "../aside" }
 service-wire = { path = "../service-wire" }
 png = {version="0.18", optional=true}
 reqwest = { version = "0.12", default-features = false }

@@ -54,7 +54,7 @@ impl Push {
             let review:Option<Vec<u8>>=tx.query_row("SELECT generation FROM reviews ORDER BY rowid DESC LIMIT 1",[],|r|r.get(0)).optional()?;
             let stamp=Sha256::digest(serde_json::to_vec(&(owner,&sender.public,review))?);
             if tx.execute("INSERT INTO push_scope VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET stamp=?1 WHERE stamp!=?1",[&stamp[..]])?!=0{
-                tx.execute_batch("DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;")?;
+                tx.execute_batch(CLEAR)?;
             }
             Ok(())
         })?;
@@ -186,6 +186,7 @@ impl Push {
     ) -> Result<()> {
         let event = Sha256::digest(serde_json::to_vec(&(session, attempt, request))?);
         if tx.execute("INSERT OR IGNORE INTO push_seen VALUES(?)", [&event[..]])? == 1 && !muted {
+            let limit = kind == Kind::Limit;
             let choice = match kind {
                 Kind::Approval | Kind::Question | Kind::Limit => "input",
                 Kind::Failed => "error",
@@ -195,13 +196,24 @@ impl Push {
                 session: session.into(),
                 kind,
             })?;
-            tx.execute(
-                &format!(
-                    "INSERT INTO push_queue(generation,body) SELECT generation,? FROM push_devices
-                    LEFT JOIN push_choices USING(endpoint) WHERE coalesce({choice},1)"
-                ),
-                [body],
-            )?;
+            let from = format!(
+                "FROM push_devices LEFT JOIN push_choices USING(endpoint) WHERE coalesce({choice},1)"
+            );
+            if limit {
+                let key: String = event.iter().map(|b| format!("{b:02x}")).collect();
+                tx.execute(
+                    &format!(
+                        "INSERT INTO service_about_layout(owner,revision,request,body)
+                         SELECT 'push-limit:'||?||':'||generation,0,generation,CAST(? AS TEXT) {from}"
+                    ),
+                    (key, body),
+                )?;
+            } else {
+                tx.execute(
+                    &format!("INSERT INTO push_queue(generation,body) SELECT generation,? {from}"),
+                    [body],
+                )?;
+            }
             self.wake.notify_one();
         }
         Ok(())
@@ -240,9 +252,11 @@ impl Push {
         if self.db.needs_review()
             || !self.db.read_with(|tx| {
                 Ok(
-                    tx.query_row("SELECT EXISTS(SELECT 1 FROM push_queue)", [], |r| {
-                        r.get::<_, bool>(0)
-                    })?,
+                    tx.query_row(
+                        &format!("SELECT EXISTS(SELECT 1 FROM push_queue) OR EXISTS(SELECT 1 FROM service_about_layout WHERE {LIMITS})"),
+                        [],
+                        |r| r.get::<_, bool>(0),
+                    )?,
                 )
             })?
         {
@@ -260,7 +274,7 @@ impl Push {
                   OR json_extract(CAST(body AS TEXT),'$.session') NOT IN (SELECT value FROM json_each(?1)) END
                  ORDER BY id LIMIT 1", [serde_json::to_string(&held)?],
                 |r|Ok((r.get::<_,i64>(0)?,r.get(1)?,r.get(2)?,r.get::<_,Vec<u8>>(3)?,r.get::<_,Vec<u8>>(4)?))).optional()?;
-            let Some((id,endpoint,generation,keys,body))=row else{return Ok(None)};
+            let Some((id,endpoint,generation,keys,body))=row else{return limit(tx,&held)};
             tx.execute("DELETE FROM push_queue WHERE id=?",[id])?;
             Ok(Some(Delivery{endpoint,generation,keys:serde_json::from_slice(&keys)?,notice:serde_json::from_slice(&body)?}))
         })
@@ -300,6 +314,49 @@ impl Push {
     }
 }
 
+/// Where a notice of a used-up limit waits. The release before cannot read its
+/// kind: in the queue one such row would hold up every later notice there. That
+/// release leaves these rows alone.
+const LIMITS: &str = "owner>='push-limit:' AND owner<'push-limit;'";
+
+/// Nothing waits for a device any more.
+pub const CLEAR: &str = "DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;
+    DELETE FROM service_about_layout WHERE owner>='push-limit:' AND owner<'push-limit;';";
+
+/// The first one whose session is open on no screen.
+fn limit(tx: &Transaction<'_>, held: &[&String]) -> Result<Option<Delivery>> {
+    let row = tx
+        .query_row(
+            &format!(
+                "SELECT owner,endpoint,generation,keys,body
+                 FROM service_about_layout JOIN push_devices ON generation=request
+                 WHERE {LIMITS} AND json_extract(body,'$.session') NOT IN (SELECT value FROM json_each(?))
+                 ORDER BY owner LIMIT 1"
+            ),
+            [serde_json::to_string(held)?],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get::<_, Vec<u8>>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((owner, endpoint, generation, keys, body)) = row else {
+        return Ok(None);
+    };
+    tx.execute("DELETE FROM service_about_layout WHERE owner=?", [owner])?;
+    Ok(Some(Delivery {
+        endpoint,
+        generation,
+        keys: serde_json::from_slice(&keys)?,
+        notice: serde_json::from_str(&body)?,
+    }))
+}
+
 fn known(tx: &Transaction<'_>, endpoint: &str) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM push_devices WHERE endpoint=?)",
@@ -318,12 +375,14 @@ fn forget_choices(tx: &Transaction<'_>) -> Result<()> {
 
 fn remove(tx: &Transaction<'_>, endpoint: &str, generation: Option<&str>) -> Result<()> {
     if let Some(id)=tx.query_row("DELETE FROM push_devices WHERE endpoint=?1 AND (?2 IS NULL OR generation=?2) RETURNING generation",(endpoint,generation),|r|r.get::<_,String>(0)).optional()?{
-        tx.execute("DELETE FROM push_queue WHERE generation=?",[id])?;
+        tx.execute("DELETE FROM push_queue WHERE generation=?",[&id])?;
+        tx.execute(&format!("DELETE FROM service_about_layout WHERE {LIMITS} AND request=?"),[id])?;
     }
     Ok(())
 }
 
-pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS push_scope(id INTEGER PRIMARY KEY, stamp BLOB NOT NULL) STRICT;
+pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS service_about_layout(owner TEXT PRIMARY KEY,revision INTEGER NOT NULL,request TEXT NOT NULL,body TEXT NOT NULL) STRICT;
+            CREATE TABLE IF NOT EXISTS push_scope(id INTEGER PRIMARY KEY, stamp BLOB NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS push_operations(operation TEXT PRIMARY KEY, intent BLOB NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS push_devices(endpoint TEXT PRIMARY KEY,generation TEXT NOT NULL UNIQUE,keys BLOB NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS push_seen(event BLOB PRIMARY KEY) STRICT;

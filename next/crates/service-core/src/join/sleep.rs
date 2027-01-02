@@ -116,6 +116,10 @@ impl Joined {
             pressure = false;
             owners.clear();
         }
+        if pressure {
+            owners = self.rested_long(owners).unwrap_or_default();
+            pressure = !owners.is_empty();
+        }
         let mut candidates = candidates;
         let wanted = short
             .then(|| self.memory_turn(&candidates).unwrap_or_default())
@@ -181,8 +185,11 @@ impl Joined {
     pub(super) fn last_used(&self, s: &str) -> Result<(bool, u64)> {
         self.db.read_with(|tx| {
             Ok(tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=?1 AND (state='open' OR notice='owed')
-                 UNION ALL SELECT 1 FROM agent_watches WHERE caller=?1 AND (state='open' OR notice='owed')),
+                // Only what is open or owed now, never the past of the session.
+                "SELECT EXISTS(SELECT 1 FROM agent_calls INDEXED BY agent_call_active WHERE state='open' AND caller=?1
+                 UNION ALL SELECT 1 FROM agent_calls INDEXED BY agent_call_due WHERE notice='owed' AND caller=?1
+                 UNION ALL SELECT 1 FROM agent_watches INDEXED BY agent_watch_open WHERE state='open' AND caller=?1
+                 UNION ALL SELECT 1 FROM agent_watches INDEXED BY agent_watch_due WHERE notice='owed' AND caller=?1),
                  coalesce((SELECT changed FROM service_activity WHERE session=?1),0)",
                 [s],
                 |r| Ok((r.get(0)?, r.get(1)?)),

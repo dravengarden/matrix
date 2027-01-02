@@ -278,3 +278,38 @@ fn presence_defers_only_completion_and_failure_until_last_device_leaves() -> Res
     assert!(p.take()?.is_none());
     Ok(())
 }
+
+/// A release that does not know the kind would stop at the first such row.
+#[test]
+fn a_used_up_limit_waits_outside_the_queue() -> Result<()> {
+    let (_root, db, cfg) = fixture()?;
+    let p = Push::open(db, &cfg, "scope")?;
+    edit(&p, subscription())?;
+    let limit = |attempt: &str| {
+        p.db.write_with(|tx| p.record(tx, "n-test", attempt, Some("1"), Kind::Limit, false))
+    };
+    limit("a")?;
+    limit("a")?;
+    record(&p, "b", None)?;
+    let queued: u64 = p.db.read_with(|tx| {
+        Ok(tx.query_row("SELECT count(*) FROM push_queue", [], |r| r.get(0))?)
+    })?;
+    assert_eq!(queued, 1);
+    // Not while its session is open on a screen.
+    p.presence("phone".into(), Some("n-test".into()))?;
+    assert!(p.take()?.is_none());
+    p.presence("phone".into(), None)?;
+    assert_eq!(p.take()?.unwrap().notice.kind, Kind::Finished);
+    assert_eq!(p.take()?.unwrap().notice.kind, Kind::Limit);
+    assert!(p.take()?.is_none());
+    limit("c")?;
+    edit(
+        &p,
+        json!({"tag":"remove","operation":"gone","endpoint":"https://push.invalid/a"}),
+    )?;
+    let mut again = subscription();
+    again["operation"] = json!("again");
+    edit(&p, again)?;
+    assert!(p.take()?.is_none());
+    Ok(())
+}

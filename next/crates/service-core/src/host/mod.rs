@@ -716,9 +716,7 @@ fn clear_push(journal: &Journal) -> bool {
     journal
         .write_with(|tx| {
             if tx.table_exists(None, "push_devices")? {
-                tx.execute_batch(
-                    "DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;",
-                )?;
+                tx.execute_batch(session_push::CLEAR)?;
             }
             Ok(())
         })

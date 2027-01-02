@@ -25,8 +25,6 @@ impl Joined {
             control::install(tx)?;
             agent_defaults::install(tx)?;
             delivery_policy::install(tx)?;
-            supervisor::install(tx)?;
-            maintenance::install(tx)?;
             profiles::install(tx)?;
             skills::install(tx)?;
             steer::install(tx)?;

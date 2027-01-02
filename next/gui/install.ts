@@ -375,6 +375,7 @@ const READABLE = "matrix-readable";
 let layouts: BroadcastChannel | undefined;
 async function check(signal: AbortSignal): Promise<boolean> {
   const generation = signOutGeneration;
+  const onLine = active?.connected() !== undefined;
   const raw = await readIdentity(network, signal, !migrating && !started);
   if (generation !== signOutGeneration || (signal.aborted && raw !== null)) return false;
   if (!migrating && descriptor === undefined) {
@@ -418,8 +419,9 @@ async function check(signal: AbortSignal): Promise<boolean> {
     timer = setTimeout(expire, Math.min(2147483647, expires - Date.now()));
   }
   publish(next);
-  // A proof read over an open line never counts for its replacement.
-  confirmed = next === "ready" && active?.connected() === undefined ? Date.now() : 0;
+  // A proof read over an open line never counts for its replacement, also when
+  // that line was lost before the answer came.
+  confirmed = next === "ready" && !onLine && active?.connected() === undefined ? Date.now() : 0;
   if (!migrating && next === "ready" && !started) {
     if ((identity != null && identity !== "")) offerApproval(identity);
     routes.recallCreation();

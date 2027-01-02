@@ -23,22 +23,18 @@ const ENDLESS_MS: u64 = 24 * 60 * 60 * 1000;
 const GRACE_MS: u64 = 10 * 60 * 1000;
 const HOUR_MS: u64 = 60 * 60 * 1000;
 
-pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS service_supervised(session TEXT PRIMARY KEY) STRICT;
-         CREATE TABLE IF NOT EXISTS service_supervised_told(
-          account TEXT NOT NULL,quota TEXT NOT NULL,until_ms INTEGER NOT NULL,
-          PRIMARY KEY(account,quota)) STRICT;",
-    )?;
-    Ok(())
-}
+/// The messages of one caller whose watch is open and whose turn has not begun. All sessions have
+/// `control::MAX_WATCHES` of these at most, and the past is never read.
+const WAITING: &str = "SELECT w.child,w.prompt,w.created_ms,coalesce(a.title,'') FROM agent_watches w INDEXED BY agent_watch_open
+ LEFT JOIN service_activity a ON a.session=w.child
+ WHERE w.caller=?1 AND w.state='open' AND w.created_ms<=?2
+ AND EXISTS(SELECT 1 FROM service_ops o WHERE o.session=w.child AND o.id='command:'||w.prompt)
+ AND NOT EXISTS(SELECT 1 FROM service_ops o JOIN service_begin b ON b.attempt=o.attempt
+ WHERE o.session=w.child AND o.id='command:'||w.prompt)
+ ORDER BY w.created_ms,w.call LIMIT 256";
 
 fn chosen(tx: &Transaction<'_>, session: &str) -> Result<bool> {
-    Ok(tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM service_supervised WHERE session=?)",
-        [session],
-        |r| r.get(0),
-    )?)
+    Ok(beside::get::<bool>(tx, &format!("supervised:{session}"))?.unwrap_or(false))
 }
 
 /// One that a person started, and that is neither in the Trash nor the helper
@@ -241,13 +237,7 @@ impl Joined {
     ) -> Result<Vec<SupervisorChild>> {
         let rows = self.db.read_with(|tx| {
             let mut stmt = tx.prepare_cached(
-                "SELECT w.child,w.prompt,w.created_ms,coalesce(a.title,'') FROM agent_watches w INDEXED BY agent_watch_caller
-                 LEFT JOIN service_activity a ON a.session=w.child
-                 WHERE w.caller=?1 AND w.state='open' AND w.created_ms<=?2
-                 AND EXISTS(SELECT 1 FROM service_ops o WHERE o.session=w.child AND o.id='command:'||w.prompt)
-                 AND NOT EXISTS(SELECT 1 FROM service_ops o JOIN service_begin b ON b.attempt=o.attempt
-                  WHERE o.session=w.child AND o.id='command:'||w.prompt)
-                 ORDER BY w.created_ms,w.call LIMIT 256",
+                WAITING,
             )?;
             let rows = stmt
                 .query_map((session, now.saturating_sub(CHILD_MS)), |r| {
@@ -346,14 +336,12 @@ impl Joined {
                     eligible(tx, s, &reg)?,
                     "not accepted: this session cannot be supervised"
                 );
-                tx.execute(
-                    if wish {
-                        "INSERT OR IGNORE INTO service_supervised VALUES(?)"
-                    } else {
-                        "DELETE FROM service_supervised WHERE session=?"
-                    },
-                    [s],
-                )?;
+                let key = format!("supervised:{s}");
+                if wish {
+                    beside::put(tx, &key, &true)?;
+                } else {
+                    tx.execute("DELETE FROM service_about_layout WHERE owner=?", [key])?;
+                }
                 Ok((true, wish))
             })?,
         };
@@ -388,16 +376,26 @@ impl Joined {
         if self.push.is_none() || self.db.needs_review() || !self.supervision_on() {
             return Ok(0);
         }
-        let sessions = self.db.read_with(|tx| {
-            Ok(tx
-                .prepare_cached("SELECT session FROM service_supervised ORDER BY session")?
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<Vec<String>>>()?)
-        })?;
-        Ok(sessions
-            .iter()
-            .filter(|s| self.supervise_one(s).unwrap_or(false))
-            .count())
+        let (mut told, mut after) = (0, "supervised:".to_owned());
+        loop {
+            let keys = self.db.read_with(|tx| {
+                Ok(tx
+                    .prepare_cached(
+                        "SELECT owner FROM service_about_layout
+                         WHERE owner>? AND owner<'supervised;' ORDER BY owner LIMIT 256",
+                    )?
+                    .query_map([&after], |r| r.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?)
+            })?;
+            let Some(last) = keys.last() else {
+                return Ok(told);
+            };
+            after.clone_from(last);
+            told += (keys.iter())
+                .filter_map(|key| key.strip_prefix("supervised:"))
+                .filter(|s| self.supervise_one(s).unwrap_or(false))
+                .count();
+        }
     }
 
     fn supervise_one(&self, session: &str) -> Result<bool> {
@@ -435,11 +433,9 @@ impl Joined {
                 return Ok(false);
             }
             let same = last(tx, hold)?.is_some_and(|until| until.saturating_add(GRACE_MS) > now);
-            tx.execute(
-                "INSERT INTO service_supervised_told VALUES(?,?,?)
-                 ON CONFLICT(account,quota) DO UPDATE SET until_ms=excluded.until_ms",
-                (&hold.account, quota, until),
-            )?;
+            let mut told = told_of(tx, &hold.account)?;
+            told.insert(quota.into(), until);
+            beside::put(tx, &told_key(&hold.account), &told)?;
             if same {
                 return Ok(false);
             }
@@ -492,16 +488,23 @@ impl Joined {
     }
 }
 
+/// What was told of an account: each group and when its limit ends.
+fn told_of(tx: &Transaction<'_>, account: &str) -> Result<BTreeMap<String, u64>> {
+    Ok(beside::get(tx, &told_key(account))?.unwrap_or_default())
+}
+
+fn told_key(account: &str) -> String {
+    format!("limit-told:{account}")
+}
+
 fn last(tx: &Transaction<'_>, hold: &SupervisorHold) -> Result<Option<u64>> {
-    Ok(tx
-        .query_row(
-            "SELECT max(until_ms) FROM service_supervised_told WHERE account=?1
-             AND (?2='' OR quota='' OR quota=?2)",
-            (&hold.account, hold.group.as_deref().unwrap_or_default()),
-            |r| r.get::<_, Option<u64>>(0),
-        )
-        .optional()?
-        .flatten())
+    let of = |quota: &str| {
+        quota.is_empty() || hold.group.as_deref().is_none_or(|g| g.is_empty() || g == quota)
+    };
+    Ok(told_of(tx, &hold.account)?
+        .into_iter()
+        .filter_map(|(quota, until)| of(&quota).then_some(until))
+        .max())
 }
 
 /// Told already, and with an end that is still right. The figures and the
@@ -559,5 +562,60 @@ mod tests {
         assert_eq!(holds(&quota, NOW + READING_MS).len(), 1);
         assert!(holds(&quota, NOW + READING_MS + 1).is_empty());
         assert!(holds(&quota, NOW - 1).is_empty());
+    }
+
+    fn ledger() -> Result<(tempfile::TempDir, Journal)> {
+        let dir = tempfile::tempdir()?;
+        let db = Journal::create(&dir.path().join("db"), &dir.path().join("stamp"))?;
+        Joined::install_events(&db)?;
+        Ok((dir, db))
+    }
+
+    #[test]
+    fn ended_watches_cost_nothing() -> Result<()> {
+        let (_dir, db) = ledger()?;
+        let steps = |ended: u64| {
+            db.write_with(|tx| {
+                tx.execute_batch("PRAGMA defer_foreign_keys=ON")?;
+                let mut add = tx.prepare(
+                    "INSERT INTO agent_watches(call,caller,child,prompt,created_ms,state,notice) VALUES(?,'n-a','n-b','p',1,?,?)",
+                )?;
+                add.execute((format!("open-{ended}"), "open", "none"))?;
+                for n in 0..ended {
+                    add.execute((format!("{ended}-{n}"), "ended", "dropped"))?;
+                }
+                drop(add);
+                let mut read = tx.prepare(WAITING)?;
+                read.query_map(("n-a", 2), |_| Ok(()))?.for_each(drop);
+                let steps = read.get_status(rusqlite::StatementStatus::VmStep);
+                drop(read);
+                tx.execute("DELETE FROM agent_watches", [])?;
+                Ok(steps)
+            })
+        };
+        assert_eq!(steps(0)?, steps(5000)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_limit_is_known_by_its_account_and_group() -> Result<()> {
+        let (_dir, db) = ledger()?;
+        let hold = |account: &str, group: Option<&str>| SupervisorHold {
+            account: account.into(),
+            provider: "antigravity".into(),
+            group: group.map(Into::into),
+            reason: String::new(),
+            reset: Some(NOW + 9000),
+        };
+        db.write_with(|tx| {
+            let told = BTreeMap::from([("gemini".to_owned(), NOW + 9000)]);
+            beside::put(tx, &told_key("a"), &told)?;
+            assert!(known(tx, &hold("a", Some("gemini")), NOW)?);
+            assert!(known(tx, &hold("a", None), NOW)?);
+            assert!(!known(tx, &hold("a", Some("claude_gpt")), NOW)?);
+            assert!(!known(tx, &hold("a", Some("gemini")), NOW + 9000)?);
+            assert!(!known(tx, &hold("b", Some("gemini")), NOW)?);
+            Ok(())
+        })
     }
 }

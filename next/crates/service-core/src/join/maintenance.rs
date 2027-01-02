@@ -2,14 +2,14 @@
 //! short, they give their place to waiting messages, and they move to a new
 //! release of their provider. What nobody chose follows the everyday file.
 use super::*;
+use aside::Mutex;
 use axum::{
     Extension, Json, Router,
     http::{StatusCode, header},
     routing::post,
 };
 use matrix_config::schema as keys;
-use rusqlite::{OptionalExtension, Transaction};
-use std::sync::Mutex;
+use rusqlite::Transaction;
 use std::time::{Duration, Instant};
 
 /// An older report tells nothing of the Machine now.
@@ -20,15 +20,6 @@ const RELEASE: Duration = Duration::from_secs(60);
 const NAMED: Duration = Duration::from_secs(10);
 /// A session that could not end now is not asked again at once.
 const REFUSED: Duration = Duration::from_secs(30);
-
-pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS service_maintenance(
-          machine TEXT PRIMARY KEY,memory_reclaim INTEGER,
-          reclaim_on_capacity INTEGER,auto_update INTEGER) STRICT;",
-    )?;
-    Ok(())
-}
 
 /// Who rested longest. One with an open call goes after all others.
 type Rest = (bool, u64);
@@ -44,7 +35,8 @@ struct Taken {
 #[derive(Default)]
 struct Load {
     reports: u64,
-    headroom: u64,
+    /// Without it the Machine says nothing of a shortage.
+    headroom: Option<u64>,
     at: Option<Instant>,
     short: bool,
     oldest: BTreeMap<String, (Instant, Rest, String)>,
@@ -55,13 +47,30 @@ struct Load {
 impl Load {
     /// Short from `below` on, until there is as much as `until` again.
     fn short(&mut self, below: u64, until: u64, now: Instant) -> bool {
-        self.short = self.at.is_some_and(|at| now.duration_since(at) <= REPORT)
-            && self.headroom < if self.short { until.max(below) } else { below };
+        let Some(headroom) = self.now(now) else {
+            return false;
+        };
+        self.short = headroom < if self.short { until.max(below) } else { below };
         if !self.short {
             self.oldest.clear();
             self.taken = None;
         }
         self.short
+    }
+
+    fn now(&self, now: Instant) -> Option<u64> {
+        let fresh = self.at.is_some_and(|at| now.duration_since(at) <= REPORT);
+        self.headroom.filter(|_| fresh)
+    }
+
+    /// Switched off. Only what the Machine says of itself goes on.
+    fn forget(&mut self) {
+        *self = Self {
+            reports: self.reports,
+            headroom: self.headroom,
+            at: self.at,
+            ..Self::default()
+        };
     }
 
     /// One after another, and only on a report from after the last end.
@@ -103,34 +112,24 @@ impl Loads {
         let load = all.entry(machine.into()).or_default();
         load.reports += 1;
         load.at = Some(Instant::now());
-        load.headroom = (seen.memory_headroom_bytes)
-            .unwrap_or(seen.memory_available_bytes)
-            .min(seen.memory_available_bytes);
+        load.headroom = seen.memory_headroom_bytes;
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Chosen {
     memory_reclaim: Option<bool>,
     reclaim_on_capacity: Option<bool>,
     auto_update: Option<bool>,
 }
 
+fn key_of(machine: &str) -> String {
+    format!("maintenance:{machine}")
+}
+
 fn chosen(tx: &Transaction<'_>, machine: &str) -> Result<Chosen> {
-    Ok(tx
-        .prepare_cached(
-            "SELECT memory_reclaim,reclaim_on_capacity,auto_update
-             FROM service_maintenance WHERE machine=?",
-        )?
-        .query_row([machine], |r| {
-            Ok(Chosen {
-                memory_reclaim: r.get(0)?,
-                reclaim_on_capacity: r.get(1)?,
-                auto_update: r.get(2)?,
-            })
-        })
-        .optional()?
-        .unwrap_or_default())
+    Ok(beside::get(tx, &key_of(machine))?.unwrap_or_default())
 }
 
 impl Joined {
@@ -177,16 +176,37 @@ impl Joined {
         let below = file.get(&keys::SESSIONS_MEMORY_RECLAIM_BELOW);
         let until = file.get(&keys::SESSIONS_MEMORY_RECLAIM_UNTIL);
         {
-            let mut all = self.loads.0.lock().unwrap();
-            let Some(load) = all.get_mut(machine) else {
-                return Ok(false);
-            };
-            if !load.short(below, until, Instant::now()) {
+            let all = self.loads.0.lock().unwrap();
+            let low = |load: &Load| load.now(Instant::now()).is_some_and(|bytes| bytes < below);
+            if !all.get(machine).is_some_and(|load| load.short || low(load)) {
                 return Ok(false);
             }
         }
-        self.db
-            .read_with(|tx| Ok(self.machine_switches(tx, machine)?.memory_reclaim))
+        let on = self
+            .db
+            .read_with(|tx| Ok(self.machine_switches(tx, machine)?.memory_reclaim))?;
+        let mut all = self.loads.0.lock().unwrap();
+        let load = all.entry(machine.clone()).or_default();
+        if !on {
+            load.forget();
+        }
+        Ok(on && load.short(below, until, Instant::now()))
+    }
+
+    /// Of those who hold a place, who rested long enough to give it.
+    pub(super) fn rested_long(&self, owners: Vec<String>) -> Result<Vec<String>> {
+        if self.machine.is_none() {
+            return Ok(owners);
+        }
+        let rest = (self.everyday.current()).get(&keys::SESSIONS_RECLAIM_MIN_IDLE);
+        let before = (self.now)().saturating_sub(u64::try_from(rest.as_millis())?);
+        let mut long = Vec::new();
+        for session in owners {
+            if matches!(self.last_used(&session)?, (_, at) if at > 0 && at <= before) {
+                long.push(session);
+            }
+        }
+        Ok(long)
     }
 
     /// The one idle worker that ends now for the memory of its Machine, if it
@@ -269,20 +289,13 @@ impl Joined {
             ensure!(machines.contains(machine), UNKNOWN);
             ensure!(self.auto_offered || ask.auto_update != Some(true), FIXED);
             self.db.write_with(|tx| {
-                tx.execute(
-                    "INSERT INTO service_maintenance VALUES(?1,?2,?3,?4)
-                     ON CONFLICT(machine) DO UPDATE SET
-                      memory_reclaim=coalesce(?2,memory_reclaim),
-                      reclaim_on_capacity=coalesce(?3,reclaim_on_capacity),
-                      auto_update=coalesce(?4,auto_update)",
-                    (
-                        machine,
-                        ask.memory_reclaim,
-                        ask.reclaim_on_capacity,
-                        ask.auto_update,
-                    ),
-                )?;
-                Ok(())
+                let old = chosen(tx, machine)?;
+                let new = Chosen {
+                    memory_reclaim: ask.memory_reclaim.or(old.memory_reclaim),
+                    reclaim_on_capacity: ask.reclaim_on_capacity.or(old.reclaim_on_capacity),
+                    auto_update: ask.auto_update.or(old.auto_update),
+                };
+                beside::put(tx, &key_of(machine), &new)
             })?;
         }
         let machines = self.db.read_with(|tx| {
@@ -336,6 +349,79 @@ mod tests {
             "swap_total_bytes":0,"swap_free_bytes":0,"load_1m_milli":0,"cpu_count":8,
             "disk_total_bytes":1,"disk_available_bytes":1,"memory_headroom_bytes":headroom,"uptime_seconds":1}))
         .unwrap()
+    }
+
+    fn at(now: u64) -> Result<(tempfile::TempDir, Joined)> {
+        let dir = tempfile::tempdir()?;
+        let db = Journal::create(&dir.path().join("db"), &dir.path().join("stamp"))?;
+        Joined::install_events(&db)?;
+        let mut service =
+            Joined::new(db, Arc::default(), "scope".into()).with_clock(move || now);
+        service.machine = Some("m".into());
+        Ok((dir, service))
+    }
+
+    fn reclaim(service: &Joined, on: bool) -> Result<()> {
+        let ask = serde_json::from_value(json!({"machine":"m","memory_reclaim":on}))?;
+        service.maintain(&["m".into()], &ask).map(drop)
+    }
+
+    #[test]
+    fn the_shortage_ends_with_its_switch() -> Result<()> {
+        let (_dir, service) = at(1)?;
+        let short = |headroom| {
+            service.loads.report("m", &report(headroom));
+            service.short_of_memory()
+        };
+        assert!(!short(GIB / 2)?, "off at first");
+        reclaim(&service, true)?;
+        assert!(!short(GIB + 1)?, "a shortage from before counted");
+        assert!(short(GIB - 1)?);
+        assert!(short(GIB + 1)?, "not yet enough");
+        reclaim(&service, false)?;
+        assert!(!short(GIB + 1)?);
+        reclaim(&service, true)?;
+        assert!(!short(GIB + 1)?, "the shortage outlived its switch");
+        assert!(short(GIB - 1)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_machine_without_a_headroom_is_skipped() -> Result<()> {
+        let (_dir, service) = at(1)?;
+        reclaim(&service, true)?;
+        let mut silent = report(0);
+        silent.memory_headroom_bytes = None;
+        silent.memory_available_bytes = GIB / 2;
+        service.loads.report("m", &silent);
+        assert!(!service.short_of_memory()?);
+        // The headroom alone decides.
+        let mut enough = report(GIB + 1);
+        enough.memory_available_bytes = GIB / 2;
+        service.loads.report("m", &enough);
+        assert!(!service.short_of_memory()?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_place_is_given_after_an_hour_of_rest() -> Result<()> {
+        const HOUR: u64 = 60 * 60 * 1000;
+        let (_dir, mut service) = at(2 * HOUR)?;
+        service.db.write_with(|tx| {
+            for (session, changed) in [("n-now", HOUR + 1), ("n-long", HOUR)] {
+                tx.execute(
+                    "INSERT INTO service_activity(session,created,changed,title) VALUES(?,1,?,'')",
+                    (session, changed),
+                )?;
+            }
+            Ok(())
+        })?;
+        let all = || vec!["n-now".to_owned(), "n-long".to_owned()];
+        assert_eq!(service.rested_long(all())?, ["n-long"]);
+        // Without the switches a place is given as before.
+        service.machine = None;
+        assert_eq!(service.rested_long(all())?, all());
+        Ok(())
     }
 
     #[test]

@@ -4,6 +4,7 @@ mod account;
 mod activity;
 pub(crate) mod agent_defaults;
 mod automations;
+mod beside;
 mod call_presets;
 mod call_visibility;
 pub mod calls;

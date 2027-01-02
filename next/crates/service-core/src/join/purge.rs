@@ -219,7 +219,6 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_sessions", SESSION),
     ("service_skips", SESSION),
     ("service_steers", SESSION),
-    ("service_supervised", SESSION),
     ("service_trash", SESSION),
     ("service_trash_moves", SESSION),
     ("service_trash_children", SESSION),
@@ -260,10 +259,6 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("push_operations", Not),
     ("push_scope", Not),
     ("push_seen", Not),
-    // Choices for a Machine.
-    ("service_maintenance", Not),
-    // Limits of accounts.
-    ("service_supervised_told", Not),
     ("reader_dataset", Not),
     ("reader_receipts", Not),
     // What the translator has of it, see `forget_session`.
@@ -275,8 +270,16 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_agent_routes", Not),
     ("service_agent_seeds", Not),
     ("service_agents", Not),
-    // How a person arranged the list.
-    ("service_about_layout", Not),
+    // How a person arranged the list, the choices for a Machine and the limits
+    // of accounts stay. See `beside`.
+    (
+        "service_about_layout",
+        Where(
+            "owner='supervised:'||?1 OR CASE WHEN owner>='push-limit:' AND owner<'push-limit;' THEN json_extract(body,'$.session')=?1 ELSE 0 END",
+            "SELECT CASE WHEN row.owner>='supervised:' AND row.owner<'supervised;' THEN substr(row.owner,12)
+             WHEN row.owner>='push-limit:' AND row.owner<'push-limit;' THEN json_extract(row.body,'$.session') END",
+        ),
+    ),
     ("service_cache_settings", Not),
     // The time of each turn of an account counts against its limit.
     ("service_direct_turns", Not),

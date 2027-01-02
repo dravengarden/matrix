@@ -111,9 +111,14 @@ impl Joined {
     }
 
     fn updates_everyone(&self, tx: &Transaction<'_>) -> Result<bool> {
-        match &self.auto_machine {
-            Some(machine) => Ok(self.machine_switches(tx, machine)?.auto_update),
-            None => Ok(false),
+        match (&self.auto_machine, &self.machine) {
+            (None, _) => Ok(false),
+            (Some(_), Some(machine)) => Ok(self.machine_switches(tx, machine)?.auto_update),
+            // Without the switches nobody sees or ends a choice from before.
+            (Some(_), None) => {
+                let file = self.everyday.current();
+                Ok(file.get(&keys::PLUGIN_AUTO_UPDATE_IDLE_SESSIONS))
+            }
         }
     }
 

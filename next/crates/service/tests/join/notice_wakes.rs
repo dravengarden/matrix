@@ -295,7 +295,8 @@ async fn a_caller_that_waits_for_its_child_sleeps_last() -> Result<()> {
     r.until("no second turn", |r| r.texts("n-b").len() == 2)
         .await?;
     r.finish("n-b", "EndTurn").await?;
-    r.pump(300).await?;
+    // A session still at work cannot give its place, and the caller would.
+    r.idle("n-b").await?;
     r.person(create("n-c")).await?;
     r.until("the new session did not start", |r| {
         !r.texts("n-c").is_empty()

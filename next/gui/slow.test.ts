@@ -115,8 +115,21 @@ async function checkSilence(open:()=>Opened,has:(opened:Opened,type:string)=>boo
   await new Promise((resolve) => wait(resolve, 100));
   expect(said.length).toBeGreaterThan(10);
   expect(said.join("\n")).not.toMatch(/old matrix|across services/i);
+  // A sign-in that the open line asked for speaks of that line only, also when
+  // the answer comes after its loss.
+  late = "/v1/me";
+  asked = [];
+  const list = fetch("https://fixture.invalid/api/machines");
+  while (!asked.includes("/v1/me")) await new Promise((resolve) => wait(resolve, 1));
   drop();
   expect(await last.closed).toBe(1012);
+  await list;
+  late = undefined;
+  const next = open();
+  while (!has(next, "bootstrap_complete")) await new Promise((resolve) => wait(resolve, 5));
+  expect(asked).toContain("/v1/me");
+  drop();
+  expect(await next.closed).toBe(1012);
   // After the unclean close the watch opens first. Headers, greeting
   // and sign-in are individually within budget but together exceed it.
   silent = undefined;

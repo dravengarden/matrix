@@ -74,7 +74,7 @@ async fn a_used_up_limit_is_told_once_while_work_waits() -> Result<()> {
     db.busy_timeout(Duration::from_secs(5))?;
     db.execute_batch(
         "CREATE TABLE test_told(body BLOB);
-        CREATE TRIGGER test_told AFTER INSERT ON push_queue BEGIN INSERT INTO test_told VALUES(new.body); END;",
+        CREATE TRIGGER test_told AFTER INSERT ON service_about_layout WHEN new.owner GLOB 'push-limit:*' BEGIN INSERT INTO test_told VALUES(new.body); END;",
     )?;
     let told = || {
         db.prepare("SELECT CAST(body AS TEXT) FROM test_told")?
@@ -152,7 +152,7 @@ async fn a_used_up_limit_is_told_once_while_work_waits() -> Result<()> {
     }
 
     // A muted session does not use up the notice of a new limit.
-    db.execute("DELETE FROM service_supervised_told", [])?;
+    db.execute("DELETE FROM service_about_layout WHERE owner GLOB 'limit-told:*'", [])?;
     let mute = |operation: &str, muted: bool| json!({"tag":"mute","session":"n-a","operation":operation,"muted":muted});
     api(&l.host, &mute("quiet", true)).await?;
     week(&db, 100, now(), reset + 24 * 3_600_000)?;
