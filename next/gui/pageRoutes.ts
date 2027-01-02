@@ -38,6 +38,7 @@ import { presence } from "./push.ts";
 import { creationOpen, creationTitle } from "../install/session-menu-guard.ts";
 import { conversationPaint } from "../install/prompt-guard.ts";
 import { LATER } from "./held.ts";
+import { accountRights, agentUse, markInitiated, rightsPath, withAgentUse } from "./accountRights.ts";
 import { browserRequest, withBrowsers } from "./machineBrowser.ts";
 import { cachePath, sessionCache } from "./cacheRenewal.ts";
 import { keyEntry } from "./keyEntry.ts";
@@ -103,7 +104,8 @@ export class PageRoutes {
         });
       case "GET /api/agents": {
         const read = await this.readChoice(req.signal).catch(() => false);
-        const list = read ? agents(this.app.choice) : [];
+        const list = read
+          ? markInitiated(agents(this.app.choice), await agentUse(this.app.choice, this.app.call)) : [];
         return list.length === 0
           ? this.app.no("No account of this service takes new sessions now.")
           : Response.json({ agents: labelled(this.app.choice, list) });
@@ -205,7 +207,7 @@ export class PageRoutes {
                 detail: { provider_accounts: 1 },
               }));
           });
-          return withBrowsers(this.app.choice, initial, this.app.call);
+          return withBrowsers(this.app.choice, await withAgentUse(this.app.choice, initial, principal ?? {}, this.app.call), this.app.call);
         }
       }
       const response = await dashboard(req, path, this.app.choice, this.app.descriptor, this.app.call).catch(() => this.app.no("Account status unavailable."));
@@ -213,7 +215,14 @@ export class PageRoutes {
         void this.confirmLayout(principal, response).catch(() => {});
       if (response != null)
         return path === "/api/provider-accounts" && req.method === "GET"
-          ? withBrowsers(this.app.choice, response, this.app.call).catch(() => this.app.no("Account status unavailable.")) : response;
+          ? withAgentUse(this.app.choice, response, principal ?? {}, this.app.call)
+            .then(reply => withBrowsers(this.app.choice, reply, this.app.call)).catch(() => this.app.no("Account status unavailable.")) : response;
+    }
+    if (rightsPath(path) && this.app.descriptor != null) {
+      if (this.app.choice === undefined) await this.readChoice(req.signal).catch(() => false);
+      const right = await accountRights({ req, path, raw: this.app.choice, dataset: this.app.descriptor,
+        call: this.app.call, tell: text => this.app.active?.tell(text) });
+      if (right !== undefined) return right;
     }
     if (path === "/api/automations" || path.startsWith("/api/automations/") || path === "/api/cards/query") {
       if (this.app.choice === undefined) await this.readChoice(req.signal).catch(() => false);
@@ -244,7 +253,8 @@ export class PageRoutes {
         ? { ...data, entries: entries.map(row => this.app.trashClock.display(row)) }
         : this.app.trashClock.display(data), {status:reply.status});
     }
-    if (path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
+    if (path === "/api/browsers" || path === "/api/browser-index" ||
+        path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
       if (this.app.choice === undefined) await this.readChoice(req.signal).catch(() => false);
       const browser = isTruthy(this.app.descriptor) ? await browserRequest(req, path, this.app.choice, this.app.descriptor, this.app.call) : undefined;
       if (browser != null) return browser;

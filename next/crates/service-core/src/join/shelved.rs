@@ -407,6 +407,7 @@ mod tests {
         (Stays, "/v1/cache/choice", "join/renewal/view.rs"),
         (Else, "/v1/settings/cache", "join/renewal/view.rs"),
         // The browser of an account, which no session holds.
+        (Else, "/v1/machine-browser/index", "host/browser.rs"),
         (Else, "/v1/machine-browser/left", "host/browser.rs"),
         (Else, "/v1/machine-browser/left/reset", "host/browser.rs"),
         (Else, "/v1/machine-browser/{account}", "host/browser.rs"),
@@ -447,6 +448,7 @@ mod tests {
             "host/storage/agents.rs",
         ),
         (Else, "/v1/settings/agents", "host/storage/agents.rs"),
+        (Else, "/v1/settings/agent-use", "host/storage/agent_use.rs"),
         (Else, "/v1/settings/capacity", "host/storage/dashboard.rs"),
         (Else, "/v1/settings/evals", "host/storage/fleet.rs"),
         (Else, "/v1/settings/experiments", "host/storage/fleet.rs"),
@@ -473,6 +475,12 @@ mod tests {
             Else,
             "/v1/settings/limits/{label}",
             "host/storage/dashboard.rs",
+        ),
+        (Else, "/v1/settings/resets", "host/storage/resets.rs"),
+        (
+            Else,
+            "/v1/settings/resets/{label}",
+            "host/storage/resets.rs",
         ),
         (Else, "/v1/settings/usage", "host/storage/dashboard.rs"),
         (

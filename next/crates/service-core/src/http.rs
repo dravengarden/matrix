@@ -275,6 +275,9 @@ async fn command<B: Backend>(
         )
             .into_response();
     }
+    if request.key().is_none() {
+        crate::host::only_reads();
+    }
     // Once dispatched, the turn has its own lifetime. Losing the socket
     // cannot cancel it. A failed task gives no evidence of a refusal.
     let input = request.clone();

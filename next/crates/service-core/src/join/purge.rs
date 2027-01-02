@@ -29,7 +29,7 @@ const TRANSCRIPT: [&str; 6] = [
 /// Content as it came from the Machine, and records without any reference to
 /// an upload. None of them can keep one alive. A document of the library has the
 /// bytes itself, and an Undo writes the upload again from them.
-const NO_UPLOADS: [&str; 8] = [
+const NO_UPLOADS: [&str; 9] = [
     "library_documents",
     "library_history",
     "service_uploads",
@@ -38,6 +38,7 @@ const NO_UPLOADS: [&str; 8] = [
     "link_targets",
     "link_views",
     "work_events",
+    "service_about_layout",
 ];
 
 /// What a table has to do with a session. One that is missing here refuses
@@ -270,8 +271,8 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_agent_routes", Not),
     ("service_agent_seeds", Not),
     ("service_agents", Not),
-    // How a person arranged the list, the choices for a Machine and the limits
-    // of accounts stay. See `beside`.
+    // How a person arranged the list, the choices for a Machine, the limits of
+    // accounts and what the provider still keeps stay. See `beside`, `remains`.
     (
         "service_about_layout",
         Where(
@@ -565,7 +566,7 @@ fn remove(tx: &Transaction<'_>, tables: &[ledger::Table], session: &str) -> Resu
 }
 
 /// The person of a session, or of the one that started it.
-fn person_of(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+pub(super) fn person_of(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
     let mut found = vec![session.to_owned()];
     let mut next = 0;
     while let Some(one) = found.get(next).cloned() {
@@ -1156,6 +1157,7 @@ impl Joined {
     /// The reserved ID and what is still to do for it, before its rows go.
     fn mark(&self, tx: &Transaction<'_>, tables: &[ledger::Table], s: &str) -> Result<()> {
         let reg = Self::registration_in(tx, s)?.context("unknown session")?;
+        self.note_remains(tx, s)?;
         image_cleanup::retire(tx, s)?;
         tx.execute("INSERT OR IGNORE INTO service_tree_names VALUES(?)", [s])?;
         let place: Option<(String, String)> = tx

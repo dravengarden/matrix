@@ -13,6 +13,7 @@ import {
 } from "../crates/service/account/contract.generated.ts";
 import { accountActionForPerson } from "./settings.ts";
 import { limits, refreshWindows, emptyUsage, unread } from "./quota.ts";
+import { agentUse, resets } from "./accountRights.ts";
 import { accounts, paidKey } from "./accounts.ts";
 import { accountName, machineName } from "./names.ts";
 import { homes } from "./placements.ts";
@@ -43,6 +44,9 @@ export async function snapshot<K extends keyof T_SettingsSnapshot>(
 }
 
 const id = (name: string) => "bound-" + name;
+const withResets = (usage: Record<string, unknown> | undefined, credits: unknown) =>
+  usage === undefined || credits === undefined ? usage
+    : { ...usage, rate_limits: { ...(record(usage["rate_limits"]) ? usage["rate_limits"] : {}), rateLimitResetCredits: credits } };
 const answer = (data: unknown) => Response.json(data, { headers: { "cache-control": "no-store" } });
 // The page marks an old reading only on an account with an identity. There is
 // one per account here, and nothing to link.
@@ -157,6 +161,7 @@ function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
         admitted: !r.holds.some((reason) => reason === "Account not admitted"),
         requires_admission: false,
         supports_logout: r.can_logout,
+        actions: { clear: clearable(r) != null, block: false, pending: r.pending },
         ...(r.sign_out === undefined ? {} : { shared_sign_in: true }),
         ...(r.sign_out?.waiting === undefined ? {} : { logout: signedOut(raw, r.sign_out.waiting, r.signed_in) }),
         state: isTruthy(hold(r)) ? "needs_attention" : "ok",
@@ -302,6 +307,7 @@ async function providerDashboard(req:Request,path:string,raw:Json,dataset:Json,c
     const rows = await providers();
     const usage = raw["settings_usage"] === true ? await snapshot("usage", call, req.signal, undefined, quota) : [];
     const labels = new Set([...rows.map((r) => r.label), ...usage.map((r) => r.label)]);
+    const spare = await resets(raw, call, req.signal);
     return answer({
       accounts: [...labels].map((label) => {
         const row = rows.find((r) => r.label === label);
@@ -315,6 +321,8 @@ async function providerDashboard(req:Request,path:string,raw:Json,dataset:Json,c
           ? "Counting since " + new Date(since).toISOString() + " · Today uses UTC · No earlier history"
           : "Only turns recorded since accounting began for this sign-in · Today uses UTC";
         const machine = placed.find((a) => a.scope === label && a.provider === provider)?.machine;
+        const left = spare.get(label);
+        const figures = quota && provider === "codex" ? limits(report?.quota, provider, report?.refresh) : undefined;
         return {
           account_id: id(label),
           provider_id: provider,
@@ -323,7 +331,10 @@ async function providerDashboard(req:Request,path:string,raw:Json,dataset:Json,c
           ...(read?.refresh != null && row?.signed_in === true && !isTruthy(hold(row)) &&
             ((quota && provider === "codex") || (google && provider === "antigravity"))
             ? { next_refresh_at_ms: read.refresh.next_ms } : {}),
-          ...(quota && provider === "codex" ? { available: true, usage: limits(report?.quota, provider, report?.refresh) } : {}),
+          ...(quota && provider === "codex" ? { available: true, usage: withResets(figures, left?.credits) } : {}),
+          ...(left === undefined ? {} : left.why === undefined
+            ? { resets_supported: true, reset_scheduling: false }
+            : { resets_supported: false, reset_unavailable_message: left.why }),
           ...(google && provider === "antigravity" ? { available: true, usage: limits(read?.quota, provider, read?.refresh) } : {}),
           signed_in: row != null && !row.uncertain && !row.pending ? row.signed_in : undefined,
           reason: row?.pending === true
@@ -341,7 +352,8 @@ async function providerDashboard(req:Request,path:string,raw:Json,dataset:Json,c
   }
   if (path === "/api/supply/overview" && req.method === "GET" && raw["settings_providers"] === true) {
     const filter = new URL(req.url).searchParams.get("provider_id");
-    return answer(supply((await providers()).filter(r => (r.provider === "codex" || r.provider === "antigravity") && ((filter == null || filter === "") || r.provider === filter)), (scope) => accountName(raw, scope)));
+    const choices = await agentUse(raw, call);
+    return answer(supply((await providers()).filter(r => (r.provider === "codex" || r.provider === "antigravity") && ((filter == null || filter === "") || r.provider === filter)), (scope) => accountName(raw, scope), (scope) => choices?.accounts.get(scope)?.use === "allow"));
   }
   if (raw["settings_usage"] !== true) return undefined;
   const match = /^\/api\/provider-accounts\/bound-([\w-]{1,48})\/(cache-metrics|identity-usage)$/.exec(path);

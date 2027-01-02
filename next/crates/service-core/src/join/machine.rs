@@ -194,6 +194,29 @@ impl std::fmt::Display for Changed {
 }
 impl std::error::Error for Changed {}
 
+/// A start that surely never left has no worker. Without this its binding
+/// would stay open and keep every later start of the session waiting.
+pub(super) fn close_unstarted(tx: &Transaction<'_>, a: &a::Attempt) -> Result<()> {
+    let Some(old) = view(tx, &a.session)? else {
+        return Ok(());
+    };
+    if old.binding.epoch != a.epoch || old.binding.worker.is_some() || old.exited {
+        return Ok(());
+    }
+    let mut next = old.clone();
+    next.exited = true;
+    next.held = true;
+    save(tx, Some(&old), &next)?;
+    // Nothing is left to end. An asked End must not keep the next start
+    // waiting.
+    tx.execute(
+        "DELETE FROM service_ends WHERE session=? AND epoch=?
+         AND EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)",
+        (&a.session, a.epoch),
+    )?;
+    Ok(())
+}
+
 pub(crate) fn storage(error: anyhow::Error) -> Error {
     if error.is::<Changed>() {
         return Error::Busy;
@@ -1177,7 +1200,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             epoch: a.epoch,
         };
         let mut refused = None;
-        self.db()
+        let mut closed_to_agents = false;
+        let claimed = self
+            .db()
             .claim_with(
                 &self.service.scope,
                 &candidate.actor,
@@ -1195,6 +1220,19 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     }) {
                         refused = Some(Error::Untrusted);
                         anyhow::bail!("launch provider not admitted");
+                    }
+                    if request.action == Action::Start
+                        && candidate.by != account_authority::By::Person
+                        && v.binding.worker.is_none()
+                        && let Some(reg) = &registration
+                        && self
+                            .service
+                            .refuses_first_start(tx, &a.session, reg)?
+                            .is_some()
+                    {
+                        closed_to_agents = true;
+                        refused = Some(Error::Busy);
+                        anyhow::bail!("account closed to agents");
                     }
                     if let Some((account, number)) = &credential
                         && *account == v.binding.launch.provider_account_id
@@ -1302,7 +1340,13 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     Ok(())
                 },
             )
-            .map_err(|error| refused.unwrap_or_else(|| storage(error)))?;
+            .map_err(|error| refused.unwrap_or_else(|| storage(error)));
+        if closed_to_agents {
+            let mut rt = self.service.runtime.lock().unwrap();
+            rt.closed_to_agents
+                .insert(a.session.clone(), a.attempt_id.clone());
+        }
+        claimed?;
         if matches!(request.action, Action::Prompt(_) | Action::Hibernate) {
             let mut rt = self.service.runtime.lock().unwrap();
             if matches!(request.action, Action::Prompt(_)) {
@@ -1367,22 +1411,8 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         && old.unreachable
                     {
                         super::anyway::close(tx, &a.session, &id, &old, false)?;
-                    } else if let Some(old) = view(tx, &a.session)?
-                        && old.binding.epoch == a.epoch
-                        && old.binding.worker.is_none()
-                        && !old.exited
-                    {
-                        let mut next = old.clone();
-                        next.exited = true;
-                        next.held = true;
-                        save(tx, Some(&old), &next)?;
-                        // Nothing is left to end. An asked End must not keep
-                        // the next start waiting.
-                        tx.execute(
-                            "DELETE FROM service_ends WHERE session=? AND epoch=?
-                             AND EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)",
-                            (&a.session, a.epoch),
-                        )?;
+                    } else {
+                        close_unstarted(tx, a)?;
                     }
                 }
                 // The first proof and report commit together. The authority

@@ -614,11 +614,11 @@ export function decodeAutomationRows(raw: unknown): T_AutomationRows | Refusal {
   return values;
 }
 
-export type T_AutomationRun = { readonly session: T_Id; readonly title: T_Detail; readonly revision: T_Count; readonly created: T_Count; readonly due?: T_Count; readonly state: T_Id; readonly seen?: T_Count; readonly position: T_Count };
+export type T_AutomationRun = { readonly session: T_Id; readonly title: T_Detail; readonly revision: T_Count; readonly created: T_Count; readonly due?: T_Count; readonly state: T_Id; readonly seen?: T_Count; readonly position: T_Count; readonly error?: T_Id };
 
 export function decodeAutomationRun(raw: unknown): T_AutomationRun | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "title", "revision", "created", "due", "state", "seen", "position"];
+  const keys: readonly string[] = ["session", "title", "revision", "created", "due", "state", "seen", "position", "error"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
   const v_session = decodeId(raw["session"]);
@@ -642,7 +642,9 @@ export function decodeAutomationRun(raw: unknown): T_AutomationRun | Refusal {
   if (!Object.hasOwn(raw, "position")) return new Refusal("position", "required");
   const v_position = decodeCount(raw["position"]);
   if (v_position instanceof Refusal) return v_position.at("position");
-  return { session: v_session, title: v_title, revision: v_revision, created: v_created, ...(v_due === undefined ? {} : { due: v_due }), state: v_state, ...(v_seen === undefined ? {} : { seen: v_seen }), position: v_position };
+  const v_error = Object.hasOwn(raw, "error") ? decodeId(raw["error"]) : undefined;
+  if (v_error instanceof Refusal) return v_error.at("error");
+  return { session: v_session, title: v_title, revision: v_revision, created: v_created, ...(v_due === undefined ? {} : { due: v_due }), state: v_state, ...(v_seen === undefined ? {} : { seen: v_seen }), position: v_position, ...(v_error === undefined ? {} : { error: v_error }) };
 }
 
 export type T_AutomationRuns = readonly T_AutomationRun[];

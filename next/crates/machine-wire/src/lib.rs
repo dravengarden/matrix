@@ -136,6 +136,11 @@ pub enum MachineCommand {
         request_id: String,
         request: Box<PortableUsageRequest>,
     },
+    /// Spends one reset that a person confirmed. Never sent twice.
+    ConsumePortableReset {
+        request_id: String,
+        request: Box<PortableResetRequest>,
+    },
     /// The signed usage reader of one verified login. It reads, never spends.
     CollectNativeUsage {
         request_id: String,
@@ -569,6 +574,28 @@ pub struct NativeLogoutObservation {
     pub process_trees_exited: bool,
     pub credential_cleared: Option<bool>,
     pub history_retained: Option<bool>,
+}
+
+/// The Machine starts nothing of it after `expires_at_ms`, and refuses it with
+/// any other package or credential than these.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableResetRequest {
+    pub account_id: ProviderAccountId,
+    pub plugin_id: String,
+    pub plugin_version: String,
+    pub generation_digest: String,
+    pub auth_generation: u64,
+    pub reset: ResetRequest,
+    pub expires_at_ms: i64,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResetRequest {
+    pub provider: String,
+    pub idempotency_key: String,
+    /// The grant that the person confirmed, and no other.
+    pub expected_credit_id: String,
 }
 
 /// Portable Google usage never asks for sidecars (empty by default on the Machine).
