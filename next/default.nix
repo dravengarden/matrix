@@ -43,7 +43,8 @@ let
         preBuild = old.preBuild + "\nchmod u+w ../components/config\n" + lib.concatMapStrings (path:
           let file = lib.escapeShellArg ("../" + lib.path.removePrefix ../. path); in ''
           mkdir -p "$(dirname ${file})"
-          echo 'pub fn main() {}' > ${file}
+          # Not public: a crate of macros may export nothing else.
+          echo '#![allow(dead_code)] fn main() {}' > ${file}
         '') targets;
         installPhase = ''
           # No path package, including one outside the workspace, may survive.
