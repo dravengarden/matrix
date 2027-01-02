@@ -57,6 +57,8 @@ impl Flight {
 pub(super) struct Runtime {
     // Last nonzero report on this line, scoped to a single worker.
     pub(super) background: BTreeMap<String, (String, u32)>,
+    /// Where a worker asked questions it still lists, one for each session.
+    pub(super) questions: BTreeMap<String, super::answers::Asked>,
     /// What a planner called the work of its child. It never changes.
     pub(super) tasks: BTreeMap<String, Option<String>>,
     /// Release switches begun by this process. Only for display.
@@ -143,6 +145,8 @@ impl Joined {
             let old = std::mem::take(&mut *rt);
             rt.prompts = old.prompts;
             rt.ending = old.ending;
+            // What was read of a worker stays true on its next line.
+            rt.questions = old.questions;
             let grace = DeliveryInstant::now() + DELIVERY_GRACE;
             let rt = &mut *rt;
             for f in rt.prompts.values_mut().chain(rt.ending.values_mut()) {

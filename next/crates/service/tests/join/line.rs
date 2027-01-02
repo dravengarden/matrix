@@ -1194,6 +1194,8 @@ async fn bb_person_ends_one_unknown_worker() -> Result<()> {
 
 #[path = "obsolete.rs"]
 mod obsolete;
+#[path = "questions.rs"]
+mod questions;
 
 #[path = "controls.rs"]
 mod controls;

@@ -145,37 +145,168 @@ impl Joined {
     }
 }
 
-/// Use the same evidence on an uninterrupted line and after an upgrade.
-/// Only numbered events were accepted by the session. A dismissal or exit
-/// can also write service_end, so require the matching TurnEnded frame.
-pub(super) fn ended(tx: &Transaction<'_>, v: &View, requests: &[String]) -> Result<bool> {
-    let session = &v.binding.launch.session_id;
-    let Some(worker) = &v.binding.worker else {
-        return Ok(false);
-    };
-    if machine::view(tx, session)?.as_ref() != Some(v) {
-        return Ok(false);
-    }
-    let mut pending: std::collections::HashSet<_> = requests.iter().map(String::as_str).collect();
-    let mut stmt = tx.prepare(
-        "SELECT json_extract(q.frame,'$.frame.event.request_id')
-         FROM service_begin b JOIN service_end e USING(session,worker,attempt)
-         JOIN transcript_events t ON t.session=b.session AND t.epoch=b.worker AND t.seq=e.position
-         JOIN transcript_numbers n ON n.session=b.session AND n.epoch=b.worker
-            AND n.seq>b.position AND n.seq<e.position
-         JOIN transcript_events q ON q.session=n.session AND q.epoch=n.epoch AND q.seq=n.seq
-         WHERE b.session=? AND b.worker=? AND e.position<=?
-           AND json_extract(t.frame,'$.frame.event.event')='turn_ended'
-           AND json_extract(t.frame,'$.frame.event.turn_id')=b.attempt
-           AND json_extract(q.frame,'$.frame.event.event')='permission_request'
-         ORDER BY b.position DESC",
-    )?;
-    let mut rows = stmt.query((session, worker, v.cursor()))?;
-    while let Some(row) = rows.next()? {
-        pending.remove(row.get_ref(0)?.as_str()?);
-        if pending.is_empty() {
-            return Ok(true);
+/// The most events, and about the most bytes, that one read of old questions
+/// takes. A single larger frame is read alone.
+const PAGE: usize = 2048;
+const PAGE_BYTES: usize = 1 << 20;
+
+/// Where one worker asked its questions. An accepted event never changes, so
+/// each is read once in the life of this process, the newest ones first. Only
+/// memory: a restart reads them again when a worker lists an old question.
+pub(super) struct Asked {
+    worker: String,
+    /// Every event from here ...
+    from: u64,
+    /// ... to here was read.
+    through: u64,
+    questions: std::collections::HashMap<String, Vec<u64>>,
+}
+
+impl Asked {
+    fn new(worker: &str, cursor: u64) -> Self {
+        Self {
+            worker: worker.into(),
+            from: cursor + 1,
+            through: cursor,
+            questions: Default::default(),
         }
     }
-    Ok(false)
+
+    /// Reads one page: the events that came since, else older ones.
+    fn page(&mut self, tx: &Transaction<'_>, session: &str, cursor: u64) -> Result<()> {
+        let newer = self.through < cursor;
+        let (range, after, before) = if newer {
+            ("seq", self.through, cursor + 1)
+        } else {
+            ("seq DESC", 0, self.from)
+        };
+        let mut stmt = tx.prepare_cached(&format!(
+            "SELECT seq,octet_length(frame),
+               CASE WHEN json_valid(frame)
+                 AND json_extract(frame,'$.frame.event.event')='permission_request'
+               THEN json_extract(frame,'$.frame.event.request_id') END
+             FROM transcript_events WHERE session=? AND epoch=? AND seq>? AND seq<?
+             ORDER BY {range} LIMIT {PAGE}"
+        ))?;
+        let mut rows = stmt.query((session, &self.worker, after, before))?;
+        let (mut count, mut bytes) = (0, 0);
+        while let Some(row) = rows.next()? {
+            let seq = row.get(0)?;
+            count += 1;
+            bytes += row.get::<_, usize>(1)?;
+            if let Some(request) = row.get::<_, Option<String>>(2)? {
+                self.questions.entry(request).or_default().push(seq);
+            }
+            if newer {
+                self.through = seq;
+            } else {
+                self.from = seq;
+            }
+            if bytes >= PAGE_BYTES {
+                return Ok(());
+            }
+        }
+        if count < PAGE {
+            if newer {
+                self.through = cursor;
+            } else {
+                self.from = 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Only numbered events were accepted by the session. A dismissal or exit
+    /// can also write service_end, so require the matching TurnEnded frame.
+    /// Turns of one worker never overlap: the last one begun before a question
+    /// is the one that asked it.
+    fn ended(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        cursor: u64,
+        request: &str,
+    ) -> Result<bool> {
+        // In this order, each join finds one row. SQLite alone walks the events.
+        let mut stmt = tx.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM service_begin b
+               CROSS JOIN service_end e ON e.attempt=b.attempt AND e.session=b.session AND e.worker=b.worker
+               CROSS JOIN transcript_events t ON t.session=b.session AND t.epoch=b.worker AND t.seq=e.position
+             WHERE b.session=?1 AND b.worker=?2 AND b.position=
+                 (SELECT max(position) FROM service_begin WHERE session=?1 AND worker=?2 AND position<?3)
+               AND e.position>?3 AND e.position<=?4
+               AND json_extract(t.frame,'$.frame.event.event')='turn_ended'
+               AND json_extract(t.frame,'$.frame.event.turn_id')=b.attempt
+               AND EXISTS(SELECT 1 FROM transcript_numbers WHERE session=?1 AND epoch=?2 AND seq=?3))",
+        )?;
+        for seq in self.questions.get(request).into_iter().flatten() {
+            if stmt.query_row((session, &self.worker, seq, cursor), |r| r.get(0))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// One short read. None: older events may still hold the answer.
+    fn step(
+        &mut self,
+        tx: &Transaction<'_>,
+        session: &str,
+        cursor: u64,
+        requests: &[String],
+    ) -> Result<Option<bool>> {
+        if self.through < cursor {
+            self.page(tx, session, cursor)?;
+            if self.through < cursor {
+                return Ok(None);
+            }
+        }
+        for request in requests {
+            if !self.ended(tx, session, cursor, request)? {
+                if self.from <= 1 {
+                    return Ok(Some(false));
+                }
+                self.page(tx, session, cursor)?;
+                return Ok(None);
+            }
+        }
+        Ok(Some(true))
+    }
 }
+
+impl Joined {
+    /// Use the same evidence on an uninterrupted line and after an upgrade.
+    /// Each read takes at most one page and gives the ledger back. All reads
+    /// together take every event of this worker once, then only new ones.
+    pub(super) fn questions_ended(&self, v: &View, requests: &[String]) -> Result<bool> {
+        let session = &v.binding.launch.session_id;
+        let (Some(worker), cursor) = (&v.binding.worker, v.cursor()) else {
+            return Ok(false);
+        };
+        // Never hold this lock during a read of the ledger.
+        let kept = self.runtime.lock().unwrap().questions.remove(session);
+        let mut asked = kept
+            .filter(|a| &a.worker == worker && a.through <= cursor)
+            .unwrap_or_else(|| Asked::new(worker, cursor));
+        let answer = loop {
+            let step = self.db.read_with(|tx| {
+                if machine::view(tx, session)?.as_ref() != Some(v) {
+                    return Ok(Some(false));
+                }
+                asked.step(tx, session, cursor, requests)
+            })?;
+            if let Some(answer) = step {
+                break answer;
+            }
+            // The ledger's lock is not fair: without a pause this thread has
+            // it again before a waiting one wakes.
+            std::thread::sleep(std::time::Duration::from_micros(100));
+        };
+        let mut rt = self.runtime.lock().unwrap();
+        rt.questions.insert(session.clone(), asked);
+        Ok(answer)
+    }
+}
+
+#[cfg(test)]
+mod tests;
