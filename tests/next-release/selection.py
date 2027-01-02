@@ -14,7 +14,7 @@ gap-codex-1-5-reload wholeCard answers signInSteps expired ended
 """.split())
 # Eligibility is only a ceiling. Both Git trees must prove isolation.
 PAGE_CASES = {"next/gui/diagnostics.test.ts": {"observeSessions", "evaluate"}}
-SERVICE = {"next/crates/service-core/src/host/translation/answer.rs"}
+SERVICE = {"next/crates/service-host/src/host/translation/answer.rs"}
 # Shared entry points, tools, contracts and paths outside these areas stay E.
 GUI = set("""
 accounts activity approval approvalRecovery checks checkout checkouts create dashboard
@@ -81,7 +81,7 @@ def classify(path, eligible):
     if re.fullmatch(r"next/packs/session/(core|session|identity|index|view)\.ts", path):
         return "d"
     if re.fullmatch(r"next/crates/(ledger|machine-link|machine-wire|session-core|"
-                    r"provider-signals|pack-host|transcript|push|service(?:-core|-mcp)?)/(src|tests)/.+\.rs", path):
+                    r"provider-signals|pack-host|transcript|push|service(?:-core|-host|-mcp)?)/(src|tests)/.+\.rs", path):
         return "d"
     match = re.fullmatch(r"next/gui/([A-Za-z]+)(?:\.test)?\.ts", path)
     return "d" if match and match[1] in GUI else "e"

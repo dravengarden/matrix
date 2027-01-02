@@ -5,8 +5,8 @@ use super::{eval::Snapshot, *};
 #[cfg(test)]
 use crate::host::mcp::sessions;
 use crate::{host::mcp::reads, join::calls::managed};
-pub(super) use service_core::host::mcp::cards::Reader;
-use service_core::host::mcp::cards::{Automation, UNAVAILABLE};
+pub(super) use service_host::host::mcp::cards::Reader;
+use service_host::host::mcp::cards::{Automation, UNAVAILABLE};
 use std::sync::LazyLock;
 
 mod catalog;

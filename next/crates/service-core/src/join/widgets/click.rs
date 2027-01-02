@@ -73,7 +73,7 @@ fn refused(code: Code, reason: &str) -> Reply {
     (code, Json(json!({"code":reason})))
 }
 impl Joined {
-    pub(crate) fn widget_routes(&self, enabled: bool) -> Router {
+    pub fn widget_routes(&self, enabled: bool) -> Router {
         if !enabled {
             return Router::new();
         }

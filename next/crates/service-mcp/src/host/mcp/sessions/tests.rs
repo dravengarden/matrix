@@ -4,7 +4,7 @@ use crate::host::mcp::{Door, enter};
 use anyhow::Result;
 use rusqlite::Transaction;
 use serde_json::{Value, json};
-pub(in crate::host::mcp) use service_core::host::mcp::sessions::tests::{fixture_of, frame_of};
+pub(in crate::host::mcp) use service_host::host::mcp::sessions::tests::{fixture_of, frame_of};
 fn fixture() -> Result<((tempfile::TempDir, ledger::Journal), Door)> {
     fixture_of("mine")
 }

@@ -58,7 +58,7 @@ impl Joined {
         })
     }
 
-    pub(crate) fn visibility_routes(&self, enabled: bool) -> Router {
+    pub fn visibility_routes(&self, enabled: bool) -> Router {
         if !enabled {
             return Router::new();
         }

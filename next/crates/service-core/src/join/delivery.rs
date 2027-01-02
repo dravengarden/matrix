@@ -418,7 +418,7 @@ impl Joined {
 }
 
 impl Joined {
-    pub(crate) fn restore_mark(&self) -> Result<String> {
+    pub fn restore_mark(&self) -> Result<String> {
         let generation = self.db.read_with(|tx| {
             Ok(tx
                 .query_row(

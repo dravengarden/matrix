@@ -1,9 +1,5 @@
 //! Claim the operation before dispatch. A missing answer stays unknown even after restart.
 use super::*;
-pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS service_extension_operations(
-    id TEXT PRIMARY KEY, machine TEXT NOT NULL, plugin TEXT NOT NULL, kind TEXT NOT NULL,
-    version TEXT NOT NULL, digest TEXT NOT NULL, started INTEGER NOT NULL,
-    completed INTEGER, receipt TEXT) STRICT";
 pub(super) fn claim(db: &Journal, cmd: &Cmd) -> Result<String> {
     let (kind, id, machine, plugin, version, generation) = match cmd {
         Cmd::InstallPluginStep { step: s, .. } => (
@@ -109,7 +105,7 @@ fn lost_extension_reply_is_visible_and_cannot_be_dispatched_again() -> anyhow::R
     let root = tempfile::tempdir()?;
     let db = Journal::create(&root.path().join("ledger"), &root.path().join("witness"))?;
     db.write_with(|tx| {
-        tx.execute_batch(SCHEMA)?;
+        tx.execute_batch(crate::tables::EXTENSIONS)?;
         Ok(())
     })?;
     let step = UninstallStep {

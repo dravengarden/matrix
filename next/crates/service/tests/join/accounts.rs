@@ -724,7 +724,7 @@ async fn no_recorded_route_holds_a_name_of_the_configuration() -> Result<()> {
         Ok(file)
     };
     // Every switch, so that every route is there.
-    let fields = include_str!("../../../service-core/src/host/config.rs");
+    let fields = include_str!("../../../service-host/src/host/config.rs");
     let fields = fields.split("pub struct Config {").nth(1).unwrap();
     for field in fields.lines().take_while(|line| *line != "}") {
         let Some(field) = field.trim().strip_prefix("pub(super) ") else {

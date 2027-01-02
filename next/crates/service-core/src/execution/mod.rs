@@ -20,7 +20,7 @@ mod tests;
 
 mod network;
 pub use machine_link::Line;
-pub(crate) use network::Network;
+pub use network::Network;
 pub use network::Target;
 
 /// Serialize generation changes with dispatch. A send is a bounded, immediate

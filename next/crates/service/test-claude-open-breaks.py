@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 JOIN = "crates/service-core/src/join/"
-HOST = "crates/service-core/src/host/"
+HOST = "crates/service-host/src/host/"
 OPEN = ["--features", "claude-open"]
 LAB = ["--test", "joined", "--", "--ignored", "person_send::"]
 LIB = ["--lib", "--", "host::storage"]
@@ -103,7 +103,7 @@ BREAKS = [
      "if !v.exited {", "if false {", OPEN, LAB, "unclear_work_is_never_given_back"),
     ("workspace close merely requested", JOIN + "person_send.rs",
      "State::Closing | State::Held(Reason::UnconfirmedClose)", "State::Closing", OPEN, LAB, "unclear_work_is_never_given_back"),
-    ("scoped Create loses the browser", HOST + "access.rs",
+    ("scoped Create loses the browser", "crates/service-core/src/access.rs",
      "if person && method == axum::http::Method::POST", "if person && request.uri().path() == crate::PATH",
      OPEN, NEON, "scoped_create_needs_its_browser"),
     ("dead Resume leaves a wish", JOIN + "again.rs",
@@ -148,7 +148,7 @@ BREAKS = [
      "std::mem::take(&mut service.runtime.lock().unwrap().person)",
      "service.runtime.lock().unwrap().person.keys().map(|k| (k.clone(), ())).collect::<BTreeMap<_, _>>()",
      OPEN, LAB, "a_sign_out_ends"),
-    ("a sign-out is not told", HOST + "access.rs",
+    ("a sign-out is not told", "crates/service-core/src/access.rs",
      "                    left();\n", "                    let _ = left;\n", OPEN, UNITS, "revoked_and_signed_out"),
     ("all-browser sign-out leaves a send", HOST + "mod.rs",
      "    service.person_left();\n    clear_push(journal)", "    let _ = service;\n    clear_push(journal)",
@@ -311,7 +311,7 @@ BREAKS = [
         ensure!(matches!(owner, Principal::Person(_)), "person required");""",
      "    pub(super) fn end_worker(&self, owner: &Principal, q: &EndWorker) -> Result<Response> {",
      OPEN, LAB, "only_a_person_ends_the_worker"),
-    ("a sign-out of this browser is not told", HOST + "access.rs",
+    ("a sign-out of this browser is not told", "crates/service-core/src/access.rs",
      "(request.uri().path() == signin::SIGN_OUT).then", "(request.uri().path().is_empty()).then",
      OPEN, UNITS, "browser_sign_out_clears_pending_send"),
     ("another name of the provider is admitted", HOST + "protected.rs",

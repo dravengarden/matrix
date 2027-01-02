@@ -93,12 +93,7 @@ fn digest(data: &[u8]) -> String {
 }
 
 impl Joined {
-    pub(crate) fn automation_routes(
-        &self,
-        enabled: bool,
-        auth: signin::SignIn,
-        owner: String,
-    ) -> Router {
+    pub fn automation_routes(&self, enabled: bool, auth: signin::SignIn, owner: String) -> Router {
         if !enabled {
             return Router::new();
         }

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use transcript::Stream;
 #[path = "upgrade.rs"]
 mod upgrade;
-pub(crate) use upgrade::forget_load_readings;
+pub use upgrade::forget_load_readings;
 
 pub struct WriteGuard<G>(G, Option<crate::http::Browser>);
 impl<G: machine_link::Gate> machine_link::Gate for WriteGuard<G> {
@@ -358,7 +358,7 @@ pub(super) fn close_unstarted(tx: &Transaction<'_>, a: &a::Attempt) -> Result<()
     Ok(())
 }
 
-pub(crate) fn storage(error: anyhow::Error) -> Error {
+pub fn storage(error: anyhow::Error) -> Error {
     if error.is::<Changed>() {
         return Error::Busy;
     }

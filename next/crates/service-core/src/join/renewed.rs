@@ -132,7 +132,7 @@ fn evidence(
 }
 
 impl Joined {
-    pub(crate) fn with_confirmed_credential(
+    pub fn with_confirmed_credential(
         mut self,
         f: impl Fn() -> Option<(ProviderAccountId, u64)> + Send + Sync + 'static,
     ) -> Self {

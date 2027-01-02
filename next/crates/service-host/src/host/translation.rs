@@ -7,8 +7,6 @@ mod answer;
 mod client;
 mod erase;
 mod settings;
-pub(crate) use erase::{forget as forget_session, forget_pin};
-pub(crate) use settings::install as install_reader_schema;
 #[cfg(test)]
 mod tests;
 use crate::{http::Caller, preferences::*};

@@ -273,7 +273,7 @@ impl Joined {
         Ok(Some(Delegated { watches, inputs }))
     }
 
-    pub(crate) fn delegated_routes(&self) -> Router {
+    pub fn delegated_routes(&self) -> Router {
         let root = self.clone();
         Router::new().route(
             "/v1/delegated",

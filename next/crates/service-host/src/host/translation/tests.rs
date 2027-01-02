@@ -759,7 +759,7 @@ fn turning_on_needs_the_issuer_and_changes_happen_once() -> Result<()> {
 fn delete(reading: &Reading, session: &str) -> Result<()> {
     reading.db.write_with(|tx| {
         tx.execute("DELETE FROM service_sessions WHERE session=?", [session])?;
-        forget_session(tx, session)
+        crate::tables::forget_session(tx, session)
     })
 }
 fn open_erases(reading: &Reading) -> Result<u64> {
@@ -1074,7 +1074,7 @@ async fn a_deletion_finds_its_notes_by_an_index_also_in_an_older_ledger() -> Res
         let plan: String = db.write_with(|tx| Ok(tx.query_row(&plan, [], |r| r.get(3))?))?;
         assert!(plan.contains(&format!("reader_sent_{column}")), "{plan}");
     }
-    db.write_with(|tx| erase::forget_pin(tx, "n-pin-9"))?;
+    db.write_with(|tx| crate::tables::forget_pin(tx, "n-pin-9"))?;
     assert_eq!(open_erases(&lab.reading)?, 1);
     Ok(())
 }

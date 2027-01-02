@@ -1412,7 +1412,7 @@ fn wipe_of_removed_key_place_also_advances_the_native_number() -> Result<()> {
     w.settle(NEAR)?;
     w.settle(FAR)?;
     w.routes[FAR].service.journal().write_with(|tx| {
-        tx.execute_batch(crate::host::storage::ROUTES_SCHEMA)?;
+        tx.execute_batch(crate::tables::ROUTES)?;
         tx.execute(
             "INSERT INTO service_routes VALUES('scope-far','codex-deepseek',?,'far')",
             [format!("{UUID}@far")],

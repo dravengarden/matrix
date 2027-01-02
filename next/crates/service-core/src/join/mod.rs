@@ -2,7 +2,7 @@
 //! Only the fixture transport is enabled until the Machine can prove a start.
 mod account;
 mod activity;
-pub(crate) mod agent_defaults;
+pub mod agent_defaults;
 pub mod agent_use;
 mod automations;
 mod call_presets;
@@ -18,19 +18,19 @@ mod inheritance;
 mod library;
 mod linked;
 mod observations;
-pub(crate) mod order;
+pub mod order;
 mod paid_models;
 mod pins;
 mod placement;
 pub mod present;
-pub(crate) mod profiles;
-pub(crate) mod project;
-pub(crate) mod restored;
+pub mod profiles;
+pub mod project;
+pub mod restored;
 mod resubmit;
 pub mod return_check;
 pub mod route_review;
 mod session_tools;
-pub(crate) mod shelved;
+pub mod shelved;
 mod side;
 pub mod skills;
 mod timers;
@@ -46,21 +46,23 @@ mod commands;
 mod dismiss;
 mod dispatch;
 mod machine;
-pub(crate) mod manage;
-pub(crate) mod models;
-pub(crate) mod modes;
-pub(crate) mod quota;
-pub(crate) mod renewal;
+pub mod manage;
+pub mod models;
+pub mod modes;
+pub mod quota;
+pub mod renewal;
 mod renewed;
-pub(crate) mod traces;
+pub mod traces;
 mod usage;
-pub(crate) mod usage_totals;
+pub mod usage_totals;
 pub use machine::{MachineJournal, MachineRoute};
-pub(crate) use machine::{forget_load_readings, storage as machine_storage};
+pub use machine::{forget_load_readings, storage as machine_storage};
 mod content;
 mod end;
 mod events;
 mod explain;
+#[cfg(any(test, feature = "test-fixture"))]
+mod fixtures;
 mod folder_defaults;
 mod folder_erase;
 mod folder_trash;
@@ -74,9 +76,9 @@ mod provider;
 mod purge;
 mod trash_family;
 mod trash_waits;
-pub(crate) use purge::Remains;
-#[cfg(test)]
-pub(crate) use purge::tests::Shelf;
+pub use purge::Remains;
+#[cfg(any(test, feature = "test-fixture"))]
+pub use purge::shelf::Shelf;
 mod roll;
 mod sidebar;
 mod sleep;
@@ -89,7 +91,7 @@ mod delivery;
 mod draft_move;
 mod draft_order;
 mod drafts;
-pub(crate) mod memory;
+pub mod memory;
 mod pause_mark;
 mod pausing;
 mod provider_update;
@@ -104,7 +106,7 @@ mod resume;
 mod states;
 mod steer_source;
 pub use dispatch::Reservation;
-pub(crate) use dispatch::chunk;
+pub use dispatch::chunk;
 mod growing;
 #[cfg(test)]
 mod gui_read;
@@ -115,9 +117,9 @@ mod search;
 mod steer;
 mod summary;
 mod transfer;
-pub(crate) mod uploads;
+pub mod uploads;
 mod view;
-pub(crate) mod widgets;
+pub mod widgets;
 mod wrap;
 
 use crate::{
@@ -155,7 +157,7 @@ type Places = dyn Fn(&str) -> Result<Vec<String>, account_authority::Reason> + S
 
 #[derive(Clone)]
 pub struct Joined {
-    pub(crate) traces: Option<traces::Traces>,
+    pub traces: Option<traces::Traces>,
     push: Option<session_push::Push>,
     db: Journal,
     catalog: Arc<Catalog>,
@@ -165,7 +167,7 @@ pub struct Joined {
     selected: Option<String>,
     directory_root: bool,
     pub review_routing: bool,
-    pub(crate) agent_profiles: bool,
+    pub agent_profiles: bool,
     pub settings_agents: bool,
     pub session_tiers: bool,
     pub settings_integration: bool,
@@ -177,15 +179,15 @@ pub struct Joined {
     session_options: bool,
     access_modes: bool,
     offers: manage::Offers,
-    pub(crate) installed_update: Option<(String, String)>,
-    pub(crate) auto_machine: Option<String>,
-    pub(crate) memory: Option<Arc<memory::Memory>>,
+    pub installed_update: Option<(String, String)>,
+    pub auto_machine: Option<String>,
+    pub memory: Option<Arc<memory::Memory>>,
     /// Also on the service of all accounts, which answers the settings.
-    pub(crate) memory_defaults: Arc<memory::Defaults>,
+    pub memory_defaults: Arc<memory::Defaults>,
     steering: bool,
     uploads: bool,
     link_owner: Option<String>,
-    pub(crate) automation_account: Option<(String, String)>,
+    pub automation_account: Option<(String, String)>,
     idle_delay: Option<std::time::Duration>,
     everyday: matrix_config::Handle,
     person_window: std::time::Duration,
@@ -203,21 +205,21 @@ pub struct Joined {
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     recovered: Option<Arc<tokio::sync::Notify>>,
-    pub(crate) floor: Arc<std::sync::OnceLock<machine_link::FloorCheck>>,
+    pub floor: Arc<std::sync::OnceLock<machine_link::FloorCheck>>,
     /// Whether the Machine has a line now.
-    pub(crate) line: Arc<std::sync::OnceLock<machine_link::LineCheck>>,
+    pub line: Arc<std::sync::OnceLock<machine_link::LineCheck>>,
     /// When this process first looked after the open calls.
     looked: Arc<std::sync::OnceLock<u64>>,
     paid_ready: Arc<std::sync::Mutex<Option<machine_link::CheckReady>>>,
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
-    pub(crate) notices: order::Notices,
+    pub notices: order::Notices,
     dispatch: Arc<tokio::sync::Notify>,
     chunks: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
     full: Arc<dyn Fn() -> bool + Send + Sync>,
     erased: purge::Fresh,
     observed: purge::Observed,
-    pub(crate) execution: Option<Arc<crate::execution::Network>>,
+    pub execution: Option<Arc<crate::execution::Network>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -342,11 +344,11 @@ impl Intake {
 }
 
 impl Joined {
-    pub(crate) fn with_traces(mut self, traces: Option<traces::Traces>) -> Self {
+    pub fn with_traces(mut self, traces: Option<traces::Traces>) -> Self {
         self.traces = traces;
         self
     }
-    pub(crate) fn with_profiles(mut self, on: bool) -> Self {
+    pub fn with_profiles(mut self, on: bool) -> Self {
         self.agent_profiles = on;
         self
     }
@@ -434,7 +436,7 @@ impl Joined {
         self.execution = Some(Arc::new(network));
         Ok(self)
     }
-    pub(crate) fn attach_execution(
+    pub fn attach_execution(
         mut self,
         target: &crate::execution::Target,
         machine: &str,
@@ -453,12 +455,12 @@ impl Joined {
         }
         Ok(self)
     }
-    pub(crate) fn hosted(mut self, original: &str) -> Self {
+    pub fn hosted(mut self, original: &str) -> Self {
         self.original = original.to_owned();
         self.recovered = Some(Arc::default());
         self
     }
-    pub(crate) fn provider_id(&self, session: &str) -> Result<String> {
+    pub fn provider_id(&self, session: &str) -> Result<String> {
         Ok(self.registration(session)?.provider)
     }
     pub(crate) fn recovered(&self) {

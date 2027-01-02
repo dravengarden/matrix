@@ -27,7 +27,7 @@ mkdir "$work/source"
 git archive HEAD next | tar -xC "$work/source" --strip-components=1
 cd "$work/source"
 python3 tests/claude/instrument.py "$work"
-cargo clippy --offline --locked -p service -p service-core -p service-mcp -p account-authority -p machine-floor --tests -- -D warnings
+cargo clippy --offline --locked -p service -p service-core -p service-host -p service-mcp -p account-authority -p machine-floor --tests -- -D warnings
 binary() {
     local name=$1
     shift

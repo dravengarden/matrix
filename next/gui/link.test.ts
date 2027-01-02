@@ -150,7 +150,7 @@ test("the page evicts at 32 objects or eight MiB", async () => {
 test("no logging of request data in link, transport or transfer code", async () => {
   for (const path of [
     "link.ts", "service.ts", "uploads.ts",
-    "../crates/service-core/src/host/link.rs", "../crates/service-core/src/host/transfers.rs",
+    "../crates/service-host/src/host/link.rs", "../crates/service-core/src/host/transfers.rs",
     "../crates/service-core/src/join/transfer.rs", "../crates/service-core/src/join/uploads.rs",
   ]) {
     const source = await Bun.file(new URL(path, import.meta.url)).text();

@@ -73,7 +73,7 @@ impl Joined {
         Ok(q)
     }
 
-    pub(crate) fn transfer_routes(&self, enabled: bool) -> Router {
+    pub fn transfer_routes(&self, enabled: bool) -> Router {
         if !enabled {
             return Router::new();
         }

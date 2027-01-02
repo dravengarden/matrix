@@ -7,7 +7,7 @@ use super::{
 };
 use crate::join::calls as join;
 use serde_json::{Value, json};
-pub(super) use service_core::host::mcp::calls::SELECTION_HELP;
+pub(super) use service_host::host::mcp::calls::SELECTION_HELP;
 
 pub(super) const FAMILY: Family = Family {
     operations: &["review.start"],

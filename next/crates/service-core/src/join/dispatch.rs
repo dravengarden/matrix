@@ -407,7 +407,7 @@ impl Joined {
 
     // Only an unambiguous rejection in the original Machine frame may
     // cross a hold. Option IDs and labels have no intrinsic meaning.
-    pub(crate) fn is_denial(&self, r: &machine_link::Request) -> Result<bool> {
+    pub fn is_denial(&self, r: &machine_link::Request) -> Result<bool> {
         let Action::Permission {
             request, option, ..
         } = &r.action
@@ -827,7 +827,7 @@ impl Joined {
 
 // Only assistant text can share a dispatcher wake. Each frame is still
 // committed and acknowledged by the link before it reads the next one.
-pub(crate) fn chunk(event: &machine_wire::RuntimeEvent) -> bool {
+pub fn chunk(event: &machine_wire::RuntimeEvent) -> bool {
     matches!(event, machine_wire::RuntimeEvent::Update {update, ..}
         if update["sessionUpdate"] == "agent_message_chunk")
 }
@@ -948,7 +948,7 @@ impl Joined {
             .await
     }
 
-    pub(crate) async fn dispatch_bound<L: machine_link::Ledger>(
+    pub async fn dispatch_bound<L: machine_link::Ledger>(
         &self,
         link: &machine_link::Link<L>,
         mut stop: tokio::sync::watch::Receiver<bool>,

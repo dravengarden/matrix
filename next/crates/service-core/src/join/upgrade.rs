@@ -3,7 +3,7 @@
 use super::*;
 
 impl<R: MachineRoute> MachineJournal<R> {
-    pub(crate) fn upgrade_workspace(&mut self) -> Result<()> {
+    pub fn upgrade_workspace(&mut self) -> Result<()> {
         let scope = &self.service.scope;
         let candidates = self.db().read_with(|tx| {
             let mut q = tx.prepare("SELECT raw FROM link_private")?;
@@ -100,7 +100,7 @@ const LOAD: &str = "CASE WHEN instr(raw,'host_resources') AND json_valid(raw)
 
 /// Earlier releases stored each reading of a Machine's load, one every 20
 /// seconds. No reader ever used them. Everything else in the table stays.
-pub(crate) fn forget_load_readings(db: &Journal) -> Result<()> {
+pub fn forget_load_readings(db: &Journal) -> Result<()> {
     let mut after = i64::MIN;
     loop {
         let next = db.read_with(|tx| {

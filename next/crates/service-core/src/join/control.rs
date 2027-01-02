@@ -11,7 +11,7 @@ pub mod create;
 pub(super) mod delegated;
 mod goal;
 pub mod inline;
-pub(crate) mod routes;
+pub mod routes;
 mod wave;
 pub(super) use goal::Progress;
 pub mod past;
@@ -504,7 +504,7 @@ impl Joined {
         self.offers.agent_messages
     }
 
-    pub(crate) fn publishes_widgets(&self) -> bool {
+    pub fn publishes_widgets(&self) -> bool {
         self.offers.agent_widgets
     }
 

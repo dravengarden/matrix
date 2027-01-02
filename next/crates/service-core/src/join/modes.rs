@@ -62,7 +62,7 @@ pub(super) fn default_mode(provider: &str) -> &'static str {
     }
 }
 
-pub(crate) fn offer(provider: &str) -> Option<Value> {
+pub fn offer(provider: &str) -> Option<Value> {
     let rows = list(provider)?.iter().map(|(_, id, name)| {
         let mut row = json!({"value":id,"name":name});
         if *id == default_mode(provider) {
@@ -144,7 +144,7 @@ pub(super) fn changed(tx: &Transaction<'_>, session: &str) -> Result<bool> {
 
 impl Joined {
     /// Only offers the choice. A stored mode is kept without it.
-    pub(crate) fn with_modes(mut self, on: bool) -> Self {
+    pub fn with_modes(mut self, on: bool) -> Self {
         self.access_modes = on;
         self
     }

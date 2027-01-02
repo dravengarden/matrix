@@ -135,7 +135,7 @@ pkgs.testers.runNixOSTest {
       DELETE FROM service_projects WHERE session='n-project';
       DELETE FROM service_sessions WHERE session='n-project';" """)
     # This account-free fixture never ran the lazy native login installer.
-    guest.succeed(f"{store} <${../crates/service-core/src/host/login/schema.sql}")
+    guest.succeed(f"{store} <${../crates/service-core/src/tables/login.sql}")
     guest.succeed(rollback)
     guest.succeed("cmp /run/saved.json /etc/matrix-next/service.json")
     guest.succeed("mkdir -p /opt/matrix-next/releases/test"

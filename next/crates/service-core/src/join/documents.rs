@@ -45,7 +45,7 @@ impl Joined {
         })
     }
 
-    pub(crate) fn document_routes(&self, enabled: bool) -> Router {
+    pub fn document_routes(&self, enabled: bool) -> Router {
         if !enabled {
             return Router::new();
         }

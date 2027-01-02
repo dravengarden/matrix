@@ -189,7 +189,7 @@ impl Joined {
         })
     }
 
-    pub(crate) fn renewal_routes(&self, on: bool) -> Router {
+    pub fn renewal_routes(&self, on: bool) -> Router {
         if !on {
             return Router::new();
         }

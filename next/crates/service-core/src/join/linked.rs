@@ -174,7 +174,7 @@ pub(super) fn claim(
 }
 
 impl Joined {
-    pub(crate) fn linked_routes(&self, on: bool) -> Router {
+    pub fn linked_routes(&self, on: bool) -> Router {
         if !on {
             return Router::new();
         }

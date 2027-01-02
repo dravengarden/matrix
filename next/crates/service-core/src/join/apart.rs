@@ -96,7 +96,7 @@ impl Joined {
 
     /// The line had to refuse what a Machine told of this session. No step of
     /// a pass needs to meet that, so it stays until the record can be read.
-    pub(crate) fn refused_by_line(&self, session: &str) {
+    pub fn refused_by_line(&self, session: &str) {
         self.apart(session, LINE, self.record(session));
     }
 
@@ -171,7 +171,7 @@ impl Joined {
     /// A new version may not read the record of a session at rest, and no pass
     /// has anything to do with that one. So all are read once after the start,
     /// and then a few at a time. This belongs to the service of all accounts.
-    pub(crate) async fn look_at_records(self, mut stop: tokio::sync::watch::Receiver<bool>) {
+    pub async fn look_at_records(self, mut stop: tokio::sync::watch::Receiver<bool>) {
         let mut after = String::new();
         loop {
             let (service, from) = (self.clone(), after.clone());
@@ -226,14 +226,14 @@ impl Joined {
     }
 
     /// Whether every record was read once since the start.
-    pub(crate) fn records_checked(&self) -> bool {
+    pub fn records_checked(&self) -> bool {
         self.faults.lock().unwrap().checked
     }
 
     /// For the health answer, so only from memory: the sessions that were left
     /// out, the steps that failed, and those of them that failed for a whole
     /// account, with a mark for each account. Nothing while all is well.
-    pub(crate) fn dispatch_faults(&self) -> Option<Value> {
+    pub fn dispatch_faults(&self) -> Option<Value> {
         let (mut sessions, mut steps) = (BTreeSet::new(), BTreeSet::new());
         let (mut whole, mut stopped) = (BTreeSet::new(), BTreeSet::new());
         for service in self.members.values().map(|(_, s)| s).chain([self]) {

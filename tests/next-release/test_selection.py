@@ -20,7 +20,7 @@ import check_guards
 EXAMPLES = {
     "a": "next/gui/diagnostics.test.ts",
     "b": "next/packs/session/manifest.json",
-    "c": "next/crates/service-core/src/host/translation/answer.rs",
+    "c": "next/crates/service-host/src/host/translation/answer.rs",
     "d": "next/crates/service-core/src/join/delivery.rs",
     "e": "bun.lock",
 }
@@ -90,8 +90,8 @@ class Selection(unittest.TestCase):
             plan = select([f"next/crates/service-core/src/join/{name}.rs"])
             self.assertIn(plan.tier, "de")
             self.assertTrue({"rollback", "long-conversation", "pictures"} <= set(plan.checks))
-        for path in ("service-core/src/host/protected", "service-core/src/host/config", "service-core/src/host/account",
-                     "service-core/src/host/login", "service-core/src/join/provider", "service-core/src/join/person_send",
+        for path in ("service-host/src/host/protected", "service-host/src/host/config", "service-host/src/host/account",
+                     "service-host/src/host/login", "service-core/src/join/provider", "service-core/src/join/person_send",
                      "machine-link/src/connection/floor", "account-authority/src/rules"):
             self.assertEqual(select([f"next/crates/{path}.rs"]).tier, "e")
 

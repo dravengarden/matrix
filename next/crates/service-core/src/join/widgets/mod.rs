@@ -13,7 +13,7 @@ use serde_json::Map;
 use sha2::{Digest, Sha256};
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct StoredWidget {
+pub struct StoredWidget {
     widget_id: String,
     handle: String,
     revision: i64,
@@ -137,7 +137,7 @@ fn changed_document(current: Option<&Value>, change: &Map<String, Value>) -> Res
     }
 }
 
-pub(crate) fn load(tx: &Transaction<'_>, s: &str, id: &str) -> Result<Option<StoredWidget>> {
+pub fn load(tx: &Transaction<'_>, s: &str, id: &str) -> Result<Option<StoredWidget>> {
     let bytes: Option<Vec<u8>> = tx
         .query_row(
             "SELECT body FROM session_widgets WHERE session=? AND id=? AND position>?",
@@ -147,7 +147,7 @@ pub(crate) fn load(tx: &Transaction<'_>, s: &str, id: &str) -> Result<Option<Sto
         .optional()?;
     Ok(bytes.map(|v| serde_json::from_slice(&v)).transpose()?)
 }
-pub(crate) fn list(
+pub fn list(
     tx: &Transaction<'_>,
     s: &str,
     after: &str,
@@ -171,7 +171,7 @@ pub(crate) fn list(
     Ok(json!({"widgets":items,"next":next}))
 }
 impl StoredWidget {
-    pub(crate) fn read(&self) -> Value {
+    pub fn read(&self) -> Value {
         let mut v = meta_view(self);
         v["document"] = json!(self.document.to_string());
         v["interactions"]=Value::Array(self.decisions.iter().take(20).map(|r|json!({"revision":r.revision,"node_id":r.node_id,"labels":r.labels,"message":r.message,"at_ms":r.created_at_ms})).collect());
@@ -345,7 +345,7 @@ fn update(tx: &Transaction<'_>, s: &str, args: &Value, operation: &str, now: u64
         json!({"status":"committed","widget_id":widget_id,"revision":w.revision,"state_version":w.state_version,"closed":w.closed}),
     ))
 }
-pub(crate) fn receipt(tx: &Transaction<'_>, s: &str, op: &str) -> Result<Option<(String, Value)>> {
+pub fn receipt(tx: &Transaction<'_>, s: &str, op: &str) -> Result<Option<(String, Value)>> {
     let prior: Option<(String, Vec<u8>)> = tx
         .query_row(
             "SELECT digest,response FROM widget_receipts WHERE session=? AND operation=?",
@@ -358,7 +358,7 @@ pub(crate) fn receipt(tx: &Transaction<'_>, s: &str, op: &str) -> Result<Option<
         .transpose()
 }
 impl Joined {
-    pub(crate) fn write_widget(
+    pub fn write_widget(
         &self,
         s: &str,
         op: &str,

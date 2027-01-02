@@ -12,7 +12,7 @@ use super::{
     query, review, sessions,
 };
 use serde_json::{Map, Value, json};
-pub(super) use service_core::host::mcp::help::Topic;
+pub(super) use service_host::host::mcp::help::Topic;
 use sha2::{Digest as _, Sha256};
 
 /// Model-facing API identity of the old Matrix.

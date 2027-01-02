@@ -82,7 +82,7 @@ fn set_pin(tx: &Transaction<'_>, doc: &mut PinMeta, unpinned: bool) -> Result<()
 }
 
 impl Joined {
-    pub(crate) fn observed_pin(tx: &Transaction<'_>, doc: &PinMeta) -> Result<String> {
+    pub fn observed_pin(tx: &Transaction<'_>, doc: &PinMeta) -> Result<String> {
         let text = if doc.presentation.is_some() {
             tx.query_row(
                 "SELECT content FROM presented_files WHERE session=? AND id=? AND position=?",
@@ -200,7 +200,7 @@ impl Joined {
                     "UPDATE presented_files SET content=NULL WHERE id=?",
                     [&q.id],
                 )?;
-                crate::host::forget_pin(tx, &q.id)?;
+                crate::tables::forget_pin(tx, &q.id)?;
                 Ok(String::new())
             })?
         } else if doc.presentation.is_some() {
@@ -223,7 +223,7 @@ impl Joined {
         };
         Ok(PinDetail { doc, text })
     }
-    pub(crate) fn pin_routes(&self, enabled: bool) -> Router {
+    pub fn pin_routes(&self, enabled: bool) -> Router {
         if !enabled {
             return Router::new();
         }

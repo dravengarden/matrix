@@ -33,11 +33,31 @@ def texts(root):
             yield f"different text: {copy}: copy {file}"
 
 
+# Who may use whom inside the service. An area never uses another area: what two of
+# them need lies in service-core, and service-host puts them together.
+ABOVE = {"service-host", "service-mcp", "service"}
+
+
+def layers(packages):
+    """An edge of the service that goes up, or from one area to another."""
+    for package in packages:
+        name, uses = package["name"], {d["name"] for d in package["dependencies"]}
+        area = name.startswith("area-")
+        refused = {u for u in uses if u.startswith("area-")} if area or name == "service-core" else set()
+        if area or name == "service-core":
+            refused |= uses & ABOVE
+        if name == "service-host":
+            refused |= uses & {"service-mcp", "service"}
+        for use in sorted(refused):
+            yield f"refused edge: {name} uses {use}"
+
+
 def cargo(root):
     data = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--format-version=1", "--locked"], cwd=root))
     if Path(data["target_directory"]).resolve() != root / "target":
         yield "shared target directory"
+    yield from layers(data["packages"])
     for package in data["packages"]:
         name = package["name"]
         if shared(root, package):

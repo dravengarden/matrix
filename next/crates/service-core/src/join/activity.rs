@@ -228,13 +228,13 @@ fn read(tx: &Transaction<'_>, w: &WorkerSnapshot) -> Result<Option<Work>> {
     Ok(Some(work))
 }
 impl Joined {
-    pub(crate) fn worker_machine(&self, who: Caller, id: &str) -> Result<String> {
+    pub fn worker_machine(&self, who: Caller, id: &str) -> Result<String> {
         self.activity_machine(who, id)?
             .context("person and project required")
     }
 
     // Absence or refusal is final for this worker. A failed read proves neither.
-    pub(crate) fn activity_machine(&self, who: Caller, id: &str) -> Result<Option<String>> {
+    pub fn activity_machine(&self, who: Caller, id: &str) -> Result<Option<String>> {
         use rusqlite::OptionalExtension;
         let Caller::Person { subject } = who else {
             return Ok(None);
@@ -255,7 +255,7 @@ impl Joined {
                 .optional()?)
         })
     }
-    pub(crate) fn work_list(&self, w: &WorkerSnapshot) -> Result<Option<WorkList>> {
+    pub fn work_list(&self, w: &WorkerSnapshot) -> Result<Option<WorkList>> {
         let Some(work) = self.db.read_with(|tx| read(tx, w))? else {
             return Ok(None);
         };
@@ -269,7 +269,7 @@ impl Joined {
     }
     // The claim accepts a stop request, not proof that its worker stopped.
     // Never dispatch a second stop, even if the assignment has disappeared.
-    pub(crate) fn stop_receipt(&self, q: &WorkStop) -> Result<Option<bool>> {
+    pub fn stop_receipt(&self, q: &WorkStop) -> Result<Option<bool>> {
         use rusqlite::OptionalExtension;
         self.db.read_with(|tx| {
             Ok(tx.query_row(
@@ -277,7 +277,7 @@ impl Joined {
             (&q.worker,q.position,q.slot,&q.session,&q.operation),|r|r.get(0)).optional()?)
         })
     }
-    pub(crate) fn claim_stop(
+    pub fn claim_stop(
         &self,
         w: &WorkerSnapshot,
         q: &WorkStop,

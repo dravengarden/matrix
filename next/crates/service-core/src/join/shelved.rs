@@ -39,9 +39,9 @@ pub(super) fn stays(kind: &str) -> bool {
 
 /// A conflict that says so if the Trash is the reason.
 #[derive(Debug)]
-pub(crate) struct Refused(StatusCode, &'static str);
+pub struct Refused(StatusCode, &'static str);
 
-pub(crate) fn conflict(error: anyhow::Error) -> Refused {
+pub fn conflict(error: anyhow::Error) -> Refused {
     said(StatusCode::CONFLICT, &error)
 }
 pub(super) fn said(status: StatusCode, error: &anyhow::Error) -> Refused {
@@ -74,7 +74,7 @@ impl IntoResponse for Refused {
 
 #[cfg(test)]
 mod tests {
-    use super::super::purge::tests::Shelf;
+    use super::super::purge::shelf::Shelf;
     use super::*;
     use sha2::{Digest, Sha256};
     use tower::ServiceExt;
@@ -342,23 +342,55 @@ mod tests {
         (Else, "/v1/commands", "../../service-wire/src/lib.rs"),
         (Else, "/v1/me", "../../signin/src/oidc.rs"),
         (Else, "/v1/timings", "../../timings/src/lib.rs"),
-        (Else, "/v1/account", "host/account.rs"),
-        (Else, "/v1/account/{}", "host/account.rs"),
-        (Reads, "/v1/activity", "host/activity.rs"),
-        (Stays, "/v1/activity/stop", "host/activity.rs"),
+        (
+            Else,
+            "/v1/account",
+            "../../service-host/src/host/account.rs",
+        ),
+        (
+            Else,
+            "/v1/account/{}",
+            "../../service-host/src/host/account.rs",
+        ),
+        (
+            Reads,
+            "/v1/activity",
+            "../../service-host/src/host/activity.rs",
+        ),
+        (
+            Stays,
+            "/v1/activity/stop",
+            "../../service-host/src/host/activity.rs",
+        ),
         (Adds, "/v1/calls/dismiss", "join/call_visibility.rs"),
         (Reads, "/v1/calls/hidden", "join/call_visibility.rs"),
-        (Stays, "/v1/calls/stop", "host/call_stop.rs"),
-        (Reads, "/v1/changes", "host/checkout.rs"),
+        (
+            Stays,
+            "/v1/calls/stop",
+            "../../service-host/src/host/call_stop.rs",
+        ),
+        (
+            Reads,
+            "/v1/changes",
+            "../../service-host/src/host/checkout.rs",
+        ),
         (Stays, "/v1/automations", "join/automations/mod.rs"),
         // Runs only beside a live worker, which such a session has not.
-        (Stays, "/v1/checks/{session}", "host/checks.rs"),
+        (
+            Stays,
+            "/v1/checks/{session}",
+            "../../service-host/src/host/checks.rs",
+        ),
         (Adds, "/v1/commands/retry", "join/actor.rs"),
         (Reads, "/v1/children/lookup", "join/observations.rs"),
         (Reads, "/v1/children/read", "join/observations.rs"),
-        (Else, "/v1/context", "host/machine/memory.rs"),
+        (
+            Else,
+            "/v1/context",
+            "../../service-host/src/host/machine/memory.rs",
+        ),
         (Adds, "/v1/delivery-policy", "join/delivery_policy.rs"),
-        (Reads, "/v1/diff", "host/checkout.rs"),
+        (Reads, "/v1/diff", "../../service-host/src/host/checkout.rs"),
         (Reads, "/v1/documents", "join/documents.rs"),
         // Drafts of the library belong to a person and to no session.
         (Else, "/v1/drafts/library", "join/library/mod.rs"),
@@ -383,20 +415,28 @@ mod tests {
         (Adds, "/v1/drafts/move", "join/draft_move.rs"),
         (Adds, "/v1/drafts/order", "join/draft_order.rs"),
         (Adds, "/v1/drafts/time", "join/timers.rs"),
-        (Else, "/v1/extension-management", "host/extension.rs"),
+        (
+            Else,
+            "/v1/extension-management",
+            "../../service-host/src/host/extension.rs",
+        ),
         (
             Else,
             "/v1/extension-management/{machine}/{plugin}/history",
-            "host/extension.rs",
+            "../../service-host/src/host/extension.rs",
         ),
         (
             Else,
             "/v1/extension-management/{machine}/{plugin}/{action}",
-            "host/extension.rs",
+            "../../service-host/src/host/extension.rs",
         ),
-        (Reads, "/v1/extensions", "host/checkout.rs"),
-        (Reads, "/v1/file", "host/checkout.rs"),
-        (Reads, "/v1/files", "host/files.rs"),
+        (
+            Reads,
+            "/v1/extensions",
+            "../../service-host/src/host/checkout.rs",
+        ),
+        (Reads, "/v1/file", "../../service-host/src/host/checkout.rs"),
+        (Reads, "/v1/files", "../../service-host/src/host/files.rs"),
         (Adds, "/v1/folders", "join/folders.rs"),
         (Adds, "/v1/handoff", "join/handoff.rs"),
         (Reads, "/v1/delegated", "join/control/delegated.rs"),
@@ -405,19 +445,35 @@ mod tests {
         (Stays, "/v1/cache/choice", "join/renewal/view.rs"),
         (Else, "/v1/settings/cache", "join/renewal/view.rs"),
         // The browser of an account, which no session holds.
-        (Else, "/v1/machine-browser/index", "host/browser.rs"),
-        (Else, "/v1/machine-browser/left", "host/browser.rs"),
-        (Else, "/v1/machine-browser/left/reset", "host/browser.rs"),
-        (Else, "/v1/machine-browser/{account}", "host/browser.rs"),
+        (
+            Else,
+            "/v1/machine-browser/index",
+            "../../service-host/src/host/browser.rs",
+        ),
+        (
+            Else,
+            "/v1/machine-browser/left",
+            "../../service-host/src/host/browser.rs",
+        ),
+        (
+            Else,
+            "/v1/machine-browser/left/reset",
+            "../../service-host/src/host/browser.rs",
+        ),
+        (
+            Else,
+            "/v1/machine-browser/{account}",
+            "../../service-host/src/host/browser.rs",
+        ),
         (
             Else,
             "/v1/machine-browser/{account}/stream",
-            "host/browser.rs",
+            "../../service-host/src/host/browser.rs",
         ),
         (
             Else,
             "/v1/machine-browser/{account}/{action}",
-            "host/browser.rs",
+            "../../service-host/src/host/browser.rs",
         ),
         (Adds, "/v1/pins", "join/pins.rs"),
         (Reads, "/v1/pins/list", "join/pins.rs"),
@@ -425,69 +481,177 @@ mod tests {
         (Adds, "/v1/pins/unpin", "join/pins.rs"),
         (Adds, "/v1/pins/repin", "join/pins.rs"),
         (Stays, "/v1/pins/remove", "join/pins.rs"),
-        (Else, "/v1/projects", "host/storage.rs"),
-        (Reads, "/v1/pulls", "host/checkout.rs"),
-        (Else, "/v1/push", "host/push.rs"),
-        (Else, "/v1/push/presence", "host/push.rs"),
+        (
+            Else,
+            "/v1/projects",
+            "../../service-host/src/host/storage.rs",
+        ),
+        (
+            Reads,
+            "/v1/pulls",
+            "../../service-host/src/host/checkout.rs",
+        ),
+        (Else, "/v1/push", "../../service-host/src/host/push.rs"),
+        (
+            Else,
+            "/v1/push/presence",
+            "../../service-host/src/host/push.rs",
+        ),
         (Adds, "/v1/queue/lease", "join/queue_lease.rs"),
-        (Reads, "/v1/repository/commit", "host/checkout.rs"),
+        (
+            Reads,
+            "/v1/repository/commit",
+            "../../service-host/src/host/checkout.rs",
+        ),
         (Reads, "/v1/repository/explain", "join/explain.rs"),
-        (Reads, "/v1/repository/file-blob", "host/checkout.rs"),
-        (Reads, "/v1/repository/log", "host/checkout.rs"),
-        (Reads, "/v1/repository/patch", "host/checkout.rs"),
+        (
+            Reads,
+            "/v1/repository/file-blob",
+            "../../service-host/src/host/checkout.rs",
+        ),
+        (
+            Reads,
+            "/v1/repository/log",
+            "../../service-host/src/host/checkout.rs",
+        ),
+        (
+            Reads,
+            "/v1/repository/patch",
+            "../../service-host/src/host/checkout.rs",
+        ),
         // An agent call of the session, which `calls` refuses at rest.
-        (Stays, "/v1/reviews", "host/reviews.rs"),
-        (Reads, "/v1/reviews/read", "host/reviews.rs"),
+        (
+            Stays,
+            "/v1/reviews",
+            "../../service-host/src/host/reviews.rs",
+        ),
+        (
+            Reads,
+            "/v1/reviews/read",
+            "../../service-host/src/host/reviews.rs",
+        ),
         (Adds, "/v1/session-tools", "join/session_tools.rs"),
-        (Else, "/v1/settings/about", "host/storage/dashboard.rs"),
+        (
+            Else,
+            "/v1/settings/about",
+            "../../service-host/src/host/storage/dashboard.rs",
+        ),
         (
             Else,
             "/v1/settings/agent-defaults",
-            "host/storage/agents.rs",
+            "../../service-host/src/host/storage/agents.rs",
         ),
-        (Else, "/v1/settings/agents", "host/storage/agents.rs"),
-        (Else, "/v1/settings/agent-use", "host/storage/agent_use.rs"),
-        (Else, "/v1/settings/capacity", "host/storage/dashboard.rs"),
-        (Else, "/v1/settings/evals", "host/storage/fleet.rs"),
-        (Else, "/v1/settings/experiments", "host/storage/fleet.rs"),
+        (
+            Else,
+            "/v1/settings/agents",
+            "../../service-host/src/host/storage/agents.rs",
+        ),
+        (
+            Else,
+            "/v1/settings/agent-use",
+            "../../service-host/src/host/storage/agent_use.rs",
+        ),
+        (
+            Else,
+            "/v1/settings/capacity",
+            "../../service-host/src/host/storage/dashboard.rs",
+        ),
+        (
+            Else,
+            "/v1/settings/evals",
+            "../../service-host/src/host/storage/fleet.rs",
+        ),
+        (
+            Else,
+            "/v1/settings/experiments",
+            "../../service-host/src/host/storage/fleet.rs",
+        ),
         (
             Else,
             "/v1/settings/experiments/{*command}",
-            "host/storage/fleet.rs",
+            "../../service-host/src/host/storage/fleet.rs",
         ),
-        (Else, "/v1/settings/layout", "host/storage/layout.rs"),
-        (Else, "/v1/settings/machines", "host/storage/dashboard.rs"),
-        (Else, "/v1/settings/maintenance", "host/storage/fleet.rs"),
-        (Else, "/v1/settings/metrics", "host/storage/dashboard.rs"),
-        (Else, "/v1/settings/observability", "host/storage/fleet.rs"),
+        (
+            Else,
+            "/v1/settings/layout",
+            "../../service-host/src/host/storage/layout.rs",
+        ),
+        (
+            Else,
+            "/v1/settings/machines",
+            "../../service-host/src/host/storage/dashboard.rs",
+        ),
+        (
+            Else,
+            "/v1/settings/maintenance",
+            "../../service-host/src/host/storage/fleet.rs",
+        ),
+        (
+            Else,
+            "/v1/settings/metrics",
+            "../../service-host/src/host/storage/dashboard.rs",
+        ),
+        (
+            Else,
+            "/v1/settings/observability",
+            "../../service-host/src/host/storage/fleet.rs",
+        ),
         (
             Else,
             "/v1/settings/ui-history",
-            "host/storage/ui_history.rs",
+            "../../service-host/src/host/storage/ui_history.rs",
         ),
-        (Else, "/v1/settings/providers", "host/storage/dashboard.rs"),
-        (Else, "/v1/settings/skills", "host/skills.rs"),
-        (Else, "/v1/settings/translation", "host/translation.rs"),
-        (Else, "/v1/settings/upgrades", "host/storage/fleet.rs"),
+        (
+            Else,
+            "/v1/settings/providers",
+            "../../service-host/src/host/storage/dashboard.rs",
+        ),
+        (
+            Else,
+            "/v1/settings/skills",
+            "../../service-host/src/host/skills.rs",
+        ),
+        (
+            Else,
+            "/v1/settings/translation",
+            "../../service-host/src/host/translation.rs",
+        ),
+        (
+            Else,
+            "/v1/settings/upgrades",
+            "../../service-host/src/host/storage/fleet.rs",
+        ),
         (
             Else,
             "/v1/settings/limits/{label}",
-            "host/storage/dashboard.rs",
+            "../../service-host/src/host/storage/dashboard.rs",
         ),
-        (Else, "/v1/settings/resets", "host/storage/resets.rs"),
+        (
+            Else,
+            "/v1/settings/resets",
+            "../../service-host/src/host/storage/resets.rs",
+        ),
         (
             Else,
             "/v1/settings/resets/{label}",
-            "host/storage/resets.rs",
+            "../../service-host/src/host/storage/resets.rs",
         ),
-        (Else, "/v1/settings/usage", "host/storage/dashboard.rs"),
+        (
+            Else,
+            "/v1/settings/usage",
+            "../../service-host/src/host/storage/dashboard.rs",
+        ),
         (
             Else,
             "/v1/settings/usage/{label}",
-            "host/storage/dashboard.rs",
+            "../../service-host/src/host/storage/dashboard.rs",
         ),
         (Adds, "/v1/side", "join/side.rs"),
-        (Stays, "/v1/side/control", "host/side.rs"),
+        (
+            Stays,
+            "/v1/side/control",
+            "../../service-host/src/host/side.rs",
+        ),
         (Reads, "/v1/images/{name}", "join/widgets/artifacts.rs"),
         // A confirmed choice submits a prompt through Joined::execute.
         (
@@ -495,38 +659,58 @@ mod tests {
             "/v1/widgets/{session}/{id}/interactions",
             "join/mod.rs",
         ),
-        (Reads, "/v1/side/read", "host/side.rs"),
+        (
+            Reads,
+            "/v1/side/read",
+            "../../service-host/src/host/side.rs",
+        ),
         (Reads, "/v1/transcript", "join/reads.rs"),
         (Reads, "/v1/transcript/follow", "join/reads.rs"),
         (Reads, "/v1/transcript/search", "join/reads.rs"),
         // Copies of a text for reading. They belong to a person, not a session.
-        (Else, "/v1/translation/documents", "host/translation.rs"),
+        (
+            Else,
+            "/v1/translation/documents",
+            "../../service-host/src/host/translation.rs",
+        ),
         (
             Else,
             "/v1/translation/documents/{id}",
-            "host/translation.rs",
+            "../../service-host/src/host/translation.rs",
         ),
         (
             Else,
             "/v1/translation/documents/{id}/events",
-            "host/translation.rs",
+            "../../service-host/src/host/translation.rs",
         ),
         (
             Else,
             "/v1/translation/documents/{id}/focus",
-            "host/translation.rs",
+            "../../service-host/src/host/translation.rs",
         ),
         (
             Else,
             "/v1/translation/documents/{id}/retranslate",
-            "host/translation.rs",
+            "../../service-host/src/host/translation.rs",
         ),
-        (Else, "/v1/translation/usage", "host/translation.rs"),
+        (
+            Else,
+            "/v1/translation/usage",
+            "../../service-host/src/host/translation.rs",
+        ),
         // Restore and the deletion itself.
-        (Stays, "/v1/trash", "host/trash.rs"),
-        (Reads, "/v1/trash/checkouts", "host/trash.rs"),
-        (Reads, "/v1/trash/clocks", "host/trash.rs"),
-        (Reads, "/v1/tree", "host/checkout.rs"),
+        (Stays, "/v1/trash", "../../service-host/src/host/trash.rs"),
+        (
+            Reads,
+            "/v1/trash/checkouts",
+            "../../service-host/src/host/trash.rs",
+        ),
+        (
+            Reads,
+            "/v1/trash/clocks",
+            "../../service-host/src/host/trash.rs",
+        ),
+        (Reads, "/v1/tree", "../../service-host/src/host/checkout.rs"),
         (Adds, "/v1/uploads/{digest}", "join/transfer.rs"),
         (Reads, "/v1/watch", "join/reads.rs"),
     ];

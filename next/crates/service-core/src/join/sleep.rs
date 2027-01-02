@@ -22,12 +22,12 @@ impl Joined {
             && self.idle_plugins.contains(&reg.digest)
     }
 
-    pub(crate) fn with_idle_delay(mut self, ms: Option<u64>) -> Self {
+    pub fn with_idle_delay(mut self, ms: Option<u64>) -> Self {
         self.idle_delay = ms.filter(|v| *v > 0).map(Duration::from_millis);
         self
     }
 
-    pub(crate) fn with_everyday(mut self, everyday: matrix_config::Handle) -> Self {
+    pub fn with_everyday(mut self, everyday: matrix_config::Handle) -> Self {
         self.everyday = everyday;
         self
     }

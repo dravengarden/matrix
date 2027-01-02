@@ -57,8 +57,8 @@ def select(packages, files, desk):
     return changed, reached.intersection(homes)
 
 
-SERVICE_LIBS = {"service-core", "service-mcp"}
-HOST = "next/crates/service-core/src/host/"
+SERVICE_LIBS = {"service-core", "service-host", "service-mcp"}
+HOST = "next/crates/service-host/src/host/"
 MCP = "next/crates/service-mcp/src/host/"
 HOSTS = (HOST, MCP)
 # These files also define storage read by join, or wire the whole service.
@@ -294,7 +294,7 @@ def check(mode, base, record, lines):
     if scope:
         test += [*flags, "--lib", "-E", host_tests(scope)]
     elif (not host_edit or host_library) and desk and picked <= (SERVICE_LIBS | {"service"}) and all(
-            f.startswith(("next/crates/service/src/", "next/crates/service-core/src/",
+            f.startswith(("next/crates/service/src/", "next/crates/service-core/src/", "next/crates/service-host/src/",
                           "next/crates/service-mcp/src/")) and not f.endswith("/main.rs") and "/bin/" not in f
             for f in files if f.startswith("next/crates/")):
         test += [*flags, "--lib"]

@@ -79,7 +79,7 @@ impl Joined {
 
     // Set only by the host after checking the signed gateway package and the
     // named key account. A provider name, catalog entry or digest alone never suffices.
-    pub(crate) fn with_gateway_account(mut self, checked: bool) -> Self {
+    pub fn with_gateway_account(mut self, checked: bool) -> Self {
         self.gateway_account = checked;
         self
     }
@@ -93,7 +93,7 @@ impl Joined {
             || (reg.provider == launch && self.gateway_key(reg))
     }
     // Only a previously bound launch, never a new choice of executable.
-    pub(crate) fn retained_gateway(&self, launch: &machine_wire::StartSession) -> bool {
+    pub fn retained_gateway(&self, launch: &machine_wire::StartSession) -> bool {
         self.db
             .read_with(|tx| {
                 Ok(Self::registration_in(tx, &launch.session_id)?
@@ -254,7 +254,7 @@ impl Joined {
 
     /// `first` goes on; so does this session if it began with a native sign-in
     /// and the last one of those goes on.
-    pub(crate) fn first_for(&self, session: &str, first: u64) -> Result<u64> {
+    pub fn first_for(&self, session: &str, first: u64) -> Result<u64> {
         if !self.vault {
             // Admission is scoped to the session just bound, not the account.
             // Keep the current credential as the ceiling. Only two completed
@@ -468,7 +468,7 @@ impl Joined {
 impl Joined {
     // Called under the link lock. Never call the link (including its floor
     // reader) here. The call transaction separately checks authority fences.
-    pub(crate) fn permits_calls(&self, binding: &machine_link::Session) -> Result<bool> {
+    pub fn permits_calls(&self, binding: &machine_link::Session) -> Result<bool> {
         let id = &binding.launch.session_id;
         let reg = self.registration(id)?;
         self.check_provider(&reg)?;
@@ -494,44 +494,6 @@ impl Joined {
 #[cfg(test)]
 mod tests {
     use super::*;
-    impl Joined {
-        pub(crate) fn check_gateway_prompt(self, current: &str, older: &str) -> Result<()> {
-            let service = self.with_provider_kinds([
-                (current.into(), ProviderKind::DeepSeek),
-                (older.into(), ProviderKind::DeepSeek),
-                ("subscription".into(), ProviderKind::Claude),
-            ]);
-            let mut reg = Registration {
-                delegation: None,
-                scope: None,
-                owner: Principal::Person("owner".into()),
-                provider: "claude-deepseek".into(),
-                digest: current.into(),
-                creation: "create".into(),
-                idle_restart: false,
-            };
-            let prompt: Request = serde_json::from_value(
-                serde_json::json!({"tag":"prompt","session":"n-paid","operation":"first","text":"hello"}),
-            )?;
-            for digest in [current, older] {
-                reg.digest = digest.into();
-                service.check_provider(&reg)?;
-                assert!(service.person_only(&reg.provider, Some(digest)));
-                assert!(service.permits_session_launch(&reg, &reg.provider));
-                assert!(!service.permits_session_launch(&reg, "claude-code"));
-                assert!(service.floor_reason(&reg).is_none());
-                assert!(!service.only_person(&reg));
-                service.check_person_send("n-paid", &reg, &prompt)?;
-            }
-            for digest in ["subscription", "unknown"] {
-                reg.digest = digest.into();
-                assert!(service.check_provider(&reg).is_err());
-                assert!(!service.permits_session_launch(&reg, &reg.provider));
-            }
-            Ok(())
-        }
-    }
-
     #[test]
     fn matching_registration_cannot_admit_a_protected_launch() {
         assert!(Joined::permits_launch("fixture", "fixture"));

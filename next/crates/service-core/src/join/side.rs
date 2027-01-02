@@ -86,7 +86,7 @@ fn finish(
     Ok(())
 }
 impl Joined {
-    pub(crate) fn side_result(
+    pub fn side_result(
         db: &Journal,
         s: &str,
         worker: &str,
@@ -102,7 +102,7 @@ impl Joined {
             }
         })
     }
-    pub(crate) fn side_lane(&self, s: &str) -> Result<Self> {
+    pub fn side_lane(&self, s: &str) -> Result<Self> {
         let reg = self.registration(s)?;
         ensure!(
             self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Codex)
@@ -128,7 +128,7 @@ impl Joined {
         );
         Ok(())
     }
-    pub(crate) fn reservation_for(&self, req: &Delivery) -> Result<Option<Reservation>> {
+    pub fn reservation_for(&self, req: &Delivery) -> Result<Option<Reservation>> {
         if let Action::Aside { history, .. } = &req.action {
             return self
                 .side_ticket(
@@ -154,7 +154,7 @@ impl Joined {
                 request:Delivery{attempt:a::Attempt{session:s.into(),epoch,attempt_id:id.into(),number},action:Action::Aside{worker,question,history}}})
         })
     }
-    pub(crate) async fn ask_side(
+    pub async fn ask_side(
         &self,
         q: &SideAsk,
         link: &machine_link::Link<impl machine_link::Ledger>,
@@ -224,7 +224,7 @@ impl Joined {
             Ok(())
         })
     }
-    pub(crate) fn side_effect(
+    pub fn side_effect(
         &self,
         s: &str,
         op: &str,
@@ -233,7 +233,7 @@ impl Joined {
     ) -> Result<Option<String>> {
         self.db.read_with(|tx|Ok(tx.query_row("SELECT effect FROM side_questions WHERE session=? AND operation=? AND worker=? AND scope=? AND (NOT ? OR state='pending')",(s,op,worker,&self.scope,pending),|r|r.get(0)).optional()?))
     }
-    pub(crate) fn side_read(&self, q: &SideRead, worker: Option<String>) -> Result<SideReply> {
+    pub fn side_read(&self, q: &SideRead, worker: Option<String>) -> Result<SideReply> {
         self.db.read_with(|tx|{
             let row=tx.query_row("SELECT operation,question,state,answer,created FROM side_questions WHERE session=? AND (?2 IS NULL OR operation=?2) ORDER BY rowid DESC LIMIT 1",(&q.session,&q.operation),|r|Ok((r.get(0)?,r.get(1)?,r.get::<_,String>(2)?,r.get(3)?,r.get::<_,u64>(4)?))).optional()?;
             let Some((operation,question,status,answer,created))=row else {

@@ -3,7 +3,7 @@
 //! a pin or a session never waits for the translator: the commit only turns the
 //! rows here into open erases, which are repeated until they are done.
 use super::{Reading, blocking};
-use crate::join::Joined;
+use crate::{join::Joined, tables::has};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::json;
@@ -29,25 +29,12 @@ const WEEK_MS: u64 = 7 * 86_400_000;
 /// Rows of one read, well below a millisecond.
 const PAGE: i64 = 1000;
 
-/// A row without a session is an erase, open until it has the time of the first
-/// one that was done. It holds hashes only. The place
-/// is the store beside this service. A copy of the ledger that was brought back
-/// names another one, so it erases nothing by itself.
-pub(super) const TABLE: &str = "CREATE TABLE IF NOT EXISTS reader_sent(
-  id INTEGER PRIMARY KEY,person TEXT NOT NULL,library TEXT NOT NULL,place TEXT NOT NULL,
-  session TEXT,pin TEXT,erased INTEGER,UNIQUE(person,library,place)) STRICT;";
-
 /// A deletion looks for its rows inside the ledger's write. Older releases look
 /// at tables only, so the way back stays open.
 pub(super) const INDEXES: [&str; 2] = [
     "CREATE INDEX IF NOT EXISTS reader_sent_session ON reader_sent(session)",
     "CREATE INDEX IF NOT EXISTS reader_sent_pin ON reader_sent(pin)",
 ];
-
-fn has(tx: &Transaction<'_>, table: &str) -> Result<bool> {
-    let sql = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)";
-    Ok(tx.query_row(sql, [table], |r| r.get(0))?)
-}
 
 /// A document of the page: its session, and its pin or the file's path there.
 struct Document {
@@ -84,28 +71,6 @@ fn document(
         _ => (None, Some(path.to_owned())),
     };
     Ok(Some(Document { session, pin, path }))
-}
-
-/// The deleted session's name goes. What was sent stays known until it is gone.
-pub(crate) fn forget(tx: &Transaction<'_>, session: &str) -> Result<()> {
-    if has(tx, "reader_sent")? {
-        tx.execute(
-            "UPDATE reader_sent SET session=NULL,pin=NULL WHERE session=?",
-            [session],
-        )?;
-    }
-    Ok(())
-}
-
-/// The same for one pinned document. Its session and the others stay.
-pub(crate) fn forget_pin(tx: &Transaction<'_>, pin: &str) -> Result<()> {
-    if has(tx, "reader_sent")? {
-        tx.execute(
-            "UPDATE reader_sent SET session=NULL,pin=NULL WHERE pin=?",
-            [pin],
-        )?;
-    }
-    Ok(())
 }
 
 const PLACE: &str = "here";

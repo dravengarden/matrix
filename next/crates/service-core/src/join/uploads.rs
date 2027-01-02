@@ -12,7 +12,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
-pub(crate) const LIMIT: usize = FRAME;
+pub const LIMIT: usize = FRAME;
 // The old browser sent the content array inside one WebSocket frame
 // (16 MiB by default). Keep reading existing escaped text up to the
 // previous encoded bound, including drafts restored from an older copy.
@@ -295,7 +295,7 @@ impl More {
     }
 }
 impl Joined {
-    pub(crate) fn with_link(mut self, owner: &str) -> Result<Self> {
+    pub fn with_link(mut self, owner: &str) -> Result<Self> {
         if self.uploads && !self.db.needs_review() {
             self.db.write_with(transfer::install)?;
         }

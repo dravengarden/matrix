@@ -1,7 +1,7 @@
 // Exercise the host guard and the detached HTTP command task. Stand in for
 // the Pack for the sign-out probes. Handoff uses the staged Pack and MachineJournal.
 use super::*;
-use crate::{host, http};
+use crate::{access, http};
 use axum::{Router, body::Body, http::Request as HttpRequest};
 use sha2::{Digest, Sha256};
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
@@ -96,7 +96,7 @@ impl Pending {
             (s.clone(), http::router(IntakeProbe(s)))
         };
         let person = service.clone();
-        let app = host::protect(auth, routes, move || person.person_left());
+        let app = access::protect(auth, routes, move || person.person_left());
         let fixture = Self {
             _dir: dir,
             grant,
@@ -170,7 +170,7 @@ async fn browser_sign_out_all_clears_before_current_grant_is_removed() -> Result
     let p = Pending::new().await?;
     // SignIn calls this after revoking other browsers and before removing
     // the current grant. Its own tests exercise the recent approval check.
-    assert!(host::end_browsers(&p.service, &p.db));
+    assert!(access::end_browsers(&p.service, &p.db));
     assert!(p.grant.exists());
     assert!(p.gone());
     Ok(())

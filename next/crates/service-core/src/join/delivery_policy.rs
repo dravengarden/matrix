@@ -63,7 +63,7 @@ impl Joined {
         Ok((status, Json(value)))
     }
 
-    pub(crate) fn delivery_policy_routes(&self, enabled: bool) -> Router {
+    pub fn delivery_policy_routes(&self, enabled: bool) -> Router {
         if !enabled {
             return Router::new();
         }

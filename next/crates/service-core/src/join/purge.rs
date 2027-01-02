@@ -530,7 +530,7 @@ fn remove(tx: &Transaction<'_>, tables: &[ledger::Table], session: &str) -> Resu
     if has("automation_runs") {
         automations::forget(tx, session)?;
     }
-    crate::host::forget_session(tx, session)?;
+    crate::tables::forget_session(tx, session)?;
     for (name, rule) in TABLES.iter().filter(|(name, _)| has(name)) {
         let sql = match rule {
             Apart(_) | Not => continue,
@@ -693,7 +693,7 @@ fn gone(tx: &Transaction<'_>, session: &str) -> Result<GoneItem> {
 }
 
 /// What the Machine still has of a deleted session.
-pub(crate) struct Remains {
+pub struct Remains {
     pub session: String,
     pub machine: String,
     pub tree: Option<String>,
@@ -782,7 +782,7 @@ pub(super) fn circle(tx: &Transaction<'_>, s: &str) -> Result<Vec<String>> {
 }
 
 impl Joined {
-    pub(crate) fn erases(&self) -> bool {
+    pub fn erases(&self) -> bool {
         self.offers.delete_permanently || self.offers.empty_trash
     }
 
@@ -1281,11 +1281,11 @@ impl Joined {
         })
     }
 
-    pub(crate) fn trash_waits(&self) -> Result<TrashState> {
+    pub fn trash_waits(&self) -> Result<TrashState> {
         self.trash_state(vec![], vec![])
     }
 
-    pub(crate) fn trash_change(&self, caller: &Caller, ask: &TrashAsk) -> Result<TrashState> {
+    pub fn trash_change(&self, caller: &Caller, ask: &TrashAsk) -> Result<TrashState> {
         let Caller::Person { subject } = caller else {
             bail!("not accepted: person required")
         };
@@ -1397,7 +1397,7 @@ impl Joined {
     /// `steady` never jumps, unlike the clock of the day. Where both disagree
     /// nothing counts, and what is due must be due at two looks after that. A
     /// write to a session begins its time again, see `content`.
-    pub(crate) fn expire_trash(&self, steady: impl Fn() -> u64) -> Result<Vec<String>> {
+    pub fn expire_trash(&self, steady: impl Fn() -> u64) -> Result<Vec<String>> {
         if !self.offers.empty_trash || self.db.needs_review() {
             return Ok(vec![]);
         }
@@ -1495,12 +1495,12 @@ impl Joined {
         }
     }
 
-    pub(crate) fn is_deleted(db: &Journal, session: &str) -> Result<bool> {
+    pub fn is_deleted(db: &Journal, session: &str) -> Result<bool> {
         db.read_with(|tx| deleted(tx, session))
     }
 
     /// A restart can have come between a deletion and what follows it.
-    pub(crate) fn recall_deletions(&self) -> Result<()> {
+    pub fn recall_deletions(&self) -> Result<()> {
         let left = self.remains()?;
         let mut fresh = self.erased.lock().expect("fresh deletions");
         for item in left {
@@ -1510,7 +1510,7 @@ impl Joined {
     }
 
     /// Deletions that are new here, or all of the last minutes.
-    pub(crate) fn fresh_deletions(&self, all: bool) -> Vec<String> {
+    pub fn fresh_deletions(&self, all: bool) -> Vec<String> {
         let mut fresh = self.erased.lock().expect("fresh deletions");
         fresh.retain(|_, (at, _)| at.elapsed() < LATE);
         fresh
@@ -1523,7 +1523,7 @@ impl Joined {
     }
 
     /// A write that had begun before the deletion can end after it.
-    pub(crate) fn erase_late(&self, sessions: &[String]) -> Result<()> {
+    pub fn erase_late(&self, sessions: &[String]) -> Result<()> {
         if sessions.is_empty() || self.db.needs_review() {
             return Ok(());
         }
@@ -1545,7 +1545,7 @@ impl Joined {
     }
 
     /// What Machines may still have. The caller asks each of them.
-    pub(crate) fn remains(&self) -> Result<Vec<Remains>> {
+    pub fn remains(&self) -> Result<Vec<Remains>> {
         self.db.read_with(|tx| {
             // A reader without this offer can still have pending stops from
             // earlier versions. Never infer ownership of those checkouts.
@@ -1578,7 +1578,7 @@ impl Joined {
         })
     }
 
-    pub(crate) fn cleaned(&self, session: &str) -> Result<()> {
+    pub fn cleaned(&self, session: &str) -> Result<()> {
         self.db.write_with(|tx| {
             if tx.table_exists(None, "service_checkout_cleanup")? {
                 tx.execute(
@@ -1773,13 +1773,13 @@ fn record(
 
 impl Joined {
     /// Whether what this person reads can come from this session.
-    pub(crate) fn may_read(tx: &Transaction<'_>, person: &str, session: &str) -> Result<bool> {
+    pub fn may_read(tx: &Transaction<'_>, person: &str, session: &str) -> Result<bool> {
         Ok(Self::registration_in(tx, session)?
             .is_some_and(|reg| reg.owner.manager().is_none_or(|subject| subject == person)))
     }
 
     /// A frame of a deleted session is not kept as a loose end.
-    pub(crate) fn forgotten(tx: &Transaction<'_>, raw: &str) -> Result<bool> {
+    pub fn forgotten(tx: &Transaction<'_>, raw: &str) -> Result<bool> {
         let Ok(value) = serde_json::from_str::<Value>(raw) else {
             return Ok(false);
         };
@@ -1794,221 +1794,14 @@ impl Joined {
     }
 }
 
+#[cfg(any(test, feature = "test-fixture"))]
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod shelf;
+
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     mod documents;
-    use super::*;
-
-    pub(crate) struct Shelf {
-        _dir: tempfile::TempDir,
-        path: std::path::PathBuf,
-        joined: Joined,
-        now: Arc<std::sync::atomic::AtomicU64>,
-        steady: std::sync::atomic::AtomicU64,
-    }
-    impl Shelf {
-        pub(crate) fn new() -> Result<Self> {
-            let dir = tempfile::tempdir()?;
-            let path = dir.path().join("ledger");
-            let db = Journal::create(&path, &dir.path().join("witness"))?;
-            Joined::install_events(&db)?;
-            db.write_with(project::install_cleanup)?;
-            db.write_with(|tx| {
-                tx.execute_batch(include_str!("../host/login/schema.sql"))?;
-                tx.execute_batch(include_str!("../host/login/resets.sql"))?;
-                super::super::renewal::install(tx)?;
-                crate::host::install_reader_schema(tx)?;
-                Ok(tx.execute_batch(session_push::SCHEMA)?)
-            })?;
-            Ok(Self::from_db(dir, path, db))
-        }
-
-        pub(crate) fn close(self) -> tempfile::TempDir {
-            drop(self.joined);
-            self._dir
-        }
-
-        // Only copy a closed fixture. Each case owns its database, witness,
-        // owner counter, locks, clock and subsequent transactions.
-        pub(crate) fn copy_from(seed: &tempfile::TempDir) -> Result<Self> {
-            let dir = tempfile::tempdir()?;
-            let path = dir.path().join("ledger");
-            std::fs::create_dir(&path)?;
-            for entry in std::fs::read_dir(seed.path().join("ledger"))? {
-                let entry = entry?;
-                std::fs::copy(entry.path(), path.join(entry.file_name()))?;
-            }
-            for name in ["witness", "witness.lock"] {
-                std::fs::copy(seed.path().join(name), dir.path().join(name))?;
-            }
-            let db = Journal::open(&path, &dir.path().join("witness"))?;
-            ensure!(!db.needs_review(), "fixture did not reopen cleanly");
-            // The content counters and triggers live only on the connection.
-            content::install(&db)?;
-            Ok(Self::from_db(dir, path, db))
-        }
-
-        fn from_db(dir: tempfile::TempDir, path: std::path::PathBuf, db: Journal) -> Self {
-            let now = Arc::new(std::sync::atomic::AtomicU64::new(DAY_MS));
-            let clock = now.clone();
-            let joined = Joined::new(db, Arc::new(Catalog::default()), "scope".into())
-                .with_clock(move || clock.load(std::sync::atomic::Ordering::Relaxed))
-                .with_offers(manage::Offers {
-                    trash: true,
-                    delete_permanently: true,
-                    empty_trash: true,
-                    ..Default::default()
-                });
-            Self {
-                _dir: dir,
-                path,
-                joined,
-                now,
-                steady: Default::default(),
-            }
-        }
-        /// A quiet session with this queue, in Trash since the first moment.
-        pub(crate) fn add(&self, s: &str, queue: &Value, effects: &Value) -> Result<()> {
-            let reg = Registration {
-                delegation: None,
-                scope: None,
-                owner: Principal::Person("owner".into()),
-                provider: "fixture".into(),
-                digest: "digest".into(),
-                creation: "first".into(),
-                idle_restart: false,
-            };
-            let mut db = self.joined.db.clone();
-            let input = serde_json::from_value(json!({"tag":"message","payload":s}))?;
-            db.accept(&key(s), "one", &input)?;
-            let state = json!({"cursor":{"phase":"idle","queue":queue,"current":null}});
-            db.commit(serde_json::from_value(json!({
-                "actor":key(s),"input_id":"one","source_pos":1,"expected_rev":0,
-                "proposal":{"state":state.to_string(),"log":[],"messages":[],"timers":[],"effects":effects}
-            }))?)?;
-            db.write_with(|tx| {
-                tx.execute(
-                    "INSERT INTO service_sessions VALUES(?,?)",
-                    (s, serde_json::to_vec(&reg)?),
-                )?;
-                tx.execute("INSERT INTO service_trash VALUES(?,1)", [s])?;
-                moved(tx, s, 1, s)
-            })
-        }
-        pub(crate) fn db(&self) -> Journal {
-            self.joined.db.clone()
-        }
-        pub(crate) fn texts(&self, sql: &str) -> Result<Vec<String>> {
-            self.joined.db.read_with(|tx| {
-                Ok(tx
-                    .prepare(sql)?
-                    .query_map([], |r| r.get(0))?
-                    .collect::<rusqlite::Result<_>>()?)
-            })
-        }
-        /// What the page is told of it: how many days it waited.
-        fn shown(&self, s: &str) -> Result<Option<u64>> {
-            let cursor = json!({"phase":"idle","queue":[],"current":null});
-            let (_, _, ms) = self
-                .joined
-                .db
-                .read_with(|tx| self.joined.describe_trash(tx, s, &cursor))?;
-            Ok(ms.map(|ms| ms / DAY_MS))
-        }
-        pub(crate) fn run(&self, sql: &str) -> Result<()> {
-            self.joined.db.write_with(|tx| Ok(tx.execute_batch(sql)?))
-        }
-        pub(crate) fn service(&self) -> &Joined {
-            &self.joined
-        }
-        pub(crate) fn with(
-            mut self,
-            change: impl FnOnce(Joined) -> Result<Joined>,
-        ) -> Result<Self> {
-            self.joined = change(self.joined)?;
-            Ok(self)
-        }
-        /// Out of the Trash, with nothing else changed.
-        pub(crate) fn lift(&self, s: &str) -> Result<()> {
-            self.joined.db.write_with(|tx| {
-                tx.execute("DELETE FROM service_trash WHERE session=?", [s])?;
-                back(tx, s, (self.joined.now)())
-            })
-        }
-        fn call(&self, caller: &str, child: &str, notice: &str) -> Result<()> {
-            self.run(&format!(
-                "INSERT INTO agent_calls VALUES('{caller}-{child}','{caller}','{child}','d',NULL,NULL,'task',
-                 'scope','{child}','{caller}','t',1,'finished',2,'done','{notice}')"
-            ))
-        }
-        pub(crate) fn plan(&self, sessions: &[&str]) -> Result<Vec<Value>> {
-            sessions
-                .iter()
-                .map(|s| {
-                    self.joined.db.read_with(|tx| {
-                        let (version, content) = (version(tx, s)?, content::version(tx, s)?);
-                        Ok(json!({"session":s,"version":version.unwrap_or(0),"content":content.unwrap_or(0)}))
-                    })
-                })
-                .collect()
-        }
-        fn ask(&self, ask: &Value) -> Result<TrashState> {
-            let who = Caller::Person {
-                subject: "owner".into(),
-            };
-            self.joined
-                .trash_change(&who, &serde_json::from_value(ask.clone())?)
-        }
-        pub(crate) fn erase_as(&self, operation: &str, plan: &[Value]) -> Result<TrashState> {
-            self.ask(&json!({"tag":"erase","operation":operation,"sessions":plan}))
-        }
-        pub(crate) fn erase(&self, sessions: &[&str]) -> Result<Vec<String>> {
-            let state =
-                self.erase_as(&format!("e-{}", sessions.join("-")), &self.plan(sessions)?)?;
-            ensure!(state.kept.is_empty(), "{:?}", state.kept[0].reason);
-            Ok(state.gone.iter().map(|g| g.session.to_string()).collect())
-        }
-        fn refusal(&self, s: &str) -> Result<String> {
-            Ok(self.erase(&[s]).err().context("was deleted")?.to_string())
-        }
-        /// Back and to the Trash again, at the same moment as before.
-        fn replace(&self, s: &str) -> Result<()> {
-            self.joined.db.write_with(|tx| {
-                back(tx, s, (self.joined.now)())?;
-                moved(tx, s, 1, "again")
-            })
-        }
-        fn waited(&self, s: &str, days: u64) -> Result<()> {
-            self.run(&format!(
-                "UPDATE service_trash_moves SET waited={} WHERE session='{s}'",
-                days * DAY_MS
-            ))
-        }
-        /// One look after both clocks went on by a minute.
-        fn look(&self) -> Result<Vec<String>> {
-            self.jump(60_000, 60_000)
-        }
-        fn jump(&self, day: i64, steady: u64) -> Result<Vec<String>> {
-            use std::sync::atomic::Ordering::Relaxed;
-            self.now
-                .store(self.now.load(Relaxed).saturating_add_signed(day), Relaxed);
-            self.joined
-                .expire_trash(|| self.steady.fetch_add(steady, Relaxed) + steady)
-        }
-        fn count(&self, table: &str) -> Result<u64> {
-            self.joined.db.read_with(|tx| {
-                Ok(tx.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?)
-            })
-        }
-        pub(crate) fn left(&self) -> Result<Vec<String>> {
-            self.joined.db.read_with(|tx| {
-                Ok(tx
-                    .prepare("SELECT session FROM service_sessions ORDER BY session")?
-                    .query_map([], |r| r.get(0))?
-                    .collect::<rusqlite::Result<_>>()?)
-            })
-        }
-    }
+    use super::{shelf::Shelf, *};
 
     #[test]
     fn what_the_translator_has_of_a_deleted_session_is_still_to_be_erased() -> Result<()> {

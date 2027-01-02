@@ -43,7 +43,7 @@ fn models(report: &Value) -> Option<Value> {
 }
 
 impl Joined {
-    pub(crate) fn paid_models(&self, provider: &str) -> Result<Option<Value>> {
+    pub fn paid_models(&self, provider: &str) -> Result<Option<Value>> {
         let pin = self.catalog.pin(provider)?;
         self.db.read_with(|tx| {
             let mut query = tx.prepare(

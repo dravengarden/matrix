@@ -25,7 +25,7 @@ pub(super) fn choice(c: &Candidate) -> Option<Preset> {
 pub(super) fn candidate(c: &Candidate) -> bool {
     choice(c).is_some()
 }
-pub(crate) fn catalog(review: &Review, providers: &[String]) -> Value {
+pub fn catalog(review: &Review, providers: &[String]) -> Value {
     let mut table = BTreeMap::new();
     let mut choices = BTreeMap::new();
     for provider in providers {
@@ -190,7 +190,7 @@ pub(super) fn preview(root: &Joined, session: &str, reg: &Registration) -> Resul
 }
 
 impl Joined {
-    pub(crate) fn call_policy(
+    pub fn call_policy(
         &self,
         tx: &Transaction<'_>,
         session: &str,
@@ -203,7 +203,7 @@ impl Joined {
         Ok(settings["calls"].take())
     }
     // Preview through the very same owner and session preset selection as a call.
-    pub(crate) fn forecast_binding(
+    pub fn forecast_binding(
         &self,
         tx: &Transaction<'_>,
         session: &str,

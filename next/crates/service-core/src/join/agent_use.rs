@@ -18,14 +18,14 @@ const MOST: usize = 256;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Use {
+pub enum Use {
     Allow,
     Deny,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Edit {
+pub struct Edit {
     pub operation: String,
     pub expected_revision: u64,
     pub account: String,
@@ -40,7 +40,7 @@ pub struct Choices {
     deny: BTreeSet<String>,
 }
 impl Choices {
-    pub(crate) fn of(&self, account: &str) -> Use {
+    pub fn of(&self, account: &str) -> Use {
         if self.deny.contains(account) {
             Use::Deny
         } else {
@@ -58,7 +58,7 @@ fn key(person: &str) -> String {
 }
 
 /// One row by its key. One that cannot be read fails, so nothing starts.
-pub(crate) fn read(tx: &Transaction<'_>, person: &str) -> Result<Choices> {
+pub fn read(tx: &Transaction<'_>, person: &str) -> Result<Choices> {
     Ok(stored(tx, person)?.0)
 }
 fn stored(tx: &Transaction<'_>, person: &str) -> Result<(Choices, String)> {
@@ -81,7 +81,7 @@ fn stored(tx: &Transaction<'_>, person: &str) -> Result<(Choices, String)> {
 
 /// The new choices, or the code of the old service for the refusal. The same
 /// operation again changes nothing.
-pub(crate) fn change(
+pub fn change(
     tx: &Transaction<'_>,
     person: &str,
     edit: &Edit,

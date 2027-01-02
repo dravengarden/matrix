@@ -394,7 +394,7 @@ async fn run(
 }
 
 impl Joined {
-    pub(crate) fn library_routes(&self, enabled: bool) -> Router {
+    pub fn library_routes(&self, enabled: bool) -> Router {
         if !enabled {
             return Router::new();
         }
@@ -436,7 +436,7 @@ impl Joined {
 
 impl Joined {
     /// Recheck the launch in the same transaction as the page's draft writer.
-    pub(crate) fn agent_draft(
+    pub fn agent_draft(
         &self,
         owner: &str,
         operation: &str,

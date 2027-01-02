@@ -6,7 +6,7 @@ impl Joined {
     // An owner edit on the reader release can supersede an outstanding
     // proposal without updating its pointer. Keep the original history, but
     // never ask for approval of that older plan over the newer owner edit.
-    pub(crate) fn pending_automation_revision(
+    pub fn pending_automation_revision(
         tx: &Transaction<'_>,
         owner: &str,
         id: &str,

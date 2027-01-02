@@ -1,6 +1,6 @@
 #[cfg(test)]
 use serde_json::{Value, json};
-pub(super) use service_core::host::mcp::reads::*;
+pub(super) use service_host::host::mcp::reads::*;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,7 +44,7 @@ mod tests {
 #[cfg(test)]
 pub(super) mod configuration {
     use super::*;
-    pub(in crate::host::mcp) use service_core::host::mcp::reads::configuration::{FAMILY, TOPIC};
+    pub(in crate::host::mcp) use service_host::host::mcp::reads::configuration::{FAMILY, TOPIC};
     #[tokio::test]
     async fn schema_names_only_supported_settings_and_uses_the_live_handle() -> anyhow::Result<()> {
         use crate::host::mcp::sessions::tests::{fixture_of, invoke};

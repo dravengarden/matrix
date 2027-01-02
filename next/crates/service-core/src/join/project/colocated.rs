@@ -6,7 +6,7 @@ use machine_wire::{
     execution::{ColocatedBindingV1, ColocatedPendingV1, LaunchBinding},
 };
 
-pub(crate) struct Attestation {
+pub struct Attestation {
     pub pending: ColocatedPendingV1,
     pub cwd: String,
 }
@@ -34,7 +34,7 @@ fn current(tx: &Transaction<'_>, p: &ColocatedPendingV1, cwd: &str) -> Result<bo
 }
 
 impl Joined {
-    pub(crate) fn attestation(
+    pub fn attestation(
         &self,
         s: &str,
         machine: &str,
@@ -92,11 +92,7 @@ impl Joined {
 }
 
 impl Attestation {
-    pub(crate) fn finish(
-        &self,
-        db: &Journal,
-        result: Result<&serde_json::Value, String>,
-    ) -> Result<()> {
+    pub fn finish(&self, db: &Journal, result: Result<&serde_json::Value, String>) -> Result<()> {
         let p = &self.pending;
         let reply = result.and_then(|v| {
             serde_json::from_value::<ColocatedBindingV1>(v.clone())

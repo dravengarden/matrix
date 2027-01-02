@@ -6,7 +6,7 @@ use anyhow::Result;
 use machine_link::Session;
 use rusqlite::{OptionalExtension, Transaction};
 
-pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
+pub fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS settings_quota_worker(
         session TEXT PRIMARY KEY, epoch TEXT NOT NULL) STRICT;
@@ -17,7 +17,7 @@ pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn latest(tx: &Transaction<'_>, scope: &str, generation: u64) -> Result<Option<Quota>> {
+pub fn latest(tx: &Transaction<'_>, scope: &str, generation: u64) -> Result<Option<Quota>> {
     let text: Option<String> = tx
         .query_row(
             "SELECT reading FROM settings_quota WHERE scope=? AND generation=?",
@@ -54,7 +54,7 @@ fn save(
 }
 
 /// The interval of the old service, for automatic and manual readings alike.
-pub(crate) const INTERVAL: u64 = 300_000;
+pub const INTERVAL: u64 = 300_000;
 const LONGEST: u64 = 3_600_000;
 const QUICK: i64 = 2;
 /// A refused sign-in waits the longest time at once.
@@ -68,7 +68,7 @@ fn failures(reply: Option<i64>) -> i64 {
 }
 /// How the next question of an account is found.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Due {
+pub struct Due {
     /// A later sign-in ends the wait of a refused one, not the interval.
     pub renewed: bool,
     /// The first two failures are tried again early: one minute after the
@@ -85,7 +85,7 @@ impl From<bool> for Due {
     }
 }
 /// The longest wait for the reader of Codex.
-pub(crate) const ANSWER: u64 = 45_000;
+pub const ANSWER: u64 = 45_000;
 fn wait(failures: i64, early: bool) -> u64 {
     if early && (1..=QUICK).contains(&failures) {
         ANSWER + 60_000 * failures.unsigned_abs()
@@ -97,7 +97,7 @@ fn wait(failures: i64, early: bool) -> u64 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Outcome {
+pub enum Outcome {
     Read,
     Failed,
     Throttled,
@@ -106,12 +106,12 @@ pub(crate) enum Outcome {
 
 /// The last question for this account and when the next one may leave.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Pace {
+pub struct Pace {
     pub last: u64,
     pub next: u64,
     pub failures: i64,
 }
-pub(crate) fn pace(tx: &Transaction<'_>, scope: &str, due: impl Into<Due>) -> Result<Option<Pace>> {
+pub fn pace(tx: &Transaction<'_>, scope: &str, due: impl Into<Due>) -> Result<Option<Pace>> {
     let due = due.into();
     Ok(tx
         .query_row(
@@ -147,7 +147,7 @@ fn reserve(tx: &Transaction<'_>, scope: &str, at: u64, due: impl Into<Due>) -> R
 
 /// A reset takes the place of the next question of its account, but it waits
 /// for no interval and says nothing about the figures.
-pub(crate) fn charge(tx: &Transaction<'_>, scope: &str, at: u64) -> Result<()> {
+pub fn charge(tx: &Transaction<'_>, scope: &str, at: u64) -> Result<()> {
     tx.execute(
         "INSERT INTO settings_quota(scope,attempted,reply) VALUES(?,?,1)
         ON CONFLICT(scope) DO UPDATE SET attempted=excluded.attempted",
@@ -158,7 +158,7 @@ pub(crate) fn charge(tx: &Transaction<'_>, scope: &str, at: u64) -> Result<()> {
 
 /// The end of the only open question of this account. Returns the failures
 /// in a row.
-pub(crate) fn settle(db: &ledger::Journal, scope: &str, outcome: Outcome) -> Result<i64> {
+pub fn settle(db: &ledger::Journal, scope: &str, outcome: Outcome) -> Result<i64> {
     db.write_with(|tx| {
         let before = pace(tx, scope, false)?.map_or(0, |p| p.failures);
         let failures = match outcome {
@@ -177,7 +177,7 @@ pub(crate) fn settle(db: &ledger::Journal, scope: &str, outcome: Outcome) -> Res
 }
 
 /// Whether the worker answered the question of `at`, and with figures.
-pub(crate) fn answered(db: &ledger::Journal, scope: &str, at: u64) -> Result<Option<bool>> {
+pub fn answered(db: &ledger::Journal, scope: &str, at: u64) -> Result<Option<bool>> {
     db.read_with(|tx| {
         let reply: Option<i64> = tx.query_row(
             "SELECT reply FROM settings_quota WHERE scope=? AND attempted=?",
@@ -190,11 +190,11 @@ pub(crate) fn answered(db: &ledger::Journal, scope: &str, at: u64) -> Result<Opt
 
 impl Joined {
     /// A session that is not in the trash. One that cannot be read is not kept.
-    pub(crate) fn kept(&self, session: &str) -> bool {
+    pub fn kept(&self, session: &str) -> bool {
         let trashed = self.db.read_with(|tx| super::manage::trashed(tx, session));
         matches!(trashed, Ok(None))
     }
-    pub(crate) fn record_windows(
+    pub fn record_windows(
         &self,
         b: &Session,
         (scope, login, legacy): (&str, u64, Option<u64>),
@@ -225,12 +225,7 @@ impl Joined {
         })
     }
 
-    pub(crate) fn claim_windows(
-        &self,
-        b: &Session,
-        at: u64,
-        renewed: bool,
-    ) -> Result<Option<bool>> {
+    pub fn claim_windows(&self, b: &Session, at: u64, renewed: bool) -> Result<Option<bool>> {
         let s = &b.launch.session_id;
         if !self.offers.quota
             || b.launch.provider != "codex"
@@ -257,7 +252,7 @@ impl Joined {
 
 /// The reader of an account runs on the Machine and needs no worker.
 /// Both providers share the interval per account and the stored reading.
-pub(crate) fn reserve_limits(
+pub fn reserve_limits(
     db: &ledger::Journal,
     scope: &str,
     at: u64,
@@ -268,12 +263,7 @@ pub(crate) fn reserve_limits(
 
 /// The interval counts from the question to Google, which leaves after the one
 /// for the profile. Without the reservation of this question nothing leaves.
-pub(crate) fn dispatch_limits(
-    db: &ledger::Journal,
-    scope: &str,
-    reserved: u64,
-    at: u64,
-) -> Result<bool> {
+pub fn dispatch_limits(db: &ledger::Journal, scope: &str, reserved: u64, at: u64) -> Result<bool> {
     db.write_with(|tx| {
         Ok(tx.execute(
             "UPDATE settings_quota SET attempted=max(attempted,?) WHERE scope=? AND attempted=?",
@@ -285,7 +275,7 @@ pub(crate) fn dispatch_limits(
 // Read before checking the current shared sign-in. Only this exact
 // pre-existing generation may be a place number written by service 37.
 // A different generation that races the check must not be overwritten.
-pub(crate) fn previous_generation(db: &ledger::Journal, scope: &str) -> Result<Option<u64>> {
+pub fn previous_generation(db: &ledger::Journal, scope: &str) -> Result<Option<u64>> {
     db.read_with(|tx| {
         Ok(tx
             .query_row(
@@ -298,7 +288,7 @@ pub(crate) fn previous_generation(db: &ledger::Journal, scope: &str) -> Result<O
     })
 }
 
-pub(crate) fn record_limits(
+pub fn record_limits(
     db: &ledger::Journal,
     scope: &str,
     generation: u64,

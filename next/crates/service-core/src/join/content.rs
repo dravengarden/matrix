@@ -124,7 +124,7 @@ pub(super) fn version(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::purge::tests::Shelf;
+    use super::super::purge::shelf::Shelf;
     use super::*;
     use rusqlite::Connection;
 

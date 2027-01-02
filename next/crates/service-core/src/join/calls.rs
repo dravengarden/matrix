@@ -627,7 +627,7 @@ async fn invoke_with(
 
 /// The person's right to stop this call survives sleep or exit of its parent.
 /// Keep the same receipt and exact child prompt as an agent cancellation.
-pub(crate) async fn person_stop(
+pub async fn person_stop(
     root: &Joined,
     who: Caller,
     q: PersonStop,
@@ -1332,7 +1332,7 @@ async fn invoke_once(
     bail!("call receipt unavailable")
 }
 
-pub(crate) fn full_range(base: &str, commit: &str) -> bool {
+pub fn full_range(base: &str, commit: &str) -> bool {
     matches!(base.len(), 40 | 64)
         && base.len() == commit.len()
         && !base.eq_ignore_ascii_case(commit)
@@ -1383,7 +1383,7 @@ fn same_repository(tx: &Transaction<'_>, parent: &str, child: &str) -> Result<()
 
 /// The largest `chars` a reader may ask for. One page can hold less, then
 /// `next` says where to go on.
-pub(crate) const MOST_CHARS: u64 = 12000;
+pub const MOST_CHARS: u64 = 12000;
 
 fn result(s: &Joined, row: &Row, attempt: &str, query: &CallResult) -> Result<Option<CallText>> {
     let chars = query.chars.unwrap_or(reply::PAGE);
@@ -1410,7 +1410,7 @@ fn result(s: &Joined, row: &Row, attempt: &str, query: &CallResult) -> Result<Op
 // Scope by parent and by the exact attempt, even after a continuation.
 /// The reviews of a session. With `rounds` every call it made, each with its
 /// times: a continued call is a round of its own, and a summary names only the last.
-pub(crate) fn reviews(root: &Joined, query: ReviewRead, rounds: bool) -> Result<Value> {
+pub fn reviews(root: &Joined, query: ReviewRead, rounds: bool) -> Result<Value> {
     let parent = &query.session;
     if let Some(result) = query.result {
         let row = lookup(root, parent, &result.call)?.context("missing review")?;

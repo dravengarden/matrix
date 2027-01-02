@@ -137,7 +137,7 @@ fn initialize_account(
             "chatgpt-subscription"
         };
         db.write_with(|tx|{
-            tx.execute_batch(include_str!("../../../service-core/src/host/login/schema.sql"))?;
+            tx.execute_batch(include_str!("../../../service-core/src/tables/login.sql"))?;
             let binding=json!({"machine":"fixture","provider":provider,"account_id":UUID,"method":method,
                 "provider_version":version,"generation_digest":digest,"fingerprint":"native"});
             tx.execute("INSERT INTO native_logins VALUES('fixture','login',1,?,'person:person',0,'completed',?)",

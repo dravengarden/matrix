@@ -347,7 +347,7 @@ pub(super) fn loose(tx: &Transaction<'_>, due: &Held) -> Result<Vec<Swept>> {
 // Only the legacy presentation needs a wall-clock time. Return elapsed
 // durations, bound to the actual move, never another person's draft.
 impl Joined {
-    pub(crate) fn trash_clocks(&self, subject: &str) -> Result<Vec<Value>> {
+    pub fn trash_clocks(&self, subject: &str) -> Result<Vec<Value>> {
         self.db.read_with(|tx| {
             let mut clocks = Vec::new();
             let mut times = BTreeMap::new();

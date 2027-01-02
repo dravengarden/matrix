@@ -35,9 +35,9 @@ for (const dir of dirs.stdout.toString().trim().split("\n")) {
     for (const [, tag] of source.matchAll(/"tag"\s*:\s*"([^"]+)"/g)) {
       // Other protocols have their own readers.
       if (path === "crates/service-wire/src/account_client.rs" ||
-          (path === "crates/service-core/src/host/account.rs" &&
+          (path === "crates/service-host/src/host/account.rs" &&
             ["release", "adopt", "begin_login", "login_status", "cancel_login", "submit_login_code", "login"].includes(tag)) ||
-          (path === "crates/service-core/src/host/storage.rs" && tag === "release") ||
+          (path === "crates/service-host/src/host/storage.rs" && tag === "release") ||
           (path === "crates/service-core/src/http.rs" && ["listing", "ready"].includes(tag)) ||
           (path === "crates/cli/src/lib.rs" && tag === "timeout") ||
           (["crates/cli/src/main.rs", "crates/signin/src/lib.rs"].includes(path) && tag === "error")) continue;

@@ -74,7 +74,7 @@ const READY: &str = "(c.retired=1 OR NOT EXISTS(
     AND NOT EXISTS(SELECT 1 FROM service_deletions WHERE session=c.child AND cleaned=0)";
 
 impl Joined {
-    pub(crate) fn image_debts(&self) -> Result<Vec<(String, String)>> {
+    pub fn image_debts(&self) -> Result<Vec<(String, String)>> {
         self.db.read_with(|tx| {
             if !tx.table_exists(None, "service_image_cleanup")? {
                 return Ok(vec![]);
@@ -87,7 +87,7 @@ impl Joined {
                 .collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
-    pub(crate) fn image_closed(&self, child: &str, machine: &str) -> Result<()> {
+    pub fn image_closed(&self, child: &str, machine: &str) -> Result<()> {
         self.db.write_with(|tx| {
             tx.execute(
                 &format!(

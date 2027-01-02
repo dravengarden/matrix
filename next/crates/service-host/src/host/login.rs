@@ -19,7 +19,7 @@ use machine_wire::{
     AuthState, MachineCommand as Out, MachineEvent as Event, MachineFrame, PluginInventory,
 };
 use provider_plugins::{Package, Policy, ProfileCheck};
-pub(crate) use records::Binding;
+use records::Binding;
 use records::{Records, Row};
 pub(in crate::host) use resets::{Order as ResetOrder, Spent, credit as reset_credit};
 use sha2::{Digest, Sha256};
@@ -79,7 +79,7 @@ impl Login {
         let package = Policy::load(&a.provider_policy)
             .and_then(|p| p.check(&a.provider_directory))
             .map_err(anyhow::Error::msg)?;
-        let b = Binding::new(a);
+        let b = records::binding(a);
         let r = &package.desired().release;
         if b.provider == "claude-deepseek" {
             ensure!(

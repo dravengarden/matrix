@@ -36,7 +36,7 @@ impl<T> Recent<T> {
 }
 
 #[derive(Clone)]
-pub(crate) struct Traces {
+pub struct Traces {
     out: Timings,
     inner: Arc<Mutex<State>>,
 }
@@ -45,7 +45,7 @@ struct State {
     attempts: Recent<Journey>,
 }
 #[derive(Clone, Default)]
-pub(crate) struct Journey {
+pub struct Journey {
     session: String,
     operation: String,
     trace: String,
@@ -159,12 +159,12 @@ impl Journey {
 
 /// The line of one Machine, from its proof to its end. It reports when dropped,
 /// so also when a stop or an error ends it.
-pub(crate) struct MachineLine {
+pub struct MachineLine {
     out: Timings,
     /// Its place in the sorted list of the configuration. Never its name.
     number: u64,
     since: Instant,
-    pub(crate) end: &'static str,
+    pub end: &'static str,
 }
 impl Drop for MachineLine {
     fn drop(&mut self) {
@@ -180,7 +180,7 @@ impl Drop for MachineLine {
 
 impl Traces {
     /// A Machine is connected again, after `away_ms`.
-    pub(crate) fn machine(&self, number: u64, away_ms: u64) -> MachineLine {
+    pub fn machine(&self, number: u64, away_ms: u64) -> MachineLine {
         self.out.note(
             "machine.line",
             false,
@@ -194,10 +194,10 @@ impl Traces {
             end: "ended",
         }
     }
-    pub(crate) fn timings(&self) -> &Timings {
+    pub fn timings(&self) -> &Timings {
         &self.out
     }
-    pub(crate) fn new(out: Timings) -> Self {
+    pub fn new(out: Timings) -> Self {
         Self {
             out,
             inner: Arc::new(Mutex::new(State {
@@ -230,7 +230,7 @@ impl Traces {
         state.attempts.put(key, j.clone());
         Some(j)
     }
-    pub(crate) fn carrier(&self, session: &str, id: &str) -> Option<TraceCarrier> {
+    pub fn carrier(&self, session: &str, id: &str) -> Option<TraceCarrier> {
         self.inner
             .try_lock()
             .ok()?
@@ -239,7 +239,7 @@ impl Traces {
             .get(&(session.into(), id.into()))
             .map(Journey::carrier)
     }
-    pub(crate) fn diagnostics(&self, session: &str, records: &[SpanRecord]) {
+    pub fn diagnostics(&self, session: &str, records: &[SpanRecord]) {
         if records.is_empty() || records.len() > 4 {
             return;
         }
@@ -257,7 +257,7 @@ impl Traces {
             }
         }
     }
-    pub(crate) fn emit(&self, j: Option<&Journey>, stage: Stage, code: ResultCode, since: Instant) {
+    pub fn emit(&self, j: Option<&Journey>, stage: Stage, code: ResultCode, since: Instant) {
         self.interval(j, stage, code, since, Instant::now());
     }
     pub(super) fn interval(

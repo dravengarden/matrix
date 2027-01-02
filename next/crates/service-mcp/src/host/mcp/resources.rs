@@ -2,7 +2,7 @@
 use super::{Ask, reads};
 #[cfg(test)]
 use serde_json::{Value, json};
-pub(super) use service_core::host::mcp::resources::*;
+pub(super) use service_host::host::mcp::resources::*;
 #[tokio::test]
 async fn automation_mutations_enforce_placement_replay_and_no_approval() -> anyhow::Result<()> {
     use super::{dispatch, sessions::tests::fixture_of};
@@ -10,7 +10,7 @@ async fn automation_mutations_enforce_placement_replay_and_no_approval() -> anyh
     let s = std::sync::Arc::get_mut(&mut d.sources).unwrap();
     s.owner = "me".into();
     s.resources = true;
-    d.root = service_core::host::mcp::sessions::tests::with_automations(d.root);
+    d.root = service_host::host::mcp::sessions::tests::with_automations(d.root);
     _dir.1.write_with(|tx|{
         for (id,owner,machine) in [("a","me","fixture"),("b","other","fixture"),("c","me","remote")]{
             let plan=json!({"title":"test","machine":machine,"account":"one","text":"private","project":"demo","every_ms":0,"window_ms":0});
@@ -73,7 +73,7 @@ async fn automation_mutations_enforce_placement_replay_and_no_approval() -> anyh
 pub(super) mod layout {
     #[cfg(test)]
     use super::*;
-    pub(in crate::host::mcp) use service_core::host::mcp::resources::layout::{FAMILY, TOPIC};
+    pub(in crate::host::mcp) use service_host::host::mcp::resources::layout::{FAMILY, TOPIC};
     #[cfg(test)]
     mod tests {
         use super::super::super::dispatch;

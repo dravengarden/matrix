@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 service-core = { path = "../service-core", default-features = false }
+service-host = { path = "../service-host", optional = true }
 service-mcp = { path = "../service-mcp", optional = true }
 png = {version="0.18", optional=true}
 session-push = { path = "../push", optional = true }
@@ -38,13 +39,13 @@ clap = { version = "4", features = ["derive"], optional = true }
 matrix-config = { path = "../../../components/config", default-features = false, optional = true }
 
 [features]
-test-fixture = ["server", "service-core/test-fixture"]
+test-fixture = ["server", "service-host/test-fixture"]
 default = ["server"]
 # Only a reviewed release for the end of the handover, and its tests. Even
 # then the account needs a recorded handover before anything can start.
-claude-open = ["server", "service-core/claude-open", "service-mcp/claude-open"]
+claude-open = ["server", "service-host/claude-open", "service-mcp/claude-open"]
 server = [
-    "service-core/server", "dep:service-mcp", "dep:png", "dep:clap",
+    "service-core/server", "dep:service-host", "dep:service-mcp", "dep:png", "dep:clap",
     "dep:matrix-config", "dep:session-push", "dep:tokio-tungstenite", "dep:signin",
     "dep:futures-util", "dep:machine-wire", "dep:base64", "dep:sha2",
     "dep:tempfile", "dep:axum", "dep:tokio", "dep:actor-contract",

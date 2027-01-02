@@ -23,13 +23,14 @@ struct Shared {
 
 /// The notices of all accounts of a service, and their count.
 #[derive(Clone)]
-pub(crate) struct Notices {
+pub struct Notices {
     tell: broadcast::Sender<(String, u64)>,
     shared: Arc<Shared>,
 }
 
 impl Notices {
-    pub(crate) fn new() -> Self {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);

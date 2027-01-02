@@ -1,4 +1,4 @@
-use crate::http::Caller;
+use crate::{http::Caller, join::Joined};
 use anyhow::{Result, ensure};
 use axum::{
     Router,
@@ -8,6 +8,7 @@ use axum::{
     middleware::{self, Next},
 };
 use futures_util::StreamExt;
+use ledger::Journal;
 use signin::{SignIn, Who};
 use std::{sync::Arc, time::Duration};
 
@@ -21,9 +22,9 @@ fn caller(who: Who) -> Caller {
 // An upgraded socket outlives the HTTP response. Its handler must keep
 // this extension and race the socket against revoked(), just like a body.
 #[derive(Clone)]
-pub(super) struct Access(pub(super) Arc<dyn Fn() -> bool + Send + Sync>);
+pub struct Access(pub Arc<dyn Fn() -> bool + Send + Sync>);
 impl Access {
-    pub(super) async fn revoked(self) {
+    pub async fn revoked(self) {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let check = self.0.clone();
@@ -126,6 +127,26 @@ pub async fn credential(config: signin::Config, issue: bool, kind: &str, name: &
     .await?
 }
 
+// Called under the sign-out lock, even on a partial revocation. Never
+// leave a send open just because notification cleanup later fails.
+pub fn end_browsers(service: &Joined, journal: &Journal) -> bool {
+    service.person_left();
+    clear_push(journal)
+}
+
+pub fn clear_push(journal: &Journal) -> bool {
+    journal
+        .write_with(|tx| {
+            if tx.table_exists(None, "push_devices")? {
+                tx.execute_batch(
+                    "DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;",
+                )?;
+            }
+            Ok(())
+        })
+        .is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,10 +175,7 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path();
         let file = root.join("client");
-        fs::write(
-            &file,
-            include_bytes!("../../../signin/testdata/client.json"),
-        )?;
+        fs::write(&file, include_bytes!("../../signin/testdata/client.json"))?;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
         let origin = "https://service.invalid";
         let issuer = "https://issuer.test/oauth2/v4";

@@ -7,13 +7,13 @@ use actor_contract as a;
 use anyhow::{Context, Result, bail, ensure};
 use ledger::Journal;
 use rusqlite::{Connection, Row};
-use std::{fs, path::Path};
+#[cfg(test)]
+use std::fs;
+use std::path::Path;
 
 /// The gate supplies a stopped copy and the corresponding witness pair.
 /// Journal::open can reconcile the copy and recover reserved attempts.
 pub fn check(root: &Path) -> Result<()> {
-    let _: crate::host::Config = serde_json::from_slice(&fs::read(root.join("config"))?)
-        .context("predecessor cannot decode settings")?;
     let ledger = root.join("ledger");
     let path = ledger.join("ledger.sqlite");
     ensure!(
@@ -52,20 +52,20 @@ pub(super) fn reference() -> Result<(tempfile::TempDir, Connection)> {
     fresh.write_with(super::transfer::install)?;
     fresh.write_with(super::renewal::install)?;
     fresh.write_with(super::project::install_cleanup)?;
-    fresh.write_with(crate::host::install_reader_schema)?;
+    fresh.write_with(crate::tables::install_reader)?;
     fresh.backup(tmp.path())?;
     drop(fresh);
     let expected = Connection::open(dir.join("ledger.sqlite"))?;
-    expected.execute_batch(include_str!("../../host/login/schema.sql"))?;
+    expected.execute_batch(crate::tables::LOGIN)?;
     for installer in [
-        include_str!("../../host/login/resets.sql"),
+        crate::tables::RESETS,
         include_str!("../automations/proposals.sql"),
         include_str!("../image_cleanup.sql"),
         session_push::SCHEMA,
         crate::execution::SCHEMA,
-        crate::host::ROUTES_SCHEMA,
-        crate::host::extension::SCHEMA,
-        crate::host::UPGRADE_SCHEMA,
+        crate::tables::ROUTES,
+        crate::tables::EXTENSIONS,
+        crate::tables::UPGRADES,
     ] {
         expected.execute_batch(installer)?;
     }
@@ -114,7 +114,7 @@ pub(super) fn written() -> Result<std::collections::BTreeSet<String>> {
                 // Cache::open creates this table on ui-history.sqlite only.
                 // Keep checking every other declaration, including any table
                 // called ui that appears in the reference ledger itself.
-                if table == "ui" && path.ends_with("service-core/src/host/storage/ui_history.rs") {
+                if table == "ui" && path.ends_with("service-host/src/host/storage/ui_history.rs") {
                     continue;
                 }
                 written.insert(table.to_owned());
@@ -488,7 +488,7 @@ pub(super) fn contents(db: &Connection) -> Result<()> {
     );
     decode!(
         "SELECT scope,binding FROM native_logins",
-        crate::host::Binding
+        crate::tables::Binding
     );
     if has(db, "push_devices")? {
         decode!(
@@ -689,7 +689,7 @@ mod tests {
         let journal = Journal::create(&dir, &tmp.path().join("witness"))?;
         Joined::install_events(&journal)?;
         journal.write_with(|tx|{
-            tx.execute_batch(include_str!("../../host/login/schema.sql"))?;
+            tx.execute_batch(crate::tables::LOGIN)?;
             tx.execute_batch(session_push::SCHEMA)?;
             tx.execute_batch(crate::execution::SCHEMA)?;
             tx.execute("INSERT INTO push_scope VALUES(1, x'00')",[])?;

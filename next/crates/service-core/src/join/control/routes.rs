@@ -3,7 +3,7 @@
 use super::*;
 use create::{Choice, No, Wanted};
 
-pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
+pub fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS service_agent_routes(
         owner TEXT NOT NULL,id TEXT NOT NULL,role TEXT NOT NULL,class TEXT NOT NULL,

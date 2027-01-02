@@ -107,7 +107,7 @@ impl Joined {
         }
         Ok(())
     }
-    pub(crate) fn lease_routes(&self, enabled: bool) -> Router {
+    pub fn lease_routes(&self, enabled: bool) -> Router {
         if !enabled {
             return Router::new();
         }

@@ -14,7 +14,7 @@ if [ "${1-}" = --breaks ]; then
 fi
 run() {
   local packages=(-p service)
-  if [[ $1 == --lib ]]; then packages+=(-p service-core -p service-mcp); fi
+  if [[ $1 == --lib ]]; then packages+=(-p service-core -p service-host -p service-mcp); fi
   cargo test --locked "${packages[@]}" --features service/claude-open "$@"
 }
 guards() {

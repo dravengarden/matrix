@@ -299,11 +299,10 @@ def can_return(label, config, values):
 
 
 def host_source(rev, name):
-    # Rollback can cross the move of the host into service-core.
-    new = "next/crates/service-core/src/host/" + name
-    old = "next/crates/service/src/host/" + name
-    path = run("git", "ls-tree", "--full-tree", "--name-only", rev, "--", new, old)
-    if path not in (new, old):
+    # Rollback can cross a move of the host between crates.
+    places = [f"next/crates/{crate}/src/host/{name}" for crate in ("service-host", "service-core", "service")]
+    path = run("git", "ls-tree", "--full-tree", "--name-only", rev, "--", *places)
+    if path not in places:
         no(f"cannot locate {name} of the previous service")
     return run("git", "show", f"{rev}:{path}")
 

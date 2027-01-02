@@ -1,10 +1,10 @@
 use super::*;
 impl Joined {
-    pub(crate) fn automations_enabled(&self) -> bool {
+    pub fn automations_enabled(&self) -> bool {
         self.offers.automations && !self.db.needs_review()
     }
 
-    pub(crate) fn agent_automation(
+    pub fn agent_automation(
         &self,
         owner: &str,
         machine: &str,

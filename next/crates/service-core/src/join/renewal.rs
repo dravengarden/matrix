@@ -26,7 +26,7 @@ const LOOK: std::time::Duration = std::time::Duration::from_secs(5);
 /// Only a service with the switch has these tables: the release before refuses
 /// every deletion while there is a table that it does not know. Whatever reads
 /// them without the switch asks `installed` first.
-pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
+pub fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS service_cache_boundaries(
            session TEXT NOT NULL,position INTEGER NOT NULL,at_ms INTEGER NOT NULL,
@@ -49,7 +49,7 @@ pub(crate) fn installed(tx: &Connection) -> Result<bool> {
 }
 
 /// The newest fresh conversation begins after this position.
-pub(crate) fn boundary(tx: &Connection, session: &str) -> Result<u64> {
+pub fn boundary(tx: &Connection, session: &str) -> Result<u64> {
     if !installed(tx)? {
         return Ok(0);
     }

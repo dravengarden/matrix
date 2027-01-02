@@ -3,7 +3,7 @@
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 use std::collections::BTreeSet;
-pub(crate) type Accounts = BTreeSet<(String, String)>;
+pub type Accounts = BTreeSet<(String, String)>;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -53,7 +53,7 @@ pub(crate) enum Change {
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Mutation {
+pub struct Mutation {
     operation: String,
     edit: Change,
 }
@@ -130,7 +130,7 @@ fn save(tx: &Transaction<'_>, owner: &str, p: &Profile) -> Result<()> {
     }
     Ok(())
 }
-pub(crate) fn seed(tx: &Transaction<'_>, owner: &str, accounts: &Accounts) -> Result<()> {
+pub fn seed(tx: &Transaction<'_>, owner: &str, accounts: &Accounts) -> Result<()> {
     for (provider, scope) in accounts {
         if tx.execute(
             "INSERT OR IGNORE INTO service_agent_seeds VALUES(?,?,?)",
@@ -175,7 +175,7 @@ fn read(tx: &Transaction<'_>, owner: &str, id: &str, revision: u64) -> Result<Pr
     );
     Ok(p)
 }
-pub(crate) fn list(tx: &Transaction<'_>, owner: &str) -> Result<Vec<Profile>> {
+pub fn list(tx: &Transaction<'_>, owner: &str) -> Result<Vec<Profile>> {
     let mut stmt = tx.prepare("SELECT body FROM service_agents WHERE owner=? ORDER BY rowid")?;
     stmt.query_map([owner], |r| r.get::<_, Vec<u8>>(0))?
         .map(|row| Ok(serde_json::from_slice(&row?)?))
@@ -218,7 +218,7 @@ fn valid(d: &Draft, accounts: &Accounts, options: bool) -> bool {
             .as_deref()
             .is_none_or(|e| options && d.model.is_some() && text(e))
 }
-pub(crate) fn edit(
+pub fn edit(
     tx: &Transaction<'_>,
     owner: &str,
     q: Mutation,

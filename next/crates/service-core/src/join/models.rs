@@ -71,7 +71,7 @@ fn reported(tx: &Transaction<'_>, session: &str) -> Result<Option<Value>> {
 }
 
 /// For the creation form. The newest report counts.
-pub(crate) fn offer(db: &Journal) -> Result<Value> {
+pub fn offer(db: &Journal) -> Result<Value> {
     let list = db.read_with(|tx| {
         let mut recent = tx.prepare(
             "SELECT s.session,s.registration FROM service_sessions s JOIN service_activity a USING(session)
@@ -128,7 +128,7 @@ pub(super) fn complete(
 
 /// The group that the next start or turn draws on. A turn leaves only after
 /// the worker has confirmed the chosen model.
-pub(crate) fn session_group(db: &Journal, session: &str) -> Option<&'static str> {
+pub fn session_group(db: &Journal, session: &str) -> Option<&'static str> {
     let model = db
         .read_with(|tx| {
             let chosen: Option<String> = tx
@@ -148,14 +148,14 @@ pub(crate) fn session_group(db: &Journal, session: &str) -> Option<&'static str>
 }
 
 impl Joined {
-    pub(crate) fn journal(&self) -> &Journal {
+    pub fn journal(&self) -> &Journal {
         &self.db
     }
 }
 
 /// Reuse only a worker's report for this exact account and login. A cold
 /// account has no catalog, so the first launch keeps the package defaults.
-pub(crate) fn account_offer(
+pub fn account_offer(
     db: &Journal,
     scope: &str,
     provider: &str,

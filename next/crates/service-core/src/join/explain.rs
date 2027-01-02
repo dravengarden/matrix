@@ -6,7 +6,7 @@ use axum::{Extension, Json, Router, http::StatusCode, routing::post};
 use rusqlite::OptionalExtension;
 
 impl Joined {
-    pub(crate) fn explain_routes(&self, enabled: bool) -> Router {
+    pub fn explain_routes(&self, enabled: bool) -> Router {
         if !enabled {
             return Router::new();
         }

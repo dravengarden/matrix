@@ -317,7 +317,7 @@ fn owner_catalog_requires_offer_and_excludes_private_configuration() -> anyhow::
     Arc::get_mut(&mut door.sources).unwrap().owner = "me".into();
     _dir.1.write_with(|tx| {
         for owner in ["me", "other"] {
-            service_core::host::mcp::sessions::tests::seed(
+            service_host::host::mcp::sessions::tests::seed(
                 tx,
                 owner,
                 &[("codex".into(), "private".into())].into(),

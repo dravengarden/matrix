@@ -25,7 +25,7 @@ def totals(lines):
             ms = round(float(duration) * 1000)
             seconds[name] += ms
             # Match to nextest list offline without writing test names or output.
-            if name in ("service", "service-core", "service-mcp"):
+            if name in ("service", "service-core", "service-host", "service-mcp"):
                 identity = line[match.start(2):].strip()
                 case_ms[hashlib.sha256(identity.encode()).hexdigest()[:24]] += ms
             counts[name] += 1

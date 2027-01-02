@@ -151,7 +151,7 @@ impl Joined {
         Ok(receipt())
     }
 
-    pub(crate) fn timer_routes(&self, enabled: bool) -> Router {
+    pub fn timer_routes(&self, enabled: bool) -> Router {
         if !enabled {
             return Router::new();
         }

@@ -1,18 +1,18 @@
 //! A session owns its Machine checkout for its entire lifetime. The
 //! registration and source pin are committed together, before preparation.
 use super::*;
-pub(crate) mod colocated;
+pub mod colocated;
 use rusqlite::{OptionalExtension, Transaction};
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Project {
+pub struct Project {
     pub name: String,
     pub machine: String,
     pub source_path: String,
 }
 
-pub(crate) enum Checkout {
+pub enum Checkout {
     Legacy,
     Prepare(String, String, String),
     Ready(String),
@@ -38,7 +38,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn install_cleanup(tx: &Transaction<'_>) -> Result<()> {
+pub fn install_cleanup(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS service_checkout_cleanup(
         session TEXT PRIMARY KEY, machine TEXT, project TEXT, checkout TEXT, proof TEXT, owner TEXT
@@ -69,7 +69,7 @@ impl Joined {
         self.projects.as_ref().is_some_and(|p| p.contains_key(name))
     }
 
-    pub(crate) fn with_projects(mut self, projects: &[Project], machine: &str) -> Self {
+    pub fn with_projects(mut self, projects: &[Project], machine: &str) -> Self {
         if !projects.is_empty() {
             self.projects = Some(Arc::new(
                 projects
@@ -146,7 +146,7 @@ impl Joined {
         }
         Ok(())
     }
-    pub(crate) fn checkout(&self, s: &str) -> Result<Checkout> {
+    pub fn checkout(&self, s: &str) -> Result<Checkout> {
         self.db.read_with(|tx| Self::checkout_in(tx, s))
     }
     pub(super) fn checkout_in(tx: &Transaction<'_>, s: &str) -> Result<Checkout> {
@@ -193,7 +193,7 @@ impl Joined {
     }
 }
 
-pub(crate) fn finish(
+pub fn finish(
     db: &Journal,
     s: &str,
     machine: &str,
@@ -261,7 +261,7 @@ fn outside(path: &str) -> String {
 }
 
 impl Joined {
-    pub(crate) fn advertise(&self, cwd: &str, roots: &[machine_wire::MachineWorkspace]) {
+    pub fn advertise(&self, cwd: &str, roots: &[machine_wire::MachineWorkspace]) {
         if self.execution.is_some() {
             return;
         }
@@ -296,7 +296,7 @@ impl Joined {
         self.wake_dispatch();
     }
 
-    pub(crate) fn workspace_hold(&self) -> Option<String> {
+    pub fn workspace_hold(&self) -> Option<String> {
         self.roots.read().unwrap().as_ref()?.account.clone()
     }
 
@@ -325,7 +325,7 @@ impl Joined {
             .map(|_| outside(&root)))
     }
 }
-pub(crate) fn project_path(path: &str) -> bool {
+pub fn project_path(path: &str) -> bool {
     path.len() <= 4096
         && !path.contains(char::is_control)
         && path

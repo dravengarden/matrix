@@ -109,7 +109,7 @@ impl Joined {
         })
     }
 
-    pub(crate) fn child_routes(&self, enabled: bool) -> Router {
+    pub fn child_routes(&self, enabled: bool) -> Router {
         if !enabled {
             return Router::new();
         }

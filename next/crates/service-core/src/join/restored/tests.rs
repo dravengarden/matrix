@@ -17,16 +17,16 @@ impl Lost {
         Joined::install_events(&db)?;
         db.write_with(super::super::transfer::install)?;
         db.write_with(super::super::renewal::install)?;
-        db.write_with(crate::host::install_reader_schema)?;
+        db.write_with(crate::tables::install_reader)?;
         db.write_with(|tx| {
             for schema in [
-                include_str!("../../host/login/schema.sql"),
-                include_str!("../../host/login/resets.sql"),
+                crate::tables::LOGIN,
+                crate::tables::RESETS,
                 session_push::SCHEMA,
                 crate::execution::SCHEMA,
-                crate::host::ROUTES_SCHEMA,
-                crate::host::extension::SCHEMA,
-                crate::host::UPGRADE_SCHEMA,
+                crate::tables::ROUTES,
+                crate::tables::EXTENSIONS,
+                crate::tables::UPGRADES,
             ] {
                 tx.execute_batch(schema)?;
             }
@@ -422,7 +422,7 @@ fn a_second_restore_uses_no_number_again() -> Result<()> {
 }
 
 /// What a new host has of this account after the loss and the release.
-pub(crate) fn returned(
+pub fn returned(
     provider: &str,
     state: &account_authority::State,
 ) -> Result<(tempfile::TempDir, Journal)> {

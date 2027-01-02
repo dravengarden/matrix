@@ -1,7 +1,7 @@
 //! Calls of other agents: the old names calls.* and the receipts of calls.
 //! The owner's limits for them are part of this family.
 mod api;
-pub(super) use service_core::host::mcp::calls::{
+pub(super) use service_host::host::mcp::calls::{
     HELP, LIST_HELP, Mode, ROUTING, check, input, problem, window,
 };
 mod images;

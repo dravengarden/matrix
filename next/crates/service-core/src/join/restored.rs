@@ -346,7 +346,7 @@ fn inventory(db: &Connection) -> Result<(Vec<String>, Option<String>)> {
     Ok((found, None))
 }
 
-pub(crate) fn backup_reader(db: &Connection) -> Result<ledger::BackupReader> {
+pub fn backup_reader(db: &Connection) -> Result<ledger::BackupReader> {
     Ok(match inventory(db)?.1 {
         Some(_) => ledger::BackupReader::NewerRelease,
         None => ledger::BackupReader::Current,
@@ -364,7 +364,7 @@ fn tables(db: &Connection) -> Result<Vec<String>> {
 }
 
 /// Before anything on the new host changes.
-pub(crate) fn check(db: &Connection) -> Result<()> {
+pub fn check(db: &Connection) -> Result<()> {
     match tables(db) {
         Err(error) if error.is::<rusqlite::Error>() => Err(error.context("the copy is damaged")),
         found => found.map(|_| ()),
@@ -385,12 +385,12 @@ fn close(tx: &Transaction<'_>, now: u64) -> Result<()> {
 
 /// The only way for a copy to work again. What it holds is closed in the same
 /// commit, or it stays blocked.
-pub(crate) fn release(db: &Journal, reviewer: &str, floor: u64, now: u64) -> Result<()> {
+pub fn release(db: &Journal, reviewer: &str, floor: u64, now: u64) -> Result<()> {
     db.release_with(reviewer, floor, |tx| close(tx, now))
 }
 
 /// The highest number of an attempt, a handover or a sign-in in this copy.
-pub(crate) fn highest(db: &Journal) -> Result<u64> {
+pub fn highest(db: &Journal) -> Result<u64> {
     let last = db.highest()?;
     db.read_with(|tx| {
         if !tables(tx)?.iter().any(|name| name == "native_logins") {
@@ -405,5 +405,6 @@ pub(crate) fn highest(db: &Journal) -> Result<u64> {
     })
 }
 
-#[cfg(test)]
-pub(crate) mod tests;
+#[cfg(any(test, feature = "test-fixture"))]
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+pub mod tests;

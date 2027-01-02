@@ -3,62 +3,37 @@ use super::*;
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::Mutex;
 
-#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq)]
-pub(crate) struct Binding {
-    pub machine: String,
-    pub provider: String,
-    pub account_id: machine_wire::ProviderAccountId,
-    #[serde(default)]
-    pub adopted: bool,
-    pub method: String,
-    pub provider_version: String,
-    pub generation_digest: String,
-    pub fingerprint: String,
-}
-impl Binding {
-    // Package versions can change while an existing login stays in use.
-    pub(super) fn same_shared_account(&self, b: &Self) -> bool {
-        self.machine == b.machine && self.same_provider_account(b)
-    }
+pub(super) use service_core::tables::Binding;
 
-    pub(super) fn same_provider_account(&self, b: &Self) -> bool {
-        self.provider == b.provider && self.account_id == b.account_id && self.method == b.method
-    }
-
-    pub(super) fn automation_subscription(&self) -> bool {
-        self.provider == "codex" && self.method == "chatgpt-subscription"
-    }
-
-    pub(super) fn new(a: &Account) -> Self {
-        Self {
-            machine: a.place.machine.clone(),
-            provider: a.provider.clone(),
-            account_id: a.provider_account_id.clone(),
-            adopted: false,
-            method: if a.provider == "claude-code" {
-                "claude-subscription"
-            } else if a.provider == "grok" {
-                "xai-account"
-            } else if matches!(
-                a.provider.as_str(),
-                "matrix-pi-anthropic"
-                    | "matrix-pi-openai"
-                    | "codex-deepseek"
-                    | "deepseek-harness"
-                    | "matrix-pi-deepseek"
-                    | "claude-deepseek"
-            ) {
-                "api-key"
-            } else if a.provider == "antigravity" {
-                "google-subscription"
-            } else {
-                "chatgpt-subscription"
-            }
-            .into(),
-            provider_version: a.provider_version.clone(),
-            generation_digest: a.provider_generation_digest.clone(),
-            fingerprint: a.auth_contract_fingerprint.clone(),
+pub(super) fn binding(a: &Account) -> Binding {
+    Binding {
+        machine: a.place.machine.clone(),
+        provider: a.provider.clone(),
+        account_id: a.provider_account_id.clone(),
+        adopted: false,
+        method: if a.provider == "claude-code" {
+            "claude-subscription"
+        } else if a.provider == "grok" {
+            "xai-account"
+        } else if matches!(
+            a.provider.as_str(),
+            "matrix-pi-anthropic"
+                | "matrix-pi-openai"
+                | "codex-deepseek"
+                | "deepseek-harness"
+                | "matrix-pi-deepseek"
+                | "claude-deepseek"
+        ) {
+            "api-key"
+        } else if a.provider == "antigravity" {
+            "google-subscription"
+        } else {
+            "chatgpt-subscription"
         }
+        .into(),
+        provider_version: a.provider_version.clone(),
+        generation_digest: a.provider_generation_digest.clone(),
+        fingerprint: a.auth_contract_fingerprint.clone(),
     }
 }
 pub(super) struct Row {
@@ -103,7 +78,7 @@ pub(super) struct Records {
 impl Records {
     pub fn install(db: Journal, scope: &str, machine: &str) -> Result<Self> {
         db.write_with(|tx| {
-            tx.execute_batch(include_str!("schema.sql"))?;
+            tx.execute_batch(crate::tables::LOGIN)?;
             Ok(())
         })?;
         Ok(Self {
@@ -277,7 +252,7 @@ impl Records {
             // Made by its first row: the release before deletes nothing for
             // good while this table is there.
             if pending {
-                tx.execute_batch(include_str!("resets.sql"))?;
+                tx.execute_batch(crate::tables::RESETS)?;
             } else if !tx.table_exists(None, "subscription_resets")? {
                 return Ok(());
             }

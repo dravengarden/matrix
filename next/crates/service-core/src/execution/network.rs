@@ -30,7 +30,7 @@ pub struct Target {
 }
 
 impl Target {
-    pub(crate) fn routes(&self, machine: &str, provider: &str) -> bool {
+    pub fn routes(&self, machine: &str, provider: &str) -> bool {
         machine == self.worker && matches!(provider, "codex" | "claude-code")
     }
     pub(crate) fn service_of(&self, machine: &str) -> Option<&str> {
@@ -38,7 +38,7 @@ impl Target {
             .as_deref()
             .filter(|_| machine == self.worker)
     }
-    pub(crate) fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         PreparationV1 {
             schema: 1,
             phase: "preparing".into(),
@@ -99,7 +99,7 @@ struct Table {
     dispatch: HashMap<String, std::sync::Arc<tokio::sync::Notify>>,
     sessions: HashMap<String, Entry>,
 }
-pub(crate) struct Network {
+pub struct Network {
     db: Journal,
     target: Target,
     table: Mutex<Table>,
@@ -145,7 +145,7 @@ impl Network {
         });
         (self.changes.load(Ordering::SeqCst), both)
     }
-    pub(crate) fn participates(&self, machine: &str) -> bool {
+    pub fn participates(&self, machine: &str) -> bool {
         machine == self.target.worker || machine == self.target.code
     }
 

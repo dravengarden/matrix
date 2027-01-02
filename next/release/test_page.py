@@ -19,7 +19,7 @@ class Test(unittest.TestCase):
         self.enterContext(patch.object(page, "worker_proof", return_value="fixture"))
 
     def test_page_reader_across_service_move(self):
-        for crate in ("service", "service-core"):
+        for crate in ("service", "service-core", "service-host"):
             path = f"next/crates/{crate}/src/host/page.rs"
             with patch.object(service, "run", side_effect=[path, "reader"]) as run:
                 self.assertEqual(service.page_reader("before"), "reader")
@@ -232,7 +232,7 @@ class Test(unittest.TestCase):
 
     def test_the_service_lane(self):
         self.assertEqual(service.outside(["next/crates/service-mcp/src/host/mcp/help.rs", "next/crates/service/tests/join/gateway.rs"]), [])
-        for path in ("next/gui/line.ts", "next/crates/machine-link/src/lib.rs", "next/crates/service-core/src/host/login.rs", "next/Cargo.lock"):
+        for path in ("next/gui/line.ts", "next/crates/machine-link/src/lib.rs", "next/crates/service-host/src/host/login.rs", "next/Cargo.lock"):
             self.assertEqual(service.outside([path]), [path])
         queue = "next/crates/service-mcp/src/host/mcp/control/queue.rs"
         self.assertEqual((service.outside([queue]), service.outside([queue], [queue])), ([queue], []))

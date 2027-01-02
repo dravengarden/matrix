@@ -18,7 +18,6 @@ use axum::{
     routing::{get, post},
 };
 pub(super) use catalog::Pin;
-pub(crate) use history::SCHEMA;
 use ledger::Journal;
 use machine_wire::{
     InstallLookup, InstallOutcome, InstallStep, InstallTarget, InstallTargetObservation,
@@ -125,7 +124,7 @@ pub(super) fn routes(
     }
     let releases = catalog.releases;
     db.write_with(|tx| {
-        tx.execute_batch(SCHEMA)?;
+        tx.execute_batch(crate::tables::EXTENSIONS)?;
         Ok(())
     })?;
     let state = Arc::new(Manager {

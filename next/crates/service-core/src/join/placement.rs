@@ -3,28 +3,24 @@
 use super::*;
 
 impl Joined {
-    pub(crate) fn directory(mut self, members: BTreeMap<String, (String, Self)>) -> Self {
+    pub fn directory(mut self, members: BTreeMap<String, (String, Self)>) -> Self {
         self.directory_root = true;
         self.members = Arc::new(members);
         self
     }
-    pub(crate) fn selected(&self, scope: &str) -> Self {
+    pub fn selected(&self, scope: &str) -> Self {
         Self {
             selected: Some(scope.into()),
             ..self.clone()
         }
     }
-    pub(crate) fn account_of(
-        db: &Journal,
-        session: &str,
-        original: &str,
-    ) -> Result<Option<String>> {
+    pub fn account_of(db: &Journal, session: &str, original: &str) -> Result<Option<String>> {
         db.read_with(|tx| {
             Ok(Self::registration_in(tx, session)?
                 .map(|r| r.account().unwrap_or(original).to_owned()))
         })
     }
-    pub(crate) fn owns(&self, session: &str) -> Result<bool> {
+    pub fn owns(&self, session: &str) -> Result<bool> {
         if self.recovered.is_none() {
             return Ok(true);
         }

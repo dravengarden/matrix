@@ -364,7 +364,7 @@ impl Joined {
         );
         Ok(answer)
     }
-    pub(crate) fn handoff_routes(&self, on: bool) -> Router {
+    pub fn handoff_routes(&self, on: bool) -> Router {
         if !on || !self.offers.session_replace {
             return Router::new();
         }

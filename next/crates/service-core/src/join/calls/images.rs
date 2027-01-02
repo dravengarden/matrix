@@ -71,7 +71,7 @@ fn previous(tx: &Transaction<'_>, parent: &str, child: &str) -> Result<Option<(R
 
 impl Joined {
     /// Whether this Codex account has the project of the session.
-    pub(crate) fn draws_for(&self, session: &str, account: &str) -> bool {
+    pub fn draws_for(&self, session: &str, account: &str) -> bool {
         let Ok(reg) = self.registration(session) else {
             return false;
         };

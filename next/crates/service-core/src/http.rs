@@ -14,7 +14,7 @@ use axum::{
 use std::sync::Arc;
 
 #[derive(Clone)]
-pub(crate) struct Browser(pub Arc<dyn Fn() -> bool + Send + Sync>);
+pub struct Browser(pub Arc<dyn Fn() -> bool + Send + Sync>);
 
 tokio::task_local! {
     pub(crate) static RECENT: Option<String>;
@@ -31,16 +31,16 @@ pub(crate) fn action(request: &Request) -> Option<Browser> {
         .flatten()
 }
 
-pub(crate) const COMMAND_LIMIT: usize = 2 * 1024 * 1024;
+pub const COMMAND_LIMIT: usize = 2 * 1024 * 1024;
 /// The newer fields of a session row which the caller can read. An earlier page
 /// that is still open refuses a row with a field it does not know.
 pub const READS: &str = "matrix-reads";
 /// Whether the page that asks can read this newer field.
-pub(crate) fn reads(headers: &HeaderMap, field: &str) -> bool {
+pub fn reads(headers: &HeaderMap, field: &str) -> bool {
     let named = headers.get(READS).and_then(|v| v.to_str().ok());
     named.is_some_and(|v| v.split(',').any(|name| name == field))
 }
-pub(crate) const LEDGER_HEADER: &str = "matrix-ledger";
+pub const LEDGER_HEADER: &str = "matrix-ledger";
 pub(crate) const IN_PROGRESS: &str = "still in progress";
 
 /// Installed per request by trusted sign-in middleware only. No wire decoder.
@@ -119,7 +119,7 @@ pub fn router<B: Backend>(backend: B) -> Router {
     }
 }
 
-pub(crate) fn commands<B: Backend>(backend: B) -> Router {
+pub fn commands<B: Backend>(backend: B) -> Router {
     Router::new()
         .route(PATH, post(command::<B>))
         // A predecessor must never mistake a conditional send for a plain one.
@@ -162,14 +162,14 @@ fn packable(request: &Request, outcome: &Result<Response, Problem>) -> bool {
 }
 
 #[derive(Clone)]
-pub(crate) enum Packing {
+pub enum Packing {
     Plain,
     Read(Browser, Option<Arc<tokio::sync::OwnedSemaphorePermit>>),
 }
 
 // Installed inside the sign-in boundary. A release runs offline, so the
 // mark cannot change for the lifetime of the router. Old clients omit it.
-pub(crate) fn marked(routes: Router, mark: String) -> Router {
+pub fn marked(routes: Router, mark: String) -> Router {
     use axum::{
         extract::Request as HttpRequest,
         middleware::{self, Next},
@@ -276,7 +276,7 @@ async fn command<B: Backend>(
             .into_response();
     }
     if request.key().is_none() {
-        crate::host::only_reads();
+        crate::request::only_reads();
     }
     // Once dispatched, the turn has its own lifetime. Losing the socket
     // cannot cancel it. A failed task gives no evidence of a refusal.
@@ -772,7 +772,7 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
 
 // A saturated write pool must still allow a bounded receipt read.
 #[derive(Clone)]
-pub(crate) struct ReceiptOnly;
+pub struct ReceiptOnly;
 
 // Keep the cause across the public Problem conversion, scoped to this
 // dispatch. Never log a request, identifier, dynamic error or panic payload.

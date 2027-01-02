@@ -199,7 +199,7 @@ pub(super) fn resolve(tx: &Transaction<'_>, s: &str, doc: &mut Value) -> Result<
     Ok(None)
 }
 impl Joined {
-    pub(crate) fn artifact_routes(&self, enabled: bool) -> Router {
+    pub fn artifact_routes(&self, enabled: bool) -> Router {
         if !enabled {
             return Router::new();
         }

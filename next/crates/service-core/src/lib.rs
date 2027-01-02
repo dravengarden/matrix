@@ -8,19 +8,23 @@ pub mod generated {
 }
 
 #[cfg(feature = "server")]
-use service_wire::{MAX_COUNT, account_client, id, preferences, text, valid_item};
+pub use service_wire::{MAX_COUNT, account_client, id, preferences, text, valid_item};
+#[cfg(feature = "server")]
+pub mod access;
 #[cfg(feature = "server")]
 pub mod execution;
 #[cfg(feature = "server")]
 pub mod fake;
-#[cfg(feature = "server")]
-pub mod host;
 #[cfg(feature = "server")]
 pub mod http;
 #[cfg(feature = "server")]
 pub mod join;
 #[cfg(feature = "server")]
 mod presentation;
+#[cfg(feature = "server")]
+pub mod request;
+#[cfg(feature = "server")]
+pub mod tables;
 
 #[cfg(all(test, feature = "server"))]
 mod client_form;

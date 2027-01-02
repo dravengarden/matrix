@@ -138,7 +138,7 @@ fn rv_end_everywhere() -> Result<()> {
                 exclusive.try_lock()?;
                 fs::remove_file(grant)?;
                 fs::remove_file(persons.join(format!("{:x}", Sha256::digest(b"another"))))?;
-                assert!(super::super::clear_push(&db));
+                assert!(service_core::access::clear_push(&db));
                 assert_eq!(devices()?, 0);
             }
             release.send(())?;

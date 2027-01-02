@@ -12,7 +12,7 @@ use std::sync::{
 /// only until the owner chooses in the page, and is never stored as a choice.
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Standing {
+pub struct Standing {
     tools: bool,
     recall: bool,
 }
@@ -20,13 +20,13 @@ pub(crate) struct Standing {
 /// The backend keeps the memory of this one person. Another person here gets
 /// none until the identity names the person.
 #[derive(Clone, Default)]
-pub(crate) struct Defaults {
+pub struct Defaults {
     pub owner: String,
     pub providers: std::collections::BTreeMap<String, Standing>,
 }
 
 impl Defaults {
-    pub(crate) fn read(
+    pub fn read(
         &self,
         tx: &Transaction<'_>,
         owner: &str,
@@ -51,7 +51,7 @@ impl Defaults {
 
     /// Which of the two count from the configuration, without a choice of the
     /// owner's own. Nothing for a provider or a person the key does not name.
-    pub(crate) fn origin(
+    pub fn origin(
         &self,
         tx: &Transaction<'_>,
         owner: &str,
@@ -94,7 +94,7 @@ impl Defaults {
 pub(super) type Switches = (Option<bool>, Option<bool>);
 
 #[derive(Default)]
-pub(crate) struct Memory {
+pub struct Memory {
     pub installed: AtomicBool,
     failures: Mutex<std::collections::BTreeSet<String>>,
 }
@@ -149,11 +149,7 @@ impl Joined {
         )
     }
 
-    pub(crate) fn launch_settings(
-        &self,
-        s: &str,
-        launch: &mut machine_wire::StartSession,
-    ) -> Result<()> {
+    pub fn launch_settings(&self, s: &str, launch: &mut machine_wire::StartSession) -> Result<()> {
         self.db.read_with(|tx| {
             let reg = Self::registration_in(tx, s)?.context("unknown session")?;
             launch.extensions = self.switches(tx, s, &reg)?;
@@ -172,7 +168,7 @@ impl Joined {
         })
     }
 
-    pub(crate) fn memory_identity(
+    pub fn memory_identity(
         &self,
         s: &str,
         machine: &str,
@@ -248,7 +244,7 @@ impl Joined {
         })
     }
 
-    pub(crate) fn memory_result(&self, s: &str, ok: bool) {
+    pub fn memory_result(&self, s: &str, ok: bool) {
         if let Some(m) = &self.memory {
             let changed = {
                 let mut failures = m.failures.lock().unwrap();
@@ -319,7 +315,7 @@ fn native_google_wake_keeps_the_machine_binding_after_two_logins_and_sharing() -
     .unwrap();
     view.exited = true;
     db.write_with(|tx| {
-        tx.execute_batch(include_str!("../host/login/schema.sql"))?;
+        tx.execute_batch(crate::tables::LOGIN)?;
         let reg = serde_json::json!({"owner":{"Person":"reader"},"provider":"antigravity","digest":"digest","creation":"one"});
         tx.execute("INSERT INTO service_sessions VALUES('n-old',?)", [serde_json::to_vec(&reg)?])?;
         tx.execute("INSERT INTO link_views VALUES('n-old',?)", [serde_json::to_vec(&view)?])?;

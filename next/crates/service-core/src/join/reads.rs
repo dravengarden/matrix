@@ -784,7 +784,7 @@ impl Joined {
             .into_response()
     }
 
-    pub(crate) fn read_routes(self) -> Router {
+    pub fn read_routes(self) -> Router {
         let s = self.clone();
         let (search, grow) = (self.clone(), self.clone());
         Router::new()

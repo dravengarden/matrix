@@ -1,6 +1,6 @@
 use super::help::{SDK_HEADER, SESSION_TYPES, SESSION_VIEW, TEXT_TYPES, Topic, declared};
 use serde_json::json;
-pub(super) use service_core::host::mcp::sessions::{FAMILY, own};
+pub(super) use service_host::host::mcp::sessions::{FAMILY, own};
 #[cfg(test)]
 pub(super) mod tests;
 pub(super) const TOPIC: Topic = Topic {

@@ -494,7 +494,7 @@ impl Joined {
 
     /// After a start every conversation is read in once, with pauses. Until a
     /// long one is read, it goes on as it was.
-    pub(crate) async fn read_conversations(self, mut stop: tokio::sync::watch::Receiver<bool>) {
+    pub async fn read_conversations(self, mut stop: tokio::sync::watch::Receiver<bool>) {
         let pause = std::time::Duration::from_millis(20);
         let mut after = String::new();
         while !*stop.borrow() {

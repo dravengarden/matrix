@@ -56,7 +56,7 @@ impl Joined {
         self.changed(s);
         Ok(q)
     }
-    pub(crate) fn draft_order_routes(&self, enabled: bool) -> Router {
+    pub fn draft_order_routes(&self, enabled: bool) -> Router {
         if !enabled {
             return Router::new();
         }

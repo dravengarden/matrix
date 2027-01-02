@@ -135,7 +135,7 @@ pub(super) fn launch_options(tx: &Transaction<'_>, s: &str) -> Result<Map<String
 }
 
 impl Joined {
-    pub(crate) fn with_options(mut self, on: bool) -> Self {
+    pub fn with_options(mut self, on: bool) -> Self {
         self.session_options = on;
         self
     }
@@ -716,7 +716,7 @@ fn option_work_skips_unrelated_frames() -> Result<()> {
 }
 
 impl Joined {
-    pub(crate) fn observed_options(
+    pub fn observed_options(
         &self,
         tx: &Transaction<'_>,
         session: &str,

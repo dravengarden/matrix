@@ -152,7 +152,7 @@ fn valid(c: &Configs) -> bool {
             "off" | "routine" | "high_risk"
         )
 }
-pub(crate) fn read(tx: &Transaction<'_>, owner: &str) -> Result<(u64, Configs)> {
+pub fn read(tx: &Transaction<'_>, owner: &str) -> Result<(u64, Configs)> {
     let row: Option<(u64, Vec<u8>)> = tx
         .query_row(
             "SELECT revision,configs FROM service_skill_config WHERE owner=?",
@@ -174,7 +174,7 @@ fn dataset(tx: &Transaction<'_>, owner: &str) -> Result<String> {
     let id: String = tx.query_row("SELECT id FROM service_skill_dataset", [], |r| r.get(0))?;
     Ok(format!("{:x}", Sha256::digest(format!("{id}:{owner}"))))
 }
-pub(crate) fn snapshot(tx: &Transaction<'_>, owner: &str) -> Result<SkillRead> {
+pub fn snapshot(tx: &Transaction<'_>, owner: &str) -> Result<SkillRead> {
     let (revision, configs) = read(tx, owner)?;
     Ok(SkillRead {
         dataset: dataset(tx, owner)?,
@@ -185,7 +185,7 @@ pub(crate) fn snapshot(tx: &Transaction<'_>, owner: &str) -> Result<SkillRead> {
     })
 }
 
-pub(crate) fn write(
+pub fn write(
     tx: &Transaction<'_>,
     owner: &str,
     q: SkillWrite,
@@ -243,7 +243,7 @@ pub(crate) fn write(
     Ok(None)
 }
 
-pub(crate) fn configuration(c: &Configs, group: &str) -> Option<Value> {
+pub fn configuration(c: &Configs, group: &str) -> Option<Value> {
     Some(match group {
         "review" => json!(c.review),
         "delegation" => json!(c.delegation),
@@ -254,10 +254,10 @@ pub(crate) fn configuration(c: &Configs, group: &str) -> Option<Value> {
         _ => return None,
     })
 }
-pub(crate) fn uri(skill: &Skill) -> String {
+pub fn uri(skill: &Skill) -> String {
     format!("skill://{}@{}/SKILL.md", skill.id, &skill.digest[7..19])
 }
-pub(crate) fn load(skill: &Skill, revision: u64, c: &Configs) -> Value {
+pub fn load(skill: &Skill, revision: u64, c: &Configs) -> Value {
     let id = &skill.id;
     let group = &skill.config_group;
     json!({"id":id,"slash_command":format!("/matrix:{id}"),"legacy_slash_commands":[format!("/cowboy:{id}")],

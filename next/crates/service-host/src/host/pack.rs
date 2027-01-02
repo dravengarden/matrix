@@ -429,7 +429,7 @@ mod tests {
         };
         // The compact transcript wrappers are private to the reader.
         // Check their complete declarations and the inline text-run object.
-        let reader: String = include_str!("../join/reads.rs")
+        let reader: String = include_str!("../../../service-core/src/join/reads.rs")
             .split_whitespace()
             .collect();
         for shape in [

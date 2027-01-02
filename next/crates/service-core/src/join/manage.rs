@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 /// What the service offers a person for every session.
 #[derive(Clone, Default)]
-pub(crate) struct Offers {
+pub struct Offers {
     pub info: bool,
     pub hibernate: bool,
     pub session_reload: bool,
@@ -157,10 +157,10 @@ impl Place {
 }
 
 impl Joined {
-    pub(crate) fn owns_session(&self, who: Caller, session: &str) -> bool {
+    pub fn owns_session(&self, who: Caller, session: &str) -> bool {
         matches!(who, Caller::Person { subject } if self.check_person(&Principal::Person(subject.clone()), session).is_ok())
     }
-    pub(crate) fn with_offers(mut self, offers: Offers) -> Self {
+    pub fn with_offers(mut self, offers: Offers) -> Self {
         self.offers = offers;
         self
     }
@@ -267,12 +267,7 @@ impl Joined {
 
     /// Paths come only from successful preparations for this person on
     /// this Machine and this source, never from a repository's own list.
-    pub(crate) fn worktrees(
-        &self,
-        caller: &Caller,
-        session: &str,
-        place: &Place,
-    ) -> Result<Vec<String>> {
+    pub fn worktrees(&self, caller: &Caller, session: &str, place: &Place) -> Result<Vec<String>> {
         if !self.offers.worktrees.contains(&place.machine) {
             return Ok(Vec::new());
         }
@@ -299,7 +294,7 @@ impl Joined {
     }
 
     /// The Machine and checkout this person may look into.
-    pub(crate) fn place(
+    pub fn place(
         &self,
         who: Caller,
         session: &str,
@@ -313,7 +308,7 @@ impl Joined {
             .read_with(|tx| Self::place_in(tx, session, offered(&self.offers)))
     }
 
-    pub(crate) fn automation_session(&self, session: &str) -> Result<bool> {
+    pub fn automation_session(&self, session: &str) -> Result<bool> {
         Ok(self.registration(session)?.owner.automated())
     }
 
@@ -722,7 +717,7 @@ impl Joined {
 
 impl Joined {
     /// A worker replacement, hold or end invalidates the permission to continue.
-    pub(crate) fn check_worker(&self, who: &Caller, s: &str) -> Result<Option<String>> {
+    pub fn check_worker(&self, who: &Caller, s: &str) -> Result<Option<String>> {
         let Caller::Person { subject } = who else {
             return Ok(None);
         };

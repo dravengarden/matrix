@@ -45,12 +45,7 @@ pub(super) fn add(
     Ok(())
 }
 
-pub(crate) fn first(
-    tx: &Transaction<'_>,
-    scope: &str,
-    generation: u64,
-    now: u64,
-) -> Result<Option<u64>> {
+pub fn first(tx: &Transaction<'_>, scope: &str, generation: u64, now: u64) -> Result<Option<u64>> {
     Ok(tx.query_row(
         "SELECT min(at) FROM settings_observed WHERE scope=? AND generation=? AND at BETWEEN ? AND ?",
         (scope, generation, now.saturating_sub(30 * DAY), now),
@@ -58,12 +53,7 @@ pub(crate) fn first(
     )?)
 }
 
-pub(crate) fn latest(
-    tx: &Transaction<'_>,
-    scope: &str,
-    generation: u64,
-    now: u64,
-) -> Result<Option<u64>> {
+pub fn latest(tx: &Transaction<'_>, scope: &str, generation: u64, now: u64) -> Result<Option<u64>> {
     Ok(tx.query_row(
         "SELECT max(at) FROM settings_observed WHERE scope=? AND generation=? AND at BETWEEN ? AND ?",
         (scope, generation, now.saturating_sub(30 * DAY), now),
@@ -71,7 +61,7 @@ pub(crate) fn latest(
     )?)
 }
 
-pub(crate) fn windows(
+pub fn windows(
     tx: &Transaction<'_>,
     scope: &str,
     generation: u64,
@@ -109,7 +99,7 @@ pub(crate) fn windows(
 }
 
 /// The same account on another Machine.
-pub(crate) fn add_windows(all: ObservedWindows, more: ObservedWindows) -> ObservedWindows {
+pub fn add_windows(all: ObservedWindows, more: ObservedWindows) -> ObservedWindows {
     let add = |a: ObservedTotals, b: ObservedTotals| {
         let sum = |a: Option<u64>, b: Option<u64>| {
             a.zip(b)

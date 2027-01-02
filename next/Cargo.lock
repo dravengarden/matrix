@@ -2365,6 +2365,7 @@ dependencies = [
  "serde",
  "serde_json",
  "service-core",
+ "service-host",
  "service-mcp",
  "session-push",
  "sha2 0.10.9",
@@ -2379,6 +2380,46 @@ dependencies = [
 
 [[package]]
 name = "service-core"
+version = "0.1.0"
+dependencies = [
+ "account-authority",
+ "actor-contract",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "flate2",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hyper",
+ "hyper-util",
+ "ledger",
+ "machine-fake",
+ "machine-floor",
+ "machine-link",
+ "machine-wire",
+ "matrix-config",
+ "pack-host",
+ "png",
+ "provider-signals",
+ "reqwest",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "service-wire",
+ "session-push",
+ "sha2 0.10.9",
+ "signin",
+ "tempfile",
+ "timings",
+ "tokio",
+ "tokio-tungstenite",
+ "tower",
+ "transcript",
+]
+
+[[package]]
+name = "service-host"
 version = "0.1.0"
 dependencies = [
  "account-authority",
@@ -2408,6 +2449,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "service-core",
  "service-wire",
  "session-push",
  "sha2 0.10.9",
@@ -2440,6 +2482,7 @@ dependencies = [
  "serde",
  "serde_json",
  "service-core",
+ "service-host",
  "service-wire",
  "sha2 0.10.9",
  "tempfile",

@@ -438,7 +438,7 @@ impl Joined {
     }
 
     /// The worktree that the one of this session begins with.
-    pub(crate) fn fork_tree(&self, session: &str) -> Result<Option<String>> {
+    pub fn fork_tree(&self, session: &str) -> Result<Option<String>> {
         self.db.read_with(|tx| {
             Ok(tx
                 .query_row(

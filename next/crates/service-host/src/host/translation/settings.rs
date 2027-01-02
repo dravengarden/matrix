@@ -5,23 +5,10 @@ use anyhow::{Result, ensure};
 use axum::http::StatusCode as Code;
 use rusqlite::{OptionalExtension, Transaction};
 
-pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS reader_settings(
-      owner TEXT PRIMARY KEY,revision INTEGER NOT NULL,prefs BLOB NOT NULL) STRICT;
-      CREATE TABLE IF NOT EXISTS reader_receipts(
-      owner TEXT NOT NULL,operation TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(owner,operation)) STRICT;
-      CREATE TABLE IF NOT EXISTS reader_dataset(id TEXT PRIMARY KEY) STRICT;
-      INSERT INTO reader_dataset SELECT lower(hex(randomblob(16))) WHERE NOT EXISTS(SELECT 1 FROM reader_dataset);",
-    )?;
-    tx.execute_batch(super::erase::TABLE)?;
-    Ok(())
-}
-
 /// The tables, then each index in a write of its own, so that other work gets the
 /// ledger between. A ledger that has them already does nothing here.
 pub(super) fn prepare(db: &ledger::Journal) -> Result<()> {
-    db.write_with(install)?;
+    db.write_with(crate::tables::install_reader)?;
     for index in super::erase::INDEXES {
         db.write_with(|tx| Ok(tx.execute_batch(index)?))?;
     }

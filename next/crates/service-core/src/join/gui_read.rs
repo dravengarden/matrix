@@ -1341,22 +1341,6 @@ async fn sidebar_sender_sees_watched_resolution_and_end() -> Result<()> {
     Ok(())
 }
 
-impl Joined {
-    pub(crate) fn check_sidebar_disconnect(&self, journal: impl machine_link::Ledger) {
-        self.runtime
-            .lock()
-            .unwrap()
-            .background
-            .insert("n-test".into(), ("epoch".into(), 2));
-        let mut notices = self.notices.subscribe();
-        journal.line_closed().unwrap();
-        assert!(self.runtime.lock().unwrap().background.is_empty());
-        assert_eq!(notices.try_recv().unwrap().0, "n-test");
-        journal.line_closed().unwrap();
-        assert!(notices.try_recv().is_err());
-    }
-}
-
 #[tokio::test]
 async fn reply_boundary_text_runs_keep_exact_frame_bytes() -> Result<()> {
     let (_root, s) = fixture(1)?;

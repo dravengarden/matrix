@@ -2,7 +2,7 @@
 use super::*;
 use crate::join::skills;
 #[cfg(test)]
-use service_core::host::mcp::sessions::tests::seed;
+use service_host::host::mcp::sessions::tests::seed;
 
 pub(super) fn collect(h: &Reader<'_>, kinds: &BTreeSet<&str>) -> Result<Vec<Value>> {
     let sources = &h.door.sources;

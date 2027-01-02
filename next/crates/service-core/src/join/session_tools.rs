@@ -189,7 +189,7 @@ fn policy(
 }
 
 impl Joined {
-    pub(crate) fn tools_routes(&self, on: bool, memory: bool) -> Router {
+    pub fn tools_routes(&self, on: bool, memory: bool) -> Router {
         if !on {
             return Router::new();
         }

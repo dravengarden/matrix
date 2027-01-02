@@ -58,14 +58,14 @@ pub(crate) fn read(tx: &Transaction<'_>, owner: &str, provider: &str) -> Result<
 
 /// Why the defaults stay as they are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Refused {
+pub enum Refused {
     /// Only this one is repaired by signing in again.
     Recent,
     Stale,
     Invalid,
 }
 
-pub(crate) fn change(
+pub fn change(
     tx: &Transaction<'_>,
     memory: &super::memory::Defaults,
     owner: &str,

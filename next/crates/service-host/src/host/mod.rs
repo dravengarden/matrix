@@ -1,5 +1,5 @@
 //! Process boundary. The join owns all session decisions.
-mod access;
+use service_core::access;
 mod activity;
 mod browser;
 mod call_stop;
@@ -25,15 +25,19 @@ pub use access::credential;
 #[cfg(any(test, feature = "claude-open"))]
 pub use access::protect;
 pub use config::Config;
+/// The return check of the release, which also has to read the settings of this host.
+pub fn check_return(root: &Path) -> Result<()> {
+    let _: Config = serde_json::from_slice(&fs::read(root.join("config"))?)
+        .context("predecessor cannot decode settings")?;
+    crate::join::return_check::check(root)
+}
 pub use storage::check_signed_out;
-pub(crate) use translation::{forget_pin, forget_session, install_reader_schema};
 mod machine;
 mod pack;
 mod page;
 mod proof;
 mod push;
 mod storage;
-pub(crate) use storage::{ROUTES_SCHEMA, UPGRADE_SCHEMA, login::Binding};
 mod transfers;
 mod trust;
 mod updates;
@@ -42,6 +46,7 @@ mod vital;
 use crate::{
     http::{self, Caller},
     join::Joined,
+    request::{HTTP, Http},
 };
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -241,7 +246,7 @@ async fn application(
     if cfg.settings_sign_out_all && !db.needs_review() {
         let journal = db.clone();
         let person = service.clone();
-        browser_end = auth.all_browsers(move || end_browsers(&person, &journal));
+        browser_end = auth.all_browsers(move || access::end_browsers(&person, &journal));
     }
     let cfg_uploads = cfg.uploads;
     let blocked = db.needs_review();
@@ -612,27 +617,6 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     Ok(())
 }
 
-// Hyper can discard its response future on a peer reset. Keep the one HTTP/1
-// request here so a write, its admission permits and trace survive that cut.
-type Reply = Result<axum::response::Response, std::convert::Infallible>;
-struct Http {
-    stop: watch::Receiver<bool>,
-    /// From the admission until the whole answer exists, packed if it will be.
-    running: watch::Sender<bool>,
-    /// Goes on without its client. Everything else ends with it.
-    write: std::cell::Cell<bool>,
-    pending: std::cell::Cell<Option<futures_util::future::BoxFuture<'static, Reply>>>,
-}
-
-tokio::task_local! {
-    static HTTP: Http;
-}
-
-/// For a handler that learns only from the body that it changes nothing.
-pub(crate) fn only_reads() {
-    let _ = HTTP.try_with(|h| h.write.set(false));
-}
-
 async fn connection(
     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
     app: Router,
@@ -747,26 +731,6 @@ async fn hourly_backup_skips_missed_copies() {
     advance(hour * 2 + Duration::from_secs(1)).await;
     schedule.tick().await;
     assert_eq!(schedule.tick().await, start + hour * 4);
-}
-
-// Called under the sign-out lock, even on a partial revocation. Never
-// leave a send open just because notification cleanup later fails.
-pub(crate) fn end_browsers(service: &Joined, journal: &Journal) -> bool {
-    service.person_left();
-    clear_push(journal)
-}
-
-fn clear_push(journal: &Journal) -> bool {
-    journal
-        .write_with(|tx| {
-            if tx.table_exists(None, "push_devices")? {
-                tx.execute_batch(
-                    "DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;",
-                )?;
-            }
-            Ok(())
-        })
-        .is_ok()
 }
 
 #[test]
