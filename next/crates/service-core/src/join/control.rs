@@ -62,6 +62,8 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
          CREATE INDEX IF NOT EXISTS agent_past ON agent_operations(caller) WHERE json_extract(receipt,'$.past') IS NOT NULL;
          CREATE INDEX IF NOT EXISTS agent_watch_due ON agent_watches(notice) WHERE notice='owed';",
     )?;
+    tx.execute_batch(include_str!("calls/rounds.sql"))?;
+    tx.execute_batch(include_str!("calls/asks.sql"))?;
     Ok(())
 }
 
@@ -75,6 +77,7 @@ pub(super) fn park(tx: &Transaction<'_>, _: u64) -> Result<()> {
         "UPDATE agent_operations SET receipt=json_remove(receipt,'$.past') WHERE json_extract(receipt,'$.past') IS NOT NULL",
         [],
     )?;
+    calls::asks::park(tx)?;
     installs::park(tx)
 }
 

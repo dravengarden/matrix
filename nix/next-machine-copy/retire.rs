@@ -76,6 +76,64 @@ fn visible_use(path: &Path) -> Result<bool> {
     Ok(false)
 }
 
+// A managed child begins with the uncommitted files of its caller. They are a
+// copy and no work of the child. This is its tree as it was made, before any
+// worker. A tree that is still the same holds nothing of its own.
+async fn contents(path: &Path, branch: &str) -> Result<String> {
+    use sha2::{Digest as _, Sha256};
+    use std::os::unix::{ffi::OsStrExt as _, fs::PermissionsExt as _};
+    const MOST: u64 = 1 << 30;
+    let head = revision(path, branch).await?;
+    // It refuses an index that can hide changes.
+    dirty(path).await?;
+    let index = git_command(path, ["ls-files", "--stage", "-z"]).await?;
+    let status = git_command(path, ["-c", "core.fsmonitor=false", "status", "--porcelain=v1", "--no-renames", "-z", "--untracked-files=all", "--ignored=traditional", "--ignore-submodules=none"]).await?;
+    ensure!(index.status.success() && status.status.success(), "cannot inspect work");
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let mut hash = Sha256::new();
+        for part in [head.as_bytes(), &index.stdout, &status.stdout] {
+            hash.update((part.len() as u64).to_le_bytes());
+            hash.update(part);
+        }
+        let mut left = MOST;
+        for row in status.stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+            ensure!(row.len() > 3, "unknown status");
+            let file = path.join(OsStr::from_bytes(&row[3..]));
+            let meta = match file.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    hash.update([0]);
+                    continue;
+                }
+                meta => meta?,
+            };
+            if meta.is_symlink() {
+                hash.update([1]);
+                hash.update(Sha256::digest(std::fs::read_link(&file)?.as_os_str().as_bytes()));
+            } else {
+                // Git names a whole directory only if it is ignored or a repository of its own.
+                ensure!(meta.is_file() && meta.len() <= left, "cannot compare work");
+                left -= meta.len();
+                let mut one = Sha256::new();
+                std::io::copy(&mut File::open(&file)?, &mut one)?;
+                hash.update([2]);
+                hash.update(meta.permissions().mode().to_le_bytes());
+                hash.update(one.finalize());
+            }
+        }
+        Ok(format!("{:x}", hash.finalize()))
+    }).await?
+}
+
+fn copied(root: &Path, id: &str) -> PathBuf {
+    root.join(".locks").join(format!(".copied-{id}"))
+}
+
+async fn untouched(root: &Path, id: &str, path: &Path, branch: &str) -> bool {
+    let Ok(made) = std::fs::read(copied(root, id)) else {return false};
+    contents(path, branch).await.is_ok_and(|now| now.as_bytes() == made)
+}
+
 pub async fn retire_checkout(root:&Path,id:&str,source:&Path,proof:&str)->Result<(String,bool)>{
     ensure!(id.starts_with("n-") && id.len()>2,"not a new session");
     validate_session_id(id)?;
@@ -94,8 +152,11 @@ pub async fn retire_checkout(root:&Path,id:&str,source:&Path,proof:&str)->Result
     ensure!(checkout_proof(root,id,source).await?==proof,"different checkout");
     let branch=&target.registration.branch_ref;
     let head=revision(&path,branch).await?;
-    if let Some(reason)=local_work(&path,source,branch).await? {return Ok((reason,true))}
-    if dirty(&path).await? {return Ok(("Files changed during inspection.".into(),false))}
+    let own=!untouched(root,id,&path,branch).await;
+    if own {
+        if let Some(reason)=local_work(&path,source,branch).await? {return Ok((reason,true))}
+        if dirty(&path).await? {return Ok(("Files changed during inspection.".into(),false))}
+    }
     let common=common_dir(source).await?;
     ensure!(revision(&path,branch).await?==head && checkout_proof(root,id,source).await?==proof,"checkout changed");
     if let Some(reason)=private_work(&path,&target.registration.git_dir).await? {return Ok((reason,true))}
@@ -104,10 +165,15 @@ pub async fn retire_checkout(root:&Path,id:&str,source:&Path,proof:&str)->Result
         return Ok(("Another process is using this checkout. Waiting to check again.".into(),false));
     }
     tree.verify_source(&target).await?;
-    if dirty(&path).await? {return Ok(("Files changed during inspection.".into(),false))}
+    let changed=if own {dirty(&path).await?} else {!untouched(root,id,&path,branch).await};
+    if changed {return Ok(("Files changed during inspection.".into(),false))}
     tree.verify()?;
-    git_output(&common,[OsStr::new("worktree"),OsStr::new("remove"),OsStr::new("--"),path.as_os_str()]).await?;
+    let mut remove=vec![OsStr::new("worktree"),OsStr::new("remove")];
+    if !own {remove.push(OsStr::new("--force"));}
+    remove.extend([OsStr::new("--"),path.as_os_str()]);
+    git_output(&common,remove).await?;
     ensure!(!present()?,"checkout remains");
+    let _=std::fs::remove_file(copied(root,id));
     Ok(("absent".into(),false))
 }
 // Called only by the session workspace adapter, never by a worker. The
@@ -131,6 +197,18 @@ pub async fn prepare_checkout(
     };
     if prepared.created {
         result["checkout_proof"] = serde_json::json!(proof);
+        // Without this record the tree counts as work of its own and stays.
+        let tree = Path::new(&prepared.path);
+        if id.starts_with("n-c-")
+            && base.is_some()
+            && copy != Some(false)
+            && let Ok(branch) = git_output(tree, ["symbolic-ref", "HEAD"]).await
+            && let Ok(made) = contents(tree, &branch).await
+            && let Ok(mut file) = File::create_new(copied(root, &id))
+        {
+            use std::io::Write as _;
+            let _ = file.write_all(made.as_bytes()).and_then(|()| file.sync_all());
+        }
     }
     let Some(op) = operation.filter(|op| {
         op.strip_prefix("worktree-")
@@ -225,5 +303,48 @@ async fn checkout_completion_receipt() -> Result<()> {
         b"partial",
     )?;
     assert!(prepare_checkout(request(), &root, Some(op)).await?["completed_operation"].is_null());
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_copy_goes_unless_its_child_changed_it() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let source = tmp.path().canonicalize()?.join("repo");
+    let root = tmp.path().canonicalize()?.join("trees");
+    std::fs::create_dir(&source)?;
+    std::fs::create_dir(&root)?;
+    git_output(&source, ["init", "-q"]).await?;
+    git_output(&source, ["config", "user.name", "test"]).await?;
+    git_output(&source, ["config", "user.email", "test@example.invalid"]).await?;
+    std::fs::write(source.join("file"), "one")?;
+    git_output(&source, ["add", "."]).await?;
+    git_output(&source, ["commit", "-qm", "one"]).await?;
+    let request = |id: &str, base: Option<&str>| PrepareWorkspaceRequest {
+        root: source.display().to_string(),
+        session_id: id.into(),
+        base_session_id: base.map(str::to_owned),
+        base_worktree: base.map(|base| root.join(base)),
+        ..Default::default()
+    };
+    prepare_checkout(request("n-caller", None), &root, None).await?;
+    let caller = root.join("n-caller");
+    std::fs::write(caller.join("file"), "two")?;
+    std::fs::write(caller.join("new"), "new")?;
+    for (id, goes) in [("n-c-a", true), ("n-c-b", false), ("n-c-c", false), ("n-fork", false)] {
+        let made = prepare_checkout(request(id, Some("n-caller")), &root, None).await?;
+        let proof = made["checkout_proof"].as_str().context("no proof")?;
+        let tree = root.join(id);
+        assert_eq!(std::fs::read(tree.join("new"))?, b"new");
+        // The same size and the same status, but other words.
+        match id {
+            "n-c-b" => std::fs::write(tree.join("new"), "own")?,
+            "n-c-c" => std::fs::write(tree.join("more"), "own")?,
+            _ => {}
+        }
+        let (said, kept) = retire_checkout(&root, id, &source, proof).await?;
+        assert_eq!((said == "absent", kept, tree.exists()), (goes, !goes, !goes), "{id}: {said}");
+    }
+    assert_eq!(std::fs::read(caller.join("new"))?, b"new");
     Ok(())
 }

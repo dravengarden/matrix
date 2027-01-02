@@ -348,6 +348,7 @@ mod tests {
         (Stays, "/v1/activity/stop", "host/activity.rs"),
         (Adds, "/v1/calls/dismiss", "join/call_visibility.rs"),
         (Reads, "/v1/calls/hidden", "join/call_visibility.rs"),
+        (Stays, "/v1/calls/approval", "host/call_asks.rs"),
         (Stays, "/v1/calls/stop", "host/call_stop.rs"),
         (Reads, "/v1/changes", "host/checkout.rs"),
         (Stays, "/v1/automations", "join/automations/mod.rs"),

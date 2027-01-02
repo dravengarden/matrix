@@ -203,6 +203,7 @@ export abstract class Directory extends LineState {
     return patch;
   }
   protected contexts(rows: readonly T_Summary[], send?: Send): void {
+    if (send !== undefined) for (const message of this.callAsks.news(rows)) send(message);
     const value = Object.fromEntries(rows.flatMap(row => isTruthy(row.handoff_version) ? [[`session_context:${row.session}`, row.handoff_version]] : []));
     if (Object.keys(value).length > 0) send?.({type:"sync_patch",state:"preferences",version:++this.version,value,confirmed:[],resync:true});
   }
@@ -268,6 +269,7 @@ export abstract class Directory extends LineState {
     this.titles.clear();
     for (const row of rows) this.titles.set(row.session,row.title);
     this.trash.learn(rows);
+    this.callAsks.reset();
     const bySession = new Map(rows.map(row => [row.session, row]));
     send({ type: "sessions", sessions: rows.map((row) => this.meta(row, bySession)) });
     this.contexts(rows, send);

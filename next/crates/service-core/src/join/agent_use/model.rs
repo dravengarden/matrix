@@ -1,6 +1,6 @@
 //! The model and effort with which a session begins. Every road on which another session
 //! begins it asks here, so none can have a rule of its own.
-use super::super::{options, profiles};
+use super::super::{calls, options, profiles};
 use super::*;
 use crate::generated::{Create, Fork};
 use anyhow::Context;
@@ -76,6 +76,13 @@ impl Beginning<'_> {
             return Ok(None);
         }
         let uses = self.uses(tx, owner)?;
+        if let Self::Stored(session) = *self
+            && let Some(allowed) = calls::asks::allowed(tx, session)?
+            && uses.model.as_deref() == Some(allowed.model)
+            && uses.effort.as_deref() == Some(allowed.effort)
+        {
+            return Ok(None);
+        }
         Ok(persons_choice(
             provider,
             uses.model.as_deref(),

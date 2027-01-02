@@ -1,4 +1,5 @@
 import { isNotice } from "./notices.ts";
+import { CallAsks } from "./callAsks.ts";
 import type { UploadProgress } from "./uploadProgress.ts";
 import { validMark } from "./holds.ts";
 import { isTruthy, nonEmpty } from "./truth.ts";
@@ -129,6 +130,7 @@ export abstract class LineState {
   protected machineRows: unknown;
   protected machineOffer: Json | undefined;
   refreshMachines: (() => void) | undefined;
+  protected readonly callAsks: CallAsks = new CallAsks();
   protected readonly titles: Map<string,string> = new Map<string,string>();
   protected readonly locations: Map<string, Json> = new Map<string, Json>();
   protected places: ReadonlyMap<string, string> = new Map();

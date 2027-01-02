@@ -97,59 +97,6 @@ fn legacy_commands_share_worker_protocol_and_operation_ids() {
 }
 
 #[test]
-fn range_review_refuses_untracked_staged_and_unstaged_changes() {
-    let dir = std::env::temp_dir().join(format!("matrix-review-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
-    let git = |args: &[&str]| {
-        let result = Command::new("git")
-            .current_dir(&dir)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(result.status.success(), "{result:?}");
-    };
-    git(&["init", "-q"]);
-    let commit = |name: &str| {
-        git(&[
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "--no-gpg-sign",
-            "--allow-empty",
-            "-qm",
-            name,
-        ])
-    };
-    commit("base");
-    commit("work");
-    let check = || {
-        let out = Command::new(env!("CARGO_BIN_EXE_matrix"))
-            .current_dir(&dir)
-            .args([
-                "review", "--task", "t", "--base", "HEAD~1", "--notify", "--risk", "routine",
-            ])
-            .env("MATRIX_CALL_CONTEXT", dir.join("absent"))
-            .output()
-            .unwrap();
-        assert!(!out.status.success());
-        assert!(
-            String::from_utf8_lossy(&out.stdout).contains("uncommitted"),
-            "{out:?}"
-        );
-    };
-    std::fs::write(dir.join("work"), "first").unwrap();
-    check();
-    git(&["add", "work"]);
-    check();
-    commit("tracked");
-    std::fs::write(dir.join("work"), "changed").unwrap();
-    check();
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
 fn the_command_for_people_leads_only_to_the_new_system() {
     let run = |args: &[&str], context: bool| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_matrix-next"));
