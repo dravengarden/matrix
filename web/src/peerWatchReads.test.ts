@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { sleep, test } from "../../next/gui/fixture/time.ts";
 import { assertEquals } from "../../tools/test-assert.ts";
 import { type PeerWatch, readPeerWatches } from "./api/peerWatchesApi";
 import { peerWatchReads } from "./peerWatchReads";
@@ -58,13 +58,13 @@ test("a failed watch refresh clears the stale snapshot and retries", async () =>
   );
   try {
     reads.invalidate();
-    await Bun.sleep(0);
+    await sleep(0);
     assertEquals(published, [[queued]]);
     reads.invalidate();
-    await Bun.sleep(0);
+    await sleep(0);
     assertEquals(published, [[queued], []]);
     const deadline = Date.now() + 2500;
-    while (published.length < 3 && Date.now() < deadline) await Bun.sleep(20);
+    while (published.length < 3 && Date.now() < deadline) await sleep(20);
     assertEquals(published, [[queued], [], []]);
     assertEquals(await readPeerWatches("planner", new AbortController().signal), []);
   } finally {

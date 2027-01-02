@@ -84,7 +84,7 @@ def groups(plan, shards):
 
 
 def complete(output, labels):
-    observed = re.findall(r"^ok (\S+ \S+) 1$", output, re.M)
+    observed = re.findall(r"^ok (\S+ \S+) 1(?: \d+ ms)?$", output, re.M)
     return bool(labels) and Counter(observed) == Counter(labels) and not re.search(
         r"^(FAILED |Asset privacy failure\b)", output, re.M)
 

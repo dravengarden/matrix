@@ -1,4 +1,5 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock } from "bun:test";
+import { sleep, test } from "../next/gui/fixture/time.ts";
 
 type Args = Record<string, unknown>;
 const rows: { id: string; args: Args }[] = [];
@@ -66,7 +67,7 @@ test("only the text of Send & pause belongs to its pause", async () => {
   expect(press("free")).toEqual(reading(before + 2));
   // A pause without a text leaves nothing behind.
   await page.pauseQueueConfirmed("n-a");
-  await Bun.sleep(5);
+  await sleep(5);
   await page.submitPrompt("n-a", "later", [], "e" as never);
   expect(press("later")).toEqual(reading(before + 4));
 });

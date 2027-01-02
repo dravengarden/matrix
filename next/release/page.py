@@ -35,7 +35,6 @@ KIT = "/opt/matrix-next/kit"
 STATE = "/opt/matrix-next/released.json"
 LOCK = Path("/srv/storage/fast0/agent/tmp/new-service/live-lock")
 SITE, BUNDLE, LOCAL = "https://next.stormbird.xyz", "https://matrix-app.stormbird.xyz", "https://localhost:34871"
-SMOKE = ["chromium-desktop releaseSmoke", "chromium-phone releaseSmoke", "chromium-phone longAway", "chromium-phone typeAfterSend", "chromium-phone switched"]
 # The web build and the adapter read nothing else. Generated contracts belong to the service, so they are not here.
 PAGE = re.compile(r"(web|next/gui|next/release|tests|docs)/|next/install/([\w-]+-guard\.(ts|js)|machines-navigation\.ts|assemble\.py|adapter\.sh)$"
                   r"|next/install/bundle/((start|worker)\.js|release\.py)$|next/install/test_bundle\.py$|tools/provider-marks\.ts$|.*\.md$")
@@ -190,11 +189,13 @@ def build(rev, base, read=(), here=False):
     (tests / "node_modules").mkdir(exist_ok=True)
     if not (tests / "node_modules/playwright").exists():
         (tests / "node_modules/playwright").symlink_to(os.environ["MATRIX_VISUAL_PLAYWRIGHT"] + "/playwright")
-    env = dict(os.environ, PAGE=str(out / "local"), PAGE_BEFORE=str(local(was)), BUNDLE_TEST="1", ROUNDS="1",
-               FONTCONFIG_FILE=os.environ["MATRIX_VISUAL_FONTS"])
-    # The asset server has a fixed port. A loopback of its own keeps other runs on this host away from it.
-    alone = ["unshare", "-rn", "sh", "-c", 'ip link set lo up && exec "$@"', "sh"]
-    subprocess.run([*alone, "node", tests / "select.mts", "--exact", *SMOKE], env=env, check=True)
+    # Every browser case that the page has, each in both engines: some minutes, since none of them waits for real time.
+    sys.path.insert(0, str(HERE.parents[1] / "tests/next-release"))
+    from sweep import sweep
+    count, red = sweep(out / "local", local(was), out / "cases")
+    if red:
+        no(f"{len(red)} of {count} browser cases are red, see {out / 'cases'}\n" + "\n".join(f"{name}: {words[:200]}" for name, words in red))
+    step(f"{count} browser cases green")
     (out / "tried").touch()
     run("chmod", "-R", "u+w", out / "local")
     shutil.rmtree(out / "local")

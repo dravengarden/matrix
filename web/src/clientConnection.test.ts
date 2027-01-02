@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { test } from "../../next/gui/fixture/time.ts";
 import { assertEquals } from "../../tools/test-assert.ts";
 import { createClientConnection } from "./clientConnection";
 import { clientNetworkRecovery, type RecoveryHint } from "./networkRecovery";

@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { sleep, test } from "../../../../next/gui/fixture/time.ts";
 import assert from "node:assert/strict";
 import { createDesktopCountBuffer } from "./desktopCountBuffer";
 import { listPageTarget } from "./listNavigation";
@@ -46,7 +46,7 @@ test("inactivity clears the count and notifies subscribers", async () => {
   const readings: string[] = [];
   const unsubscribe = buffer.subscribe(() => readings.push(buffer.snapshot()));
   buffer.feed(digit("Digit1"));
-  await Bun.sleep(1250);
+  await sleep(1250);
   assert.deepEqual(readings, ["1", ""]);
   assert.equal(buffer.peek(), null);
   unsubscribe();

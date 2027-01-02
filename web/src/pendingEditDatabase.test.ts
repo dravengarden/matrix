@@ -1,4 +1,5 @@
-import { afterEach, test } from "bun:test";
+import { afterEach } from "bun:test";
+import { test } from "../../next/gui/fixture/time.ts";
 import { assertEquals } from "../../tools/test-assert.ts";
 import type { Attachment } from "./attachments.ts";
 

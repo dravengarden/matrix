@@ -16,8 +16,9 @@ const STARTS = /slow-line\/(?:stand\.sh|measure\.mts|place\.mts)/;
 const RUNS = ["justfile", "package.json", "web/package.json", "web/justfile", "next/justfile", "next/package.json",
   "next/.config/**", "next/overlay/*", "next/release/**", "next/tools/*", "next/tests/**", "next/install/**", "next/default.nix",
   "tests/next-release/**", ".github/**", "tools/*"];
-/** A test that takes `test` from here runs on the fake clock, and so do its timers. */
-const SIMULATED = /import \{[^}]*\btest\b[^}]*\} from\s"[^"]*fixture\/time\.ts"/;
+/** A test that takes `test` from here runs on the fake clock, and so do its timers.
+ *  The trace of the page's connection (storeConnection.fixture.ts) has a clock of its own. */
+const SIMULATED = /import \{[^}]*\btest\b[^}]*\} from\s"[^"]*fixture\/time\.ts"|^installVirtualClock\(\);$/m;
 
 export function waits(source: string): number {
   const code = source.replace(/^\s*\/\/.*$/gm, "");
@@ -36,7 +37,7 @@ if (import.meta.main) {
   // One pattern for each root: Bun's Glob finds nothing for a slash inside braces.
   const files = ["web", "next/gui", "next/packs", "next/install", "tests"]
     .flatMap(root => [...new Bun.Glob(`${root}/**/*.{ts,tsx,mts}`).scanSync(".")])
-    .filter(file => !file.includes("node_modules/") && !file.includes("/dist/") && file !== "next/gui/fixture/time.ts" &&
+    .filter(file => !file.includes("node_modules/") && !file.includes("/dist/") && !["next/gui/fixture/time.ts", "tests/session-choice/clock.mts"].includes(file) &&
       (/\.test\.tsx?$|\.isolated\.ts$|^tests\//.test(file) || file.startsWith("next/gui/fixture/"))).sort();
   if (files.length === 0) throw new Error("No tests found. Run this from the composed root.");
   for (const file of MEASURING) if (!existsSync(file)) wrong.push(`${file}: named as a measuring tool, but not there.`);

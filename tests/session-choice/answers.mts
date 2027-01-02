@@ -1,5 +1,6 @@
 // The questions and approvals of the released Codex adapter, as recorded from the
 // real worker, answered in the page by hand. The stand-in plays one session.
+import { pause, time } from "./clock.mts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Locator, Page } from "playwright";
@@ -150,8 +151,8 @@ async function fill(
 
 export async function answerAll(page: Page, phone: boolean, asks: Questions): Promise<void> {
   const until = async (what: string, check: () => boolean | Promise<boolean>): Promise<void> => {
-    for (const end = Date.now() + 12_000; !(await check()); await page.waitForTimeout(50))
-      if (Date.now() > end) throw new Error("timeout: " + what);
+    for (const end = time() + 12_000; !(await check()); await pause(50))
+      if (time() > end) throw new Error("timeout: " + what);
   };
   for (const [at, step] of steps.entries()) {
     const id = step.request.request_id;
@@ -286,8 +287,8 @@ export async function readWhole(page: Page, asks: Questions): Promise<void> {
     if (process.env["SHOTS"] !== undefined)
       await page.screenshot({ path: `${process.env["SHOTS"]}/${String(page.viewportSize()?.width)}-${String(at)}.png` });
     await card.getByRole("button", { name: "Allow" }).first().click();
-    for (const end = Date.now() + 12_000; asks.taken.length <= at; await page.waitForTimeout(50))
-      assert(Date.now() < end, "the answer arrives");
+    for (const end = time() + 12_000; asks.taken.length <= at; await pause(50))
+      assert(time() < end, "the answer arrives");
   }
   assert.deepEqual(asks.taken.map((row) => row["option"]), starts.map(() => "allow"));
 }

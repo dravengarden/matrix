@@ -1,6 +1,6 @@
 import { readStoreSource } from "../appSource.test.ts";
 import { readFile } from "node:fs/promises";
-import { test } from "bun:test";
+import { test } from "../../../next/gui/fixture/time.ts";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
 
 const authDir = new URL(".", import.meta.url);

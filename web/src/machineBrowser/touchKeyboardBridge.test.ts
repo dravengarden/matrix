@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { test } from "../../../next/gui/fixture/time.ts";
 import { assertEquals } from "../../../tools/test-assert.ts";
 import { KEYSYM, type KeyAction, type KeyboardSink } from "./touchKeyboard";
 import { KEYBOARD_SENTINEL, type KeyboardArea, bindTouchKeyboard } from "./touchKeyboardBridge";

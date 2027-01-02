@@ -1,5 +1,5 @@
 // The aggregated delivery form over the real owners, transport and wire bytes.
-import { test } from "bun:test";
+import { test } from "../../next/gui/fixture/time.ts";
 import { strict as assert } from "node:assert";
 import { captureFixture, okReceipt } from "../tests/fixtures/performanceDrainClock";
 import { deliveredEnds, summarizeDelivery } from "../tests/fixtures/performanceDrainWire";

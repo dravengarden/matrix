@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { test } from "../next/gui/fixture/time.ts";
 import { assert, assertEquals, assertThrows } from "../tools/test-assert.ts";
 import { looseStylesheets, readingAssetPaths, repeatedReads } from "./bootAssets";
 import { lazyParts, ownPart, type Preload } from "./lazyParts";
@@ -101,17 +101,22 @@ test("a rejected import is repeated three times at most, an error of the view ne
   assertEquals(imports, 1);
 });
 
-test("what the stored app holds is not read twice, and without a network nothing is repeated", async () => {
+test("what the stored app holds is not read twice, and only a short loss of the network is waited out", async () => {
   const reads: string[] = [];
+  const began = Date.now();
+  let back = Infinity;
   const open = lazyParts((load) => load(), {
-    ...quiet,
-    offline: () => true,
+    offline: () => Date.now() < back,
     stored: () => Promise.resolve(new Set(["/assets/kept.js"])),
-    read: (path) => { reads.push(path); return Promise.reject(new Error("offline")); },
+    read: (path) => { reads.push(path); return Date.now() < back ? Promise.reject(new Error("offline")) : Promise.resolve(); },
   });
   await open(() => Promise.resolve(1), ["assets/kept.js"]);
-  await open(() => Promise.resolve(1), ["assets/kept.js", "assets/later.js"]).catch(() => undefined);
-  assertEquals(reads, ["/assets/later.js"]);
+  const failed = await open(() => Promise.resolve(1), ["assets/kept.js", "assets/later.js"]).then(() => "opened", String);
+  assert(failed.includes("/assets/later.js"));
+  assert(!reads.includes("/assets/kept.js"));
+  assertEquals(Date.now() - began, 5000);
+  back = Date.now() + 2500;
+  assertEquals(await open(() => Promise.resolve(2), ["assets/later.js"]), 2);
 });
 
 test("a view that is one file is found in its import", () => {

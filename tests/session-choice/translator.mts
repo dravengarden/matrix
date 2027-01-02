@@ -1,6 +1,5 @@
 // The real companion with a stand-in for the provider, behind the service's
 // paths. The service itself is in the join test of next/crates/service.
-import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -9,7 +8,7 @@ import { request, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as pause } from "node:timers/promises";
+import { pause } from "./clock.mts";
 
 interface Fake {
   readonly url: string;
@@ -47,9 +46,10 @@ export class Translator {
     const fake = await fakeOpenai();
     const dir = await mkdtemp(join(tmpdir(), "tr-"));
     await writeFile(join(dir, "key"), "a-key-that-is-none-at-all", { mode: 0o600 });
+    await writeFile(join(dir, "spending.sqlite"), "");
     await writeFile(join(dir, "settings.json"), JSON.stringify({
       provider: fake.url, model: "stand-in", price: { input: 0.1, cachedInput: 0.01, cacheWrite: 0.125, output: 0.5 },
-      limits: { dailyUsd: 1, monthlyUsd: 5 }, concurrency: 4, database: join(dir, "texts.sqlite"), max_database_mb: 64,
+      limits: { dailyUsd: 1, monthlyUsd: 5 }, concurrency: 4, database: join(dir, "texts.sqlite"), spending: join(dir, "spending.sqlite"), max_database_mb: 64,
       api_key_file: join(dir, "key"), wiki: null,
     }));
     const translator = new Translator(fake, dir, bundle);
@@ -63,12 +63,19 @@ export class Translator {
     await rm(this.#socket, { force: true });
     this.#child = spawn(process.execPath, [join(this.#bundle, "main.js"), join(this.#dir, "settings.json"), "--socket", this.#socket],
       { stdio: ["ignore", "ignore", "pipe"] });
+    let said = "";
+    this.#child.stderr?.on("data", (part: Buffer) => { said += String(part); });
     for (let tries = 0; ; tries++) {
       const line = connect(this.#socket);
       const ready = await once(line, "connect").then(() => true, () => false);
       line.destroy();
       if (ready) return;
-      assert(tries < 200, "the companion does not start");
+      const ended = this.#child.exitCode !== null;
+      if (ended || tries >= 200) {
+        this.#child.kill("SIGKILL");
+        this.fake.close();
+        throw new Error("the companion does not start: " + said);
+      }
       await pause(50);
     }
   }

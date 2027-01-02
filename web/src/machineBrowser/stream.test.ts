@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { test } from "../../../next/gui/fixture/time.ts";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
 import {
   AUTH_REQUIRED_CLOSE_CODE,
