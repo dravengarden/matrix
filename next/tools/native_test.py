@@ -186,6 +186,45 @@ class Native(unittest.TestCase):
         reached, kernel = native.areas({core + "join/calls.rs", core + "lib.rs", "next/gui/a.ts"})
         self.assertEqual((reached, kernel), ({"calls": {"join/calls"}}, [core + "lib.rs"]))
 
+    def test_a_landing_runs_the_fixed_set_alone(self):
+        packages = [package("service-core"), package("service-mcp", "service-core"),
+                    package("service", "service-core", "service-mcp")]
+        calls = "next/crates/service-core/src/join/calls.rs"
+        for mode, named, ran in [("related", (), "fixed"), ("desk", (), None), ("desk", ("calls",), "calls")]:
+            with patch.object(native, "git", return_value=calls), \
+                    patch.object(native, "output", return_value=json.dumps(dict(packages=packages))), \
+                    patch.object(native, "clean_tree", return_value=None), patch.object(native, "run"), \
+                    patch.object(native, "staged_pack"), patch.object(native, "service_tests") as service, \
+                    patch.object(native, "test_and_lint") as run:
+                native.check(mode, "base", {}, [], named)
+                then = run.call_args.args[4]
+                if ran is None:
+                    self.assertIsNone(then)
+                    continue
+                then()
+                chosen = service.call_args.args[3]
+                self.assertEqual("dispatch_across_kill" in chosen, ran == "fixed")
+                self.assertEqual("binary(=joined) & test(/" in chosen, ran == "calls")
+                for name in ("aside::recovery_check", "aside::recovery_interrupt", "sandboxed_program_of_an_agent"):
+                    self.assertIn(name, chosen.split(" & not (")[1])
+
+    def test_too_many_through_the_service_are_refused(self):
+        def listed(count):
+            cases = {str(n): {"filter-match": {"status": "matches"}} for n in range(count)}
+            cases["other"] = {"filter-match": {"status": "mismatch"}}
+            return "note\n" + json.dumps({"rust-suites": {"host": {"testcases": cases}}}) + "Cache hits  0\n"
+
+        for count in (native.MOST, native.MOST + 1):
+            with patch.object(native, "output", return_value=listed(count)), patch.object(native, "staged_pack"), \
+                    patch.object(native, "run") as run:
+                if count > native.MOST:
+                    with self.assertRaises(SystemExit):
+                        native.service_tests([], [], [], "all()", ())
+                    run.assert_not_called()
+                else:
+                    native.service_tests([], [], [], "all()", ())
+                    run.assert_called_once()
+
     def test_table_names_what_exists(self):
         """A renamed file or test must not leave its area silently."""
         home = Path(native.__file__).parent.parent / "crates"
