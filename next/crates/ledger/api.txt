@@ -24,12 +24,15 @@ pub fn command_pair_with( &mut self, first: (Turn, &Input), second: (Turn, &Inpu
 pub fn command_with( &mut self, turn: Turn, input: &Input, apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
 pub fn commit_for( &mut self, turn: Turn, bindings: &[(&str, &str)], apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
 pub fn commit_with( &mut self, turn: Turn, apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
+pub fn count(db: &Journal) -> anyhow::Result<Arc<AtomicU64>>
 pub fn create(path: &Path, witness: &Path) -> Result<Self>
+pub fn decide_with<T>( &self, apply: impl FnOnce(&Transaction<'_>, &[Table]) -> Result<T>, ) -> Result<T>
 pub fn dismiss_with( &self, actor: &str, input_id: &str, apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<()>
 pub fn due(&self, now_ms: u64, after_actor: &str, limit: u32) -> Result<Vec<String>>
 pub fn each(step: Option<Step>)
-pub fn erase_with<T>( &self, actors: &[String], apply: impl FnOnce(&Transaction<'_>, &[Table]) -> Result<T>, ) -> Result<T>
+pub fn erase_with<T>( &self, apply: impl FnOnce(&Transaction<'_>, &[Table]) -> Result<T>, ) -> Result<T>
 pub fn follow(&self) -> Result<Follow>
+pub fn forget(&self, actor: &str, walk: Option<Walk>) -> Result<Option<Walk>>
 pub fn highest(&self) -> Result<u64>
 pub fn holds(&self, actor: &str) -> Result<bool>
 pub fn item(&self, actor: &str, input_id: &str) -> Result<Option<Item>>
@@ -80,11 +83,12 @@ pub struct Still(Arc<Line>);  impl Still { pub(crate) fn enter(line: Arc<Line>) 
 pub struct Strain { /// For a turn to write, or for a free connection to read. pub wait: Slowest, pub write: Slowest, pub read: Slowest, /// Calls that were over a limit. pub over: u64, }
 pub struct Table { pub name: String, pub columns: Vec<String>, }
 pub struct Unresolved { pub cursor: i64, pub scope: String, pub attempt: Attempt, pub outcome: Option<Outcome>, }
+pub struct Walk { /// The newest turn when it began. top: u64, /// Everything from this turn on is done. before: u64, }
 pub trait Kept {
 pub type Rows = BTreeSet<(String, i64)>;
 pub type Watch = fn(&[Table]) -> String;
 pub use attempts::{Claimed, Item, Status};
-pub use erase::{ERASED, OWN, Table};
+pub use erase::{ERASED, OWN, Table, Walk};
 pub use follow::{Follow, Rows};
 pub use kept::Kept;
 pub use line::Still;

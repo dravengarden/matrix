@@ -84,6 +84,7 @@ mod sleep;
 mod wait;
 mod waking;
 pub use provider::ProviderKind;
+pub use purge::finish_deletions;
 mod automatic;
 mod clearing;
 mod delivery;
@@ -217,6 +218,8 @@ pub struct Joined {
     active: Arc<Active>,
     full: Arc<dyn Fn() -> bool + Send + Sync>,
     erased: purge::Fresh,
+    /// One of them takes what is left of the deletions.
+    settling: Arc<aside::Mutex<()>>,
     observed: purge::Observed,
     pub(crate) execution: Option<Arc<crate::execution::Network>>,
     /// The same for the service as a whole, which deletes for every account.
@@ -386,6 +389,7 @@ impl Joined {
             active: Arc::default(),
             full: Arc::new(|| false),
             erased: Default::default(),
+            settling: Default::default(),
             observed: Default::default(),
             execution: None,
             relay: None,

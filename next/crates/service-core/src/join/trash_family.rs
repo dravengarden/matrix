@@ -42,7 +42,7 @@ pub(super) fn called(tx: &Transaction<'_>, parent: &str) -> Result<Vec<String>> 
             "WITH RECURSIVE tree(id) AS (SELECT ?1
              UNION SELECT a.child FROM agent_calls a JOIN tree t ON a.caller=t.id)
              SELECT id FROM tree WHERE id<>?1 AND id NOT IN (SELECT session FROM service_trash)
-             ORDER BY id",
+             AND EXISTS(SELECT 1 FROM service_sessions WHERE session=id) ORDER BY id",
         )?
         .query_map([parent], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?)
@@ -156,6 +156,7 @@ fn family(tx: &Transaction<'_>, parent: &str, folder: &str) -> Result<Vec<String
               SELECT ?1
               UNION SELECT a.child FROM agent_calls a JOIN tree t ON a.caller=t.id
                 WHERE NOT EXISTS(SELECT 1 FROM service_trash WHERE session=a.child)
+                  AND EXISTS(SELECT 1 FROM service_sessions WHERE session=a.child)
               UNION SELECT f.session FROM links f JOIN tree t ON f.source=t.id
                 WHERE NOT EXISTS(SELECT 1 FROM service_trash WHERE session=f.session)
                   AND NOT EXISTS(SELECT 1 FROM service_detached WHERE session=f.session)
@@ -182,9 +183,10 @@ fn delegation_follows_the_same_folder_and_detach_rules_as_a_fork() -> Result<()>
         CREATE TABLE service_detached(session);
         CREATE TABLE service_places(session,folder);
         INSERT INTO service_forks VALUES('fork','parent');
-        INSERT INTO agent_calls VALUES('call','parent');
+        INSERT INTO agent_calls VALUES('call','parent'),('half-deleted','parent');
         INSERT INTO service_places VALUES('moved','other');
         INSERT INTO service_detached VALUES('detached');
+        INSERT INTO service_sessions VALUES('call','{}');
         INSERT INTO service_trash VALUES('gone');",
     )?;
     for child in ["delegate", "nested", "moved", "detached", "gone"] {
