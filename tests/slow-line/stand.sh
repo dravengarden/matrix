@@ -113,6 +113,7 @@ unshare -Urnm --kill-child bash -c '
   if test -n "${PLACE:-}"; then
     nsenter -t "$gate" -n node "$HERE/place.mts" >"$OUT/place-program.log" 2>&1 & way=$!
     export PLACE_PROGRAM=$STAND/place/self
+    until test -s "$PLACE_PROGRAM"; do kill -0 $way; sleep 0.1; done
   fi
   code=0
   nsenter -t "$far" -n node "$HERE/measure.mts" "$@" || code=$?

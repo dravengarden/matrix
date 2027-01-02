@@ -1,0 +1,50 @@
+[Unit]
+Description=A node of Matrix near the person: the service with a copy of its ledger
+# Its way to the main is the gateway's door on 127.0.0.1:7603. It starts and
+# answers without it.
+After=network-online.target matrix-place-gateway.service
+StartLimitIntervalSec=0
+
+[Service]
+User=matrix-place-node
+Group=matrix-place-node
+# The settings of the main with `role`, `listen`, `ledger` and `signin.state_dir`
+# of its own. The credential beside them proves this host to the main.
+ExecStart=/opt/matrix-place/node/bin/service --config /etc/matrix-place/node.json
+StateDirectory=matrix-place-node
+StateDirectoryMode=0700
+Restart=always
+RestartSec=1s
+TimeoutStopSec=15s
+
+MemoryHigh=384M
+MemoryMax=512M
+OOMScoreAdjust=300
+TasksMax=256
+CPUWeight=80
+IOWeight=80
+LimitNOFILE=4096
+LimitCORE=0
+
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

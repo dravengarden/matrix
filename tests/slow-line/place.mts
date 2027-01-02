@@ -38,7 +38,8 @@ keep("sshd", "nsenter", ["-t", need("NEAR"), "-n", "unshare", "-U", `--map-user=
 const held = { a: new Set<Socket>(), b: new Set<Socket>() };
 const doors: Record<"a" | "b", Server> = { a: socksDoor(held.a), b: socksDoor(held.b) };
 const read = (file: string): Record<string, string> => Object.fromEntries(readFileSync(join(here, file), "utf8").split("\n").filter((line) => /^[A-Z]/.test(line)).map((line) => line.split(/=(.*)/s).slice(0, 2)));
-const env = { ...read("lines.env"), PLACE_STATE: state, PLACE_PID: join(dir, "pid"), PLACE_COLLECTOR: join(dir, "ingest.sock"), PLACE_PAGE: join(need("STAND"), "place-page"),
+const node = process.env["NODE"] !== undefined, service = "127.0.0.1:7604";
+const env = { ...read("lines.env"), ...(node ? { PLACE_ANSWERS: "node", PLACE_NODE: service } : {}), PLACE_STATE: state, PLACE_PID: join(dir, "pid"), PLACE_COLLECTOR: join(dir, "ingest.sock"), PLACE_PAGE: join(need("STAND"), "place-page"),
   PLACE_NAME: name, PLACE_CA: join(need("STAND"), "cert.pem") };
 doors.a.listen(7601, "127.0.0.1"); doors.b.listen(7602, "127.0.0.1");
 for (const line of ["a-calls", "a-long", "b-calls", "b-long"]) {
@@ -50,6 +51,23 @@ keep("gateway", need("CADDY"), ["run", "--adapter", "caddyfile", "--config", joi
   ...env, PLACE_ADDRESS: `https://${name}`, PLACE_BIND: "10.9.3.1", PLACE_FROM: "10.9.3.0/24",
   PLACE_CERT: join(need("STAND"), "cert.pem"), PLACE_KEY: join(need("STAND"), "key.pem"), SERVICE_TRUST: `tls_trust_pool file ${join(need("STAND"), "cert.pem")}`,
 }, 1000);
+
+// NODE=1: the same service once more, beside the gateway, with a copy of its own.
+if (node) {
+  const own = join(need("STAND"), "node"), main = join(need("STAND"), "root/settings.json");
+  mkdirSync(own);
+  writeFileSync(join(own, "credential"), execFileSync(need("SERVICE"), ["credentials", main, "issue", "node", "stand"]));
+  const settings = JSON.parse(readFileSync(main, "utf8")) as { signin: object };
+  writeFileSync(join(own, "settings.json"), JSON.stringify({ ...settings, listen: service, ledger: join(own, "ledger"),
+    signin: { ...settings.signin, state_dir: join(own, "auth") },
+    role: { node: { main: "http://127.0.0.1:7603", credential: join(own, "credential") } } }));
+  keep("node", need("SERVICE"), ["--config", join(own, "settings.json")]);
+  for (;;) {
+    const health = await fetch(`http://${service}/healthz`, { headers: { host: name } }).then((reply) => reply.json(), () => ({})) as { copy?: boolean };
+    if (health.copy === true) break;
+    await sleep(100);
+  }
+}
 
 let collector: Collector | undefined;
 let told = 0;

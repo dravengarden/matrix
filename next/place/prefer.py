@@ -9,7 +9,8 @@ program the gateway uses a, and b when a is gone.
 While neither way leads to the service the file `no-way` exists and the gateway
 is ended. Its unit does not start it again before a way is back. So a phone is
 refused here at once, and its browser takes the next address of the name, which
-is the service itself."""
+is the service itself. With a node of the service on this host (PLACE_NODE) the
+gateway stays: there is something to read here without any way."""
 import http.client
 import json
 import os
@@ -145,6 +146,7 @@ def main():
     mark.unlink(missing_ok=True)
     shut.unlink(missing_ok=True)
     choice, ended = Choice(), None
+    stays = bool(os.environ.get("PLACE_NODE"))
     for key, way in choice.ways.items():
         threading.Thread(target=ask, args=(way, os.environ[f"{key.upper()}_CALLS"], name, context), daemon=True).start()
     told = time.monotonic()
@@ -159,7 +161,7 @@ def main():
                 mark.unlink(missing_ok=True)
             print(f"way {choice.now}: the other one is {why}", flush=True)
             tell(event="gateway.change", way=choice.now, reason=why)
-        if choice.open(at) == shut.exists():
+        if not stays and choice.open(at) == shut.exists():
             if shut.exists():
                 shut.unlink()
             else:

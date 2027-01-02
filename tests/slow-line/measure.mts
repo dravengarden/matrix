@@ -26,15 +26,17 @@ const lines = {
   // A quiet hour has the same way and more room.
   quiet: { trip: 234, spread: 20, loss: 0.2, speed: 4 },
   busy: { trip: 234, spread: 60, loss: 1, speed: 0.33 },
+  // The worst evenings of the way to the service, whoever takes it.
+  worst: { trip: 275, spread: 30, loss: 18, speed: 0.33 },
 } as const;
 type Line = keyof typeof lines;
-const names = ["cold", "warm", "unread", "read", "send", "stop", "approve", "picture", "stream", "cut3", "cut15", "back", "find", "signin", "reload", "lost", "blind", "away", "update"] as const;
+const names = ["cold", "warm", "unread", "read", "send", "stop", "approve", "picture", "stream", "cut3", "cut15", "back", "find", "signin", "reload", "lost", "blind", "away", "update", "apart"] as const;
 /** Cases of the way through the gateway. They need PLACE=1. */
-const GATEWAY: readonly string[] = ["signin", "reload", "lost", "blind", "away", "update"];
+const GATEWAY: readonly string[] = ["signin", "reload", "lost", "blind", "away", "update", "apart"];
 /** With PLACE=1: the phone to the place (84 to 88 ms, 445 to 597 KB/s in the
  *  same evening), and the place to the service (275 ms, lossy). */
-const near = { quiet: { trip: 86, spread: 8, loss: 0, speed: 8 }, busy: { trip: 86, spread: 20, loss: 0.3, speed: 4 } };
-const long = { quiet: { trip: 275, spread: 10, loss: 1, speed: 50 }, busy: { trip: 275, spread: 30, loss: 4, speed: 50 } };
+const near = { quiet: { trip: 86, spread: 8, loss: 0, speed: 8 }, busy: { trip: 86, spread: 20, loss: 0.3, speed: 4 }, worst: { trip: 86, spread: 20, loss: 0.3, speed: 4 } };
+const long = { quiet: { trip: 275, spread: 10, loss: 1, speed: 50 }, busy: { trip: 275, spread: 30, loss: 4, speed: 50 }, worst: lines.worst };
 type Name = (typeof names)[number];
 
 const { NEAR = "", GATE = "", OUT = "", SPKI = "", PLACE_PROGRAM = "", NEXT_PAGE = "", STAND = "" } = process.env;
@@ -61,7 +63,7 @@ function shape(line: Line): void {
 /** The two legs of the way through the place. */
 function shapePlace(line: Line, loss?: number): void {
   if (GATE === "") return;
-  const kind = line === "busy" || line === "evening" ? "busy" : "quiet";
+  const kind = line === "worst" ? line : line === "busy" || line === "evening" ? "busy" : "quiet";
   for (const [side, dev] of [["gate", "s3"], ["far", "c3"]] as const) tc(side, dev, { ...near[kind], ...(loss === undefined ? {} : { loss }) });
   for (const [side, dev] of [["near", "s4"], ["gate", "c4"]] as const) tc(side, dev, long[kind]);
 }
@@ -70,6 +72,11 @@ async function cut(line: Line, ms: number): Promise<void> {
   shapePlace(line, 100);
   await pause(ms);
   shape(line);
+}
+/** Only the way to the service is gone, for the phone and for the place. */
+function part(): void {
+  for (const [side, dev] of [["near", "s1"], ["far", "c1"], ["near", "s4"], ["gate", "c4"]] as const)
+    if (GATE !== "" || dev.endsWith("1")) tc(side, dev, { ...lines.worst, loss: 100 });
 }
 const bytes = () => ({ up: net("c1")[1] + net("c3")[1], down: net("c1")[0] + net("c3")[0] });
 /** Received and sent bytes. /sys shows the namespace that mounted it, /proc the own one. */
@@ -284,6 +291,34 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       await go(session(0));
       report("read", from, before, { text: await seen(page, from, shown("begins", session(0))) });
       await pause(3000);
+    });
+    // The app and a conversation that was never opened, with no way to the service.
+    await step("apart", async () => {
+      await context.close();
+      part();
+      try {
+        await pause(3000);
+        ({ context, page, watched } = await start(kind, dir));
+        from = Date.now(); before = bytes();
+        await page.goto(url + "?session=" + session(0), { waitUntil: "commit" });
+        const text = await seen(page, from, shown("begins", session(0)));
+        const open = await seen(page, from, live);
+        const at = Date.now();
+        await go(session(2));
+        const clicked = from;
+        const other = await seen(page, clicked, shown("begins", session(2)));
+        from = at;
+        report("apart", from, before, { text, live: open, unread: other });
+        // The page says that this is not the state of now.
+        await holds(page, `/unstable|can.t reach|not answering/i.test(document.body.innerText)`, 70_000);
+        console.log("says so after", Date.now() - at);
+        await page.screenshot({ path: join(OUT, `${line}-${kind}-apart-${round}.png`) });
+      } finally {
+        shape(line);
+      }
+      await pause(15_000);
+      await go(session(0));
+      await seen(page, from, shown("begins", session(0)));
     });
     const send = async (words: string) => {
       const mark = `mark${++count}`;

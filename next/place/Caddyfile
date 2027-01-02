@@ -102,6 +102,41 @@
 	}
 }
 
+(main) {
+	# What is large or lasts long leaves the calls alone.
+	@long path / /assets/* /v1/node/* /v1/watch /v1/transcript /v1/transcript/* /v1/file /v1/uploads/* /v1/drafts/library/* /v1/machine-browser/* /v1/translation/documents/*/events /sw.js *.html *.png *.json *.js *.css *.woff2
+	handle @long {
+		import long
+	}
+	handle {
+		import calls
+	}
+}
+
+# The service on this host, in the role of a node: it answers reads from its
+# copy and sends the rest back through the door below.
+(node) {
+	handle {
+		reverse_proxy {$PLACE_NODE} {
+			request_buffers 17MiB
+			flush_interval -1
+			header_up Host {$PLACE_NAME}
+			header_up -Authorization
+			header_up -Matrix-Node
+			header_down -Alt-Svc
+			transport http {
+				dial_timeout 2s
+			}
+		}
+	}
+}
+
+# Only for the node on this host: its way to the service over the lines.
+http://127.0.0.1:{$PLACE_MAIN_PORT:7603} {
+	bind 127.0.0.1
+	import main
+}
+
 {$PLACE_ADDRESS} {
 	bind {$PLACE_BIND}
 	tls {$PLACE_CERT} {$PLACE_KEY}
@@ -176,14 +211,8 @@
 			precompressed br
 		}
 	}
-	# What is large or lasts long leaves the calls alone.
-	@long path / /assets/* /v1/watch /v1/transcript /v1/transcript/* /v1/file /v1/uploads/* /v1/drafts/library/* /v1/machine-browser/* /v1/translation/documents/*/events /sw.js *.html *.png *.json *.js *.css *.woff2
-	handle @long {
-		import long
-	}
-	handle {
-		import calls
-	}
+	# Without a copy of the service on this host everything goes the long way.
+	import {$PLACE_ANSWERS:main}
 	handle_errors {
 		header Matrix-Place gz
 		header -Server

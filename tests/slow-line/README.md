@@ -64,6 +64,12 @@ of its own there: work moves conversations in the phone's list, and a case that
 failed halfway leaves the ways as they were. The lines `quiet` and `busy` are the two
 evenings as measured. `PLACE_CC=bbr` sets how the gateway sends.
 
+`NODE=1` with it starts the service a second time beside the gateway, in the
+role of a node with a copy of its own. The case `apart` takes every way to the
+service away, opens the app and a conversation that this browser never had, and
+waits until the page says that its state is old. `worst` is a line with 18 %
+loss and 40 KB/s, for the phone without a gateway and for the gateway alike.
+
 Every browser needs about 1 GB. Without that room it is killed, and a case then
 fails with "Target crashed".
 
