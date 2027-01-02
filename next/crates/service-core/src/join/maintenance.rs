@@ -140,17 +140,12 @@ impl Joined {
     ) -> Result<MaintenanceRow> {
         let chosen = chosen(tx, machine)?;
         let file = self.everyday.current();
-        let places = keys::SESSIONS_RECLAIM_ON_CAPACITY;
         Ok(MaintenanceRow {
             machine: machine.into(),
             memory_reclaim: chosen
                 .memory_reclaim
                 .unwrap_or_else(|| file.get(&keys::SESSIONS_MEMORY_RECLAIM)),
-            // Here an idle session always gave its place. That stays so until
-            // somebody says otherwise.
-            reclaim_on_capacity: chosen.reclaim_on_capacity.unwrap_or_else(|| {
-                file.source(places.path) != Some(matrix_config::Source::File) || file.get(&places)
-            }),
+            reclaim_on_capacity: self.places(&chosen).unwrap_or(false),
             auto_update: self.auto_offered
                 && chosen
                     .auto_update
@@ -158,13 +153,29 @@ impl Joined {
         })
     }
 
-    /// An idle session keeps its place although another one waits for it.
-    pub(super) fn keeps_places(&self) -> Result<bool> {
+    /// What somebody said of idle sessions and their places, if anybody did.
+    fn places(&self, chosen: &Chosen) -> Option<bool> {
+        let key = keys::SESSIONS_RECLAIM_ON_CAPACITY;
+        let file = self.everyday.current();
+        let named = file.source(key.path) == Some(matrix_config::Source::File);
+        chosen
+            .reclaim_on_capacity
+            .or_else(|| named.then(|| file.get(&key)))
+    }
+
+    fn places_here(&self) -> Result<Option<bool>> {
         let Some(machine) = &self.machine else {
-            return Ok(false);
+            return Ok(None);
         };
         self.db
-            .read_with(|tx| Ok(!self.machine_switches(tx, machine)?.reclaim_on_capacity))
+            .read_with(|tx| Ok(self.places(&chosen(tx, machine)?)))
+    }
+
+    /// How long a session has to rest before it gives its place, if somebody
+    /// switched that on.
+    pub(super) fn rest_before_place(&self) -> Result<Option<Duration>> {
+        let on = self.places_here()? == Some(true);
+        Ok(on.then(|| (self.everyday.current()).get(&keys::SESSIONS_RECLAIM_MIN_IDLE)))
     }
 
     /// Whether the Machine is short of memory and may end idle workers for it.
@@ -193,10 +204,13 @@ impl Joined {
         Ok(on && load.short(below, until, Instant::now()))
     }
 
-    /// Of those who hold a place, who rested long enough to give it.
-    pub(super) fn rested_long(&self, owners: Vec<String>) -> Result<Vec<String>> {
-        if self.machine.is_none() {
-            return Ok(owners);
+    /// Of those who hold a place, who may give it to a waiting message. While
+    /// nobody chose anything that is each of them at once, as always here.
+    pub(super) fn givers(&self, owners: Vec<String>) -> Result<Vec<String>> {
+        match self.places_here()? {
+            None => return Ok(owners),
+            Some(false) => return Ok(Vec::new()),
+            Some(true) => {}
         }
         let rest = (self.everyday.current()).get(&keys::SESSIONS_RECLAIM_MIN_IDLE);
         let before = (self.now)().saturating_sub(u64::try_from(rest.as_millis())?);
@@ -403,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn a_place_is_given_after_an_hour_of_rest() -> Result<()> {
+    fn a_place_waits_an_hour_only_when_somebody_chose_that() -> Result<()> {
         const HOUR: u64 = 60 * 60 * 1000;
         let (_dir, mut service) = at(2 * HOUR)?;
         service.db.write_with(|tx| {
@@ -416,10 +430,27 @@ mod tests {
             Ok(())
         })?;
         let all = || vec!["n-now".to_owned(), "n-long".to_owned()];
-        assert_eq!(service.rested_long(all())?, ["n-long"]);
-        // Without the switches a place is given as before.
+        let set = |on: bool| {
+            let ask = serde_json::from_value(json!({"machine":"m","reclaim_on_capacity":on}))?;
+            service.maintain(&["m".into()], &ask)
+        };
+        // The flag alone changes nothing: the switch is off, as the old service
+        // has it, and a place is given at once, as this one does.
+        let shown = service.maintain(&["m".into()], &serde_json::from_value(json!({}))?)?;
+        assert!(!shown.machines[0].reclaim_on_capacity);
+        assert_eq!(service.givers(all())?, all());
+        assert_eq!(service.rest_before_place()?, None);
+        set(true)?;
+        assert_eq!(service.givers(all())?, ["n-long"]);
+        assert_eq!(
+            service.rest_before_place()?,
+            Some(Duration::from_secs(3600))
+        );
+        set(false)?;
+        assert!(service.givers(all())?.is_empty());
+        // Without the flag nobody sees the choice, and it does nothing.
         service.machine = None;
-        assert_eq!(service.rested_long(all())?, all());
+        assert_eq!(service.givers(all())?, all());
         Ok(())
     }
 

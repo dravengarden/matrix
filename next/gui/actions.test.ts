@@ -646,7 +646,8 @@ test("a recovery draft uses only its own Steer refusal, including after reload",
 });
 
 test("a call that waits for a place is queued and names who holds it", async () => {
-  const reason = "Waiting for a free start place. Occupied by n-done";
+  const rule = ". An idle session gives its place after 1 hour of rest.";
+  const reason = `Waiting for a free start place. Occupied by n-done${rule}`;
   const call = {id:"c-1",purpose:"review",state:"open",notice:"none"};
   let start: Json = {tag:"waiting",reason};
   const line = new Matrix(new Service(async () => Response.json({tag:"listing",sessions:[
@@ -659,7 +660,7 @@ test("a call that waits for a place is queued and names who holds it", async () 
     const calls: unknown = body["calls"];
     return object(Array.isArray(calls) ? calls[0] : undefined);
   };
-  expect(await read()).toMatchObject({state:"queued",waiting:{since_ms:7,reason:"Waiting for a free start place. Occupied by First review"}});
+  expect(await read()).toMatchObject({state:"queued",waiting:{since_ms:7,reason:`Waiting for a free start place. Occupied by First review${rule}`}});
   start = {tag:"starting",attempt_id:"a",reason:"Starting."};
   const begun = await read();
   expect(begun["state"]).toBe("starting");

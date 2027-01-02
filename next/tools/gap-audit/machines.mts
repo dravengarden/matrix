@@ -49,6 +49,7 @@ for (const engine of (process.env.ENGINES ?? "chromium webkit").split(" "))
       // One of the three switches of this Machine: it is stored, and the others stay.
       const policy = async () => (await get("/api/session-maintenance")).body[0].policy;
       const before = await policy();
+      assert.equal(before.reclaim_on_capacity, false);
       const open = async () => {
         await page.goto(`${origin}/?session=n-t0000000`, { waitUntil: "domcontentloaded" });
         await page.getByText("ANSWER-1 begins").first().waitFor({ timeout: 45_000 });

@@ -112,12 +112,8 @@ impl Joined {
             }
         }
         // A worker that is dead frees its place in any case.
-        if pressure && self.keeps_places().unwrap_or(false) {
-            pressure = false;
-            owners.clear();
-        }
         if pressure {
-            owners = self.rested_long(owners).unwrap_or_default();
+            owners = self.givers(owners).unwrap_or_default();
             pressure = !owners.is_empty();
         }
         let mut candidates = candidates;

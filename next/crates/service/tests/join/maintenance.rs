@@ -68,14 +68,14 @@ async fn an_idle_session_sleeps_while_its_machine_is_short_of_memory() -> Result
     let machine = first["machine"].clone();
     assert_eq!(
         first,
-        json!({"machine":machine,"memory_reclaim":false,"reclaim_on_capacity":true,"auto_update":false})
+        json!({"machine":machine,"memory_reclaim":false,"reclaim_on_capacity":false,"auto_update":false})
     );
     quiet_for(&l, 16)?;
     memory(&mut l, 512).await?;
     ensure!(frames(&mut l.ws, 2500).await?.is_empty(), "switched off");
     let on = set(&l, json!({"machine":machine,"memory_reclaim":true})).await?;
     assert_eq!(on["memory_reclaim"], true);
-    assert_eq!(on["reclaim_on_capacity"], true, "the others stay");
+    assert_eq!(on["reclaim_on_capacity"], false, "the others stay");
     // Not before the choice holds after a restart, too.
     let alive = vec![worker(&l.start, 4)];
     again(&mut l, true, alive).await?;
@@ -108,6 +108,20 @@ async fn an_idle_session_sleeps_while_its_machine_is_short_of_memory() -> Result
 
 #[tokio::test]
 #[ignore = "staged Pack"]
+async fn the_flag_alone_lets_a_place_go_at_once() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    configured(&mut l, &["maintenance"], 4).await?;
+    assert_eq!(set(&l, json!({})).await?["reclaim_on_capacity"], false);
+    api(&l.host, &create("n-b")).await?;
+    let sleep = workers::next(&mut l.ws, "hibernate_session").await?;
+    assert_eq!(sleep["session_id"], "n-a");
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
 async fn an_idle_session_keeps_its_place_while_that_is_switched_off() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
     finish(&mut l).await?;
@@ -124,6 +138,9 @@ async fn an_idle_session_keeps_its_place_while_that_is_switched_off() -> Result<
     ensure!(frames(&mut l.ws, 2500).await?.is_empty(), "just used");
     quiet_for(&l, 59)?;
     ensure!(frames(&mut l.ws, 2500).await?.is_empty(), "under an hour");
+    let waits = history(&l.host, "n-b").await?["summary"]["start"]["reason"].clone();
+    let rule = "Occupied by n-a. An idle session gives its place after 1 hour of rest.";
+    ensure!(waits.as_str().is_some_and(|r| r.ends_with(rule)), "{waits}");
     quiet_for(&l, 61)?;
     let sleep = workers::next(&mut l.ws, "hibernate_session").await?;
     assert_eq!(sleep["session_id"], "n-a");

@@ -276,7 +276,8 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     (
         "service_about_layout",
         Where(
-            "owner='supervised:'||?1 OR CASE WHEN owner>='push-limit:' AND owner<'push-limit;' THEN json_extract(body,'$.session')=?1 ELSE 0 END",
+            "owner='supervised:'||?1 OR (owner>='push-limit:' AND owner<'push-limit;'
+             AND CASE WHEN owner>='push-limit:' THEN json_extract(body,'$.session')=?1 END)",
             "SELECT CASE WHEN row.owner>='supervised:' AND row.owner<'supervised;' THEN substr(row.owner,12)
              WHEN row.owner>='push-limit:' AND row.owner<'push-limit;' THEN json_extract(row.body,'$.session') END",
         ),
@@ -3303,6 +3304,35 @@ pub(crate) mod tests {
         assert!(open.is_empty(), "{open:?}");
         let double = TABLES.iter().map(|(name, _)| name).collect::<BTreeSet<_>>();
         assert_eq!(double.len(), TABLES.len());
+        Ok(())
+    }
+
+    /// The table has a row for each conversation that the provider still
+    /// keeps, and grows without end.
+    #[test]
+    fn the_choices_of_a_session_are_found_by_their_key() -> Result<()> {
+        let (_dir, db) = super::super::return_check::reference()?;
+        let rule = TABLES.iter().find(|(t, _)| *t == "service_about_layout");
+        let Some((_, Where(sql, _))) = rule else {
+            panic!("no condition")
+        };
+        let plan = db
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN DELETE FROM service_about_layout WHERE {sql}"
+            ))?
+            .query_map(["n-a"], |r| r.get(3))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        let key = "SEARCH service_about_layout USING INDEX sqlite_autoindex_service_about_layout_1";
+        assert_eq!(
+            plan,
+            [
+                "MULTI-INDEX OR".to_owned(),
+                "INDEX 1".into(),
+                format!("{key} (owner=?)"),
+                "INDEX 2".into(),
+                format!("{key} (owner>? AND owner<?)"),
+            ]
+        );
         Ok(())
     }
 

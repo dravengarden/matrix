@@ -129,11 +129,15 @@ takes `maintenance` and `supervisor` out of the settings when they were put
 there by `service.py on`. In a manual return remove both keys, also when they
 are `false`. What remains until the newer service runs again:
 
-- The choices are kept and have no effect. A Machine whose "Free idle workers"
-  was off gives places again.
-- A waiting notice of a used-up limit stays where it is. It holds up no other.
-- A session that the older service deletes for good leaves
-  `supervised:SESSION`, its reserved ID and nothing of its content.
+- The choices are kept and have no effect. An idle session gives its place to a
+  waiting message at once, whatever "Free idle workers" says.
+- A waiting notice of a used-up limit stays where it is, as
+  `push-limit:HASH:DEVICE`. It holds up no other. The newer service deletes it
+  at its start if its device or session is gone or it is older than an hour.
+- A session that the older service deletes for good leaves two kinds of rows:
+  `supervised:SESSION`, and its ID in the `push-limit:` rows above. Both hold
+  its reserved ID and nothing of its content. The first one stays and has no
+  effect, since the ID is never used again.
 
 ### Returning to a service without the choice "owner-started only"
 

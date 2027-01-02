@@ -313,3 +313,55 @@ fn a_used_up_limit_waits_outside_the_queue() -> Result<()> {
     assert!(p.take()?.is_none());
     Ok(())
 }
+
+/// The release before leaves a waiting limit notice alone, also when it ends
+/// the device or the session of it.
+#[test]
+fn a_limit_notice_that_lost_its_purpose_ends_once() -> Result<()> {
+    let (root, db, cfg) = fixture()?;
+    let p = Push::open(db.clone(), &cfg, "scope")?;
+    edit(&p, subscription())?;
+    let put = |key: &str, at: u64, device: &str, session: &str| {
+        db.write_with(|tx| {
+            tx.execute(
+                "INSERT INTO service_about_layout VALUES('push-limit:'||?,?,?,?)",
+                (
+                    key,
+                    at,
+                    device,
+                    json!({"session":session,"kind":"limit"}).to_string(),
+                ),
+            )?;
+            Ok(())
+        })
+    };
+    let now = now_ms()?;
+    put("away", now, "gone", "n-test")?;
+    let stamp = || std::fs::read(root.path().join("stamp"));
+    let before = stamp()?;
+    assert!(p.take()?.is_none());
+    assert_eq!(stamp()?, before, "a look was an empty commit");
+
+    put("old", now - KEPT_MS, "sub", "n-test")?;
+    put("erased", now, "sub", "n-erased")?;
+    put("waits", now, "sub", "n-test")?;
+    db.write_with(|tx| {
+        Ok(tx.execute_batch(
+            "CREATE TABLE service_sessions(session TEXT PRIMARY KEY) STRICT;
+             INSERT INTO service_sessions VALUES('n-test');
+             INSERT INTO service_about_layout VALUES('a person',0,'','{}');",
+        )?)
+    })?;
+    let p = Push::open(db.clone(), &cfg, "scope")?;
+    let left: String = db.read_with(|tx| {
+        Ok(tx.query_row(
+            "SELECT group_concat(owner) FROM (SELECT owner FROM service_about_layout ORDER BY owner)",
+            [],
+            |r| r.get(0),
+        )?)
+    })?;
+    assert_eq!(left, "a person,push-limit:waits");
+    assert_eq!(p.take()?.unwrap().notice.session.as_str(), "n-test");
+    assert!(p.take()?.is_none());
+    Ok(())
+}

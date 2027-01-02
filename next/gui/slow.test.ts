@@ -46,7 +46,7 @@ const network = async (input: RequestInfo | URL, init?: RequestInit): Promise<Re
   });
   if (path === "/v1/me") return Response.json({ person: "p", expires_ms: Date.now() + 1_000_000 });
   if (path === "/v1/calls/stop") return new Response(null, { status: 202 });
-  if (path === "/v1/projects") return Response.json({ accounts: [], projects: [] });
+  if (path === "/v1/projects") return Response.json({ accounts: [], projects: [], maintenance: true });
   if (path === "/v1/watch")
     return new Response(
       new ReadableStream<Uint8Array>({

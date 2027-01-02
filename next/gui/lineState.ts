@@ -266,7 +266,8 @@ export abstract class LineState {
   protected waitText(reason: string): string {
     const prefix = "Waiting for a free start place. Occupied by ";
     if (!reason.startsWith(prefix)) return reason;
-    return prefix + reason.slice(prefix.length).split(", ").map(id => nonEmpty(this.titles.get(id)) ?? id).join(", ");
+    const [holders = "", ...rule] = reason.slice(prefix.length).split(/(?=\. An idle session )/u);
+    return prefix + holders.split(", ").map(id => nonEmpty(this.titles.get(id)) ?? id).join(", ") + rule.join("");
   }
   /** The messages of a session and what became of them. The answers stay out
    *  unless `replies` asks: the conversation has them. A delivered message never

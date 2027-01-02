@@ -195,10 +195,13 @@ impl Joined {
                     .filter(|(_, s)| s.start.is_some())
                     .map(|(k, _)| k.clone())
                     .collect();
-                format!(
+                let rule = self.place_rule();
+                let occupied = format!(
                     "Waiting for a free start place. Occupied by {}",
                     holders.join(", ")
-                )
+                );
+                // The rule stays whole behind a long list.
+                (occupied.chars().take(512 - rule.len())).collect::<String>() + &rule
             }
             ac::Reason::Pace | ac::Reason::StartsPerHour => {
                 let why = if r.why == ac::Reason::StartsPerHour {
@@ -223,6 +226,20 @@ impl Joined {
             a.session.clone(),
             (a.id.clone(), reason.chars().take(512).collect(), holders),
         );
+    }
+    /// Why an idle session among the holders does not give its place yet.
+    fn place_rule(&self) -> String {
+        let Ok(Some(rest)) = self.rest_before_place() else {
+            return String::new();
+        };
+        let minutes = rest.as_secs().div_ceil(60);
+        let (count, unit) = match minutes {
+            0 => return String::new(),
+            m if m % 60 == 0 => (m / 60, "hour"),
+            m => (m, "minute"),
+        };
+        let many = if count == 1 { "" } else { "s" };
+        format!(". An idle session gives its place after {count} {unit}{many} of rest.")
     }
     pub(super) fn waiting_start(&self, s: &str, id: &str) -> Option<Start> {
         let rt = self.runtime.lock().unwrap();

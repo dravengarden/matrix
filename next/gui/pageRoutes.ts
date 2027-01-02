@@ -637,8 +637,10 @@ export class PageRoutes {
     }
     if (allowLinks && req.method === "GET" && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/context$/.test(url.pathname) && url.search === "")
       return linked(this.app.call, url.pathname.split("/")[3] ?? "", req.signal);
+    // No turn of its own for a request that is none of them.
     const own = more({ req, url, app: this.app, ready: () => this.waitForList(req.signal) });
-    if (own !== undefined) return own;
+    const answer = own === undefined ? undefined : await own;
+    if (answer !== undefined) return answer;
     return this.sessionRoute(req,url,allowLinks,formText);
   }
 

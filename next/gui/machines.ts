@@ -1,8 +1,9 @@
 // The Machines of the service under the older paths: their list, a new reading
-// of one, and which of them can run an agent for the projects of another.
+// of one, and which of them can run an agent for the projects of another. They
+// come with the switches of a Machine. Until then the older routes answer.
 import { decodeSettingsSnapshot, Refusal } from "../crates/service/account/contract.generated.ts";
 import { record } from "../crates/service/contract.generated.ts";
-import type { Route } from "./more.ts";
+import type { Asked } from "./more.ts";
 import type { PageContext } from "./pageContext.ts";
 import { machines, runnable } from "./placements.ts";
 import type { Json } from "./wire.ts";
@@ -10,7 +11,7 @@ import type { Json } from "./wire.ts";
 const KEPT = { headers: { "cache-control": "no-store" } };
 
 /** What the service offers now, with the present places of every Machine. */
-async function offers(app: PageContext, signal: AbortSignal): Promise<{ offer: unknown; rows?: unknown }> {
+async function offers(app: Pick<PageContext, "ANSWER_MS" | "call">, signal: AbortSignal): Promise<{ offer: unknown; rows?: unknown }> {
   const read = async (path: string): Promise<unknown> => {
     const reply = await app.call(path, { cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(app.ANSWER_MS)]) });
     if (!reply.ok) throw new Error("Unavailable");
@@ -35,13 +36,16 @@ export function projectPlacements(raw: unknown, machine: string): Json | undefin
   };
 }
 
-export const fleet: Route = ({ req, url, app, ready }) => {
+type Used = Pick<PageContext, "ANSWER_MS" | "active" | "call" | "choice" | "offerRead">;
+
+export function fleet({ req, url, app, ready }: Omit<Asked, "app"> & { readonly app: Used }): Promise<Response | undefined> | undefined {
   const refreshed = /^\/api\/machines\/([^/]+)\/refresh$/u.exec(url.pathname)?.[1];
   const list = url.pathname === "/api/machines";
   const placed = url.pathname === "/api/project-placements";
   if (req.method !== (refreshed === undefined ? "GET" : "POST") || (refreshed === undefined && !list && !placed)) return undefined;
   return (async () => {
     await ready();
+    if (!record(app.choice) || app.choice["maintenance"] !== true) return undefined;
     const read = await offers(app, req.signal).catch(() => undefined);
     if (read === undefined) return new Response("could not list machines", { status: 503 });
     const { offer, rows } = read;
@@ -60,4 +64,4 @@ export const fleet: Route = ({ req, url, app, ready }) => {
     line?.capacity(rows);
     return Response.json({ request_id: crypto.randomUUID() });
   })();
-};
+}

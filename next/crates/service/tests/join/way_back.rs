@@ -267,7 +267,7 @@ async fn the_release_that_runs_ignores_used_switches() -> Result<()> {
     let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.execute_batch(
-        r#"INSERT INTO service_about_layout SELECT 'push-limit:ab:'||generation,0,generation,'{"session":"n-a","kind":"limit"}' FROM push_devices;
+        r#"INSERT INTO service_about_layout SELECT 'push-limit:ab:'||generation,9000000000000,generation,'{"session":"n-a","kind":"limit"}' FROM push_devices;
         INSERT INTO push_queue(generation,body) SELECT generation,CAST('{"session":"n-a","kind":"failed"}' AS BLOB) FROM push_devices;"#,
     )?;
     fs::write(&l.cfg, &before)?;
@@ -298,5 +298,12 @@ async fn the_release_that_runs_ignores_used_switches() -> Result<()> {
     fs::write(&l.cfg, cfg.to_string())?;
     l.host = Process::start(&l.cfg).await?;
     assert_eq!(chosen(&l, &json!({})).await?, set);
+    // The older service leaves this row with the ID of the deleted session.
+    let waits: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM service_about_layout WHERE owner GLOB 'push-limit:*')",
+        [],
+        |r| r.get(0),
+    )?;
+    ensure!(!waits, "a notice of a deleted session still waits");
     l.host.stop().await
 }

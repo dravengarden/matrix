@@ -56,7 +56,7 @@ impl Push {
             if tx.execute("INSERT INTO push_scope VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET stamp=?1 WHERE stamp!=?1",[&stamp[..]])?!=0{
                 tx.execute_batch(CLEAR)?;
             }
-            Ok(())
+            settle(tx)
         })?;
         Ok(Self {
             db,
@@ -204,9 +204,9 @@ impl Push {
                 tx.execute(
                     &format!(
                         "INSERT INTO service_about_layout(owner,revision,request,body)
-                         SELECT 'push-limit:'||?||':'||generation,0,generation,CAST(? AS TEXT) {devices}"
+                         SELECT 'push-limit:'||?||':'||generation,?,generation,CAST(? AS TEXT) {devices}"
                     ),
-                    (key, body),
+                    (key, now_ms()?, body),
                 )?;
             } else {
                 tx.execute(
@@ -253,9 +253,12 @@ impl Push {
     fn take(&self) -> Result<Option<Delivery>> {
         if self.db.needs_review()
             || !self.db.read_with(|tx| {
+                // Only what has a device. Anything else can never be sent, and
+                // each look would end in an empty commit.
                 Ok(
                     tx.query_row(
-                        &format!("SELECT EXISTS(SELECT 1 FROM push_queue) OR EXISTS(SELECT 1 FROM service_about_layout WHERE {LIMITS})"),
+                        &format!("SELECT EXISTS(SELECT 1 FROM push_queue) OR EXISTS(SELECT 1 FROM push_devices
+                          WHERE generation IN (SELECT request FROM service_about_layout WHERE {LIMITS}))"),
                         [],
                         |r| r.get::<_, bool>(0),
                     )?,
@@ -325,6 +328,37 @@ const LIMITS: &str = "owner>='push-limit:' AND owner<'push-limit;'";
 pub const CLEAR: &str =
     "DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;
     DELETE FROM service_about_layout WHERE owner>='push-limit:' AND owner<'push-limit;';";
+
+/// How long the old service keeps a notice that asks a person for something.
+const KEPT_MS: u64 = 60 * 60 * 1000;
+
+fn now_ms() -> Result<u64> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    Ok(u64::try_from(now.as_millis())?)
+}
+
+/// The release before neither sends these notices nor ends them with their
+/// device or session. When it ran meanwhile, those that lost either one and
+/// those that became too old end here, once.
+fn settle(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute(
+        &format!(
+            "DELETE FROM service_about_layout WHERE {LIMITS}
+             AND (revision<=? OR request NOT IN (SELECT generation FROM push_devices))"
+        ),
+        [now_ms()?.saturating_sub(KEPT_MS)],
+    )?;
+    if tx.table_exists(None, "service_sessions")? {
+        tx.execute(
+            &format!(
+                "DELETE FROM service_about_layout WHERE {LIMITS}
+                 AND NOT EXISTS(SELECT 1 FROM service_sessions WHERE session=json_extract(body,'$.session'))"
+            ),
+            [],
+        )?;
+    }
+    Ok(())
+}
 
 /// The first one whose session is open on no screen.
 fn limit(tx: &Transaction<'_>, held: &[&String]) -> Result<Option<Delivery>> {

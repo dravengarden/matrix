@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { projectPlacements } from "./machines.ts";
+import { fleet, projectPlacements } from "./machines.ts";
 
 const account = (scope: string, provider: string, machine: string, more: object = {}) => ({ scope, provider, machine, ready: true, ...more });
 const offer = {
@@ -32,4 +32,18 @@ test("the answer does not wait for a saved agent", () => {
   expect(projectPlacements({ ...offer, settings_agents: true, agent_profiles: [] }, "m")).toMatchObject({
     placements: [{ provider: "codex" }, { provider: "antigravity" }],
   });
+});
+
+test("the older routes answer until the switches of a Machine are offered", async () => {
+  const ask = async (path: string, method: string, choice: unknown) => {
+    let calls = 0;
+    const req = new Request(`https://example.test${path}`, { method });
+    const app = { choice, ANSWER_MS: 1000, active: undefined, offerRead: () => undefined, call: async () => { calls++; return new Response(null, { status: 503 }); } };
+    const answer = await fleet({ req, url: new URL(req.url), app, ready: async () => undefined });
+    return [answer?.status, calls];
+  };
+  for (const [path, method] of [["/api/machines", "GET"], ["/api/machines/m/refresh", "POST"], ["/api/project-placements?machine_id=m", "GET"]] as const) {
+    expect(await ask(path, method, {})).toEqual([undefined, 0]);
+    expect(await ask(path, method, { maintenance: true })).toEqual([503, 1]);
+  }
 });
