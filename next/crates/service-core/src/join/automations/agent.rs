@@ -36,7 +36,7 @@ impl Joined {
             });
         };
         ensure!(
-            matches!(cmd.action, A::Stage | A::Pause | A::Seen),
+            matches!(cmd.action, A::Stage | A::Pause | A::Seen | A::Run),
             "permission_denied"
         );
         let id = cmd.id.clone().context("id")?;
@@ -85,12 +85,19 @@ impl Joined {
                     "placement"
                 );
             }
-            cmd.expected = Some(current.map_or(0, |v| v.0));
-            change(tx, owner, &id, cmd, (self.now)(), false, binding)?;
+            if cmd.action == A::Run {
+                ensure!(current.is_some(), "not_found");
+                schedule::run_by_agent(tx, owner, &id, (self.now)())?;
+            } else {
+                cmd.expected = Some(current.map_or(0, |v| v.0));
+                change(tx, owner, &id, cmd, (self.now)(), false, binding)?;
+            }
             let mut result = read(tx, owner, cmd, false)?;
             result.plan = None;
             result.proposed_plan = None;
-            result.runs.truncate(usize::from(cmd.action == A::Seen));
+            result
+                .runs
+                .truncate(usize::from(matches!(cmd.action, A::Seen | A::Run)));
             tx.execute(
                 "INSERT INTO automation_ops VALUES(?,?,?,?)",
                 (owner, &operation, &hash, serde_json::to_vec(&result)?),

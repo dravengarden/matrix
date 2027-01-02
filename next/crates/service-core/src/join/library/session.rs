@@ -29,7 +29,7 @@ fn conflict(reason: &str) -> (Code, Value) {
     (Code::CONFLICT, json!({"error":reason}))
 }
 /// The page saves a send without a confirmed answer under this prefix.
-const RECOVERY: &str = "recovery-";
+pub(in crate::join) const RECOVERY: &str = "recovery-";
 const CHANGED: &str =
     "This draft was edited, attached, or rescheduled elsewhere; refresh and try again";
 const STALE: &str = "Draft changed or was already restored elsewhere; refresh and try again";

@@ -1,22 +1,36 @@
 //! control.apply {name, input}: the old catalogue of control operations.
 //! Each group of names is one part with its own file.
+mod accounts;
+mod cache;
+mod configured;
+mod copies;
 mod create;
 mod delegate;
+mod diagnostics;
+mod edits;
 mod errors;
+mod evals;
 mod inline;
+mod logins;
+mod looks;
+mod more;
+mod page;
+mod purge;
 mod queue;
 mod reads;
 mod select;
 mod sessions;
+mod wide;
 
 use super::{
     Ask, Door, Family, Mode, Reply,
     answer::ok,
     help::{Topic, declared, missing},
 };
-use crate::join::control::{Order, busy, domain_operation};
+use crate::join::control::{Order, busy, domain_operation, past::ON_ITS_WAY};
 use errors::Error;
 pub(super) use inline::{LIMIT_MS as WAIT_LIMIT_MS, handed_over};
+pub(super) use logins::{ACCOUNTS, LOGINS, PROMOTIONS, TOPIC as ACCOUNT_TOPIC};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -39,7 +53,21 @@ struct Part {
     answer: fn(Write) -> Reply,
 }
 
-const PARTS: &[Part] = &[queue::PART, sessions::PART, create::PART, delegate::PART];
+const PARTS: &[Part] = &[
+    queue::PART,
+    edits::QUEUE,
+    edits::DRAFTS,
+    sessions::PART,
+    more::PART,
+    wide::PART,
+    copies::PART,
+    create::PART,
+    delegate::PART,
+    accounts::PART,
+    purge::PART,
+    configured::PART,
+    cache::PART,
+];
 
 pub(super) const FAMILY: Family = Family {
     operations: &[
@@ -97,6 +125,8 @@ impl Write {
             turn: None,
             plain: false,
             asleep: None,
+            seen: None,
+            certain: false,
             place: None,
             route: None,
             helps: false,
@@ -156,7 +186,7 @@ async fn patient<F: Future<Output = anyhow::Result<()>>>(
 ) -> anyhow::Result<()> {
     for pause in [100, 300, 800] {
         match attempt().await {
-            Err(error) if busy(&error.to_string()) => {}
+            Err(error) if busy(&error.to_string()) || error.to_string() == ON_ITS_WAY => {}
             done => return done,
         }
         tokio::time::sleep(Duration::from_millis(pause)).await;
@@ -169,6 +199,7 @@ async fn answer(door: Door, ask: Ask) -> Value {
         "control.apply" => apply(door, ask).await,
         "receipts.get" => receipt(&door, &ask),
         op => read(&door, op, &ask.arguments)
+            .await
             .map_or_else(|error| errors::read(op, &ask.arguments, error), ok),
     }
 }
@@ -253,7 +284,13 @@ fn parse(door: Door, ask: Ask) -> Result<(Write, &'static Part), Value> {
     let name = args["name"].as_str().unwrap_or_default().to_owned();
     if matches!(
         name.as_str(),
-        "agents.create" | "agents.update" | "agents.patch" | "agents.duplicate" | "agents.archive"
+        "agents.create"
+            | "agents.update"
+            | "agents.patch"
+            | "agents.duplicate"
+            | "agents.archive"
+            | "queue.release_hold"
+            | "accounts.browser_reset"
     ) {
         return Err(refused("owner_only_preference".into()));
     }
@@ -353,7 +390,7 @@ fn view(mut receipt: Value) -> Value {
         "detail":"matrix.control.read('operations.receipt',{operation},selection)"})
 }
 
-fn read(door: &Door, op: &str, args: &Value) -> Result<Value, Error> {
+async fn read(door: &Door, op: &str, args: &Value) -> Result<Value, Error> {
     let caller = &door.binding.launch.session_id;
     let writes = door.root.controls(caller).unwrap_or(false);
     match op {
@@ -380,7 +417,7 @@ fn read(door: &Door, op: &str, args: &Value) -> Result<Value, Error> {
             if op.write {
                 return Err("read_only".into());
             }
-            let value = reads::answer(door, op.name, &args["input"])?;
+            let value = reads::answer(door, op.name, &args["input"]).await?;
             let all = json!({"describe":true});
             if args.get("selection").is_some_and(|s| !s.is_object()) {
                 return Err(errors::argument("selection must be an object"));
@@ -391,8 +428,32 @@ fn read(door: &Door, op: &str, args: &Value) -> Result<Value, Error> {
     }
 }
 
+/// The value of another read of this Matrix.
+async fn through(door: &Door, family: &Family, op: &str, args: Value) -> Result<Value, Error> {
+    if !(family.open)(door) {
+        return Err("unavailable".into());
+    }
+    let ask = Ask {
+        action: op.into(),
+        arguments: args,
+        operation: None,
+    };
+    let mut said = (family.answer)(door.clone(), ask).await;
+    if said["state"] == "ok" {
+        return Ok(said["value"].take());
+    }
+    Err(said["error"]["code"]
+        .as_str()
+        .unwrap_or("unavailable")
+        .into())
+}
+
 fn readable() -> impl Iterator<Item = &'static Operation> {
-    reads::ALL.iter().map(|(op, _)| op)
+    let asked = reads::PAGES.iter().flat_map(|part| part.iter());
+    reads::ALL
+        .iter()
+        .map(|(op, _)| op)
+        .chain(asked.map(|(op, _)| op))
 }
 
 fn catalogue() -> impl Iterator<Item = &'static Operation> {
@@ -415,6 +476,12 @@ fn offered(door: &Door, name: &str) -> Option<&'static Operation> {
 
 fn find(name: &str) -> Option<&'static Operation> {
     catalogue().find(|op| op.name == name)
+}
+
+/// Whether this name of the old catalogue is built here.
+#[cfg(test)]
+pub(super) fn offers(name: &str) -> bool {
+    find(name).is_some()
 }
 
 fn known_domain(name: &str) -> bool {

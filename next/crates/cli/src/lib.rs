@@ -6,6 +6,17 @@ mod transport;
 use std::{path::PathBuf, time::Duration};
 use transport::{Destination, Endpoint};
 
+/// A session ID of the old Matrix. Neither system knows those of the other,
+/// so this is refused here and never sent anywhere.
+pub fn of_the_old_system(arg: &str) -> bool {
+    arg.strip_prefix("sess-").is_some_and(|id| {
+        id.len() == 8
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
+}
+
 #[derive(Parser)]
 #[command(
     about = "Use the session service. Choose a unique operation ID for each change.",
