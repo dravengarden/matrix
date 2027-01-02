@@ -138,6 +138,7 @@ pub(super) struct Record {
     cancel: Option<String>,
     selected: Option<selection::Plan>,
     mode: Option<&'static str>,
+    reads: Option<managed::Reads>,
 }
 #[derive(Clone)]
 enum Authority {
@@ -261,8 +262,11 @@ impl Record {
             )?,
             "children cannot call"
         );
-        if self.purpose == "review" {
+        if self.purpose == "review" && self.reads.is_none() {
             same_repository(tx, caller, child)?;
+        }
+        if let Some(reads) = &self.reads {
+            reads.check(tx, caller, child)?;
         }
         let count = |sql: &str| tx.query_row(sql, [caller], |r| r.get::<_, u32>(0));
         ensure!(
@@ -681,8 +685,13 @@ pub(super) const SIGNED_OUT: Unstarted = Unstarted {
     code: "authentication_required",
     text: "its account is signed out",
 };
+pub(super) const NO_COPY: Unstarted = Unstarted {
+    stop: "preparation-failed:",
+    code: "preparation_failed",
+    text: "the worktree of its caller could not be copied",
+};
 fn cause(operation: &str) -> Option<&'static Unstarted> {
-    [&LATE, &OFFLINE, &SIGNED_OUT]
+    [&LATE, &OFFLINE, &SIGNED_OUT, &NO_COPY]
         .into_iter()
         .find(|cause| operation.starts_with(cause.stop))
 }
@@ -697,6 +706,49 @@ pub(super) fn unstarted(tx: &Transaction<'_>, id: &str) -> Result<Option<&'stati
         .optional()?
         .flatten();
     Ok(stop.as_deref().and_then(cause))
+}
+
+/// What the Machine said when it could not copy the tree of the caller.
+pub(super) fn copy_reason(tx: &Transaction<'_>, id: &str) -> Result<Option<String>> {
+    let said: Option<String> = tx
+        .query_row(
+            "SELECT failure FROM agent_calls JOIN service_projects ON session=child WHERE call=?",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(said
+        .as_deref()
+        .and_then(|said| said.strip_prefix(project::FAILED))
+        .map(without_places))
+}
+
+/// Names inside the tree are the caller's own. Absolute paths can name the
+/// project, another session or the Machine, so they are left out.
+fn without_places(text: &str) -> String {
+    let mut words = vec![];
+    let mut quote = None;
+    for word in text.split_whitespace() {
+        if let Some(q) = quote {
+            if word.contains(q) {
+                quote = None;
+            }
+            continue;
+        }
+        let Some((before, after)) = word.split_once('/').filter(|(before, _)| {
+            !before.ends_with(|c: char| c.is_alphanumeric() || "._-".contains(c))
+        }) else {
+            words.push(word);
+            continue;
+        };
+        words.push("[path hidden]");
+        quote = before
+            .chars()
+            .last()
+            .filter(|q| matches!(q, '\'' | '"' | '`') && !after.contains(*q));
+    }
+    words.join(" ")
 }
 
 /// A result that will never come, with the code of its cause.
@@ -749,6 +801,7 @@ impl Joined {
             cancel: Some(id.into()),
             selected: None,
             mode: None,
+            reads: None,
         };
         self.stop_call(by.clone(), &by, &request, record, point)
             .await
@@ -1151,6 +1204,10 @@ async fn invoke_once(
     let mut requested_preset = None;
     let mut review = None;
     let fresh = action == "calls.start";
+    let reads = managed
+        .as_ref()
+        .map(|start| managed::Reads::of(root, &parent, start))
+        .transpose()?;
     let mut stopped = None;
     let (request, account, title, purpose, text, cancel) = match action {
         "calls.cancel" => {
@@ -1168,8 +1225,8 @@ async fn invoke_once(
             )
         }
         "calls.start" => {
-            let mut q: CallStart = match &managed {
-                Some(input) => input.request(root, &parent, &reg.provider)?,
+            let mut q: CallStart = match managed.as_ref().zip(reads.as_ref()) {
+                Some((input, reads)) => input.request(root, &parent, &reg.provider, reads)?,
                 None => serde_json::from_value(args)?,
             };
             if q.purpose == CallPurpose::Task && q.preset.is_some() {
@@ -1186,7 +1243,6 @@ async fn invoke_once(
                 requested_preset = q.preset.take();
             }
             let (purpose, mut text) = if managed.is_some() && q.purpose == CallPurpose::Review {
-                ensure!(reg.project().is_some(), "review requires a project");
                 ("review", q.text.clone())
             } else {
                 instruction(&q, reg.project())?
@@ -1217,6 +1273,10 @@ async fn invoke_once(
                     q.account = Some(service.scope.clone());
                 }
             }
+            if let Some(reads) = &reads {
+                let one = root.members.is_empty() && !root.directory_root;
+                reads.local(one || q.account.is_some())?;
+            }
             let req = Request::Create(Create {
                 title: None,
                 sources: None,
@@ -1241,8 +1301,8 @@ async fn invoke_once(
             )
         }
         "calls.continue" => {
-            let mut q: CallContinue = match &managed {
-                Some(input) => Row::continuation(root, &parent, input)?,
+            let mut q: CallContinue = match managed.as_ref().zip(reads.as_ref()) {
+                Some((input, reads)) => Row::continuation(root, &parent, input, reads)?,
                 None => serde_json::from_value(args)?,
             };
             let row = get(&q.call)?;
@@ -1346,6 +1406,7 @@ async fn invoke_once(
     let record = Record {
         image: managed.as_ref().and_then(|q| q.image.clone()),
         mode,
+        reads,
         policy,
         requested_preset,
         review,

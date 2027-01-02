@@ -28,10 +28,19 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
     let cause = calls::unstarted(tx, id)?.filter(|_| state == "stopped");
     let state = if cause.is_some() { "failed" } else { state };
     let result = match (state, cause) {
-        (_, Some(why)) => format!(
-            "failed, error {}: {} and its prompt was not sent",
-            why.code, why.text
-        ),
+        (_, Some(why)) => {
+            let said = if why.code == calls::NO_COPY.code {
+                calls::copy_reason(tx, id)?.map(|said| format!(" ({said})"))
+            } else {
+                None
+            };
+            format!(
+                "failed, error {}: {}{} and its prompt was not sent",
+                why.code,
+                why.text,
+                said.unwrap_or_default()
+            )
+        }
         ("unclear", _) => "unclear, a person must look".into(),
         ("needs_person", _) => "a person must look".into(),
         (other, _) => other.into(),
@@ -889,6 +898,16 @@ impl Joined {
         })
     }
 
+    /// The Machine refused to copy the caller's tree for this managed child.
+    fn copy_failed(&self, child: &str) -> Result<bool> {
+        self.db.read_with(|tx| {
+            Ok(
+                matches!(Self::checkout_in(tx, child)?, project::Checkout::Failed(_))
+                    && calls::managed::copied_tree(tx, child)?.is_some(),
+            )
+        })
+    }
+
     /// Why this call fails now, with nothing of it sent: its start did not leave,
     /// or its worker runs and the account lets no turn of it leave. A lost sign-in fails at once. A place or a permitted start comes
     /// some day, so waiting for one never does.
@@ -929,6 +948,8 @@ impl Joined {
         };
         let cause = if signed_out {
             &calls::SIGNED_OUT
+        } else if self.copy_failed(child)? {
+            &calls::NO_COPY
         } else {
             let free = matches!(
                 gate,
