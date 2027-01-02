@@ -60,3 +60,17 @@ in `next/place/lines.test.mts` and `next/place/lab`.
 
 Every browser needs about 1 GB. Without that room it is killed, and a case then
 fails with "Target crashed".
+
+A conversation whose prompt cache expired goes on in a fresh one. This check
+sends one prompt to such a conversation on each screen of both engines, looks
+for the line that says so, and counts the prompts at the scripted Machine:
+
+```bash
+SLOW_PROVIDER=antigravity SLOW_USED=90000 SLOW_PROMPTS=2 ... websocket::slow_guest::seed   # as above, into /fresh/rested
+python3 tests/slow-line/rest.py /fresh/rested 5
+SLOW_USED=90000 SLOW_CONFIG='{"cache_renewal":true}' bash tests/slow-line/stand.sh /fresh/rested /page /results renewal
+```
+
+`SLOW_PROVIDER` is `codex` without a choice. With `antigravity` name it for
+`stand.sh` too, with `SOCAT`, and take `session_options` and `access_modes` out
+of the offers: the scripted worker does not confirm a model.

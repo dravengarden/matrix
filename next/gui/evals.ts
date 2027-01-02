@@ -35,7 +35,7 @@ function duration(value: string | null): number {
   return value !== null && ["1d","7d","28d","90d"].includes(value) ? Number(value.slice(0,-1)) * day : 0;
 }
 
-export function evaluateSessions(url: URL, all: readonly Located[], now: number): Response {
+export function evaluateSessions(url: URL, all: readonly Located[], now: number, timings = false): Response {
   const name = url.pathname.slice("/api/evals/".length);
   const q = url.searchParams;
   const bad = () => new Response("Unsupported session metric or dimension.", { status: 400 });
@@ -74,7 +74,9 @@ export function evaluateSessions(url: URL, all: readonly Located[], now: number)
       return answer({ mode: "monitor", ledger: { backend: "session summaries", rows: all.length, bytes: null },
         capture: { emitted_total: 0, dropped_total: 0, emitted_24h: 0, dropped_24h: 0 },
         projectors: [], facts_24h: [{ family: "sessions", rows: within(day).length }],
-        vela: { configured: false, readable: false, error: null, complete_through_ms: null, unsent_facts: 0, oldest_unsent_age_ms: null } });
+        // The timings go to Vela on the host of the service. Nothing reads them back here.
+        vela: { configured: timings, readable: false,
+          error: timings ? "Evals use session summaries here, Vela holds timings only" : "Evals use session summaries here, timings are off", complete_through_ms: null, unsent_facts: 0, oldest_unsent_age_ms: null } });
     case "overview":
       return answer({ domains: [{ domain: metric.domain, metrics: [{
         ...metric, metric: metric.id, ...aggregate(rows), delta: null,

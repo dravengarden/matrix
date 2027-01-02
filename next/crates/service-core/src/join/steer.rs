@@ -141,6 +141,11 @@ impl Joined {
         self
     }
 
+    pub fn with_queue_control(mut self, enabled: bool) -> Self {
+        self.offers.queue_control = enabled;
+        self
+    }
+
     pub fn with_steer_source(mut self, enabled: bool, drafts: bool) -> Self {
         self.offers.steer_source = enabled && self.offers.delivery_steer;
         self.offers.drafts = drafts;

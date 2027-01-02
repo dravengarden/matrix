@@ -1,3 +1,4 @@
+import { isNotice } from "./notices.ts";
 import { isTruthy } from "./truth.ts";
 import { completionUpdate } from "./commands.ts";
 import { record } from "../crates/service/contract.generated.ts";
@@ -215,17 +216,18 @@ export abstract class Following extends Directory {
     for (const row of rows) this.titles.set(row.session,row.title);
     this.trash.learn(rows);
     this.send?.({ type: "sessions", sessions: rows.map(row => {
-      // List omits Steer. Keep the open turn's binding until changed() reads
-      // its history below. The service still checks the exact worker and turn.
-      const steer = this.openedSessions.has(row.session) && row.activity === "busy"
-        ? this.sessions.get(row.session)?.record?.summary.steer : undefined;
+      // List omits Steer and Wrap up. Keep the open turn's binding until changed()
+      // reads its history below. The service still checks the exact worker and turn.
+      const { steer, wrap } = (this.openedSessions.has(row.session) && row.activity === "busy"
+        ? this.sessions.get(row.session)?.record?.summary : undefined) ?? {};
       // List tells the worker only of a session that a person can start again,
       // and of one that sleeps. For another one the last detail read stays
       // valid, but an ended worker behind new work is gone.
       const prior = this.actions.row(row.session);
       const woke = prior?.worker?.state === "ended" && (row.last !== prior.last || row.activity === "busy");
       const worker = row.worker ?? (row.again === undefined && !woke ? prior?.worker : undefined);
-      return this.meta({ ...row, ...(worker != null ? { worker } : {}), ...(steer != null && row.steer == null ? { steer } : {}) });
+      return this.meta({ ...row, ...(worker != null ? { worker } : {}), ...(steer != null && row.steer == null ? { steer } : {}),
+        ...(wrap != null && row.wrap == null ? { wrap } : {}) });
     }) });
     this.models(rows);
     this.contexts(rows, this.send);
@@ -408,9 +410,9 @@ export abstract class Following extends Directory {
     const result = shown(
       session,
       event,
-      entry?.origin === undefined
+      entry === undefined || !isNotice(entry)
         ? undefined
-        : { entry, href: this.callChildren.link(session, entry.origin.child) },
+        : { entry, title: this.titles.get(entry.origin?.child ?? "") },
       entry?.from_session !== undefined ||
         (event.prompt !== undefined && this.sessions.get(session)?.added.has(event.prompt) === true),
     );
@@ -580,6 +582,6 @@ export abstract class Following extends Directory {
   protected ahead(session: string, before: number, count: number, cancel?: AbortSignal): void {
     if (this.service.adaptive) return;
     for (let i = 0; i < count && before - i * 128 > 1; i++)
-      this.service.early("/v1/transcript", { session, limit: 128, before: before - i * 128 }, false, undefined, cancel)?.catch(() => undefined);
+      this.service.early("/v1/transcript", { session, limit: 128, before: before - i * 128 }, false, undefined, cancel, "ahead")?.catch(() => undefined);
   }
 }

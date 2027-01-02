@@ -651,6 +651,12 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
             row.background = None;
             row.watching = None;
         }
+        if !reads("child_states") {
+            row.task = None;
+            row.passive = None;
+            row.broken = None;
+            row.updating = None;
+        }
         if row.call.is_none() && !reads("planner") {
             row.parent = None;
         }

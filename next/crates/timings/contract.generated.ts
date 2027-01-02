@@ -62,10 +62,10 @@ export function decodeAction(raw: unknown): T_Action | Refusal {
   return { tag: v_tag, n: v_n, at: v_at, trace: v_trace, name: v_name, ...(v_session === undefined ? {} : { session: v_session }), ms: v_ms, outcome: v_outcome, ...(v_reason === undefined ? {} : { reason: v_reason }), ...(v_source === undefined ? {} : { source: v_source }), stages: v_stages };
 }
 
-export type T_ActionName = "app_open" | "line_open" | "session_switch";
+export type T_ActionName = "app_open" | "line_open" | "session_switch" | "scrollback";
 
 export function decodeActionName(raw: unknown): T_ActionName | Refusal {
-  return raw === "app_open" || raw === "line_open" || raw === "session_switch" ? raw : new Refusal("", "app_open | line_open | session_switch", raw);
+  return raw === "app_open" || raw === "line_open" || raw === "session_switch" || raw === "scrollback" ? raw : new Refusal("", "app_open | line_open | session_switch | scrollback", raw);
 }
 
 export type T_ActionTag = "action";
@@ -74,11 +74,11 @@ export function decodeActionTag(raw: unknown): T_ActionTag | Refusal {
   return raw === "action" ? raw : refusal;
 }
 
-export type T_Asked = { readonly tag: T_AskedTag; readonly n: T_Count; readonly at: T_Time; readonly trace: T_Trace; readonly span: T_Span; readonly route: T_Route; readonly kind?: T_Word; readonly session?: T_Id; readonly operation?: T_Id; readonly attempt?: T_Count; readonly waited?: T_Ms; readonly stalled?: T_Ms; readonly connecting?: T_Ms; readonly first?: T_Ms; readonly ms: T_Ms; readonly bytes?: T_Bytes; readonly status?: T_Status; readonly outcome: T_Word; readonly reason?: T_Word; readonly way?: T_Word };
+export type T_Asked = { readonly tag: T_AskedTag; readonly n: T_Count; readonly at: T_Time; readonly trace: T_Trace; readonly span: T_Span; readonly route: T_Route; readonly kind?: T_Word; readonly session?: T_Id; readonly operation?: T_Id; readonly attempt?: T_Count; readonly waited?: T_Ms; readonly stalled?: T_Ms; readonly connecting?: T_Ms; readonly first?: T_Ms; readonly ms: T_Ms; readonly bytes?: T_Bytes; readonly status?: T_Status; readonly outcome: T_Word; readonly reason?: T_Word; readonly purpose?: T_Word; readonly way?: T_Word };
 
 export function decodeAsked(raw: unknown): T_Asked | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "n", "at", "trace", "span", "route", "kind", "session", "operation", "attempt", "waited", "stalled", "connecting", "first", "ms", "bytes", "status", "outcome", "reason", "way"];
+  const keys: readonly string[] = ["tag", "n", "at", "trace", "span", "route", "kind", "session", "operation", "attempt", "waited", "stalled", "connecting", "first", "ms", "bytes", "status", "outcome", "reason", "purpose", "way"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeAskedTag(raw["tag"]);
@@ -126,9 +126,11 @@ export function decodeAsked(raw: unknown): T_Asked | Refusal {
   if (v_outcome instanceof Refusal) return v_outcome.at("outcome");
   const v_reason = Object.hasOwn(raw, "reason") ? decodeWord(raw["reason"]) : undefined;
   if (v_reason instanceof Refusal) return v_reason.at("reason");
+  const v_purpose = Object.hasOwn(raw, "purpose") ? decodeWord(raw["purpose"]) : undefined;
+  if (v_purpose instanceof Refusal) return v_purpose.at("purpose");
   const v_way = Object.hasOwn(raw, "way") ? decodeWord(raw["way"]) : undefined;
   if (v_way instanceof Refusal) return v_way.at("way");
-  return { tag: v_tag, n: v_n, at: v_at, trace: v_trace, span: v_span, route: v_route, ...(v_kind === undefined ? {} : { kind: v_kind }), ...(v_session === undefined ? {} : { session: v_session }), ...(v_operation === undefined ? {} : { operation: v_operation }), ...(v_attempt === undefined ? {} : { attempt: v_attempt }), ...(v_waited === undefined ? {} : { waited: v_waited }), ...(v_stalled === undefined ? {} : { stalled: v_stalled }), ...(v_connecting === undefined ? {} : { connecting: v_connecting }), ...(v_first === undefined ? {} : { first: v_first }), ms: v_ms, ...(v_bytes === undefined ? {} : { bytes: v_bytes }), ...(v_status === undefined ? {} : { status: v_status }), outcome: v_outcome, ...(v_reason === undefined ? {} : { reason: v_reason }), ...(v_way === undefined ? {} : { way: v_way }) };
+  return { tag: v_tag, n: v_n, at: v_at, trace: v_trace, span: v_span, route: v_route, ...(v_kind === undefined ? {} : { kind: v_kind }), ...(v_session === undefined ? {} : { session: v_session }), ...(v_operation === undefined ? {} : { operation: v_operation }), ...(v_attempt === undefined ? {} : { attempt: v_attempt }), ...(v_waited === undefined ? {} : { waited: v_waited }), ...(v_stalled === undefined ? {} : { stalled: v_stalled }), ...(v_connecting === undefined ? {} : { connecting: v_connecting }), ...(v_first === undefined ? {} : { first: v_first }), ms: v_ms, ...(v_bytes === undefined ? {} : { bytes: v_bytes }), ...(v_status === undefined ? {} : { status: v_status }), outcome: v_outcome, ...(v_reason === undefined ? {} : { reason: v_reason }), ...(v_purpose === undefined ? {} : { purpose: v_purpose }), ...(v_way === undefined ? {} : { way: v_way }) };
 }
 
 export type T_AskedTag = "asked";
@@ -233,6 +235,19 @@ export function decodeChangeTag(raw: unknown): T_ChangeTag | Refusal {
   return raw === "change" ? raw : refusal;
 }
 
+export type T_Code = string & { readonly [brand]: "Timings.Code" };
+
+export function isCode(raw: unknown): raw is T_Code {
+  return typeof raw === "string" && raw.length > 0 && raw.length <= 64 && "abcdefghijklmnopqrstuvwxyz".includes(raw.charAt(0)) && Array.from(raw.slice(1)).every(c => "abcdefghijklmnopqrstuvwxyz0123456789_.".includes(c));
+}
+export function makeCode(raw: unknown): T_Code | Refusal {
+  return isCode(raw) ? raw : new Refusal("", "Code", raw);
+}
+
+export function decodeCode(raw: unknown): T_Code | Refusal {
+  return makeCode(raw);
+}
+
 export type T_Contract = { readonly command: T_Batch };
 
 export function decodeContract(raw: unknown): T_Contract | Refusal {
@@ -264,7 +279,7 @@ export function decodeEngine(raw: unknown): T_Engine | Refusal {
   return raw === "blink" || raw === "webkit" || raw === "gecko" || raw === "other" ? raw : new Refusal("", "blink | webkit | gecko | other", raw);
 }
 
-export type T_Event = T_Asked | T_Action | T_Change;
+export type T_Event = T_Asked | T_Action | T_Change | T_Fault | T_Smooth;
 
 export function decodeEvent(raw: unknown): T_Event | Refusal {
   if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
@@ -272,6 +287,8 @@ export function decodeEvent(raw: unknown): T_Event | Refusal {
     case "asked": return decodeAsked(raw);
     case "action": return decodeAction(raw);
     case "change": return decodeChange(raw);
+    case "fault": return decodeFault(raw);
+    case "smooth": return decodeSmooth(raw);
     default: return new Refusal("tag", "known variant", raw["tag"]);
   }
 }
@@ -288,6 +305,42 @@ export function decodeEvents(raw: unknown): T_Events | Refusal {
     values.push(value);
   }
   return values;
+}
+
+export type T_Fault = { readonly tag: T_FaultTag; readonly n: T_Count; readonly at: T_Time; readonly trace: T_Trace; readonly code: T_Code; readonly level: T_Word; readonly count: T_Count };
+
+export function decodeFault(raw: unknown): T_Fault | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "n", "at", "trace", "code", "level", "count"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeFaultTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "n")) return new Refusal("n", "required");
+  const v_n = decodeCount(raw["n"]);
+  if (v_n instanceof Refusal) return v_n.at("n");
+  if (!Object.hasOwn(raw, "at")) return new Refusal("at", "required");
+  const v_at = decodeTime(raw["at"]);
+  if (v_at instanceof Refusal) return v_at.at("at");
+  if (!Object.hasOwn(raw, "trace")) return new Refusal("trace", "required");
+  const v_trace = decodeTrace(raw["trace"]);
+  if (v_trace instanceof Refusal) return v_trace.at("trace");
+  if (!Object.hasOwn(raw, "code")) return new Refusal("code", "required");
+  const v_code = decodeCode(raw["code"]);
+  if (v_code instanceof Refusal) return v_code.at("code");
+  if (!Object.hasOwn(raw, "level")) return new Refusal("level", "required");
+  const v_level = decodeWord(raw["level"]);
+  if (v_level instanceof Refusal) return v_level.at("level");
+  if (!Object.hasOwn(raw, "count")) return new Refusal("count", "required");
+  const v_count = decodeCount(raw["count"]);
+  if (v_count instanceof Refusal) return v_count.at("count");
+  return { tag: v_tag, n: v_n, at: v_at, trace: v_trace, code: v_code, level: v_level, count: v_count };
+}
+
+export type T_FaultTag = "fault";
+
+export function decodeFaultTag(raw: unknown): T_FaultTag | Refusal {
+  return raw === "fault" ? raw : refusal;
 }
 
 export type T_Id = string & { readonly [brand]: "Timings.Id" };
@@ -333,6 +386,52 @@ export function makeRoute(raw: unknown): T_Route | Refusal {
 
 export function decodeRoute(raw: unknown): T_Route | Refusal {
   return makeRoute(raw);
+}
+
+export type T_Smooth = { readonly tag: T_SmoothTag; readonly n: T_Count; readonly at: T_Time; readonly trace: T_Trace; readonly during: T_Word; readonly ms: T_Ms; readonly tasks?: T_Count; readonly blocked?: T_Ms; readonly worst: T_Ms; readonly frames?: T_Count; readonly late?: T_Count; readonly input?: T_Ms };
+
+export function decodeSmooth(raw: unknown): T_Smooth | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "n", "at", "trace", "during", "ms", "tasks", "blocked", "worst", "frames", "late", "input"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeSmoothTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "n")) return new Refusal("n", "required");
+  const v_n = decodeCount(raw["n"]);
+  if (v_n instanceof Refusal) return v_n.at("n");
+  if (!Object.hasOwn(raw, "at")) return new Refusal("at", "required");
+  const v_at = decodeTime(raw["at"]);
+  if (v_at instanceof Refusal) return v_at.at("at");
+  if (!Object.hasOwn(raw, "trace")) return new Refusal("trace", "required");
+  const v_trace = decodeTrace(raw["trace"]);
+  if (v_trace instanceof Refusal) return v_trace.at("trace");
+  if (!Object.hasOwn(raw, "during")) return new Refusal("during", "required");
+  const v_during = decodeWord(raw["during"]);
+  if (v_during instanceof Refusal) return v_during.at("during");
+  if (!Object.hasOwn(raw, "ms")) return new Refusal("ms", "required");
+  const v_ms = decodeMs(raw["ms"]);
+  if (v_ms instanceof Refusal) return v_ms.at("ms");
+  const v_tasks = Object.hasOwn(raw, "tasks") ? decodeCount(raw["tasks"]) : undefined;
+  if (v_tasks instanceof Refusal) return v_tasks.at("tasks");
+  const v_blocked = Object.hasOwn(raw, "blocked") ? decodeMs(raw["blocked"]) : undefined;
+  if (v_blocked instanceof Refusal) return v_blocked.at("blocked");
+  if (!Object.hasOwn(raw, "worst")) return new Refusal("worst", "required");
+  const v_worst = decodeMs(raw["worst"]);
+  if (v_worst instanceof Refusal) return v_worst.at("worst");
+  const v_frames = Object.hasOwn(raw, "frames") ? decodeCount(raw["frames"]) : undefined;
+  if (v_frames instanceof Refusal) return v_frames.at("frames");
+  const v_late = Object.hasOwn(raw, "late") ? decodeCount(raw["late"]) : undefined;
+  if (v_late instanceof Refusal) return v_late.at("late");
+  const v_input = Object.hasOwn(raw, "input") ? decodeMs(raw["input"]) : undefined;
+  if (v_input instanceof Refusal) return v_input.at("input");
+  return { tag: v_tag, n: v_n, at: v_at, trace: v_trace, during: v_during, ms: v_ms, ...(v_tasks === undefined ? {} : { tasks: v_tasks }), ...(v_blocked === undefined ? {} : { blocked: v_blocked }), worst: v_worst, ...(v_frames === undefined ? {} : { frames: v_frames }), ...(v_late === undefined ? {} : { late: v_late }), ...(v_input === undefined ? {} : { input: v_input }) };
+}
+
+export type T_SmoothTag = "smooth";
+
+export function decodeSmoothTag(raw: unknown): T_SmoothTag | Refusal {
+  return raw === "smooth" ? raw : refusal;
 }
 
 export type T_Span = string & { readonly [brand]: "Timings.Span" };

@@ -425,7 +425,10 @@ impl<L: Ledger> Inner<L> {
         self.calls.remove(id);
         let old = match self.ledger.view(id) {
             // Its own record cannot be read, so there is none to mark.
-            Err(Error::Conflict) => return Ok(()),
+            Err(Error::Conflict) => {
+                self.ledger.unreadable(id);
+                return Ok(());
+            }
             old => old?,
         };
         if let Some(old) = old

@@ -133,7 +133,9 @@ impl Login {
             match self.binding.provider.as_str() {
                 "matrix-pi-anthropic" => "https://console.anthropic.com/settings/keys",
                 "matrix-pi-openai" => "https://platform.openai.com/api-keys",
-                "codex-deepseek" | "deepseek-harness" => "https://platform.deepseek.com/api_keys",
+                "codex-deepseek" | "deepseek-harness" | "matrix-pi-deepseek" => {
+                    "https://platform.deepseek.com/api_keys"
+                }
                 _ => anyhow::bail!("unsupported key provider"),
             }
             .into(),
@@ -162,7 +164,9 @@ impl Login {
             portable_schema: match b.provider.as_str() {
                 "matrix-pi-anthropic" => "anthropic-api-key-v1",
                 "matrix-pi-openai" => "openai-api-key-v1",
-                "codex-deepseek" | "deepseek-harness" => "deepseek-api-key-v1",
+                "codex-deepseek" | "deepseek-harness" | "matrix-pi-deepseek" => {
+                    "deepseek-api-key-v1"
+                }
                 _ => anyhow::bail!("unsupported key provider"),
             }
             .into(),

@@ -122,10 +122,10 @@ async fn fail_closed_start() -> Result<()> {
     fs::write(&config, good.to_string())?;
     Config::check(&config)?;
     for translation in [
-        json!({"token_file":"/run/token"}),
-        json!({"address":"http://127.0.0.1:9","token_file":"token"}),
-        json!({"address":7,"token_file":"/run/token"}),
-        json!({"address":"http://127.0.0.1:9","token_file":"/run/token","more":1}),
+        json!({"socket":"/run/s"}),
+        json!({"socket":"s","destination":"api.example.invalid"}),
+        json!({"socket":7,"destination":"api.example.invalid"}),
+        json!({"socket":"/run/s","destination":"api.example.invalid","more":1}),
         json!("on"),
     ] {
         let mut bad = good.clone();
@@ -361,11 +361,18 @@ async fn read(socket: &mut Socket) -> Result<Value> {
 }
 /// Also the clean-up after a deletion for good. No other test may see that.
 async fn read_any(socket: &mut Socket) -> Result<Value> {
-    let text = timeout(Duration::from_secs(4), socket.next())
-        .await?
-        .context("closed")??;
-    let frame: Value = serde_json::from_str(text.to_text()?)?;
-    Ok(frame)
+    loop {
+        let message = timeout(Duration::from_secs(4), socket.next())
+            .await?
+            .context("closed")??;
+        if let Message::Ping(bytes) = &message
+            && let Some(facts) = floor::reply(bytes)?
+        {
+            socket.send(Message::Text(facts.into())).await?;
+            continue;
+        }
+        return Ok(serde_json::from_str(message.to_text()?)?);
+    }
 }
 fn keypair(path: &Path) -> Result<String> {
     ensure!(
@@ -408,6 +415,7 @@ async fn challenge(process: &Process) -> Result<(Socket, Value)> {
     let (mut socket, _) = connect_async(req).await?;
     let challenge = read(&mut socket).await?;
     assert_eq!(challenge["proof_version"], 3);
+    floor::connected(&challenge);
     Ok((socket, challenge))
 }
 async fn dial(process: &Process, key: &Path, encryption: &str) -> Result<Socket> {
@@ -1253,6 +1261,8 @@ async fn sign_in_requires_registration_counters_and_the_matching_export() -> Res
 
 #[path = "join/extension_start.rs"]
 mod extension_start;
+#[path = "join/floor.rs"]
+mod floor;
 #[path = "join/websocket.rs"]
 mod websocket;
 

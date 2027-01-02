@@ -204,6 +204,9 @@ pub struct Config {
     pub(super) compact: bool,
     #[serde(default)]
     pub(super) clear_conversation: bool,
+    /// A long conversation whose prompt cache expired starts fresh.
+    #[serde(default)]
+    pub(super) cache_renewal: bool,
     #[serde(default)]
     pub(super) steer: bool,
     #[serde(default)]
@@ -239,7 +242,6 @@ pub struct Config {
     pub(super) settings_integration: bool,
     /// Read apart: a fault in here only turns translation off.
     pub(super) settings_translation: Option<serde_json::Value>,
-    pub(super) translation_blocks: Option<serde_json::Value>,
     #[serde(default)]
     pub(super) settings_capacity: bool,
     #[serde(default)]
@@ -463,6 +465,10 @@ impl Config {
             schedule_draft: self.drafts && self.schedule_draft,
             automations: self.settings_automations && self.access_modes,
             clear: self.clear_conversation,
+            renewal: self.cache_renewal,
+            history_tools: self
+                .agent_calls
+                .is_some_and(|p| p.mode != super::calls::Mode::List),
             commands: self.slash_commands,
             usage: self.settings_usage,
             quota: self.settings_usage && self.settings_quota,
@@ -494,9 +500,6 @@ impl Config {
     pub fn check(path: &Path) -> Result<()> {
         let cfg = Self::read(path)?;
         super::everyday::Everyday::read(&cfg.ledger)?;
-        if cfg.translation_blocks.is_some() {
-            super::storage::document::selection(&cfg)?;
-        }
         if let Some(raw) = &cfg.settings_translation {
             super::translation::Settings::read(raw)?;
         }

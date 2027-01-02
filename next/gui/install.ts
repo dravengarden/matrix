@@ -18,7 +18,6 @@ import { Timings } from "./timings.ts";
 import { TrashClock } from "./trashClock.ts";
 import { Library } from "./library.ts";
 import { SessionTools } from "./sessionTools.ts";
-import { Reader } from "./blocks.ts";
 import { foregroundRead } from "./occupancy.ts";
 import { accountActionForPerson, settings } from "./settings.ts";
 import { reviews } from "./reviews.ts";
@@ -61,7 +60,8 @@ const migrating = document.currentScript?.dataset["old"] !== "off";
 const main = document.currentScript?.dataset["main"];
 const integrity = document.currentScript?.dataset["integrity"];
 let descriptor: Json | undefined;
-let uiLogs = new UiLogs();
+const told = (code: string, level: string): void => timings.fault(code, level);
+let uiLogs = new UiLogs(told);
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
 const place = migrating ? undefined : new Place(globalThis.fetch.bind(globalThis));
@@ -176,7 +176,6 @@ const earlier = new EarlierText({
   tell: (message) => active?.tell(message),
 });
 const library = new Library(call);
-let docReader = new Reader();
 const checkoutReport = new CheckoutReport(call);
 Object.assign(globalThis, { matrixCheckoutReport: checkoutReport });
 const trashClock = new TrashClock();
@@ -229,7 +228,7 @@ function signedOut(): void {
   clearTimeout(timer);
   expires = 0;
   descriptor = undefined;
-  uiLogs = new UiLogs();
+  uiLogs = new UiLogs(told);
   sessionTools = new SessionTools();
   publish("signed-out");
 }
@@ -258,7 +257,6 @@ function forgetPage(): void {
 
 function publish(next: Access, finishReply = false): void {
   if (next === "signed-out") {
-    docReader = new Reader();
     trashClock.clear();
     timings.clear();
     place?.clear();
@@ -574,7 +572,6 @@ const app:PageContext={
   get uiLogs(){return uiLogs;},
   get active(){return active;}, set active(value){active=value;},
   get listProgress(){return listProgress;}, set listProgress(value){listProgress=value;},
-  get docReader(){return docReader;},
   get state(){return state;},
   get expires(){return expires;},
   get signOutGeneration(){return signOutGeneration;},
@@ -719,7 +716,7 @@ if (!migrating) {
       layouts = new BroadcastChannel("matrix-layout");
       layouts.onmessage = ({data}: MessageEvent<unknown>) => {
         if (record(data) && descriptor != null && data["dataset"] === descriptor["dataset_id"])
-          routes.layoutChanged(data["revision"]);
+          routes.layoutChanged(data["revision"], data["scope"]);
       };
     } catch { /* A browser without channels still refreshes the editing tab. */ }
     timings.appOpens();
