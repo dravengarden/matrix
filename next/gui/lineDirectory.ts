@@ -91,12 +91,7 @@ export abstract class Directory extends LineState {
   /** The same for the conversation the page is about to open. */
   earlyConversation(session: string, call?: Call, cancel?: AbortSignal): void {
     if (this.hidden || this.deleted.has(session) || !newSession(session)) return;
-    this.service.early("/v1/commands", { tag: "history", session }, true, call, cancel)?.catch(() => undefined);
-    if (!this.service.expects(session)) {
-      // Before the offers arrive there is no throughput estimate yet.
-      const limit = cancel == null && this.service.adaptive ? this.service.tail(session) : 32;
-      this.service.early("/v1/transcript", {session, limit}, false, call, cancel)?.catch(() => undefined);
-    }
+    this.service.earlyConversation(session, cancel == null && this.service.adaptive ? this.service.tail(session) : undefined, call, cancel);
   }
   protected async drafts({ session, drafts: changes }: T_Summary, opening = false): Promise<readonly Json[]> {
     const known = this.known(session);

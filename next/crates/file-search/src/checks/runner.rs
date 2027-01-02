@@ -76,7 +76,7 @@ pub(super) fn run(
 ) -> Result<Value> {
     let mut worker = lifetime(&key.0)?;
     while !live(key).context("lease expired")? {
-        thread::sleep(TICK)
+        clock::block(TICK)
     }
     let meta = root.metadata()?;
     ensure!(declarations(root)?.1 == epoch && available(), "changed");
@@ -156,7 +156,7 @@ pub(super) fn run(
         {
             open = None
         }
-        thread::sleep(TICK);
+        clock::block(TICK);
     }
     let value = output
         .join()
@@ -203,9 +203,9 @@ pub(crate) fn unit() -> Result<()> {
     // Preparing mounts can span several renewals. Only a heartbeat
     // received after preparation can authorize starting the command.
     let ready = Instant::now();
-    let mut last = rx.recv_timeout(Duration::from_secs(1))?;
+    let mut last = clock::recv_timeout(&rx, Duration::from_secs(1))?;
     while last < ready {
-        last = rx.recv_timeout(Duration::from_secs(1))?;
+        last = clock::recv_timeout(&rx, Duration::from_secs(1))?;
     }
     let mut child = command
         .stdin(Stdio::null())
@@ -228,7 +228,7 @@ pub(crate) fn unit() -> Result<()> {
             let _ = child.kill();
             break child.wait()?;
         }
-        match rx.recv_timeout(TICK) {
+        match clock::recv_timeout(&rx, TICK) {
             Ok(at) => last = at,
             Err(mpsc::RecvTimeoutError::Timeout) if last.elapsed() < Duration::from_secs(1) => {}
             _ => {

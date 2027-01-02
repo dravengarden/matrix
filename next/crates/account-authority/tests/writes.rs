@@ -1,4 +1,5 @@
 //! From the decision to the last byte.
+#![allow(clippy::disallowed_methods)]
 mod common;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, mpsc};

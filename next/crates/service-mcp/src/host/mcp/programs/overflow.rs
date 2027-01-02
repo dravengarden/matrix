@@ -2,11 +2,12 @@
 //! gateway authorizes every request; the store additionally binds each entry
 //! to the exact launch that produced it. No persistent data or new credential.
 use super::finish::{MAX_RESULT_BYTES, largest_fields};
+use clock::Instant;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     sync::{LazyLock, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const OVERFLOW_ROOT: &str = "cowboy://overflow/";

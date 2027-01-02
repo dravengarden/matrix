@@ -1,8 +1,9 @@
 //! Connection-local start status. Outcomes still come only from attempts.
 use super::*;
 use account_authority as ac;
-use std::time::{Duration, Instant};
-use tokio::time::Instant as DeliveryInstant;
+use clock::Instant;
+use clock::Instant as DeliveryInstant;
+use std::time::Duration;
 
 pub(super) const START_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -384,7 +385,7 @@ async fn prompt_waits_for_a_result_that_won_the_lane() -> Result<()> {
         service.recovered();
         Ok::<_, anyhow::Error>(())
     };
-    tokio::time::timeout(Duration::from_secs(3), async {
+    clock::timeout(Duration::from_secs(3), async {
         tokio::try_join!(pending, dispatch)
     })
     .await??;

@@ -2,12 +2,31 @@
 
 In the pinned shell, from next/ after `just setup`, use
 `python3 -B tools/native.py desk HEAD` for edits, or replace HEAD with
-the composed base. This runs the three source checks, tests of the changed
-packages, formatting and all-target Clippy. A service source edit gets the
-library suite first. Landing and release use overlay/related, which adds
-integration tests and all reverse dependencies. Manifest removal or changes
-to the shared build inputs select the workspace. A staged release also runs
-all ignored tests except the separate harnesses listed in tools/staged-filter.
+the composed base. Landing uses overlay/related, which calls `related`.
+
+Tests of the service are chosen by area. areas.toml says which files belong to
+an area and which tests start the whole service for it. Those run only for a
+name: `python3 -B tools/native.py desk HEAD calls`.
+
+| Change | Tests |
+| --- | --- |
+| Files of areas, desk | quick tests of their modules, tests through the service of the areas named |
+| Files of areas, landing | all quick tests, the fixed set |
+| A file without an area, a crate below the service | all quick tests it reaches, the fixed set |
+| Release candidate | everything, by release/tests.sh alone |
+
+The fixed set holds at most 40 tests, for what only the whole service can show.
+A new one needs an old one to go. More than 60 tests through the service are
+refused outside a release; the run prints how many it chose. What needs its own
+harness or the installed release stands in staged-filter and never runs here. Tests listed as late wait 12 s and longer and
+run only at a release. `staged` and `full` are the full regression: they are
+refused unless NEXT_CANDIDATE names the commit and the release holds its lock.
+A direct nextest run of more than 200 such tests is refused by the tests.
+
+service-core only shrinks. Its number of lines stands in areas.toml. Formatting
+and all-target Clippy cover the changed crates.
+
+Manifest removal or changes to the shared build inputs select the workspace.
 
 Only a clean related Rust run can save a success in the user cache. Its key
 uses the entire Git tree, selection, compiler, nextest and build settings.
@@ -42,14 +61,6 @@ Do not raise the number of staged tests at a time to shorten a release. They
 wait on protocol times (2250 test seconds use 500 CPU seconds), so 64 at a
 time once took 47 s instead of 96 s, but four of five runs went red on
 deadlines while other sessions compiled.
-
-Desk edits confined to host Rust files use both service libraries. Ordinary
-edits select host units and browser assembly. MCP-only edits select MCP units
-and top-level host tests. Each group and the three source readers must match.
-Shared definitions, schema, feature changes and new files use the whole
-library. Mixed edits retain package selection. The tag check always runs.
-Landing includes integration programs and reverse dependencies. Formatting
-and Clippy still cover whole selected crates.
 
 The facade keeps the service binary and integration targets. The former
 service library tests retain their Rust names in service-core (including

@@ -395,7 +395,7 @@ impl Joined {
             }
             match pauses.next() {
                 Some(pause) if busy(&error.to_string()) => {
-                    tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+                    clock::sleep(std::time::Duration::from_millis(pause)).await;
                 }
                 _ => return Err(error),
             }

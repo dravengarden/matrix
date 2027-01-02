@@ -17,3 +17,11 @@ This text goes into `next/AGENTS.md`. Only the owner changes it. It gathers `spe
 13. **Speed without less quality.** A check runs once, where it finds most. A fix has a test that failed before. The simplest code that does the work wins. What was not tested is said. Target: a one-line change builds and tests in at most 2 minutes, the whole gate in at most 10, measured.
 14. **Ready to be distributed.** A service assumes no fixed host and no fast link. The API is the only way in; page, CLI and later clients use the same one.
 15. **Everything outside the core is a plugin.** Providers (Codex, Antigravity, Claude), session features and later page parts can be added, replaced and removed without changing or rebuilding the core. A plugin is one directory with a manifest: its actors (TypeScript and Wasm), the contract version it needs, the rights it asks for, its settings and, for a Provider, the program that runs on a Machine. Built-in features use the same way in as later ones; there is no side door. A plugin gets only the rights that the host grants; it can never widen them, and never weaken the protection of an account. If one fails or is removed, the others go on and its accepted items stay visible.
+
+## Time and tests (owner, permanent)
+
+- **Product code is made so that a test can mock time.** It reads the time and waits only through `crates/clock`: `clock::wall`, `clock::Instant`, `clock::sleep`, `clock::timeout`. Clippy refuses every other clock.
+- **No test ever waits for real time.** The test moves the clock, also that of a program it starts. A real limit only ends a broken test. The old places are counted in `tools/areas.toml`, and the number only becomes smaller.
+- **Tests are always faster than a full compile.** `python3 -B tools/native.py desk HEAD` runs what a change reaches, by area.
+- **Development and tests never use LLVM.** Only the release build does.
+- **A full regression runs only for a release candidate,** once, by the release itself. The tools refuse it to everybody else.

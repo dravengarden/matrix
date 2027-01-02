@@ -49,7 +49,7 @@ impl Timings {
         tokio::spawn(async move {
             let mut cpu = cpu_ms();
             loop {
-                tokio::time::sleep(SAMPLE).await;
+                clock::sleep(SAMPLE).await;
                 let Some(thread) = weak.upgrade() else { return };
                 let late = std::mem::take(&mut lock(&thread).worst);
                 let Ok(more) = tokio::task::spawn_blocking(more.clone()).await else {

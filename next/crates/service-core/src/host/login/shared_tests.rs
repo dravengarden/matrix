@@ -1391,10 +1391,10 @@ fn a_confirmed_gateway_passes_start_and_first_prompt_and_keeps_the_bound_launch(
     request.attempt.attempt_id = "prompt".into();
     // A worker can still report exit for one second after key delivery.
     if matches!(route.guard(&request), Err(machine_link::Error::Busy)) {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let end = clock::Instant::now() + std::time::Duration::from_secs(2);
         while !w.login(NEAR).released() {
-            assert!(std::time::Instant::now() < end, "prompt never released");
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert!(clock::Instant::now() < end, "prompt never released");
+            clock::block(std::time::Duration::from_millis(20));
         }
     }
     assert!(route.guard(&request).is_ok());
@@ -2136,7 +2136,7 @@ fn claim_never_waits_for_delivery_while_holding_the_link() -> Result<()> {
         scope.spawn(move || {
             let _ = tx.send(login.confirmed_credential());
         });
-        let result = rx.recv_timeout(std::time::Duration::from_secs(2));
+        let result = clock::recv_timeout(&rx, std::time::Duration::from_secs(2));
         drop(guard);
         assert_eq!(result, Ok(None));
     });
