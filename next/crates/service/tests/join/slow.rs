@@ -344,7 +344,14 @@ async fn slow_machine_does_not_hold_up_another() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })
     .await??;
-    assert_eq!(state(host).await?, "unknown");
+    // The interrupted send settles in a step of its own, after the Machine is away.
+    timeout(Duration::from_secs(5), async {
+        while state(host).await? != "unknown" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
     assert!(host.health().await?["machine_away_since_ms"]["second"].is_null());
     r.path.go();
     r.ws = online(&r.host, &r.key, &r.enc).await?;
