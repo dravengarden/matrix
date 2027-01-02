@@ -226,6 +226,7 @@ macro_rules! family {
 // Families
 pub mod accounts;
 pub mod automations;
+pub mod calls;
 pub mod configuration;
 pub mod docs;
 pub mod documents;

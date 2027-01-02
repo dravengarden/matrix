@@ -109,6 +109,18 @@ mod tests {
         if let Some(path) = std::env::var_os("PARITY_TABLE") {
             std::fs::write(path, table).unwrap();
         }
+        // What the skill texts name is here or in the list beside them.
+        let texts = crate::join::skills::directory();
+        let mut gone = std::collections::BTreeSet::new();
+        for text in texts.iter().map(|skill| &skill.skill_md) {
+            for word in text.split(|c: char| !(c.is_ascii_lowercase() || ".:_".contains(c))) {
+                let word = word.trim_matches(['.', ':']);
+                if word.contains('.') && reason(word).is_some() {
+                    gone.insert(word.to_owned());
+                }
+            }
+        }
+        assert_eq!(Vec::from_iter(gone), crate::join::skills::GONE);
         for topic in ["code", "swarm", "superagent"] {
             assert_eq!(reason(topic), Some(LEFT_OUT));
         }

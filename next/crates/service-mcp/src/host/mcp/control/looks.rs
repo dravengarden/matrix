@@ -8,7 +8,10 @@ use super::{
     page::{self, Answer, Ask, Read, limit, query, read},
     through,
 };
-use crate::host::mcp::reads::{configuration, usage};
+use crate::{
+    host::mcp::reads::{configuration, usage},
+    join::calls::managed,
+};
 use serde_json::{Value, json};
 use service_core::host::mcp::reads::machines;
 use service_wire::preferences::ToolRead;
@@ -56,7 +59,7 @@ pub(super) const READS: &[(Operation, Read)] = &[
     ),
     looks!(
         "sessions.calls",
-        "{session_id:string}; the child sessions of its calls and reviews with their state. Their text is in sessions.history(child)",
+        "{session_id:string,query?:{before?:string}}; its calls and reviews, newest first, 100 on a page, with the state, preset and usage of each. before is next_before of the page before. Their text is in sessions.history(child)",
         calls
     ),
     looks!("sessions.call", "{session_id:string,call:string}", call),
@@ -305,28 +308,49 @@ async fn question(door: &Door, input: &Value) -> Result<Value, Error> {
 }
 
 async fn calls(door: &Door, input: &Value) -> Result<Value, Error> {
-    only_keys(input, &["session_id"])?;
+    only_keys(input, &["session_id", "query"])?;
+    let query = input.get("query").cloned().unwrap_or_else(|| json!({}));
+    only_keys(&query, &["before"])?;
+    let before = query.get("before").map(|_| text(&query, "before"));
+    let before = before.transpose()?.map(str::to_owned);
     let (row, all) = named(door, input).await?;
-    let calls: Vec<_> = all
-        .iter()
-        .filter(|s| s["parent"] == row["session"] && s["call"].is_object())
-        .map(|s| {
-            json!({"call_id":s["call"]["id"],"child_session_id":s["session"],
-                "purpose":s["call"]["purpose"],"state":s["call"]["state"],
-                "notice":s["call"]["notice"],"provider":s["provider"],"title":s["title"],
-                "created_at_ms":s["created_ms"]})
-        })
-        .collect();
-    Ok(json!({"calls":calls}))
+    let (root, parent) = (
+        door.root.clone(),
+        row["session"].as_str().unwrap_or_default().to_owned(),
+    );
+    let page = move || managed::page(&root, &parent, before.as_deref(), 100);
+    let page = tokio::task::spawn_blocking(page).await;
+    let mut page = page.map_err(|_| "unavailable")?.map_err(|_| "not_found")?;
+    for call in page["calls"].as_array_mut().into_iter().flatten() {
+        let child = all
+            .iter()
+            .find(|s| s["session"] == call["child_session_id"]);
+        call["title"] = child.map_or(Value::Null, |s| s["title"].clone());
+        call["notice_delivery"] = child.map_or(Value::Null, |s| s["call"]["notice"].clone());
+    }
+    page["schema"] = json!(1);
+    Ok(page)
 }
 
 async fn call(door: &Door, input: &Value) -> Result<Value, Error> {
     only_keys(input, &["session_id", "call"])?;
-    let id = text(input, "call")?;
-    let all = calls(door, &json!({"session_id":input["session_id"]})).await?;
-    let found = all["calls"].as_array().into_iter().flatten();
-    let mut found = found.filter(|call| call["call_id"] == id);
-    found.next().cloned().ok_or_else(|| "not_found".into())
+    let id = text(input, "call")?.to_owned();
+    let (row, all) = named(door, input).await?;
+    let (root, parent) = (
+        door.root.clone(),
+        row["session"].as_str().unwrap_or_default().to_owned(),
+    );
+    let read = move || managed::summary(&root, &parent, &id);
+    let mut call = tokio::task::spawn_blocking(read)
+        .await
+        .map_err(|_| "unavailable")?
+        .map_err(|_| "not_found")?;
+    let child = all
+        .iter()
+        .find(|s| s["session"] == call["child_session_id"]);
+    call["title"] = child.map_or(Value::Null, |s| s["title"].clone());
+    let notice = child.map_or(Value::Null, |s| s["call"]["notice"].clone());
+    Ok(json!({"schema":1,"call":call,"notice_delivery":notice}))
 }
 
 async fn sol(door: &Door, input: &Value) -> Result<Value, Error> {

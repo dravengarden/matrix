@@ -1535,6 +1535,27 @@ async fn tier(explicit: bool, preset: &str, model: &str, effort: &str) -> Result
     let result = ask(&mut ws, &g, invoke("calls.start", args)).await?;
     assert_eq!(result["state"], "ok", "{result}");
     let child = result["value"]["child"].as_str().context("child")?;
+    let call = &result["value"]["call"];
+    let seen = observation(&mut ws, &g, "calls.inspect", json!({"call_id":call})).await?;
+    assert_eq!(seen["value"]["preset"], preset, "{seen}");
+    assert_eq!(seen["value"]["configuration"]["model"], model);
+    let intents = json!({"intents":[{"role":"analyst","child_session_id":child},
+        {"role":"analyst","escalated_from":call},{"role":"analyst","escalated_from":"other"},
+        {"role":"implementer"}]});
+    let rows =
+        observation(&mut ws, &g, "models.resolve", intents).await?["value"]["resolutions"].clone();
+    assert_eq!(
+        rows[0]["binding"],
+        json!({"provider":"codex","preset":preset,"model":model,"effort":effort})
+    );
+    assert_eq!(
+        rows[0]["why"][1],
+        json!({"step":"continuation","locked":true})
+    );
+    // The owner chose one preset, so nothing is above it.
+    assert_eq!(rows[1]["refusal"]["code"], "preset_unavailable", "{rows}");
+    assert_eq!(rows[2]["refusal"]["code"], "route_receipt_unavailable");
+    assert_eq!(rows[3]["binding"]["preset"], "astra-6-3-medium");
     drop(ws);
     host.stop().await?;
     let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;
@@ -1879,6 +1900,26 @@ async fn call_model_case(
         );
         args["preset"] = json!(expected);
     }
+    // What capabilities names beforehand is what the call then gets.
+    let caps = observation(&mut ws, &g, "calls.capabilities", json!({})).await?["value"].clone();
+    let route = if review { "routine" } else { "analysis" };
+    assert_eq!(
+        caps["auto_routing"][route],
+        json!([{"provider":"codex","preset":expected}]),
+        "{caps}"
+    );
+    let codex = &caps["providers"][0];
+    assert!(
+        codex["presets"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|p| p["id"] == expected))
+    );
+    assert_eq!(caps["providers"][1]["reason"], "policy_denied", "{caps}");
+    assert_eq!(
+        caps["quota"]["accounts"][0]["status"], "unavailable",
+        "{caps}"
+    );
+    assert_eq!(caps["round_budgets"]["high_per_task"], 3);
     let frame = json!({"type":"event","event":{"event":"managed_call","request_id":"ask","grant":g,"action":invoke("calls.start",args)}});
     ws.send(Message::Text(frame.to_string().into())).await?;
     let mut prepared = None;
