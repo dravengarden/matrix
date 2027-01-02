@@ -483,7 +483,7 @@ export function decodeDigest(raw: unknown): T_Digest | Refusal {
 export type T_Markdown = string & { readonly [brand]: "Preferences.Markdown" };
 
 export function isMarkdown(raw: unknown): raw is T_Markdown {
-  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 4096;
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 8192;
 }
 export function makeMarkdown(raw: unknown): T_Markdown | Refusal {
   return isMarkdown(raw) ? raw : new Refusal("", "Markdown", raw);

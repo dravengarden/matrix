@@ -285,7 +285,7 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
                 );
                 return match writes {
                     false => no("call_unavailable"),
-                    true if error.is::<calls::Changed>() => account_changed(),
+                    true if error.is::<calls::Moved>() => account_changed(),
                     // A failed read-back can follow a committed operation.
                     true => uncertain(),
                 };

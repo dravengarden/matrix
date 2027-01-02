@@ -246,6 +246,25 @@ test("notice settlement across shutdown preserves the full kept draft", () => {
   ).toHaveLength(0);
 });
 
+test("a prompt taken back with its call lets the queue go on", () => {
+  for (const [proof, goes] of [
+    ["call-taken-back", ["write_prompt"]],
+    ["refused", []],
+  ] as const) {
+    const s = new Story();
+    s.boot();
+    s.event(finish, 1);
+    const write = s.command(submit("two"));
+    s.command(submit("three"));
+    const settled = s.result(write.effects[0]?.effect_id, {
+      tag: "not_written",
+      proof,
+    });
+    expect<unknown>(settled.effects.map((e) => e.kind)).toEqual([...goes]);
+    expect<unknown>(s.read().items[1]?.location).toBe("not_sent");
+  }
+});
+
 test("a timer cannot settle a gap", () => {
   const s = new Story();
   s.command(create);

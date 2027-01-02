@@ -1206,9 +1206,9 @@ async fn calls_snapshot_change() -> Result<()> {
         (
             "write",
             "calls.cancel",
-            StartGate::Open,
-            Some("caller changed"),
-            1,
+            StartGate::AccountHold,
+            Some("account unavailable"),
+            2,
         ),
         (
             "hold",
@@ -1251,6 +1251,25 @@ async fn calls_snapshot_change() -> Result<()> {
         }
         assert_eq!(checks.load(Ordering::SeqCst), attempts);
     }
+    // A new call that meets one such change is accepted, and only once.
+    let moved = Arc::new(AtomicUsize::new(0));
+    let (count, writer, peer) = (moved.clone(), db.clone(), s.clone());
+    let source = s.clone().with_admission(move |_| {
+        if count.fetch_add(1, Ordering::SeqCst) == 0 {
+            drop(account::adapter(
+                writer.clone(),
+                peer.clone(),
+                Store::default(),
+            ));
+        }
+        StartGate::Open
+    });
+    for _ in 0..2 {
+        ask(&source, "n-a", "calls.start", task("b"), "two", all).await?;
+    }
+    let calls: u32 =
+        db.read_with(|tx| Ok(tx.query_row("SELECT count(*) FROM agent_calls", [], |r| r.get(0))?))?;
+    assert_eq!(calls, 2);
     Ok(())
 }
 
@@ -1307,16 +1326,18 @@ impl Moving {
 #[tokio::test]
 #[ignore = "staged session"]
 async fn calls_start_while_the_account_moves() -> Result<()> {
-    use service::join::calls::Changed;
+    use service::join::calls::Moved;
     let m = Moving::new().await?;
-    // One move refuses the call and stores nothing. Then the same ID starts it.
-    m.moves(1);
+    // More moves than repeats refuse the call and store nothing. Then the same
+    // ID starts it.
+    m.moves(1000);
     let refused = m.go("calls.start", task("a"), "once").await;
-    assert!(refused.unwrap_err().is::<Changed>());
+    assert!(refused.unwrap_err().is::<Moved>());
     assert_eq!(m.calls()?, 0);
+    m.moves(0);
     let first = m.go("calls.start", task("a"), "once").await?;
     // What was accepted is never called "nothing was started".
-    m.moves(1);
+    m.moves(1000);
     let again = m.go("calls.start", task("a"), "once").await?;
     assert_eq!(again["call"], first["call"]);
     assert_eq!(m.calls()?, 1);
@@ -1330,7 +1351,7 @@ async fn calls_cancel_accepted_before_the_account_moved() -> Result<()> {
     let call = m.go("calls.start", task("a"), "one").await?["call"].clone();
     let args = json!({"call":call});
     m.go("calls.cancel", args.clone(), "halt").await?;
-    m.moves(1);
+    m.moves(1000);
     let again = m.go("calls.cancel", args, "halt").await?;
     assert_eq!(again["call"], call);
     Ok(())
@@ -1366,7 +1387,7 @@ impl Waiting {
             })
             .with_line(move || l.load(std::sync::atomic::Ordering::SeqCst));
         parent(&s, "n-a").await?;
-        s.recover(1).await?;
+        s.recover(0).await?;
         let call = ask(
             &s,
             "n-a",
@@ -1465,7 +1486,7 @@ async fn calls_fail_at_once_after_a_lost_sign_in() -> Result<()> {
 }
 
 /// A Machine that is away when the call is made fails it at once. One that
-/// leaves later has ten minutes, and a restart takes nothing of them.
+/// leaves later has ten minutes, over every restart.
 #[tokio::test]
 #[ignore = "staged session"]
 async fn calls_wait_ten_minutes_for_a_machine_that_left() -> Result<()> {
@@ -1479,8 +1500,8 @@ async fn calls_wait_ten_minutes_for_a_machine_that_left() -> Result<()> {
     assert_eq!(row["reason"], "Machine disconnected", "{row}");
     w.failed(10 * MINUTE + 1000, "launch_timeout").await?;
 
-    // After a restart nobody knows that the call waited for a place before, and
-    // the Machine needs a moment to come back.
+    // A call from before this service, of which nothing is stored: nobody knows
+    // that it waited for a place, so its ten minutes begin anew once.
     let w = Waiting::new(true).await?;
     let line = w.line.clone();
     line.store(false, Ordering::SeqCst);
