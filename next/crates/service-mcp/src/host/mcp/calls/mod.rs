@@ -325,7 +325,7 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
 fn account_changed() -> Value {
     refused(
         "account_changed",
-        "The account changed while this was checked. This operation started or stopped nothing. Repeat it with the same operation ID.",
+        "The account or the session changed while this was checked. This operation started or stopped nothing. Repeat it with the same operation ID.",
     )
 }
 

@@ -1251,31 +1251,13 @@ async fn calls_snapshot_change() -> Result<()> {
         }
         assert_eq!(checks.load(Ordering::SeqCst), attempts);
     }
-    // A new call that meets one such change is accepted, and only once.
-    let moved = Arc::new(AtomicUsize::new(0));
-    let (count, writer, peer) = (moved.clone(), db.clone(), s.clone());
-    let source = s.clone().with_admission(move |_| {
-        if count.fetch_add(1, Ordering::SeqCst) == 0 {
-            drop(account::adapter(
-                writer.clone(),
-                peer.clone(),
-                Store::default(),
-            ));
-        }
-        StartGate::Open
-    });
-    for _ in 0..2 {
-        ask(&source, "n-a", "calls.start", task("b"), "two", all).await?;
-    }
-    let calls: u32 =
-        db.read_with(|tx| Ok(tx.query_row("SELECT count(*) FROM agent_calls", [], |r| r.get(0))?))?;
-    assert_eq!(calls, 2);
     Ok(())
 }
 
 /// An account that moves between the look at it and the claim, as often as the test says.
 struct Moving {
     db: Journal,
+    s: Joined,
     moving: Joined,
     moves: Arc<std::sync::atomic::AtomicUsize>,
     _root: tempfile::TempDir,
@@ -1291,7 +1273,7 @@ impl Moving {
         parent(&s, "n-a").await?;
         let moves = Arc::new(AtomicUsize::new(0));
         let (left, writer, peer) = (moves.clone(), db.clone(), s.clone());
-        let moving = s.with_admission(move |_| {
+        let moving = s.clone().with_admission(move |_| {
             if left
                 .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
                 .is_ok()
@@ -1306,6 +1288,7 @@ impl Moving {
         });
         Ok(Self {
             db,
+            s,
             moving,
             moves,
             _root: root,
@@ -1328,13 +1311,11 @@ impl Moving {
 async fn calls_start_while_the_account_moves() -> Result<()> {
     use service::join::calls::Moved;
     let m = Moving::new().await?;
-    // More moves than repeats refuse the call and store nothing. Then the same
-    // ID starts it.
-    m.moves(1000);
+    // One move refuses the call and stores nothing. Then the same ID starts it.
+    m.moves(1);
     let refused = m.go("calls.start", task("a"), "once").await;
     assert!(refused.unwrap_err().is::<Moved>());
     assert_eq!(m.calls()?, 0);
-    m.moves(0);
     let first = m.go("calls.start", task("a"), "once").await?;
     // What was accepted is never called "nothing was started".
     m.moves(1000);
@@ -1354,6 +1335,43 @@ async fn calls_cancel_accepted_before_the_account_moved() -> Result<()> {
     m.moves(1000);
     let again = m.go("calls.cancel", args, "halt").await?;
     assert_eq!(again["call"], call);
+    Ok(())
+}
+
+/// A stop of the caller is the end of what its turn asked for. The worker has
+/// the stop already or not; nothing that waits inside the service starts later.
+#[tokio::test]
+#[ignore = "staged session"]
+async fn no_calls_start_after_an_accepted_stop_of_the_caller() -> Result<()> {
+    for handed in [false, true] {
+        let m = Moving::new().await?;
+        let (s, db) = (&m.s, &m.db);
+        delivered(db, s, "n-a")?;
+        s.step("n-a", 1).await?;
+        let work = json!({"tag":"prompt","session":"n-a","operation":"work","text":"task"});
+        call(s, work).await?;
+        let id = delivered(db, s, "n-a")?;
+        s.step("n-a", 3).await?;
+        receive(db, "n-a", 1, started(0, &id))?;
+        s.follow("n-a", "w", 4).await?;
+        m.moves(usize::MAX);
+        let stop = async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let halt = json!({"tag":"stop","session":"n-a","operation":"halt","prompt":"work"});
+            call(s, halt).await?;
+            if handed {
+                delivered(db, s, "n-a")?;
+                s.step("n-a", 5).await?;
+            }
+            let before = m.calls()?;
+            m.moves(0);
+            Ok::<_, anyhow::Error>(before)
+        };
+        let (answer, before) = tokio::join!(m.go("calls.start", task("a"), "one"), stop);
+        assert_eq!(before?, 0);
+        assert_eq!(m.calls()?, 0, "started after the stop: {answer:?}");
+        assert!(answer.is_err());
+    }
     Ok(())
 }
 

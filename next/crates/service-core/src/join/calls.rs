@@ -31,7 +31,7 @@ impl std::fmt::Display for PresetDenied {
 }
 impl std::error::Error for PresetDenied {}
 
-/// The account or the prompt moved between the look and the write. Nothing was
+/// The account, the session or the prompt moved between the look and the write. Nothing was
 /// accepted, so the same operation may look again. Outside this module it also
 /// says that the operation has no receipt: `invoke_as` looked after the move.
 #[derive(Debug)]
@@ -921,12 +921,11 @@ async fn invoke_as(
     limits: Limits,
     plan: Plan,
 ) -> Result<Value> {
-    // Starts and ends of workers move the account under a new call, the end of
-    // a worker keeps its session busy for a moment, and the prompt moves from
-    // the queue to its turn under a stop. Each refusal changed nothing, so the
-    // same operation looks again. Its receipt is read first each time, so it
-    // is never accepted twice.
-    let repeats = matches!(action, "calls.start" | "calls.continue" | "calls.cancel");
+    // The prompt moves from the queue to its turn under a stop, and the end of a
+    // worker keeps its session busy for a moment. Each refusal changed nothing,
+    // so the same stop looks again. Its receipt is read first each time. A start
+    // never looks again by itself: its caller may have been stopped meanwhile.
+    let repeats = action == "calls.cancel";
     let mut pauses = [20, 40, 80, 160, 320, 320, 320, 320, 320]
         .into_iter()
         .filter(|_| repeats);
@@ -952,11 +951,18 @@ async fn invoke_as(
     // The account can also move before the receipt of an operation that was
     // accepted earlier was looked for. Only without one nothing happened.
     if let (Err(error), Some(op)) = (&result, &operation)
-        && error.is::<Moved>()
-        && let Some(row) = receipt(root, &who.1, op)?
+        && (error.is::<Moved>() || control::busy(&error.to_string()))
     {
-        ensure!(row.digest == plan.digest(action, &args)?, "operation conflict");
-        return row.view(root);
+        if let Some(row) = receipt(root, &who.1, op)? {
+            ensure!(
+                row.digest == plan.digest(action, &args)?,
+                "operation conflict"
+            );
+            return row.view(root);
+        }
+        if !error.is::<Moved>() {
+            return Err(Moved("session busy").into());
+        }
     }
     result
 }
