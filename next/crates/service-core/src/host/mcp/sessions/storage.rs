@@ -146,11 +146,7 @@ impl Reader<'_> {
     }
     /// Older figures are about a conversation that the agent no longer has.
     fn renewed(&self, id: &str) -> Result<u64> {
-        Ok(self.tx.query_row(
-            "SELECT coalesce(max(position),0) FROM service_cache_boundaries WHERE session=?",
-            [id],
-            |r| r.get(0),
-        )?)
+        crate::join::renewal::boundary(self.tx, id)
     }
     pub fn info(&self, id: &str, usage_only: bool) -> Result<Value> {
         let tx = self.tx;
