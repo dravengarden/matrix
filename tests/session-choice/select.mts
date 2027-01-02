@@ -966,6 +966,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     assert.equal(reply.req.headers["x-matrix-account"], "fixture");
     commands.push(cmd);
     if (cmd["tag"] === "begin_login") Object.assign(signIn, { id: String(cmd["operation"]), state: "sent", code: "" });
+    if (cmd["tag"] === "cancel_login") signIn.state = "cancelled";
+    if (cmd["tag"] === "begin_login" && offers.has("slowKey")) await pause(3000);
     if (cmd["tag"] === "submit_login_code") {
       Object.assign(signIn, { code: String(cmd["code"]), state: signIn.verdict });
       // The key arrived, its answer does not.
@@ -4490,6 +4492,31 @@ const cases: Readonly<
       await unkept(page, "synthetic-key");
       await page.goto("about:blank");
     }
+  },
+  /** A reload before the key leaves ends the entry, also where the browser cuts its requests first. */
+  async keyReload(context, url, phone) {
+    const page = await opened(context, url, phone, ["apiKey", "slowKey"]);
+    if (phone) {
+      await page.getByRole("button", { name: "Open sessions", exact: true }).first().tap();
+      await page.getByRole("button", { name: "Settings", exact: true }).last().click();
+      await page.locator("[data-mobile-settings-route=providers]").click();
+    } else {
+      await page.locator("[data-desktop-global-action=settings]").click();
+      await page.locator('[data-settings-section="5"]').click();
+    }
+    await page.getByText("No API key", { exact: true }).waitFor();
+    const field = page.getByLabel("DeepSeek API key");
+    if (!(await field.isVisible())) await page.getByRole("button", { name: "Manage", exact: true }).filter({ visible: true }).last().click();
+    await field.fill("synthetic-key");
+    await page.getByRole("button", { name: "Save key", exact: true }).click();
+    await until("the begin", () => commands.some((c) => c["tag"] === "begin_login"));
+    await page.reload();
+    await until("the cancel", () => commands.some((c) => c["tag"] === "cancel_login"));
+    await pause(3500);
+    const [begin, cancel, ...more] = commands.filter((c) => /login/.test(String(c["tag"])) && c["tag"] !== "login_status");
+    assert.deepEqual([begin?.["tag"], cancel?.["tag"], more.length], ["begin_login", "cancel_login", 0]);
+    assert.equal(cancel?.["request_id"], begin?.["operation"]);
+    await unkept(page, "synthetic-key");
   },
   /** A session of a key provider: created once, and each prompt leaves once. */
   async keySession(context, url, phone) {
