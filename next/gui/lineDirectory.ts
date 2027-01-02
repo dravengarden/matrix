@@ -232,7 +232,11 @@ export abstract class Directory extends LineState {
     // A conversation needs the verified identity and offers. Only the list
     // has to start after the watch so no intervening change is missed.
     const list = () => this.listing(rows => { first = rows; show(); });
-    const listing = watched != null ? watched.then(list) : list();
+    this.greeted = watched == null;
+    const listing = watched != null ? watched.then(() => {
+      if (generation === this.generation) this.greeted = true;
+      return list();
+    }) : list();
     listing.catch(() => undefined);
     const offered = await offers;
     if (generation !== this.generation) return;
@@ -284,7 +288,7 @@ export abstract class Directory extends LineState {
     this.offer(offered);
     send({ type: "bootstrap_complete" });
     // An answer from before the watch may miss a change that no notice names.
-    this.behind = this.prefetched;
+    this.behind = this.prefetched && !this.service.covered.all([0, ...this.listPages.read()], record(offered) && offered["folders"] === true);
     this.prefetched = false;
     // What the line before this one could not read. The page mostly asks for
     // the conversation anew by itself, which brings the same.

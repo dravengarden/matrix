@@ -92,7 +92,7 @@ fn latest_after(
     position: u64,
 ) -> Result<Option<Value>> {
     let raw: Option<String> = tx
-        .query_row(
+        .kept_row(
             "SELECT e.frame FROM service_frames f INDEXED BY service_frame_kind JOIN transcript_events e USING(session,epoch,seq)
  WHERE f.session=? AND f.kind=? AND f.position>? ORDER BY position DESC LIMIT 1",
             (session, kind, position),
@@ -136,7 +136,7 @@ impl Joined {
             while let Some(r) = rows.next()? {
                 let child: String = r.get(0)?;
                 if manage::trashed(tx,&child)?.is_some() || !Self::registration_in(tx,&child)?.is_some_and(|target| target.owner == reg.owner) {continue;}
-                let active: Option<String> = tx.query_row("SELECT active FROM service_cursor WHERE session=?", [&child], |r| r.get(0)).optional()?.flatten();
+                let active: Option<String> = tx.kept_row("SELECT active FROM service_cursor WHERE session=?", [&child], |r| r.get(0)).optional()?.flatten();
                 watched.push((child,r.get::<_,u64>(1)?,r.get::<_,u64>(2)?,active));
             }
             Ok(watched)
@@ -187,7 +187,7 @@ impl Joined {
             }
             let work = self.runtime.lock().unwrap().background.get(&row.session).cloned();
             if let Some((worker, count)) = work
-                && tx.query_row("SELECT EXISTS(SELECT 1 FROM service_runs WHERE session=? AND worker=? AND exited=0)", (&row.session, worker), |r| r.get::<_,bool>(0))?
+                && tx.kept_row("SELECT EXISTS(SELECT 1 FROM service_runs WHERE session=? AND worker=? AND exited=0)", (&row.session, worker), |r| r.get::<_,bool>(0))?
             {
                 row.background = Some(count.into());
                 row.passive = states::daemons(tx, &row.session, count)?;
@@ -253,7 +253,7 @@ impl Joined {
         row.watching = self.sidebar_watches(&row.session, reg)?;
         let session = &row.session;
         let active = self.db.read_with(|tx| {
-            let activity = tx.query_row(
+            let activity = tx.kept_row(
                 "SELECT created,changed,title FROM service_activity WHERE session=?",
                 [session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             ).optional()?;
@@ -262,7 +262,7 @@ impl Joined {
                 row.changed_ms = changed;
                 row.title = title;
             }
-            let tail = tx.query_row(
+            let tail = tx.kept_row(
                 "SELECT position,changed FROM service_frames WHERE session=? ORDER BY position DESC LIMIT 1",
                 [session], |r| Ok((r.get(0)?, r.get(1)?)),
             ).optional()?;
@@ -287,7 +287,7 @@ impl Joined {
                     row.options = Some(options);
                 }
             }
-            Ok(tx.query_row("SELECT active FROM service_cursor WHERE session=?", [session],
+            Ok(tx.kept_row("SELECT active FROM service_cursor WHERE session=?", [session],
                 |r| r.get::<_, Option<String>>(0)).optional()?.flatten())
         })?;
         if row.title.is_empty() {

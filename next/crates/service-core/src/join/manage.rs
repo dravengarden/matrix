@@ -97,7 +97,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 
 pub(super) fn trashed(tx: &Transaction<'_>, session: &str) -> Result<Option<u64>> {
     Ok(tx
-        .query_row(
+        .kept_row(
             "SELECT since FROM service_trash WHERE session=?",
             [session],
             |r| r.get(0),
@@ -107,7 +107,7 @@ pub(super) fn trashed(tx: &Transaction<'_>, session: &str) -> Result<Option<u64>
 
 /// No device is told about such a session.
 pub(super) fn muted(tx: &Transaction<'_>, session: &str) -> Result<bool> {
-    Ok(tx.query_row(
+    Ok(tx.kept_row(
         "SELECT EXISTS(SELECT 1 FROM service_muted WHERE session=?)",
         [session],
         |r| r.get(0),
@@ -128,7 +128,7 @@ pub(super) fn wanted(tx: &Transaction<'_>, session: &str) -> Result<()> {
 /// Whether a person asked for the end of this worker while it rests.
 pub(super) fn leaving(tx: &Transaction<'_>, session: &str) -> Result<bool> {
     Ok(trashed(tx, session)?.is_some()
-        || tx.query_row(
+        || tx.kept_row(
             "SELECT EXISTS(SELECT 1 FROM service_rest JOIN service_runs USING(session,epoch) WHERE session=?)",
             [session],
             |r| r.get::<_, bool>(0),
@@ -328,7 +328,7 @@ impl Joined {
         let project::Checkout::Ready(root) = Self::checkout_in(tx, session)? else {
             return Ok(None);
         };
-        let machine: String = tx.query_row(
+        let machine: String = tx.kept_row(
             "SELECT machine FROM service_projects WHERE session=?",
             [session],
             |r| r.get(0),

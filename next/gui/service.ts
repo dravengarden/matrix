@@ -89,7 +89,7 @@ export const TRASHED = "This session is in Trash. Restore it to continue.";
 const clear = (reason: string): string => (reason === IN_TRASH ? TRASHED : reason);
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes,call_rounds,order,review_model,senders,planner,sidebar,found_by,child_states";
+const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes,call_rounds,order,review_model,senders,planner,sidebar,found_by,child_states,began";
 const post = (body: unknown, patience: number | AbortSignal = 15000, reads = READS): RequestInit => ({
   method: "POST",
   signal: typeof patience === "number" ? AbortSignal.timeout(patience) : patience,
@@ -100,6 +100,7 @@ const post = (body: unknown, patience: number | AbortSignal = 15000, reads = REA
   body: JSON.stringify(body),
 });
 
+import { Covered } from "./covered.ts";
 import { download, policy, type Link } from "./link.ts";
 import { put, restore, Attachments } from "./uploads.ts";
 import type { Shelved } from "./trash.ts";
@@ -109,7 +110,7 @@ export type Listings = Map<string, {version:string; page:T_Listing}>;
 // A conditional list reply has no JSON body. Only its orders are new.
 // Only backwards references to literal menus on this page. Expand before
 // contract validation so early list reads and conditional reads agree.
-function expandChoices(view: unknown, bytes: number): unknown {
+export function expandChoices(view: unknown, bytes: number): unknown {
   if (!record(view) || view["tag"] !== "listing" || !Array.isArray(view["sessions"])) return view;
   const menus = new Map<number, { value: unknown; bytes: number }>();
   for (const [i, row] of view["sessions"].entries()) {
@@ -290,6 +291,7 @@ export class Service {
       if (key.startsWith("/v1/transcript") && key.includes(`"session":${JSON.stringify(session)}`) && key.includes('"after"'))
         this.#early.delete(key);
   }
+  readonly covered: Covered = new Covered();
   /** The number of the newest notice of each session. */
   readonly noticed: Map<string, number> = new Map();
   /** Throws if an answer is not of the ledger of the line that takes it. */
@@ -489,6 +491,7 @@ export class Service {
             if (oldest !== undefined) this.#lists.delete(oldest);
           }
           this.#lists.set(JSON.stringify(request), {version, page: body});
+          this.covered.page(request.after?.position ?? 0, reply);
         }
         if (body.tag === "record" && brief) this.versions.set(body, version);
       }
@@ -563,6 +566,7 @@ export class Service {
         return { tag: "refused", reason: "Sign in again. Nothing was changed." };
       const raw = strictJson(early?.text ?? await reply.text(), 8_388_608, 8);
       const folders = reply.ok ? fromService(() => decodeFolders(raw)) : undefined;
+      this.covered.folders(reply);
       if (folders !== undefined && !(folders instanceof Refusal)) return { tag: "ok", folders };
       if (reply.status === 409 && record(raw) && typeof raw["reason"] === "string")
         return { tag: "refused", reason: `Not changed: ${raw["reason"]}` };
@@ -741,6 +745,8 @@ export class Service {
           // The first hint opens the watch. A list prefetched before
           // that greeting still needs the subsequent refresh.
           previousList = list && !greeting;
+          // It says the order as a beat to a page that knows the word.
+          if (greeting && row.session === undefined) this.covered.greeting(row.order);
           greeting = false;
           if (row.session !== undefined && row.order !== undefined)
             this.noticed.set(row.session, Math.max(row.order, this.noticed.get(row.session) ?? 0));

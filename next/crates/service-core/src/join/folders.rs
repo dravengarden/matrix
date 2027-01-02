@@ -111,7 +111,7 @@ fn exists(tx: &Transaction<'_>, folder: Option<&Id>) -> Result<()> {
 
 /// Behind the last folder beside it.
 fn next(tx: &Transaction<'_>, parent: Option<&Id>) -> Result<i64> {
-    Ok(tx.query_row(
+    Ok(tx.kept_row(
         "SELECT coalesce(max(position),-1)+1 FROM service_folders WHERE parent IS ?",
         [parent],
         |r| r.get(0),
