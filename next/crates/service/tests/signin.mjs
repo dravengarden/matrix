@@ -134,7 +134,8 @@ async function batch(cases) {
                 cookie: res.headers["set-cookie"]?.[0].split(";")[0] };
         };
         for (scenario of cases) {
-            const start = await request("/auth/sign-in");
+            // Each from a device of its own, which has a limit of its own.
+            const start = await request("/auth/sign-in", "", { "x-forwarded-for": scenario });
             if (scenario === "html") {
                 assert.equal(start.status, 503);
                 continue;
