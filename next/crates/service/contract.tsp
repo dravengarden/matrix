@@ -472,4 +472,4 @@ model AutomationInfo { proposal?: Count; id: Id; title: Detail; revision: Count;
 model AutomationRun { session: Id; title: Detail; revision: Count; created: Count; due?: Count; state: Id; seen?: Count; position: Count; error?: Id; }
 alias AutomationRows = List<AutomationInfo, 64>;
 alias AutomationRuns = List<AutomationRun, 32>;
-model AutomationResult { proposed_plan?: AutomationPlan; proposed_digest?: UploadDigest; rows: AutomationRows; runs: AutomationRuns; plan?: AutomationPlan; token?: Id; digest?: UploadDigest; fresh: CallFlag; }
+model AutomationResult { proposed_plan?: AutomationPlan; proposed_digest?: UploadDigest; runs_a_day?: Count; rows: AutomationRows; runs: AutomationRuns; plan?: AutomationPlan; token?: Id; digest?: UploadDigest; fresh: CallFlag; }

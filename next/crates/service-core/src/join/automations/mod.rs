@@ -27,6 +27,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 // The earlier opt-in build recorded the approver as the sender. Remove that
 // authority even with scheduling switched off. Never replay an old person input.
 pub(super) fn isolate_previous(tx: &Transaction<'_>) -> Result<()> {
+    timing::stop_timeless(tx)?;
     let mut query = tx.prepare(
         "SELECT r.session,s.registration,r.owner FROM automation_runs r
         JOIN service_sessions s USING(session)
@@ -154,7 +155,10 @@ impl Joined {
             "unavailable"
         );
         if matches!(q.action, A::List | A::Show) {
-            return self.db.read_with(|tx| read(tx, owner, &q, fresh()));
+            let mut shown = self.db.read_with(|tx| read(tx, owner, &q, fresh()))?;
+            let decided = shown.proposed_plan.as_ref().or(shown.plan.as_ref());
+            shown.runs_a_day = decided.and_then(timing::a_day);
+            return Ok(shown);
         }
         let id = q.id.as_deref().context("missing id")?;
         ensure!(
@@ -283,6 +287,7 @@ fn read(
     let mut result = AutomationResult {
         proposed_plan: None,
         proposed_digest: None,
+        runs_a_day: None,
         rows,
         runs: vec![],
         token: None,

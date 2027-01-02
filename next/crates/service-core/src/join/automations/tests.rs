@@ -719,6 +719,57 @@ fn a_cron_plan_runs_once_a_slot_and_an_older_release_never_starts_it() -> Result
     Ok(())
 }
 
+/// Every five minutes is 288 times a day, and its approval says so. One that
+/// an older release made active without a time waits for a person, visibly.
+#[test]
+fn a_cron_plan_has_no_daily_limit_and_never_stands_still() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    install(&tx)?;
+    let q = command(json!({"action":"stage","id":"often","expected":0,"plan":{
+        "title":"Often","account":"one","project":"demo","machine":"local","text":"report",
+        "every_ms":0,"window_ms":0,"cron":"*/5 * * * *","timezone":"UTC"}}));
+    let asked = q.plan.clone().context("plan")?;
+    assert_eq!(timing::a_day(&asked), Some(288));
+    let hourly = AutomationPlan {
+        every_ms: 60_000,
+        cron: None,
+        timezone: None,
+        ..asked.clone()
+    };
+    assert_eq!(timing::a_day(&hourly), Some(24));
+    let (_, pin) = timing::stored(&asked, "pin".into())?;
+    change(&tx, "owner", "often", &q, 0, false, Some(pin))?;
+    let decide = |ask: &str, act: A, expected: u64, now: u64| -> Result<()> {
+        let mut q = command(json!({"action":ask,"expected":expected,"operation":"accept"}));
+        q.token = change(&tx, "owner", "often", &q, now, true, None)?;
+        q.action = act;
+        change(&tx, "owner", "often", &q, now, true, None)?;
+        Ok(())
+    };
+    decide("challenge", A::Approve, 1, 0)?;
+    let row = || -> Result<(u64, String, Option<u64>)> {
+        Ok(tx.query_row("SELECT revision,state,due FROM automations", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?)
+    };
+    let step = 300_000;
+    for slot in 1..=30 {
+        tick(&tx, slot * step)?;
+        tx.execute("UPDATE automation_runs SET state='completed'", [])?;
+    }
+    let runs: u64 = tx.query_row("SELECT count(*) FROM automation_runs", [], |r| r.get(0))?;
+    assert_eq!(runs, 30);
+    timing::stop_timeless(&tx)?;
+    assert_eq!(row()?, (2, "active".into(), Some(31 * step)));
+    tx.execute("UPDATE automations SET due=NULL", [])?;
+    timing::stop_timeless(&tx)?;
+    assert_eq!(row()?, (3, "paused".into(), None));
+    decide("challenge_resume", A::Resume, 3, 40 * step)?;
+    assert_eq!(row()?, (4, "active".into(), Some(41 * step)));
+    Ok(())
+}
+
 #[test]
 fn a_pause_between_the_calculation_and_the_write_starts_nothing() -> Result<()> {
     let mut db = rusqlite::Connection::open_in_memory()?;

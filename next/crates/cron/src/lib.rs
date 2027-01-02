@@ -96,6 +96,13 @@ impl Cron {
         })
     }
 
+    /// How many slots a day has on which it runs.
+    #[must_use]
+    pub fn a_day(&self) -> u64 {
+        let set = |table: &[bool]| table.iter().filter(|on| **on).count() as u64;
+        set(&self.minutes) * set(&self.hours)
+    }
+
     /// The first slot after `after`.
     #[must_use]
     pub fn next(&self, after: u64) -> Option<u64> {
@@ -415,6 +422,7 @@ mod tests {
         }
         let night = Cron::parse("0 1,3 * * *", "America/New_York").unwrap();
         assert_eq!(night.shortest_ms(), Some(3_600_000));
+        assert_eq!(night.a_day(), 2);
     }
 
     #[test]

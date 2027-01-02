@@ -929,6 +929,8 @@ pub struct AutomationResult {
     pub proposed_plan: Option<AutomationPlan>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proposed_digest: Option<UploadDigest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runs_a_day: Option<Count>,
     pub rows: AutomationRows,
     pub runs: AutomationRuns,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -948,6 +950,8 @@ impl<'de> serde::Deserialize<'de> for AutomationResult {
             proposed_plan: Option<AutomationPlan>,
             #[serde(default, deserialize_with = "present")]
             proposed_digest: Option<UploadDigest>,
+            #[serde(default, deserialize_with = "present")]
+            runs_a_day: Option<Count>,
             rows: AutomationRows,
             runs: AutomationRuns,
             #[serde(default, deserialize_with = "present")]
@@ -970,6 +974,14 @@ impl<'de> serde::Deserialize<'de> for AutomationResult {
             {
                 return Err(serde::de::Error::custom(format!(
                     "AutomationResult.proposed_digest: expected UploadDigest token up to 64, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.runs_a_day.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "AutomationResult.runs_a_day: expected 0..=9007199254740991, got {:?}",
                     value
                 )));
             }
@@ -1019,6 +1031,7 @@ impl<'de> serde::Deserialize<'de> for AutomationResult {
         Ok(Self {
             proposed_plan: wire.proposed_plan,
             proposed_digest: wire.proposed_digest,
+            runs_a_day: wire.runs_a_day,
             rows: wire.rows,
             runs: wire.runs,
             plan: wire.plan,

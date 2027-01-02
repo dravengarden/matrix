@@ -209,6 +209,7 @@ function intent(data: T_AutomationResult, row: T_AutomationInfo, key: string) {
   const plan = replacement ? data.proposed_plan : data.plan;
   const digest = replacement ? data.proposed_digest : data.digest;
   const revision = replacement ? row.proposal : row.revision;
+  const often = replacement || row.proposal === undefined ? data.runs_a_day : undefined;
   if (
     plan === undefined || revision === undefined ||
     !((decision && (replacement || row.state === "pending")) ||
@@ -237,7 +238,13 @@ function intent(data: T_AutomationResult, row: T_AutomationInfo, key: string) {
       workspace_canonical_path: plan.project,
       definition_digest: digest,
       prompt_text: plan.text,
-      context_files_json: JSON.stringify({ "Proposed plan": JSON.stringify(plan, null, 2) }),
+      context_files_json: JSON.stringify({
+        ...(often === undefined ? {} : {
+          "How often": "On a day it runs, it starts by itself at most " +
+            (often === 1 ? "once." : String(often) + " times."),
+        }),
+        "Proposed plan": JSON.stringify(plan, null, 2),
+      }),
     },
     active_revision: null,
     step_up_fresh: data.fresh,

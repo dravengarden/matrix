@@ -177,7 +177,7 @@ test("a definition stopped after repeated failures says so and offers the old wa
 test("a pending replacement has its own approval and keeps the active plan visible", async () => {
   const active = { ...row, state: "active", revision: 2, proposal: 3 };
   const read = async () => Response.json({
-    ...fixture, rows: [active], proposed_plan: { ...plan, text: "new" },
+    ...fixture, rows: [active], proposed_plan: { ...plan, text: "new" }, runs_a_day: 288,
   });
   const detail = await automationRequest(get(""), path.slice(0, -1), offered, read);
   expect(await detail?.json()).toMatchObject({
@@ -188,7 +188,9 @@ test("a pending replacement has its own approval and keeps the active plan visib
     const url = path + "intents/" + action + "-";
     expect((await automationRequest(get(""), url + "2", offered, read))?.ok).toBe(false);
     const intent = await automationRequest(get(""), url + "3", offered, read);
-    expect(await intent?.json()).toMatchObject({ revision: { id: "3", prompt_text: "new" } });
+    const shown: unknown = await intent?.json();
+    expect(shown).toMatchObject({ revision: { id: "3", prompt_text: "new" } });
+    expect(JSON.stringify(shown)).toContain("at most 288 times");
   }
 });
 

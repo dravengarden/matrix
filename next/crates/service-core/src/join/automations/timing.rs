@@ -48,6 +48,29 @@ pub(super) fn check(plan: &AutomationPlan) -> Result<()> {
     }
 }
 
+const DAY: u64 = 86_400_000;
+
+/// How often it starts by itself on one day at most. Its approval says so.
+pub(super) fn a_day(plan: &AutomationPlan) -> Option<u64> {
+    match (&plan.cron, &plan.timezone) {
+        (Some(expr), Some(zone)) => Some(Cron::parse(expr, zone).ok()?.a_day()),
+        _ if plan.every_ms == 0 => None,
+        _ => Some(DAY.div_ceil(plan.every_ms).min(24)),
+    }
+}
+
+/// The release before this one shows a cron plan without its times, and an
+/// approval there leaves it active without a next one. What the person saw
+/// was not this plan, so it waits for a Resume, which calculates the time.
+pub(super) fn stop_timeless(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute(
+        "UPDATE automations SET state='paused',challenge=NULL,revision=revision+1
+         WHERE state='active' AND due IS NULL AND instr(binding,' {\"cron\"')>0",
+        [],
+    )?;
+    Ok(())
+}
+
 /// The first time after an approval or a Resume. One calculation in memory.
 pub(super) fn first(every: u64, binding: &str, now: u64) -> Result<Option<u64>> {
     Ok(match cadence(binding)? {
