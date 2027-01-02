@@ -464,7 +464,7 @@ async fn memory_backend_on_this_host_needs_no_home_machine() -> Result<()> {
     // The backend goes away: an answer at once, and work goes on.
     run.abort();
     let _ = run.await;
-    let began = std::time::Instant::now();
+    let began = clock::Instant::now();
     ws.send(memory_query("gone", "n-a", json!(1), "/v1/context"))
         .await?;
     let a = gateway::control(&mut ws).await?;

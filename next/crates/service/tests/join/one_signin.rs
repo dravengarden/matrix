@@ -121,7 +121,7 @@ pub(super) async fn sign_in(host: &Process, ws: &mut Socket, id: &str, token: &s
     let begin = json!({"tag":"begin_login","operation":id});
     awaited(async {
         while account_request(host, begin.clone()).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;
@@ -288,7 +288,7 @@ async fn one_sign_in_serves_two_machines_and_ends_no_session() -> Result<()> {
                 );
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            clock::sleep(Duration::from_millis(25)).await;
         }
     })
     .await?;
@@ -352,7 +352,7 @@ async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result
     drop(laptop);
     awaited(async {
         while host.health().await.unwrap()["machine_away_since_ms"]["second"].is_null() {
-            tokio::time::sleep(Duration::from_millis(10)).await
+            clock::sleep(Duration::from_millis(10)).await
         }
     })
     .await;
@@ -375,8 +375,8 @@ async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result
     installed(&mut laptop).await?;
     send(&mut laptop, json!({"type":"snapshot","worker":worker})).await?;
     let (mut delivered, mut renewed) = (Vec::new(), None);
-    let mut until = tokio::time::Instant::now() + NEVER;
-    while let Ok(Ok(frame)) = tokio::time::timeout_at(until, read_any(&mut laptop)).await {
+    let mut until = clock::Instant::now() + NEVER;
+    while let Ok(Ok(frame)) = clock::timeout_at(until, read_any(&mut laptop)).await {
         if frame["command"]["command"] == "apply_provider_auth" {
             let generation = &frame["command"]["envelope"]["auth_generation"];
             renewed = generation.as_u64();
@@ -406,7 +406,7 @@ async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result
                     "command_id":command["command_id"]});
                 turn(&mut laptop, "n-far", 2, began).await?;
                 // No second one may follow in this time.
-                until = tokio::time::Instant::now() + Duration::from_secs(8);
+                until = clock::Instant::now() + Duration::from_secs(8);
             }
         }
     }
@@ -427,7 +427,7 @@ async fn waits(host: &Process, names: Value) -> Result<()> {
         if last["sign_out"]["waiting"] == names {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        clock::sleep(Duration::from_millis(25)).await;
     }
     anyhow::bail!("expected {names}: {last}")
 }
@@ -463,7 +463,7 @@ async fn unstarted_call(host: &Process, root: &Path) -> Result<()> {
     ledger.execute(
         "INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms)
          VALUES('c-look','n-near','look','digest','task','fixture','n-call','look','text',?)",
-        [u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis())?],
+        [u64::try_from(clock::wall().duration_since(std::time::UNIX_EPOCH)?.as_millis())?],
     )?;
     let mut page = json!(null);
     for _ in 0..80 {
@@ -473,7 +473,7 @@ async fn unstarted_call(host: &Process, root: &Path) -> Result<()> {
             assert_eq!(call["error"], "authentication_required", "{page}");
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        clock::sleep(Duration::from_millis(100)).await;
     }
     anyhow::bail!("the call still waits: {page}")
 }
@@ -665,7 +665,7 @@ async fn a_worker_its_machine_replaced_sleeps_and_the_session_goes_on() -> Resul
             .to_string()
             .contains("ended")
         {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -723,7 +723,7 @@ async fn a_prompt_waits_while_its_machine_takes_a_credential() -> Result<()> {
     while let Err(e) = api(&host, &text).await {
         // The page repeats a busy answer with the same operation too.
         ensure!(e.to_string().contains("session busy"), "{e}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        clock::sleep(Duration::from_millis(50)).await;
     }
     let early = timeout(
         Duration::from_millis(1500),
@@ -836,7 +836,7 @@ pub(super) async fn lived(
         if row["worker"]["state"] == "ended" || row["again"] == "offered" {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        clock::sleep(Duration::from_millis(20)).await;
     }
     anyhow::bail!("{text} did not end: {page}")
 }
@@ -1011,7 +1011,7 @@ async fn a_refresh_leaves_a_running_turn_its_tools_and_controls() -> Result<()> 
             {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await?;
@@ -1056,7 +1056,7 @@ async fn a_refresh_leaves_a_running_turn_its_tools_and_controls() -> Result<()> 
             if !open["request"].is_null() && open["request"] != ask["request"] {
                 return Ok::<_, anyhow::Error>(page);
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            clock::sleep(Duration::from_millis(25)).await;
         }
     })
     .await?;
@@ -1134,7 +1134,7 @@ async fn picker(root: &Path, prior_attempt: bool) -> Result<(Process, Socket, So
             {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(40)).await;
+            clock::sleep(Duration::from_millis(40)).await;
         }
     })
     .await
@@ -1209,7 +1209,7 @@ async fn confirmed_places(host: &Process, expected: &str) -> Result<()> {
             {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
@@ -1272,7 +1272,7 @@ async fn picker_keeps_challenge_and_cancel_bound_to_the_starting_line() -> Resul
             if account_request(&host, check.clone()).await?["login"]["user_code"] == "TEST-ONLY" {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
     })
     .await

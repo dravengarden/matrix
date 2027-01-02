@@ -32,7 +32,7 @@ async fn gui_guest() -> Result<()> {
     )?;
     let mut seq = 0;
     let mut pending: Option<Pending> = None;
-    let mut beat = tokio::time::interval(Duration::from_secs(8));
+    let mut beat = clock::interval(Duration::from_secs(8));
     loop {
         let line = tokio::select! {
             _ = beat.tick() => {

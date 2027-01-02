@@ -44,7 +44,7 @@ async fn kept(host: &Process, s: &str, version: &Value, why: &str) -> Result<()>
 async fn at_last(host: &Process, s: &str, why: &str) -> Result<()> {
     awaited(async {
         while kept(host, s, &version(host, s).await?, why).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
@@ -65,7 +65,7 @@ async fn erased(host: &Process, s: &str) -> Result<Value> {
             if answer["gone"] != json!([]) {
                 return Ok(answer);
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
@@ -256,7 +256,7 @@ async fn rest(l: &mut Lab, seq: u64, why: &str) -> Result<()> {
 async fn wait_for(root: &Path, table: &str, count: usize) -> Result<()> {
     awaited(async {
         while rows(root)?.get(table).map_or(0, Vec::len) != count {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            clock::sleep(Duration::from_millis(50)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -299,7 +299,7 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
     send(&mut l.ws, json!({"type":"worker_event","session_id":"n-b","worker_epoch":"other","runtime_seq":1,"event":{"event":"status","state":"running"}})).await?;
     awaited(async {
         while history(&l.host, "n-b").await?["summary"]["last"] != 1 {
-            tokio::time::sleep(Duration::from_millis(15)).await;
+            clock::sleep(Duration::from_millis(15)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -414,10 +414,10 @@ async fn what_came_after_the_question_stays() -> Result<()> {
     rest(&mut l, 7, "still ending").await?;
     workers::next(&mut l.ws, "ensure_session").await?;
     // At rest the number stays, or nothing could ever be deleted.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    clock::sleep(Duration::from_secs(1)).await;
     let at = version(&l.host, "n-a").await?;
     history(&l.host, "n-a").await?;
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    clock::sleep(Duration::from_secs(5)).await;
     assert_eq!(version(&l.host, "n-a").await?, at);
     // No device adds a text there, also one that was offline until now.
     let restore = "this session is in Trash, restore it first";
@@ -445,7 +445,7 @@ async fn what_came_after_the_question_stays() -> Result<()> {
         [days],
     )?;
     again(&mut l, vec![]).await?;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    clock::sleep(Duration::from_secs(3)).await;
     let ask = json!({"tag":"history","session":"n-a"});
     assert!(waited(&api_reading(&l.host, &ask, "trash_kept").await?) >= Some(days));
     let at = version(&l.host, "n-a").await?;
@@ -486,7 +486,7 @@ async fn a_kill_during_the_deletion_leaves_all_or_nothing() -> Result<()> {
             ask.len()
         );
         stream.write_all(request.as_bytes()).await?;
-        tokio::time::sleep(Duration::from_millis(wait)).await;
+        clock::sleep(Duration::from_millis(wait)).await;
         again(&mut l, vec![]).await?;
         let left = trash_api(&l.host, &json!({"tag":"gone","sessions":["n-a","n-b"]})).await?;
         if left.1["gone"] == json!([]) {
@@ -597,7 +597,7 @@ async fn an_unknown_outcome_keeps_a_session() -> Result<()> {
         match api(&l.host, &change("trash", "away")).await {
             Ok(_) => away = Some(true),
             Err(e) if e.to_string().contains("unknown") => away = Some(false),
-            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            Err(_) => clock::sleep(Duration::from_millis(20)).await,
         }
         if away.is_some() {
             break;
@@ -608,7 +608,7 @@ async fn an_unknown_outcome_keeps_a_session() -> Result<()> {
             let at = version(&l.host, "n-a").await?;
             let answer = erase(&l.host, "n-a", &at).await?;
             assert_eq!(answer["gone"], json!([]), "{answer}");
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         let at = version(&l.host, "n-a").await?;
         kept(&l.host, "n-a", &at, "outcome is unknown").await?;
@@ -1095,7 +1095,7 @@ async fn managed_picture_cleanup_survives_restart_and_requires_its_own_ack() -> 
     let closed = |cmd: &Value| json!({"type":"event","event":{"event":"execution_response","request_id":cmd["request_id"],"response":{"kind":"closed"}}});
     ws.send(Message::Text(closed(&ask).to_string().into()))
         .await?;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    clock::sleep(Duration::from_millis(200)).await;
     assert_eq!(rows(root.path())?["service_image_cleanup"].len(), 1);
     ws.send(Message::Text(closed(&again).to_string().into()))
         .await?;

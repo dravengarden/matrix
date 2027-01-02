@@ -14,6 +14,14 @@ impl Default for Everyday {
     }
 }
 
+/// As the watch of `matrix_config`, which has no clock of its own.
+const RELOAD: std::time::Duration = std::time::Duration::from_secs(5);
+fn fingerprint(path: &Path) -> Option<(u64, u64, i64, i64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let m = std::fs::symlink_metadata(path).ok()?;
+    Some((m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
+}
+
 /// Beside the ledger, as in the data directory of the old service.
 fn path(ledger: &Path) -> PathBuf {
     Scope::Service.path_in(ledger.parent().unwrap_or(ledger))
@@ -26,8 +34,22 @@ impl Everyday {
         let file = matrix_config::load(Scope::Service, &path)?;
         Ok(Self(Handle::new(file), Some(path)))
     }
+    /// Applies valid changes of the file. It survives atomic renames.
     pub(super) fn watch(&self, ledger: &Path) {
-        drop(self.0.watch(Scope::Service, path(ledger)));
+        let (handle, path) = (self.0.clone(), path(ledger));
+        tasks::spawn(async move {
+            let mut last = fingerprint(&path);
+            let mut tick = clock::interval(RELOAD);
+            tick.set_missed_tick_behavior(clock::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                let now = fingerprint(&path);
+                if now != last {
+                    last = now;
+                    handle.reload(&matrix_config::check_file(Scope::Service, &path));
+                }
+            }
+        });
     }
     pub(crate) fn handle(&self) -> Handle {
         self.0.clone()

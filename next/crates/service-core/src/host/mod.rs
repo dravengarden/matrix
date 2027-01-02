@@ -514,7 +514,31 @@ const MACHINE_BODY: Duration = Duration::from_secs(3);
 const STRANGER: usize = 65536;
 const HEADERS: Duration = Duration::from_secs(75);
 
-pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
+pub async fn serve(cfg: Config, enter: mcp::Enter) -> Result<()> {
+    let listen = cfg.listen;
+    serve_at(cfg, enter, || async move {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate())?;
+        let listener = tokio::net::TcpListener::bind(listen).await?;
+        Ok((listener, async move {
+            term.recv().await;
+        }))
+    })
+    .await
+}
+
+/// The whole service behind a door that its caller opens when all is ready:
+/// where clients come in, and what ends it.
+pub async fn serve_at<L, E, F>(
+    mut cfg: Config,
+    enter: mcp::Enter,
+    open: impl FnOnce() -> F,
+) -> Result<()>
+where
+    F: Future<Output = Result<(L, E)>>,
+    L: axum::serve::Listener<Addr: std::fmt::Display>,
+    E: Future<Output = ()>,
+{
     let began = clock::Instant::now();
     ensure!(cfg.witness.is_file(), "missing witness");
     everyday::report();
@@ -524,8 +548,8 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     let (shutdown, stop) = watch::channel(false);
     let (app, machines, login) = application(enter, &cfg, db.clone(), stop.clone()).await?;
     let app = machines.fence(&cfg.ledger, app, login)?;
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let mut listener = tokio::net::TcpListener::bind(cfg.listen).await?;
+    let (mut listener, end) = open().await?;
+    let mut end = std::pin::pin!(end);
     let mut request =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
     if let Some(timings) = machines.timings() {
@@ -622,8 +646,8 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     loop {
         let (tcp, _) = tokio::select! {
             biased;
-            _=term.recv()=>break,
-            accepted=axum::serve::Listener::accept(&mut listener)=>accepted,
+            _=&mut end=>break,
+            accepted=listener.accept()=>accepted,
         };
         tasks::spawn(newest.serve(connection(tcp, app.clone(), shutdown.subscribe())));
     }
@@ -634,6 +658,31 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     drop(app);
     drain(shutdown).await;
     Ok(())
+}
+
+/// The clock of the program for hyper.
+struct Timer;
+struct Sleep(clock::Sleep);
+impl Future for Sleep {
+    type Output = ();
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        std::pin::Pin::new(&mut self.0).poll(cx)
+    }
+}
+impl hyper::rt::Sleep for Sleep {}
+impl hyper::rt::Timer for Timer {
+    fn now(&self) -> std::time::Instant {
+        clock::Instant::now().into_std()
+    }
+    fn sleep(&self, duration: Duration) -> std::pin::Pin<Box<dyn hyper::rt::Sleep>> {
+        Box::pin(Sleep(clock::sleep(duration)))
+    }
+    fn sleep_until(&self, at: std::time::Instant) -> std::pin::Pin<Box<dyn hyper::rt::Sleep>> {
+        Box::pin(Sleep(clock::sleep_until(clock::Instant::from_std(at))))
+    }
 }
 
 // Hyper can discard its response future on a peer reset. Keep the one HTTP/1
@@ -683,7 +732,7 @@ async fn connection(
     let progress = flush::Progress::default();
     let stream = progress.observe(stream);
     let connection = hyper::server::conn::http1::Builder::new()
-        .timer(hyper_util::rt::TokioTimer::new())
+        .timer(Timer)
         .header_read_timeout(HEADERS)
         .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
         .with_upgrades();

@@ -53,7 +53,7 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
                 assert!(body.contains("\"status\":\"running\""));
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;
@@ -75,7 +75,7 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
             .1
             .contains("\"rows\":[]")
         {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;
@@ -152,7 +152,7 @@ async fn question(disconnect: bool, follow: bool) -> Result<()> {
             .1
             .contains("\"worker\"")
         {
-            tokio::time::sleep(Duration::from_millis(20)).await
+            clock::sleep(Duration::from_millis(20)).await
         }
     })
     .await;
@@ -180,7 +180,7 @@ async fn question(disconnect: bool, follow: bool) -> Result<()> {
                 if r["partial"] == "part" {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                clock::sleep(Duration::from_millis(20)).await;
             }
             Ok::<_, anyhow::Error>(())
         })
@@ -280,7 +280,7 @@ async fn pin_completed_reply_once() -> Result<()> {
             if code == 200 {
                 break s;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            clock::sleep(Duration::from_millis(50)).await;
         }
     })
     .await;
@@ -358,12 +358,12 @@ async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
                     if !answer.contains(state)
                         || body.contains("Check files") != (state == "running")
                     {
-                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        clock::sleep(Duration::from_millis(30)).await;
                         continue;
                     }
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(30)).await;
+                clock::sleep(Duration::from_millis(30)).await;
             }
         })
         .await;
@@ -382,7 +382,7 @@ async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
             if page.contains("child only") {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
     })
     .await;
@@ -416,7 +416,7 @@ async fn observing_children_alone_never_authorizes_terminal_control() -> Result<
             if page.contains("Read") {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
     })
     .await;
@@ -514,7 +514,7 @@ async fn wait_for_position(host: &Process, session: &str, n: u64) -> Result<()> 
             .unwrap_or(0)
             < n
         {
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            clock::sleep(Duration::from_millis(25)).await;
         }
     })
     .await;
@@ -753,7 +753,7 @@ async fn only_an_authorized_background_read_can_accept_an_absent_report() -> Res
     let list = json!({"session":"n-a"});
     awaited(async {
         while post(&host, path, list.clone()).await.unwrap().0 != 409 {
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
     })
     .await;

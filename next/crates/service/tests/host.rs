@@ -23,7 +23,7 @@ use tokio::{
     time::timeout,
 };
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async,
+    WebSocketStream, client_async,
     tungstenite::{Message, client::IntoClientRequest},
 };
 
@@ -266,7 +266,7 @@ async fn admin(cfg: &Path, action: &str, kind: &str, name: &str) -> Result<Strin
 struct Process {
     clock: Option<Clock>,
     ledger: PathBuf,
-    child: tokio::process::Child,
+    child: Program,
     addr: SocketAddr,
 }
 impl Process {
@@ -274,6 +274,10 @@ impl Process {
         Self::start_with(config, Path::new(BIN)).await
     }
     async fn start_with(config: &Path, binary: &Path) -> Result<Self> {
+        if stand::simulated() {
+            let task = stand::Task::start(config, binary).await?;
+            return Self::of(config, Program::Task(task), (Ipv4Addr::LOCALHOST, 0).into());
+        }
         Self::launch(config, tokio::process::Command::new(binary)).await
     }
     async fn launch(config: &Path, mut program: tokio::process::Command) -> Result<Self> {
@@ -302,6 +306,9 @@ impl Process {
             }
         })
         .await?;
+        Self::of(config, Program::Process(child), addr)
+    }
+    fn of(config: &Path, child: Program, addr: SocketAddr) -> Result<Self> {
         let settings: Value = serde_json::from_slice(&fs::read(config)?)?;
         let ledger = PathBuf::from(settings["ledger"].as_str().context("fixture ledger")?)
             .join("ledger.sqlite");
@@ -341,7 +348,7 @@ impl Process {
         body: Option<&str>,
         headers: &str,
     ) -> Result<(u16, String)> {
-        let mut stream = TcpStream::connect(self.addr).await?;
+        let mut stream = self.connect().await?;
         let body = body.unwrap_or_default();
         let request = format!(
             "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -353,17 +360,14 @@ impl Process {
         let (head, body) = text.split_once("\r\n\r\n").context("HTTP")?;
         Ok((head[9..12].parse()?, body.to_owned()))
     }
+    async fn connect(&self) -> Result<Wire> {
+        self.child.connect(self.addr).await
+    }
     async fn health(&self) -> Result<Value> {
         Ok(serde_json::from_str(&self.http("/healthz", None).await?.1)?)
     }
     async fn stop(mut self) -> Result<()> {
-        ensure!(
-            Command::new("kill")
-                .arg("-TERM")
-                .arg(self.child.id().unwrap().to_string())
-                .status()?
-                .success()
-        );
+        self.child.term()?;
         let ended = within(
             Duration::from_secs(20),
             "the limits of a stop add up to 14 s, whatever is still open",
@@ -379,7 +383,7 @@ impl Process {
         service::join::return_check::records(&db)
     }
 }
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+type Socket = WebSocketStream<Wire>;
 async fn read(socket: &mut Socket) -> Result<Value> {
     let frame = read_any(socket).await?;
     if frame["type"] == "command" {
@@ -456,7 +460,7 @@ fn frame(kind: &str) -> Value {
 async fn challenge(process: &Process) -> Result<(Socket, Value)> {
     let mut req = format!("ws://{}/api/machine/connect", process.addr).into_client_request()?;
     req.headers_mut().insert("host", NAME.parse()?);
-    let (mut socket, _) = connect_async(req).await?;
+    let (mut socket, _) = client_async(req, process.connect().await?).await?;
     let challenge = read(&mut socket).await?;
     assert_eq!(challenge["proof_version"], 3);
     floor::connected(&challenge);
@@ -544,14 +548,14 @@ async fn prove_to(
     hello["hello"]["challenge_id"] = json!(id);
     hello["hello"]["challenge_signature"] = json!(sign(key, proof.as_bytes())?);
     hello["hello"]["encryption_public_key"] = json!(encryption);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    clock::sleep(Duration::from_millis(200)).await;
     let mut text = hello.to_string();
     if large {
         // Advance the actual proof deadline and account for the same elapsed
         // time on the fast Machine's wall clock, which Tokio cannot move.
         const WAIT: Duration = Duration::from_millis(2100);
         process.advance(WAIT).await?;
-        let ahead = std::time::SystemTime::now()
+        let ahead = clock::wall()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis()
             + WAIT.as_millis()
@@ -580,7 +584,7 @@ async fn online(process: &Process, key: &Path, encryption: &str) -> Result<Socke
     socket
         .send(Message::Text(inventory.to_string().into()))
         .await?;
-    let skew = std::time::SystemTime::now()
+    let skew = clock::wall()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_millis()
         + 300000;
@@ -593,7 +597,7 @@ async fn online(process: &Process, key: &Path, encryption: &str) -> Result<Socke
         .await?;
     awaited(async {
         while !process.health().await?["machine_away_since_ms"]["fixture"].is_null() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -775,7 +779,7 @@ async fn a_lost_service_comes_back_from_its_copy_alone() -> Result<()> {
                     return Ok::<_, anyhow::Error>(file.path());
                 }
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await?;
@@ -880,7 +884,7 @@ async fn backup_after_return_preserves_empty_and_populated_unknown_tables() -> R
     let result = copies.join("backup-result");
     awaited(async {
         while !result.exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
@@ -905,7 +909,7 @@ async fn backup_after_return_preserves_empty_and_populated_unknown_tables() -> R
         let host = Process::start(&cfg).await?;
         awaited(async {
             while !result.exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                clock::sleep(Duration::from_millis(10)).await;
             }
         })
         .await;
@@ -984,7 +988,7 @@ async fn local_backup_on_start_and_request() -> Result<()> {
                 {
                     return Ok(ms);
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                clock::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -1206,9 +1210,12 @@ impl Process {
             .stdout(Stdio::piped())
             .spawn()?;
         let mut host = Self::listener(cfg, child, true).await?;
+        let Program::Process(child) = &mut host.child else {
+            unreachable!()
+        };
         host.clock = Some(tokio::sync::Mutex::new((
-            host.child.stdin.take().context("clock input")?,
-            host.child.stdout.take().context("clock output")?,
+            child.stdin.take().context("clock input")?,
+            child.stdout.take().context("clock output")?,
         )));
         Ok(host)
     }
@@ -1248,10 +1255,10 @@ async fn silent_machine_has_only_seconds_to_prove_identity() -> Result<()> {
     service::host::initialize(&Config::read(&cfg)?).await?;
     let host = Process::clocked(&cfg).await?;
     let (mut socket, _) = challenge(&host).await?;
-    let start = tokio::time::Instant::now();
+    let start = clock::Instant::now();
     host.advance(SKIP).await?;
     assert!(matches!(
-        tokio::time::timeout_at(start + Duration::from_secs(12) - SKIP, socket.next()).await?,
+        clock::timeout_at(start + Duration::from_secs(12) - SKIP, socket.next()).await?,
         None | Some(Err(_)) | Some(Ok(Message::Close(_)))
     ));
     assert!(start.elapsed() + SKIP >= Duration::from_secs(9));
@@ -1312,13 +1319,16 @@ async fn sign_in_requires_registration_counters_and_the_matching_export() -> Res
     service::host::initialize(&Config::read(&path)?).await
 }
 
+#[path = "join/stand.rs"]
+mod stand;
+use stand::{Program, Wire};
 #[path = "join/awaited.rs"]
 mod awaited;
 use awaited::{NEVER, awaited, within};
 /// For a loop that asks again and has its own last words.
 fn asking() -> impl Iterator<Item = ()> {
-    let end = std::time::Instant::now() + NEVER;
-    std::iter::from_fn(move || (std::time::Instant::now() < end).then_some(()))
+    let end = clock::Instant::now() + NEVER;
+    std::iter::from_fn(move || (clock::Instant::now() < end).then_some(()))
 }
 #[path = "join/extension_start.rs"]
 mod extension_start;

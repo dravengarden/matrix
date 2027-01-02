@@ -128,7 +128,7 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
             {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -142,7 +142,7 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
     let prompt = json!({"tag":"prompt","session":"n-a","operation":"two","text":"second"});
     awaited(async {
         while api(&host, &prompt).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
@@ -158,7 +158,7 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
     let resume = json!({"tag":"resume","session":"n-a","operation":"res"});
     awaited(async {
         while api(&host, &resume).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
@@ -245,7 +245,7 @@ async fn h5_untrusted_snapshot_is_local() -> Result<()> {
                 if page["summary"]["issue"]["state"] == "held" {
                     return Ok::<_, anyhow::Error>(());
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                clock::sleep(Duration::from_millis(10)).await;
             }
         })
         .await

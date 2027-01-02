@@ -151,7 +151,7 @@ async fn a_wrong_setting_a_restart_and_a_silent_translator_leave_the_service_alo
         // Everything else goes on beside the open stream, also the end.
         let claim = "other requests go on beside a silent translator, not after its 15 s";
         assert!(within(Duration::from_secs(10), claim, offered(&host)).await?);
-        let begun = std::time::Instant::now();
+        let begun = clock::Instant::now();
         host.stop().await?;
         assert!(begun.elapsed() < Duration::from_secs(5));
         for (line, owner, destination) in seen.lock().unwrap().drain(..) {
@@ -220,7 +220,7 @@ impl Companion {
             .spawn()?;
         timeout(Duration::from_secs(20), async {
             while tokio::net::UnixStream::connect(&self.socket).await.is_err() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                clock::sleep(Duration::from_millis(20)).await;
             }
         })
         .await?;
@@ -289,7 +289,7 @@ async fn the_companion_translates_keeps_and_forgets_a_document() -> Result<()> {
                 if states.len() == 2 && states.iter().all(|s| s["status"] == "verified") {
                     return Ok(body["states"].clone());
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                clock::sleep(Duration::from_millis(100)).await;
             }
         })
         .await?
@@ -346,7 +346,7 @@ async fn the_companion_translates_keeps_and_forgets_a_document() -> Result<()> {
     let host = begin(&cfg).await?;
     timeout(Duration::from_secs(20), async {
         while stored()? {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            clock::sleep(Duration::from_millis(100)).await;
         }
         anyhow::Ok(())
     })

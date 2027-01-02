@@ -1,8 +1,8 @@
 use super::*;
 pub(in crate::websocket) async fn frames(ws: &mut Socket, ms: u64) -> Result<Vec<Value>> {
-    let end = tokio::time::Instant::now() + Duration::from_millis(ms);
+    let end = clock::Instant::now() + Duration::from_millis(ms);
     let mut out = vec![];
-    while let Ok(f) = tokio::time::timeout_at(end, read(ws)).await {
+    while let Ok(f) = clock::timeout_at(end, read(ws)).await {
         let f = f?;
         if f["frame"]["type"] == "core_command" {
             out.push(f["frame"]["command"].clone());
@@ -161,7 +161,7 @@ pub(super) async fn lab_of(
             [id.as_str().context("missing first prompt attempt")?],
             |r| r.get::<_, bool>(0),
         )? {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
         anyhow::Ok(())
     })
@@ -299,7 +299,7 @@ pub(super) async fn confirmed_sleep(root: &Path) -> Result<()> {
             [],
             |r| r.get::<_, bool>(0),
         )? {
-            tokio::time::sleep(Duration::from_millis(15)).await;
+            clock::sleep(Duration::from_millis(15)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -548,7 +548,7 @@ async fn a_stopped_session_keeps_no_place_from_another_one() -> Result<()> {
     let stop = json!({"tag":"stop","session":"n-a","operation":"halt","prompt":"first"});
     awaited(async {
         while api(&l.host, &stop).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(15)).await;
+            clock::sleep(Duration::from_millis(15)).await;
         }
     })
     .await;
@@ -605,7 +605,7 @@ async fn held_wake(asleep: bool) -> Result<()> {
     // The hold comes before the end of the refused turn is recorded.
     awaited(async {
         while history(&l.host, "n-a").await?["items"][0]["state"]["tag"] == "running" {
-            tokio::time::sleep(Duration::from_millis(15)).await;
+            clock::sleep(Duration::from_millis(15)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -658,7 +658,7 @@ async fn before_claim_live_inventory_withdraws_unsent_idle_end() -> Result<()> {
             [],
             |r| r.get::<_, bool>(0),
         )? {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -758,11 +758,11 @@ async fn watch(h: &Process) -> Result<Web> {
 }
 async fn heard(r: &mut Web, ms: u64) -> Vec<String> {
     use tokio::io::AsyncBufReadExt;
-    let end = tokio::time::Instant::now() + Duration::from_millis(ms);
+    let end = clock::Instant::now() + Duration::from_millis(ms);
     let mut out = vec![];
     loop {
         let mut l = String::new();
-        match tokio::time::timeout_at(end, r.read_line(&mut l)).await {
+        match clock::timeout_at(end, r.read_line(&mut l)).await {
             Ok(Ok(n)) if n > 0 => {
                 if l.starts_with('{') {
                     out.push(l.trim().to_owned())
@@ -935,7 +935,7 @@ async fn checkpoint_is_not_downgraded_before_the_worker_offers_it() -> Result<()
                 if steer["target"] == target && (steer["checkpoint"] == true) == offered {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(25)).await;
+                clock::sleep(Duration::from_millis(25)).await;
             }
             Ok::<_, anyhow::Error>(())
         })

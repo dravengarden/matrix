@@ -121,6 +121,13 @@ impl Instant {
         // That of Tokio also follows a runtime that a test has paused.
         Self(tokio::time::Instant::now().into_std())
     }
+    /// For a library that is handed this clock, and only compares.
+    pub fn from_std(moment: std::time::Instant) -> Self {
+        Self(moment)
+    }
+    pub fn into_std(self) -> std::time::Instant {
+        self.0
+    }
     pub fn elapsed(&self) -> Duration {
         Self::now().duration_since(*self)
     }

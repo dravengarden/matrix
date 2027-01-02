@@ -35,8 +35,8 @@ async fn pair(root: &Path, gap: u64) -> Result<(PathBuf, Process, Socket)> {
 }
 
 async fn command_or_prepare(ws: &mut Socket) -> Result<Value> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
-    while tokio::time::Instant::now() < deadline {
+    let deadline = clock::Instant::now() + Duration::from_secs(25);
+    while clock::Instant::now() < deadline {
         let Ok(frame) = timeout(Duration::from_secs(2), read(ws)).await else {
             continue;
         };
@@ -115,7 +115,7 @@ async fn release_places(restart: bool) -> Result<()> {
             |r| r.get::<_, u64>(0),
         )? != 2
         {
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -275,7 +275,7 @@ async fn filed(used: bool) -> Result<()> {
             [taken],
             |r| r.get::<_, bool>(0),
         )? {
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -330,7 +330,7 @@ async fn consecutive_expired_slots_end_before_an_ordinary_start() -> Result<()> 
         };
         let start = command_or_prepare(&mut ws).await?;
         assert_eq!(start["command"], "ensure_session");
-        tokio::time::sleep(Duration::from_secs(7)).await;
+        clock::sleep(Duration::from_secs(7)).await;
         boot(&mut ws, id(&start), &start).await?;
         let end = command_or_prepare(&mut ws).await?;
         assert_eq!(end["command"], "hibernate_session");
