@@ -15,28 +15,29 @@ use anyhow::{Context, Result, ensure};
 use aside::Mutex;
 use axum::body::Bytes;
 use futures_util::StreamExt;
-use ledger::copy::{Applied, Compared, Copy, Increment, Parts, Stage};
+use ledger::copy::{Another, Applied, Compared, Copy, Increment, Parts, Stage, lost};
 use signin::SignIn;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
-/// Longer than the main keeps a question without news, and a slow answer.
+/// Longer than the main keeps a question without news.
 const PATIENCE: Duration = Duration::from_secs(45);
 /// The list of all pages of a large ledger, over a bad line.
 const LIST: Duration = Duration::from_secs(600);
 /// In one question of a first copy, so that a cut costs little.
 const PAGES: usize = 64;
-/// So many questions are on the way at once. The line is long.
-const QUESTIONS: usize = 8;
 /// Text that was erased leaves the log of the copy within this time.
 const FOLD: Duration = Duration::from_secs(600);
+
+/// The rows and earlier answers, beside the copy.
+pub(super) const STORE: &str = "node.sqlite";
 
 pub(super) struct Followed {
     pub(super) store: Arc<Store>,
@@ -51,27 +52,77 @@ pub(super) struct Followed {
     marked: (Joined, String),
     /// This release can read all that is in the copy.
     known: AtomicBool,
+    /// The rows that are here belong to this position of the ledger or a later
+    /// one. After a loss of power the copy can be behind them.
+    needs: u64,
+    /// The copy is of another ledger than the main's, or damaged. Nothing is
+    /// read from it any more, and this process ends.
+    left: AtomicBool,
+    leaves: Notify,
 }
 
-/// The first copy of a host, or nothing to do. It goes on where it was cut.
-pub(super) async fn first(way: &Way, directory: PathBuf) -> Result<Copy> {
-    let here = directory.clone();
-    if let Some(copy) = blocking(move || Copy::open(&here)).await? {
-        return Ok(copy);
+/// Beside a copy that must not be read again.
+const LEFT: &str = "left";
+
+/// After this nobody reads that copy, whatever happens in between.
+pub(super) fn leave(directory: &Path) -> Result<()> {
+    std::fs::write(directory.join(LEFT), "")
+        // Without a position it is compared with the main before it is read.
+        .or_else(|_| std::fs::remove_file(directory.join("position")))
+        .context("the copy cannot be marked")
+}
+
+/// At the start: all that came from the main goes with a copy that was left,
+/// also who was signed in.
+pub(super) fn clear(directory: &Path, auth: &SignIn) -> Result<()> {
+    if !directory.join(LEFT).try_exists()? {
+        return Ok(());
     }
-    loop {
-        match fetched(way, None, &directory).await {
-            Ok((stage, last)) => {
-                blocking(move || stage.first(&last)).await?;
-                break;
-            }
-            Err(e) => {
-                eprintln!("first copy of the ledger: {e}");
-                clock::sleep(Duration::from_secs(2)).await;
-            }
+    for (name, _) in auth.grants()? {
+        auth.copy_grant(&name, None)?;
+    }
+    for end in ["-shm", "-wal", ""] {
+        match std::fs::remove_file(directory.join(format!("{STORE}{end}"))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
         }
     }
-    blocking(move || Copy::open(&directory)?.context("a copy")).await
+    Copy::forget(directory)?;
+    Ok(std::fs::remove_file(directory.join(LEFT))?)
+}
+
+/// The first copy of a host, or nothing to do. It goes on where it was cut, and
+/// a copy that cannot be opened is made anew.
+pub(super) async fn first(way: &Way, directory: PathBuf) -> Copy {
+    for tries in 1.. {
+        match opened(way, &directory).await {
+            Ok(copy) => return copy,
+            Err(e) => eprintln!("first copy of the ledger: {e}"),
+        }
+        clock::sleep(Duration::from_secs(2 * tries.min(15))).await;
+    }
+    unreachable!("it tries for ever")
+}
+
+async fn opened(way: &Way, directory: &Path) -> Result<Copy> {
+    let here = directory.to_owned();
+    let copy = blocking(move || {
+        Copy::open(&here).or_else(|e| {
+            eprintln!("The copy cannot be opened and is made anew: {e}");
+            Copy::forget(&here)?;
+            Ok(None)
+        })
+    });
+    if let Some(copy) = copy.await? {
+        return Ok(copy);
+    }
+    let (stage, last) = fetched(way, None, directory).await?;
+    let here = directory.to_owned();
+    blocking(move || {
+        stage.first(&last)?;
+        Copy::open(&here)?.context("a copy")
+    })
+    .await
 }
 
 /// Every page that the copy lacks, and the increment that closes them to one
@@ -79,7 +130,7 @@ pub(super) async fn first(way: &Way, directory: PathBuf) -> Result<Copy> {
 async fn fetched(
     way: &Way,
     followed: Option<&Arc<Followed>>,
-    directory: &std::path::Path,
+    directory: &Path,
 ) -> Result<(Stage, Increment)> {
     let groups = followed.map(|f| f.copy.groups()).unwrap_or_default();
     let groups = groups.into_iter().flat_map(u64::to_le_bytes).collect();
@@ -98,10 +149,10 @@ async fn fetched(
         .collect::<serde_json::Result<Vec<_>>>()?;
     let parts = futures_util::stream::iter(questions)
         .map(|numbers| way.ask(wire::PARTS, numbers, PATIENCE))
-        .buffer_unordered(QUESTIONS);
+        .buffer_unordered(way.at_once());
     let mut parts = std::pin::pin!(parts);
     while let Some(part) = parts.next().await {
-        let part = part?;
+        let part = part.inspect_err(|_| way.went(false))?;
         stage = blocking(move || {
             let pages = Increment::parse(&part)?;
             stage.add(&Parts {
@@ -112,6 +163,7 @@ async fn fetched(
         })
         .await?;
     }
+    way.went(true);
     let mut has = Has::new(0, at);
     has.stores[0].plain = true;
     let message = way
@@ -143,8 +195,11 @@ impl Followed {
         auth: SignIn,
         directory: PathBuf,
         marked: (Joined, String),
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        Ok(Self {
+            needs: store.ledger()?,
+            left: AtomicBool::new(false),
+            leaves: Notify::new(),
             store,
             notices,
             copy,
@@ -153,6 +208,16 @@ impl Followed {
             marked,
             taking: Mutex::default(),
             known: AtomicBool::new(false),
+        })
+    }
+
+    fn leave(&self, why: &anyhow::Error) {
+        if !self.left.swap(true, Ordering::SeqCst) {
+            eprintln!("The copy is made anew: {why}");
+            if let Err(e) = leave(&self.directory) {
+                eprintln!("{e}");
+            }
+            self.leaves.notify_one();
         }
     }
 
@@ -160,9 +225,7 @@ impl Followed {
     /// may have begun to store more, and then every read goes to the main.
     pub(super) fn look(&self) -> Result<()> {
         if self.marked.0.restore_mark()? != self.marked.1 {
-            // As the main, which is another process after that too.
-            eprintln!("The ledger was restored. The node starts again.");
-            std::process::exit(1);
+            return Err(Another.into());
         }
         let known = self
             .copy
@@ -179,7 +242,11 @@ impl Followed {
 
     /// Whether the copy answers reads.
     pub(super) fn serves(&self) -> bool {
-        self.known.load(Ordering::SeqCst) && self.notices.next() > 0
+        let at = self.copy.at();
+        !self.left.load(Ordering::SeqCst)
+            && self.known.load(Ordering::SeqCst)
+            && (at > 0 && at >= self.needs)
+            && self.notices.next() > 0
     }
 
     /// How old the state is that is here.
@@ -195,6 +262,10 @@ impl Followed {
     /// `sent` are the names of the rows that the question listed.
     fn take(&self, bytes: &[u8], sent: Option<&[String]>) -> Result<Next> {
         let message = Message::parse(bytes)?;
+        // Before anything of it is used.
+        if message.head.mark != self.marked.1 {
+            return Err(Another.into());
+        }
         let _one = self.taking.lock().unwrap_or_else(|e| e.into_inner());
         match message.ledger()? {
             What::Nothing => {}
@@ -240,6 +311,7 @@ impl Followed {
         self.store.put(&News {
             order,
             at_ms,
+            ledger: self.copy.at(),
             facts,
         })?;
         self.notices.heard(at_ms);
@@ -252,14 +324,25 @@ impl Followed {
 
     /// What came behind the answer to a change. Without it the line brings it.
     pub(super) async fn with_answer(self: Arc<Self>, bytes: Bytes) {
-        let _ = blocking(move || self.take(&bytes, None)).await;
+        let own = self.clone();
+        match blocking(move || own.take(&bytes, None)).await {
+            Err(e) if lost(&e) => self.leave(&e),
+            _ => {}
+        }
     }
 
     async fn step(self: &Arc<Self>, way: &Way, next: Next) -> Result<Next> {
         if next == Next::Pages {
             let (stage, last) = fetched(way, Some(self), &self.directory).await?;
             let own = self.clone();
-            blocking(move || own.copy.finish(stage, &last)).await?;
+            // No read between the new pages and the look at them.
+            blocking(move || {
+                own.known.store(false, Ordering::SeqCst);
+                let done = own.copy.finish(stage, &last);
+                own.look()?;
+                done
+            })
+            .await?;
         }
         let mut has = self.has();
         let mut names = None;
@@ -283,6 +366,12 @@ impl Followed {
         loop {
             let step = tokio::select! {
                 _ = stop.changed() => return,
+                () = self.leaves.notified() => {
+                    // What is under way gets its answer. Then it begins as a
+                    // host without a copy, as another process.
+                    clock::sleep(Duration::from_secs(1)).await;
+                    std::process::exit(1);
+                }
                 step = self.step(&way, next) => step,
             };
             let pause = match step {
@@ -298,6 +387,9 @@ impl Followed {
                     }
                 }
                 Err(e) => {
+                    if lost(&e) {
+                        self.leave(&e);
+                    }
                     if failed == 0 {
                         // Only the kind. It may be the line, a sum or a format.
                         eprintln!("the copy waits for the main: {e}");
@@ -313,7 +405,11 @@ impl Followed {
             if folded.elapsed() > FOLD {
                 folded = clock::Instant::now();
                 let own = self.clone();
-                let _ = blocking(move || own.copy.fold()).await;
+                let _ = blocking(move || {
+                    own.store.fold(now())?;
+                    own.copy.fold()
+                })
+                .await;
             }
             tokio::select! {
                 _ = stop.changed() => return,

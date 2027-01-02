@@ -224,23 +224,35 @@ mod tests {
     /// Answers that come late are no reason to warn, silence is after 12 s.
     #[test]
     fn a_copy_says_when_its_state_is_old() {
-        tasks::run(|_| async {
-            let notices = Notices::copied(1);
-            notices.heard(now_ms());
-            for late in [5, 7, 11, 9] {
-                let wait = Duration::from_secs(late);
-                assert!(clock::timeout(wait, notices.turned(false)).await.is_err());
+        tasks::run(|sim| async move {
+            let test = async {
+                let notices = Notices::copied(1);
                 notices.heard(now_ms());
-            }
-            let since = clock::Instant::now();
-            notices.turned(false).await;
-            let took = since.elapsed();
-            assert!(took > Duration::from_secs(12) && took < Duration::from_secs(13));
-            notices.heard(now_ms());
-            assert!(clock::timeout(Duration::from_secs(2), notices.turned(true)).await.is_ok());
-            // The main is never old.
-            let day = Duration::from_secs(86_400);
-            assert!(clock::timeout(day, Notices::new().turned(false)).await.is_err());
+                for late in [5, 7, 11, 9] {
+                    let wait = Duration::from_secs(late);
+                    assert!(clock::timeout(wait, notices.turned(false)).await.is_err());
+                    notices.heard(now_ms());
+                }
+                let since = clock::Instant::now();
+                notices.turned(false).await;
+                let took = since.elapsed();
+                assert!(took > Duration::from_secs(12) && took < Duration::from_secs(13));
+                notices.heard(now_ms());
+                assert!(
+                    clock::timeout(Duration::from_secs(2), notices.turned(true))
+                        .await
+                        .is_ok()
+                );
+                // The main is never old.
+                let day = Duration::from_secs(86_400);
+                assert!(
+                    clock::timeout(day, Notices::new().turned(false))
+                        .await
+                        .is_err()
+                );
+            };
+            let time = async { while sim.next().await {} };
+            tokio::join!(test, time);
         });
     }
 }

@@ -8,7 +8,14 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
 };
-use std::time::Duration;
+use futures_util::{Stream, StreamExt, stream};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 /// A larger answer is none of the main's.
 const MOST: usize = 64 << 20;
@@ -19,6 +26,30 @@ pub(super) struct Way {
     main: reqwest::Url,
     token: HeaderValue,
     name: HeaderValue,
+    /// The main does not take this host for a node.
+    refused: Arc<AtomicBool>,
+    /// So many questions of a comparison are on the way at once.
+    at_once: Arc<AtomicUsize>,
+}
+
+/// The line is long, so one question after the other would take for ever.
+const AT_ONCE: usize = 8;
+/// An answer that says nothing more for so long is cut. How long all of it
+/// takes does not matter: on a bad evening that is long.
+const SILENT: Duration = Duration::from_secs(45);
+
+/// Everything until the end, as long as something comes.
+async fn gathered(parts: impl Stream<Item = reqwest::Result<Bytes>>) -> Result<Bytes> {
+    let mut parts = std::pin::pin!(parts);
+    let mut all = Vec::new();
+    while let Some(part) = (clock::timeout(SILENT, parts.next()).await)
+        .context("the main fell silent")?
+        .transpose()?
+    {
+        ensure!(all.len() + part.len() <= MOST, "too large");
+        all.extend_from_slice(&part);
+    }
+    Ok(all.into())
 }
 
 /// What only concerns one connection.
@@ -64,6 +95,8 @@ impl Way {
             main,
             token,
             name: HeaderValue::from_str(name)?,
+            refused: Arc::default(),
+            at_once: Arc::new(AtomicUsize::new(AT_ONCE)),
         })
     }
 
@@ -72,30 +105,52 @@ impl Way {
         Ok(format!("{}{path}", self.main.as_str().trim_end_matches('/')).parse()?)
     }
 
-    /// A question of the node itself.
-    pub(super) async fn ask(&self, path: &str, body: Vec<u8>, most: Duration) -> Result<Bytes> {
+    pub(super) fn refused(&self) -> bool {
+        self.refused.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn at_once(&self) -> usize {
+        self.at_once.load(Ordering::SeqCst)
+    }
+
+    /// Fewer after a failure, so that on a bad line at least one comes through.
+    pub(super) fn went(&self, well: bool) {
+        let now = self.at_once();
+        let then = if well { now * 2 } else { now / 2 };
+        self.at_once.store(then.clamp(1, AT_ONCE), Ordering::SeqCst);
+    }
+
+    /// A question of the node itself. The answer begins within `begins`.
+    pub(super) async fn ask(&self, path: &str, body: Vec<u8>, begins: Duration) -> Result<Bytes> {
         let answer = self
             .client
             .post(self.to(path)?)
             .header(header::HOST, &self.name)
             .header(header::CONTENT_TYPE, "application/json")
             .header(wire::TOKEN, &self.token)
-            .timeout(most)
             .body(body)
-            .send()
-            .await?;
+            .send();
+        let answer = (clock::timeout(begins, answer).await).context("no answer in time")??;
+        let refused = matches!(
+            answer.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        );
+        if answer.status().is_success() || refused {
+            self.refused.store(refused, Ordering::SeqCst);
+        }
+        ensure!(
+            !refused,
+            "the main does not take this host for a node: nothing is read from the copy"
+        );
         ensure!(
             answer.status() != StatusCode::NOT_ACCEPTABLE,
             "the main speaks another format"
         );
-        let answer = answer.error_for_status()?;
-        ensure!(
-            answer
-                .content_length()
-                .is_none_or(|size| size <= MOST as u64),
-            "too large"
-        );
-        Ok(answer.bytes().await?)
+        answer.error_for_status_ref()?;
+        gathered(stream::try_unfold(answer, |mut answer| async move {
+            Ok(answer.chunk().await?.map(|part| (part, answer)))
+        }))
+        .await
     }
 
     /// `has` is the state of the copy, for the answer of a change.
@@ -190,4 +245,30 @@ fn joined(parts: &mut Parts, answer: reqwest::Response) -> Result<Answered> {
         read: false,
         news: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_answer_is_whole_and_a_silent_one_is_cut() {
+        tasks::run(|sim| async move {
+            let test = async {
+                let part = Bytes::from_static(&[7; 1000]);
+                let says = async |pause: u64, parts: usize| {
+                    gathered(stream::iter(0..parts).then(|_| async {
+                        clock::sleep(Duration::from_secs(pause)).await;
+                        Ok(part.clone())
+                    }))
+                    .await
+                };
+                // Ten minutes, and never silent for long.
+                assert_eq!(says(20, 30).await.expect("whole").len(), 30_000);
+                assert!(says(50, 3).await.is_err());
+            };
+            let time = async { while sim.next().await {} };
+            tokio::join!(test, time);
+        });
+    }
 }

@@ -53,6 +53,28 @@ impl std::fmt::Display for Differs {
 }
 impl std::error::Error for Differs {}
 
+/// The ledger is not the one of this copy any more, as after a restore.
+#[derive(Debug)]
+pub struct Another;
+impl std::fmt::Display for Another {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the ledger is another one than before")
+    }
+}
+impl std::error::Error for Another {}
+
+/// Whether only a new copy helps: of another ledger, or because this one is
+/// damaged.
+pub fn lost(error: &anyhow::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    error.is::<Another>()
+        || error.chain().any(|e| {
+            let code = e.downcast_ref::<rusqlite::Error>();
+            let code = code.and_then(rusqlite::Error::sqlite_error_code);
+            matches!(code, Some(DatabaseCorrupt | NotADatabase))
+        })
+}
+
 fn index(number: u32) -> usize {
     number as usize - 1
 }
@@ -103,6 +125,25 @@ impl Copy {
                 images: Images::new(IMAGES),
             }),
         }))
+    }
+
+    /// Removes all of a copy that is not open. The position goes first, so what
+    /// a cut leaves is never taken for a state that is known.
+    pub fn forget(directory: &Path) -> Result<()> {
+        for name in [
+            "position",
+            "position.new",
+            "ledger.part",
+            "ledger.sqlite-shm",
+            "ledger.sqlite-wal",
+            "ledger.sqlite",
+        ] {
+            match fs::remove_file(directory.join(name)) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// For everything that reads. It has no writer.
@@ -185,11 +226,10 @@ impl State {
         last: &Increment,
         pages: impl Iterator<Item = Result<(u32, Page)>>,
     ) -> Result<()> {
-        // The ledger never gives pages back. One that did needs a new copy.
-        ensure!(
-            last.size as usize >= self.sums.len(),
-            "the ledger is smaller"
-        );
+        // A ledger never gives pages back.
+        if (last.size as usize) < self.sums.len() {
+            return Err(Another.into());
+        }
         let mut sums = self.sums.clone();
         sums.resize(last.size as usize, 0);
         let mut old = Vec::new();
@@ -197,13 +237,30 @@ impl State {
         {
             let mut put =
                 tx.prepare("INSERT INTO sqlite_dbpage(pgno,data,schema) VALUES(?,?,'main')")?;
-            for page in pages {
-                let (number, data) = page?;
+            // The first page says that the tables are others. SQLite then reads
+            // them again before its next statement, so it is written last.
+            let mut first = None;
+            let pages = pages.filter_map(|page| match page {
+                Ok((1, data)) => {
+                    first = Some(data);
+                    None
+                }
+                page => Some(page),
+            });
+            let mut put_one = |number: u32, data: Page| -> Result<()> {
                 if index(number) < self.sums.len() && old.len() < IMAGES / PAGE {
                     old.push((number, sums[index(number)], pages::read(&tx, number)?));
                 }
                 sums[index(number)] = pages::sum(number, &data);
                 put.execute((number, data.as_slice()))?;
+                Ok(())
+            };
+            for page in pages {
+                let (number, data) = page?;
+                put_one(number, data)?;
+            }
+            if let Some(data) = first {
+                put_one(1, data)?;
             }
         }
         if last.size >= LOCKED {
@@ -213,6 +270,10 @@ impl State {
             return Err(Differs.into());
         }
         tx.commit()?;
+        // SQLite keeps what it had read out of a page beside it, and writing the
+        // page as bytes does not tell it. So the next look at the tables would
+        // mix old and new.
+        self.db.release_memory()?;
         for (number, sum, data) in old {
             self.images.keep(number, sum, self.at, data);
             self.images.end(number, last.to);

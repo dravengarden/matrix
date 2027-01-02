@@ -34,6 +34,8 @@ if test -n "${PLACE:-}"; then
   PERSON=$(id -un) PERSON_ID=$(id -u)
   mkdir "$STAND/updates" "$STAND/place-page"
   cp -r "$PAGE/assets" "$STAND/place-page/"
+  # As `install page` puts them: packed forms beside the plain ones.
+  if test -d "$PAGE/packed"; then cp "$PAGE"/packed/*.br "$STAND/place-page/assets/"; fi
 fi
 exec 3>&1
 # A Google worker needs the network rule from the Nix store, whose owner has

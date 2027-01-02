@@ -12,7 +12,7 @@ mod pages;
 pub(crate) mod trail;
 
 pub use feed::{Answer, Compared, Feed, Parts};
-pub use node::{Applied, Copy, Differs, Stage};
+pub use node::{Another, Applied, Copy, Differs, Stage, lost};
 pub use pages::Increment;
 
 /// SQLite's own page size, which the ledger never changed.

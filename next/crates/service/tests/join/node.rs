@@ -70,7 +70,7 @@ impl Node {
         })
     }
 
-    async fn health(&self) -> Result<Value> {
+    pub(super) async fn health(&self) -> Result<Value> {
         let mut stream = TcpStream::connect(self.addr).await?;
         let ask = format!("GET /healthz HTTP/1.1\r\nHost: {NAME}\r\nConnection: close\r\n\r\n");
         stream.write_all(ask.as_bytes()).await?;

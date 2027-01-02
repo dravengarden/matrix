@@ -67,6 +67,8 @@ impl Has {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Head {
     pub(super) format: u32,
+    /// Which ledger it is. Another one begins when a restored one is released.
+    pub(super) mark: String,
     /// The state that a node has after this message.
     pub(super) order: u64,
     /// It brings the rows that are new after this one.

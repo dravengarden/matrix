@@ -44,6 +44,7 @@ whole-table crates/service-core/src/join/calls_notice.rs -  a view; each use nam
 whole-table crates/service-core/src/join/control/acts.rs gone  sessions in Trash
 whole-table crates/service-core/src/join/facts.rs all  not the ledger: one row for each session of a node's own file
 whole-table crates/service-core/src/join/facts.rs keep  not the ledger: the answers kept on a node, at most 64 MiB
+whole-table crates/service-core/src/join/facts.rs ledger  not the ledger: one row
 whole-table crates/service-core/src/join/facts.rs sessions  the names alone, one for each session, once a minute
 whole-table crates/service-core/src/join/facts.rs stands  not the ledger: one row
 whole-table crates/service-core/src/join/folders.rs apply  one row for each folder and placed session

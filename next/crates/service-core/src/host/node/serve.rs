@@ -75,7 +75,15 @@ pub(in crate::host) async fn application(
         .recursive(true)
         .mode(0o700)
         .create(&cfg.ledger)?;
-    let store = Arc::new(Store::open(&cfg.ledger.join("node.sqlite"))?);
+    follow::clear(&cfg.ledger, &auth)?;
+    let file = cfg.ledger.join(follow::STORE);
+    let store = Store::open(&file).or_else(|e| {
+        eprintln!("The state of the node is made anew: {e}");
+        follow::leave(&cfg.ledger)?;
+        follow::clear(&cfg.ledger, &auth)?;
+        Store::open(&file)
+    })?;
+    let store = Arc::new(store);
     let catalog = Arc::new(cfg.catalog().await?);
     let node = Arc::new(Node {
         way: Way::new(main, &cfg.public_name)?,
@@ -120,8 +128,9 @@ pub(in crate::host) async fn application(
     let (own, directory) = (node.clone(), cfg.ledger.clone());
     let mut ends = stop.clone();
     let work = async move {
+        let copy = follow::first(&own.way, directory.clone()).await;
         let started = async {
-            let copy = follow::first(&own.way, directory.clone()).await?;
+            let directory = directory.clone();
             let journal = copy.journal();
             let (reads, service, mark) = tasks::blocking(move || reads(journal)).await??;
             let followed = Arc::new(Followed::new(
@@ -131,7 +140,7 @@ pub(in crate::host) async fn application(
                 own.auth.clone(),
                 directory,
                 (service, mark),
-            ));
+            )?);
             let look = followed.clone();
             tasks::blocking(move || look.look()).await??;
             let _ = own.here.set(Here {
@@ -142,8 +151,15 @@ pub(in crate::host) async fn application(
         };
         match started.await {
             Ok(followed) => followed.run(own.way.clone(), stop).await,
-            // Reads and changes go on, only over the slow line.
-            Err(e) => eprintln!("no copy of the ledger: {e}"),
+            // Reads and changes go on, only over the slow line. Seldom, because
+            // each new copy fills that line.
+            Err(e) => {
+                eprintln!("The copy cannot be read, a new one comes in 10 minutes: {e}");
+                clock::sleep(Duration::from_secs(600)).await;
+                if follow::leave(&directory).is_ok() {
+                    std::process::exit(1);
+                }
+            }
         }
     };
     tasks::spawn(async move {
@@ -212,7 +228,7 @@ impl Node {
         let here = self.here.get();
         let mut body = serde_json::json!({
             "node": true,
-            "copy": here.is_some_and(|h| h.followed.serves()),
+            "copy": self.here().is_some(),
             "age_ms": here.map(|h| h.followed.age_ms()),
         });
         if low {
@@ -257,7 +273,7 @@ impl Node {
     /// The main answers. Only what it said about a read before can take its
     /// place, and says how old it is.
     async fn pass(self: Arc<Self>, parts: Parts, body: Bytes, person: bool) -> Response {
-        let key = (person && parts.headers.get(header::UPGRADE).is_none())
+        let key = (person && self.here().is_some())
             .then(|| key(&parts, &body))
             .flatten();
         let before = match &key {
@@ -338,18 +354,29 @@ impl Node {
             here.with_answer(news).await;
         }
         match key {
+            Some(key) if answered.read && answered.answer.status().is_client_error() => {
+                let (store, mut answer) = (self.store.clone(), answered.answer);
+                // Such as of something that was deleted.
+                if matches!(
+                    tasks::blocking(move || store.forget(&key)).await,
+                    Ok(Ok(true))
+                ) {
+                    answer.extensions_mut().insert(Other);
+                }
+                answer
+            }
             Some(key) if answered.read => self.keep(key, answered.answer).await,
             _ => answered.answer,
         }
     }
 
     fn here(&self) -> Option<&Here> {
-        self.here.get().filter(|h| h.followed.serves())
+        (self.here.get()).filter(|h| h.followed.serves() && !self.way.refused())
     }
 
     async fn before(&self, key: &str) -> Option<(u64, Response)> {
         let (store, key) = (self.store.clone(), key.to_owned());
-        let kept = tasks::blocking(move || store.answer(&key)).await;
+        let kept = tasks::blocking(move || store.answer(&key, now())).await;
         let (at, kept) = kept.ok()?.ok()??;
         let (kind, body) = kept.split_at_checked(*kept.first()? as usize + 1)?;
         let mut answer = Body::from(body.to_vec()).into_response();
@@ -373,7 +400,7 @@ impl Node {
         kept.extend(&body);
         let store = self.store.clone();
         let other = tasks::blocking(move || {
-            let before = store.answer(&key).ok().flatten();
+            let before = store.answer(&key, now()).ok().flatten();
             let _ = store.keep(&key, now(), &kept);
             before.is_none_or(|(_, before)| before != kept)
         });
@@ -398,15 +425,23 @@ fn can_keep(answer: &Response) -> Option<HeaderValue> {
         .cloned()
 }
 
-/// The same question of the same person from a page that reads the same. None
-/// for what nobody may be told a second time.
+/// Whose earlier answer may be shown while the main thinks or is away. The page
+/// reads each of them again by itself, and nothing here tells of a file. All
+/// else waits for the main: a page cannot tell an old file from the one of now.
+const EARLIER: [&str; 6] = [
+    "/v1/folders",
+    "/v1/projects",
+    "/v1/settings/layout",
+    "/v1/settings/machines",
+    "/v1/settings/providers",
+    "/v1/settings/usage",
+];
+
+/// The same question of the same person from a page that reads the same.
 fn key(parts: &Parts, body: &[u8]) -> Option<String> {
     use sha2::{Digest, Sha256};
     let path = parts.uri.path_and_query()?.as_str();
-    if !path.starts_with("/v1/")
-        || parts.headers.contains_key(header::RANGE)
-        || !super::super::leaving::ends_with_client(&parts.method, parts.uri.path())
-    {
+    if parts.method != Method::GET || !EARLIER.contains(&parts.uri.path()) {
         return None;
     }
     let mut hash = Sha256::new();
@@ -420,4 +455,27 @@ fn key(parts: &Parts, body: &[u8]) -> Option<String> {
     let reads = |headers: &HeaderMap| headers.get("matrix-reads").cloned();
     part(reads(&parts.headers).as_ref().map_or(b"", |v| v.as_bytes()));
     Some(format!("{:x}", hash.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_comes_from_a_machine_waits_for_the_main() {
+        let kept = |method: &str, path: &str| {
+            let request = Request::builder().method(method).uri(path);
+            let (parts, _) = request.body(()).expect("request").into_parts();
+            key(&parts, b"{}").is_some()
+        };
+        assert!(kept("GET", "/v1/projects") && kept("GET", "/v1/settings/usage?a=b"));
+        assert!(!kept("POST", "/v1/folders"), "a change");
+        for path in ["file", "diff", "tree", "files", "changes", "side/read"] {
+            assert!(!kept("POST", &format!("/v1/{path}")), "{path}");
+        }
+        for path in ["reviews/read", "repository/patch", "children/read", "pulls"] {
+            assert!(!kept("POST", &format!("/v1/{path}")), "{path}");
+        }
+        assert!(!kept("GET", "/v1/drafts/library") && !kept("GET", "/v1/images/a"));
+    }
 }

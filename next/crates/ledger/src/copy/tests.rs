@@ -290,3 +290,71 @@ fn a_reader_of_the_copy_sees_whole_commits_only() -> Result<()> {
     );
     Ok(())
 }
+
+/// The main came back from an earlier, smaller copy of itself. Nothing of that
+/// is written over the copy, which is made anew.
+#[test]
+fn a_smaller_ledger_is_another_one() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let made = |name: &str, rows: i64| -> Result<Journal> {
+        let db = Journal::create(&root.join(name), &root.join(format!("{name}-stamp")))?;
+        db.write_with(|tx| {
+            tx.execute_batch("CREATE TABLE things(id INTEGER PRIMARY KEY,body BLOB)")?;
+            for id in 0..rows {
+                tx.execute("INSERT INTO things VALUES(?,randomblob(3000))", [id])?;
+            }
+            Ok(())
+        })?;
+        Ok(db)
+    };
+    let (large, small) = (made("large", 100)?, made("small", 50)?);
+    let (before, after) = (large.feed()?, small.feed()?);
+    let mut node = Node::new(root.join("copy"))?;
+    // The dice end a comparison now and then, as a cut does.
+    let mut dice = Dice(7);
+    while node.copy.is_none() {
+        node.compare(&before, &mut dice)?;
+    }
+    let refused = loop {
+        if let Err(e) = node.compare(&after, &mut dice) {
+            break e;
+        }
+    };
+    assert!(lost(&refused), "{refused}");
+    node.copy = None;
+    Copy::forget(&node.dir)?;
+    node.same(&after, &small, &mut dice)
+}
+
+/// A change of the tables spans many pages, and is whole on the copy only at its
+/// end.
+#[test]
+fn other_tables_arrive_as_any_change() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = Journal::create(&tmp.path().join("main"), &tmp.path().join("stamp"))?;
+    let tables = |from: u32, to: u32| -> String {
+        (from..to)
+            .map(|n| format!("CREATE TABLE t{n}(a TEXT UNIQUE, b TEXT UNIQUE) STRICT;"))
+            .collect()
+    };
+    db.write_with(|tx| {
+        tx.execute_batch("CREATE TABLE things(id INTEGER PRIMARY KEY,body BLOB)")?;
+        Ok(tx.execute_batch(&tables(0, 300))?)
+    })?;
+    let feed = db.feed()?;
+    let mut node = Node::new(tmp.path().join("copy"))?;
+    while node.copy.is_none() {
+        node.compare(&feed, &mut Dice(7))?;
+    }
+    let copy = node.copy.as_ref().context("copy")?;
+    for turn in 1..6 {
+        db.write_with(|tx| Ok(tx.execute_batch(&tables(300 * turn, 300 * turn + 60))?))?;
+        let Answer::All(new) = feed.after(copy.at(), false)? else {
+            anyhow::bail!("no increment");
+        };
+        ensure!(copy.apply(&new)? == Applied::Now);
+        ensure_same(&all(&db)?, &all(&copy.journal())?)?;
+    }
+    Ok(())
+}

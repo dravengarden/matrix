@@ -114,10 +114,27 @@
 }
 
 # The service on this host, in the role of a node: it answers reads from its
-# copy and sends the rest back through the door below.
+# copy and sends the rest back through the door below. Without it that door
+# answers, as if there were no node.
 (node) {
 	handle {
-		reverse_proxy {$PLACE_NODE} {
+		reverse_proxy {$PLACE_NODE} 127.0.0.1:{$PLACE_MAIN_PORT:7603} {
+			lb_policy first
+			# A node that refused the connection never saw the request. What it
+			# took and did not answer is only asked again if it is a read.
+			lb_retries 1
+			lb_retry_match {
+				method GET HEAD
+				path / /assets/* /v1/*
+			}
+			fail_duration 2s
+			health_uri /healthz
+			health_interval 5s
+			health_timeout 4s
+			health_fails 2
+			health_headers {
+				Host {$PLACE_NAME}
+			}
 			request_buffers 17MiB
 			flush_interval -1
 			header_up Host {$PLACE_NAME}

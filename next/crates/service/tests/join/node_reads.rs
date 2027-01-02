@@ -180,5 +180,99 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
         })
         .await?;
     }
+
+    // A node that the main refuses reads nothing from its copy any more. Its
+    // pages go on over the main and are not signed out by that.
+    admin(&cfg, "revoke", "node", "one").await?;
+    awaited(async {
+        loop {
+            let page = ask(one.addr, service::PATH, &history, seen).await?;
+            assert_eq!(page.status, 200, "{}", page.body);
+            if page.number("matrix-age").is_none() && one.health().await?["copy"] == false {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?;
+    assert!(
+        ask(two.addr, service::PATH, &history, seen)
+            .await?
+            .number("matrix-age")
+            .is_some()
+    );
+    main.stop().await
+}
+
+/// Answers for nodes that nobody takes off the line: the main has made them,
+/// and keeps neither its writer nor a state of the ledger for them.
+#[tokio::test]
+#[ignore = "requires the staged session Pack"]
+async fn a_slow_line_holds_nothing_on_the_main() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = prepare(root.path())?;
+    node::allow(&cfg)?;
+    let settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    let file = Path::new(settings["ledger"].as_str().context("ledger")?).join("ledger.sqlite");
+    let ledger = rusqlite::Connection::open(file)?;
+    let main = Process::start(&cfg).await?;
+    let (key, encryption) = enroll(&main, root.path()).await?;
+    let _ws = online(&main, &key, &encryption).await?;
+    let create = json!({"tag":"create","session":"n-a","operation":"one","provider":"codex","first":"first text"});
+    api(&main, &create).await?;
+    // No compression makes these pages small.
+    ledger.execute_batch(
+        "CREATE TABLE filler(x); WITH n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000)
+         INSERT INTO filler SELECT randomblob(4000) FROM n;",
+    )?;
+    ledger.busy_timeout(Duration::ZERO)?;
+    let last: u32 = ledger.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+    let token = admin(&cfg, "issue", "node", "slow").await?;
+    let mut lines = Vec::new();
+    for n in 0..6 {
+        let pages: Vec<u32> = (last - 256 * (n + 1)..last - 256 * n).collect();
+        let body = serde_json::to_string(&pages)?;
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        socket.set_recv_buffer_size(4096)?;
+        let mut line = socket.connect(main.addr).await?;
+        let text = format!(
+            "POST /v1/node/parts HTTP/1.1\r\nHost: {NAME}\r\nmatrix-node: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            token.trim(),
+            body.len()
+        );
+        line.write_all(text.as_bytes()).await?;
+        let mut first = [0; 15];
+        awaited(line.read_exact(&mut first)).await?;
+        assert_eq!(&first, b"HTTP/1.1 200 OK");
+        lines.push(line);
+    }
+    let mut longest = Duration::ZERO;
+    for n in 0..5 {
+        let prompt = json!({"tag":"prompt","session":"n-a","operation":format!("p-{n}"),"text":format!("text {n}")});
+        let since = std::time::Instant::now();
+        api(&main, &prompt).await?;
+        longest = longest.max(since.elapsed());
+        // Only a log that no reading needs any more can be emptied.
+        awaited(async {
+            loop {
+                let free: rusqlite::Result<bool> =
+                    ledger.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                        Ok(r.get::<_, i64>(0)? == 0)
+                    });
+                if free == Ok(true) {
+                    return anyhow::Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+    }
+    assert!(longest < Duration::from_secs(1), "{longest:?}");
+    // All that time most of each answer was still on its way.
+    for mut line in lines {
+        let mut rest = Vec::new();
+        line.read_to_end(&mut rest).await?;
+        assert!(rest.len() > 1_000_000, "{}", rest.len());
+    }
     main.stop().await
 }

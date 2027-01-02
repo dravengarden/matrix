@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createServer as createHttp } from "node:http";
 import { createServer as createNet } from "node:net";
 import { connect as tls } from "node:tls";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -390,6 +391,42 @@ test("a request is measured in its parts, with its trace, and tells nothing of a
       for (const [where, text] of [["rows", collector.raw], ["log", stand.log]] as const) assert.ok(!text.includes(secret), `${secret} in ${where}`);
     for (const address of ["127.0.0.1", NAME]) assert.ok(!collector.raw.includes(address), address);
   } finally { watch.kill("SIGKILL"); await collector.close(); }
+});
+
+test("without the node beside it the service answers, and nothing is sent twice", async () => {
+  const port = await free();
+  stand.node = `127.0.0.1:${port}`;
+  await stand.stop("gateway");
+  await stand.startGateway();
+  const took: string[] = [];
+  // It takes every question and breaks off before an answer.
+  const node = createHttp((request, response) => {
+    if (request.url === "/healthz") { response.end("{}"); return; }
+    took.push(`${request.method ?? ""} ${request.url ?? ""}`);
+    request.resume().on("end", () => { if (broken) request.socket.destroy(); else response.end("node"); });
+  });
+  let broken = false;
+  try {
+    await good();
+    const one = phone();
+    for (const path of ["/", "/auth/sign-in", "/v1/me"]) assert.equal((await one.ask(path)).status, 200, path);
+    assert.equal((await one.ask("/v1/commands", {}, write("no-node"))).status, 200);
+    assert.equal(count("no-node"), 1);
+    await new Promise<void>((done) => node.listen(port, "127.0.0.1", done));
+    await until("the node answers", async () => (await one.ask("/v1/me")).body.toString() === "node");
+    broken = true;
+    const before = took.length;
+    assert.ok(ours(await one.ask("/v1/commands", {}, write("half"))));
+    assert.equal(count("half"), 0);
+    assert.deepEqual(took.slice(before), ["POST /v1/commands"]);
+    // A read has nothing to repeat.
+    await sleep(2500);
+    assert.equal((await one.ask("/v1/me")).status, 200);
+  } finally {
+    node.closeAllConnections(); node.close();
+    stand.node = undefined;
+    await stand.stop("gateway"); await stand.startGateway(); await good();
+  }
 });
 
 test("without timings, and with a program or collector that stands still, calls are as fast", async () => {

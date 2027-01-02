@@ -44,6 +44,7 @@ const BYTES_WITH_ANSWER: usize = 24 << 10;
 const ROUND: Duration = Duration::from_secs(60);
 
 pub(in crate::host) struct Feed {
+    mark: String,
     began: u64,
     service: Joined,
     auth: SignIn,
@@ -86,6 +87,7 @@ impl Feed {
         service.notices.remember();
         let feed = Arc::new(Self {
             began: service.notices.next(),
+            mark: service.restore_mark()?,
             pages: journal.feed()?,
             service,
             auth,
@@ -269,6 +271,7 @@ impl Feed {
         Ok(Some(Message {
             head: Head {
                 format: FORMAT,
+                mark: self.mark.clone(),
                 order,
                 since: has.order,
                 rows,
@@ -326,8 +329,10 @@ impl Feed {
                         let Some(token) = token else {
                             return next.run(request).await;
                         };
+                        // Then it is as any other request. A page behind a node
+                        // whose key was revoked is not signed out by that.
                         if !access::of_node(&feed.auth, &token) {
-                            return StatusCode::UNAUTHORIZED.into_response();
+                            return next.run(request).await;
                         }
                         request.extensions_mut().insert(OfNode);
                         let mut answer = next.run(request).await;

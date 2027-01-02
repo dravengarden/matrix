@@ -269,6 +269,8 @@ struct Process {
     ledger: PathBuf,
     child: tokio::process::Child,
     addr: SocketAddr,
+    /// The highest number of a change that an answer named, as the page has it.
+    seen: std::sync::atomic::AtomicU64,
 }
 impl Process {
     async fn start(config: &Path) -> Result<Self> {
@@ -321,6 +323,7 @@ impl Process {
             clock: None,
             node: None,
             addr,
+            seen: 0.into(),
             ledger,
         })
     }
@@ -355,14 +358,21 @@ impl Process {
     ) -> Result<(u16, String)> {
         let mut stream = TcpStream::connect(self.addr).await?;
         let body = body.unwrap_or_default();
+        let seen = self.seen.load(std::sync::atomic::Ordering::SeqCst);
         let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{headers}matrix-seen: {seen}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         stream.write_all(request.as_bytes()).await?;
         let mut text = String::new();
         awaited(stream.read_to_string(&mut text)).await?;
         let (head, body) = text.split_once("\r\n\r\n").context("HTTP")?;
+        let mut heads = head.lines().filter_map(|line| line.split_once(": "));
+        if let Some((_, told)) = heads.find(|(name, _)| *name == "matrix-seen") {
+            let told = told.parse()?;
+            self.seen
+                .fetch_max(told, std::sync::atomic::Ordering::SeqCst);
+        }
         Ok((head[9..12].parse()?, body.to_owned()))
     }
     async fn health(&self) -> Result<Value> {

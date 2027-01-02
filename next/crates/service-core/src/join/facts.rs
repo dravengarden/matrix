@@ -77,20 +77,24 @@ pub(crate) struct News {
     pub(crate) order: u64,
     /// When it came, by the clock of this host.
     pub(crate) at_ms: u64,
+    /// The position of the ledger that it belongs to.
+    pub(crate) ledger: u64,
     pub(crate) facts: Vec<(String, Option<Vec<u8>>)>,
 }
 
 const ANSWERS: u64 = 64 << 20;
+/// No earlier answer is shown after so long.
+const ANSWER_MS: u64 = 3 * 86_400_000;
 
 impl Store {
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
         db.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-1024;
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-1024; PRAGMA secure_delete=ON;
              CREATE TABLE IF NOT EXISTS facts(key TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
              CREATE TABLE IF NOT EXISTS answers(key TEXT PRIMARY KEY, at_ms INTEGER NOT NULL, value BLOB NOT NULL) STRICT;
-             CREATE TABLE IF NOT EXISTS stands(one INTEGER PRIMARY KEY CHECK(one=1), at_ms INTEGER NOT NULL, state INTEGER NOT NULL) STRICT;
-             INSERT OR IGNORE INTO stands VALUES(1,0,0);",
+             CREATE TABLE IF NOT EXISTS stands(one INTEGER PRIMARY KEY CHECK(one=1), at_ms INTEGER NOT NULL, state INTEGER NOT NULL, ledger INTEGER NOT NULL) STRICT;
+             INSERT OR IGNORE INTO stands VALUES(1,0,0,0);",
         )?;
         Ok(Self(Mutex::new(db)))
     }
@@ -110,6 +114,12 @@ impl Store {
             .query_row("SELECT state,at_ms FROM stands", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?)
+    }
+
+    /// The rows that are here belong to a ledger at least as new as this.
+    pub(crate) fn ledger(&self) -> Result<u64> {
+        let db = self.db();
+        Ok(db.query_row("SELECT ledger FROM stands", [], |r| r.get(0))?)
     }
 
     pub(crate) fn fact(&self, session: &str) -> Result<Fact> {
@@ -147,22 +157,49 @@ impl Store {
                         "INSERT INTO facts VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
                     )?
                     .execute((key, value))?,
-                None => tx.execute("DELETE FROM facts WHERE key=?", [key])?,
+                None => {
+                    // No earlier answer may still tell of it.
+                    if key.starts_with("s/") {
+                        tx.execute("DELETE FROM answers", [])?;
+                    }
+                    tx.execute("DELETE FROM facts WHERE key=?", [key])?
+                }
             };
         }
         tx.execute(
-            "UPDATE stands SET at_ms=?, state=max(state,?)",
-            (news.at_ms, news.order),
+            "UPDATE stands SET at_ms=?, state=max(state,?), ledger=max(ledger,?)",
+            (news.at_ms, news.order, news.ledger),
         )?;
         Ok(tx.commit()?)
     }
 
-    pub(crate) fn answer(&self, key: &str) -> Result<Option<(u64, Vec<u8>)>> {
+    pub(crate) fn answer(&self, key: &str, now_ms: u64) -> Result<Option<(u64, Vec<u8>)>> {
         let db = self.db();
-        let mut one = db.prepare_cached("SELECT at_ms,value FROM answers WHERE key=?")?;
+        let mut one =
+            db.prepare_cached("SELECT at_ms,value FROM answers WHERE key=? AND at_ms>?")?;
         Ok(one
-            .query_row([key], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row((key, now_ms.saturating_sub(ANSWER_MS)), |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .optional()?)
+    }
+
+    /// The main says now that there is no such answer. Whether there was one.
+    pub(crate) fn forget(&self, key: &str) -> Result<bool> {
+        Ok(self
+            .db()
+            .execute("DELETE FROM answers WHERE key=?", [key])?
+            > 0)
+    }
+
+    /// What is too old goes, and what was deleted leaves the log file too.
+    pub(crate) fn fold(&self, now_ms: u64) -> Result<()> {
+        let db = self.db();
+        db.execute(
+            "DELETE FROM answers WHERE at_ms<=?",
+            [now_ms.saturating_sub(ANSWER_MS)],
+        )?;
+        Ok(db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
     }
 
     pub(crate) fn keep(&self, key: &str, at_ms: u64, value: &[u8]) -> Result<()> {
@@ -182,6 +219,41 @@ impl Store {
                 [],
             )?;
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_earlier_answer_outlives_what_it_tells_of() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let file = tmp.path().join("node.sqlite");
+        let store = Store::open(&file)?;
+        let (day, text) = (86_400_000, b"text of a conversation");
+        let news = |order, value: Option<&[u8]>| News {
+            order,
+            at_ms: 0,
+            ledger: order,
+            facts: vec![("s/n-a".into(), value.map(<[u8]>::to_vec))],
+        };
+        store.put(&news(1, Some(text)))?;
+        store.keep("list", day, text)?;
+        assert!(store.answer("list", 3 * day)?.is_some());
+        assert!(store.answer("list", 5 * day)?.is_none(), "too old");
+        assert!(store.forget("list")? && !store.forget("list")?);
+
+        store.keep("list", day, text)?;
+        store.put(&news(2, None))?;
+        assert!(store.answer("list", day)?.is_none());
+        store.fold(day)?;
+        for part in ["", "-wal"] {
+            let bytes = std::fs::read(tmp.path().join(format!("node.sqlite{part}")))?;
+            assert!(!bytes.windows(text.len()).any(|w| w == text), "{part}");
+        }
+        assert_eq!(store.ledger()?, 2);
         Ok(())
     }
 }
