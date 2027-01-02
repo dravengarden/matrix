@@ -3410,8 +3410,17 @@ const cases: Readonly<
     const card = () => page.locator('[data-approval-target="install:ask-1"]').filter({ visible: true }).first();
     const press = async (name: string) => {
       await card().waitFor();
-      // A press that lands as the card appears does not count.
-      await pause(1000);
+      // A press that lands as the card appears does not count. Wait until the card hears one.
+      await card().evaluate(el => new Promise<void>(open => {
+        let heard = false;
+        el.addEventListener("pointerdown", () => { heard = true; });
+        const ask = (): void => {
+          el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+          if (heard) open();
+          else requestAnimationFrame(ask);
+        };
+        ask();
+      }));
       await card().getByRole("button", { name: new RegExp("^" + name) }).click();
     };
     await card().getByText("Install tickets 1.0.0 on ").first().waitFor();
