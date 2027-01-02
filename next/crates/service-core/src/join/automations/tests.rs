@@ -749,9 +749,11 @@ fn a_cron_plan_has_no_daily_limit_and_never_stands_still() -> Result<()> {
     };
     decide("challenge", A::Approve, 1, 0)?;
     let row = || -> Result<(u64, String, Option<u64>)> {
-        Ok(tx.query_row("SELECT revision,state,due FROM automations", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?)
+        Ok(
+            tx.query_row("SELECT revision,state,due FROM automations", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?,
+        )
     };
     let step = 300_000;
     for slot in 1..=30 {
