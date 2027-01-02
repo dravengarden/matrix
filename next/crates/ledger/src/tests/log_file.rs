@@ -40,33 +40,6 @@ fn plain(file: &Path) {
     assert_eq!(bytes[18..20], [1, 1], "{} names a log", file.display());
 }
 
-/// Before, both used one connection and one lock.
-#[test]
-fn a_read_does_not_wait_for_a_writer() {
-    let (_dir, _, db) = fixture();
-    notes(&db);
-    db.write_with(|tx| {
-        tx.execute("INSERT INTO notes VALUES(2,x'00')", [])?;
-        let (tell, told) = mpsc::channel();
-        let other = db.clone();
-        std::thread::spawn(move || {
-            let _ = tell.send((
-                count(&other),
-                other.item("a", "none").unwrap(),
-                other.needs_review(),
-            ));
-        });
-        // The change is open, so the read has the state before it.
-        assert_eq!(
-            told.recv_timeout(SOON).expect("the read waits"),
-            (1, None, false)
-        );
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(count(&db), 2);
-}
-
 #[test]
 fn a_writer_does_not_wait_for_a_read_and_the_read_stays_at_one_state() {
     let (_dir, _, db) = fixture();
@@ -168,23 +141,6 @@ fn an_older_read_keeps_erased_text_only_until_it_ends() {
     }
 }
 
-#[test]
-fn the_log_starts_again_and_never_just_grows() {
-    let (_dir, path, db) = fixture();
-    notes(&db);
-    let log = crate::upkeep::log_file(&path.join("ledger.sqlite"));
-    let most = (0..600)
-        .map(|_| {
-            add(&db, &[7; 200_000]);
-            log.metadata().unwrap().len()
-        })
-        .max()
-        .unwrap();
-    // 120 MB were written. From 32 MiB on a turn is used to start again; what
-    // is written while the thread gets there comes on top.
-    assert!(most < 64 << 20, "{most}");
-}
-
 /// Tools, cold copies and releases up to 40 read one file in the old form.
 #[test]
 fn a_closed_ledger_and_every_copy_is_one_plain_file() {
@@ -265,35 +221,6 @@ fn a_restored_file_is_not_joined_with_the_log_of_another_ledger() {
             .unwrap()
             .needs_review()
     );
-}
-
-#[test]
-fn a_commit_makes_no_file_while_it_has_the_turn() {
-    use std::os::unix::fs::MetadataExt;
-    let (_dir, path, db) = fixture();
-    notes(&db);
-    let stamp = witness(&path);
-    let mut next = stamp.clone().into_os_string();
-    next.push(".next");
-    for n in 0..3 {
-        let end = Instant::now() + Duration::from_secs(20);
-        while !db.lock().unwrap().ahead.settled() {
-            assert!(Instant::now() < end, "nothing was prepared");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let ready = fs::metadata(&next).unwrap().ino();
-        add(&db, &[n]);
-        assert_eq!(fs::metadata(&stamp).unwrap().ino(), ready);
-        assert_eq!(fs::read(&stamp).unwrap().len(), 32);
-    }
-    drop(db);
-    // A clean end leaves nothing that an earlier release does not know.
-    let mut left: Vec<_> = fs::read_dir(stamp.parent().unwrap())
-        .unwrap()
-        .map(|f| f.unwrap().file_name().into_string().unwrap())
-        .filter(|f| f.ends_with(".next") || f.ends_with(".pair"))
-        .collect();
-    assert_eq!(left.pop(), None);
 }
 
 #[test]

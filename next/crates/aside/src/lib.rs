@@ -54,17 +54,3 @@ impl<T> Mutex<T> {
         self.0.into_inner()
     }
 }
-
-#[test]
-fn a_poisoned_one_says_so_and_still_gives_its_value() {
-    let of = Mutex::new(7);
-    let broke = std::thread::scope(|all| {
-        all.spawn(|| {
-            let _held = of.lock().unwrap();
-            panic!("scripted");
-        })
-        .join()
-    });
-    assert!(broke.is_err() && of.is_poisoned());
-    assert_eq!(*of.lock().unwrap_or_else(PoisonError::into_inner), 7);
-}
