@@ -112,13 +112,21 @@ impl Ahead {
     }
 }
 
-impl Drop for Ahead {
-    fn drop(&mut self) {
+impl Ahead {
+    /// From here on the writer makes its own.
+    pub(crate) fn end(&mut self) {
         self.shared.state().stop = true;
         self.shared.ring.notify_all();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        self.shared.state().ready = None;
+    }
+}
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
