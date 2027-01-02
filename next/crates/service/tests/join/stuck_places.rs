@@ -524,6 +524,40 @@ async fn a_call_that_waits_for_a_person_can_be_stopped() -> Result<()> {
     Ok(())
 }
 
+/// The person takes the waiting prompt out of the queue. The call ends as
+/// stopped and its caller can go on with the child.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_waiting_call_ends_when_a_person_withdraws_its_prompt() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut r, child, mut more) = held(root.path(), Held::Person).await?;
+    more["text"] = json!("more");
+    let next = r
+        .ask_again("n-a", "more", "calls.continue", more.clone())
+        .await?;
+    let call = json!({"call":next["value"]["call"]});
+    r.until("the caller was not told", |r| r.texts("n-a").len() == 3)
+        .await?;
+    let gone = json!({"tag":"withdraw","session":child,"operation":"gone","prompt":call["call"]});
+    r.person(gone).await?;
+    r.pump(2500).await?;
+    let end = r.ask("n-a", "read", "calls.get", call).await?;
+    ensure!(end["value"]["state"] == "stopped", "{end}");
+    more["text"] = json!("again");
+    let next = r.ask_again("n-a", "again", "calls.continue", more).await?;
+    ensure!(next["state"] == "ok", "{next}");
+    r.person(json!({"tag":"resume","session":child,"operation":"on"}))
+        .await?;
+    r.until("the child did not go on", |r| r.texts(&child).len() > 1)
+        .await?;
+    ensure!(
+        r.texts(&child) == ["look", "again"] && r.texts("n-a").len() == 3,
+        "{:?}",
+        r.prompts
+    );
+    r.host.stop().await
+}
+
 /// Its own full stop, with a known end and nothing after it, is the caller's
 /// to lift. Only the new prompt is sent.
 #[tokio::test]

@@ -176,7 +176,7 @@ pub(super) fn outcome(
     };
     let id:Option<String>=tx.query_row("SELECT c.call FROM agent_calls c JOIN service_ops o
         ON o.session=c.child AND o.id='command:'||c.prompt
-        WHERE c.child=?1 AND (o.attempt=?2 OR (o.attempt IS NULL AND c.state='open' AND EXISTS(
+        WHERE c.child=?1 AND (o.attempt=?2 OR (o.attempt IS NULL AND c.state IN ('open','needs_person') AND EXISTS(
             SELECT 1 FROM effects e JOIN log l ON e.receipt=l.receipt JOIN service_runs r ON r.revision=l.revision
             WHERE e.effect_id=?2 AND l.actor='session:'||?1 AND r.session=?1)))",
         (&attempt.session,&attempt.attempt_id),|r|r.get(0)).optional()?;
@@ -1007,7 +1007,7 @@ impl Joined {
                 }
             }
         }
-        self.settle_stopped(now)?;
+        self.settle_waiting(now)?;
         self.stop_wished().await?;
         let before = {
             let mut rt = self.runtime.lock().unwrap();
@@ -1042,35 +1042,46 @@ impl Joined {
         Ok(())
     }
 
-    /// A stopped call that waited for a person ends as soon as its prompt
-    /// cannot be sent any more. At most 32 in one look.
-    fn settle_stopped(&self, now: u64) -> Result<()> {
-        let rows = self.db.read_with(|tx| {
-            let mut stmt = tx.prepare(
-                "SELECT call,child,prompt FROM agent_calls c
-                 WHERE account=? AND cancel_operation IS NOT NULL
-                 AND state IN ('open','unclear','needs_person') AND state='needs_person'
-                 AND (EXISTS(SELECT 1 FROM service_dropped
-                    WHERE session=c.child AND id='command:'||c.prompt)
-                  OR EXISTS(SELECT 1 FROM service_ops o JOIN service_retired r ON r.effect=o.attempt
-                    WHERE o.session=c.child AND o.id='command:'||c.prompt AND r.reason=?))
-                 LIMIT 32",
-            )?;
-            Ok(stmt
-                .query_map((&self.scope, calls::TAKEN_BACK), |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?
-                .collect::<rusqlite::Result<Vec<(String, String, String)>>>()?)
-        })?;
-        for (id, child, prompt) in rows {
-            if let Ok(Some("stopped")) = self.resting(&id, &child, &prompt, now) {
-                let done = self.db.write_with(|tx| rest(tx, &id, "stopped", now));
-                if self.apart(&child, "notices", done).is_some() {
-                    self.changed(&child);
+    /// A call that waits for a person ends once its prompt is out of the queue,
+    /// whoever took it out, or once the start that the person asked for was
+    /// refused. At most 32 rows in one read, by their own index.
+    fn settle_waiting(&self, now: u64) -> Result<()> {
+        let mut after = 0u64;
+        loop {
+            let rows = self.db.read_with(|tx| {
+                let mut stmt = tx.prepare(
+                    "SELECT rowid,call,child,prompt,EXISTS(SELECT 1 FROM service_dropped
+                        WHERE session=c.child AND id='command:'||c.prompt)
+                     OR EXISTS(SELECT 1 FROM service_ops o JOIN service_retired r ON r.effect=o.attempt
+                        WHERE o.session=c.child AND o.id='command:'||c.prompt AND r.reason=?)
+                     FROM agent_calls c WHERE account=? AND state='needs_person' AND rowid>?
+                     ORDER BY rowid LIMIT 32",
+                )?;
+                let mut rows = stmt
+                    .query_map((calls::TAKEN_BACK, &self.scope, after), |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<(u64, String, String, String, bool)>>>()?;
+                for (_, _, child, _, over) in &mut rows {
+                    *over = *over || refused_start(tx, child)?;
+                }
+                Ok(rows)
+            })?;
+            let Some(last) = rows.last() else {
+                return Ok(());
+            };
+            after = last.0;
+            for (_, id, child, prompt, _) in rows.into_iter().filter(|row| row.4) {
+                if let Ok(Some(state @ ("stopped" | "failed"))) =
+                    self.resting(&id, &child, &prompt, now)
+                {
+                    let done = self.db.write_with(|tx| rest(tx, &id, state, now));
+                    if self.apart(&child, "notices", done).is_some() {
+                        self.changed(&child);
+                    }
                 }
             }
         }
-        Ok(())
     }
 
     async fn queue_owed(&self, table: &str, before: &BTreeMap<String, &'static str>) -> Result<()> {
