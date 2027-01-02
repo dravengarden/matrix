@@ -575,3 +575,233 @@ async fn a_call_without_a_place_can_be_stopped() -> Result<()> {
         .await?;
     r.host.stop().await
 }
+
+/// The worker runs and the account lets no turn leave. Before, the call said
+/// only "open", refused every stop and kept its place for ever.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_call_whose_turn_may_not_leave_says_why_and_ends() -> Result<()> {
+    for (points, why) in [
+        (false, "Waiting for a free turn. Occupied by n-a"),
+        (
+            true,
+            "Waiting for points for turns that no person sends. None are left.",
+        ),
+    ] {
+        let root = tempfile::tempdir()?;
+        let mut r = ready(root.path(), |v| {
+            let policy = &mut v["account"]["policy"];
+            policy["limits"]["sessions_at_once"] = json!(4);
+            policy["limits"]["starts_per_hour"] = json!(30);
+            if points {
+                policy["alone"]["account"] = json!({"full":1,"back_ms":600_000});
+            } else {
+                policy["limits"]["turns_at_once"] = json!(1);
+            }
+            v["idle_hibernate_ms"] = json!(3_600_000);
+        })
+        .await?;
+        if points {
+            let a = r.ask("n-a", "zero", "calls.start", job("first")).await?;
+            let child = a["value"]["child"].as_str().context("child")?.to_owned();
+            r.until("the point was not spent", |r| !r.texts(&child).is_empty())
+                .await?;
+            r.finish(&child, "EndTurn").await?;
+            r.until("the first did not sleep", |r| r.slept.len() == 1)
+                .await?;
+        }
+        for stop in [true, false] {
+            let op = format!("go-{stop}");
+            let a = r.ask("n-a", &op, "calls.start", job(&op)).await?;
+            let child = a["value"]["child"]
+                .as_str()
+                .with_context(|| a.to_string())?
+                .to_owned();
+            let call = json!({"call":a["value"]["call"]});
+            r.until("no worker", |r| r.launched().contains(&child.as_str()))
+                .await?;
+            r.pump(2500).await?;
+            let told = r.ask("n-a", "read", "calls.get", call.clone()).await?;
+            let page = r.hist(&child).await?;
+            ensure!(
+                told["value"]["reason"] == why && page["summary"]["start"]["reason"] == why,
+                "{told} {page}"
+            );
+            if stop {
+                let end = r.ask("n-a", "stop", "calls.cancel", call.clone()).await?;
+                ensure!(end["state"] == "ok", "{end}");
+            } else {
+                older(
+                    root.path(),
+                    a["value"]["call"].as_str().context("call")?,
+                    600_000,
+                )?;
+            }
+            r.until("its worker kept the place", |r| r.slept.contains(&child))
+                .await?;
+            let end = r.ask("n-a", "read", "calls.get", call.clone()).await?;
+            let want = if stop { "stopped" } else { "failed" };
+            ensure!(
+                end["value"]["state"] == want
+                    && (stop || end["value"]["error"] == "launch_timeout"),
+                "{end}"
+            );
+            if stop && !points {
+                // The caller hears of it, then the turn is free again and the
+                // same child goes on.
+                r.finish("n-a", "EndTurn").await?;
+                r.until("the caller was not told", |r| r.texts("n-a").len() == 2)
+                    .await?;
+                r.pump(300).await?;
+                r.finish("n-a", "EndTurn").await?;
+                let mut more = call;
+                more["text"] = json!("more");
+                let a = r.ask("n-a", "more", "calls.continue", more).await?;
+                ensure!(a["state"] == "ok", "{a}");
+                r.until("the child did not go on", |r| !r.texts(&child).is_empty())
+                    .await?;
+                ensure!(r.texts(&child) == ["more"], "{:?}", r.prompts);
+                break;
+            }
+            r.pump(1500).await?;
+            ensure!(r.texts(&child).is_empty(), "sent after its end");
+        }
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
+/// The worker has the prompt and begins its turn late. One stop is enough: it
+/// is accepted at once and reaches the turn when that begins.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn one_stop_is_enough_before_the_turn_begins() -> Result<()> {
+    for restart in [false, true] {
+        let root = tempfile::tempdir()?;
+        let mut r = ready(root.path(), |v| {
+            v["account"]["policy"]["limits"]["sessions_at_once"] = json!(3);
+        })
+        .await?;
+        r.mute = true;
+        let a = r.ask("n-a", "one", "calls.start", job("look")).await?;
+        let child = a["value"]["child"].as_str().context("child")?.to_owned();
+        r.until("no prompt", |r| !r.texts(&child).is_empty())
+            .await?;
+        let id = r.prompts.last().context("prompt")?.2.clone();
+        let call = json!({"call":a["value"]["call"]});
+        let stop = r.ask("n-a", "stop", "calls.cancel", call.clone()).await?;
+        ensure!(stop["state"] == "ok", "{stop}");
+        if restart {
+            again(&mut r, Path::new(BIN), &["n-a", &child]).await?;
+        }
+        r.pump(3000).await?;
+        ensure!(r.other.is_empty(), "{:?}", r.other);
+        let begun = json!({"event":"turn_started","command_id":id,"turn_id":id});
+        r.ev(&child, begun).await?;
+        r.until("the turn did not hear of its stop", |r| !r.other.is_empty())
+            .await?;
+        r.pump(1500).await?;
+        ensure!(
+            r.other.len() == 1 && r.other[0].contains(&child) && r.texts(&child) == ["look"],
+            "{:?} {:?}",
+            r.other,
+            r.prompts
+        );
+        r.finish(&child, "Cancelled").await?;
+        r.until("its worker kept the place", |r| r.slept == [child.clone()])
+            .await?;
+        let end = r.ask("n-a", "read", "calls.get", call).await?;
+        ensure!(end["value"]["state"] == "stopped", "{end}");
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
+/// A caller that goes on the moment its call says finished. The worker of that
+/// call ends just then and moves the account under the new one.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_call_right_after_the_end_of_another_is_accepted() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = ready(root.path(), |v| {
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(6);
+        v["account"]["policy"]["limits"]["starts_per_hour"] = json!(200);
+        v["account"]["policy"]["alone"]["unasked_in_row"] = json!(1000);
+        v["agent_calls"]["limits"] = json!({"hourly":1000,"total_hourly":1000});
+        v["idle_hibernate_ms"] = json!(3_600_000);
+    })
+    .await?;
+    let mut last = r.ask("n-a", "go", "calls.start", job("go")).await?;
+    for n in 0..24 {
+        ensure!(last["state"] == "ok", "{n}: {last}");
+        let child = last["value"]["child"].as_str().context("child")?.to_owned();
+        let call = json!({"call":last["value"]["call"]});
+        let text = if n == 0 {
+            "go".into()
+        } else {
+            format!("go {n}")
+        };
+        r.until("not sent", |r| {
+            r.texts(&child).last() == Some(&text.as_str())
+        })
+        .await?;
+        r.pump(300).await?;
+        r.finish(&child, "EndTurn").await?;
+        while r.ask("n-a", "read", "calls.get", call.clone()).await?["value"]["state"] != "finished"
+        {
+        }
+        let text = format!("go {}", n + 1);
+        let op = format!("op{n}");
+        last = if n % 2 == 0 {
+            r.ask("n-a", &op, "calls.start", job(&text)).await?
+        } else {
+            let mut more = call;
+            more["text"] = json!(text);
+            r.ask("n-a", &op, "calls.continue", more).await?
+        };
+    }
+    for n in 1..24 {
+        let text = format!("go {n}");
+        ensure!(
+            r.prompts.iter().filter(|(_, t, _)| *t == text).count() == 1,
+            "{text} was not sent once"
+        );
+    }
+    r.host.stop().await
+}
+
+/// The ten minutes go on over a restart of the service, as in the old system.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_restart_gives_a_call_no_new_ten_minutes() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = ready(root.path(), |_| {}).await?;
+    r.defer_checkout = true;
+    let a = r.ask("n-a", "one", "calls.start", job("look")).await?;
+    let child = a["value"]["child"].as_str().context("child")?.to_owned();
+    r.pump(2500).await?;
+    older(
+        root.path(),
+        a["value"]["call"].as_str().context("call")?,
+        540_000,
+    )?;
+    again(&mut r, Path::new(BIN), &["n-a"]).await?;
+    r.pump(3000).await?;
+    let page = r.hist(&child).await?;
+    ensure!(page["summary"]["call"]["state"] == "open", "{page}");
+    older(
+        root.path(),
+        a["value"]["call"].as_str().context("call")?,
+        60_000,
+    )?;
+    for n in 0.. {
+        let page = r.hist(&child).await?;
+        if page["summary"]["call"]["error"] == "launch_timeout" {
+            break;
+        }
+        ensure!(n < 100, "{page}");
+        r.pump(50).await?;
+    }
+    ensure!(r.texts(&child).is_empty(), "{:?}", r.prompts);
+    r.host.stop().await
+}

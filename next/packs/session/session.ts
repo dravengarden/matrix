@@ -591,11 +591,12 @@ export function settle(
   }
   if (id !== s.cursor.attempt_id && id !== s.cursor.stop_id)
     return change(s, reasons.stale);
-  // A native retirement won the claim before any write. Release just
-  // that notice, preserving Stop and allowing queued human work to run.
+  // A native retirement won the claim before any write. Release just that
+  // notice or ended call, preserving Stop and allowing queued work to run.
+  const released = proof === "call-taken-back" ||
+    (proof === "notice-deferred" && s.cursor.current?.startsWith("notice:") === true);
   if (
-    outcome === "not_written" && proof === "notice-deferred" &&
-    id === s.cursor.attempt_id && s.cursor.current?.startsWith("notice:") === true &&
+    outcome === "not_written" && released && id === s.cursor.attempt_id &&
     s.cursor.missing_until === 0 && !s.cursor.stopped &&
     s.cursor.stop_id === undefined && s.paused_by_stop !== true
   ) {
