@@ -202,7 +202,7 @@ pub(super) async fn quiet(ws: &mut Socket) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn refusal_returns_the_worker_without_repeating_end() -> Result<()> {
     let mut l = lab(100).await?;
@@ -260,29 +260,29 @@ async fn interrupted(alive: Option<bool>) -> Result<()> {
     quiet(&mut ws).await?;
     host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn alive_after_kill() -> Result<()> {
     interrupted(Some(true)).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn hibernated_after_kill() -> Result<()> {
     interrupted(Some(false)).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn missing_after_kill() -> Result<()> {
     interrupted(None).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn brake_expires_without_restart() -> Result<()> {
     brake_wake(false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn brake_covers_a_prompt_queued_during_hibernation() -> Result<()> {
     brake_wake(true).await
@@ -400,7 +400,7 @@ async fn brake_wake(deferred: bool) -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn line_loss_keeps_edited_queue_until_same_worker_returns() -> Result<()> {
     let mut l = lab(100).await?;
@@ -450,7 +450,7 @@ async fn line_loss_keeps_edited_queue_until_same_worker_returns() -> Result<()> 
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn late_refusal_after_restart_cannot_repeat_the_prompt() -> Result<()> {
     let mut l = lab(100).await?;
@@ -475,7 +475,7 @@ async fn late_refusal_after_restart_cannot_repeat_the_prompt() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn brake_expiry_cannot_release_an_account_hold() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -531,7 +531,7 @@ async fn brake_expiry_cannot_release_an_account_hold() -> Result<()> {
 
 /// Another session waits for the only place. The stopped one gives it away
 /// and starts again with the person's next prompt, never by itself.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_stopped_session_keeps_no_place_from_another_one() -> Result<()> {
     let mut l = lab_with(600_000, false, false).await?;
@@ -565,13 +565,13 @@ async fn a_stopped_session_keeps_no_place_from_another_one() -> Result<()> {
 
 /// A prompt sent during the hold stays in the queue. The worker can still give
 /// its place away, and the release starts it again for this prompt, once.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_held_prompt_keeps_no_place_and_runs_after_the_release() -> Result<()> {
     held_wake(false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_held_prompt_after_confirmed_sleep_runs_after_release() -> Result<()> {
     held_wake(true).await
@@ -633,7 +633,7 @@ async fn held_wake(asleep: bool) -> Result<()> {
 }
 
 // Hold the test host between the durable idle decision and the first claim.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn before_claim_live_inventory_withdraws_unsent_idle_end() -> Result<()> {
     let mut l = lab(750).await?;
@@ -668,13 +668,13 @@ async fn before_claim_live_inventory_withdraws_unsent_idle_end() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn exit_event_alone_does_not_restart_the_worker() -> Result<()> {
     resume_after_confirmation(lab(100).await?).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn child_wakes_for_person_after_confirmed_idle() -> Result<()> {
     resume_after_confirmation(lab_owned(100, true).await?).await
@@ -682,7 +682,7 @@ async fn child_wakes_for_person_after_confirmed_idle() -> Result<()> {
 
 /// The report was sent while the line was down. The worker may still be
 /// stopping in the first inventory.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn lost_hibernation_report_is_proven_by_the_next_inventory() -> Result<()> {
     for stopping in [false, true] {
@@ -731,10 +731,10 @@ async fn resume_after_confirmation(mut l: Lab) -> Result<()> {
     quiet(&mut l.ws).await?;
     l.host.stop().await
 }
-type Web = tokio::io::BufReader<TcpStream>;
+type Web = tokio::io::BufReader<Wire>;
 async fn watch(h: &Process) -> Result<Web> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-    let mut s = TcpStream::connect(h.addr).await?;
+    let mut s = h.connect().await?;
     s.write_all(format!("POST /v1/watch HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}").as_bytes()).await?;
     let mut r = tokio::io::BufReader::new(s);
     let mut line = String::new();
@@ -772,7 +772,7 @@ fn ended(turn: &Value) -> Value {
 fn begun(turn: &Value) -> Value {
     json!({"event":"turn_started","command_id":turn,"turn_id":turn})
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn watch_closes_on_shutdown() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -789,7 +789,7 @@ async fn watch_closes_on_shutdown() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn watch_line_and_inventory() -> Result<()> {
     let l = lab(0).await?;
@@ -809,7 +809,7 @@ async fn watch_line_and_inventory() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn refused_idle_can_sleep_again() -> Result<()> {
     let mut l = lab(100).await?;
@@ -835,7 +835,7 @@ async fn refused_idle_can_sleep_again() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn brake_watch_without_a_machine() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -859,7 +859,7 @@ async fn brake_watch_without_a_machine() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn two_idle_refusals_wake_distinct_prompts_on_one_epoch() -> Result<()> {
     let mut l = lab(100).await?;
@@ -884,7 +884,7 @@ async fn two_idle_refusals_wake_distinct_prompts_on_one_epoch() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn checkpoint_is_not_downgraded_before_the_worker_offers_it() -> Result<()> {
     let root = tempfile::tempdir()?;

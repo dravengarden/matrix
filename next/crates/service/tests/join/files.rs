@@ -32,7 +32,7 @@ pub(super) async fn asked_for(ws: &mut Socket, payload: Value) -> Result<Value> 
     Ok(command["request_id"].clone())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn files_are_searched_in_the_own_checkout_only() -> Result<()> {
     let root = tempfile::tempdir()?;

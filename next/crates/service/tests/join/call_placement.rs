@@ -1,7 +1,7 @@
 use super::super::super::accounts;
 use super::*;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn project_call_with_two_machines() -> Result<()> {
     for separate in [false, true] {

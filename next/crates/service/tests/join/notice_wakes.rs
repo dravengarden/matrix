@@ -101,7 +101,7 @@ impl Rig {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_sleeping_caller_and_its_children_take_turns_once_each() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -134,7 +134,7 @@ async fn a_sleeping_caller_and_its_children_take_turns_once_each() -> Result<()>
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_notice_waits_for_who_is_at_work_also_across_a_restart() -> Result<()> {
     for kill in [false, true] {
@@ -159,7 +159,7 @@ async fn a_notice_waits_for_who_is_at_work_also_across_a_restart() -> Result<()>
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_message_that_waits_with_the_caller_goes_before_the_notice() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -177,7 +177,7 @@ async fn a_message_that_waits_with_the_caller_goes_before_the_notice() -> Result
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_held_caller_takes_no_place_for_its_notice() -> Result<()> {
     let pause =
@@ -206,7 +206,7 @@ async fn a_held_caller_takes_no_place_for_its_notice() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_notice_takes_no_place_it_may_not_start_in() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -258,7 +258,7 @@ async fn two_idle(root: &Path, places: u64) -> Result<Rig> {
     Ok(r)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_child_takes_the_place_of_the_longest_idle() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -283,7 +283,7 @@ async fn a_child_takes_the_place_of_the_longest_idle() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_caller_that_waits_for_its_child_sleeps_last() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -365,7 +365,7 @@ impl Rig {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_notice_that_surely_was_not_sent_is_sent_again() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -418,7 +418,7 @@ async fn a_notice_that_surely_was_not_sent_is_sent_again() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_notice_with_an_uncertain_end_is_not_sent_again() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -431,7 +431,7 @@ async fn a_notice_with_an_uncertain_end_is_not_sent_again() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_held_caller_is_not_tried_again() -> Result<()> {
     let trash = |tag: &str| json!({"tag":tag,"session":"n-a","operation":tag});
@@ -478,7 +478,7 @@ async fn a_held_caller_is_not_tried_again() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_start_that_surely_did_not_happen_is_tried_again() -> Result<()> {
     for person in [false, true] {
@@ -519,7 +519,7 @@ async fn a_start_that_surely_did_not_happen_is_tried_again() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_start_tried_again_leaves_the_last_five_for_people() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -553,7 +553,7 @@ async fn a_start_tried_again_leaves_the_last_five_for_people() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_held_caller_is_not_started_again() -> Result<()> {
     let trash = |tag: &str| json!({"tag":tag,"session":"n-a","operation":tag});
@@ -589,7 +589,7 @@ async fn a_held_caller_is_not_started_again() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_refused_person_wake_does_not_spend_the_rest_of_the_reserve() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -616,7 +616,7 @@ async fn a_refused_person_wake_does_not_spend_the_rest_of_the_reserve() -> Resul
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_refused_person_wake_retries_with_spacing_when_there_is_room() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -639,7 +639,7 @@ async fn a_refused_person_wake_retries_with_spacing_when_there_is_room() -> Resu
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn agent_child_cannot_spend_a_persons_last_five_starts() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -668,7 +668,7 @@ async fn agent_child_cannot_spend_a_persons_last_five_starts() -> Result<()> {
 
 /// The report of work that ended wakes its caller after a long rest in a
 /// fresh conversation, as in the previous Matrix.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_report_after_a_long_rest_begins_anew() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -714,7 +714,7 @@ async fn a_report_after_a_long_rest_begins_anew() -> Result<()> {
 
 /// What a person adds while the agent reads such a report is their last
 /// request. The report itself is not.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn the_digest_quotes_what_was_added_to_a_report() -> Result<()> {
     let root = tempfile::tempdir()?;

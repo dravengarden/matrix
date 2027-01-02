@@ -7,7 +7,7 @@ fn rename(operation: &str, title: &str) -> Value {
     json!({"tag":"rename","session":"n-a","operation":operation,"title":title})
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn manage_info_is_for_a_person_and_an_offer() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -36,7 +36,7 @@ async fn manage_info_is_for_a_person_and_an_offer() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn manage_a_title_is_changed_once() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -90,7 +90,7 @@ async fn manage_a_title_is_changed_once() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn session_login_scope_is_person_only_and_negotiated() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -121,7 +121,7 @@ async fn session_login_scope_is_person_only_and_negotiated() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn create_keeps_the_title_without_a_second_request() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -152,7 +152,7 @@ async fn create_keeps_the_title_without_a_second_request() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn timings_are_taken_from_a_person_and_only_with_a_collector() -> Result<()> {
     let root = tempfile::tempdir()?;

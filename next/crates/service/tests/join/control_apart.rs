@@ -75,7 +75,7 @@ fn every(v: &mut Value) {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_reload_whose_caller_was_deleted_stops_nobody() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -105,7 +105,7 @@ async fn a_reload_whose_caller_was_deleted_stops_nobody() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn one_broken_session_holds_up_no_other_one() -> Result<()> {
     let person = r#"CAST('{"Person":"owner"}' AS BLOB)"#;
@@ -218,7 +218,7 @@ async fn broken(case: &str, sql: &str, clean: &str, shown: bool) -> Result<()> {
 
 /// Its turn ends while nobody can read its record, and no step of a pass has
 /// anything to do with it.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_running_session_that_cannot_be_read_is_shown() -> Result<()> {
     for (table, column) in [("link_views", "body"), ("service_sessions", "registration")] {
@@ -250,7 +250,7 @@ async fn a_running_session_that_cannot_be_read_is_shown() -> Result<()> {
 }
 
 /// Only an appointment that cannot be read itself is given up.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_appointment_outlives_a_moment_without_its_session() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -279,7 +279,7 @@ async fn an_appointment_outlives_a_moment_without_its_session() -> Result<()> {
 
 /// A report about an account is not skipped: it may say that the account is
 /// used up. So its sessions wait, and that is shown.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_account_that_waits_for_its_reports_is_shown() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -304,7 +304,7 @@ async fn an_account_that_waits_for_its_reports_is_shown() -> Result<()> {
 
 /// A new version may not read the record of a session at rest. No Machine
 /// tells anything of it, and no step of a pass has anything to do with it.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_session_at_rest_that_cannot_be_read_is_shown() -> Result<()> {
     for (table, column) in [("link_views", "body"), ("service_sessions", "registration")] {

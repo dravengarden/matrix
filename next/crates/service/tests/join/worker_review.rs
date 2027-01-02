@@ -42,7 +42,7 @@ fn end(id: &str, op: &str) -> Value {
 fn missing(id: &str) -> String {
     ack(id, false).replace("provider package missing", "session has no live worker")
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn missing_replay_after_worker_loss() -> Result<()> {
     for restart in [false, true] {
@@ -88,7 +88,7 @@ async fn missing_replay_after_worker_loss() -> Result<()> {
     }
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn closed_worker_refusal() -> Result<()> {
     for (provider, message) in [
@@ -156,7 +156,7 @@ async fn closed_worker_refusal() -> Result<()> {
     }
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn background_refuses_end_without_blocking_prompt() -> Result<()> {
     let (lab, link, peer, c, id) = prompt().await?;
@@ -183,7 +183,7 @@ async fn background_refuses_end_without_blocking_prompt() -> Result<()> {
     assert_eq!(peer.commands().last().unwrap()["command"], "prompt");
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn withdraw_before_claim() -> Result<()> {
     let (lab, link, peer, c, id) = prompt().await?;
@@ -214,7 +214,7 @@ async fn withdraw_before_claim() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn question_and_start_refuse_end() -> Result<()> {
     for question in [true, false] {
@@ -236,7 +236,7 @@ async fn question_and_start_refuse_end() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn uncertain_effect_visible_immediately_and_after_restart() -> Result<()> {
     for snapshot in [false, true] {
@@ -273,7 +273,7 @@ async fn uncertain_effect_visible_immediately_and_after_restart() -> Result<()> 
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn undelivered_releases_pending_count_without_reconnect() -> Result<()> {
     let (lab, link, peer, c, id) = first_prompt(true).await?;
@@ -289,7 +289,7 @@ async fn undelivered_releases_pending_count_without_reconnect() -> Result<()> {
 }
 
 /// The worker lives on after such a turn, so only this hold stops the queue.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn unproven_antigravity_refusal_holds_its_queue_and_no_account() -> Result<()> {
     let (lab, link, peer, c, id) = prompt().await?;
@@ -336,7 +336,7 @@ async fn unproven_antigravity_refusal_holds_its_queue_and_no_account() -> Result
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn refused_answer_pauses_only_its_queue_across_restart() -> Result<()> {
     let (lab, link, peer, c, id) = prompt().await?;
@@ -383,7 +383,7 @@ async fn refused_answer_pauses_only_its_queue_across_restart() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn bx_resume_after_confirmed_missing_range() -> Result<()> {
     for lost in [1, 4] {
@@ -448,7 +448,7 @@ async fn bx_resume_after_confirmed_missing_range() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn bx_withdraw_unsent_hibernate_after_cancel() -> Result<()> {
     let (lab, link, peer, c, id) = prompt().await?;
@@ -486,24 +486,23 @@ async fn bx_withdraw_unsent_hibernate_after_cancel() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn d5_pending_forever_offers_a_safe_end_after_five_minutes() -> Result<()> {
     let (lab, link, peer, c, id) = first_prompt(true).await?;
     let s = &lab.service;
     s.recover(5).await?;
-    tokio::time::pause();
     let mut w = worker(0);
     w["last_runtime_seq"] = json!(1);
     w["pending_prompt_count"] = json!(1);
     let snapshot = frame(json!({"type":"snapshot","worker":w}));
     for n in 1..=5 {
-        tokio::time::advance(std::time::Duration::from_secs(59)).await;
+        clock::sleep(std::time::Duration::from_secs(59)).await;
         peer.deliver(&link, c, &snapshot, 5 + n).unwrap();
         let h = history(s).await?;
         assert!(h["summary"]["issue"].is_null(), "{h}");
     }
-    tokio::time::advance(std::time::Duration::from_secs(6)).await;
+    clock::sleep(std::time::Duration::from_secs(6)).await;
     peer.deliver(&link, c, &snapshot, 11).unwrap();
     let h = history(s).await?;
     assert_eq!(

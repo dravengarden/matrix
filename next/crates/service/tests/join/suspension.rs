@@ -4,7 +4,7 @@ use super::*;
 const IDLE: &str = "n-idle";
 const COLD: &str = "n-cold";
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn suspension_isolates_a_stalled_turn_and_blocks_prepared_work() -> Result<()> {
     let (lab, link, peer, c, turn) = prompt().await?;
