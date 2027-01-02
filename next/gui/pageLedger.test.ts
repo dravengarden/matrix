@@ -76,7 +76,7 @@ test("copies without a mark are shown, but belong to no known ledger", () => {
 test("only what the person wrote stays of the page's database", () => {
   const text = { id: "t", client: "c", name: "submitPrompt", args: { row: { text: "mine" } } };
   const queue = (pending: unknown[]) => ({ base: { version: 9, value: { queue: [1], drafts: [2], inFlight: [3] } }, pending });
-  expect(remains("session:n-a:tail", {})).toBeUndefined();
+  for (const gone of ["tail", "tail:older:tail"]) expect(remains("session:n-a:" + gone, {})).toBeUndefined();
   expect(remains("session:n-a:queue", queue([]))).toBeUndefined();
   expect(remains("session:n-a:queue", queue([text]))).toEqual({
     base: { version: 0, value: { queue: [], drafts: [], inFlight: [] } }, pending: [text] });
@@ -88,7 +88,7 @@ test("only what the person wrote stays of the page's database", () => {
 
 test("after a sign-out nothing of the service stays, and the unsent texts do", () => {
   const queue = { base: { version: 9, value: { queue: [1], drafts: [], inFlight: [] } }, pending: [{ id: "t" }] };
-  for (const gone of ["service:sessions", "service:title", "service:tails", "session:n-a:tail", "session:n-a:older", "session:old:tail"]) expect(remains(gone, {}, true)).toBeUndefined();
+  for (const gone of ["service:sessions", "service:title", "service:tails", "session:n-a:tail", "session:n-a:older", "session:n-a:tail:older:tail", "session:old:tail", "session:old:tail:older:tail"]) expect(remains(gone, {}, true)).toBeUndefined();
   expect(remains("document:d:entry", { base: {}, pending: [] }, true)).toBeUndefined();
   expect(remains("session:old:queue", queue, true)).toMatchObject({ base: { version: 0 }, pending: [{ id: "t" }] });
   // `delivery` names the texts that must not go out by themselves.

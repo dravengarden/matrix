@@ -209,6 +209,12 @@ export type ProductCacheScope =
 
 const CACHE_SESSION_STATES = ["tail", "older", "delivery", "draft", "edits"] as const;
 
+/** The name of `older` begins and ends like a tail, because a page from before
+ * it knows only tails: its sign-out erases what ends in `:tail`, and after a
+ * restore it drops what begins with `tail`. Its lists of tails skip the name. */
+const cacheName = (state: (typeof CACHE_SESSION_STATES)[number]): string =>
+  state === "older" ? "tail:older:tail" : state;
+
 function cacheSuffix(scope: ProductCacheScope): string {
   if (scope.kind === "service") {
     if (
@@ -229,7 +235,7 @@ function cacheSuffix(scope: ProductCacheScope): string {
     !CACHE_SESSION_STATES.includes(scope.state)
   )
     invalid();
-  return `session:${scope.session}:${scope.state}`;
+  return `session:${scope.session}:${cacheName(scope.state)}`;
 }
 
 export interface ProductCache<T> {
@@ -389,7 +395,7 @@ async function discardDocumentOutbox<T>(
 function ownedPaintCache(key:string,start:string):boolean {
   return key.startsWith(start) && (
     ["sessions","machines","drafts","tails"].some(state=>key===`${start}service:${state}`) ||
-    CACHE_SESSION_STATES.some(state=>key.startsWith(`${start}session:`) && key.endsWith(`:${state}`))
+    CACHE_SESSION_STATES.some(state=>key.startsWith(`${start}session:`) && key.endsWith(`:${cacheName(state)}`))
   );
 }
 
@@ -683,7 +689,7 @@ export function createProductSyncDatabase(
     },
     /** Session ids that own a cache of `state` in this dataset. */
     cacheSessions: (state: (typeof CACHE_SESSION_STATES)[number]): Promise<string[]> =>
-      listScopedIds(owner, async () => prefix(dataset ?? (await ready())), assertCurrent, "session", `:${state}`),
+      listScopedIds(owner, async () => prefix(dataset ?? (await ready())), assertCurrent, "session", `:${cacheName(state)}`),
     /** Delete every paint cache of this dataset. Outboxes are untouched: a
      * sign-out ends what this device shows, not what it still owes. */
     discardCaches: () => discardOwnedPaintCaches(owner, async () => prefix(dataset ?? (await ready())), assertCurrent),

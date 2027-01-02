@@ -257,6 +257,21 @@ test("the folders service scope is a closed key beside title and order", async (
   await owner.dispose();
 });
 
+test("the page before this one erases the read-back part and never takes it for a tail", async () => {
+  const factory = new FakeIndexedDb();
+  const owner = createProductSyncDatabase(() => "user-a", async () => descriptor(), { factory });
+  for (const state of ["tail", "older"] as const) await owner.cache({ kind: "session", session: "one", state }).save("text");
+  const names = [...factory.data.keys()].map((key) => key.slice(key.indexOf("session:")));
+  assertEquals(names.toSorted(), ["session:one:tail", "session:one:tail:older:tail"]);
+  // Its rules: a sign-out erases `:tail` at the end, a restore the third word `tail`.
+  for (const name of names) assert(name.endsWith(":tail") && name.split(":")[2] === "tail");
+  assertEquals(await owner.cacheSessions("tail"), ["one"]);
+  assertEquals(await owner.cacheSessions("older"), ["one"]);
+  await owner.discardCaches();
+  assertEquals(factory.data.size, 0);
+  await owner.dispose();
+});
+
 test("owned dataset inspection fails closed and runtime scopes cannot create arbitrary keys", async () => {
   const owner = createProductSyncDatabase(
     () => "user-a",

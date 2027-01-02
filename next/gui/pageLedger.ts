@@ -114,7 +114,7 @@ export function remains(name: string, value: unknown, out = false): unknown {
       ? { ...value, known: undefined, sessions: value["sessions"].filter(row => record(row) && !newSession(String(row["id"]))) } : undefined;
   }
   if (kind !== "session" || (!out && !newSession(id))) return value;
-  if (state === "tail" || state === "older") return undefined;
+  if (state === "tail" || state === "older") return undefined; // `older` was its name for one day.
   if (state !== "queue" && state !== "mobile-review") return value;
   // Texts that have not arrived stay, each with the ledger of its press.
   if (!record(value) || !array(value["pending"]) || value["pending"].length === 0) return undefined;
