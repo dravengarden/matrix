@@ -686,6 +686,9 @@ fn moved_account_config() -> Result<()> {
     assert_eq!(accepted(&cfg)?, cfg!(feature = "claude-open"));
     let mut pair = cfg.clone();
     pair["account"]["fresh_subscription"] = json!(true);
+    pair["account"]["policy"] =
+        serde_json::from_str(include_str!("../../../../host/accounts/claude-own.json"))?;
+    pair["account"]["policy"]["places"] = json!([place]);
     let mut other = pair["account"].clone();
     other["provider_account_id"] = json!(accounts::SECOND);
     pair["accounts"] = json!({"other":other});
@@ -702,14 +705,12 @@ fn moved_account_config() -> Result<()> {
         ("/accounts/other/provider_account_id", json!(UUID)),
         ("/machine_browsers/other", json!("code")),
         ("/session_login", json!(false)),
-        ("/account/admitted", json!(true)),
     ] {
         let mut bad = pair.clone();
         *bad.pointer_mut(path).unwrap() = value;
         assert!(!accepted(&bad)?, "{path}");
     }
     pair["account"]["admitted"] = json!(true);
-    pair["account"]["approved_generation"] = json!(1);
     assert_eq!(accepted(&pair)?, cfg!(feature = "claude-open"));
     pair["account"]["claude_handover"] = json!(1);
     assert!(!accepted(&pair)?, "mixed ownership");
@@ -828,6 +829,24 @@ fn head_config() -> Result<()> {
         change(&mut bad);
         assert!(!accepted(&bad)?, "{name}");
     }
+    // A Claude account of its own runs there, in an opened build only.
+    let place = json!(policy().places.first());
+    cfg["heads"]["fixture"]["providers"] = json!(["claude-code"]);
+    cfg["floors"] = json!({"fixture":{"path":"/floor","digest":"a".repeat(64),"anthropic":true}});
+    for switch in ["settings_providers", "settings_login", "session_login"] {
+        cfg[switch] = json!(true);
+    }
+    cfg["account"]["provider"] = json!("claude-code");
+    cfg["account"]["fresh_subscription"] = json!(true);
+    cfg["account"]["policy"] =
+        serde_json::from_str(include_str!("../../../../host/accounts/claude-own.json"))?;
+    cfg["account"]["policy"]["places"] = json!([place]);
+    assert_eq!(accepted(&cfg)?, cfg!(feature = "claude-open"));
+    // A head has no screen: the browser of the sign-in may be elsewhere.
+    cfg["machine_browsers"] = json!({cfg["scope"].as_str().unwrap():"one"});
+    assert_eq!(accepted(&cfg)?, cfg!(feature = "claude-open"));
+    cfg["account"]["fresh_subscription"] = json!(false);
+    assert!(!accepted(&cfg)?, "another service may still own it");
     Ok(())
 }
 
@@ -1018,7 +1037,7 @@ async fn installed_behavior_allows_ready() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires staged session Pack"]
 async fn only_people_administer_the_live_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1101,11 +1120,7 @@ async fn only_people_administer_the_live_account() -> Result<()> {
         "completed"
     );
     assert_eq!(account_request(&host, brake).await?["brake_unseen"], false);
-    let local = Command::new(BIN)
-        .arg("account")
-        .arg(&cfg)
-        .arg("status")
-        .output()?;
+    let local = account_program(&cfg, &["status"]).await?;
     assert!(local.status.success(), "{:?}", local.stderr);
     assert_eq!(
         serde_json::from_slice::<Value>(&local.stdout)?,

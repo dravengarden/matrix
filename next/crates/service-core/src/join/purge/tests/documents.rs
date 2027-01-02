@@ -87,7 +87,7 @@ fn docs_present_low_room_keeps_receipts_and_stops_an_inflight_read() -> Result<(
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn docs_present_removed_pin_is_gone_from_pages_and_unpacked_backup() -> Result<()> {
     let (shelf, binding) = workspace()?;
     let service = shelf.service();

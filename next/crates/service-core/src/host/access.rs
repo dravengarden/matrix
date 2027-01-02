@@ -149,7 +149,7 @@ mod tests {
         tokio::time::resume();
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn revoked_and_signed_out_streams_close_while_idle() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path();

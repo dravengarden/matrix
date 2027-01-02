@@ -19,6 +19,14 @@ const ANTIGRAVITY: Modes = &[
     (4, "auto", "Auto"),
     (FULL, "bypassPermissions", "Bypass permissions"),
 ];
+/// The first Matrix runs Claude without asking, so this is its default too.
+const CLAUDE: Modes = &[
+    (0, "plan", "Plan"),
+    (1, "default", "Default"),
+    (2, "acceptEdits", "Accept edits"),
+    (4, "auto", "Auto"),
+    (FULL, "bypassPermissions", "Bypass permissions"),
+];
 const GROK: Modes = &[
     (1, "default", "Default (Ask)"),
     (4, "auto", "Auto"),
@@ -27,6 +35,8 @@ const GROK: Modes = &[
 pub(super) fn wire_name<'a>(provider: &str, name: &'a str) -> &'a str {
     if provider == "grok" && name == OPTION {
         "permission_mode"
+    } else if provider == "claude-code" && name == "reasoning_effort" {
+        "effort"
     } else {
         name
     }
@@ -39,6 +49,7 @@ fn list(provider: &str) -> Option<Modes> {
         "codex" | "codex-deepseek" => Some(CODEX),
         "grok" => Some(GROK),
         "antigravity" => Some(ANTIGRAVITY),
+        "claude-code" => Some(CLAUDE),
         _ => None,
     }
 }
@@ -47,6 +58,7 @@ pub(super) fn rank(value: &Value) -> Result<u8> {
     CODEX
         .iter()
         .chain(ANTIGRAVITY)
+        .chain(CLAUDE)
         .chain(GROK)
         .find(|(_, id, _)| value == id)
         .map(|(rank, ..)| *rank)
@@ -58,6 +70,7 @@ pub(super) fn default_mode(provider: &str) -> &'static str {
     match provider {
         "grok" | "antigravity" => "default",
         "codex-deepseek" => "read-only",
+        "claude-code" => "bypassPermissions",
         _ => "agent-full-access",
     }
 }
@@ -154,6 +167,9 @@ impl Joined {
             ProviderKind::DeepSeek => &reg.provider,
             ProviderKind::Grok => "grok",
             ProviderKind::Antigravity => "antigravity",
+            ProviderKind::Claude if self.own_claude(&reg.provider, Some(&reg.digest)) => {
+                "claude-code"
+            }
             ProviderKind::PiAnthropic | ProviderKind::PiOpenAi | ProviderKind::Claude => {
                 return None;
             }
@@ -276,6 +292,7 @@ mod tests {
             ("codex-deepseek", "read-only"),
             ("grok", "default"),
             ("codex", "agent-full-access"),
+            ("claude-code", "bypassPermissions"),
         ] {
             let offered = offer(id).unwrap();
             assert_eq!(
@@ -292,7 +309,7 @@ mod tests {
     }
     #[test]
     fn every_provider_has_a_mode_for_every_limit() {
-        for modes in [CODEX, ANTIGRAVITY] {
+        for modes in [CODEX, ANTIGRAVITY, CLAUDE] {
             assert!(modes.is_sorted_by(|a, b| a.0 < b.0));
             assert_eq!((modes[0].0, modes[modes.len() - 1].0), (0, FULL));
             for (rank_, id, _) in modes {
@@ -301,6 +318,5 @@ mod tests {
         }
         // What asks before an edit lets no other session edit without asking.
         assert!(rank(&json!("default")).unwrap() < rank(&json!("workspace-write")).unwrap());
-        assert!(offer("claude-code").is_none());
     }
 }

@@ -138,14 +138,13 @@ impl Net for Web {
     async fn get(&self, url: &reqwest::Url, to: &[SocketAddr]) -> Result<Reply, Refused> {
         // One client for one connection: no cookie, no name and no connection
         // of an earlier request is used again.
-        let client = reqwest::Client::builder()
+        let client = net::client(Some(CONNECT))
             .no_proxy()
             .https_only(true)
             .http1_only()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .referer(false)
-            .connect_timeout(CONNECT)
             .pool_max_idle_per_host(0)
             .resolve_to_addrs(url.host_str().ok_or(ADDRESS)?, to)
             .build()

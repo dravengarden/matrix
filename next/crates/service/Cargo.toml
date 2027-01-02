@@ -62,6 +62,7 @@ required-features = ["server"]
 # Its tests move the clock of the program.
 clock = { path = "../clock", features = ["simulated"] }
 ids = { path = "../ids", features = ["simulated"] }
+net = { path = "../net", features = ["simulated"] }
 tasks = { path = "../tasks", features = ["simulated"] }
 signin = { path = "../signin", features = ["simulated"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }

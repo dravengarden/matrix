@@ -27,7 +27,7 @@ fn split(message: &str) -> (String, Value) {
     (format!("{head}{}", &rest[end..]), echo)
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn refusals_are_the_old_ones() -> Result<()> {
     let (_dir, door) = fixture_of(ME)?;
     let old = old();
@@ -44,7 +44,7 @@ async fn refusals_are_the_old_ones() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn answers_are_those_of_the_same_reader() -> Result<()> {
     let (_dir, door) = fixture_of(ME)?;
     let requests: Vec<(String, Value)> =
@@ -124,7 +124,7 @@ fn longest(items: &Value) -> usize {
         .unwrap()
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn names_types_and_default_sizes_are_the_old_ones() -> Result<()> {
     let (_dir, door) = fixture_of(ME)?;
     _dir.1.write_with(|tx| {
@@ -186,7 +186,7 @@ async fn code(door: &Door, op: &str, args: Value) -> Value {
     invoke(door, op, args).await["error"]["code"].take()
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn only_the_binding_names_the_session() -> Result<()> {
     let (_dir, mut door) = fixture_of(ME)?;
     // Naming another session is refused, never followed, also by its owner.

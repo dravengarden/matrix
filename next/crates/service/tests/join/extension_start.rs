@@ -103,7 +103,7 @@ async fn check(case: &str) -> Result<()> {
         json!({"issuer":config["signin"]["issuer"],"subject":"person","expires":expires})
             .to_string(),
     )?;
-    let mut program = tokio::process::Command::new(BIN);
+    let mut bare = None;
     match case {
         "missing" => fs::remove_file(root.join("pin"))?,
         "changed" => fs::write(root.join("pin"), b"{}")?,
@@ -115,11 +115,16 @@ async fn check(case: &str) -> Result<()> {
                     .context("missing test tool")?;
                 std::os::unix::fs::symlink(path, root.join(tool))?;
             }
+            let mut program = tokio::process::Command::new(BIN);
             program.env("PATH", root);
+            bare = Some(program);
         }
         _ => {}
     }
-    let host = Process::launch(&path, program).await?;
+    let host = match bare {
+        Some(program) => Process::launch(&path, program).await?,
+        None => Process::start(&path).await?,
+    };
     host.health().await?;
     if case == "verifier" {
         // The synthetic Machine still signs on the test side. The service
@@ -157,19 +162,19 @@ async fn check(case: &str) -> Result<()> {
     }
     host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 async fn valid_pin_is_offered() -> Result<()> {
     check("valid").await
 }
-#[tokio::test]
+#[tasks::test]
 async fn pinned_machine_browser_is_offered() -> Result<()> {
     check("browser").await
 }
-#[tokio::test]
+#[tasks::test]
 async fn missing_pin_closes_only_extensions() -> Result<()> {
     check("missing").await
 }
-#[tokio::test]
+#[tasks::test]
 async fn changed_pin_closes_only_extensions() -> Result<()> {
     check("changed").await
 }
@@ -177,7 +182,7 @@ async fn changed_pin_closes_only_extensions() -> Result<()> {
 async fn missing_verifier_closes_only_extensions() -> Result<()> {
     check("verifier").await
 }
-#[tokio::test]
+#[tasks::test]
 async fn signed_but_wrong_release_digest_is_refused() -> Result<()> {
     check("digest").await
 }

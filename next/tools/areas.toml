@@ -253,20 +253,15 @@ erase-pieces = 1366
 # the real clock, and the places that read or wait past the one clock. The
 # numbers only become smaller, and end at zero.
 [time]
-tests = 283
-places = 195
+tests = 56
+places = 185
 
-# They wait 12 s and longer for real limits of the service. Until those limits
-# are short in the tests, only a release runs them, or somebody by name.
+# They take 12 s and longer, because the page in them waits on its real clock.
+# Until it has a simulated one, only a release runs them, or somebody by name.
 [late]
 host = [
-  "projects::gateway::notice_limits::control::apart::one_broken_session_holds_up_no_other_one",
   "waits::hibernate::refusals::page_refusals_do_not_stall_the_session",
-  "waits::pausing::pausing_survives_a_kill_at_each_step",
   "waits::pausing::the_order_of_presses_holds_for_every_text",
-  "waits::purge::a_kill_during_the_deletion_leaves_all_or_nothing",
-  "waits::renewal::a_long_conversation_holds_up_no_write",
-  "waits::renewal::a_renewal_survives_a_kill_at_each_step",
 ]
 joined = [
 ]

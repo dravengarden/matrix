@@ -153,7 +153,7 @@ impl Pending {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn browser_sign_out_clears_pending_send() -> Result<()> {
     let p = Pending::new().await?;
     let response = p
@@ -166,7 +166,7 @@ async fn browser_sign_out_clears_pending_send() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn browser_sign_out_all_clears_before_current_grant_is_removed() -> Result<()> {
     let p = Pending::new().await?;
     // SignIn calls this after revoking other browsers and before removing
@@ -177,7 +177,7 @@ async fn browser_sign_out_all_clears_before_current_grant_is_removed() -> Result
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn browser_revocation_blocks_between_polls() -> Result<()> {
     let p = Pending::new().await?;
     fs::remove_file(&p.grant)?;
@@ -188,7 +188,7 @@ async fn browser_revocation_blocks_between_polls() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn browser_expiry_without_an_open_stream_ends_the_send() -> Result<()> {
     let p = Pending::new().await?;
     p.write_grant(0)?;
@@ -202,7 +202,7 @@ async fn browser_expiry_without_an_open_stream_ends_the_send() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn claude_safety_tests_no_background_authority_or_substitution() -> Result<()> {
     let p = Pending::new().await?;
     let mut service = p.service;
@@ -217,7 +217,6 @@ async fn claude_safety_tests_no_background_authority_or_substitution() -> Result
     };
     Arc::make_mut(&mut service.provider_kinds).insert(reg.digest.clone(), ProviderKind::Claude);
     assert!(service.only_person(&reg));
-    assert!(!idle::permits_idle(&reg.provider));
     assert!(!service.host_idle(&reg));
     assert_eq!(service.held_epoch("n-a", &reg)?, None);
     assert!(timers::permitted(&service, &reg).is_err());
@@ -285,7 +284,7 @@ mod fake_account {
 }
 
 #[cfg(feature = "claude-open")]
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn claude_safety_tests_handoff_carries_its_grant() -> Result<()> {
     for handoff in [true, false] {
@@ -366,7 +365,7 @@ async fn claude_safety_tests_handoff_carries_its_grant() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn claude_safety_tests_preferences_and_background_pass_leave_a_notice_owed() -> Result<()> {
     let p = Pending::new().await?;
     let s = &p.service;
@@ -412,7 +411,7 @@ async fn claude_safety_tests_preferences_and_background_pass_leave_a_notice_owed
 
 /// A side question is a message of its own. Both routes ask `side_lane` before
 /// they look at a worker. Allowing it for Claude needs a decision and a review.
-#[tokio::test]
+#[tasks::test]
 async fn claude_safety_tests_side_questions_stay_closed() -> Result<()> {
     let p = Pending::new().await?;
     let mut s = p.service;
@@ -447,7 +446,7 @@ async fn claude_safety_tests_side_questions_stay_closed() -> Result<()> {
 /// The copied session is a new start. It needs the press that made it, and a
 /// repeat of that press is only its receipt.
 #[cfg(feature = "claude-open")]
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn claude_safety_tests_handoff_ends_with_the_sign_out() -> Result<()> {
     let p = Pending::build(Some(staged::catalog_for("fixture").await?)).await?;

@@ -56,7 +56,7 @@ pub async fn response(stream: impl AsyncRead + Unpin, limit: usize) -> Result<Ve
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tasks::test]
     async fn bounded_framing() {
         for header in [
             "Content-Length: 3",

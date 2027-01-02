@@ -195,10 +195,12 @@ impl Delegate {
             goal_token_budget: self.goal_token_budget,
             ..ExecutorConfig::default()
         };
-        let launch = matches!(provider, "codex" | "antigravity").then_some(DelegationLaunch {
-            profile: ExecutorProfile::ExecutorV1,
-            codex: (config != ExecutorConfig::default()).then_some(config),
-        });
+        let launch = matches!(provider, "codex" | "antigravity" | "claude-code").then_some(
+            DelegationLaunch {
+                profile: ExecutorProfile::ExecutorV1,
+                codex: (config != ExecutorConfig::default()).then_some(config),
+            },
+        );
         Ok(Delegation {
             planner: planner.into(),
             provider: provider.into(),

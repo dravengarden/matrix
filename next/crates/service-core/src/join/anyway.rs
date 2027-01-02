@@ -48,8 +48,10 @@ pub(super) fn delivery_reason(v: &View) -> &'static str {
 // the reservation and attempt for late evidence. Absence is not an exit.
 fn missing_start(tx: &Transaction<'_>, v: &View) -> Result<bool> {
     let b = &v.binding;
-    if matches!(b.launch.provider.as_str(), "codex" | "antigravity")
-        && let Some(id) = machine::start_id(tx, b)?
+    if matches!(
+        b.launch.provider.as_str(),
+        "codex" | "antigravity" | "claude-code"
+    ) && let Some(id) = machine::start_id(tx, b)?
         && let Some(r) = machine::receipt(tx, &b.account, &id)?
     {
         return Ok(!r.reviewed && matches!(r.outcome, a::Outcome::Unknown(_)));
@@ -179,7 +181,7 @@ impl Joined {
                     | ProviderKind::DeepSeek
                     | ProviderKind::Grok
             )
-        )
+        ) || self.own_claude(&reg.provider, Some(&reg.digest))
     }
 
     pub(super) fn missing(&self, workers: &[machine_wire::WorkerSnapshot]) -> Result<()> {

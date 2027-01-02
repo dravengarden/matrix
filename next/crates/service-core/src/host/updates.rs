@@ -166,7 +166,7 @@ pub(super) fn mount(
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tasks::test]
     async fn replacing_page_preserves_chunks_and_failed_candidate_leaves_old_routes() -> Result<()>
     {
         use axum::{

@@ -5,7 +5,7 @@ use transcript::Stream;
 
 pub(super) fn permits_idle(id: &str) -> bool {
     // Only a provider already admitted to the host catalog can be selected.
-    matches!(id, "codex" | "antigravity")
+    matches!(id, "codex" | "antigravity" | "claude-code")
 }
 
 pub(super) fn provider_data(reg: &Registration) -> Value {

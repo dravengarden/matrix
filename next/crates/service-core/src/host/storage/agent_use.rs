@@ -49,7 +49,7 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
             .filter_map(|(scope, r)| {
                 // A choice belongs to an account, not to one of its Machines.
                 let a = r.account.as_ref().filter(|a| !a.another_place(scope))?;
-                let open = !a.provider.starts_with("claude")
+                let open = (!a.provider.starts_with("claude") || a.provider == "claude-code")
                     && !r.service.person_only_account(&a.provider);
                 Some((scope.clone(), open))
             })

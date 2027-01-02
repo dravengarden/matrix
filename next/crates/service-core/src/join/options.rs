@@ -201,6 +201,9 @@ impl Joined {
                 | ProviderKind::DeepSeek
                 | ProviderKind::Codex,
             ) => "reasoning_effort",
+            Some(ProviderKind::Claude) if self.own_claude(&reg.provider, Some(&reg.digest)) => {
+                "reasoning_effort"
+            }
             Some(ProviderKind::Antigravity) => "thought_level",
             _ => bail!("not accepted: options unavailable for provider"),
         };
@@ -384,10 +387,13 @@ impl Joined {
         } else {
             Map::new()
         };
+        let reg = Self::registration_in(tx, session)?;
+        let provider = reg.as_ref().map_or("", |r| r.provider.as_str());
         for item in items.iter_mut().filter_map(Value::as_object_mut) {
             item.remove("nextValue");
             if let Some(name) = item.get("id").and_then(Value::as_str)
-                && let Some(value) = saved.get(name)
+                && let Some((_, value)) =
+                    (saved.iter()).find(|(saved, _)| modes::wire_name(provider, saved) == name)
             {
                 item.insert("nextValue".into(), value.clone());
             }
@@ -402,7 +408,15 @@ impl Joined {
         Ok(())
     }
     pub(super) fn initial_options(&self, s: &str) -> Result<Option<Map<String, Value>>> {
-        let options = self.db.read_with(|tx| launch_options(tx, s))?;
+        let options = self.db.read_with(|tx| {
+            let options = launch_options(tx, s)?;
+            let reg = Self::registration_in(tx, s)?;
+            let provider = reg.as_ref().map_or("", |r| r.provider.as_str());
+            Ok(options
+                .into_iter()
+                .map(|(name, value)| (modes::wire_name(provider, &name).to_owned(), value))
+                .collect::<Map<_, _>>())
+        })?;
         if options.is_empty() {
             return Ok(None);
         }
@@ -581,7 +595,7 @@ fn sent_changes(tx: &Transaction<'_>, s: &str, worker: &str, name: &str) -> Resu
         let failed = event["message"]
             .as_str()
             .is_some_and(|m| m.starts_with(&failure));
-        let reported = option(event, name).map(|o| &o["currentValue"]);
+        let reported = option(event, name);
         let from = sent
             .iter()
             .rposition(|c| c.answered.is_some())
@@ -589,7 +603,8 @@ fn sent_changes(tx: &Transaction<'_>, s: &str, worker: &str, name: &str) -> Resu
         for (n, change) in sent[from..].iter_mut().enumerate() {
             let next = n == 0;
             if seq > change.after
-                && (reported == Some(&change.value) && (next || !change.repeated)
+                && (reported.is_some_and(|o| confirms(o, &change.value))
+                    && (next || !change.repeated)
                     || failed && next && !change.again)
             {
                 change.answered = Some(seq);
@@ -642,6 +657,19 @@ fn option<'a>(event: &'a Value, name: &str) -> Option<&'a Value> {
         .as_array()?
         .iter()
         .find(|o| o["id"] == name)
+}
+/// The worker of Claude can name a chosen model by another exact spelling, and
+/// says so itself. The rule of `native_configuration` of the worker.
+fn confirms(option: &Value, wanted: &Value) -> bool {
+    let current = &option["currentValue"];
+    let same = &option["_meta"]["cowboy.dev/configuration-equivalence"];
+    current == wanted
+        || same["schema"] == 1
+            && current.is_string()
+            && same["value"] == *current
+            && same["equivalent_values"]
+                .as_array()
+                .is_some_and(|all| all.len() <= 8 && all.contains(wanted))
 }
 /// Antigravity runs only what it lists, and an update can take a model away.
 /// The prompt then waits for a person instead of running on another model.
@@ -772,7 +800,7 @@ pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<OptionWai
         // Even if a person reselects the old value, a report preceding
         // the previous write cannot confirm that it is still in effect,
         // and neither can one that belongs to an earlier change.
-        let current = found.is_some_and(|o| o["currentValue"] == value);
+        let current = found.is_some_and(|o| confirms(o, &value));
         if caught_up
             && current
             && (!same_worker || seq > after)

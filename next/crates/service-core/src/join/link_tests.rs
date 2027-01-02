@@ -38,7 +38,7 @@ async fn ask(
 }
 const PLAIN: (&str, &str) = ("accept", "*/*");
 
-#[tokio::test]
+#[tasks::test]
 async fn every_transfer_requires_the_bound_person_and_session() -> Result<()> {
     let (_root, s) = fixture(2)?;
     let s = s.with_uploads().with_link("reader")?;
@@ -100,7 +100,7 @@ async fn every_transfer_requires_the_bound_person_and_session() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn whole_hash_and_limits_even_for_conditional_reads() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let s = s.with_uploads().with_link("reader")?;
@@ -160,7 +160,7 @@ async fn whole_hash_and_limits_even_for_conditional_reads() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn count_and_byte_ceilings_rollback_the_binding() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let s = s.with_uploads().with_link("reader")?;
@@ -184,7 +184,7 @@ async fn count_and_byte_ceilings_rollback_the_binding() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn old_uploads_require_an_actual_reference_in_the_same_session() -> Result<()> {
     let (_root, s) = fixture(2)?;
     let s = s.with_uploads();
@@ -227,7 +227,7 @@ async fn old_uploads_require_an_actual_reference_in_the_same_session() -> Result
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn another_person_cannot_read_transcript_pages_or_submit_parts() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let s = s.with_uploads().with_link("other")?;
@@ -244,7 +244,7 @@ async fn another_person_cannot_read_transcript_pages_or_submit_parts() -> Result
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn prompt_total_is_bounded_even_for_repeated_digest() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let s = s.with_uploads().with_link("reader")?;
@@ -272,7 +272,7 @@ async fn prompt_total_is_bounded_even_for_repeated_digest() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn partial_put_never_creates_a_binding_even_if_the_bytes_match() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let s = s.with_uploads().with_link("reader")?;
@@ -286,7 +286,7 @@ async fn partial_put_never_creates_a_binding_even_if_the_bytes_match() -> Result
 }
 
 /// Only what this message brought goes, and only while nothing else has it.
-#[tokio::test]
+#[tasks::test]
 async fn a_refused_message_of_a_session_takes_back_its_own_files() -> Result<()> {
     use control::{Order, content::Message};
     let (_root, s) = fixture(2)?;
@@ -343,7 +343,7 @@ async fn a_refused_message_of_a_session_takes_back_its_own_files() -> Result<()>
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn larger_picture_is_readable_after_storage_and_checked_as_encoded_blocks() -> Result<()> {
     let (_root, s) = fixture(2)?;
     let s = s.with_uploads().with_link("reader")?;

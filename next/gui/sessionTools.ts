@@ -15,6 +15,8 @@ function presets(provider:unknown){
       detail:level+" thinking",is_default:id==="neon" && level==="High",
       values:{model:id==="neon"?"gemini-4-neon":"gemini-helium",thought_level:effort}};
   }));
+  if(provider==="claude-code")return ["default","high"].map(effort=>({id:"opus-"+effort,name:"Opus · "+(effort==="high"?"High":"Recommended"),
+    detail:effort==="high"?"High effort":"Model default effort",is_default:effort==="default",values:{model:"opus",effort}}));
   return [];
 }
 
@@ -28,7 +30,7 @@ function translate(body: unknown): Json | undefined {
   const {targets}=c;
   if (targets!==undefined && (!array(targets) || targets.some(t=>!record(t) || Object.keys(t).some(k=>k!=="agent" && k!=="preset") || (t["preset"]!==undefined && !presets(t["agent"]).some(p=>p.id===t["preset"]))))) return undefined;
   const selected=(id:string)=>array(targets)?targets.filter(record).find(t=>t["agent"]===id)?.["preset"]:undefined;
-  return {rules:{codex_preset:selected("codex"),antigravity_preset:selected("antigravity"),memory_tools:record(mem)?mem["tools"]:undefined,memory_recall:record(mem)?mem["recall"]:undefined,enabled:c["enabled"],targets:array(targets)?targets.filter(record).map(t=>t["agent"]):undefined,
+  return {rules:{codex_preset:selected("codex"),antigravity_preset:selected("antigravity"),claude_preset:selected("claude-code"),memory_tools:record(mem)?mem["tools"]:undefined,memory_recall:record(mem)?mem["recall"]:undefined,enabled:c["enabled"],targets:array(targets)?targets.filter(record).map(t=>t["agent"]):undefined,
     preferred:c["default"],self_calls:c["self_calls"],per_turn:c["max_per_turn"]}};
 }
 
@@ -45,7 +47,7 @@ function view(row:T_SessionPolicy, raw:unknown):Response {
   const rule=row.rules;
   const memory=record(defaults["memory"])?defaults["memory"]:{};
   const overrideMemory=rule?.memory_tools!==undefined || rule?.memory_recall!==undefined ? {tools:rule.memory_tools,recall:rule.memory_recall} : undefined;
-  const target=(agent:unknown)=>({agent,preset:agent==="codex"?rule?.codex_preset:agent==="antigravity"?rule?.antigravity_preset:undefined});
+  const target=(agent:unknown)=>({agent,preset:agent==="codex"?rule?.codex_preset:agent==="antigravity"?rule?.antigravity_preset:agent==="claude-code"?rule?.claude_preset:undefined});
   // The page saves the entire targets array when even one switch changes.
   // Compare local choices against "Agent default" on both sides, so an
   // inherited model is never serialized as a session choice.

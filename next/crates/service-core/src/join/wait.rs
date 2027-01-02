@@ -420,7 +420,7 @@ impl Joined {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_command_waits_for_an_input_that_won_the_lane() -> Result<()> {
     let written = a::Input::EffectResult(a::EffectResult {
         tag: a::EffectResultTag::EffectResult,

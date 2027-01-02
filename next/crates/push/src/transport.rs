@@ -43,12 +43,11 @@ impl Sender {
         );
         let key = SigningKey::from_slice(&std::fs::read(&cfg.private_key_file)?)?;
         let public = URL_SAFE_NO_PAD.encode(key.verifying_key().to_encoded_point(false).as_bytes());
-        let client = reqwest::Client::builder()
+        let client = net::client(None)
             .no_proxy()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(5))
             .build()?;
         Ok(Self {
             client,

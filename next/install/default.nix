@@ -58,8 +58,7 @@ in runCommand "matrix-next-install" {
   cp ${session}/{index.js,manifest.json,*.wasm} "$share/session/"
   ${if retained != null then ''
     # A program-only release must not change a provider or the replay sample.
-    test "$opened" = no
-    test ! -e ${retained}/provider-claude
+    test "$opened" = yes || test ! -e ${retained}/provider-claude
     cp -R ${retained}/provider ${retained}/provider-* ${retained}/replay.jsonl "$share/"
   '' else ''
   mkdir -p "$share/provider-matrix-pi-openai"
@@ -77,17 +76,20 @@ in runCommand "matrix-next-install" {
   cp ${../plugins/deepseek-harness/manifest.json} "$share/provider-deepseek-harness/manifest.json"
   mkdir "$share/provider-grok"
   cp ${../plugins/grok/manifest.json} "$share/provider-grok/manifest.json"
-  if [ "$claudeOpen" = yes ]; then
-    mkdir "$share/provider-claude"
-    cp ${../plugins/claude-code/manifest.json} "$share/provider-claude/manifest.json"
-    # Inputs of the private configuration, no plugin of their own.
-    mkdir "$share/claude"
-    cp ${../plugins/claude-code/program.json} "$share/claude/program.json"
-    cp ${../plugins/claude-code/account.json} "$share/claude/account.json"
-    cp ${../host/accounts/claude-code.json} "$share/claude/policy.json"
-  fi
   cp ${../plugins/antigravity/manifest.json} "$share/provider-antigravity/manifest.json"
   cp ${../crates/service/tests/join/replay.jsonl} "$share/replay.jsonl"
   ''}
+  if [ "$claudeOpen" = yes ]; then
+    # The first opened release brings it. Later ones keep the approved one.
+    if [ ! -e "$share/provider-claude" ]; then
+      mkdir "$share/provider-claude"
+      cp ${../plugins/claude-code/manifest.json} "$share/provider-claude/manifest.json"
+    fi
+    # Inputs of the private configuration, no plugin of their own.
+    mkdir "$share/claude"
+    cp ${../plugins/claude-code/program.json} "$share/claude/program.json"
+    cp ${../plugins/claude-code/account-own.json} "$share/claude/account.json"
+    cp ${../host/accounts/claude-own.json} "$share/claude/policy.json"
+  fi
   ${python3}/bin/python3 ${./digests.py} "$share" > "$share/digests"
 ''
