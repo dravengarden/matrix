@@ -1,4 +1,4 @@
-# What the live release reads back: release 43, main a506fa12ce1b6f194fa33a8f6b7d8d392438c466.
+# What the live release reads back: release 44, main 4aaa0a52e48637d33b59fae93892090c0e04f000.
 # tools/live-tables moves it forward after a release went live. Never by hand.
 agent_call_models: preset session
 agent_call_wait: attempt since_ms
