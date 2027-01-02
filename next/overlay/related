@@ -55,7 +55,15 @@ bundle() (
 worker() (nix build --impure --no-link --print-build-logs --expr "import $PWD/nix/next-machine-copy/worker.nix { }")
 # The Machine's own tests, with the patches it ships with.
 machine() (nix build --impure --no-link --print-build-logs --expr "import $PWD/nix/next-machine-copy/tests.nix { }")
-products() (nix eval --impure --json --expr "import $products { directory = $PWD; side = \"new\"; }")
+# Nix copies the whole directory. So it gets the files of the commit alone, and
+# never next/target, which the warm build changes at the same time.
+products() (
+  set -e
+  tree=$(mktemp -d)
+  trap 'rm -rf "$tree"' EXIT
+  git archive HEAD | tar -xC "$tree"
+  nix eval --impure --json --expr "import $products { directory = $tree; side = \"new\"; }"
+)
 
 products=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/products.nix
 (cd next && just setup) >"$logs/setup.log" 2>&1 || { tail -20 "$logs/setup.log"; exit 1; }
@@ -68,7 +76,7 @@ else
 fi
 if touched '^next/.*\.(ts|js|json|tsp)$'; then lane typescript typescript; lane adapter adapter; fi
 lane rust rust
-if touched '^next/tools/(native(_test)?|build_log)\.py$'; then
+if touched '^next/tools/((native(_test)?|build_log|warm)\.py|outside)$'; then
   lane selection bash -c 'cd next && python3 -B tools/native_test.py'
 fi
 if touched "$page_inputs|$adapter_inputs"; then lane page page; fi
@@ -80,7 +88,7 @@ if touched '\.nix$|^flake\.lock$|(^|/)Cargo\.(toml|lock)$|^(src|plugins)/'; then
 if touched "$worker_inputs"; then lane worker worker; lane machine machine; fi
 known+='|^next/(contract|crates|packs|gui|web|install)/|^next/Cargo\.|^next/tools/check-|^(web|components|contracts)/|^tools/provider-marks|^next/.*\.(ts|js|json|tsp)$'
 
-known+='|^next/tools/((native(_test)?|build_log)\.py|with-c-cache)$'
+known+='|^next/tools/((native(_test)?|build_log|warm)\.py|outside|with-c-cache)$|^next/\.config/nextest\.toml$'
 known+='|^nix/next-machine-copy/[^/]*\.(patch|rs)$'
 # native.py runs the rehearsal on either input, including on a Rust receipt hit.
 known+='|^tests/all-on-2/(choice\.json|rehearsal\.test\.js)$'
