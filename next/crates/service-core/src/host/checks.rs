@@ -67,7 +67,7 @@ impl Client {
             who,
             ..
         } = self.clone();
-        tokio::task::spawn_blocking(move || {
+        tasks::blocking(move || {
             if !matches!(who, Caller::Person { .. }) {
                 return Err(Code::FORBIDDEN);
             }
@@ -157,7 +157,7 @@ impl Client {
                     .ok_or(Code::BAD_GATEWAY)?
                     .to_owned();
                 let operation = q.operation.clone();
-                tokio::spawn(async move {
+                tasks::spawn(async move {
                     tokio::select! { _=auth.revoked()=>{}, _=self.renew(place,worker,operation,ticket)=>{} }
                 });
                 Ok(Json(json!({"status":"accepted","run":answer["run"]})))

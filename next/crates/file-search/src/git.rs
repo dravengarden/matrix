@@ -279,9 +279,9 @@ fn finish(
         .context(BROKEN)?;
     let (mut to, from) = (child.stdin.take(), child.stdout.take());
     let (input, from) = (input.to_owned(), from.context(BROKEN)?);
-    std::thread::spawn(move || to.take().map(|mut to| to.write_all(&input)));
+    tasks::thread(move || to.take().map(|mut to| to.write_all(&input)));
     // The pipe closes with the thread, which also ends a Git that writes on.
-    let reader = std::thread::spawn(move || {
+    let reader = tasks::thread(move || {
         let mut data = Vec::new();
         from.take(limit as u64 + 1)
             .read_to_end(&mut data)

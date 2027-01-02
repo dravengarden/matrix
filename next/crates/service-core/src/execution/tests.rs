@@ -2,7 +2,7 @@ use super::*;
 use machine_wire::FromPeer;
 use serde_json::json;
 
-fn line(machine: &str) -> Line {
+pub(crate) fn line(machine: &str) -> Line {
     Line {
         machine: machine.into(),
         generation: 1,
@@ -470,7 +470,7 @@ fn drain(n: &Network, m: &str) -> Vec<Frame> {
     frames
 }
 
-fn reply_to(n: &Network, m: &str, response: Response) -> Action {
+pub(crate) fn reply_to(n: &Network, m: &str, response: Response) -> Action {
     let mut frames = drain(n, m);
     assert_eq!(frames.len(), 1);
     let Frame::Command {
@@ -498,7 +498,7 @@ fn online_pair(
 ) -> (Network, machine_link::View, std::sync::mpsc::Receiver<()>) {
     let db = database(root);
     let n = network(db.clone());
-    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, _rx) = tasks::Signal::pair();
     n.online(line("worker"), tx.clone()).unwrap();
     n.online(line("code"), tx).unwrap();
     let mut launch = launch();
@@ -599,7 +599,7 @@ fn placement_and_cut_at_writer() {
 fn every_line_that_comes_or_goes_counts() {
     let root = tempfile::tempdir().unwrap();
     let n = network(database(&root));
-    let (wake, _woken) = std::sync::mpsc::sync_channel(1);
+    let (wake, _woken) = tasks::Signal::pair();
     let lines = || (n.changes(), n.both_online("n-test"));
     let mut before = lines();
     assert!(!before.1);
@@ -622,7 +622,7 @@ fn offline_route_cannot_fall_back_after_restart() {
     let root = tempfile::tempdir().unwrap();
     let db = database(&root);
     let n = network(db.clone());
-    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, _rx) = tasks::Signal::pair();
     n.online(line("worker"), tx.clone()).unwrap();
     assert!(n.place("worker", &mut launch()).is_err());
     assert!(drain(&n, "worker").is_empty());
@@ -767,7 +767,7 @@ fn proof(n: &Network, generation: u64, scope: Scope) {
 }
 fn reopen(root: &tempfile::TempDir) -> (Network, std::sync::mpsc::Receiver<()>) {
     let n = network(Journal::open(&root.path().join("db"), &root.path().join("witness")).unwrap());
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, rx) = tasks::Signal::pair();
     for m in ["code", "worker"] {
         n.online(line(m), tx.clone()).unwrap();
     }
@@ -811,7 +811,7 @@ fn code_reconnect() {
     let dir = tempfile::tempdir().unwrap();
     let (n, _v, _rx) = online_pair(&dir);
     n.offline(&line("code"));
-    let (tx, _r) = std::sync::mpsc::sync_channel(1);
+    let (tx, _r) = tasks::Signal::pair();
     n.online(
         Line {
             generation: 2,
@@ -829,7 +829,7 @@ fn worker_reconnect() {
     let dir = tempfile::tempdir().unwrap();
     let (n, v, _rx) = online_pair(&dir);
     n.offline(&line("worker"));
-    let (tx, _r) = std::sync::mpsc::sync_channel(1);
+    let (tx, _r) = tasks::Signal::pair();
     let worker = Line {
         generation: 2,
         ..line("worker")
@@ -1007,7 +1007,7 @@ fn completed_call_survives_worker_first_reconnect() {
     );
     drop(n);
     let n = network(Journal::open(&dir.path().join("db"), &dir.path().join("witness")).unwrap());
-    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, _rx) = tasks::Signal::pair();
     n.online(line("worker"), tx.clone()).unwrap();
     n.worker(&line("worker"), &v).unwrap();
     assert!(!n.allowed("n-test", false));
@@ -1308,7 +1308,7 @@ fn recovery_after_a_cut_keeps_the_call_unknown_and_the_same_recovery_id() {
 fn a_full_line_keeps_its_frames_in_order() {
     let root = tempfile::tempdir().unwrap();
     let n = network(database(&root));
-    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, _rx) = tasks::Signal::pair();
     n.online(line("worker"), tx).unwrap();
     for id in ["a", "b", "c"] {
         let mut request = request();
@@ -1361,7 +1361,7 @@ fn two_hands(db: Journal, digest: char) -> Network {
     Network::heads(db, all, Default::default()).unwrap()
 }
 fn up(n: &Network, machine: &str, generation: u64) {
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, rx) = tasks::Signal::pair();
     std::mem::forget(rx);
     let machine = machine.to_owned();
     n.online(
@@ -1380,7 +1380,7 @@ fn on(code: &str, s: &str) -> BindingV1 {
     b
 }
 /// Runs the session up to its first worker.
-fn start_on(n: &Network, db: &Journal, s: &str, code: &str) -> machine_link::View {
+pub(crate) fn start_on(n: &Network, db: &Journal, s: &str, code: &str) -> machine_link::View {
     db.write_with(|tx| n.choose(tx, s, "worker", code, "/source"))
         .unwrap();
     assert!(reserved(db, s).unwrap(), "no release may start it locally");
@@ -1517,14 +1517,14 @@ fn launch_of(s: &str) -> StartSession {
         ..launch()
     }
 }
-fn all_up(db: &Journal) -> Network {
+pub(crate) fn all_up(db: &Journal) -> Network {
     let n = two_hands(db.clone(), 'a');
     for m in ["worker", "code", "far"] {
         up(&n, m, 1);
     }
     n
 }
-fn asked(n: &Network, m: &str) -> Vec<Action> {
+pub(crate) fn asked(n: &Network, m: &str) -> Vec<Action> {
     drain(n, m)
         .into_iter()
         .filter_map(|f| match f {
@@ -1840,15 +1840,21 @@ fn a_stop_holds_for_its_turn_and_not_for_the_next() {
     let start = |id: &str| {
         let params = json!({"processId": id});
         ask_on(&n, "n-one", "code", id, "process/start", params);
-        reply_to(&n, "code", said(json!({"result":{}})));
         n.end_commands().unwrap();
         asked(&n, "code").len()
     };
     db.write_with(|tx| wish(tx, "n-one")).unwrap();
-    assert_eq!(start("late"), 1, "asked for after the Stop");
+    drain(&n, "worker");
+    assert_eq!(start("late"), 0, "asked for after the Stop");
+    // Neither refused nor unknown: it would be repeated, or need a person.
+    assert!(drain(&n, "worker").iter().any(|f| matches!(f,
+        Frame::Runtime { frame: Runtime::ExecutionReply { reply } }
+            if matches!(&reply.response, Response::Call { response: p::Response::Operation {
+                outcome: p::Outcome::Completed { reply } } } if reply["error"].is_object()))));
+    assert_eq!(now_stopping(&db), Some(Stopped::Ended));
     db.write_with(|tx| go_on(tx, "n-one")).unwrap();
-    assert_eq!(start("next"), 0);
-    assert!(matches!(now_stopping(&db), Some(Stopped::Asked(_))));
+    assert_eq!(start("next"), 1);
+    assert_eq!(now_stopping(&db), None);
 }
 
 #[test]

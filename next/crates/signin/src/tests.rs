@@ -1148,7 +1148,7 @@ async fn the_way_out_takes_no_redirect_no_large_answer_and_no_plain_text() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let hits = Arc::new(AtomicU64::new(0));
     let count = hits.clone();
-    std::thread::spawn(move || {
+    tasks::thread(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             count.fetch_add(1, Ordering::SeqCst);

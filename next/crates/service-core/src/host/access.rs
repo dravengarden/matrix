@@ -27,7 +27,7 @@ impl Access {
         loop {
             clock::sleep(Duration::from_secs(1)).await;
             let check = self.0.clone();
-            if !matches!(tokio::task::spawn_blocking(move || check()).await, Ok(true)) {
+            if !matches!(tasks::blocking(move || check()).await, Ok(true)) {
                 return;
             }
         }
@@ -113,7 +113,7 @@ pub async fn credential(config: signin::Config, issue: bool, kind: &str, name: &
         _ => anyhow::bail!("expected host or session, host: is reserved"),
     };
     ensure!(crate::id("name", &key).is_ok(), "credential name too long");
-    tokio::task::spawn_blocking(move || -> Result<()> {
+    tasks::blocking(move || -> Result<()> {
         let auth = SignIn::open(config)?;
         if issue {
             let secret = auth.credentials().issue(&key)?;
@@ -212,10 +212,9 @@ mod tests {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let addr = listener.local_addr()?;
         let router = app.clone();
-        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let server = tasks::spawn(async move { axum::serve(listener, router).await });
         let admin = auth.clone();
-        let agent =
-            tokio::task::spawn_blocking(move || admin.credentials().issue("agent")).await??;
+        let agent = tasks::blocking(move || admin.credentials().issue("agent")).await??;
         // Synthetic browser session in the library's on-disk format. No issuer contact.
         let expires = clock::wall().duration_since(UNIX_EPOCH)?.as_secs() + 300;
         fs::write(
@@ -281,10 +280,7 @@ mod tests {
                 );
             } else {
                 let admin = auth.clone();
-                assert!(
-                    tokio::task::spawn_blocking(move || admin.credentials().revoke("agent"))
-                        .await??
-                );
+                assert!(tasks::blocking(move || admin.credentials().revoke("agent")).await??);
             }
             assert!(matches!(
                 clock::timeout(Duration::from_secs(3), async {

@@ -157,5 +157,5 @@ async fn control(write: &Write) -> Result<Value, Value> {
 pub(super) async fn aside<T: Send + 'static>(
     look: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
 ) -> anyhow::Result<T> {
-    tokio::task::spawn_blocking(look).await?
+    tasks::blocking(look).await?
 }

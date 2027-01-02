@@ -307,7 +307,7 @@ mod tests {
         fn open(&mut self) -> DuplexStream {
             let (client, server) = tokio::io::duplex(4096);
             let serving = super::super::connection(server, self.app.clone(), self.closing.clone());
-            tokio::spawn(self.newest.serve(serving));
+            tasks::spawn(self.newest.serve(serving));
             client
         }
 

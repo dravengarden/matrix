@@ -27,6 +27,14 @@ pub(super) const REVIEWED: &str = "reviewed effect";
 /// No operation ID has a space.
 const WISH: &str = "stop wanted";
 
+/// What becomes of a worker's request.
+pub(super) enum Admission {
+    Send(Command, Expected),
+    /// A command asked for after an accepted Stop or End. Nothing is recorded.
+    Stopped,
+    Invalid,
+}
+
 /// Stop, as far as the Machine with the files has confirmed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Stopped {
@@ -36,7 +44,7 @@ pub(crate) enum Stopped {
 }
 
 /// In the commit that accepts a Stop or an End. Every command of the session
-/// has to end, also one that its worker still asks for before the next prompt.
+/// has to end, and none that its worker asks for before the next prompt starts.
 pub(crate) fn wish(tx: &rusqlite::Transaction<'_>, s: &str) -> Result<()> {
     if reserved_in(tx, s)? {
         tx.execute(
@@ -327,15 +335,15 @@ impl Relay {
         })
     }
 
-    pub(super) fn admit(&self, command: Command) -> Result<Option<(Command, Expected)>> {
+    pub(super) fn admit(&self, command: Command) -> Result<Admission> {
         let (_, epoch) = self
             .worker
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("no execution owner"))?;
         match command {
-            Command::Describe => Ok(Some((command, Expected::Ready))),
+            Command::Describe => Ok(Admission::Send(command, Expected::Ready)),
             Command::Events { wait_ms, .. } if wait_ms <= p::MAX_WAIT_MS => {
-                Ok(Some((command, Expected::Events)))
+                Ok(Admission::Send(command, Expected::Events))
             }
             Command::Observe {
                 ref operation_id,
@@ -348,7 +356,11 @@ impl Relay {
                     )?;
                     Ok(query.exists(params![self.session, epoch, operation_id])?)
                 })?;
-                Ok(known.then_some((command, Expected::Operation)))
+                Ok(if known {
+                    Admission::Send(command, Expected::Operation)
+                } else {
+                    Admission::Invalid
+                })
             }
             Command::Invoke {
                 invocation,
@@ -364,10 +376,18 @@ impl Relay {
                     ).optional()?;
                     if let Some((owner, previous)) = previous {
                         if owner != *epoch || previous != body {
-                            return Ok(None);
+                            return Ok(Admission::Invalid);
                         }
                         let lookup = Command::Observe { operation_id: invocation.operation_id, wait_ms };
-                        return Ok(Some((lookup, Expected::Operation)));
+                        return Ok(Admission::Send(lookup, Expected::Operation));
+                    }
+                    let process = process(&invocation);
+                    if process.is_some()
+                        && tx
+                            .prepare_cached("SELECT 1 FROM execution_operations WHERE session=? AND operation=?")?
+                            .exists(params![self.session, WISH])?
+                    {
+                        return Ok(Admission::Stopped);
                     }
                     // Stop at 256 MiB per session. Eviction would permit replay.
                     let rows = tx.execute(
@@ -380,19 +400,18 @@ impl Relay {
                         "INSERT INTO execution_operations(session,epoch,operation,body) VALUES(?,?,?,?)",
                         params![self.session,epoch,invocation.operation_id,body],
                     )?;
-                    if let Some(process) = process(&invocation) {
+                    if let Some(process) = process {
                         tx.execute(
                             "INSERT INTO execution_operations(session,epoch,operation,body)
-                             SELECT ?1,?2,CASE WHEN EXISTS(SELECT 1 FROM execution_operations
-                             WHERE session=?1 AND operation=?5) THEN 'end ' ELSE 'run ' END||?3,?4",
-                            params![self.session, epoch, invocation.operation_id, process.as_bytes(), WISH],
+                             VALUES(?1,?2,'run '||?3,?4)",
+                            params![self.session, epoch, invocation.operation_id, process.as_bytes()],
                         )?;
                     }
                     tx.execute("INSERT INTO execution_pending VALUES(?,?,lower(hex(randomblob(16))))",params![self.session,invocation.operation_id])?;
-                    Ok(Some((Command::Invoke { invocation, wait_ms }, Expected::Operation)))
+                    Ok(Admission::Send(Command::Invoke { invocation, wait_ms }, Expected::Operation))
                 })
             }
-            _ => Ok(None),
+            _ => Ok(Admission::Invalid),
         }
     }
 }

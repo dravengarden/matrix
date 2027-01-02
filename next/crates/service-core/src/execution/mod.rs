@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, time::Duration};
 
 mod storage;
+use storage::Admission;
 pub(crate) use storage::{SCHEMA, Stopped, closed, go_on, review, stopping, wish};
 
 mod network;
@@ -327,7 +328,7 @@ impl Relay {
             Refusal::Capacity
         } else {
             match self.admit(command) {
-                Ok(Some((command, expected))) => {
+                Ok(Admission::Send(command, expected)) => {
                     let action = Action::Call {
                         session_id: self.session.clone(),
                         binding: Box::new(binding),
@@ -335,7 +336,23 @@ impl Relay {
                     };
                     return self.dispatch(lines, action, Kind::Call(reply, expected));
                 }
-                Ok(None) => Refusal::InvalidRequest,
+                Ok(Admission::Stopped) => {
+                    // A definite answer. The worker would repeat a refusal as
+                    // unavailable, and take any other for an unknown effect.
+                    reply.response = Response::Call {
+                        response: p::Response::Operation {
+                            outcome: p::Outcome::Completed {
+                                reply: serde_json::json!({"error": {
+                                    "code": -32000,
+                                    "message": "stopped; the command was not started",
+                                }}),
+                            },
+                        },
+                    };
+                    answer(lines, from, reply);
+                    return Ok(());
+                }
+                Ok(Admission::Invalid) => Refusal::InvalidRequest,
                 Err(err) => {
                     reply.response = Response::Refused {
                         reason: Refusal::Unavailable,
@@ -638,4 +655,4 @@ pub(crate) fn reserved_in(tx: &rusqlite::Transaction<'_>, s: &str) -> Result<boo
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -1,5 +1,6 @@
 import { required } from "./fixture/inspect.ts";
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { test } from "./fixture/time.ts";
 import { type Ask, rest, untilOffered } from "./offers.ts";
 
 const list = { accounts: [] };

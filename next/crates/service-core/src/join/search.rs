@@ -337,7 +337,7 @@ impl Joined {
         let Ok(q) = serde_json::from_slice::<TranscriptSearch>(&body) else {
             return refused(StatusCode::UNPROCESSABLE_ENTITY, "invalid search");
         };
-        let result = tokio::task::spawn_blocking(move || {
+        let result = tasks::blocking(move || {
             let _slot = slot;
             let start = Instant::now();
             let mut search = Search::new(&q);

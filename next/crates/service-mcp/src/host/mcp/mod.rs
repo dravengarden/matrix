@@ -108,7 +108,7 @@ async fn enter(mut door: Door, raw: Value) -> Value {
         });
     };
     match action {
-        Action::AgentStatus {} => tokio::task::spawn_blocking(move || manifest::status(door))
+        Action::AgentStatus {} => tasks::blocking(move || manifest::status(door))
             .await
             .unwrap_or_else(|_| no("unavailable")),
         Action::AgentRead {

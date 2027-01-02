@@ -112,7 +112,7 @@ impl Joined {
                     if !matches!(who,Caller::Person{subject} if subject==owner) {
                         return Err(StatusCode::FORBIDDEN);
                     }
-                    tokio::task::spawn_blocking(move || {
+                    tasks::blocking(move || {
                         auth.browser_edit(&headers, &owner, |fresh| {
                             if matches!(
                                 q.action,

@@ -90,7 +90,7 @@ impl Relay {
                     epoch,
                 };
                 if let Some(direct) = self.direct.clone() {
-                    tokio::spawn(async move {
+                    tasks::spawn(async move {
                         let response = direct.ask(&identity, &request).await;
                         asked.answer(from, id, request_id, response).await;
                     });
@@ -141,7 +141,7 @@ impl Relay {
                     return reply(MemoryResponse::unavailable());
                 }
                 let relay = self.clone();
-                tokio::spawn(async move {
+                tasks::spawn(async move {
                     let response = timeout(Duration::from_secs(seconds), receive)
                         .await
                         .ok()
@@ -170,7 +170,7 @@ struct Asked {
 
 impl Asked {
     async fn answer(self, to: Arc<Peer>, on: Connection, request: String, got: MemoryResponse) {
-        let _ = spawn_blocking(move || {
+        let _ = tasks::blocking(move || {
             let report = self.service.clone();
             let session = self.session.clone();
             let sent = to.link.memory_reply(on, request, move || {

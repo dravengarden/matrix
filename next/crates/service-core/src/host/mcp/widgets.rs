@@ -33,7 +33,7 @@ pub const FAMILY: Family = Family {
             let (d, a) = (Arc::new(d), Arc::new(a));
             let run = |files: Files| {
                 let (d, a) = (d.clone(), a.clone());
-                async move { tokio::task::spawn_blocking(move || answer(&d, &a, &files)).await }
+                async move { tasks::blocking(move || answer(&d, &a, &files)).await }
             };
             let mut done = run(Files::default()).await;
             // Nothing is stored yet. The files are read without the ledger.

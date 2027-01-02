@@ -1464,7 +1464,7 @@ impl Joined {
                 Some(_) => Some(LISTS.acquire().await?),
                 None => None,
             };
-            tokio::task::spawn_blocking(timings::carry_call(move || {
+            tasks::blocking(timings::carry_call(move || {
                 let _place = place;
                 crate::http::RECENT.sync_scope(recent, || service.read(&owner, &request))
             }))
@@ -1528,7 +1528,7 @@ async fn a_command_waits_for_every_due_input() -> Result<()> {
     }
     let service = Arc::new(Joined::new(db, Arc::default(), "one".into()).hosted("one"));
     // Like the dispatcher: a pass takes one input, then only a wake starts the next.
-    let dispatcher = tokio::spawn({
+    let dispatcher = tasks::spawn({
         let service = service.clone();
         async move {
             loop {
@@ -1609,7 +1609,7 @@ async fn relay_response_wakes_the_registered_account() -> Result<()> {
         machine: m.into(),
         generation: 1,
     };
-    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, _rx) = tasks::Signal::pair();
     router.online(line("node"), tx.clone()).unwrap();
     router.online(line("code"), tx).unwrap();
     let mut launch = machine_wire::StartSession {

@@ -143,7 +143,7 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
         };
         let (own, door) = (images::entry(&door), door);
         let read = move || super::super::reads::calls::capabilities(door, ask);
-        let Ok(mut all) = tokio::task::spawn_blocking(read).await else {
+        let Ok(mut all) = tasks::blocking(read).await else {
             return no("call_unavailable");
         };
         if let Some(list) = all["value"]["capabilities"].as_array_mut() {

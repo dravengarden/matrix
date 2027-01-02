@@ -654,7 +654,7 @@ impl Joined {
         }
         let answers = self.offers.answer_history && crate::http::reads(&headers, "answers");
         let bounded = self.link_owner.is_some();
-        let result = tokio::task::spawn_blocking(timings::carry_call(move || {
+        let result = tasks::blocking(timings::carry_call(move || {
             let _slot = slot;
             self.check_read(identity.as_deref(), &q.session)?;
             let hint = headers.get("matrix-tail").and_then(|v| v.to_str().ok());

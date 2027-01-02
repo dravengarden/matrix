@@ -46,13 +46,13 @@ impl Timings {
         let (out, thread) = (self.clone(), self.thread.clone());
         let weak = std::sync::Arc::downgrade(&thread);
         drop(thread);
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             let mut cpu = cpu_ms();
             loop {
                 clock::sleep(SAMPLE).await;
                 let Some(thread) = weak.upgrade() else { return };
                 let late = std::mem::take(&mut lock(&thread).worst);
-                let Ok(more) = tokio::task::spawn_blocking(more.clone()).await else {
+                let Ok(more) = tasks::blocking(more.clone()).await else {
                     continue;
                 };
                 let mut all: Map<_, _> = more

@@ -53,7 +53,7 @@ impl Growing {
         let owner = Principal::Person(subject.clone());
         let joined = self.joined.clone();
         let mut replies = std::mem::take(&mut self.replies);
-        let (response, replies) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (response, replies) = tasks::blocking(move || -> Result<_> {
             request.validate().map_err(|p| anyhow::anyhow!(p.rule))?;
             let service = joined.select_account(&request)?;
             let response = service.read_with_replies(&owner, &request, &mut replies)?;
@@ -118,7 +118,7 @@ impl Growing {
                 before: None,
                 limit: None,
             };
-            let page = tokio::task::spawn_blocking(move || {
+            let page = tasks::blocking(move || {
                 joined.check_read(Some(&who), &ask.session)?;
                 joined.read_open(&ask.session, |tx| transcript_page(tx, &ask, answers))
             })

@@ -39,7 +39,7 @@ enum Control {
 /// without waiting for the main loop to finish.
 fn control_reader(cancelled: Arc<AtomicU64>) -> mpsc::Receiver<Control> {
     let (tx, rx) = mpsc::sync_channel(1);
-    std::thread::spawn(move || {
+    tasks::thread(move || {
         let stdin = std::io::stdin();
         let mut input = stdin.lock();
         loop {

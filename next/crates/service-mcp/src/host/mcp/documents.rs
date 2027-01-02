@@ -107,7 +107,7 @@ async fn present(
     let mut capture = loop {
         let (reader, binding, op, args) = (root.clone(), binding.clone(), op.clone(), args.clone());
         let read = move || reader.prepare_document(binding, op, args, missed);
-        let prepared = tokio::task::spawn_blocking(read).await?;
+        let prepared = tasks::blocking(read).await?;
         let late = match &prepared {
             Ok(Prepared::Read(c)) => matches!(c.origin, Origin::Transcript(_, false)),
             Err(error) => matches!(error.downcast_ref(), Some(Failure("not_found", _))),
@@ -155,7 +155,7 @@ async fn present(
     // After entering the transaction, a lost answer is not proof that
     // nothing was stored. Only this number can settle it.
     Ok(
-        match tokio::task::spawn_blocking(move || root.save_document(*capture, text)).await {
+        match tasks::blocking(move || root.save_document(*capture, text)).await {
             Ok(Ok(answer)) => answer,
             Ok(Err(error)) if error.is::<NoRoom>() || error.is::<Failure>() => return Err(error),
             _ => json!({"schema":1,"state":"error","error":{

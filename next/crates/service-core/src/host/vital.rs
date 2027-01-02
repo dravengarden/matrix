@@ -33,14 +33,14 @@ impl Vital {
     /// The first look is before anybody can ask.
     pub(super) fn watch(db: Journal, mut stop: watch::Receiver<bool>) -> Self {
         let (tell, seen) = watch::channel(look(&db));
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             loop {
                 tokio::select! {
                     _ = stop.changed() => return,
                     _ = clock::sleep(EVERY) => {},
                 }
                 let db = db.clone();
-                let Ok(now) = tokio::task::spawn_blocking(move || look(&db)).await else {
+                let Ok(now) = tasks::blocking(move || look(&db)).await else {
                     continue;
                 };
                 if tell.send(now).is_err() {
@@ -108,7 +108,7 @@ mod tests {
         let (release, held) = mpsc::channel();
         let (holds, sure) = mpsc::channel();
         let db = db.clone();
-        std::thread::spawn(move || {
+        tasks::thread(move || {
             db.read_with(|_| {
                 holds.send(())?;
                 let _ = clock::recv_timeout(&held, Duration::from_secs(3));
