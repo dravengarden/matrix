@@ -126,7 +126,9 @@ def assemble(base, adapter, output, generation, guard=None, earlier=(), bundle=N
     if bundle:
         from bundle.history import retain
         from bundle.packed import pack
-        from bundle.release import bind_entry, enable
+        from bundle.release import bind_entry, enable, set_apart
+        # What the page itself names, and what it starts from.
+        set_apart(output, set(re.findall(r'"(/assets/[^"]+)"', html)))
         bind_entry(output, main)
         retain(output, earlier)
         enable(output, bundle)

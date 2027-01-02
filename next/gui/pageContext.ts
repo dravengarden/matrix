@@ -96,6 +96,7 @@ export interface PageContext {
   readonly BACK_MS: number;
   readonly cameBack: number;
   watchFirst: boolean;
+  silent: boolean;
   silentAttempts: number;
   readonly QUIET_MS: number;
   readonly BEAT_MS: number;

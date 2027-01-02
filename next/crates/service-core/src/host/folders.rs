@@ -7,7 +7,7 @@ use crate::{
 use axum::{
     Extension, Json, Router,
     body::Bytes,
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -23,14 +23,24 @@ pub(super) fn routes(service: Joined, offered: bool) -> Router {
     let reads = service.clone();
     Router::new().route(
         PATH,
-        get(move |caller: Extension<Caller>| answer(reads, caller, None)).post(
-            move |caller: Extension<Caller>, body: Bytes| async move {
-                match serde_json::from_slice(&body) {
-                    Ok(ask) => answer(service, caller, Some(ask)).await,
-                    Err(_) => refused(StatusCode::UNPROCESSABLE_ENTITY, "invalid folder change"),
+        get(
+            move |caller: Extension<Caller>, headers: HeaderMap| async move {
+                let began = crate::http::reads(&headers, "began").then(|| reads.began());
+                let mut response = answer(reads, caller, None).await;
+                if let Some(began) = began.filter(|_| response.status().is_success()) {
+                    response
+                        .headers_mut()
+                        .insert(crate::http::BEGAN, began.into());
                 }
+                response
             },
-        ),
+        )
+        .post(move |caller: Extension<Caller>, body: Bytes| async move {
+            match serde_json::from_slice(&body) {
+                Ok(ask) => answer(service, caller, Some(ask)).await,
+                Err(_) => refused(StatusCode::UNPROCESSABLE_ENTITY, "invalid folder change"),
+            }
+        }),
     )
 }
 

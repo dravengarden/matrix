@@ -521,12 +521,12 @@ pub(crate) fn reserved(db: &Journal, s: &str) -> Result<bool> {
 }
 pub(crate) fn reserved_in(tx: &rusqlite::Transaction<'_>, s: &str) -> Result<bool> {
     if !tx
-        .prepare("SELECT 1 FROM sqlite_master WHERE name='execution_routes'")?
+        .prepare_cached("SELECT 1 FROM sqlite_master WHERE name='execution_routes'")?
         .exists([])?
     {
         return Ok(false);
     }
     Ok(tx
-        .prepare("SELECT 1 FROM execution_routes WHERE session=?")?
+        .prepare_cached("SELECT 1 FROM execution_routes WHERE session=?")?
         .exists([s])?)
 }

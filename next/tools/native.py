@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 
 import build_log
 
@@ -58,48 +59,180 @@ def select(packages, files, desk):
 
 
 SERVICE_LIBS = {"service-core", "service-mcp"}
+SERVICE = SERVICE_LIBS | {"service"}
 HOST = "next/crates/service-core/src/host/"
 MCP = "next/crates/service-mcp/src/host/"
-HOSTS = (HOST, MCP)
-# These files also define storage read by join, or wire the whole service.
-SHARED = {"mod.rs", "config.rs", "storage.rs", "translation/erase.rs",
-          "translation/settings.rs", "blocks/cache.rs", "login/records.rs",
-          "extension/history.rs"}
+ROOTS = {"next/crates/service-core/src/": "", "next/crates/service-mcp/src/": "",
+         "next/crates/service/tests/": "tests/"}
+TABLE = tomllib.loads(Path(__file__).resolve().with_name("areas.toml").read_text())
+# The release holds this lock while it tests. See release/tests.sh.
+RELEASE = Path("/srv/storage/fast0/agent/worktrees/matrix/release-tests/lock")
 
 
-def host_scope(files, base):
-    """Narrow only edits to existing implementation files, never a new layout."""
-    local = {f.removeprefix(root) for root in HOSTS for f in files if f.startswith(root)}
-    if not local or len(local) != len(files) or SHARED & local or not all(
-            f.endswith(".rs") for f in local):
-        return None
-    if set(git("diff", "--diff-filter=M", "--name-only", "-z", "--no-renames",
-               base, "--", *HOSTS).rstrip("\0").split("\0")) != files:
-        return None
-    patch = git("diff", "--unified=0", base, "--", *HOSTS)
-    if re.search(r"^[+-].*(?:feature\s*=|CREATE\s+(?:TABLE|INDEX)|ALTER\s+TABLE|"
-                 r"SCHEMA|include_str!|\bpub(?:\s|\())", patch, re.I | re.M):
-        return None
-    return "mcp" if all(f.startswith("mcp/") for f in local) else "host"
+def area_of(file):
+    """The area and the path that named it, or None for the kernel."""
+    for root, prefix in ROOTS.items():
+        if file.startswith(root):
+            rest = prefix + file.removeprefix(root)
+            found = [(len(path), area, path) for area, row in TABLE["area"].items()
+                     for path in row["source"] if rest.startswith((path + ".", path + "/"))]
+            return max(found)[1:] if found else None
+    return None
 
 
-def host_groups(scope):
-    groups = [f"(?:^|::){name}$" for name in SOURCE]
-    if scope == "mcp":
-        return groups + ["^host::mcp::", "^host::[^:]+$"]
-    return groups + ["^host::", "^join::person_send::browser_tests::"]
+def areas(files):
+    """Areas of the changed files of the service, and the kernel files among them."""
+    reached, kernel = {}, []
+    for file in sorted(files):
+        if not file.startswith(("next/crates/service/", "next/crates/service-core/",
+                                "next/crates/service-mcp/")):
+            continue
+        if found := area_of(file):
+            reached.setdefault(found[0], set()).add(found[1])
+        elif file.endswith((".rs", ".sql", ".toml", ".txt")):
+            kernel.append(file)
+    return reached, kernel
 
 
-def host_tests(scope):
-    return " | ".join(f"test(/{pattern}/)" for pattern in host_groups(scope))
+def pattern(name):
+    return re.escape(name[:-3]) + "::[^:]+$" if name.endswith("::*") else \
+        "[^:]+$" if name == "*" else re.escape(name) + "(::|$)"
 
 
-def verify_groups(scope, lines):
-    # nextest only checks the union. A moved module must not disappear silently.
-    names = [line.split()[-1] for line in lines if line.lstrip().startswith("PASS ")]
-    for pattern in host_groups(scope):
-        if not any(re.search(pattern, name) for name in names):
-            raise SystemExit(f"Missing desk test group: {pattern}")
+def program(binary, names):
+    """Names of one test program, as a filter of nextest."""
+    if not names:
+        return "none()"
+    start = "^(websocket::)?" if binary == "host" else "^"
+    return f"(binary(={binary}) & test(/{start}({'|'.join(pattern(n) for n in names)})/))"
+
+
+# More tests through the whole service in one run are a regression run.
+MOST = 60
+
+
+def staged_filter():
+    """What only its own harness can run, and what only a release can. One list for all."""
+    text = Path(__file__).resolve().with_name("staged-filter").read_text().splitlines()
+    return " ".join(line for line in text if not line.startswith("#")), \
+        " | ".join(line.removeprefix("# release: ") for line in text if line.startswith("# release: "))
+
+
+def through_service(named, fixed):
+    """Tests through the whole service: the fixed set, and areas that somebody named."""
+    late, parts = TABLE["late"], []
+    for binary in ("host", "joined"):
+        names = sorted({n for area in named for n in TABLE["area"][area].get(binary, [])})
+        if names:
+            parts.append(f"({program(binary, names)} - {program(binary, late[binary])})")
+    installed = bool(os.environ.get("ROLLBACK_INSTALL"))
+    if fixed:
+        parts.append(program("host", TABLE["fixed"]["host"] + (TABLE["fixed"]["rollback"] if installed else [])))
+    if not parts:
+        return ""
+    able, release = staged_filter()
+    chosen = f"({' | '.join(parts)}) & {able} - ({release})"
+    if not installed:
+        chosen += f" - {program('host', TABLE['fixed']['rollback'] + TABLE['way_back']['host'])}"
+    return chosen
+
+
+def quick(reached):
+    """The quick tests of these areas: the modules that the changed paths are."""
+    paths = sorted({p.replace("/", "::") for found in reached.values() for p in found
+                    if not p.startswith("tests/")})
+    groups = [f"(?:^|::){name}$" for name in SOURCE] + [f"^{p}::" for p in paths]
+    return " | ".join(f"test(/{group}/)" for group in groups)
+
+
+def size():
+    """service-core only shrinks."""
+    lines = sum(p.read_bytes().count(b"\n") for p in Path("crates/service-core/src").rglob("*.rs"))
+    row = TABLE["size"]
+    limit, more = row["service-core"], sum(row["open"].values())
+    print(f"service-core: {lines} lines, {limit} and {more} of open branches allowed", flush=True)
+    if lines > limit + more:
+        raise SystemExit("service-core only shrinks. Put the new code into the crate of its area. See tools/areas.toml")
+    if lines < limit - 1000:
+        raise SystemExit(f"service-core has shrunk. Lower its number in tools/areas.toml to {lines}")
+
+
+def release_only(mode):
+    """A full run is hard to start: the release names its candidate and holds the lock."""
+    import fcntl
+    if os.environ.get("NEXT_CANDIDATE") == git("rev-parse", "HEAD"):
+        try:
+            with RELEASE.open() as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        except OSError:
+            pass
+    raise SystemExit(f"refused: {mode} is the full regression. Only release/tests.sh runs it, once for a release "
+                     "candidate. Use desk or related, they choose by area. See tools/areas.toml")
+
+
+PACKS = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "next-pack"
+WASM = Path("/nix/store/2yhb985pk1li9ixgd26kcybcj95m33is-rust-minimal-1.99.1")
+
+
+def staged_pack(lines):
+    """The session Pack of this checkout, built only when its sources changed."""
+    if os.environ.get("SESSION_FIXTURE"):
+        return
+    inputs = output("git", "ls-files", "packs/session", "crates/session-core", "crates/actor-contract",
+                    "Cargo.lock").split("\n")
+    h = hashlib.sha256()
+    for file in inputs:
+        if Path(file).is_file():
+            h.update(f"{file}\0".encode() + Path(file).read_bytes())
+    pack = PACKS / h.hexdigest()[:24]
+    if not pack.is_dir():
+        PACKS.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if "WASM_TOOLCHAIN" not in os.environ and WASM.is_dir():
+            os.environ["WASM_TOOLCHAIN"] = str(WASM)
+        own = []
+        run(own, "bash", "crates/session-core/build-wasm.sh")
+        lines += own
+        made = Path(tempfile.mkdtemp(dir=PACKS)) / "pack"
+        run(lines, "bash", "packs/session/stage.sh", own[-1].strip(), str(made))
+        try:
+            made.rename(pack)
+        except OSError:
+            if not pack.is_dir():
+                raise
+        shutil.rmtree(made.parent, ignore_errors=True)
+    os.environ["SESSION_FIXTURE"] = str(pack)
+
+
+def translator(lines, reached):
+    if "translation" in reached:
+        run(lines, "translator/build.sh")
+        os.environ["TRANSLATOR_FIXTURE"] = str(Path("translator/.test").resolve())
+
+
+def service_tests(lines, test, flags, chosen, named):
+    """Only these tests start the whole service."""
+    staged_pack(lines)
+    translator(lines, named)
+    which = [*flags, "--test", "host", "--test", "joined", "--run-ignored", "only", "-E", chosen]
+    found = output("bash", "tools/with-c-cache", "cargo", "nextest", "list", "--locked",
+                   "--message-format", "json", *which)
+    count = matches(found)
+    print(f"Tests through the whole service: {count} chosen, at most {MOST}", flush=True)
+    if count > MOST:
+        raise SystemExit(f"refused: {count} tests through the whole service are a regression run, which only a "
+                         f"release candidate makes. Name fewer areas, or single tests with cargo nextest. "
+                         "See tools/native.md")
+    run(lines, *test, "--no-tests", "pass", *which)
+
+
+def matches(listed):
+    """with-c-cache adds its own lines, also right behind the last brace."""
+    listed, _ = json.JSONDecoder().raw_decode(listed, listed.index('{"'))
+    return sum(case["filter-match"]["status"] == "matches"
+               for suite in listed["rust-suites"].values()
+               for case in suite["testcases"].values())
 
 
 def key(tree, selection):
@@ -208,7 +341,7 @@ def run(lines, *args, on_start=None):
             raise SystemExit(code)
 
 
-def test_and_lint(lines, record, test, flags):
+def test_and_lint(lines, record, test, flags, then=None):
     # Let nextest take Cargo's build lock first. Start Clippy when binaries
     # are running, or after nextest exits if it printed no start marker.
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -223,9 +356,10 @@ def test_and_lint(lines, record, test, flags):
 
         result = "FAILED"
         try:
-            run(lines, *test, on_start=start_lint)
-            if scope := record.get("scope"):
-                verify_groups(scope, lines)
+            # With more to compile for the tests, they go before Clippy.
+            run(lines, *test, on_start=None if then else start_lint)
+            if then:
+                then()
             result = "passed"
         finally:
             record["feedback_s"] = round(time.monotonic() - record["start"], 3)
@@ -236,30 +370,37 @@ def test_and_lint(lines, record, test, flags):
         lint.result()
 
 
-def check(mode, base, record, lines):
+def check(mode, base, record, lines, named=()):
+    if mode in ("staged", "full"):
+        release_only(mode)
+    # Its tests refuse a long run that nobody chose. See tests/join/awaited.rs.
+    os.environ["NEXT_TESTS"] = mode
     files = set(git("diff", "--name-only", "-z", "--no-renames", base).split("\0"))
     files.update(git("ls-files", "--others", "--exclude-standard", "-z").split("\0"))
     packages = json.loads(output("cargo", "metadata", "--offline", "--locked",
                                  "--no-deps", "--format-version=1"))["packages"]
     files.discard("")
     desk = mode == "desk"
-    host_edit = desk and any(f.startswith(HOSTS) for f in files)
-    scope = host_scope(files, base) if host_edit else None
-    host_library = host_edit and all(f.startswith(HOSTS) and f.endswith(".rs") for f in files)
-    changed, picked = select(packages, files, desk and (not host_edit or host_library))
-    # Before the split these libraries and the facade shared one test suite.
-    if picked & (SERVICE_LIBS | {"service"}):
+    changed, picked = select(packages, files, desk)
+    reached, kernel = areas(files)
+    if picked & SERVICE:
         picked.update(SERVICE_LIBS)
-    if scope:
-        record["scope"] = scope
     if mode in ("staged", "full"):
         picked = {p["name"] for p in packages}
     tree = clean_tree()
-    record.update(changed=sorted(changed), selected=sorted(picked), tree=tree)
+    record.update(changed=sorted(changed), selected=sorted(picked), tree=tree, areas=sorted(reached))
     token = key(tree, picked) if tree and picked and mode == "related" else None
     reused = green(token)
     record["reused"] = reused
-    print(f"{mode}: {sorted(picked)}, reused={reused}", flush=True)
+    print(f"{mode}: {sorted(picked)}, areas={sorted(reached)}, reused={reused}", flush=True)
+    for file in kernel:
+        print(f"  kernel: {file}", flush=True)
+    if mode in ("desk", "related") and picked & SERVICE:
+        size()
+    # The fixed set runs at a landing, or for what every area stands on.
+    whole = bool(picked & SERVICE) and (bool(kernel) or not reached)
+    if whole or named:
+        picked.update(SERVICE)
     flags = [arg for name in sorted(picked) for arg in ("-p", name)]
     test = ["cargo", "nextest", "run", "--locked", "--timings", "--test-threads", THREADS,
             "--no-fail-fast", "--retries", "0", "--status-level", "pass", "--failure-output", "final"]
@@ -269,8 +410,7 @@ def check(mode, base, record, lines):
         record["build_s"] = round(time.monotonic() - record["start"], 3)
 
     if mode == "staged":
-        expression = " ".join(line for line in Path(__file__).with_name("staged-filter").read_text().splitlines()
-                              if not line.startswith("#"))
+        expression, _ = staged_filter()
         # One of them runs the translator beside the service.
         run(lines, "translator/build.sh")
         os.environ["TRANSLATOR_FIXTURE"] = str(Path("translator/.test").resolve())
@@ -279,7 +419,7 @@ def check(mode, base, record, lines):
     if mode == "full":
         run(lines, *test, "--workspace", on_start=built)
         return
-    if mode == "desk":
+    if desk:
         run(lines, "bash", "crates/service/generate-reader.sh", "--check")
     # Rehearsal settings must cover new offers, including on a cached Rust run.
     if files & {HOST + "config.rs", "tests/all-on-2/choice.json", "tests/all-on-2/rehearsal.test.js"}:
@@ -291,27 +431,28 @@ def check(mode, base, record, lines):
         run(lines, *test, *source_flags, *SOURCE)
     if not picked or reused:
         return
-    if scope:
-        test += [*flags, "--lib", "-E", host_tests(scope)]
-    elif (not host_edit or host_library) and desk and picked <= (SERVICE_LIBS | {"service"}) and all(
-            f.startswith(("next/crates/service/src/", "next/crates/service-core/src/",
-                          "next/crates/service-mcp/src/")) and not f.endswith("/main.rs") and "/bin/" not in f
-            for f in files if f.startswith("next/crates/")):
-        test += [*flags, "--lib"]
-    else:
-        test += [*flags, "--no-tests", "pass"]
-    test_and_lint(lines, record, test, flags)
+    # The release runs every test through the service itself, after related.
+    chosen = "" if os.environ.get("NEXT_CANDIDATE") or not picked & SERVICE else \
+        through_service(named, whole or not desk)
+    then = (lambda: service_tests(lines, test, flags, chosen, named)) if chosen else None
+    quick_test = test + [*flags, "--no-tests", "pass"]
+    if desk and picked <= SERVICE and not whole:
+        staged_pack(lines)
+        translator(lines, reached)
+        quick_test = [*test, *(f for name in sorted(SERVICE) for f in ("-p", name)), "--lib",
+                      "--no-tests", "pass", "--run-ignored", "all", "-E", quick(reached)]
+    test_and_lint(lines, record, quick_test, flags, then)
     if token and tree == clean_tree():
         green(token, save=True)
 
 
-def main(mode, base):
+def main(mode, base, named=()):
     record = dict(mode=mode, commit=git("rev-parse", "HEAD"), start=time.monotonic(),
                   load=os.getloadavg()[0], threads=int(THREADS), result=1)
     lines = []
     try:
         with scratch() as record["scratch"]:
-            check(mode, base, record, lines)
+            check(mode, base, record, lines, named)
         record["result"] = 0
     finally:
         record["seconds"] = round(time.monotonic() - record.pop("start"), 3)
@@ -444,7 +585,9 @@ def use_shared(mode):
 
 
 if __name__ == "__main__":
-    mode, base = sys.argv[1:]
+    mode, base, *named = sys.argv[1:]
+    if named and (mode != "desk" or not set(named) <= set(TABLE["area"])):
+        sys.exit("only desk takes areas, and only these: " + " ".join(sorted(TABLE["area"])))
     if mode == "inside":
         main("related", base)
         sys.exit(0)
@@ -456,4 +599,4 @@ if __name__ == "__main__":
             print(f"Local target ({error.strerror or error})", flush=True)
     if mode not in ("desk", "related", "staged", "full"):
         sys.exit("expected desk, related, staged or full and a base revision")
-    main(mode, base)
+    main(mode, base, named)
