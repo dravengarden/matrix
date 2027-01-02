@@ -204,6 +204,85 @@ async fn a_lowered_limit_stays_whatever_a_session_sends() -> Result<()> {
     r.host.stop().await
 }
 
+/// What the turns read from the prompt cache, and the choice of one session.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn the_cache_of_a_session_is_read_and_its_renewal_chosen() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        for flag in FLAGS
+            .iter()
+            .chain(&["cache_renewal", "steer", "delivery_steer"])
+        {
+            v[*flag] = json!(true);
+        }
+        v["agent_reach"] = json!([]);
+    })
+    .await?;
+    let turn = r
+        .prompts
+        .iter()
+        .rev()
+        .find(|p| p.0 == TARGET)
+        .context("no prompt")?
+        .2
+        .clone();
+    r.ev(
+        TARGET,
+        json!({"event":"turn_ended","turn_id":turn,"stop_reason":"EndTurn",
+        "usage":{"total_tokens":110,"input_tokens":100,"output_tokens":10,"cached_input_tokens":80}}),
+    )
+    .await?;
+    r.pump(1500).await?;
+    let of = json!({"session_id":TARGET,"query":{"limit":5}});
+    let seen = r.seen("sessions.cache_metrics", of).await?;
+    assert_eq!(seen["totals"]["cached_read_tokens"], 80, "{seen}");
+    assert_eq!(seen["totals"]["cached_input_share"], 0.8, "{seen}");
+    assert_eq!(seen["recent_turns"][0]["inclusive_input_tokens"], 100);
+    for key in ["capabilities", "strategy", "coverage", "idle_ms"] {
+        ensure!(!seen[key].is_null(), "{key} {seen}");
+    }
+    let accounts = r.ask("n-a", "", "usage.list", json!({})).await?;
+    let account = accounts["value"]["accounts"][0]["account"].clone();
+    let of = json!({"account":account,"query":{"window":"24h"}});
+    let seen = r.seen("accounts.cache_metrics", of).await?;
+    assert_eq!(seen["totals"]["cached_read_tokens"], 80, "{seen}");
+    assert_eq!(seen["by_model"], json!([]));
+    let b = json!({"session_id":TARGET});
+    let usual = r.seen("sessions.context_rollover", b.clone()).await?;
+    ensure!(usual["policy"]["session_override"].is_null(), "{usual}");
+    let choose = |enabled: Value| {
+        on(
+            "sessions.context_rollover_set",
+            json!({"session_id":TARGET,"body":{"enabled":enabled}}),
+        )
+    };
+    for (op, enabled) in [
+        ("on", json!(true)),
+        ("off", json!(false)),
+        ("as", Value::Null),
+    ] {
+        let said = r.apply(op, choose(enabled.clone())).await?;
+        assert_eq!(said["value"]["status"], "accepted", "{said}");
+        let now = r.seen("sessions.context_rollover", b.clone()).await?;
+        let kept = &now["policy"]["session_override"];
+        ensure!(*kept == enabled, "{op} {now}");
+    }
+    // A repeat tells what was, and changes nothing.
+    assert_eq!(r.code("on", choose(json!(true))).await?, "accepted");
+    let now = r.seen("sessions.context_rollover", b.clone()).await?;
+    ensure!(now["policy"]["session_override"].is_null(), "{now}");
+    assert_eq!(r.code("bad", choose(json!("yes"))).await?, "rejected");
+    let none = on(
+        "sessions.context_rollover_set",
+        json!({"session_id":"n-none","body":{"enabled":true}}),
+    );
+    assert_eq!(r.code("none", none).await?, "not_found");
+    let back = r.seen("sessions.config_revert", b).await?;
+    assert_eq!(back["values"], json!({}), "{back}");
+    r.host.stop().await
+}
+
 #[tokio::test]
 #[ignore = "staged service"]
 async fn the_other_reads_answer_from_what_the_page_shows() -> Result<()> {

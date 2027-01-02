@@ -552,6 +552,11 @@ impl Joined {
         self.offers.agent_sessions
     }
 
+    /// Whether a long rest renews a context here. Only then its numbers exist.
+    pub fn renews_contexts(&self) -> bool {
+        self.offers.renewal
+    }
+
     /// Whether this session works on a Machine whose sessions reach all.
     pub fn reaches_all(&self, caller: &str) -> Result<bool> {
         let own = self.db.read_with(|tx| placed(tx, caller))?;

@@ -8,12 +8,11 @@ const COMPONENTS: &str =
     "The release brings every component here; the owner left out updates of single ones.";
 const PLUGINS: &str = "This belongs to updates of single components, which the owner left out. plugins.installations shows what a Machine has.";
 const RESETS: &str = "The new Matrix holds no right to spend a reset of an account.";
-const CACHE: &str = "The new Matrix does not measure the prompt cache of a turn.";
-const ADMISSION: &str =
-    "The old Matrix never switched admission profiles on, so there is nothing to carry over.";
+const KEEPALIVE: &str = "No cache is kept warm by extra requests here, so there is nothing to report. sessions.cache_metrics has what the turns read from it.";
+const ADMISSION: &str = "Nothing here reads such a document. The profiles were never switched on in the old Matrix, and the environment of a project belongs to sessions whose agent and files are on different Machines (brain and hands), which are not here yet.";
 const TOOLS: &str = "Tools are set for a session here, not in shared profiles.";
 const SIGNALS: &str = "The daily digest keeps no state of a finding here. Read diagnostics.signal_digest again after a fix.";
-const REVERT: &str = "A session keeps no earlier values here. Use sessions.configure.";
+const REVERT: &str = "sessions.config_revert shows the values before a change; set each of them back with sessions.configure. The access mode is for a person.";
 const LINEAGE: &str =
     "Read the earlier session of sessions.lineage itself; there is no clamped copy of it here.";
 
@@ -38,29 +37,24 @@ const ABSENT: &[(&str, &str)] = &[
     ("plugins.machine_receipt", PLUGINS),
     ("plugins.recovery_assessment", PLUGINS),
     ("commands.", "As in the old Matrix they are only for a session whose agent and files are on different Machines. They come with that placement (brain and hands), which is not here yet. Use the native shell tool of your agent."),
-    ("tools.capabilities_set", "The switches of this operation belong to parts that the owner left out. tools.capabilities shows what a session has."),
-    ("machines.maintenance_set", DEPLOYED),
+    ("tools.capabilities_set", "commands waits for sessions whose agent and files are on different Machines; the other switches (swarm, code, post_edit) belong to parts that the owner left out. tools.capabilities shows what a session has."),
+    ("machines.maintenance_set", "No Machine has switches of its own here. The update of idle sessions is one switch for all of them, plugins.auto_update_idle_sessions of configuration.service_set. Memory comes back when idle sessions hibernate, after a time that a person sets (sessions.hibernate_after)."),
     ("projects.policy_set", DEPLOYED),
-    ("usage.executor_set", DEPLOYED),
+    ("usage.executor_set", "No Machine is pinned for this. The Service asks for the limits of an account where most of its sessions live."),
     ("usage.reset", RESETS),
     ("usage.reset_schedule", RESETS),
     ("usage.reset_cancel", RESETS),
     ("usage.account_reset", RESETS),
     ("usage.account_reset_schedule", RESETS),
     ("usage.account_reset_cancel", RESETS),
-    ("cache.", CACHE),
-    ("accounts.cache_metrics", CACHE),
-    ("sessions.cache_metrics", CACHE),
-    ("sessions.cache_protection", CACHE),
+    ("cache.", KEEPALIVE),
+    ("sessions.cache_protection", KEEPALIVE),
     ("admission.", ADMISSION),
     ("tools.resource_revision", TOOLS),
     ("tools.profile_adopt", TOOLS),
     ("tools.profile_narrow", TOOLS),
     ("diagnostics.signal_triage", SIGNALS),
-    ("sessions.config_revert", REVERT),
     ("sessions.config_revert_restore", REVERT),
-    ("sessions.context_rollover", "The renewal of a context is not in this release."),
-    ("sessions.context_rollover_set", "The renewal of a context is not in this release."),
     ("sessions.lineage_history", LINEAGE),
     ("sessions.lineage_question_pages", LINEAGE),
     ("sessions.lineage_question_page", LINEAGE),

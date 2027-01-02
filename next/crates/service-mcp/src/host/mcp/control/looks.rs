@@ -30,6 +30,11 @@ pub(super) const READS: &[(Operation, Read)] = &[
         reload_plan
     ),
     looks!(
+        "sessions.config_revert",
+        "{session_id:string}; values: what the worker still uses of the settings that were changed since the last sent message; empty once a message is sent. sessions.configure sets a value back",
+        replaced
+    ),
+    looks!(
         "sessions.context",
         "{session_id:string}; context links, revision, pending fresh-agent selection and last send receipt; no worker starts",
         context
@@ -163,6 +168,36 @@ async fn reload_plan(door: &Door, input: &Value) -> Result<Value, Error> {
     let (row, _) = named(door, input).await?;
     Ok(json!({"session_id":row["session"],"update":row["update"],
         "automatic":row["automatic"],"activity":row["activity"],"start":row["start"]}))
+}
+
+/// The worker takes a choice over only before its next prompt. Until then the
+/// value it reports is the one before the change.
+async fn replaced(door: &Door, input: &Value) -> Result<Value, Error> {
+    only_keys(input, &["session_id"])?;
+    let (row, _) = named(door, input).await?;
+    Ok(json!({"revision":row["order"].as_u64().unwrap_or(0),"values":before(&row)}))
+}
+
+fn before(row: &Value) -> Value {
+    let options = row["options"].as_array().into_iter().flatten();
+    let changed = options.filter_map(|option| {
+        let (id, now) = (option["id"].as_str()?, &option["currentValue"]);
+        let wish = match id {
+            "mode" => &row["mode"],
+            _ => &option["nextValue"],
+        };
+        (!now.is_null() && !wish.is_null() && now != wish).then(|| (id.to_owned(), now.clone()))
+    });
+    Value::Object(changed.collect())
+}
+
+#[test]
+fn only_what_waits_for_the_next_prompt_can_be_set_back() {
+    let row = json!({"mode":"read-only","options":[{"id":"mode","currentValue":"default"},
+        {"id":"model","currentValue":"small","nextValue":"large"},
+        {"id":"reasoning_effort","currentValue":"low","nextValue":"low"},{"id":"other","currentValue":"x"}]});
+    assert_eq!(before(&row), json!({"mode":"default","model":"small"}));
+    assert_eq!(before(&Value::Null), json!({}));
 }
 
 async fn context(door: &Door, input: &Value) -> Result<Value, Error> {

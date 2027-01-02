@@ -1,6 +1,7 @@
 //! control.apply {name, input}: the old catalogue of control operations.
 //! Each group of names is one part with its own file.
 mod accounts;
+mod cache;
 mod configured;
 mod copies;
 mod create;
@@ -65,6 +66,7 @@ const PARTS: &[Part] = &[
     accounts::PART,
     purge::PART,
     configured::PART,
+    cache::PART,
 ];
 
 pub(super) const FAMILY: Family = Family {
@@ -123,9 +125,9 @@ impl Write {
             turn: None,
             plain: false,
             asleep: None,
+            seen: None,
             certain: false,
             place: None,
-            seen: None,
             route: None,
             helps: false,
         }

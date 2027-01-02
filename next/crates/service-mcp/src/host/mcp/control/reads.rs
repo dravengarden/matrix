@@ -1,7 +1,7 @@
 //! The reads of the old catalogue that came before a new session or a message:
 //! the projects, the agents, the placements and the receipt of a delivery.
 use super::{
-    Door, Operation, diagnostics,
+    Door, Operation, cache, diagnostics,
     errors::{Error, only_keys, text},
     evals, looks, page,
 };
@@ -63,7 +63,7 @@ pub(super) const ALL: &[(Operation, Answer)] = &[
 
 /// The ones that the page answers.
 pub(super) const PAGES: &[&[(Operation, page::Read)]] =
-    &[diagnostics::READS, evals::READS, looks::READS];
+    &[diagnostics::READS, evals::READS, looks::READS, cache::READS];
 
 /// Without an input it is asked for everything.
 pub(super) async fn answer(door: &Door, name: &str, input: &Value) -> Result<Value, Error> {
