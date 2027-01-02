@@ -197,6 +197,15 @@ impl Machines {
         };
         desk.ask(order, machine, source, reason).await
     }
+
+    /// The releases that a session may name in such an order.
+    pub fn extensions_on_offer(&self) -> Vec<serde_json::Value> {
+        let desk = self.installs.get().and_then(std::sync::Weak::upgrade);
+        desk.map_or_else(Vec::new, |desk| {
+            let releases = desk.manager.releases.iter();
+            releases.map(|release| release.public.clone()).collect()
+        })
+    }
 }
 
 impl Desk {

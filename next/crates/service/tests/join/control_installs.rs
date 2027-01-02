@@ -278,6 +278,7 @@ async fn desk(root: &Path) -> Result<(Rig, Issuer)> {
         ("extension_requests", json!(["fixture"])),
         ("agent_reach", json!(["fixture"])),
         ("file_view", json!(["fixture"])),
+        ("settings_upgrades", json!(true)),
     ] {
         v[key] = value;
     }
@@ -410,8 +411,17 @@ async fn a_requested_extension_cannot_pass_for_another_and_a_refusal_holds_for_e
     assert_eq!(url["error"]["code"], "needs_full_access", "{url}");
 
     let pin: Value = serde_json::from_slice(&fs::read(root.path().join("known/pin"))?)?;
-    let artifact = pin["release"]["artifact_digest"].clone();
-    let catalog = json!({"plugin":"known","version":"1.0.0","digest":artifact});
+    // The catalog says everything that the order has to name.
+    let input =
+        json!({"name":"plugins.catalog","selection":{"limit":200,"chars":4000,"describe":false}});
+    let said = r.ask("n-a", "", "control.read", input).await?;
+    let listed = &said["value"]["page"]["data"];
+    let offer = &listed["on_offer"][0];
+    let artifact = offer["artifact_digest"].clone();
+    assert_eq!(artifact, pin["release"]["artifact_digest"], "{said}");
+    assert_eq!(listed["authentications"][0]["provider_id"], "codex");
+    let catalog =
+        json!({"plugin":offer["plugin_id"],"version":offer["plugin_version"],"digest":artifact});
     r.wants("n-a", "known", catalog.clone()).await?;
     let card = r.cards().await?[0].clone();
     assert_eq!(card["known"], true);
