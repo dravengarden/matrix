@@ -127,7 +127,7 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
                     {
                         return Err((Code::UNPROCESSABLE_ENTITY, ""));
                     }
-                    tokio::task::spawn_blocking(move || {
+                    tasks::blocking(move || {
                         let offered: Vec<_> =
                             PROVIDERS.into_iter().filter(|p| allowed(p)).collect();
                         auth.browser_edit(&headers, &subject, |recent| {
@@ -194,7 +194,7 @@ pub(super) fn profiles(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal)
                 let Caller::Person { subject } = who else {
                     return Err(Code::FORBIDDEN);
                 };
-                let result = tokio::task::spawn_blocking(move || {
+                let result = tasks::blocking(move || {
                     auth.browser_edit(&headers, &subject, |recent| {
                         db.write_with(|tx| {
                             profiles::edit(tx, &subject, q, &accounts, options, recent())

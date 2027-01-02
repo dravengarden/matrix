@@ -277,6 +277,18 @@ impl Joined {
             (&q.worker,q.position,q.slot,&q.session,&q.operation),|r|r.get(0)).optional()?)
         })
     }
+    /// The row of a running subagent that can be stopped.
+    pub(crate) fn work_target(&self, w: &WorkerSnapshot, id: &str) -> Result<Option<(u64, u64)>> {
+        self.db.read_with(|tx| {
+            let work = read(tx, w)?;
+            Ok(work.and_then(|work| {
+                let mut all = work.targets.into_iter();
+                all.find(|(_, target)| target.0 == id && target.1.is_none())
+                    .map(|(place, _)| place)
+            }))
+        })
+    }
+
     pub(crate) fn claim_stop(
         &self,
         w: &WorkerSnapshot,

@@ -79,6 +79,7 @@ folders
 fork
 forkReconnect
 forkReconnectDown
+freshSignIn
 gap-antigravity-1-180-open
 gap-antigravity-1-180-reload
 gap-antigravity-1-30-open

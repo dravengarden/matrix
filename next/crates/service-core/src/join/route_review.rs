@@ -3,7 +3,7 @@
 use super::call_presets::{MEDIUM, NEON, OPUS, Preset, named, presets};
 use super::*;
 use crate::preferences::{CallDefaults, Candidate, Review};
-use rusqlite::Transaction;
+use rusqlite::{OptionalExtension, Transaction};
 pub(crate) fn valid(s: &CallDefaults) -> bool {
     [
         ("codex", &s.codex_preset),
@@ -190,6 +190,31 @@ pub(super) fn preview(root: &Joined, session: &str, reg: &Registration) -> Resul
     })
 }
 
+#[derive(Default)]
+pub(crate) struct Routes {
+    /// What provider auto takes, first choice first.
+    pub automatic: Vec<Value>,
+    /// What only a call with this provider gets.
+    pub named: Vec<Value>,
+}
+
+fn bound(provider: &str, preset: Preset) -> Value {
+    json!({"provider":provider,"preset":preset.id,"model":preset.model,"effort":preset.effort})
+}
+
+/// The preset with exactly these options.
+pub(super) fn preset_of(
+    provider: &str,
+    set: &serde_json::Map<String, Value>,
+) -> Option<&'static str> {
+    presets(provider)
+        .iter()
+        .find(|p| {
+            set.get("model") == Some(&json!(p.model)) && set.get(p.key) == Some(&json!(p.effort))
+        })
+        .map(|p| p.id)
+}
+
 impl Joined {
     pub(crate) fn call_policy(
         &self,
@@ -201,7 +226,112 @@ impl Joined {
     ) -> Result<Value> {
         let mut settings = agent_defaults::effective(tx, owner, caller, open.min(3))?;
         session_tools::narrow(tx, session, caller, &mut settings["calls"])?;
-        Ok(settings["calls"].take())
+        let mut policy = settings["calls"].take();
+        let choices = agent_use::read(tx, owner)?;
+        policy["targets"]
+            .as_array_mut()
+            .context("missing targets")?
+            .retain(|t| {
+                t["agent"]
+                    .as_str()
+                    .is_some_and(|p| self.callable(&choices, p))
+            });
+        Ok(policy)
+    }
+
+    /// What a call like this one could run on. Every entry is a forecast of
+    /// its own, so this names nothing that the call itself would refuse.
+    pub(crate) fn routes(
+        &self,
+        tx: &Transaction<'_>,
+        (session, owner, caller): (&str, &str, &str),
+        policy: &Value,
+        q: &CallStart,
+    ) -> Routes {
+        let forecast = |policy: &Value, q: &CallStart| {
+            self.forecast_binding(tx, session, owner, caller, policy, q)
+                .ok()
+        };
+        let mut routes = Routes::default();
+        let mut left = policy.clone();
+        while let Some(found) = forecast(&left, q) {
+            if let Some(targets) = left["targets"].as_array_mut() {
+                targets.retain(|t| t["agent"] != found["provider"]);
+            }
+            routes.automatic.push(found);
+            // Only a review goes on to the next agent of its tier.
+            if q.provider != "auto" || q.purpose != CallPurpose::Review {
+                break;
+            }
+        }
+        if q.provider == "auto" {
+            for target in left["targets"].as_array().into_iter().flatten() {
+                let mut q = q.clone();
+                q.provider = target["agent"].as_str().unwrap_or_default().into();
+                routes.named.extend(forecast(&left, &q));
+            }
+        }
+        routes
+    }
+
+    /// The executors of a delegated task, in the order of the owner.
+    pub(crate) fn executors(
+        &self,
+        tx: &Transaction<'_>,
+        owner: &str,
+        complexity: Option<&str>,
+    ) -> Result<Vec<Value>> {
+        let choices = agent_use::read(tx, owner)?;
+        let executors = skills::read(tx, owner)?.1.delegation.executors;
+        let rows = match complexity {
+            Some("simple") => executors.simple,
+            Some("complex") => executors.complex,
+            _ => executors.standard,
+        };
+        Ok(rows
+            .iter()
+            .filter(|c| self.callable(&choices, &c.provider))
+            .filter_map(|c| Some(bound(&c.provider, choice(c)?)))
+            .collect())
+    }
+
+    /// What an earlier call of this session ran on, by the ID of the call or
+    /// of its child session.
+    pub(crate) fn earlier(tx: &Transaction<'_>, caller: &str, id: &str) -> Result<Option<Value>> {
+        let child: Option<String> = tx
+            .query_row(
+                "SELECT child FROM agent_calls WHERE caller=?1 AND (call=?2 OR child=?2)
+                 ORDER BY rowid DESC LIMIT 1",
+                (caller, id),
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(child) = child else { return Ok(None) };
+        let Some(reg) = Self::registration_in(tx, &child)? else {
+            return Ok(None);
+        };
+        let set = calls::managed::configuration(tx, &child)?;
+        let effort = set.get("reasoning_effort").or(set.get("thought_level"));
+        Ok(Some(
+            json!({"provider":reg.provider,"preset":preset_of(&reg.provider, &set),
+            "model":set.get("model"),"effort":effort}),
+        ))
+    }
+
+    /// The account that a new call of this session gets, when there is one
+    /// answer without asking a Machine.
+    pub(crate) fn call_account(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        provider: &str,
+    ) -> Result<Option<String>> {
+        let reg = Self::registration_in(tx, session)?.context("session")?;
+        let mut found = self.members.values().filter(|(name, service)| {
+            name == provider && reg.project().is_none_or(|p| service.has_project(p))
+        });
+        let first = found.next().map(|(_, service)| service.scope.clone());
+        Ok(first.filter(|_| found.next().is_none()))
     }
     // Preview through the very same owner and session preset selection as a call.
     pub(crate) fn forecast_binding(
@@ -251,9 +381,7 @@ impl Joined {
         }
         .requested(tx, session, owner, caller, &target, q.preset.as_deref())?
         .context("preset unavailable")?;
-        Ok(
-            json!({"provider":target,"preset":preset.id,"model":preset.model,"effort":preset.effort}),
-        )
+        Ok(bound(&target, preset))
     }
 }
 

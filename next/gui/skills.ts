@@ -1,4 +1,5 @@
 import { record } from "../crates/service/contract.generated.ts";
+import { freshSignIn } from "./freshSignIn.ts";
 import {
   decodeSkillRead,
   decodeSkillWrite,
@@ -53,10 +54,17 @@ export async function skillRequest(
   const write = decodeSkillWrite(body);
   if (write instanceof Refusal)
     return Response.json({ error: { code: "invalid_skill_config" } }, { status: 422 });
-  return call(url, {
+  const reply = await call(url, {
     method: "PUT",
     signal: req.signal,
     headers: { "content-type": "application/json" },
     body: JSON.stringify(write),
   });
+  // The one change that says it in its answer instead of with 428.
+  const refusal: unknown = reply.status === 409 ? await reply.clone().json().catch(() => undefined) : undefined;
+  if (record(refusal) && record(refusal["error"]) && refusal["error"]["code"] === "step_up_required") {
+    freshSignIn({ place: "skills" });
+    return Response.json({ error: { code: "Sign in again to confirm this change." } }, { status: 409 });
+  }
+  return reply;
 }

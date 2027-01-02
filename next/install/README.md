@@ -243,11 +243,41 @@ runuser -u matrix-next -- "$installation/bin/service" credentials \
   /run/credentials/matrix-next.service/service.json issue session "$name" > "$destination"
 ```
 
+The command for people is `matrix-next` (`cargo build -p cli --bin matrix-next`).
+It needs `--endpoint` and `--credential-file` each time, has no default and
+never falls back to the old Matrix. It refuses the session IDs of that one.
+It is not installed on any host.
+
 Alert on HTTP 503, stale local copies and a failed upload unit. If a full disk
 allowed the database journal write but prevented the witness write, freeing
 space can leave `blocked=true` and 503. Free space and restart the service.
 This case needs no restore review. If the block persists or the cause is
 unclear, keep sends blocked and investigate before any release.
+
+## Named agents and defaults of the old Matrix
+
+One step brings over the named agents of Codex and Antigravity, the defaults of
+folders and the usage bar order. `install/carry.py` reads the old ledger on its
+host and writes a plan; it names on stderr what has no counterpart. Take a
+backup, stop the service, then run as the service user:
+
+```sh
+"$installation/bin/service" carry "$config" check plan.json
+"$installation/bin/service" carry "$config" apply plan.json
+```
+
+It is one write, and a second `apply` makes nothing again. What exists under
+the same name stays as it is. `back` removes what nobody changed or used since.
+
+Updates after four idle hours are the default of the old Matrix and need the
+file `config/matrix-service.toml` beside the directory of the ledger:
+
+```toml
+schema = 1
+[plugins]
+auto_update_idle_sessions = true
+auto_update_idle_after = "4h"
+```
 
 ## Permanent deletion and Empty Trash
 

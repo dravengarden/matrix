@@ -1,4 +1,5 @@
-# The clock crate is the only clock, so that a test can move the time.
+# Ports that a test replaces. clock is the only clock, ids the only source of
+# random bytes. tasks is where work starts that runs beside the present one.
 disallowed-methods = [
   { path = "std::time::Instant::now", replacement = "clock::Instant::now" },
   { path = "std::time::Instant::elapsed", replacement = "clock::Instant::elapsed" },
@@ -16,4 +17,15 @@ disallowed-methods = [
   { path = "tokio::time::timeout_at", replacement = "clock::timeout_at" },
   { path = "tokio::time::interval", replacement = "clock::interval" },
   { path = "tokio::time::interval_at", replacement = "clock::interval_at" },
+  { path = "getrandom::fill", replacement = "ids::fill", allow-invalid = true },
+  { path = "getrandom::u32", replacement = "ids::u64", allow-invalid = true },
+  { path = "getrandom::u64", replacement = "ids::u64", allow-invalid = true },
+  { path = "tokio::spawn", replacement = "tasks::spawn", allow-invalid = true },
+  { path = "tokio::task::spawn", replacement = "tasks::spawn", allow-invalid = true },
+  { path = "tokio::task::spawn_blocking", replacement = "tasks::blocking", allow-invalid = true },
+  { path = "std::thread::spawn", replacement = "tasks::thread" },
+  { path = "std::thread::Builder::spawn", replacement = "tasks::named" },
+]
+disallowed-types = [
+  { path = "rand_core::OsRng", reason = "ids is the source of random bytes", allow-invalid = true },
 ]

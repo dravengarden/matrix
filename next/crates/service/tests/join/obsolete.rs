@@ -11,11 +11,14 @@ struct Scene {
 
 impl Scene {
     async fn new() -> Result<Self> {
+        Self::with(false).await
+    }
+    async fn with(steer: bool) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
         Joined::install_events(&db)?;
         let cat = catalog().await?;
-        let service = fixture_service(db.clone(), cat.clone(), "fixture".into());
+        let service = fixture_service(db.clone(), cat.clone(), "fixture".into()).with_steer(steer);
         let lab = Lab {
             root,
             db,
@@ -816,3 +819,6 @@ async fn a_prompt_that_meets_a_waking_worker_may_come_again() -> Result<()> {
     assert_eq!(history(svc).await?["items"][1]["text"], "next");
     Ok(())
 }
+
+#[path = "between.rs"]
+mod between;

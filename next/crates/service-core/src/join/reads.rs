@@ -163,15 +163,20 @@ pub(super) fn transcript_page(
             } else {
                 let meta: Option<String> = tx
                     .query_row(
-                        "SELECT metadata FROM presented_files f JOIN message_pins USING(session,id)
+                        "SELECT p.metadata FROM presented_files f JOIN message_pins p ON p.session=f.session
+                 AND p.id=iif(instr(f.id,'/'),substr(f.id,1,instr(f.id,'/')-1),f.id)
                  WHERE f.session=? AND f.position=?",
                         (&q.session, position),
                         |r| r.get(0),
                     )
                     .optional()?;
-                let card = meta
+                let mut card = meta
                     .map(|m| serde_json::from_str::<PinMeta>(&m))
                     .transpose()?;
+                // The card of an earlier version opens the newest one.
+                if let Some(card) = &mut card {
+                    (card.first, card.last) = (position, position);
+                }
                 let frame=json!({"type":"runtime","frame":{"type":"worker_event","session_id":q.session,"event":{"event":"presentation"}}}).to_string();
                 (frame, card)
             }
@@ -624,7 +629,7 @@ pub(super) fn person(identity: Option<Extension<Caller>>) -> bool {
 }
 
 impl Joined {
-    pub(super) fn changed(&self, session: &str) {
+    pub(crate) fn changed(&self, session: &str) {
         self.notices.send(session.to_owned());
     }
 
@@ -649,7 +654,7 @@ impl Joined {
         }
         let answers = self.offers.answer_history && crate::http::reads(&headers, "answers");
         let bounded = self.link_owner.is_some();
-        let result = tokio::task::spawn_blocking(timings::carry_call(move || {
+        let result = tasks::blocking(timings::carry_call(move || {
             let _slot = slot;
             self.check_read(identity.as_deref(), &q.session)?;
             let hint = headers.get("matrix-tail").and_then(|v| v.to_str().ok());

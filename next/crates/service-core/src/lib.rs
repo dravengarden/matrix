@@ -22,9 +22,9 @@ pub mod join;
 #[cfg(feature = "server")]
 mod presentation;
 
-#[cfg(all(test, feature = "server"))]
-mod client_form;
 #[cfg(all(test, feature = "claude-open"))]
 #[allow(dead_code, clippy::disallowed_methods)]
 #[path = "../../service/tests/join/awaited.rs"]
 mod awaited;
+#[cfg(all(test, feature = "server"))]
+mod client_form;

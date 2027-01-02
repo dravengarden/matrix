@@ -323,7 +323,7 @@ impl Lab {
     }
 }
 fn code_back(relay: &Relay, generation: u64) {
-    let (wake, woken) = std::sync::mpsc::sync_channel(8);
+    let (wake, woken) = tasks::watch::Signal::pair();
     // Nobody reads it here, but a closed one would refuse every frame.
     Box::leak(Box::new(woken));
     relay.online(code_line(generation), wake).unwrap();

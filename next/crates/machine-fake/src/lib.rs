@@ -43,6 +43,8 @@ struct Durable {
     over: Option<usize>,
     /// An End was accepted, so no prompt may leave.
     ended: bool,
+    /// How many holds of a last look live. None before the first look.
+    held: Option<usize>,
     /// Runs once when a writer checks its guard.
     at_guard: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -153,6 +155,15 @@ impl Store {
     }
     pub fn link(&self) -> Link<Store> {
         Link::new("node".into(), self.clone(), self.clone())
+    }
+}
+
+/// While it lives, nothing is accepted that could stop the prompt.
+struct Held(Store);
+impl Drop for Held {
+    fn drop(&mut self) {
+        let mut d = self.0.0.lock().unwrap();
+        d.held = d.held.map(|n| n - 1);
     }
 }
 
@@ -372,6 +383,14 @@ impl Stream for Machine {
     ) -> std::task::Poll<std::io::Result<usize>> {
         use std::task::Poll;
         assert!(self.store.leased());
+        if self.partial.is_empty()
+            && [r#""command":"prompt""#, r#""command":"steer""#]
+                .iter()
+                .any(|kind| bytes.windows(kind.len()).any(|w| w == kind.as_bytes()))
+        {
+            // Else an End could be accepted between the last look and this byte.
+            assert_ne!(self.store.0.lock().unwrap().held, Some(0));
+        }
         let taken = {
             let mut trace = self.trace.lock().unwrap();
             let taken = trace.stall.map_or(bytes.len(), |limit| {

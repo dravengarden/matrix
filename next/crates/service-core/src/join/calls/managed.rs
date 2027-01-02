@@ -1,6 +1,6 @@
 //! Agent API calls use the same account checks, child and receipt transaction
 //! as the installed gateway. The wire request cannot supply a parent.
-use super::{super::agent_use, *};
+use super::*;
 
 #[derive(Clone, Debug)]
 pub struct Start {
@@ -248,14 +248,42 @@ impl Row {
     }
     pub(super) fn summary(&self, root: &Joined) -> Result<Value> {
         let view = self.view(root)?;
-        let (op, created, ended, notice): (String, u64, Option<u64>, String) =
+        let provider = root.registration(&self.child)?.provider;
+        let ((op, created, ended, notice, stopping), set, (began, last), machine) =
             root.db.read_with(|tx| {
-                Ok(tx.query_row(
-                    "SELECT operation,created_ms,ended_ms,notice FROM agent_calls WHERE call=?",
+                let row: (String, u64, Option<u64>, String, bool) = tx.query_row(
+                    "SELECT operation,created_ms,ended_ms,notice,cancel_operation IS NOT NULL
+                     FROM agent_calls WHERE call=?",
                     [&self.id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )?)
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )?;
+                // The first and the last event of the turn of this prompt.
+                let turn: (Option<u64>, Option<String>) = tx
+                    .query_row(
+                        "SELECT (SELECT f.changed FROM service_begin b JOIN service_frames f
+                            ON f.session=b.session AND f.epoch=b.worker AND f.seq=b.position
+                            WHERE b.attempt=o.attempt),
+                         (SELECT t.frame FROM service_end e JOIN transcript_events t
+                            ON t.session=e.session AND t.epoch=e.worker AND t.seq=e.position
+                            WHERE e.attempt=o.attempt)
+                         FROM service_ops o WHERE o.session=? AND o.id=?",
+                        (&self.child, command(&self.prompt)),
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?
+                    .unwrap_or_default();
+                let machine: Option<String> = tx
+                    .query_row(
+                        "SELECT machine FROM service_projects WHERE session=?",
+                        [&self.child],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                Ok((row, configuration(tx, &self.child)?, turn, machine))
             })?;
+        let usage = last
+            .and_then(|frame| serde_json::from_str::<Value>(&frame).ok())
+            .map(|frame| frame["frame"]["event"]["usage"].clone());
         let state = match self.state.as_str() {
             "open" if view["approval_waiting"] == true => "waiting_input",
             "open" if view["reason"].is_string() => "queued",
@@ -266,7 +294,11 @@ impl Row {
             _ => "waiting_input",
         };
         let mut value = json!({"call_id":self.id,"request_id":op,"child_session_id":self.child,"state":state,"purpose":self.managed_purpose(),
-      "provider":root.registration(&self.child)?.provider,"created_at_ms":created,"updated_at_ms":ended.unwrap_or(created),"finished_at_ms":ended});
+      "provider":provider,"access":"read-only","created_at_ms":created,"started_at_ms":began,
+      "updated_at_ms":ended.or(began).unwrap_or(created),"finished_at_ms":ended,
+      "provider_account_id":self.account,"runtime_machine_id":machine,
+      "preset":route_review::preset_of(&provider,&set),"configuration":set,
+      "has_result":self.state=="finished","usage":usage,"cancel_requested":stopping});
         if view["reason"].is_string() {
             value["waiting"] = json!({"reason":view["reason"],"since_ms":created});
         }
@@ -294,12 +326,7 @@ pub fn summary(root: &Joined, parent: &str, id: &str) -> Result<Value> {
         .summary(root)
 }
 
-pub(super) fn page(
-    root: &Joined,
-    parent: &str,
-    before: Option<&str>,
-    limit: usize,
-) -> Result<Value> {
+pub fn page(root: &Joined, parent: &str, before: Option<&str>, limit: usize) -> Result<Value> {
     let before = before
         .map(|id| lookup(root, parent, id)?.context("unknown call"))
         .transpose()?
@@ -338,30 +365,20 @@ pub(super) fn answer(root: &Joined, row: &Row, offset: u64) -> Result<Value> {
     Ok(value)
 }
 
-pub(super) fn capabilities(
-    root: &Joined,
-    parent: &str,
-    reg: &Registration,
-    limits: Limits,
-) -> Result<Value> {
-    let Principal::Person(owner) = &reg.owner else {
-        bail!("person required")
-    };
-    root.db.read_with(|tx| {
-        let mut settings = agent_defaults::effective(tx, owner, &reg.provider, limits.open.min(3))?;
-        session_tools::narrow(tx, parent, &reg.provider, &mut settings["calls"])?;
-        let mut policy = settings["calls"].take();
-        let choices = agent_use::read(tx, owner)?;
-        policy["targets"]
-            .as_array_mut()
-            .context("missing targets")?
-            .retain(|v| {
-                v["agent"]
-                    .as_str()
-                    .is_some_and(|p| root.callable(&choices, p))
-            });
-        Ok(policy)
+/// The options that the worker of this session has or gets next.
+pub(in crate::join) fn configuration(
+    tx: &rusqlite::Transaction<'_>,
+    session: &str,
+) -> Result<serde_json::Map<String, Value>> {
+    let mut stmt = tx.prepare("SELECT name,desired FROM service_options WHERE session=?")?;
+    let rows = stmt.query_map([session], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    rows.map(|row| {
+        let (name, value) = row?;
+        Ok((name, serde_json::from_str(&value)?))
     })
+    .collect()
 }
 
 #[derive(Debug)]

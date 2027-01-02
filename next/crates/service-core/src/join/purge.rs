@@ -29,7 +29,8 @@ const TRANSCRIPT: [&str; 6] = [
 /// Content as it came from the Machine, and records without any reference to
 /// an upload. None of them can keep one alive. A document of the library has the
 /// bytes itself, and an Undo writes the upload again from them.
-const NO_UPLOADS: [&str; 9] = [
+const NO_UPLOADS: [&str; 10] = [
+    "child_positions",
     "library_documents",
     "library_history",
     "service_uploads",
@@ -197,6 +198,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_forced_ends", SESSION),
     ("service_forks", SESSION),
     ("service_hibernated", SESSION),
+    ("service_idle_ends", SESSION),
     ("service_idle_queue", SESSION),
     ("service_late_events", SESSION),
     ("service_link_uploads", SESSION),
@@ -442,14 +444,37 @@ pub(super) fn shown_by(tx: &Transaction<'_>, session: &str) -> Result<Vec<String
         .collect::<rusqlite::Result<_>>()?)
 }
 
-/// Why a session cannot go. `lasting` waits for a person, not for the Machine.
+/// What an obstacle waits for.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Until {
+    /// The Machine or the account, which answer by themselves.
+    Soon,
+    /// The work of another session.
+    Later,
+    Person,
+}
+
+/// What stays, and whether the same order can succeed a moment later.
+pub struct Kept {
+    pub item: KeptItem,
+    pub soon: bool,
+}
+
+/// Why a session cannot go.
 pub(super) struct Obstacle {
-    pub lasting: bool,
+    pub until: Until,
     pub reason: String,
 }
 
 fn exists(tx: &Transaction<'_>, sql: &str, session: &str) -> Result<bool> {
     Ok(tx.query_row(&format!("SELECT EXISTS({sql})"), [session], |r| r.get(0))?)
+}
+
+/// Nobody may lose a prompt that was not sent yet.
+pub(super) fn prompts_wait(tx: &Transaction<'_>, s: &str, cursor: &Value) -> Result<bool> {
+    Ok(cursor["queue"].as_array().is_none_or(|q| !q.is_empty())
+        || !cursor["current"].is_null()
+        || exists(tx, "SELECT 1 FROM service_idle_queue WHERE session=?", s)?)
 }
 
 fn actors(session: &str) -> [String; 4] {
@@ -495,12 +520,42 @@ const ATTACHMENTS: [&str; 3] = [
 /// Which of these uploads a text names, in any way. That is no reference, but it
 /// is a doubt, and in doubt an upload stays.
 fn mentioned(text: &[u8], left: &mut BTreeSet<String>) {
-    for run in text.split(|b| !b.is_ascii_hexdigit()) {
-        if run.len() < 64 {
-            continue;
-        }
-        let run = run.to_ascii_lowercase();
+    for run in runs(text) {
         left.retain(|digest| !run.windows(64).any(|w| w == digest.as_bytes()));
+    }
+}
+
+fn runs(text: &[u8]) -> impl Iterator<Item = Vec<u8>> {
+    text.split(|b| !b.is_ascii_hexdigit())
+        .filter(|run| run.len() >= 64)
+        .map(<[u8]>::to_ascii_lowercase)
+}
+
+fn names_one(text: &[u8], uploads: &BTreeSet<String>) -> bool {
+    runs(text).any(|run| {
+        run.windows(64)
+            .any(|w| uploads.iter().any(|digest| w == digest.as_bytes()))
+    })
+}
+
+/// Where these uploads are named, found before the deletion and beside all
+/// other work. The deletion looks at these rows and at newer ones alone.
+pub(super) struct Mentions {
+    uploads: BTreeSet<String>,
+    rows: ledger::Rows,
+    since: Option<ledger::Follow>,
+    /// The links between sessions and uploads are short and have no numbers.
+    linked: bool,
+}
+
+impl Mentions {
+    /// The rows that others wrote since. Ask at the beginning of the deletion:
+    /// what it removes itself names nothing and can be any number of rows.
+    pub(super) fn newer(&self) -> Result<ledger::Rows> {
+        match &self.since {
+            Some(since) => since.rows().context(CHANGED),
+            None => Ok(ledger::Rows::new()),
+        }
     }
 }
 
@@ -515,8 +570,7 @@ fn each(
     let mut rows = rows.query(values)?;
     while let Some(row) = rows.next()? {
         for column in 0..width {
-            use rusqlite::types::ValueRef;
-            if let ValueRef::Text(bytes) | ValueRef::Blob(bytes) = row.get_ref(column)? {
+            if let Some(bytes) = text(row, column)? {
                 see(bytes);
             }
         }
@@ -524,8 +578,29 @@ fn each(
     Ok(())
 }
 
-fn refers(table: &ledger::Table) -> bool {
-    !NO_UPLOADS.contains(&table.name.as_str()) && !TRANSCRIPT.contains(&table.name.as_str())
+fn text<'a>(row: &'a rusqlite::Row<'_>, column: usize) -> Result<Option<&'a [u8]>> {
+    use rusqlite::types::ValueRef::{Blob, Text};
+    Ok(match row.get_ref(column)? {
+        Text(bytes) | Blob(bytes) => Some(bytes),
+        _ => None,
+    })
+}
+
+fn refers(table: &str) -> bool {
+    ![&NO_UPLOADS[..], &TRANSCRIPT, &ledger::OWN]
+        .concat()
+        .contains(&table)
+}
+
+/// Every table, and whether its rows have numbers.
+fn names(tx: &Transaction<'_>) -> Result<Vec<(String, bool)>> {
+    Ok(tx
+        .prepare(
+            "SELECT name,sql NOT LIKE '%WITHOUT ROWID%' FROM sqlite_schema WHERE type='table'
+             AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Everything in the attached tables that belongs to this session alone.
@@ -635,28 +710,100 @@ fn needed(tx: &Transaction<'_>) -> Result<BTreeMap<String, u64>> {
     Ok(result)
 }
 
-/// Drop what no copy shows any more, and records that have nothing left to say.
-fn settle(tx: &Transaction<'_>) -> Result<()> {
+/// So much is overwritten in one turn. What a session said has no limit, and
+/// whoever sends, stops or approves waits behind this.
+const STEP: i64 = 256 << 10;
+/// So at most 256 rows.
+const ROW: i64 = 1 << 10;
+/// One look for the names of uploads reads for so long at once.
+const PIECE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Drop a piece of what no copy shows any more, and records that have nothing
+/// left to say. False when nothing is left to do.
+fn settle_some(tx: &Transaction<'_>) -> Result<bool> {
     let needed = needed(tx)?;
     let rows = tx
-        .prepare("SELECT session,archive FROM service_deletions")?
+        .prepare("SELECT session,archive FROM service_deletions WHERE archive>0")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<Vec<(String, u64)>>>()?;
     for (session, kept) in rows {
         let end = needed.get(&session).copied().unwrap_or(0).min(kept);
         if end < kept {
-            trim(tx, &session, end)?;
-            tx.execute(
-                "UPDATE service_deletions SET archive=? WHERE session=?",
-                (end, &session),
-            )?;
+            if !trim_some(tx, &session, end)? {
+                trim(tx, &session, end)?;
+                tx.execute(
+                    "UPDATE service_deletions SET archive=? WHERE session=?",
+                    (end, &session),
+                )?;
+            }
+            return Ok(true);
         }
     }
     tx.execute(
         "DELETE FROM service_deletions WHERE archive=0 AND cleaned=1",
         [],
     )?;
-    Ok(())
+    Ok(false)
+}
+
+/// Whether `settle_some` has anything to do.
+fn unsettled(tx: &Transaction<'_>) -> Result<bool> {
+    let needed = needed(tx)?;
+    let mut rows =
+        tx.prepare("SELECT session,archive FROM service_deletions WHERE archive>0 OR cleaned=1")?;
+    let mut rows = rows.query([])?;
+    while let Some(row) = rows.next()? {
+        let kept: u64 = row.get(1)?;
+        let end = needed.get(&row.get::<_, String>(0)?).copied().unwrap_or(0);
+        if kept == 0 || end < kept {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The newest frames first, then events that never got a position. False when
+/// only the few rows are left that `trim` takes.
+fn trim_some(tx: &Transaction<'_>, session: &str, before: u64) -> Result<bool> {
+    for sql in [
+        "SELECT f.epoch,f.seq,octet_length(e.frame) FROM service_frames f
+         LEFT JOIN transcript_events e USING(session,epoch,seq)
+         WHERE f.session=?1 AND f.position>=?2 ORDER BY f.position DESC",
+        "SELECT e.epoch,e.seq,octet_length(e.frame) FROM transcript_events e
+         WHERE e.session=?1 AND ?2 IS NOT NULL AND NOT EXISTS(SELECT 1 FROM service_frames f
+         WHERE f.session=e.session AND f.epoch=e.epoch AND f.seq=e.seq)",
+    ] {
+        let mut piece: Vec<(String, i64)> = Vec::new();
+        let mut size = 0;
+        let mut rows = tx.prepare(sql)?;
+        let mut rows = rows.query((session, before))?;
+        while size < STEP
+            && let Some(row) = rows.next()?
+        {
+            // A row costs something even when it says nothing, four tables hold it.
+            size += row.get::<_, Option<i64>>(2)?.unwrap_or(0) + ROW;
+            piece.push((row.get(0)?, row.get(1)?));
+        }
+        if piece.is_empty() {
+            continue;
+        }
+        for table in [
+            "service_frames",
+            "transcript_numbers",
+            "transcript_opaque",
+            "transcript_events",
+        ] {
+            // Once for all: preparing takes longer than deleting a row.
+            let mut delete = tx.prepare(&format!(
+                "DELETE FROM {table} WHERE session=? AND epoch=? AND seq=?"
+            ))?;
+            for (epoch, seq) in &piece {
+                delete.execute((session, epoch, seq))?;
+            }
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn retention(tx: &Transaction<'_>) -> Result<Retention> {
@@ -707,7 +854,7 @@ pub(crate) struct Remains {
 }
 
 /// Deletions of the last minutes, and whether they were looked at again.
-pub(super) type Fresh = Arc<std::sync::Mutex<BTreeMap<String, (clock::Instant, bool)>>>;
+pub(super) type Fresh = Arc<aside::Mutex<BTreeMap<String, (clock::Instant, bool)>>>;
 /// No request that began before the deletion takes this long.
 const LATE: std::time::Duration = std::time::Duration::from_secs(600);
 
@@ -721,11 +868,11 @@ pub(super) struct Looks {
     /// What was due at the last look.
     due: (Plan, Held),
 }
-pub(super) type Observed = Arc<std::sync::Mutex<Looks>>;
+pub(super) type Observed = Arc<aside::Mutex<Looks>>;
 
 /// A checked plan: each session with the number of its move to the Trash, and
 /// what a person saw of its content.
-type Plan = BTreeMap<String, (u64, u64)>;
+pub(super) type Plan = BTreeMap<String, (u64, u64)>;
 #[derive(Default)]
 struct Outcome {
     gone: Vec<String>,
@@ -797,9 +944,9 @@ impl Joined {
         cursor: &Value,
         with: &BTreeSet<String>,
     ) -> Result<Option<Obstacle>> {
-        let stop = |lasting, reason: &str| {
+        let stop = |until, reason: &str| {
             Ok(Some(Obstacle {
-                lasting,
+                until,
                 reason: reason.into(),
             }))
         };
@@ -808,24 +955,15 @@ impl Joined {
             let reason = text
                 .strip_prefix("not accepted: ")
                 .context("rest unknown")?;
-            return stop(cursor["phase"] == "uncertain", reason);
+            let until = match cursor["phase"] == "uncertain" {
+                true => Until::Person,
+                false => Until::Soon,
+            };
+            return stop(until, reason);
         }
-        // A worker that was never bound has no process.
-        if machine::view(tx, s)?.is_some_and(|v| !v.exited && v.binding.worker.is_some())
-            || exists(
-                tx,
-                "SELECT 1 FROM service_runs WHERE session=? AND exited=0 AND worker IS NOT NULL",
-                s,
-            )?
-        {
-            return stop(false, "its worker is still ending, try again");
-        }
-        if cursor["queue"].as_array().is_none_or(|q| !q.is_empty())
-            || !cursor["current"].is_null()
-            || exists(tx, "SELECT 1 FROM service_idle_queue WHERE session=?", s)?
-        {
+        if prompts_wait(tx, s, cursor)? {
             return stop(
-                true,
+                Until::Person,
                 "prompts are waiting, restore it and withdraw them first",
             );
         }
@@ -845,18 +983,80 @@ impl Joined {
                 s,
             )?
         {
-            return stop(true, "an outcome is unknown, review it first");
+            return stop(Until::Person, "an outcome is unknown, review it first");
         }
         if crate::execution::reserved_in(tx, s)? && self.closer().is_none() {
             return stop(
-                true,
+                Until::Person,
                 "its commands ran on another Machine, and no such Machine is set now",
             );
         }
         if crate::execution::reserved_in(tx, s)?
             && exists(tx, "SELECT 1 FROM execution_pending WHERE session=?", s)?
         {
-            return stop(true, "an outcome is unknown, review it first");
+            return stop(Until::Person, "an outcome is unknown, review it first");
+        }
+        // Nobody looked yet at how this call ended.
+        if exists(
+            tx,
+            "SELECT 1 FROM agent_calls c WHERE c.state='unclear' AND (c.caller=?1 OR c.child=?1)
+             AND NOT EXISTS(SELECT 1 FROM service_ops o JOIN link_targets t ON t.id=o.attempt
+             WHERE o.session=c.child AND o.id='command:'||c.prompt AND t.reviewed=1)",
+            s,
+        )? {
+            return stop(
+                Until::Person,
+                "the outcome of a call is unknown, review it first",
+            );
+        }
+        if exists(
+            tx,
+            "SELECT 1 FROM agent_calls WHERE state='open' AND (caller=?1 OR child=?1)",
+            s,
+        )? {
+            return stop(Until::Later, "a call between sessions is still open");
+        }
+        // A result that the caller has not read would be lost for it.
+        let callers = tx
+            .prepare(&format!(
+                "SELECT DISTINCT c.caller FROM {} c WHERE c.child=? AND (c.notice='owed'
+                 OR (c.notice='queued' AND NOT EXISTS(SELECT 1 FROM service_ops o LEFT JOIN attempts a ON a.attempt_id=o.attempt
+                 LEFT JOIN service_dropped d ON d.session=o.session AND d.id=o.id
+                 WHERE o.session=c.caller AND o.id='command:notice:'||c.call AND (a.outcome IS NOT NULL OR d.id IS NOT NULL))))",
+                calls_notice::OWING
+            ))?
+            .query_map([s], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        if callers.iter().any(|caller| !with.contains(caller)) {
+            return stop(
+                Until::Later,
+                "the session that asked for its result has not read it yet",
+            );
+        }
+        let copies = tx
+            .prepare(
+                "SELECT f.session FROM service_forks f JOIN service_sessions USING(session) WHERE f.source=?",
+            )?
+            .query_map([s], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        for copy in copies.iter().filter(|copy| !with.contains(*copy)) {
+            // Its first worker still reads the conversation and worktree of this one.
+            if clearing::position(tx, copy)? == 0
+                && machine::view(tx, copy)?.is_none_or(|v| v.thread_id().is_none())
+            {
+                return stop(Until::Later, "a copy of it has not started yet");
+            }
+        }
+        // What ends by itself comes last, so that it hides nothing else.
+        // A worker that was never bound has no process.
+        if machine::view(tx, s)?.is_some_and(|v| !v.exited && v.binding.worker.is_some())
+            || exists(
+                tx,
+                "SELECT 1 FROM service_runs WHERE session=? AND exited=0 AND worker IS NOT NULL",
+                s,
+            )?
+        {
+            return stop(Until::Soon, "its worker is still ending, try again");
         }
         for actor in actors(s) {
             if exists(
@@ -865,7 +1065,7 @@ impl Joined {
                  AND (parked=1 OR json_extract(CAST(payload AS TEXT),'$.tag')<>'timer')",
                 &actor,
             )? {
-                return stop(false, "an input is still being handled, try again");
+                return stop(Until::Soon, "an input is still being handled, try again");
             }
         }
         for (sql, reason) in [
@@ -882,10 +1082,6 @@ impl Joined {
                 "a command is still being settled, try again",
             ),
             (
-                "SELECT 1 FROM agent_calls WHERE state='open' AND (caller=?1 OR child=?1)",
-                "a call between sessions is still open",
-            ),
-            (
                 "SELECT 1 FROM service_provider_updates WHERE session=?",
                 "its agent is still being updated, try again",
             ),
@@ -895,53 +1091,23 @@ impl Joined {
             ),
         ] {
             if exists(tx, sql, s)? {
-                return stop(false, reason);
+                return stop(Until::Soon, reason);
             }
         }
-        // Nobody looked yet at how this call ended.
-        if exists(
-            tx,
-            "SELECT 1 FROM agent_calls c WHERE c.state='unclear' AND (c.caller=?1 OR c.child=?1)
-             AND NOT EXISTS(SELECT 1 FROM service_ops o JOIN link_targets t ON t.id=o.attempt
-             WHERE o.session=c.child AND o.id='command:'||c.prompt AND t.reviewed=1)",
-            s,
-        )? {
-            return stop(true, "the outcome of a call is unknown, review it first");
-        }
-        // A result that the caller has not read would be lost for it.
-        let callers = tx
-            .prepare(&format!(
-                "SELECT DISTINCT c.caller FROM {} c WHERE c.child=? AND (c.notice='owed'
-                 OR (c.notice='queued' AND NOT EXISTS(SELECT 1 FROM service_ops o LEFT JOIN attempts a ON a.attempt_id=o.attempt
-                 LEFT JOIN service_dropped d ON d.session=o.session AND d.id=o.id
-                 WHERE o.session=c.caller AND o.id='command:notice:'||c.call AND (a.outcome IS NOT NULL OR d.id IS NOT NULL))))",
-                calls_notice::OWING
-            ))?
+        // The next sweep turns this into a notice. It drops what never ends.
+        let watchers = tx
+            .prepare("SELECT DISTINCT caller FROM agent_watches WHERE child=? AND state='open'")?
             .query_map([s], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?;
-        if callers.iter().any(|caller| !with.contains(caller)) {
+        if watchers.iter().any(|caller| !with.contains(caller)) {
             return stop(
-                false,
-                "the session that asked for its result has not read it yet",
+                Until::Soon,
+                "the session that waits for its answer has not been told yet, try again",
             );
-        }
-        let copies = tx
-            .prepare(
-                "SELECT f.session FROM service_forks f JOIN service_sessions USING(session) WHERE f.source=?",
-            )?
-            .query_map([s], |r| r.get(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()?;
-        for copy in copies.iter().filter(|copy| !with.contains(*copy)) {
-            // Its first worker still reads the conversation and worktree of this one.
-            if clearing::position(tx, copy)? == 0
-                && machine::view(tx, copy)?.is_none_or(|v| v.thread_id().is_none())
-            {
-                return stop(false, "a copy of it has not started yet");
-            }
         }
         // The last one: nothing else speaks against the deletion.
         if crate::execution::reserved_in(tx, s)? && !crate::execution::closed(tx, s)? {
-            return stop(false, CLOSES);
+            return stop(Until::Soon, CLOSES);
         }
         Ok(None)
     }
@@ -980,6 +1146,39 @@ impl Joined {
         folders: Option<&FolderPlan>,
         swept: &Swept,
     ) -> Result<Result<Outcome, Vec<KeptItem>>> {
+        Ok(self
+            .erase_also(who, plan, drafts, folders, swept, &|_| Ok(()))?
+            .map_err(|kept| kept.into_iter().map(|one| one.item).collect()))
+    }
+
+    /// The same for `who` with a receipt of its own in the same transaction.
+    pub(super) fn erase_for(
+        &self,
+        who: &Principal,
+        operation: &str,
+        plan: &Plan,
+        folders: Option<&FolderPlan>,
+        also: &dyn Fn(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Result<(), Vec<Kept>>> {
+        let who = Some((who, operation));
+        let done = self.erase_also(who, plan, &[], folders, &Swept::default(), also)?;
+        if let Err(kept) = &done {
+            // The caller asks again soon and finds them closed.
+            let kept: Vec<_> = kept.iter().map(|one| one.item.clone()).collect();
+            self.close_kept(&kept, std::time::Duration::ZERO)?;
+        }
+        Ok(done.map(drop))
+    }
+
+    fn erase_also(
+        &self,
+        who: Option<(&Principal, &str)>,
+        plan: &Plan,
+        drafts: &[TrashDraft],
+        folders: Option<&FolderPlan>,
+        swept: &Swept,
+        also: &dyn Fn(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Result<Outcome, Vec<Kept>>> {
         ensure!(!self.db.needs_review(), "review required");
         // Keep old receipts readable across an upgrade.
         let digest = match folders {
@@ -991,6 +1190,8 @@ impl Joined {
                 .db
                 .read_with(|tx| planned(tx, who, operation, &digest))?
         {
+            // The service can have stopped between the decision and this.
+            self.overwrite();
             return Ok(Ok(done));
         }
         let mut kept = Vec::new();
@@ -1013,8 +1214,18 @@ impl Joined {
         }
         let with: BTreeSet<String> = plan.keys().cloned().collect();
         let all: Vec<String> = with.iter().flat_map(|s| actors(s)).collect();
+        let mentions = self.mentions(self.db.read_with(|tx| {
+            let names = names(tx)?;
+            let has = |name: &str| names.iter().any(|(n, _)| n == name);
+            let mut uploads = BTreeSet::new();
+            for s in plan.keys() {
+                self.own_uploads(tx, &has, s, &mut uploads)?;
+            }
+            Ok(uploads)
+        })?)?;
         let result = self.db.erase_with(&all, |tx, tables| {
             known(tables)?;
+            let newer = mentions.newer()?;
             if let Some((who, operation)) = who
                 && let Some(done) = planned(tx, who, operation, &digest)?
             {
@@ -1033,6 +1244,7 @@ impl Joined {
                 }
                 if content::version(tx, s)? != Some(saw) {
                     keep(&mut kept, s, "something in it changed since it was shown")?;
+                    kept.last_mut().context("kept")?.soon = true;
                     continue;
                 }
                 if let Some(wait) = &wait
@@ -1064,6 +1276,7 @@ impl Joined {
                 Self::check_revision(tx, s, *revision)?;
                 if let Some(o) = self.obstacle(tx, s, cursor, &with)? {
                     keep(&mut kept, s, &o.reason)?;
+                    kept.last_mut().context("kept")?.soon = o.until == Until::Soon;
                 }
             }
             ensure!(kept.is_empty(), STAYS);
@@ -1079,8 +1292,9 @@ impl Joined {
                 }
             };
             let mut uploads = BTreeSet::new();
+            let has = |name: &str| tables.iter().any(|t| t.name == name);
             for s in plan.keys() {
-                self.own_uploads(tx, tables, s, &mut uploads)?;
+                self.own_uploads(tx, &has, s, &mut uploads)?;
                 self.mark(tx, tables, s)?;
             }
             for s in plan.keys() {
@@ -1094,8 +1308,7 @@ impl Joined {
                 };
                 folder_erase::erase(tx, &self.offers, &operation, items)?;
             }
-            settle(tx)?;
-            self.drop_uploads(tx, tables, uploads, &all)?;
+            self.drop_uploads(tx, uploads, &all, &mentions, &newer)?;
             let done = Outcome {
                 gone: plan.keys().cloned().collect(),
                 drafts,
@@ -1103,6 +1316,7 @@ impl Joined {
             if let Some((who, operation)) = who {
                 record(tx, who, operation, Some((&digest, &done)))?;
             }
+            also(tx)?;
             Ok(done)
         });
         if !kept.is_empty() {
@@ -1114,6 +1328,7 @@ impl Joined {
             };
         }
         let done = result?;
+        self.overwrite();
         let mut fresh = self.erased.lock().expect("fresh deletions");
         for s in &done.gone {
             fresh.insert(s.clone(), (clock::Instant::now(), false));
@@ -1128,14 +1343,24 @@ impl Joined {
         Ok(Ok(done))
     }
 
+    /// Nobody can read it any more. The sweep goes on with what fails here.
+    fn overwrite(&self) {
+        if self
+            .settle_rest()
+            .and_then(|()| self.db.erase_with(&[], |_, _| Ok(())))
+            .is_err()
+        {
+            eprintln!("A deleted transcript is still to be overwritten, trying again later");
+        }
+    }
+
     fn own_uploads(
         &self,
         tx: &Transaction<'_>,
-        tables: &[ledger::Table],
+        has: &dyn Fn(&str) -> bool,
         s: &str,
         found: &mut BTreeSet<String>,
     ) -> Result<()> {
-        let has = |name: &str| tables.iter().any(|t| t.name == name);
         for table in ATTACHMENTS.into_iter().filter(|name| has(name)) {
             let sql = format!("SELECT body FROM {table} WHERE session=? AND body IS NOT NULL");
             each(tx, &sql, &[&s], |body| {
@@ -1241,30 +1466,101 @@ impl Joined {
 
     /// Only uploads that nothing else names. A command that would name one
     /// again checks in its own commit that it is still there.
+    /// Looks at every text that could name them, one table after the other.
+    pub(super) fn mentions(&self, uploads: BTreeSet<String>) -> Result<Mentions> {
+        let mut rows = ledger::Rows::new();
+        if uploads.is_empty() {
+            return Ok(Mentions {
+                uploads,
+                rows,
+                since: None,
+                linked: false,
+            });
+        }
+        let mut linked = false;
+        // Before the first look, so nothing falls between the two.
+        let since = Some(self.db.follow()?);
+        for (table, numbered) in self.db.read_with(names)? {
+            let columns = match table.as_str() {
+                // Prompts, also those that are not a record of their own.
+                "deliveries" => "payload",
+                "service_link_uploads" => {
+                    linked = true;
+                    continue;
+                }
+                name if !refers(name) => continue,
+                _ => "*",
+            };
+            ensure!(numbered, "{table} has no row numbers");
+            // In pieces, since a read ends with an error after some seconds and a
+            // table has no bound. What changes between two of them is followed.
+            let sql =
+                format!("SELECT rowid,{columns} FROM \"{table}\" WHERE rowid>? ORDER BY rowid");
+            let mut after = Some(i64::MIN);
+            while let Some(last) = after {
+                after = self.db.read_with(|tx| {
+                    let begun = clock::Instant::now();
+                    let mut all = tx.prepare(&sql)?;
+                    let width = all.column_count();
+                    let mut all = all.query([last])?;
+                    while let Some(row) = all.next()? {
+                        let number = row.get(0)?;
+                        for column in 1..width {
+                            if text(row, column)?.is_some_and(|text| names_one(text, &uploads)) {
+                                rows.insert((table.clone(), number));
+                                break;
+                            }
+                        }
+                        if begun.elapsed() > PIECE {
+                            return Ok(Some(number));
+                        }
+                    }
+                    Ok(None)
+                })?;
+            }
+        }
+        Ok(Mentions {
+            uploads,
+            rows,
+            since,
+            linked,
+        })
+    }
+
+    /// An upload goes with the last text that names it.
     pub(super) fn drop_uploads(
         &self,
         tx: &Transaction<'_>,
-        tables: &[ledger::Table],
         mut uploads: BTreeSet<String>,
         actors: &[String],
+        seen: &Mentions,
+        newer: &ledger::Rows,
     ) -> Result<()> {
+        ensure!(uploads.is_subset(&seen.uploads), CHANGED);
         if uploads.is_empty() {
             return Ok(());
         }
-        for table in tables.iter().filter(|t| refers(t)) {
-            let sql = format!("SELECT * FROM \"{}\"", table.name);
-            each(tx, &sql, &[], |text| mentioned(text, &mut uploads))?;
+        for (table, row) in seen.rows.union(newer) {
+            let sql = if table == "deliveries" {
+                "SELECT payload FROM deliveries WHERE rowid=?1 AND recipient NOT IN (SELECT value FROM json_each(?2))".into()
+            } else if refers(table) {
+                format!("SELECT * FROM \"{table}\" WHERE rowid=?1 AND ?2 IS NOT NULL")
+            } else {
+                continue;
+            };
+            let own = serde_json::to_string(actors)?;
+            each(tx, &sql, &[row, &own], |text| mentioned(text, &mut uploads))?;
         }
-        // Prompts of the others, also those that are not a record of their own.
-        let own = serde_json::to_string(actors)?;
-        each(
-            tx,
-            "SELECT payload FROM deliveries WHERE recipient NOT IN (SELECT value FROM json_each(?))",
-            &[&own],
-            |text| mentioned(text, &mut uploads),
-        )?;
         for digest in uploads {
-            tx.execute("DELETE FROM service_uploads WHERE digest=?", [digest])?;
+            if !seen.linked
+                || !exists(
+                    tx,
+                    "SELECT 1 FROM service_link_uploads WHERE digest=?",
+                    &digest,
+                )?
+            {
+                tx.execute("DELETE FROM service_uploads WHERE digest=?", [digest])?;
+            }
         }
         Ok(())
     }
@@ -1642,8 +1938,21 @@ impl Joined {
                 "UPDATE service_deletions SET cleaned=1 WHERE session=?",
                 [session],
             )?;
-            settle(tx)
-        })
+            Ok(())
+        })?;
+        self.settle_rest()
+    }
+
+    /// The transcripts of deleted sessions, a piece in each turn. The record of
+    /// a deletion says until the end what is still to do, also after a restart.
+    pub(crate) fn settle_rest(&self) -> Result<()> {
+        if self.db.needs_review() {
+            return Ok(());
+        }
+        while self.db.read_with(unsettled)? {
+            self.db.secure_write_with(settle_some)?;
+        }
+        Ok(())
     }
 
     /// Why it stays there, if so, the number of its move, and how long it
@@ -1659,7 +1968,7 @@ impl Joined {
         }
         let mut kept = self
             .obstacle(tx, s, cursor, &BTreeSet::new())?
-            .filter(|o| o.lasting)
+            .filter(|o| o.until == Until::Person)
             .map(|o| o.reason);
         // Its folder goes with all that is in it, so the last of them counts.
         let unit = trash_waits::unit(tx, Some(s), None)?;
@@ -1715,10 +2024,13 @@ pub(super) fn waited(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
         .optional()?)
 }
 
-fn keep(kept: &mut Vec<KeptItem>, s: &str, reason: &str) -> Result<()> {
-    kept.push(KeptItem {
-        session: s.parse().map_err(|_| anyhow::anyhow!("invalid session"))?,
-        reason: reason.chars().take(256).collect(),
+fn keep(kept: &mut Vec<Kept>, s: &str, reason: &str) -> Result<()> {
+    kept.push(Kept {
+        item: KeptItem {
+            session: s.parse().map_err(|_| anyhow::anyhow!("invalid session"))?,
+            reason: reason.chars().take(256).collect(),
+        },
+        soon: false,
     });
     Ok(())
 }
@@ -1759,6 +2071,7 @@ fn take_batch(tx: &Transaction<'_>, owner: &str, drafts: &[TrashDraft]) -> Resul
 const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
 /// The Machine with its files has to confirm this first.
 const CLOSES: &str = "its workspace on another Machine is not closed yet, try again";
+const CHANGED: &str = "not accepted: its files changed meanwhile, try again";
 const STAYS: &str = "not accepted: something in the plan stays in Trash";
 
 type PlanRow = (Option<Vec<u8>>, Option<Outcome>);
@@ -3304,7 +3617,14 @@ pub(crate) mod tests {
         // Also one that only some releases install, straight from its source.
         let written = super::super::return_check::written()?;
         assert!(written.len() > 120, "{}", written.len());
-        for name in written {
+        let numbered = super::names(&db.unchecked_transaction()?)?;
+        for (name, numbered) in numbered.into_iter().chain(written.clone()) {
+            // `mentions` reads it by number, and would refuse every deletion.
+            if !numbered && refers(&name) && name != "service_link_uploads" {
+                open.push(format!("{name} may not be WITHOUT ROWID"));
+            }
+        }
+        for name in written.into_keys() {
             if !JOURNAL.contains(&name.as_str()) && !TABLES.iter().any(|(known, _)| *known == name)
             {
                 open.push(format!("say what {name} holds of a session"));
@@ -3430,6 +3750,93 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// A session can have said any amount. No turn overwrites more than a piece
+    /// of it, and a restart in between goes on where the last one stopped.
+    #[test]
+    fn a_long_transcript_goes_in_pieces() -> Result<()> {
+        let shelf = Shelf::new()?;
+        shelf.run(&format!(
+            "INSERT INTO service_deletions VALUES('a',NULL,NULL,NULL,NULL,8,1);
+             INSERT INTO transcript_heads VALUES('a','e',9,9,9,0);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<9)
+             INSERT INTO transcript_events(session,epoch,seq,frame) SELECT 'a','e',i,hex(zeroblob({})) FROM n;
+             INSERT INTO transcript_numbers SELECT session,epoch,seq,seq FROM transcript_events;
+             INSERT INTO transcript_opaque SELECT session,epoch,seq FROM transcript_events;
+             INSERT INTO service_frames SELECT session,seq,epoch,seq,0,NULL FROM transcript_events WHERE seq<9",
+            STEP / 4
+        ))?;
+        let db = &shelf.joined.db;
+        let left = || {
+            db.read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT (SELECT count(*) FROM service_frames),(SELECT count(*) FROM transcript_events),
+                     (SELECT count(*) FROM service_deletions)",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+        };
+        assert!(db.secure_write_with(settle_some)?);
+        assert_eq!(left()?, (6, 7, 1));
+        shelf.joined.settle_rest()?;
+        assert_eq!(left()?, (0, 0, 0));
+        assert!(!db.read_with(unsettled)?);
+        Ok(())
+    }
+
+    /// The long look is before the deletion. What is written after it counts.
+    #[test]
+    fn an_upload_named_while_the_deletion_looked_stays() -> Result<()> {
+        let shelf = Shelf::new()?;
+        shelf.add("b", &json!([]), &json!([]))?;
+        let ids: Vec<String> = ["1", "2", "3", "4"].iter().map(|c| c.repeat(64)).collect();
+        for id in &ids {
+            shelf.run(&format!(
+                "INSERT INTO service_uploads VALUES('{id}','text/plain',x'00')"
+            ))?;
+        }
+        let draft = |name: &str, id: &str| {
+            shelf.run(&format!(
+                "INSERT INTO service_drafts VALUES('b','{name}',1,CAST('{{\"text\":\"{id}\"}}' AS BLOB))"
+            ))
+        };
+        draft("old", &ids[0])?;
+        draft("gone", &ids[1])?;
+        // The deletion itself can remove more rows than are followed.
+        shelf.run(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
+             INSERT INTO service_drafts SELECT 'b','own'||i,1,x'7b7d' FROM n",
+        )?;
+        let joined = &shelf.joined;
+        let all: BTreeSet<String> = ids.iter().cloned().collect();
+        let seen = joined.mentions(all.clone())?;
+        draft("new", &ids[2])?;
+        shelf.run("DELETE FROM service_drafts WHERE id='gone'")?;
+        let drop = || {
+            joined.db.erase_with(&[], |tx, _| {
+                let newer = seen.newer()?;
+                tx.execute("DELETE FROM service_drafts WHERE id GLOB 'own*'", [])?;
+                joined.drop_uploads(tx, all.clone(), &[], &seen, &newer)
+            })
+        };
+        drop()?;
+        let left = joined.db.read_with(|tx| {
+            Ok(tx
+                .prepare("SELECT digest FROM service_uploads ORDER BY digest")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?)
+        })?;
+        assert_eq!(left, [ids[0].clone(), ids[2].clone()]);
+        // Too much to look at again: nothing goes, and it can be asked anew.
+        shelf.run(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
+             INSERT INTO service_drafts SELECT 'b','many'||i,1,x'7b7d' FROM n",
+        )?;
+        let error = drop().unwrap_err().to_string();
+        assert_eq!(error, CHANGED);
+        Ok(())
+    }
+
     #[test]
     fn records_that_name_it_through_another_one_go_too() -> Result<()> {
         let shelf = Shelf::new()?;
@@ -3488,6 +3895,77 @@ pub(crate) mod tests {
         // The older release can read what is left.
         let db = rusqlite::Connection::open(shelf.path.join("ledger.sqlite"))?;
         super::super::return_check::contents(&db)
+    }
+
+    /// The deletion that a session orders. It asks again itself, so here the
+    /// test does, and no time has to pass.
+    #[test]
+    fn an_ordered_deletion_waits_until_the_other_machine_closed() -> Result<()> {
+        use crate::execution::tests::{all_up, asked, line, reply_to, start_on};
+        use machine_link::Execution;
+        use machine_wire::execution::{Action, Response};
+        let mut shelf = Shelf::new()?;
+        for s in ["asks", "n-one"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        let db = shelf.joined.db.clone();
+        let network = Arc::new(all_up(&db));
+        let mut worker = start_on(&network, &db, "n-one", "code");
+        worker.exited = true;
+        assert!(network.worker(&line("worker"), &worker).is_ok());
+        shelf.joined.relay = Some(network.clone());
+        let owner = shelf.joined.registration("n-one")?.owner;
+        let plan = || {
+            shelf.joined.db.read_with(|tx| {
+                let now = (version(tx, "n-one")?, content::version(tx, "n-one")?);
+                Ok(Plan::from([(
+                    "n-one".into(),
+                    (now.0.unwrap_or(0), now.1.unwrap_or(0)),
+                )]))
+            })
+        };
+        let order = |plan: &Plan| {
+            shelf
+                .joined
+                .erase_for(&owner, "one", plan, None, &|_| Ok(()))
+        };
+        // Something else keeps it, so its workspace stays as well.
+        shelf.call("asks", "n-one", "owed")?;
+        let kept = order(&plan()?)?.err().context("was deleted")?;
+        assert!(kept[0].item.reason.contains("has not read it yet"));
+        assert!(asked(&network, "code").is_empty());
+
+        shelf.run("DELETE FROM agent_calls")?;
+        let plan = plan()?;
+        for _ in 0..2 {
+            let kept = order(&plan)?.err().context("was deleted")?;
+            assert!(kept[0].soon && kept[0].item.reason == CLOSES);
+            assert_eq!(shelf.left()?, ["asks", "n-one"]);
+        }
+        // It was asked once. Only the answer lets the deletion go on.
+        let close = reply_to(&network, "code", Response::Closed);
+        assert!(matches!(close, Action::Close { .. }));
+        assert_eq!(shelf.left()?, ["asks", "n-one"]);
+        assert!(order(&plan)?.is_ok());
+        assert_eq!(shelf.left()?, ["asks"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_stays_until_the_one_that_waits_for_it_was_told() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["asks", "answers"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        shelf.run(
+            "INSERT INTO agent_watches(call,caller,child,prompt,created_ms)
+             VALUES('w','asks','answers','p',1)",
+        )?;
+        assert!(shelf.refusal("answers")?.contains("has not been told yet"));
+        // Nobody is left to tell when both go.
+        assert_eq!(shelf.erase(&["asks", "answers"])?, ["answers", "asks"]);
+        assert!(shelf.left()?.is_empty());
+        Ok(())
     }
 
     #[test]

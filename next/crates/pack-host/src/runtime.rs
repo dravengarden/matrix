@@ -40,14 +40,12 @@ struct Launch {
 
 fn launcher() -> std::io::Result<mpsc::Sender<Launch>> {
     let (tx, rx) = mpsc::channel::<Launch>();
-    std::thread::Builder::new()
-        .name("pack-launch".into())
-        .spawn(move || {
-            for mut job in rx {
-                let _guard = job.handle.enter();
-                let _ = job.reply.send(job.command.spawn());
-            }
-        })?;
+    tasks::named("pack-launch", move || {
+        for mut job in rx {
+            let _guard = job.handle.enter();
+            let _ = job.reply.send(job.command.spawn());
+        }
+    })?;
     Ok(tx)
 }
 
@@ -365,13 +363,13 @@ mod tests {
             .enable_all()
             .build()?;
         runtime.block_on(async {
-            let (h, thread) = tokio::spawn(async {
+            let (h, thread) = tasks::spawn(async {
                 let h = host().await?;
                 let thread = Path::new("/proc").join(fs::read_link("/proc/thread-self")?);
                 // Force another thread to take over the scheduler before returning.
                 tokio::task::block_in_place(|| {
                     let (tx, rx) = std::sync::mpsc::channel();
-                    tokio::spawn(async move {
+                    tasks::spawn(async move {
                         let _ = tx.send(());
                     });
                     clock::recv_timeout(&rx, Duration::from_secs(3))
@@ -445,7 +443,7 @@ mod tests {
         )?;
         let (pack, sample) = plain();
         let limits = Limits::default();
-        let boot = tokio::spawn(async move {
+        let boot = tasks::spawn(async move {
             Host::start(runtime, limits, pack, &[sample])
                 .await
                 .map(drop)
@@ -470,7 +468,7 @@ mod tests {
             ),
         )?;
         let (pack, sample) = plain();
-        let boot = tokio::spawn(async move {
+        let boot = tasks::spawn(async move {
             Host::start(runtime, Limits::default(), pack, &[sample])
                 .await
                 .map(drop)

@@ -139,7 +139,7 @@ async fn pong_waits_for_the_end_of_the_frame() {
             ));
         }
         let server = wire.clone();
-        let serving = tokio::spawn(async move {
+        let serving = tasks::spawn(async move {
             loop {
                 tokio::select! {
                     r = poll_fn(|cx| server.lock().unwrap().drain(cx)) => r.unwrap(),
@@ -189,7 +189,7 @@ async fn queue_is_bounded_ordered_and_drained() {
     assert!((15..=17).contains(&taken), "{taken}");
     assert!(wire.lock().unwrap().queue.len() <= QUEUE);
     let server = wire.clone();
-    let serving = tokio::spawn(async move {
+    let serving = tasks::spawn(async move {
         loop {
             poll_fn(|cx| server.lock().unwrap().drain(cx))
                 .await

@@ -84,7 +84,7 @@ export class SessionTools {
       const change=update && before != null ? {session,revision:before.revision,base:before.base,provider:before.provider,...fields}:undefined;
       const reply=await call("/v1/session-tools",{method:"POST",signal:req.signal,
         headers:{"content-type":"application/json"},body:JSON.stringify({session,change})});
-      if(!reply.ok) return update && (reply.status===409 || reply.status===428) ? await refused("Tools",reply,req.signal) : reply;
+      if(!reply.ok) return update && (reply.status===409 || reply.status===428) ? await refused("Tools",reply,{place:"tools",of:session}) : reply;
       const row=decodeSessionPolicy(await reply.json());
       if(row instanceof Refusal || row.session!==session || (before != null && row.revision<before.revision) ||
         (change != null && row.revision!==change.revision+1)) return conflict();

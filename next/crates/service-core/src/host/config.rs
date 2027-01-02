@@ -821,13 +821,11 @@ impl Config {
                             || (cfg.execution.as_ref())
                                 .is_some_and(|t| t.worker_service.is_none()))
                         && !scope.is_empty()
-                        && (cfg.machine_browsers.get(scope))
-                            .is_none_or(|machine| {
-                                // A head has no screen of its own: the operator
-                                // names the browser Machine of the same host.
-                                machine == &account.place.machine
-                                    || cfg.is_head(&account.place.machine)
-                            }),
+                        && (cfg.machine_browsers.get(scope)).is_none_or(|machine| {
+                            // A head has no screen of its own: the operator
+                            // names the browser Machine of the same host.
+                            machine == &account.place.machine || cfg.is_head(&account.place.machine)
+                        }),
                     "fresh subscription requires a named account and its own service Machine"
                 );
             }

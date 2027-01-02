@@ -13,6 +13,7 @@ pub(crate) use settings::install as install_reader_schema;
 mod tests;
 use crate::{http::Caller, preferences::*};
 use anyhow::{Result, anyhow, ensure};
+use aside::Mutex;
 use axum::{
     Extension, Json, Router,
     body::{Body, Bytes},
@@ -28,7 +29,7 @@ use sha2::{Digest as _, Sha256};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, PoisonError},
 };
 use tokio::sync::watch;
 
@@ -133,7 +134,7 @@ pub(super) fn routes(
         client,
         on: Arc::default(),
     };
-    tokio::spawn(reading.clone().erase_all(stop));
+    tasks::spawn(reading.clone().erase_all(stop));
     Ok(Some(router(reading)))
 }
 
@@ -172,7 +173,7 @@ fn plain(code: Code, kind: &'static str, body: Body) -> Response {
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T, Code> {
-    match tokio::task::spawn_blocking(work).await {
+    match tasks::blocking(work).await {
         Ok(Ok(value)) => Ok(value),
         _ => Err(Code::SERVICE_UNAVAILABLE),
     }
@@ -203,7 +204,7 @@ async fn write(
     Json(q): Json<ReaderWrite>,
 ) -> Answer {
     let owner = person(c)?;
-    let edited = tokio::task::spawn_blocking(move || {
+    let edited = tasks::blocking(move || {
         auth.browser_edit(&headers, &owner, |recent| r.edit(&owner, q, recent()))
     })
     .await

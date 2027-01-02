@@ -11,13 +11,14 @@ mod silence;
 mod snapshot;
 use super::{Channel, Error, Ledger, wire};
 use actor_contract::Outcome;
+use aside::Mutex;
 use clock::Instant;
 use machine_wire::{
     ConnectionMode, Frame, MACHINE_PROTOCOL_VERSION as VERSION, MAX_FRAME_BYTES,
     MachineEnrollRequest, MachineEnrollResponse, MachineFrame, MachineHello, WorkerSnapshot,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Challenge {
@@ -66,11 +67,11 @@ pub(super) struct Inner<L> {
     socket: Option<Box<dyn Channel>>,
     connection: Connection,
     serial: u64,
-    execution_wake: Option<std::sync::mpsc::SyncSender<()>>,
+    execution_wake: Option<tasks::Signal>,
     candidate: Option<Candidate>,
     clock: Box<dyn Fn() -> Instant + Send>,
     last_frame: Instant,
-    alarm: Option<std::sync::mpsc::SyncSender<()>>,
+    alarm: Option<tasks::Signal>,
     evidence: absence::Evidence,
     phase: Phase,
     calls: calls::Calls,

@@ -82,6 +82,8 @@ fn gap_text(proof: &str) -> &'static str {
 pub(super) struct Runtime {
     // Last nonzero report on this line, scoped to a single worker.
     pub(super) background: BTreeMap<String, (String, u32)>,
+    /// Where a worker asked questions it still lists, one for each session.
+    pub(super) questions: BTreeMap<String, super::answers::Asked>,
     /// What a planner called the work of its child. It never changes.
     pub(super) tasks: BTreeMap<String, Option<String>>,
     /// Release switches begun by this process. Only for display.
@@ -98,6 +100,9 @@ pub(super) struct Runtime {
     // Only diagnostic suppression, never proof that a command took effect.
     pub(super) prompts: BTreeMap<String, Flight>,
     pub(super) ending: BTreeMap<String, Flight>,
+    /// Workers going to sleep as a page last read them, and when that takes too
+    /// long. Nothing else tells the page that time passed.
+    pub(super) asleep: BTreeMap<String, Option<DeliveryInstant>>,
     /// Who holds the places while the caller of an ended call sleeps.
     pub(super) notice: Vec<String>,
     /// Why the notice for a sleeping caller waits.
@@ -203,11 +208,13 @@ impl Joined {
             (s,v.binding.epoch,v.end_epoch(),id,effect),|r|r.get(0))?)
     }
     pub fn disconnected(&self) {
-        let person = {
+        let (person, asleep) = {
             let mut rt = self.runtime.lock().unwrap();
             let old = std::mem::take(&mut *rt);
             rt.prompts = old.prompts;
             rt.ending = old.ending;
+            // What was read of a worker stays true on its next line.
+            rt.questions = old.questions;
             let grace = DeliveryInstant::now() + DELIVERY_GRACE;
             let rt = &mut *rt;
             for f in rt.prompts.values_mut().chain(rt.ending.values_mut()) {
@@ -215,9 +222,9 @@ impl Joined {
                     f.until = grace.min(f.sent + DELIVERY_STALL);
                 }
             }
-            old.person
+            (old.person, old.asleep)
         };
-        for session in person.keys() {
+        for session in person.keys().chain(asleep.keys()) {
             self.changed(session);
         }
         if self.notices.receiver_count() == 0 {
@@ -226,7 +233,7 @@ impl Joined {
         // The socket owner holds the presence lock. Read the affected names
         // off the async thread, without marking any worker as exited.
         let service = self.clone();
-        tokio::task::spawn_blocking(move || {
+        tasks::blocking(move || {
             let sessions = service.db.read_with(|tx| {
                 let mut rows = tx.prepare("SELECT session FROM service_runs WHERE exited=0")?;
                 let mut names = Vec::new();
@@ -366,9 +373,9 @@ impl Joined {
 // Only Host::prepare can return this signal, before the Pack sees the
 // command. A restart may already have evaluated a staged decision.
 #[derive(Debug)]
-struct WrittenAhead;
+struct Ahead;
 
-impl std::fmt::Display for WrittenAhead {
+impl std::fmt::Display for Ahead {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(BUSY)
     }
@@ -383,58 +390,73 @@ tokio::task_local! {
 pub(super) fn check_head(db: &Journal, actor: &str, now: u64, unstaged: bool) -> Result<()> {
     match db.next(actor, now)? {
         None => Ok(()),
-        Some((_, a::Input::EffectResult(r)))
-            if unstaged && matches!(r.outcome, a::Outcome::Written(_)) =>
-        {
-            bail!(WrittenAhead)
-        }
+        Some(_) if unstaged => bail!(Ahead),
         Some(_) => bail!(BUSY),
     }
 }
 
 impl Joined {
-    // Settlement can enqueue a result between wait_for_input and lane entry.
-    // Release the lane to the dispatcher, then rebuild admission once with
-    // fresh state, still holding the original operation's submission guard.
-    pub(super) async fn admit_prompt<T, F: Future<Output = Result<T>>>(
+    // A result or a worker's event can come in between wait_for_input and lane
+    // entry. Release the lane to it, then rebuild admission with fresh state,
+    // still holding the original operation's submission guard. A page repeats a
+    // busy answer twice only, so that is left for a session that never rests.
+    pub(super) async fn admit<T, F: Future<Output = Result<T>>>(
         &self,
         session: &str,
         admit: impl Fn() -> F,
     ) -> Result<T> {
-        match admit().await {
-            Err(e) if e.is::<WrittenAhead>() => {
-                self.wait_for_input(&key(session)).await?;
-                admit().await
+        let mut tries = 1;
+        loop {
+            match admit().await {
+                Err(e) if e.is::<Ahead>() && tries < 8 => {
+                    tries += 1;
+                    if !self.blocked(session)? {
+                        self.wait_for_input(&key(session)).await?;
+                    }
+                }
+                other => return other,
             }
-            other => other,
         }
     }
 }
 
 #[tokio::test]
-async fn prompt_waits_for_a_result_that_won_the_lane() -> Result<()> {
-    use std::cell::Cell;
-    let tmp = tempfile::tempdir()?;
-    let db = Journal::create(&tmp.path().join("db"), &tmp.path().join("stamp"))?;
-    let service = Joined::new(db, Arc::default(), "one".into()).hosted("one");
-    let actor = key("n-a");
-    let result = a::Input::EffectResult(a::EffectResult {
+async fn a_command_waits_for_an_input_that_won_the_lane() -> Result<()> {
+    let written = a::Input::EffectResult(a::EffectResult {
         tag: a::EffectResultTag::EffectResult,
         attempt_id: "first".into(),
         outcome: a::Outcome::Written(a::Written {
             tag: a::WrittenTag::Written,
         }),
     });
+    let event = a::Input::WorkerEvent(a::WorkerEvent {
+        tag: a::WorkerEventTag::WorkerEvent,
+        payload: "{}".into(),
+    });
+    for input in [written, event] {
+        won_the_lane(input).await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+async fn won_the_lane(result: a::Input) -> Result<()> {
+    use std::cell::Cell;
+    let tmp = tempfile::tempdir()?;
+    let db = Journal::create(&tmp.path().join("db"), &tmp.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    let service = Joined::new(db, Arc::default(), "one".into()).hosted("one");
+    let actor = key("n-a");
     let raw = rusqlite::Connection::open(tmp.path().join("db/ledger.sqlite"))?;
     let runs = Cell::new(0);
     let evaluations = Cell::new(0);
-    let pending = service.admit_prompt("n-a", || async {
+    let pending = service.admit("n-a", || async {
         runs.set(runs.get() + 1);
         if runs.get() == 1 {
             // The preceding turn starts after the initial empty read.
             assert!(service.db.next(&actor, 0)?.is_none());
             raw.execute("INSERT INTO deliveries(recipient,input_id,due_at_ms,payload) VALUES(?,'result',0,?)", (&actor, serde_json::to_vec(&result)?))?;
-            assert!(!check_head(&service.db, &actor, 0, false).unwrap_err().is::<WrittenAhead>());
+            assert!(!check_head(&service.db, &actor, 0, false).unwrap_err().is::<Ahead>());
         }
         check_head(&service.db, &actor, 0, true)?;
         evaluations.set(evaluations.get() + 1);
@@ -457,7 +479,7 @@ async fn prompt_waits_for_a_result_that_won_the_lane() -> Result<()> {
     assert_eq!((runs.get(), evaluations.get()), (2, 1));
     // Identical text from another guard carries no proof of non-evaluation.
     let denied: Result<()> = service
-        .admit_prompt("n-a", || async {
+        .admit("n-a", || async {
             evaluations.set(evaluations.get() + 1);
             bail!(BUSY)
         })

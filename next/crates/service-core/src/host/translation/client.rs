@@ -3,13 +3,14 @@
 //! is refused.
 use super::{Settings, answer::Events};
 use anyhow::{Result, ensure};
+use aside::Mutex;
 use axum::{
     body::{Body, Bytes},
     http::{Method, StatusCode as Code, header},
 };
 use clock::{Instant, timeout, timeout_at};
 use std::{
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, MutexGuard, PoisonError},
     time::Duration,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
@@ -296,7 +297,7 @@ impl Client {
         }
         let (tx, rx) = mpsc::channel(1);
         let client = self.clone();
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             let _room = room;
             let mut stop = client.0.stop.clone();
             let fault = tokio::select! {

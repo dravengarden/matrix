@@ -215,7 +215,7 @@ pub fn start(
         return Err("invalid program");
     }
     let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|_| "entropy unavailable")?;
+    ids::fill(&mut bytes).map_err(|_| "entropy unavailable")?;
     let id = format!("{:032x}", u128::from_be_bytes(bytes));
     let run = Arc::new(Run {
         session: session.to_owned(),

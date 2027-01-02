@@ -61,10 +61,13 @@ required-features = ["server"]
 [dev-dependencies]
 # Its tests move the clock of the program.
 clock = { path = "../clock", features = ["simulated"] }
+ids = { path = "../ids", features = ["simulated"] }
+tasks = { path = "../tasks", features = ["simulated"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 tokio = { version = "1", features = ["test-util"] }
 futures-util = {version="0.3",features=["sink"]}
 tower = { version = "0.5", features = ["util"] }
+ledger = { path = "../ledger", features = ["steps"] }
 machine-fake = { path = "../machine-fake" }
 machine-wire = { path = "../machine-wire" }
 tempfile = "3"

@@ -2,13 +2,8 @@
 //! caller is blocked reading a silent socket, outside any async runtime.
 use super::{Error, Inner, Ledger, Link, Phase};
 use clock::Instant;
-use std::{
-    sync::{
-        Arc,
-        mpsc::{self, RecvTimeoutError, TrySendError},
-    },
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
+use tasks::Next;
 
 const SILENCE: Duration = Duration::from_secs(30);
 
@@ -51,48 +46,27 @@ impl<L: Ledger> Link<L> {
     where
         L: 'static,
     {
-        if let Some(tx) = &i.alarm {
-            return match tx.try_send(()) {
-                Ok(()) | Err(TrySendError::Full(())) => Ok(()),
-                Err(TrySendError::Disconnected(())) => Err(Error::Closed),
-            };
+        if let Some(alarm) = &i.alarm {
+            return alarm.ring().map_err(|_| Error::Closed);
         }
-        // The weak reference and channel let the timer exit with its link.
+        // The weak reference and the signal let the watch end with its link.
         // No task is created per heartbeat or reconnect.
         let weak = Arc::downgrade(&self.0);
-        let (tx, rx) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("machine-idle".into())
-            .spawn(move || {
-                loop {
-                    let remaining = {
-                        let Some(state) = weak.upgrade() else { return };
-                        let Ok(next) = state.with(|inner| Ok(inner.remaining())) else {
-                            // A recovery failure still retires the socket.
-                            if state.inner.is_poisoned() || state.waiter.is_poisoned() {
-                                return;
-                            }
-                            continue;
-                        };
-                        next
-                    };
-                    match remaining {
-                        Some(wait) => {
-                            if clock::recv_timeout(&rx, wait) == Err(RecvTimeoutError::Disconnected)
-                            {
-                                return;
-                            }
-                        }
-                        None => {
-                            if rx.recv().is_err() {
-                                return;
-                            }
-                        }
-                    }
-                }
-            })
-            .map_err(|_| Error::Closed)?;
-        i.alarm = Some(tx);
+        let now = Next::After(Duration::ZERO);
+        let alarm = tasks::watch("machine-idle", now, move || {
+            let Some(state) = weak.upgrade() else {
+                return Next::Never;
+            };
+            match state.with(|inner| Ok(inner.remaining())) {
+                Ok(Some(wait)) => Next::After(wait),
+                Ok(None) => Next::Ring,
+                // A recovery failure still retires the socket.
+                Err(_) if state.inner.is_poisoned() || state.waiter.is_poisoned() => Next::Never,
+                Err(_) => now,
+            }
+        })
+        .map_err(|_| Error::Closed)?;
+        i.alarm = Some(alarm);
         Ok(())
     }
 }

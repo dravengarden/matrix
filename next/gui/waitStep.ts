@@ -1,6 +1,9 @@
 import { isTruthy } from "./truth.ts";
 import type { T_Summary } from "../crates/service/contract.generated.ts";
 
+/** The Machine has not confirmed it yet. Of no interest until a prompt waits for it. */
+export const GOING_TO_SLEEP = "The session is going to sleep. A message sent now is kept and wakes it again.";
+
 // Only a known automatic step may replace the warning. In particular a missing
 // Pack, a paused queue, manual resume, offline recovery, account holds and
 // unconfirmed effects must keep their original explanations and actions.
@@ -26,6 +29,7 @@ export function waitStep(row: T_Summary, reasons: ReadonlySet<string>): string |
       return "Waiting for the next start slot";
   }
   switch (reason) {
+    case GOING_TO_SLEEP: return "Going to sleep, then sending your message";
     case "waiting for Machine connection": return "Waiting for the Machine to reconnect";
     case "waiting for the Machine network check": return "Checking the Machine connection";
     case "Recovering the original workspace on the code Machine.": return "Restoring the workspace";
@@ -37,4 +41,16 @@ export function waitStep(row: T_Summary, reasons: ReadonlySet<string>): string |
       if (issue?.state === "waiting") return "Waiting for the agent to confirm settings";
   }
   return undefined;
+}
+
+/** An unconfirmed sleep is the session's own. Its account has nothing to manage.
+ * Only a prompt which waits is told that it is kept. */
+export function lateSleep({ issue, queued }: T_Summary, reasons: Set<string>): boolean {
+  if (issue?.state !== "held" || !issue.input_id.startsWith("end:idle:") ||
+      reasons.size !== 1 || !reasons.has(issue.reason)) return false;
+  if (queued > 0) {
+    reasons.clear();
+    reasons.add(issue.reason + " Your message is kept and sent after that.");
+  }
+  return true;
 }

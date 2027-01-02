@@ -21,7 +21,8 @@ def main(current, config, target, previous):
         os.close(held)
 
 def capture(work, *, watchdog=False):
-    # In DELETE mode even an ordinary read transaction can block COMMIT.
+    # Releases up to 40 run the ledger in DELETE mode, where even an ordinary
+    # read transaction can block COMMIT. Later ones keep a log beside it (WAL).
     # Without BEGIN, sqlite3_backup_step releases its read lock between
     # steps and restarts if a different connection committed meanwhile.
     source = (STATE / "store/ledger/ledger.sqlite").resolve(strict=True)

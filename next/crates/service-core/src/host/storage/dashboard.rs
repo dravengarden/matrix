@@ -72,7 +72,7 @@ fn read_with<T: serde::Serialize + Send + 'static>(
                 if !matches!(caller, Caller::Person { .. }) {
                     return Err(StatusCode::FORBIDDEN);
                 }
-                let data = tokio::task::spawn_blocking(move || snapshot(headers))
+                let data = tasks::blocking(move || snapshot(headers))
                     .await
                     .ok()
                     .and_then(Result::ok)
@@ -418,9 +418,7 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
             group: h.group.clone(),
         })
         .collect();
-    if !unopened
-        && (state.owner != ac::Owner::New || !a.admitted || state.admitted != Some(true))
-    {
+    if !unopened && (state.owner != ac::Owner::New || !a.admitted || state.admitted != Some(true)) {
         holds.push("Account not admitted".into());
     }
     if state.brake_unseen || state.looping {

@@ -1,5 +1,6 @@
 import { matcher, readObject } from "./fixture/inspect.ts";
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { record } from "../crates/service/contract.generated.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
@@ -57,7 +58,7 @@ function fixture(mode: "fast" | "slow" | "refused" | "unknown" | "replaced") {
     const send = line.receive(activate);
     if (mode === "slow") {
       await started.promise;
-      await Bun.sleep(20);
+      await sleep(20);
       release.resolve();
     }
     await Promise.all([save, send]);

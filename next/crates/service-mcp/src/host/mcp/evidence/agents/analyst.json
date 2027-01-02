@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "analyst",
+  "description": "Analyze evidence and explain conclusions",
+  "version": "1",
+  "purposes": [
+    "analysis"
+  ],
+  "skills": [
+    {
+      "id": "analyst",
+      "name": "analyst",
+      "description": "Analyze evidence and explain conclusions",
+      "tags": [
+        "analysis"
+      ],
+      "examples": [
+        "Analyze evidence and explain conclusions"
+      ]
+    }
+  ],
+  "requires": [],
+  "avoid": [
+    {
+      "trait": "security",
+      "behaviour": "security_topic_interruptions"
+    }
+  ],
+  "default_class": "routine",
+  "outcome": "Deliver the role contract with verifiable evidence",
+  "output_contract": "Findings and supporting evidence"
+}

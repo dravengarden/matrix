@@ -1,4 +1,5 @@
-import { test, expect } from "bun:test";
+import { expect } from "bun:test";
+import { test } from "./fixture/time.ts";
 import { runInNewContext } from "node:vm";
 import { readFileSync } from "node:fs";
 function listener(file: string, kind?: string) {

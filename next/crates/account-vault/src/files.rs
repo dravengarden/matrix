@@ -69,7 +69,7 @@ pub(crate) fn key(path: &Path) -> Result<Zeroizing<[u8; 32]>> {
         key.copy_from_slice(&bytes);
         fs::set_permissions(path, Permissions::from_mode(0o600))?;
     } else {
-        getrandom::fill(&mut *key).map_err(|_| anyhow!("randomness unavailable"))?;
+        ids::fill(&mut *key).map_err(|_| anyhow!("randomness unavailable"))?;
         write(path, &*key)?;
     }
     Ok(key)

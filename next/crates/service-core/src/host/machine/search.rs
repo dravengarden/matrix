@@ -223,7 +223,7 @@ impl Machines {
             loop {
                 let (peers, name) = (self.clone(), machine.clone());
                 let (session, payload) = (session.clone(), payload.clone());
-                let sent = spawn_blocking(move || peers.ask(&name, session, payload))
+                let sent = tasks::blocking(move || peers.ask(&name, session, payload))
                     .await
                     .map_err(|_| Refusal::Unavailable)?;
                 match sent {
@@ -272,7 +272,7 @@ impl Machines {
             return Err(Refusal::Full);
         }
         let mut bytes = [0; 16];
-        getrandom::fill(&mut bytes).map_err(|_| Refusal::Unavailable)?;
+        ids::fill(&mut bytes).map_err(|_| Refusal::Unavailable)?;
         let id = format!("{}{:032x}", asked.prefix, u128::from_be_bytes(bytes));
         match peer.link.search_files(conn, id.clone(), payload) {
             Ok(()) => {}

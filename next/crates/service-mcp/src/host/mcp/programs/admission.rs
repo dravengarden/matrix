@@ -8,9 +8,10 @@
 //! refusal names its scope and a retry delay, and is logged with the current
 //! holders so a saturated Controller can be diagnosed afterwards.
 
+use aside::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use clock::Instant;
@@ -249,7 +250,7 @@ mod tests {
         let held = admission.acquire("s1", Duration::ZERO).await.unwrap();
         let waiter = {
             let admission = Arc::clone(&admission);
-            tokio::spawn(async move {
+            tasks::spawn(async move {
                 admission
                     .acquire("s1", Duration::from_secs(5))
                     .await
@@ -308,7 +309,7 @@ mod tests {
         let held = admission.acquire("s1", Duration::ZERO).await.unwrap();
         let queued = {
             let admission = Arc::clone(&admission);
-            tokio::spawn(async move {
+            tasks::spawn(async move {
                 admission
                     .acquire("s2", Duration::from_secs(5))
                     .await

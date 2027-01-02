@@ -347,15 +347,13 @@ impl Ledger for Placed {
             None => Ok(None),
         }
     }
-    fn unsent(&self, r: &Request) -> Result<Option<View>, Error> {
-        let Some(l) = self.lookup(&r.attempt.session)? else {
+    fn unsent(&self, r: &Request) -> Result<Option<(View, machine_link::Hold)>, Error> {
+        // All that asks the ledger comes before the hold.
+        let Some(seen) = self.view(&r.attempt.session)? else {
             return Ok(None);
         };
-        let v = l.unsent(r)?;
-        if let Some(v) = &v {
-            self.target(&v.binding)?;
-        }
-        Ok(v)
+        let found = self.target(&seen.binding)?.unsent(r)?;
+        Ok(found.filter(|(v, _)| v.binding == seen.binding))
     }
     fn start_for(&self, b: &Session) -> Result<Option<Receipt>, Error> {
         self.target(b)?.start_for(b)

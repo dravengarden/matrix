@@ -3,6 +3,7 @@
 //! The identity comes from the ledger. Memory is optional, so every fault here
 //! is an answer, and nothing is asked twice or kept for later.
 use anyhow::{Context, Result, ensure};
+use aside::Mutex;
 use machine_wire::{MemoryIdentity, MemoryRequest, MemoryResponse};
 use reqwest::header::{CONTENT_TYPE, HeaderValue};
 use serde::Deserialize;
@@ -12,7 +13,6 @@ use std::{
     io::Read,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::Mutex,
     time::Duration,
 };
 use tokio::sync::Semaphore;

@@ -9,7 +9,7 @@ mod checkout;
 mod checks;
 mod config;
 pub(crate) mod everyday;
-pub(crate) mod extension;
+pub mod extension;
 mod files;
 mod flush;
 mod folders;
@@ -30,10 +30,13 @@ pub(crate) use translation::{forget_pin, forget_session, install_reader_schema};
 mod machine;
 mod pack;
 mod page;
+pub mod pages;
 mod proof;
 mod push;
 mod storage;
+mod strain;
 pub(crate) use storage::{ROUTES_SCHEMA, UPGRADE_SCHEMA, login::Binding};
+pub use strain::runtime;
 mod transfers;
 mod trust;
 mod updates;
@@ -130,6 +133,26 @@ pub async fn release_restored(cfg: &Config) -> Result<String> {
     newest(&db)
 }
 
+/// Takes over what the old Matrix knew of agents, folders and the usage bar. The
+/// service is stopped for it, because only one process may write the ledger.
+pub fn carry(cfg: &Config, step: &str, plan: &Path) -> Result<Vec<String>> {
+    use crate::join::profiles::carry::{Step, run};
+    let step = match step {
+        "check" => Step::Check,
+        "apply" => Step::Apply,
+        "back" => Step::Back,
+        _ => anyhow::bail!("expected check, apply or back"),
+    };
+    let plan = serde_json::from_slice(&fs::read(plan)?).context("invalid plan")?;
+    let db = Journal::open(&cfg.ledger, &cfg.witness)?;
+    ensure!(!db.needs_review(), "the ledger is blocked");
+    if step == Step::Check {
+        db.read_with(|tx| run(tx, &cfg.signin.owner, &plan, step))
+    } else {
+        db.write_with(|tx| run(tx, &cfg.signin.owner, &plan, step))
+    }
+}
+
 fn newest(db: &Journal) -> Result<String> {
     let known = db.read_with(|tx| {
         Ok(tx.query_row(
@@ -195,6 +218,7 @@ async fn application(
         .timings
         .clone()
         .map(|socket| timings::Timings::start(socket, ledger::spent));
+    strain::tell(&db, timings.clone());
     let traces = timings.clone().map(crate::join::traces::Traces::new);
     let (service, peers, account) = storage::connect(
         (push.clone(), enter),
@@ -214,6 +238,12 @@ async fn application(
                 ("machines", away.len() as u64),
                 ("machines_online", online as u64),
             ];
+            let log = journal.log();
+            all.push(("ledger_log_bytes", log.bytes));
+            all.push((
+                "ledger_read_ms",
+                u64::try_from(log.read.took.as_millis()).unwrap_or(u64::MAX),
+            ));
             if let Ok(Some(at)) = journal.last_backup_ms() {
                 all.push(("backup_age_ms", timings::now_ms().saturating_sub(at)));
             }
@@ -228,13 +258,13 @@ async fn application(
         let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone()).merge(
             push::presence(sender.clone(), service.clone(), cfg.signin.owner.clone()),
         );
-        tokio::spawn(sender.run(stop.clone()));
+        tasks::spawn(sender.run(stop.clone()));
         routes
     } else {
         Router::new()
     };
     if cfg.cache_renewal && !db.needs_review() {
-        tokio::spawn(service.clone().read_conversations(stop.clone()));
+        tasks::spawn(service.clone().read_conversations(stop.clone()));
     }
     let hosts = auth.clone();
     let mut browser_end = Router::new();
@@ -271,7 +301,7 @@ async fn application(
     }
     let extensions = extension::routes(cfg, peers.clone(), auth.clone(), db.clone(), pins)?;
     let machines = peers.clone();
-    tokio::spawn(service.clone().look_at_records(stop.clone()));
+    tasks::spawn(service.clone().look_at_records(stop.clone()));
     let vital = vital::Vital::watch(db.clone(), stop.clone());
     let away = peers.clone();
     let health = vital::route(
@@ -333,11 +363,14 @@ async fn application(
         .merge(notifications)
         .merge(timings.as_ref().map(reports).unwrap_or_default())
         .fallback(|| async { StatusCode::NOT_FOUND });
+    let pages = pages::Pages::offer(&api, &machines);
     let doors = access::protect(auth.clone(), http::marked(api, mark), left);
     let doors = match device {
         Some(push) => push::forget_on_sign_out(push, auth.clone(), doors),
         None => doors,
     };
+    // They live as long as the page itself.
+    let doors = doors.layer(axum::Extension(pages));
     let router = doors
         .merge(browser_end)
         .merge(routes)
@@ -497,6 +530,7 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     cfg.everyday = everyday::Everyday::read(&cfg.ledger)?;
     cfg.everyday.watch(&cfg.ledger);
     let db = Journal::open(&cfg.ledger, &cfg.witness)?;
+    let ledger = db.clone();
     let (shutdown, stop) = watch::channel(false);
     let (app, machines, login) = application(enter, &cfg, db.clone(), stop.clone()).await?;
     let app = machines.fence(&cfg.ledger, app, login)?;
@@ -515,7 +549,7 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     }
     let notes = machines.timings().cloned();
     let mut stopping = stop;
-    tokio::spawn(async move {
+    tasks::spawn(async move {
         let directory = cfg.backup;
         let room = limits::Room::new(&cfg.ledger);
         let mut hourly = backup_schedule();
@@ -549,7 +583,7 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
                             crate::join::restored::backup_reader,
                         )
                     };
-                    match tokio::task::spawn_blocking(copy).await {
+                    match tasks::blocking(copy).await {
                         Ok(Ok(path)) => {
                             bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
                             if path
@@ -601,7 +635,7 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
             _=term.recv()=>break,
             accepted=axum::serve::Listener::accept(&mut listener)=>accepted,
         };
-        tokio::spawn(newest.serve(connection(tcp, app.clone(), shutdown.subscribe())));
+        tasks::spawn(newest.serve(connection(tcp, app.clone(), shutdown.subscribe())));
     }
     machines.close_admission();
     drop(listener);
@@ -609,6 +643,14 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     drop(machines);
     drop(app);
     drain(shutdown).await;
+    // Work that did not end in time still holds the ledger.
+    let close = tasks::blocking(move || ledger.close());
+    if !matches!(
+        clock::timeout(Duration::from_secs(1), close).await,
+        Ok(Ok(Ok(())))
+    ) {
+        eprintln!("the ledger keeps its log file");
+    }
     Ok(())
 }
 

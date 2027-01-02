@@ -291,7 +291,7 @@ impl Drop for CancelOnDrop {
 
 fn random_hex(bytes_len: usize) -> String {
     let mut bytes = vec![0u8; bytes_len];
-    getrandom::fill(&mut bytes).expect("system entropy");
+    ids::fill(&mut bytes).expect("system entropy");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -779,11 +779,9 @@ impl BlitzPool {
         let cfg = self.config.clone();
         let esbuild_closure = self.esbuild_closure.clone();
         let baseline = self.seccomp_baseline;
-        tokio::task::spawn_blocking(move || {
-            spawn_and_probe_supervisor(&cfg, &esbuild_closure, baseline)
-        })
-        .await
-        .map_err(|e| format!("supervisor join: {e}"))?
+        tasks::blocking(move || spawn_and_probe_supervisor(&cfg, &esbuild_closure, baseline))
+            .await
+            .map_err(|e| format!("supervisor join: {e}"))?
     }
 
     async fn release_supervisor(&self, sup: SupervisorClient) {
@@ -817,7 +815,7 @@ impl BlitzPool {
         let src_bytes = source.as_bytes().to_vec();
         let mem = self.config.memory_bytes;
         let cancel_c = Arc::clone(cancel_flag);
-        let compile_handle = tokio::task::spawn_blocking(move || {
+        let compile_handle = tasks::blocking(move || {
             let v = sup.run_stage(
                 &esbuild_closure,
                 &[],
@@ -926,7 +924,7 @@ impl BlitzPool {
         let code_bind = code_dir.clone();
         let sock_bind = sock_path.clone();
 
-        let mut stage_handle = tokio::task::spawn_blocking(move || {
+        let mut stage_handle = tasks::blocking(move || {
             let mut binds: Vec<(PathBuf, &str)> =
                 vec![(code_bind, RUN_FILES), (sock_bind, BROKER_SOCKET)];
             if let Some(ref ca_path) = ca {

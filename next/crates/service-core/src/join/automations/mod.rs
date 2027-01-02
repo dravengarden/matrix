@@ -85,7 +85,7 @@ pub(super) fn forget(tx: &Transaction<'_>, session: &str) -> Result<()> {
 
 fn random() -> Result<String> {
     let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;
+    ids::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;
     Ok(format!("{:032x}", u128::from_le_bytes(bytes)))
 }
 fn digest(data: &[u8]) -> String {
@@ -112,7 +112,7 @@ impl Joined {
                     if !matches!(who,Caller::Person{subject} if subject==owner) {
                         return Err(StatusCode::FORBIDDEN);
                     }
-                    tokio::task::spawn_blocking(move || {
+                    tasks::blocking(move || {
                         auth.browser_edit(&headers, &owner, |fresh| {
                             if matches!(
                                 q.action,

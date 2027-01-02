@@ -29,6 +29,8 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS service_past_workers(session TEXT, worker TEXT, body BLOB NOT NULL, PRIMARY KEY(session,worker)) STRICT;
         CREATE TABLE IF NOT EXISTS service_missing_output(session TEXT, worker TEXT, first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY(session,worker)) STRICT;
         CREATE TABLE IF NOT EXISTS service_hibernated(session TEXT, worker TEXT, effect TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(session,worker)) STRICT;
+        -- When the service decided that an idle worker sleeps. Only for display.
+        CREATE TABLE IF NOT EXISTS service_idle_ends(session TEXT PRIMARY KEY, effect TEXT NOT NULL, at_ms INTEGER NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS service_forced_ends(session TEXT, worker TEXT, epoch INTEGER NOT NULL, effect TEXT UNIQUE NOT NULL,
             PRIMARY KEY(session,worker)) STRICT;
         CREATE TABLE IF NOT EXISTS service_late_events(id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, raw TEXT NOT NULL) STRICT;
@@ -647,15 +649,15 @@ pub(super) fn person_command(tx: &Transaction<'_>, session: &str, item: &str) ->
     ))
 }
 
-/// A Stop was accepted for the prompt that is on its way. Its own command
-/// waits for the turn to begin. Reads the last state of the session.
-fn stopped(tx: &Transaction<'_>, a: &a::Attempt) -> Result<bool> {
-    let Some(turn) = Journal::read_in(tx, &super::key(&a.session), None)? else {
+/// A Stop was accepted for this prompt, which is on its way or runs. Its own
+/// command may still wait. Reads the last state of the session.
+pub(super) fn stopped(tx: &Transaction<'_>, session: &str, prompt: &str) -> Result<bool> {
+    let Some(turn) = Journal::read_in(tx, &super::key(session), None)? else {
         return Ok(false);
     };
     let state: serde_json::Value = serde_json::from_str(&turn.proposal.state)?;
     let cursor = &state["cursor"];
-    Ok(cursor["attempt_id"] == a.attempt_id && cursor["stop_id"].is_string())
+    Ok(cursor["attempt_id"] == prompt && cursor["stop_id"].is_string())
 }
 
 /// A person ended the worker of this attempt.
@@ -673,6 +675,10 @@ fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> R
         && super::manage::resting(tx, &a.session)?
     {
         return Ok(false);
+    }
+    // No other attempt stands against text for a running turn.
+    if matches!(request.action, Action::Steer { .. }) {
+        return Ok(true);
     }
     // On the prompt path only read unresolved claims. A permission has to
     // check answered requests too, since permission IDs are single-use.
@@ -925,9 +931,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         Ok(())
     }
     fn questions_ended(&self, v: &View, requests: &[String]) -> Result<bool, Error> {
-        self.db()
-            .read_with(|tx| super::answers::ended(tx, v, requests))
-            .map_err(storage)
+        self.service.questions_ended(v, requests).map_err(storage)
     }
     fn rolled(&self, v: &View, exit: Option<u64>) -> Result<(), Error> {
         self.db()
@@ -954,6 +958,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 (last,s,v.binding.epoch,&v.binding.worker,serde_json::to_vec(&Action::Hibernate)?))?;
             super::anyway::finish_hibernation(tx,v)
         }).map_err(storage)?;
+        self.service.runtime.lock().unwrap().asleep.remove(s);
         self.service.wake_dispatch();
         Ok(())
     }
@@ -1044,6 +1049,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             {
                 active.insert(s.clone(), id);
             }
+        }
+        // What it says about them depends on the line, which is back.
+        let asleep = std::mem::take(&mut self.service.runtime.lock().unwrap().asleep);
+        for s in asleep.into_keys() {
+            self.service.changed(&s);
         }
         let mut rt = self.service.runtime.lock().unwrap();
         rt.ending.retain(|s, _| active.contains_key(s));
@@ -1338,7 +1348,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .read_with(|tx| receipt(tx, &self.service.scope, id))
             .map_err(storage)
     }
-    fn unsent(&self, request: &Request) -> Result<Option<View>, Error> {
+    fn unsent(&self, request: &Request) -> Result<Option<(View, machine_link::Hold)>, Error> {
         let a = &request.attempt;
         let claimed = {
             let rt = self.service.runtime.lock().unwrap();
@@ -1347,11 +1357,13 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 .filter(|f| f.id == a.attempt_id)
                 .and_then(|f| f.claimed.clone())
         };
-        let Some(claimed) = claimed else {
+        // Text for a running turn has none. `stands` asks for it.
+        if claimed.is_none() && !matches!(request.action, Action::Steer { .. }) {
             return Ok(None);
-        };
-        self.db()
-            .read_with(|tx| {
+        }
+        let (found, still) = self
+            .db()
+            .still_with(|tx| {
                 let open: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM attempts JOIN link_targets ON id=attempt_id
                      WHERE id=? AND scope=? AND destination=? AND epoch=?
@@ -1376,13 +1388,15 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 )?;
                 let closed = v.binding.account != self.service.scope
                     || !self.permitted(Some(&registration), &v)
-                    || stopped(tx, a)?
+                    || stopped(tx, &a.session, &a.attempt_id)?
+                    || !super::steer::stands(tx, request, &v)?
                     || self
-                        .closed_to(tx, request, &v, &a.attempt_id, Some(&claimed))?
+                        .closed_to(tx, request, &v, &a.attempt_id, claimed.as_deref())?
                         .is_some();
                 Ok((!closed).then_some(v))
             })
-            .map_err(storage)
+            .map_err(storage)?;
+        Ok(found.map(|v| (v, Box::new(still) as machine_link::Hold)))
     }
     fn start_for(&self, b: &Session) -> Result<Option<Receipt>, Error> {
         self.db()

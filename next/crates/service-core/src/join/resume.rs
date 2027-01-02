@@ -1,7 +1,7 @@
 //! Evaluate Resume and Start against one revision. Only the combined decision
 //! reaches the journal. Losing a proposal leaves the old hold intact.
 use super::*;
-use std::sync::Mutex;
+use aside::Mutex;
 
 #[derive(Clone)]
 pub(super) struct Restart {

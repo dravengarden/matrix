@@ -1,16 +1,16 @@
 //! The everyday values of the old service file, `matrix-service.toml`, read
 //! while running. They can only lower what the release and service.json allow.
 use super::calls::Policy;
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use matrix_config::{Config, Handle, Key, Scope, Source, schema as keys};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
-pub(crate) struct Everyday(Handle);
+pub(crate) struct Everyday(Handle, Option<PathBuf>);
 
 impl Default for Everyday {
     fn default() -> Self {
-        Self(Handle::new(Config::defaults(Scope::Service)))
+        Self(Handle::new(Config::defaults(Scope::Service)), None)
     }
 }
 
@@ -22,14 +22,33 @@ fn path(ledger: &Path) -> PathBuf {
 impl Everyday {
     /// A missing file is the default. An invalid one refuses the start.
     pub(super) fn read(ledger: &Path) -> Result<Self> {
-        let file = matrix_config::load(Scope::Service, &path(ledger))?;
-        Ok(Self(Handle::new(file)))
+        let path = path(ledger);
+        let file = matrix_config::load(Scope::Service, &path)?;
+        Ok(Self(Handle::new(file), Some(path)))
     }
     pub(super) fn watch(&self, ledger: &Path) {
         drop(self.0.watch(Scope::Service, path(ledger)));
     }
     pub(crate) fn handle(&self) -> Handle {
         self.0.clone()
+    }
+    /// The file itself, not what of it is in effect now. It may wait for the
+    /// lock of another writer, so never ask on the network thread.
+    pub(crate) fn saved(&self) -> Result<serde_json::Value> {
+        let path = self.1.as_deref().context("no Service file")?;
+        matrix_config::editable(Scope::Service, path)
+    }
+    /// Change the file if it is still `expected`. `allowed` is asked again
+    /// just before the new file takes the place of the old one.
+    pub(crate) fn save(
+        &self,
+        expected: &str,
+        changes: &serde_json::Value,
+        allowed: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let path = self.1.as_deref().context("no Service file")?;
+        matrix_config::patch_checked(Scope::Service, path, expected, changes, allowed)?;
+        Ok(())
     }
     fn least(&self, key: &Key<i64>, reviewed: u32) -> u32 {
         let file = self.0.current();

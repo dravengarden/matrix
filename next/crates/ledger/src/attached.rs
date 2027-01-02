@@ -7,10 +7,12 @@ use rusqlite::{
     Connection, Transaction,
     hooks::{AuthAction, AuthContext, Authorization},
 };
+use std::panic::Location;
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
 };
+use std::time::Duration;
 
 const IDLE: u8 = 0;
 const READ: u8 = 1;
@@ -91,46 +93,50 @@ impl Access {
 
 impl Journal {
     /// A snapshot for bounded native queries. Do not re-enter the journal.
+    #[track_caller]
     pub fn read_with<T>(&self, read: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
-        let mut db = self.lock()?;
-        let guard = db.access.clone();
-        let tx = db.db.transaction()?;
-        let value = guard.run(READ, || read(&tx))?;
-        tx.rollback()?;
-        Ok(value)
+        self.look(Location::caller(), |tx, guard| guard.run(READ, || read(tx)))
     }
 
     /// Install or update private tables without consuming a turn.
+    #[track_caller]
     pub fn write_with<T>(&self, write: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
-        let mut db = self.lock()?;
-        let guard = db.access.clone();
-        db.transact(true, |tx| guard.run(WRITE, || write(tx)))
+        self.turn(Location::caller(), |db| {
+            let guard = db.access.clone();
+            db.transact(true, |tx| guard.run(WRITE, || write(tx)))
+        })
     }
 
     /// Like write_with, but overwrite freed SQLite content during this write.
     /// Keep both pragma changes under the lock and outside the extension callback.
+    #[track_caller]
     pub fn secure_write_with<T>(
         &self,
         write: impl FnOnce(&Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
-        let mut db = self.lock()?;
-        let guard = db.access.clone();
-        let previous = match db
-            .db
-            .pragma_query_value(None, "secure_delete", |row| row.get::<_, i64>(0))?
-        {
-            0 => "OFF",
-            1 => "ON",
-            2 => "FAST",
-            _ => anyhow::bail!("unknown secure_delete mode"),
-        };
-        db.db.pragma_update(None, "secure_delete", true)?;
-        let result = db.transact(true, |tx| guard.run(WRITE, || write(tx)));
-        db.db.pragma_update(None, "secure_delete", previous)?;
+        let result = self.turn(Location::caller(), |db| {
+            let guard = db.access.clone();
+            let previous = match db
+                .db
+                .pragma_query_value(None, "secure_delete", |row| row.get::<_, i64>(0))?
+            {
+                0 => "OFF",
+                1 => "ON",
+                2 => "FAST",
+                _ => anyhow::bail!("unknown secure_delete mode"),
+            };
+            db.db.pragma_update(None, "secure_delete", true)?;
+            let result = db.transact(true, |tx| guard.run(WRITE, || write(tx)));
+            db.db.pragma_update(None, "secure_delete", previous)?;
+            result
+        });
+        // The next round of upkeep cuts the log, which holds the old pages.
+        self.0.upkeep.cut(Duration::ZERO);
         result
     }
 
     /// The callback must propagate every error. Only fresh turns invoke it.
+    #[track_caller]
     pub fn commit_with(
         &mut self,
         turn: Turn,
@@ -141,6 +147,7 @@ impl Journal {
 
     /// Retain a newly admitted input and all its outputs in one commit.
     /// The caller returns a refusal to its source without accepting it.
+    #[track_caller]
     pub fn command_with(
         &mut self,
         turn: Turn,
@@ -156,6 +163,7 @@ impl Journal {
 
     /// Admit an effect and a state-only command on a second actor together.
     /// Neither actor can advance on a stale peer or a failed extension write.
+    #[track_caller]
     pub fn command_pair_with(
         &mut self,
         first: (Turn, &Input),
@@ -176,37 +184,41 @@ impl Journal {
         );
         let (x, y) = (crate::encode(&one)?, crate::encode(&two)?);
         let (a, b) = (crate::encode(a)?, crate::encode(b)?);
-        let mut db = self.lock()?;
-        let guard = db.access.clone();
-        db.write(|tx| {
-            let status = crate::turns::record(tx, &one, &x, Some(&a), &[])?;
-            ensure!(status == Commit::Committed, "first command changed");
-            ensure!(
-                crate::turns::record(tx, &two, &y, Some(&b), &[])? == Commit::Committed,
-                "second command changed"
-            );
-            guard.run(WRITE, || apply(tx))?;
-            Ok(status)
+        self.turn(Location::caller(), |db| {
+            let guard = db.access.clone();
+            db.write(|tx| {
+                let status = crate::turns::record(tx, &one, &x, Some(&a), &[])?;
+                ensure!(status == Commit::Committed, "first command changed");
+                ensure!(
+                    crate::turns::record(tx, &two, &y, Some(&b), &[])? == Commit::Committed,
+                    "second command changed"
+                );
+                guard.run(WRITE, || apply(tx))?;
+                Ok(status)
+            })
         })
     }
 
     /// Consume a held input without evaluating it. Record the caller's
     /// review and any matching extension position in the same transaction.
+    #[track_caller]
     pub fn dismiss_with(
         &self,
         actor: &str,
         input_id: &str,
         apply: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<()> {
-        let mut db = self.lock()?;
-        let guard = db.access.clone();
-        db.write(|tx| {
-            crate::hold::dismiss(tx, actor, input_id)?;
-            guard.run(WRITE, || apply(tx))
+        self.turn(Location::caller(), |db| {
+            let guard = db.access.clone();
+            db.write(|tx| {
+                crate::hold::dismiss(tx, actor, input_id)?;
+                guard.run(WRITE, || apply(tx))
+            })
         })
     }
 
     /// Bind effects to earlier items when the current input advances a queue.
+    #[track_caller]
     pub fn commit_for(
         &mut self,
         turn: Turn,
@@ -216,6 +228,7 @@ impl Journal {
         self.apply(turn, None, bindings, apply)
     }
 
+    #[track_caller]
     fn apply(
         &mut self,
         turn: Turn,
@@ -231,14 +244,15 @@ impl Journal {
             "refused input"
         );
         let bytes = crate::encode(&turn)?;
-        let mut db = self.lock()?;
-        let guard = db.access.clone();
-        db.write(|tx| {
-            let decision = crate::turns::record(tx, &turn, &bytes, input.as_deref(), bindings)?;
-            if decision == Commit::Committed {
-                guard.run(WRITE, || apply(tx))?;
-            }
-            Ok(decision)
+        self.turn(Location::caller(), |db| {
+            let guard = db.access.clone();
+            db.write(|tx| {
+                let decision = crate::turns::record(tx, &turn, &bytes, input.as_deref(), bindings)?;
+                if decision == Commit::Committed {
+                    guard.run(WRITE, || apply(tx))?;
+                }
+                Ok(decision)
+            })
         })
     }
 }

@@ -1,7 +1,9 @@
 //! The Machine browser of an account, taken over from the old service
 //! (docs/machine-browser.md): the same paths, answers, times and rules. A
-//! person opens and uses it, never an agent. The service passes picture and
-//! input on without looking at them, and keeps and prints nothing about it.
+//! person opens and uses it. A session of that person may open, send on and
+//! stop it through `control.apply`, as before, and never sees the picture. The
+//! service passes picture and input on without looking at them, and keeps and
+//! prints nothing about it.
 mod kept;
 
 use super::{
@@ -125,8 +127,7 @@ pub(super) fn routes(
                 account: account.clone(),
                 // The browser of a subscription opens its own vendor's sites,
                 // after the network check of the account's Machine.
-                guarded: !subscription
-                    && !cfg.floors.get(machine).is_some_and(|f| f.anthropic),
+                guarded: !subscription && !cfg.floors.get(machine).is_some_and(|f| f.anthropic),
             };
             (scope.to_owned(), place)
         })
@@ -557,7 +558,7 @@ async fn act(
     if action == "reset" {
         // A lost HTTP client must not abandon the reset or its receipt.
         return respond(
-            tokio::spawn(async move { door.act(&caller, &account, &action, &text).await })
+            tasks::spawn(async move { door.act(&caller, &account, &action, &text).await })
                 .await
                 .unwrap_or(Err("browser_command_failed")),
         );
@@ -847,7 +848,7 @@ impl View {
         };
         // The person may have left between the two halves.
         let check = self.access.0.clone();
-        if !matches!(tokio::task::spawn_blocking(move || check()).await, Ok(true)) {
+        if !matches!(tasks::blocking(move || check()).await, Ok(true)) {
             return End::SignIn;
         }
         if let Some(first) = self.first.take() {

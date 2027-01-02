@@ -138,7 +138,7 @@ async fn read(
     Extension(who): Extension<Caller>,
 ) -> Result<impl axum::response::IntoResponse, StatusCode> {
     cache.authorize(who)?;
-    let result = tokio::task::spawn_blocking(move || cache.history())
+    let result = tasks::blocking(move || cache.history())
         .await
         .ok()
         .and_then(Result::ok)
@@ -161,7 +161,7 @@ async fn write(
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    tokio::task::spawn_blocking(move || {
+    tasks::blocking(move || {
         if cache.room.low() {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }

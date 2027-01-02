@@ -1,5 +1,6 @@
 //! Workspace extension management. Only the host selects publishers and release bytes.
 //! Mutation requests name a displayed target. The Machine journals that exact operation.
+pub mod agent;
 mod catalog;
 mod history;
 use super::{
@@ -10,6 +11,7 @@ use super::{
 use crate::account_contract::ExtensionAction;
 use crate::http::Caller;
 use anyhow::ensure;
+use aside::Mutex;
 use axum::{
     Extension, Json, Router,
     extract::{Path, State},
@@ -32,7 +34,7 @@ use sha2::{Digest, Sha256};
 use signin::SignIn;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 type Result<T> = std::result::Result<T, Code>;
@@ -52,16 +54,52 @@ fn digest<T: Serialize>(row: &T) -> Result<String> {
 }
 fn nonce() -> Result<String> {
     let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|_| UNKNOWN)?;
+    ids::fill(&mut bytes).map_err(|_| UNKNOWN)?;
     Ok(format!("ext-{:032x}", u128::from_be_bytes(bytes)))
 }
-struct Manager {
+pub(super) struct Manager {
     auth: SignIn,
     db: Journal,
     machines: Arc<Machines>,
     service: String,
     releases: Vec<catalog::Release>,
     plans: Mutex<BTreeMap<String, UninstallStep>>,
+}
+
+/// Who asked for a change. It is checked again before the command leaves.
+enum Approval {
+    /// A person in a browser that signed in just now.
+    Browser(HeaderMap),
+    /// A session of that person, for a removal only. Its receipt opens with
+    /// the claim.
+    Session(Box<crate::join::control::plugins::Right>),
+}
+
+impl Approval {
+    /// The exclusive end in Unix seconds.
+    fn deadline(&self, auth: &SignIn) -> Result<u64> {
+        match self {
+            Self::Browser(headers) => auth.recent_browser(headers),
+            Self::Session(right) => Ok(right.until_ms / 1000),
+        }
+    }
+
+    fn claim(&self, db: &Journal, cmd: &Cmd) -> Result<()> {
+        match self {
+            Self::Browser(_) => history::claim(db, cmd).map(drop),
+            Self::Session(right) => right
+                .begin(|tx| history::claim_in(tx, cmd))
+                .map_err(|_| STALE),
+        }
+    }
+
+    fn dispatches(&self, auth: &SignIn) -> Result<()> {
+        match self {
+            Self::Browser(headers) => auth.recent_browser(headers).map(drop),
+            Self::Session(right) if now() < right.until_ms => Ok(()),
+            Self::Session(_) => Err(STALE),
+        }
+    }
 }
 pub(super) struct Catalog {
     releases: Vec<catalog::Release>,
@@ -131,11 +169,12 @@ pub(super) fn routes(
     let state = Arc::new(Manager {
         auth,
         db,
-        machines,
+        machines: machines.clone(),
         service: cfg.service_id.clone(),
         releases,
         plans: Mutex::default(),
     });
+    machines.manages_extensions(&state);
     Ok(Router::new()
         .route("/v1/extension-management", get(list))
         .route(
@@ -254,7 +293,7 @@ impl Manager {
 
     async fn confirm(&self, id: String, outcome: Value) -> Result<()> {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || history::complete(&db, &id, outcome))
+        tasks::blocking(move || history::complete(&db, &id, outcome))
             .await
             .map_err(|_| UNKNOWN)?
     }
@@ -264,7 +303,7 @@ impl Manager {
         machine: &str,
         request: String,
         cmd: Cmd,
-        headers: HeaderMap,
+        approval: Approval,
     ) -> Result<Event> {
         let limit = match &cmd {
             Cmd::InstallPluginStep { step, .. }
@@ -290,9 +329,9 @@ impl Manager {
         };
         let auth = self.auth.clone();
         let db = self.db.clone();
-        let cmd = tokio::task::spawn_blocking(move || {
-            history::claim(&db, &cmd)?;
-            Ok::<_, Code>(cmd)
+        let (cmd, approval) = tasks::blocking(move || {
+            approval.claim(&db, &cmd)?;
+            Ok::<_, Code>((cmd, approval))
         })
         .await
         .map_err(|_| UNKNOWN)??;
@@ -303,7 +342,7 @@ impl Manager {
                 request,
                 cmd,
                 limit,
-                dispatch_guard(auth, headers, db, platform),
+                dispatch_guard(auth, approval, db, platform),
             )
             .await
     }
@@ -313,7 +352,7 @@ impl Manager {
 // enqueueing. Keep the registration lock until the command is handed over.
 fn dispatch_guard(
     auth: SignIn,
-    headers: HeaderMap,
+    approval: Approval,
     db: Journal,
     platform: Option<Value>,
 ) -> impl FnOnce(&Value) -> Result<Option<std::fs::File>> {
@@ -322,7 +361,7 @@ fn dispatch_guard(
             return Err(STALE);
         }
         let guard = auth.browser_registration().map_err(|_| UNKNOWN)?;
-        auth.recent_browser(&headers)?;
+        approval.dispatches(&auth)?;
         if db.needs_review() {
             return Err(UNKNOWN);
         }
@@ -350,9 +389,14 @@ async fn change(
 ) -> Result<Response> {
     person(caller)?;
     // A page that leaves during a long installation must not lose its receipt.
-    tokio::spawn(apply(m, machine, plugin, action, headers, req))
+    let approval = Approval::Browser(headers);
+    let done = tasks::spawn(apply(m, machine, plugin, action, approval, req))
         .await
-        .map_err(|_| UNKNOWN)?
+        .map_err(|_| UNKNOWN)??;
+    Ok(match done {
+        Some(plan) => Json(plan).into_response(),
+        None => Code::NO_CONTENT.into_response(),
+    })
 }
 
 async fn apply(
@@ -360,20 +404,26 @@ async fn apply(
     machine: String,
     plugin: String,
     action: String,
-    headers: HeaderMap,
+    approval: Approval,
     req: ExtensionAction,
-) -> Result<Response> {
+) -> Result<Option<Value>> {
     if m.db.needs_review() {
         return Err(UNKNOWN);
     }
     let auth = m.auth.clone();
-    let check = headers.clone();
-    let deadline = tokio::task::spawn_blocking(move || auth.recent_browser(&check))
-        .await
-        .map_err(|_| UNKNOWN)??;
-    let expires_at_ms = now()
-        .saturating_add(60000)
-        .min(deadline.saturating_mul(1000)) as i64;
+    let (approval, deadline) = tasks::blocking(move || {
+        let deadline = approval.deadline(&auth)?;
+        Ok::<_, Code>((approval, deadline))
+    })
+    .await
+    .map_err(|_| UNKNOWN)??;
+    let expires_at_ms = match &approval {
+        Approval::Browser(_) => now()
+            .saturating_add(60_000)
+            .min(deadline.saturating_mul(1000)),
+        // The plan of an agent outlives the request that made it.
+        Approval::Session(_) => now().saturating_add(agent::PLAN_MS),
+    } as i64;
     let trusted = m
         .releases
         .iter()
@@ -392,7 +442,7 @@ async fn apply(
     }
     let request_id = nonce()?;
     match (action.as_str(), req.install, req.removal) {
-        ("install", Some(ask), None) => {
+        ("install", Some(ask), None) if matches!(approval, Approval::Browser(_)) => {
             if !(16..=128).contains(&ask.operation_id.len())
                 || !ask
                     .operation_id
@@ -446,7 +496,7 @@ async fn apply(
                 plugin: Box::new(desired.clone()),
             };
             let Event::PluginInstallationStep { observation, .. } =
-                m.send(&machine, request_id, cmd, headers).await?
+                m.send(&machine, request_id, cmd, approval).await?
             else {
                 return Err(UNKNOWN);
             };
@@ -470,9 +520,9 @@ async fn apply(
                 .remove(&ask.plan_id)
                 .ok_or(STALE)?;
             let row = current.as_ref().ok_or(STALE)?;
-            if ask.confirm_active_sessions
-                || row.active_session_leases != 0
-                || step.machine_id != machine
+            // As in the old Matrix no session ends with an extension, so there
+            // is nothing to confirm. The Machine ends its own browsers.
+            if step.machine_id != machine
                 || step.plugin_id != plugin
                 || step.expires_at_ms <= now() as i64
                 || step.installation_revision != row.installation_revision
@@ -485,7 +535,7 @@ async fn apply(
                 step: Box::new(step.clone()),
             };
             let Event::PluginUninstallStep { observation, .. } =
-                m.send(&machine, request_id, cmd, headers).await?
+                m.send(&machine, request_id, cmd, approval).await?
             else {
                 return Err(UNKNOWN);
             };
@@ -501,7 +551,7 @@ async fn apply(
         _ => return Err(Code::BAD_REQUEST),
     }
     await_inventory(&m.machines, &machine, &plugin, current.as_ref()).await;
-    Ok(Code::NO_CONTENT.into_response())
+    Ok(None)
 }
 
 fn removal_plan(
@@ -511,11 +561,8 @@ fn removal_plan(
     current: Option<PluginInventory>,
     target: InstallTarget,
     expires_at_ms: i64,
-) -> Result<Response> {
+) -> Result<Option<Value>> {
     let row = current.ok_or(STALE)?;
-    if row.active_session_leases != 0 {
-        return Err(STALE);
-    }
     let plan_id = nonce()?;
     let step = UninstallStep {
         schema: 2,
@@ -536,7 +583,9 @@ fn removal_plan(
         return Err(Code::TOO_MANY_REQUESTS);
     }
     plans.insert(plan_id.clone(), step);
-    Ok(Json(json!({"machine_id":machine,"plugin_id":plugin,"plan_id":plan_id,"affected_sessions":[],"warning":format!("Remove {plugin} from {machine}?")})).into_response())
+    Ok(Some(
+        json!({"machine_id":machine,"plugin_id":plugin,"plan_id":plan_id,"affected_sessions":[],"active_session_ids":[],"warning":format!("Remove {plugin} from {machine}?")}),
+    ))
 }
 
 async fn await_inventory(

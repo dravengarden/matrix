@@ -1,6 +1,7 @@
 use super::storage::{Adapter, Route, login::Shared};
 use super::{Config, now, trust::Keys};
 use anyhow::{Context, Result, ensure};
+use aside::Mutex;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Request, State},
@@ -35,14 +36,11 @@ use machine_wire::{FromPeer, MAX_FRAME_BYTES, MachineEnrollResponse, MachineFram
 use std::{
     collections::BTreeMap,
     io,
-    sync::{Arc, Mutex},
+    sync::Arc,
     task::{Context as Task, Poll},
     time::Duration,
 };
-use tokio::{
-    sync::{oneshot, watch},
-    task::spawn_blocking,
-};
+use tokio::sync::{oneshot, watch};
 
 const PROOF: Duration = Duration::from_secs(10);
 const CLOCK_SKEW: Duration = Duration::from_secs(10);
@@ -164,6 +162,9 @@ pub struct Machines {
     draining: std::sync::atomic::AtomicBool,
     shared: Vec<Arc<Shared>>,
     reclaims: Mutex<reclaim::Reclaims>,
+    /// What the page reads and changes, for the sessions of its owner.
+    pub(super) pages: std::sync::OnceLock<std::sync::Weak<super::pages::Pages>>,
+    pub(super) extensions: std::sync::OnceLock<std::sync::Weak<super::extension::Manager>>,
 }
 impl Machines {
     pub(super) fn new(
@@ -223,6 +224,8 @@ impl Machines {
             draining: false.into(),
             shared,
             reclaims: Default::default(),
+            pages: Default::default(),
+            extensions: Default::default(),
         }))
     }
 
@@ -232,6 +235,10 @@ impl Machines {
     pub(super) fn link(&self, id: &str) -> &Link<Adapter> {
         &self.peers[id].link
     }
+    pub(super) fn all_routes(&self) -> impl Iterator<Item = &Route> {
+        self.peers.values().flat_map(|peer| &peer.routes)
+    }
+
     /// Only the account's own places. Never fall back to another account on that Machine.
     pub(super) fn login_places<'a>(&'a self, scope: &'a str) -> impl Iterator<Item = &'a Route> {
         self.peers
@@ -462,7 +469,7 @@ impl Machines {
         let connecting = clock::Instant::now();
         let random = || -> Result<String> {
             let mut bytes = [0; 32];
-            getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;
+            ids::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;
             Ok(super::trust::digest(&format!("{bytes:?}")))
         };
         // Only the signed wall-clock expiry includes skew. The service
@@ -496,7 +503,7 @@ impl Machines {
             .context("unknown Machine")?
             .clone();
         let name: Arc<str> = hello.machine_id.as_str().into();
-        let (session, access) = spawn_blocking(move || {
+        let (session, access) = tasks::blocking(move || {
             // An unproven challenger must never evict the live connection.
             let (access, key) = keys.check(&challenge, &hello)?;
             ensure!(
@@ -627,7 +634,7 @@ impl Machines {
                             let id=session.id;
                             let host=self.clone();let name=name.clone();
                             let relay=self.memory.clone();let home=self.memory_home.as_ref().and_then(|m|self.peers.get(m).cloned());
-                            spawn_blocking(move||{
+                            tasks::blocking(move||{
                                 let mut state=peer.presence.lock().unwrap();
                                 if state.active!=Some(id){return Err(Error::Stale)}
                                 peer.link.receive(id,&text,now() as i64)?;
@@ -721,7 +728,7 @@ async fn enroll(
     text: String,
 ) -> Result<Json<MachineEnrollResponse>, StatusCode> {
     let req = machine_wire::decode_enroll_request(&text).map_err(|_| StatusCode::BAD_REQUEST)?;
-    spawn_blocking(move || {
+    tasks::blocking(move || {
         if host.db.needs_review() || *host.stop.borrow() {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
@@ -796,7 +803,7 @@ async fn connect(State(host): State<Arc<Machines>>, mut request: Request) -> imp
         return StatusCode::BAD_REQUEST.into_response();
     };
     let upgrade = hyper::upgrade::on(&mut request);
-    tokio::spawn(async move {
+    tasks::spawn(async move {
         let mut stop = host.stop.clone();
         tokio::select! {
             _=stop.wait_for(|v|*v)=>{},

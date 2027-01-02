@@ -191,7 +191,7 @@ pub struct Joined {
     idle_delay: Option<std::time::Duration>,
     everyday: matrix_config::Handle,
     person_window: std::time::Duration,
-    runtime: Arc<std::sync::Mutex<wait::Runtime>>,
+    runtime: Arc<aside::Mutex<wait::Runtime>>,
     /// What the last pass of this account left out.
     faults: apart::Faults,
     idle_plugins: std::collections::BTreeSet<String>,
@@ -210,8 +210,8 @@ pub struct Joined {
     pub(crate) line: Arc<std::sync::OnceLock<machine_link::LineCheck>>,
     /// When this process first looked after the open calls.
     looked: Arc<std::sync::OnceLock<u64>>,
-    paid_ready: Arc<std::sync::Mutex<Option<machine_link::CheckReady>>>,
-    absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
+    paid_ready: Arc<aside::Mutex<Option<machine_link::CheckReady>>>,
+    absence: Arc<aside::Mutex<Option<machine_link::CheckGone>>>,
     pub(crate) notices: order::Notices,
     dispatch: Arc<tokio::sync::Notify>,
     chunks: Arc<tokio::sync::Notify>,
@@ -540,7 +540,11 @@ impl Joined {
                 if head.replace(id.clone()).is_some_and(|last| last != id) {
                     self.wake_dispatch();
                 }
-                next.await;
+                // A pass does not see what came after it began.
+                let pass = std::time::Duration::from_millis(25);
+                if clock::timeout(pass, next).await.is_err() {
+                    self.wake_dispatch();
+                }
             }
         };
         clock::timeout(std::time::Duration::from_secs(1), drain)
@@ -651,12 +655,12 @@ impl Joined {
     }
 
     async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
-        if let Request::Prompt(prompt) = request
-            && caller.signed_in()
+        if caller.signed_in()
             && self.recovered.is_some()
+            && let Some((_, session)) = request.key()
         {
             return self
-                .admit_prompt(&prompt.session, || {
+                .admit(session, || {
                     self.accept_with(caller.clone(), request, None, None, None)
                 })
                 .await;
@@ -880,7 +884,7 @@ impl Joined {
                     body["front"] = json!(true);
                 }
                 if c.draft.is_some() {
-                    ensure!(by == "person", "person required");
+                    ensure!(by == "person" || control.is_some(), "person required");
                     ensure!(self.offers.drafts || repeated, drafts::OFF);
                 }
                 if let Some(choice) = &c.after_stop {
@@ -1231,7 +1235,7 @@ impl Joined {
 
 // Cover preparation as well as the actor lane. Only the ledger answers
 // completed operations, including after restart.
-type Active = std::sync::Mutex<BTreeMap<(String, String), Principal>>;
+type Active = aside::Mutex<BTreeMap<(String, String), Principal>>;
 
 struct Submission<'a> {
     active: &'a Active,
@@ -1417,11 +1421,11 @@ impl Joined {
                 Err(e) => Err(e),
             }
         } else if let Request::ClearConversation(q) = request {
-            self.clear_conversation(&owner, q)
+            self.clear_conversation(&owner, q, None)
         } else if let Request::SaveDraft(q) = request {
-            self.save_draft(&owner, q, request)
+            self.save_draft(&owner, q, request, None)
         } else if let Request::DropDraft(q) = request {
-            self.drop_draft(&owner, q)
+            self.drop_draft(&owner, q, None)
         } else if let Request::Pause(q) = request {
             self.pause(&owner, q).await
         } else if let Request::Trash(q) = request {
@@ -1467,7 +1471,7 @@ impl Joined {
                 Some(_) => Some(LISTS.acquire().await?),
                 None => None,
             };
-            tokio::task::spawn_blocking(timings::carry_call(move || {
+            tasks::blocking(timings::carry_call(move || {
                 let _place = place;
                 crate::http::RECENT.sync_scope(recent, || service.read(&owner, &request))
             }))
@@ -1531,7 +1535,7 @@ async fn a_command_waits_for_every_due_input() -> Result<()> {
     }
     let service = Arc::new(Joined::new(db, Arc::default(), "one".into()).hosted("one"));
     // Like the dispatcher: a pass takes one input, then only a wake starts the next.
-    let dispatcher = tokio::spawn({
+    let dispatcher = tasks::spawn({
         let service = service.clone();
         async move {
             loop {
@@ -1612,7 +1616,7 @@ async fn relay_response_wakes_the_registered_account() -> Result<()> {
         machine: m.into(),
         generation: 1,
     };
-    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, _rx) = tasks::Signal::pair();
     router.online(line("node"), tx.clone()).unwrap();
     router.online(line("code"), tx).unwrap();
     let mut launch = machine_wire::StartSession {

@@ -116,7 +116,7 @@ impl Joined {
             "/v1/queue/lease",
             post(
                 move |Extension(who): Extension<Caller>, Json(q): Json<QueueLease>| async move {
-                    tokio::task::spawn_blocking(move || service.lease(who, q))
+                    tasks::blocking(move || service.lease(who, q))
                         .await
                         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
                         .map(|()| StatusCode::NO_CONTENT)

@@ -73,7 +73,7 @@ pub(super) async fn pack(response: Response) -> Response {
     let version = parts.headers.get("matrix-version").cloned();
     #[cfg(test)]
     let probe = parts.extensions.remove::<Probe>();
-    let Ok(Some((packed, cost))) = tokio::task::spawn_blocking(move || {
+    let Ok(Some((packed, cost))) = tasks::blocking(move || {
         // Cancelling the HTTP future does not cancel blocking work.
         let _slot = slot;
         #[cfg(test)]
@@ -121,7 +121,7 @@ fn squeeze(plain: &[u8], version: Option<&HeaderValue>) -> Option<Vec<u8>> {
     static KEY: OnceLock<[u8; 32]> = OnceLock::new();
     if KEY.get().is_none() {
         let mut key = [0; 32];
-        getrandom::fill(&mut key).ok()?;
+        ids::fill(&mut key).ok()?;
         let _ = KEY.set(key);
     }
     let digest = Sha256::new()
@@ -311,7 +311,7 @@ mod tests {
         for _ in 0..10 {
             let mut held = Vec::new();
             for _ in 0..4 {
-                let request = tokio::spawn(read());
+                let request = tasks::spawn(read());
                 held.push(
                     clock::timeout(Duration::from_secs(5), jobs.recv())
                         .await

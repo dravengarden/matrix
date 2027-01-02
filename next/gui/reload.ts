@@ -76,7 +76,12 @@ export async function endDelivery(
 }
 
 declare global {
-  var matrixLaunchAsk: ((question: Parameters<NonNullable<typeof globalThis.matrixAsk>>[0] & {
+  var matrixLaunchAsk: ((question: {
+    readonly title: string;
+    readonly text: string;
+    readonly confirm: string;
+    readonly cancel: string;
+    readonly signal: AbortSignal;
     readonly session: string;
   }) => Promise<boolean>) | undefined;
 }
