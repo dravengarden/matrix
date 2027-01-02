@@ -27,12 +27,13 @@ fn look(db: &Journal) -> Seen {
 }
 
 #[derive(Clone)]
-pub(super) struct Vital(watch::Receiver<Seen>);
+pub(super) struct Vital(watch::Receiver<Seen>, Journal);
 
 impl Vital {
     /// The first look is before anybody can ask.
     pub(super) fn watch(db: Journal, mut stop: watch::Receiver<bool>) -> Self {
         let (tell, seen) = watch::channel(look(&db));
+        let own = db.clone();
         tasks::spawn(async move {
             loop {
                 tokio::select! {
@@ -48,7 +49,7 @@ impl Vital {
                 }
             }
         });
-        Self(seen)
+        Self(seen, own)
     }
 
     /// Whether it is blocked, and the last copy.
@@ -75,7 +76,9 @@ pub(super) fn route(
         let mut body = serde_json::json!({
             "blocked": blocked,
             "machine_away_since_ms": away(),
-            "last_backup_ms": backup.ok().flatten()
+            "last_backup_ms": backup.ok().flatten(),
+            // From memory and the length of a file.
+            "ledger": super::strain::report(&vital.1)
         });
         if low() {
             body["storage_low"] = true.into();
@@ -109,7 +112,7 @@ mod tests {
         let (holds, sure) = mpsc::channel();
         let db = db.clone();
         tasks::thread(move || {
-            db.read_with(|_| {
+            db.write_with(|_| {
                 holds.send(())?;
                 let _ = clock::recv_timeout(&held, Duration::from_secs(3));
                 Ok(())
@@ -148,6 +151,7 @@ mod tests {
         let health: serde_json::Value = serde_json::from_slice(&body)?;
         assert_eq!(health["dispatch_faults"]["sessions"], 1, "{health}");
         assert_eq!(health["blocked"], false);
+        assert!(health["ledger"]["over_limit"].is_u64(), "{health}");
         assert_eq!(health["records_checked"], false);
         Ok(())
     }

@@ -2,6 +2,7 @@ mod backup;
 mod callbacks;
 mod erase;
 mod hold;
+mod log_file;
 mod recovery;
 use crate::{Item, Journal, Status};
 use account_authority::{State, Store};
@@ -284,10 +285,13 @@ fn old_copy_stays_closed_and_keeps_text() {
     let a = claim(&db);
     let file = path.join("ledger.sqlite");
     let saved = dir.path().join("saved");
+    // As a cold copy after a kill takes it: the log belongs to the file.
     fs::copy(&file, &saved).unwrap();
+    fs::copy(crate::upkeep::log_file(&file), dir.path().join("log")).unwrap();
     db.settle("s", &a, &written()).unwrap();
     drop(db);
-    fs::copy(saved, file).unwrap();
+    fs::copy(saved, &file).unwrap();
+    fs::copy(dir.path().join("log"), crate::upkeep::log_file(&file)).unwrap();
     for _ in 0..2 {
         let db = Journal::open(&path, &witness(&path)).unwrap();
         assert!(db.needs_review());
@@ -349,14 +353,20 @@ fn a_witness_that_cannot_be_written_blocks_nothing() {
         fs::rename(dir.path().join(name), aside.join(name)).unwrap();
     }
     let db = Journal::open(&path, &stamp).unwrap();
+    while !prepared_ahead(&db) {
+        std::thread::yield_now();
+    }
     let mode = |bits| fs::set_permissions(&aside, fs::Permissions::from_mode(bits)).unwrap();
     // Nobody but root can make the new file now. No descriptor left looks the same.
     mode(0o500);
     if fs::write(aside.join("probe"), "").is_ok() {
         return;
     }
-    assert!(db.accept("a", "i", &input()).is_err());
-    assert!(!db.needs_review());
+    // Once with the files made ahead, once without.
+    for _ in 0..2 {
+        assert!(db.accept("a", "i", &input()).is_err());
+        assert!(!db.needs_review());
+    }
     mode(0o700);
     db.accept("a", "i", &input()).unwrap();
 }
@@ -365,6 +375,10 @@ pub fn cut(point: &str) {
     if std::env::var("TEST_CUT").as_deref() == Ok(point) {
         std::process::exit(91);
     }
+}
+
+fn prepared_ahead(db: &Journal) -> bool {
+    db.lock().unwrap().ahead.settled()
 }
 
 #[test]
@@ -379,6 +393,9 @@ fn child() {
         return;
     }
     let mut db = Journal::open(Path::new(&dir), &witness(Path::new(&dir))).unwrap();
+    while std::env::var("TEST_AHEAD").is_ok() && !prepared_ahead(&db) {
+        std::thread::yield_now();
+    }
     match std::env::var("TEST_OP").unwrap().as_str() {
         "accept" => {
             db.accept("a", "i", &input()).unwrap();
@@ -407,6 +424,15 @@ fn child() {
 
 #[test]
 fn stop_at_each_boundary() {
+    stop_each(false);
+}
+
+#[test]
+fn stop_at_each_boundary_with_the_witness_prepared() {
+    stop_each(true);
+}
+
+fn stop_each(ahead: bool) {
     for op in [
         "accept", "commit", "claim", "recover", "settle", "save", "erase",
     ] {
@@ -429,7 +455,12 @@ fn stop_at_each_boundary() {
                 db.settle("s", &claim(&db), &unknown()).unwrap();
             }
             drop(db);
-            let status = Command::new(std::env::current_exe().unwrap())
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            // The writer finds its files for the witness ready, or it does not.
+            if ahead {
+                child.env("TEST_AHEAD", "1");
+            }
+            let status = child
                 .args(["--exact", "tests::child"])
                 .env("TEST_JOURNAL", &path)
                 .env("TEST_OP", op)
@@ -775,4 +806,30 @@ fn paired_command_does_not_publish_an_effect_without_the_other_actor() {
     for actor in ["a", "b"] {
         assert_eq!(db.item(actor, "i").unwrap().unwrap().input, body);
     }
+}
+
+/// An End between the last look and the first byte would be accepted and not
+/// seen. It waits for the hold that came with the look.
+#[test]
+fn nothing_is_committed_between_a_last_look_and_what_follows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness")).unwrap();
+    db.write_with(|tx| Ok(tx.execute_batch("CREATE TABLE ends(id)")?))
+        .unwrap();
+    let count = |tx: &rusqlite::Transaction<'_>| {
+        Ok(tx.query_row("SELECT count(*) FROM ends", [], |r| r.get::<_, u64>(0))?)
+    };
+    let (seen, still) = db.still_with(count).unwrap();
+    assert_eq!(seen, 0);
+    let other = db.clone();
+    let end = tasks::thread(move || {
+        other.write_with(|tx| Ok(tx.execute("INSERT INTO ends VALUES(1)", [])?))
+    });
+    while db.0.line.waiting() == 0 {
+        std::thread::yield_now();
+    }
+    assert_eq!(db.read_with(count).unwrap(), 0);
+    drop(still);
+    end.join().unwrap().unwrap();
+    assert_eq!(db.still_with(count).unwrap().0, 1);
 }

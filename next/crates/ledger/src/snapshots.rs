@@ -5,6 +5,7 @@ use account_authority::{Lift, Owner, State, Store, Taken};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeMap;
+use std::panic::Location;
 use std::sync::{Arc, Mutex};
 
 type Hook = dyn Fn(&rusqlite::Transaction, &str, &State) -> Result<()> + Send + Sync;
@@ -114,93 +115,94 @@ impl Journal {
     /// leaves the review pending, even across another process restart.
     pub fn older(&self, account: &str) -> Result<Option<u64>> {
         id(account)?;
-        let db = self.lock()?;
-        ensure!(!db.blocked, "review required");
-        pending(&db.db, account)
+        ensure!(!self.needs_review(), "review required");
+        self.look(Location::caller(), |db, _| pending(db, account))
     }
 
     fn acquire(&self, account: &str) -> Result<Taken> {
         id(account)?;
-        let mut db = self.lock()?;
-        ensure!(!db.blocked, "review required");
-        // Wait out any poll before reading. An unreadable snapshot must
-        // never leave the previous owner entitled to write.
-        self.1.set(account, None)?;
-        let owner = db.next_owner()?;
-        let (state, ready) = db.write(|tx| {
-            let state: Option<Vec<u8>> = tx
-                .query_row(
-                    "SELECT state FROM snapshots WHERE scope=?",
-                    [account],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(bytes) = &state {
-                State::read(bytes).map_err(anyhow::Error::msg)?;
-            }
-            Ok((state, pending(tx, account)?.is_none()))
-        })?;
-        self.1.set(account, Some((owner, ready)))?;
-        Ok(Taken { owner, state })
-    }
-
-    fn replace(&self, account: &str, owner: u64, bytes: &[u8]) -> Result<()> {
-        id(account)?;
-        let state = State::read(bytes).map_err(anyhow::Error::msg)?;
-        let mut db = self.lock()?;
-        let current = self
-            .1
-            .active
-            .lock()
-            .map_err(|_| anyhow::anyhow!("owner unavailable"))?
-            .get(account)
-            .copied();
-        ensure!(current.is_some_and(|(n, _)| n == owner), "owner changed");
-        let access = db.access.clone();
-        db.write(|tx| {
-            if let Some(floor) = pending(tx, account)? {
-                // A hold from a previous restore may have the very same
-                // floor. Only a new opening can settle this review.
-                let prior: Option<Vec<u8>> = tx
+        self.turn(Location::caller(), |db| {
+            ensure!(!db.blocked, "review required");
+            // Wait out any poll before reading. An unreadable snapshot must
+            // never leave the previous owner entitled to write.
+            self.1.set(account, None)?;
+            let owner = db.next_owner()?;
+            let (state, ready) = db.write(|tx| {
+                let state: Option<Vec<u8>> = tx
                     .query_row(
                         "SELECT state FROM snapshots WHERE scope=?",
                         [account],
                         |r| r.get(0),
                     )
                     .optional()?;
-                let run = prior
-                    .as_deref()
-                    .map(State::read)
-                    .transpose()
-                    .map_err(anyhow::Error::msg)?
-                    .map_or(0, |s| s.run);
-                ensure!(
-                    run.checked_add(1) == Some(state.run)
-                        && state.floor >= floor
-                        && state.lost >= floor
-                        && state.all_anew
-                        && state.leaving.is_none()
-                        && state.owner == Owner::Unknown
-                        && state.strangers
-                        && state.used.spent
-                        && state.holds.iter().any(|h| h.lift == Lift::Person
-                            && h.since.run == state.run
-                            && matches!(h.reason.as_str(), "older_copy" | "too_many_holds")),
-                    "older copy must be opened with its reviewed floor"
-                );
-            }
-            tx.execute(
-                "INSERT INTO snapshots(scope,reviewed,state)
+                if let Some(bytes) = &state {
+                    State::read(bytes).map_err(anyhow::Error::msg)?;
+                }
+                Ok((state, pending(tx, account)?.is_none()))
+            })?;
+            self.1.set(account, Some((owner, ready)))?;
+            Ok(Taken { owner, state })
+        })
+    }
+
+    fn replace(&self, account: &str, owner: u64, bytes: &[u8]) -> Result<()> {
+        id(account)?;
+        let state = State::read(bytes).map_err(anyhow::Error::msg)?;
+        self.turn(Location::caller(), |db| {
+            let current = self
+                .1
+                .active
+                .lock()
+                .map_err(|_| anyhow::anyhow!("owner unavailable"))?
+                .get(account)
+                .copied();
+            ensure!(current.is_some_and(|(n, _)| n == owner), "owner changed");
+            let access = db.access.clone();
+            db.write(|tx| {
+                if let Some(floor) = pending(tx, account)? {
+                    // A hold from a previous restore may have the very same
+                    // floor. Only a new opening can settle this review.
+                    let prior: Option<Vec<u8>> = tx
+                        .query_row(
+                            "SELECT state FROM snapshots WHERE scope=?",
+                            [account],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    let run = prior
+                        .as_deref()
+                        .map(State::read)
+                        .transpose()
+                        .map_err(anyhow::Error::msg)?
+                        .map_or(0, |s| s.run);
+                    ensure!(
+                        run.checked_add(1) == Some(state.run)
+                            && state.floor >= floor
+                            && state.lost >= floor
+                            && state.all_anew
+                            && state.leaving.is_none()
+                            && state.owner == Owner::Unknown
+                            && state.strangers
+                            && state.used.spent
+                            && state.holds.iter().any(|h| h.lift == Lift::Person
+                                && h.since.run == state.run
+                                && matches!(h.reason.as_str(), "older_copy" | "too_many_holds")),
+                        "older copy must be opened with its reviewed floor"
+                    );
+                }
+                tx.execute(
+                    "INSERT INTO snapshots(scope,reviewed,state)
                  VALUES(?,(SELECT coalesce(max(rowid),0) FROM reviews),?)
                  ON CONFLICT(scope) DO UPDATE SET reviewed=excluded.reviewed,state=excluded.state",
-                params![account, bytes],
-            )?;
-            if let Some(hook) = &self.1.hook {
-                access.extension(|| hook(tx, account, &state))?;
-            }
-            Ok(())
-        })?;
-        self.1.set(account, Some((owner, true)))
+                    params![account, bytes],
+                )?;
+                if let Some(hook) = &self.1.hook {
+                    access.extension(|| hook(tx, account, &state))?;
+                }
+                Ok(())
+            })?;
+            self.1.set(account, Some((owner, true)))
+        })
     }
 }
 
@@ -215,7 +217,7 @@ impl Store for Journal {
     }
 
     fn while_owned(&self, account: &str, owner: u64, write: &mut dyn FnMut()) -> bool {
-        if crate::attached::reentered() || self.2 != std::process::id() || self.0.is_poisoned() {
+        if crate::attached::reentered() || self.2 != std::process::id() || self.0.db.is_poisoned() {
             return false;
         }
         let Ok(owners) = self.1.active.lock() else {

@@ -18,7 +18,7 @@ pub mod host {
     pub use service_core::host::protect;
     pub use service_core::host::{
         Config, carry, check_backup, check_signed_out, credential, initialize, release_restored,
-        restore,
+        restore, runtime,
     };
 
     pub async fn serve(cfg: Config) -> anyhow::Result<()> {

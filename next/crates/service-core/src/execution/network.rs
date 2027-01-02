@@ -5,14 +5,12 @@ mod reconnect;
 mod recover;
 mod stop;
 use super::*;
+use aside::Mutex;
 use machine_link::{Error, Execution, View};
 use machine_wire::StartSession;
 use std::{
     collections::VecDeque,
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
 };
 pub(crate) use stop::Closing;
 

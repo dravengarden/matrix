@@ -7,11 +7,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# For tests only: something else happens before each call to the ledger.
+steps = []
+
 [dependencies]
 tasks = { path = "../tasks" }
 clock = { path = "../clock" }
 actor-contract.workspace = true
 account-authority = { path = "../account-authority" }
+aside = { path = "../aside" }
 anyhow = "1"
 rusqlite = { version = "0.42", features = ["bundled", "fallible_uint", "hooks", "backup"] }
 rustix = { version = "1", features = ["fs"] }

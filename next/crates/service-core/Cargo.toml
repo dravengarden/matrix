@@ -8,6 +8,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+aside = { path = "../aside" }
 tasks = { path = "../tasks", optional = true }
 clock = { path = "../clock", optional = true }
 service-wire = { path = "../service-wire" }
@@ -44,7 +45,7 @@ serde.workspace = true
 serde_json.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "ws"], optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
-tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "signal", "time", "sync"], optional = true }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "signal", "time", "sync"], optional = true }
 
 matrix-config = { path = "../../../components/config", default-features = false, optional = true }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"], optional = true }

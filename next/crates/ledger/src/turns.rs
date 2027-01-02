@@ -4,60 +4,68 @@ use crate::{Journal, MAX, decode, encode, id};
 use actor_contract::{Commit, Input, Ledger, Turn};
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, params};
+use std::panic::Location;
 
 const PENDING: i64 = 1024;
 
 impl Journal {
     /// Retain the input before evaluating it. An exact duplicate returns false.
+    #[track_caller]
     pub fn accept(&self, actor: &str, input_id: &str, input: &Input) -> Result<bool> {
         id(actor)?;
         id(input_id)?;
         let bytes = encode(input)?;
-        self.lock()?.write(|tx| {
-            let prior = tx
-                .query_row(
-                    "SELECT payload FROM deliveries WHERE recipient=? AND input_id=?",
-                    [actor, input_id],
-                    |r| r.get::<_, Vec<u8>>(0),
-                )
-                .optional()?;
-            if let Some(prior) = prior {
-                ensure!(prior == bytes, "input conflict");
-                return Ok(false);
-            }
-            ensure!(
-                !matches!(input, Input::EffectResult(_)),
-                "outcomes require settlement"
-            );
-            enqueue(tx, actor, input_id, &bytes, 0, None, false)?;
-            Ok(true)
+        self.turn(Location::caller(), |db| {
+            db.write(|tx| {
+                let prior = tx
+                    .query_row(
+                        "SELECT payload FROM deliveries WHERE recipient=? AND input_id=?",
+                        [actor, input_id],
+                        |r| r.get::<_, Vec<u8>>(0),
+                    )
+                    .optional()?;
+                if let Some(prior) = prior {
+                    ensure!(prior == bytes, "input conflict");
+                    return Ok(false);
+                }
+                ensure!(
+                    !matches!(input, Input::EffectResult(_)),
+                    "outcomes require settlement"
+                );
+                enqueue(tx, actor, input_id, &bytes, 0, None, false)?;
+                Ok(true)
+            })
         })
     }
 
     /// Next due input for this recipient. Only commit consumes it.
+    #[track_caller]
     pub fn next(&self, actor: &str, now_ms: u64) -> Result<Option<(String, Input)>> {
-        let db = self.lock()?;
-        let row = db
-            .db
-            .kept_row(
-                "SELECT input_id,payload FROM deliveries
+        self.look(Location::caller(), |db, _| {
+            let row = db
+                .kept_row(
+                    "SELECT input_id,payload FROM deliveries
              WHERE recipient=?1 AND consumed IS NULL AND parked=0 AND due_at_ms<=?2
              AND NOT EXISTS(SELECT 1 FROM deliveries WHERE recipient=?1 AND parked=1 AND critical=1)
              ORDER BY due_at_ms,id LIMIT 1",
-                params![actor, now_ms],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
-            )
-            .optional()?;
-        row.map(|(key, bytes)| {
-            id(&key)?;
-            Ok((key, decode(&bytes)?))
+                    params![actor, now_ms],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
+                )
+                .optional()?;
+            row.map(|(key, bytes)| {
+                id(&key)?;
+                Ok((key, decode(&bytes)?))
+            })
+            .transpose()
         })
-        .transpose()
     }
 
     /// The latest revision and turn, or a particular revision for replay.
+    #[track_caller]
     pub fn read(&self, actor: &str, revision: Option<u64>) -> Result<Option<Turn>> {
-        Self::read_in(&self.lock()?.db, actor, revision)
+        self.look(Location::caller(), |db, _| {
+            Self::read_in(db, actor, revision)
+        })
     }
 
     /// Read the same validated receipt inside a larger atomic change.

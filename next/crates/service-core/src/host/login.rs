@@ -13,6 +13,7 @@ mod shared;
 use super::{Account, Authority, Route, ac, now, protected};
 use crate::account_client::generated::{AccountCommand as Command, LoginView};
 use anyhow::{Context, Result, ensure};
+use aside::Mutex;
 use ledger::Journal;
 pub(in crate::host) use limits::Answer;
 use machine_wire::{
@@ -25,8 +26,8 @@ pub(in crate::host) use resets::{Order as ResetOrder, Spent, credit as reset_cre
 use sha2::{Digest, Sha256};
 pub(in crate::host) use shared::{Shared, google_ready, usage_ready};
 use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 #[derive(Default)]
@@ -57,6 +58,8 @@ pub(in crate::host) struct Login {
     signer: Option<portable::SigningKey>,
     generation: AtomicU64,
     live: Mutex<Live>,
+    /// As in `live`, which stays locked while a row is written.
+    installed: AtomicBool,
     limits: Mutex<Option<limits::Reading>>,
     resets: Mutex<resets::Resets>,
     /// One sign-in serves this and other Machines.
@@ -144,6 +147,7 @@ impl Login {
             binding: b,
             generation,
             live: Mutex::default(),
+            installed: AtomicBool::default(),
             limits: Mutex::default(),
             resets: Mutex::default(),
             place: None,
@@ -156,7 +160,7 @@ impl Login {
         self.binding.automation_subscription()
     }
     pub fn installed(&self) -> bool {
-        self.live.try_lock().is_ok_and(|live| live.installed)
+        self.installed.load(Ordering::Acquire)
     }
     pub fn current(&self) -> Option<u64> {
         let n = self.generation.load(Ordering::Acquire);
@@ -242,13 +246,17 @@ impl Login {
         let mut live = self.live.lock().unwrap();
         let before = live.installed;
         live.installed = plugins.iter().any(|p| self.active_package(p));
+        self.installed.store(live.installed, Ordering::Release);
         if let Some(place) = self.place.as_ref().filter(|_| live.installed && !before) {
             self.one_reconnected(place);
         }
     }
     pub fn disconnected(&self) {
         self.taken();
-        *self.live.lock().unwrap() = Live::default();
+        let mut live = self.live.lock().unwrap();
+        *live = Live::default();
+        self.installed.store(false, Ordering::Release);
+        drop(live);
         // A lost line ends the reading. It is never repeated on the next one.
         *self.limits.lock().unwrap() = None;
     }

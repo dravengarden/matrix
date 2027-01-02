@@ -98,7 +98,12 @@ async fn docs_present_removed_pin_is_gone_from_pages_and_unpacked_backup() -> Re
     let db = shelf.path.join("ledger.sqlite");
     let contains =
         |bytes: &[u8], text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
-    assert!(contains(&std::fs::read(&db)?, marker));
+    // Both files of the open ledger. The log goes right after the answer.
+    let log = shelf.path.join("ledger.sqlite-wal");
+    let kept = || -> Result<bool> {
+        Ok(contains(&std::fs::read(&db)?, marker) || contains(&std::fs::read(&log)?, marker))
+    };
+    assert!(kept()?);
     let request = axum::http::Request::post("/v1/pins/remove")
         .header("content-type", "application/json")
         .extension(Caller::Person {
@@ -111,7 +116,9 @@ async fn docs_present_removed_pin_is_gone_from_pages_and_unpacked_backup() -> Re
         service.pin_routes(true).oneshot(request).await?.status(),
         200
     );
-    let clean_after_remove = !contains(&std::fs::read(&db)?, marker);
+    while kept()? {
+        tokio::task::yield_now().await;
+    }
     assert_eq!(
         shelf.texts("SELECT operation FROM presented_files WHERE content IS NULL")?,
         ["one"]
@@ -141,7 +148,6 @@ async fn docs_present_removed_pin_is_gone_from_pages_and_unpacked_backup() -> Re
         }
     }
     assert!(leaked.is_empty(), "removed text survived in {leaked:?}");
-    assert!(clean_after_remove);
     Ok(())
 }
 

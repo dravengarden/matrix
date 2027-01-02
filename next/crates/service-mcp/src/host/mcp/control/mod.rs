@@ -30,16 +30,13 @@ use super::{
     help::{Topic, declared, missing},
 };
 use crate::join::control::{Order, busy, domain_operation, past::ON_ITS_WAY};
+use aside::Mutex;
 use errors::Error;
 pub(super) use inline::{LIMIT_MS as WAIT_LIMIT_MS, handed_over};
 pub(super) use logins::{ACCOUNTS, LOGINS, PROMOTIONS, TOPIC as ACCOUNT_TOPIC};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeSet,
-    sync::{Mutex, PoisonError},
-    time::Duration,
-};
+use std::{collections::BTreeSet, sync::PoisonError, time::Duration};
 
 /// One name of the old catalogue, with its old input text.
 struct Operation {

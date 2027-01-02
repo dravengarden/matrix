@@ -1036,7 +1036,10 @@ async fn an_erase_ends_the_open_reader_and_nothing_comes_back() -> Result<()> {
     // What the page does next: it asks for the stream, then sends the text again.
     assert_eq!(lab.listen("a").await.status(), 404);
     assert_eq!(lab.open("a").await.status(), 422);
-    assert_eq!(open_erases(&lab.reading)?, 0);
+    // The note of it goes after the answer from there.
+    while open_erases(&lab.reading)? > 0 {
+        tokio::task::yield_now().await;
+    }
     let sent = lab.lines().iter().filter(|l| l.starts_with("POST")).count();
     assert_eq!(sent, 1);
     Ok(())
@@ -1130,7 +1133,8 @@ async fn a_change_that_waits_for_the_ledger_holds_nobody_else_up() -> Result<()>
     }
     let took = begun.elapsed();
     assert!(took < Duration::from_secs(1), "{took:?}");
-    assert!(!change.is_finished() && !first.is_finished());
+    // A read does not even wait for the writer.
+    assert!(!change.is_finished() && first.is_finished());
     assert_eq!(lab.reading.known("a"), None);
     drop(free);
     change.await??;

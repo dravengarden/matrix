@@ -11,11 +11,13 @@ pub(super) struct Apart {
     sessions: BTreeMap<String, BTreeMap<&'static str, u64>>,
     steps: BTreeMap<&'static str, u64>,
     pass: u64,
+    /// Could not be sent in this pass. The mark itself is in the ledger.
+    unsent: BTreeSet<String>,
     /// Every record was read once.
     checked: bool,
 }
 
-pub(super) type Faults = Arc<std::sync::Mutex<Apart>>;
+pub(super) type Faults = Arc<aside::Mutex<Apart>>;
 
 /// The record of a session cannot be read while the Machine reports about it.
 const LINE: &str = "line";
@@ -138,7 +140,17 @@ impl Joined {
     }
 
     pub(super) fn begin_pass(&self) {
-        self.faults.lock().unwrap().pass += 1;
+        let mut faults = self.faults.lock().unwrap();
+        faults.pass += 1;
+        faults.unsent.clear();
+    }
+
+    pub(super) fn fails_now(&self, session: &str) {
+        self.faults.lock().unwrap().unsent.insert(session.into());
+    }
+
+    pub(super) fn failed_now(&self, session: &str) -> bool {
+        self.faults.lock().unwrap().unsent.contains(session)
     }
 
     /// What this pass did not meet again is over.

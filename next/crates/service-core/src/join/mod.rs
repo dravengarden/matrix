@@ -190,7 +190,7 @@ pub struct Joined {
     idle_delay: Option<std::time::Duration>,
     everyday: matrix_config::Handle,
     person_window: std::time::Duration,
-    runtime: Arc<std::sync::Mutex<wait::Runtime>>,
+    runtime: Arc<aside::Mutex<wait::Runtime>>,
     /// What the last pass of this account left out.
     faults: apart::Faults,
     idle_plugins: std::collections::BTreeSet<String>,
@@ -209,8 +209,8 @@ pub struct Joined {
     pub(crate) line: Arc<std::sync::OnceLock<machine_link::LineCheck>>,
     /// When this process first looked after the open calls.
     looked: Arc<std::sync::OnceLock<u64>>,
-    paid_ready: Arc<std::sync::Mutex<Option<machine_link::CheckReady>>>,
-    absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
+    paid_ready: Arc<aside::Mutex<Option<machine_link::CheckReady>>>,
+    absence: Arc<aside::Mutex<Option<machine_link::CheckGone>>>,
     pub(crate) notices: order::Notices,
     dispatch: Arc<tokio::sync::Notify>,
     chunks: Arc<tokio::sync::Notify>,
@@ -538,7 +538,11 @@ impl Joined {
                 if head.replace(id.clone()).is_some_and(|last| last != id) {
                     self.wake_dispatch();
                 }
-                next.await;
+                // A pass does not see what came after it began.
+                let pass = std::time::Duration::from_millis(25);
+                if clock::timeout(pass, next).await.is_err() {
+                    self.wake_dispatch();
+                }
             }
         };
         clock::timeout(std::time::Duration::from_secs(1), drain)
@@ -649,12 +653,12 @@ impl Joined {
     }
 
     async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
-        if let Request::Prompt(prompt) = request
-            && caller.signed_in()
+        if caller.signed_in()
             && self.recovered.is_some()
+            && let Some((_, session)) = request.key()
         {
             return self
-                .admit_prompt(&prompt.session, || {
+                .admit(session, || {
                     self.accept_with(caller.clone(), request, None, None, None)
                 })
                 .await;
@@ -1228,7 +1232,7 @@ impl Joined {
 
 // Cover preparation as well as the actor lane. Only the ledger answers
 // completed operations, including after restart.
-type Active = std::sync::Mutex<BTreeMap<(String, String), Principal>>;
+type Active = aside::Mutex<BTreeMap<(String, String), Principal>>;
 
 struct Submission<'a> {
     active: &'a Active,
