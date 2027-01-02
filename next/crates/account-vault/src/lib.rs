@@ -18,7 +18,7 @@ mod tests;
 pub use bundle::{Bundle, Contract};
 pub use deliveries::{Delivery, Distribution, Observed, Recipient};
 pub use refusals::Refused;
-pub use remains::{Remains, remains};
+pub use remains::{Remains, held_by, remains};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};

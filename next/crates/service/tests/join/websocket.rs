@@ -172,7 +172,25 @@ fn initialize_account(
     )?;
     Ok(path)
 }
+/// Like the page: a busy session is asked again with the same operation.
+/// Nothing was stored yet: the same operation may come again.
+fn later(error: &anyhow::Error) -> bool {
+    let error = error.to_string();
+    error.contains("not accepted: session busy")
+        || error.contains("previous input still pending, command not sent")
+}
 async fn api(host: &Process, command: &Value) -> Result<Value> {
+    let mut last = api_once(host, command).await;
+    for () in asking() {
+        if !last.as_ref().is_err_and(later) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        last = api_once(host, command).await;
+    }
+    last
+}
+async fn api_once(host: &Process, command: &Value) -> Result<Value> {
     api_reading(
         host,
         command,
@@ -264,23 +282,23 @@ async fn dispatch_across_kill() -> Result<()> {
     .await?;
     let second = json!({"tag":"prompt","session":"n-a","operation":"two","text":"queued"});
     let history = json!({"tag":"history","session":"n-a"});
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         while api(&host, &history).await?["items"][0]["state"]["tag"] != "running" {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     api(&host, &second).await?;
     event(&mut ws,3,json!({"event":"permission_request","request_id":"request","tool_call":{"title":"Continue?"},"options":[{"optionId":"yes"},{"optionId":"no"}]})).await?;
     let approve = json!({"tag":"approve","session":"n-a","operation":"approval","request":"request","epoch":1,"sequence":1,"option":"yes"});
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         while api(&host, &history).await?["items"][0]["state"]["approval"]["request"] != "request" {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     api(&host, &approve).await?;
     command(&mut ws, &store, &mut fake, "permission").await?;
     event(
@@ -504,13 +522,13 @@ async fn history_targets_the_exact_worker_for_hibernation() -> Result<()> {
     ended["state"] = json!("exited");
     ended["exit_detail"] = json!("hibernated");
     send(&mut ws, json!({"type":"snapshot","worker":ended})).await?;
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         while api(&host, &history).await?["summary"]["worker"]["state"] != "ended" {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     host.stop().await?;
     Ok(())
 }
@@ -543,14 +561,14 @@ async fn h1_controls_during_suspension() -> Result<()> {
             turns.push(id.clone());
         }
         let history = json!({"tag":"history","session":"n-b"});
-        timeout(Duration::from_secs(4), async {
+        awaited(async {
             while api(&host, &history).await?["items"][0]["state"]["tag"] != "running" {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
             Ok::<_, anyhow::Error>(())
         })
         .await
-        .with_context(|| format!("running before {control}"))??;
+        .with_context(|| format!("running before {control}"))?;
         event(&mut ws,3,json!({"event":"turn_ended","turn_id":turns[0],"stop_reason":r#"error: Internal error: {"codexErrorInfo":"misalignmentPolicyViolation"}"#})).await?;
         wait_holds(&host).await?;
         // Suspension now requests both controls before any manual action.
@@ -588,7 +606,7 @@ async fn h1_controls_during_suspension() -> Result<()> {
             send(&mut ws,json!({"type":"worker_event","session_id":"n-b","worker_epoch":"w","runtime_seq":3,
                 "event":{"event":"permission_request","request_id":"ask","tool_call":{"title":"Continue?"},
                 "options":[{"optionId":"deny","kind":"allow_once"},{"optionId":"other","kind":"reject_once"}]}})).await?;
-            timeout(Duration::from_secs(4), async {
+            awaited(async {
                 while api(&host, &history).await?["items"][0]["state"]["approval"]["request"]
                     != "ask"
                 {
@@ -597,7 +615,7 @@ async fn h1_controls_during_suspension() -> Result<()> {
                 Ok::<_, anyhow::Error>(())
             })
             .await
-            .with_context(|| format!("approval before {control}"))??;
+            .with_context(|| format!("approval before {control}"))?;
             let option = if control == "reject" { "other" } else { "deny" };
             api(&host,&json!({"tag":"approve","session":"n-b","operation":"choice","request":"ask","epoch":1,"sequence":1,"option":option})).await?;
             if control == "reject" {
@@ -889,7 +907,7 @@ async fn account_request(host: &Process, body: Value) -> Result<Value> {
 }
 
 async fn wait_holds(host: &Process) -> Result<Vec<Value>> {
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         loop {
             let reply = account_request(host, json!({"tag":"status"})).await?;
             let holds = reply["holds"].as_array().unwrap();
@@ -899,7 +917,7 @@ async fn wait_holds(host: &Process) -> Result<Vec<Value>> {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
     })
-    .await?
+    .await
 }
 
 #[tokio::test]
@@ -992,7 +1010,7 @@ async fn only_people_administer_the_live_account() -> Result<()> {
         "plugin_id":"codex","plugin_version":version,"plugin_kind":"agent_provider","generation_digest":digest,
         "contract_fingerprint":"contract","state":"active","active_session_leases":0,"replica_state":"absent","materialization_state":"not_installed"}]}});
     ws.send(Message::Text(inventory.to_string().into())).await?;
-    let receipt = timeout(Duration::from_secs(3), async {
+    let receipt = awaited(async {
         loop {
             if let Ok(v) = account_request(&host, login.clone()).await {
                 return v;
@@ -1000,7 +1018,7 @@ async fn only_people_administer_the_live_account() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await?;
+    .await;
     assert_eq!(receipt["login"]["state"], "sent");
     let begin = read(&mut ws).await?;
     assert_eq!(begin["command"]["command"], "begin_native_login");
@@ -1013,12 +1031,12 @@ async fn only_people_administer_the_live_account() -> Result<()> {
         "auth_contract_fingerprint":"native","identity":{"authority":"example","subject":"synthetic"}}}});
     ws.send(Message::Text(completion.to_string().into()))
         .await?;
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         while account_request(&host, status.clone()).await.unwrap()["login_confirmed"] != true {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await?;
+    .await;
     assert_eq!(
         account_request(&host, login).await?["login"]["state"],
         "completed"

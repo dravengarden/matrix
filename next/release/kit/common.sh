@@ -213,22 +213,40 @@ release.switch(sys.argv[2], release.ByHand())
 P
   local rc=$?; no_closer; return "$rc"; }
 before_link() { if [ -n "$1" ] && [ "$1" != none ]; then ln -sfn "$1" $H/.previous.tmp && mv -Tf $H/.previous.tmp $H/previous; else rm -f $H/previous; fi; }
-# An account leaves the configuration only after its sign-out reached the vault
-# and every Machine: no service without the account can remove the key later.
-# The program that runs says so, from the files alone.
-signed_out() { # $1 the configuration that runs, $2 the next one. Prints the reason
-  local scopes scope
-  scopes=$(python3 -I - "$1" "$2" <<'P'
+# An account leaves the configuration, or stops being shared, only after its
+# sign-out reached the vault and every Machine: no service without it can wipe
+# a copy later. A Machine leaves only when it confirmed that its copies are gone.
+# The program of the first configuration says so, from the files alone. After a
+# cut, `current` can already name a release that has no such command.
+# WITH_COPIES=1 is for a return in an emergency: the account stays as a native one
+# and the copies stay too, until the shared settings are back and it signs out.
+signed_out() { # $1 the configuration that runs, $2 the next one, $3 the release of the first. Prints the reason
+  local asked scope machine program
+  program=$(readlink -f "$H/${3:-current}")/service/bin/service
+  asked=$(python3 -I - "$1" "$2" "${WITH_COPIES:-}" <<'P'
 import json, sys
-now, then = ([c.get("account") or {}, *c.get("accounts", {}).values()] for c in (json.load(open(f)) for f in sys.argv[1:]))
-kept = {a.get("provider_account_id") for a in then}
-print(*sorted({a["one_sign_in"] for a in now if a.get("one_sign_in") and a.get("provider_account_id") not in kept}))
+now, then = (json.load(open(f)) for f in sys.argv[1:3])
+rows = lambda c: [c.get("account") or {}, *c.get("accounts", {}).values()]
+name = lambda a: a.get("provider_account_id")
+shared = {name(a) for a in rows(then) if a.get("one_sign_in")}
+native = {name(a) for a in rows(then)} - shared
+gone = now.get("machines", {}).keys() - then.get("machines", {}).keys()
+ask = set()
+for a in rows(now):
+    scope = a.get("one_sign_in")
+    if not scope: continue
+    if name(a) in shared: ask |= {f"{scope} {m}" for m in gone}
+    elif name(a) in native and sys.argv[3] == "1":
+        print(f"WARNING: the copies of {scope} stay on its Machines", file=sys.stderr)
+    else: ask.add(scope)
+print(*sorted(ask), sep="\n")
 P
   ) || return 1
-  for scope in $scopes; do
+  while read -r scope machine; do
+    [ -n "$scope" ] || continue
     systemd-run --quiet --pipe --wait --collect -p User=matrix-next -p PrivateNetwork=yes -p ProtectSystem=strict -p "LoadCredential=probe:$1" --expand-environment=no \
-      "$(command -v sh)" -ec 'exec "$1" --check-signed-out "$CREDENTIALS_DIRECTORY/probe" "$2"' check "$(readlink -f "$H/current")/service/bin/service" "$scope" 2>&1 || return 1
-  done
+      "$(command -v sh)" -ec 'exec "$1" --check-signed-out "$CREDENTIALS_DIRECTORY/probe" "$2" ${3:+"$3"}' check "$program" "$scope" ${machine:+"$machine"} 2>&1 </dev/null || return 1
+  done <<<"$asked"
 }
 can_return() {
   signed_out "$E/service.json" "$E/service.of-$1.json" || return 1
@@ -261,7 +279,7 @@ settled_ledger() { # on the stopped ledger: may the version before go on with it
     switch|rolling) current=$to; config=$E/service.to-$to.json ;;
     *) return 1 ;;
   esac
-  signed_out "$config" "$2" || return 1
+  signed_out "$config" "$2" "releases/$current" || return 1
   python3 -I "$HERE/reader.py" "$current" "$config" "$1" "$2"; }
 
 window() {

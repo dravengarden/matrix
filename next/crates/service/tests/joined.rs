@@ -758,6 +758,9 @@ fn refusal_scope() -> Result<()> {
     Ok(())
 }
 
+#[path = "join/awaited.rs"]
+mod awaited;
+use awaited::{awaited, within};
 #[path = "join/review.rs"]
 mod review;
 
@@ -914,5 +917,7 @@ mod replacement;
 mod command_outcomes;
 #[path = "join/delivery_probe.rs"]
 mod delivery_probe;
+#[path = "join/gap.rs"]
+mod gap;
 #[path = "join/storage_full.rs"]
 mod storage_full;

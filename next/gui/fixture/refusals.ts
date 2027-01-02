@@ -19,7 +19,9 @@ async function net(path: string, init: RequestInit): Promise<Response> {
   const body = typeof init.body === "string" ? readObject(init.body) : {};
   const how = cut?.(path, body);
   if (how === "before") throw new Error("cut");
-  const r = await raw(path, init);
+  // The service may refuse a long body before its end and close. Then the line
+  // is reset before the answer is read: the same lost receipt as a cut.
+  const r = await raw(path, init).catch((error: unknown) => { if (how === "after") throw new Error("cut"); throw error; });
   count.push((typeof body["tag"]==="string"?body["tag"]:path) + ":" + r.status + (r.ok ? "" : ":" + (await r.clone().text()).slice(0, 150)));
   if (how === "after") throw new Error("cut");
   return r;

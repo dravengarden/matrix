@@ -120,13 +120,13 @@ async fn picture(allowed: bool, mode: bool) -> Result<()> {
             |r| r.get(0),
         )?)
     };
-    timeout(Duration::from_secs(6), async {
+    awaited(async {
         while state()? != "finished" {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     if mode {
         event(&mut ws, 4, json!({"event":"config_options","options":[{"id":"mode","currentValue":"read-only","options":[{"value":"read-only","name":"r"},{"value":"agent","name":"a"}]}]})).await?;
         let answer = api(&host,&json!({"tag":"set_option","session":"n-a","option":"mode","operation":"wide","value":"agent"})).await;

@@ -135,35 +135,19 @@ test("device-code sign-in copies before opening and keeps a manual fallback", ()
   assertEquals(copyIndex >= 0, true);
   assertEquals(openIndex > copyIndex, true);
   assertEquals(managementSource.includes("copyText(code)"), true);
-  assertEquals(signInPageSource.includes('"Copy code & open sign-in"'), true);
+  assertEquals(signInPageSource.includes('Open sign-in on this device'), true);
   assertEquals(managementSource.includes("onClick={copyAuthenticationCode}"), true);
   assertEquals(managementSource.includes("navigator.clipboard.writeText"), false);
 });
 
-test("sign-in pages served by a Machine browser never open on this device", () => {
-  // The device page is reachable only in the `device` branch, and its
-  // opener refuses every other placement.
-  assertEquals(managementSource.includes('if (signInBrowser?.kind !== "device") return;'), true);
-  const machineBranch = signInPageSource.indexOf('browser?.kind === "machine"');
-  const deviceBranch = signInPageSource.indexOf('browser?.kind === "device"');
-  const pageButton = signInPageSource.indexOf("{...pageTap}");
-  assertEquals(machineBranch >= 0 && deviceBranch > machineBranch, true);
-  assertEquals(pageButton > deviceBranch, true);
-  assertEquals(
-    signInPageSource.slice(machineBranch, deviceBranch).includes("<LinkBrowserEntry"),
-    true,
-  );
-  // A named account's sign-in dialog neither copies nor shows its link.
-  for (const forbidden of [
-    "copyText",
-    "Copy sign-in link",
-    "value={link}",
-    "openAuthenticationUrl",
-    "window.open",
-  ]) {
-    assertEquals(authorizationSource.includes(forbidden), false);
-  }
-  assertEquals(authorizationSource.includes("<LinkBrowserEntry"), true);
+test("both sign-in dialogs use the challenged HTTPS address for the device and Machine", () => {
+  assertEquals(managementSource.includes("!loginLink(challenge.verification_url)"), true);
+  assertEquals(signInPageSource.includes("<LinkBrowserEntry"), true);
+  assertEquals(signInPageSource.includes("const link = loginLink(url)"), true);
+  assertEquals(signInPageSource.includes("openAuthenticationUrl(link)"), true);
+  assertEquals(signInPageSource.includes('Open sign-in on this device'), true);
+  assertEquals(authorizationSource.includes("<SignInChoices"), true);
+  assertEquals(authorizationSource.includes("window.open"), false);
 });
 
 test("Provider sign-in success and expiry leave no stale browser controls", () => {

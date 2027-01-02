@@ -86,13 +86,13 @@ async fn mute_keeps_the_devices_quiet() -> Result<()> {
     l.host.stop().await
 }
 pub(super) async fn ended(host: &Process, item: usize) -> Result<()> {
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while history(host, "n-a").await?["items"][item]["state"]["tag"] != "ended" {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
-    .await?
+    .await
 }
 async fn turn(l: &mut Lab, operation: &str, first: u64) -> Result<()> {
     api(&l.host, &more(operation)).await?;

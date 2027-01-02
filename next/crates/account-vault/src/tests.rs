@@ -438,12 +438,15 @@ fn what_remains_of_a_credential_is_read_beside_the_running_service() {
     account.commit(&codex(), &token("one"), None, 0).unwrap();
     account.offered("codex", ("far", "enrolled")).unwrap();
     assert_eq!(ask('1').unwrap(), Remains::SignedIn);
+    let held = |last, machine| held_by(root.path(), &id(last), "codex", machine).unwrap();
+    assert!(held('1', "far") && !held('1', "near") && !held('2', "far"));
     assert_eq!(ask('2').unwrap(), Remains::Nothing);
     account.expire("codex", 1).unwrap();
     assert_eq!(ask('1').unwrap(), Remains::SignedIn);
     let out = account.sign_out("codex").unwrap().generation;
     assert_eq!(ask('1').unwrap(), Remains::Machines(vec!["far".into()]));
     account.wiped("codex", ("far", "enrolled"), out).unwrap();
+    assert!(!held('1', "far"));
     assert_eq!(ask('1').unwrap(), Remains::Nothing);
     account.commit(&codex(), &token("two"), None, 0).unwrap();
     assert_eq!(ask('1').unwrap(), Remains::SignedIn);
