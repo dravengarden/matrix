@@ -118,3 +118,30 @@ fn range_review_refuses_untracked_staged_and_unstaged_changes() {
     check();
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_command_for_people_leads_only_to_the_new_system() {
+    let run = |args: &[&str], context: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_matrix-next"));
+        command
+            .args(args)
+            .env_remove("MATRIX_CALL_CONTEXT")
+            .env_remove("COWBOY_CALL_CONTEXT");
+        if context {
+            command.env("MATRIX_CALL_CONTEXT", "/absent");
+        }
+        let out = command.output().unwrap();
+        assert!(!out.status.success(), "{args:?} {out:?}");
+        String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned()
+    };
+    let old = "a session of the old Matrix";
+    for args in [
+        ["session", "show", "sess-hp1abcd4"],
+        ["history", "sess-hp1abcd4", "--endpoint=http://127.0.0.1:9"],
+    ] {
+        assert!(run(&args, false).contains(old), "{args:?}");
+    }
+    assert!(!run(&["history", "sess-hp1abcd4x"], false).contains(old));
+    assert!(run(&["session", "list"], false).contains("context_unavailable"));
+    assert!(run(&["session", "list"], true).contains("inside a session"));
+}

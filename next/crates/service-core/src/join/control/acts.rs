@@ -93,7 +93,7 @@ impl Joined {
         service.act(session, &request, order).await
     }
 
-    /// Holds the queue until a person resumes it. A pause that stands stays
+    /// Holds the queue until someone resumes it. A pause that stands stays
     /// the one of whoever made it.
     pub fn pause_now(&self, session: &str, id: &str, order: &Order) -> Result<()> {
         ensure!(!self.db.needs_review(), "review required");
@@ -117,6 +117,64 @@ impl Joined {
         self.changed(session);
         self.wake_dispatch();
         Ok(())
+    }
+
+    /// Lets the queue go on, whoever held it. What may have been sent already
+    /// waits for a person, as in the old Matrix.
+    pub async fn resume_now(&self, session: &str, id: &str, order: &Order) -> Result<()> {
+        ensure!(!self.db.needs_review(), "review required");
+        let service = self.lane(session)?;
+        ensure!(
+            service.offers.queue_control,
+            "not accepted: queue control is not available"
+        );
+        let order = Order {
+            certain: true,
+            ..order.clone()
+        };
+        let (revision, state) = service.latest(session)?;
+        let (by, now) = (order.by(), (self.now)());
+        let edited = |tx: &Transaction<'_>| queue_lease::current(tx, session, now);
+        let released = pausing::released(&state);
+        // The worker holds the prompt. Its command also ends the pause.
+        if state["paused_by_stop"] == true || released && service.db.read_with(edited)?.is_none() {
+            let resume = Request::Resume(Resume {
+                tag: ResumeTag::Resume,
+                operation: id.into(),
+                session: session.into(),
+                pause_mark: None,
+            });
+            return service.act(session, &resume, &order).await;
+        }
+        let (operation, target) = (id.to_owned(), session.to_owned());
+        self.db.write_with(|tx| {
+            order.check(tx, &service, session)?;
+            if pausing::mark(tx, session)?.is_some() {
+                ensure!(Self::revision_in(tx, session)? == revision, BUSY);
+                let wish = pausing::unpause(session, id);
+                Self::once_in(tx, &by, ("pause", &operation, &target), &wish, |tx| {
+                    if released {
+                        // The edit of the queue goes first, then it goes on.
+                        ensure!(edited(tx)?.is_some(), BUSY);
+                        queue_lease::remember(tx, session)?;
+                    }
+                    tx.execute("DELETE FROM service_paused WHERE session=?", [session])?;
+                    Ok(())
+                })?;
+            }
+            order.receipt(tx, now)
+        })?;
+        self.changed(session);
+        self.wake_dispatch();
+        Ok(())
+    }
+
+    fn revision_in(tx: &Transaction<'_>, session: &str) -> Result<u64> {
+        Ok(tx.query_row(
+            "SELECT max(revision) FROM log WHERE actor=?",
+            [key(session)],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn rename_now(&self, session: &str, id: &str, order: &Order, title: &str) -> Result<()> {
@@ -322,7 +380,7 @@ impl Joined {
     }
 
     /// The person for whom the caller acts.
-    fn person_of(&self, order: &Order) -> Result<(Principal, Caller)> {
+    pub(super) fn person_of(&self, order: &Order) -> Result<(Principal, Caller)> {
         let owner = self.registration(&order.caller)?.owner;
         let Principal::Person(subject) = &owner else {
             bail!("person required")
@@ -334,7 +392,7 @@ impl Joined {
     }
 
     /// Everything that a move took along is within reach of the caller.
-    fn may_move<'a>(
+    pub(super) fn may_move<'a>(
         &self,
         tx: &Transaction<'_>,
         order: &Order,
@@ -370,7 +428,7 @@ fn gone(tx: &Transaction<'_>) -> Result<BTreeSet<String>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn folders_now(tx: &Transaction<'_>) -> Result<u64> {
+pub(super) fn folders_now(tx: &Transaction<'_>) -> Result<u64> {
     Ok(tx.query_row(
         "SELECT coalesce(max(revision),0) FROM service_folder_ops",
         [],

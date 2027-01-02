@@ -49,6 +49,21 @@ impl Machines {
         self.peers.keys().cloned().collect()
     }
 
+    /// What each Machine reported last, also of one that is away now. `None`
+    /// says that it has not connected since this service started.
+    pub fn components(&self) -> BTreeMap<String, Option<Vec<PluginInventory>>> {
+        self.peers
+            .iter()
+            .map(|(machine, peer)| {
+                let rows = peer.presence.lock().ok().and_then(|state| {
+                    let seen = !state.extensions.observation.is_null();
+                    seen.then(|| state.extensions.plugins.clone())
+                });
+                (machine.clone(), rows)
+            })
+            .collect()
+    }
+
     pub fn extension_inventory(&self, id: &str) -> Option<(Value, Vec<PluginInventory>)> {
         let state = self.peers.get(id)?.presence.lock().ok()?;
         if state.away.is_some() || state.active.is_none() {

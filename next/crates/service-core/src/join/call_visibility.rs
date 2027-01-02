@@ -27,7 +27,12 @@ impl Joined {
         })
     }
 
-    fn dismiss_calls(&self, who: Caller, q: PersonDismiss) -> Result<VisibilityResult> {
+    pub(super) fn dismiss_calls(
+        &self,
+        who: Caller,
+        q: PersonDismiss,
+        order: Option<&control::Order>,
+    ) -> Result<VisibilityResult> {
         ensure!(
             self.owns_session(who, &q.session) && !self.db.needs_review(),
             "missing session"
@@ -54,6 +59,7 @@ impl Joined {
             ensure!(!call_ids.is_empty(),"no settled calls");
             let result=VisibilityResult{call_ids};
             tx.execute("INSERT INTO call_visibility_receipts VALUES(?,?,?,?)",(&q.session,&q.operation,request,serde_json::to_string(&result)?))?;
+            control::Order::also(order, tx, self, &q.session)?;
             Ok(result)
         })
     }
@@ -77,7 +83,7 @@ impl Joined {
                 "/v1/calls/dismiss",
                 post(
                     move |Extension(w): Extension<Caller>, Json(q): Json<PersonDismiss>| {
-                        run(move || writer.dismiss_calls(w, q))
+                        run(move || writer.dismiss_calls(w, q, None))
                     },
                 ),
             )

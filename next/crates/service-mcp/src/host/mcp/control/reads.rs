@@ -1,8 +1,9 @@
 //! The reads of the old catalogue that came before a new session or a message:
 //! the projects, the agents, the placements and the receipt of a delivery.
 use super::{
-    Door, Operation,
+    Door, Operation, cache, diagnostics,
     errors::{Error, only_keys, text},
+    evals, looks, page,
 };
 use serde_json::{Value, json};
 
@@ -60,14 +61,23 @@ pub(super) const ALL: &[(Operation, Answer)] = &[
     ),
 ];
 
+/// The ones that the page answers.
+pub(super) const PAGES: &[&[(Operation, page::Read)]] =
+    &[diagnostics::READS, evals::READS, looks::READS, cache::READS];
+
 /// Without an input it is asked for everything.
-pub(super) fn answer(door: &Door, name: &str, input: &Value) -> Result<Value, Error> {
-    let (_, answer) = ALL
-        .iter()
+pub(super) async fn answer(door: &Door, name: &str, input: &Value) -> Result<Value, Error> {
+    let nothing = json!({});
+    let input = if input.is_null() { &nothing } else { input };
+    if let Some((_, answer)) = ALL.iter().find(|(op, _)| op.name == name) {
+        return answer(door, input);
+    }
+    let mut asked = PAGES.iter().flat_map(|part| part.iter());
+    let (_, read) = asked
         .find(|(op, _)| op.name == name)
         .ok_or("unknown_operation")?;
-    let nothing = json!({});
-    answer(door, if input.is_null() { &nothing } else { input })
+    page::owner(door)?;
+    read(door.clone(), input.clone()).await
 }
 
 fn kept(door: &Door, operation: &str) -> Result<Option<Value>, Error> {
@@ -99,7 +109,7 @@ fn workspaces(door: &Door, input: &Value) -> Result<Value, Error> {
     Ok(rows.collect())
 }
 
-fn projects(door: &Door, input: &Value) -> Result<Value, Error> {
+pub(super) fn projects(door: &Door, input: &Value) -> Result<Value, Error> {
     only_keys(input, &["machine"])?;
     let machine = text(input, "machine")?;
     let rows: Vec<_> = door
