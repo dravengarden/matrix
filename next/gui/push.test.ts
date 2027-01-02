@@ -1,5 +1,6 @@
 import { fieldAt, readObject } from "./fixture/inspect.ts";
-import { test, expect } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { logout } from "./address.ts";
 import { choices, choose, presence, sender, Subscription, updateSubscription } from "./push.ts";
 test("no answer about push is a lost connection, not a missing function", async () => {
@@ -158,7 +159,7 @@ test("an address the service was not told of goes in the browser and with the ne
       return Response.json({ tag: "stored", operation: fieldAt(body,"operation") });
     });
     notices.signedOut(false);
-    await Bun.sleep(5);
+    await sleep(5);
     expect(sub).toBeNull();
     expect([...kept]).toEqual([["matrix.push.leaving", ADDRESS]]);
     signedIn = true;

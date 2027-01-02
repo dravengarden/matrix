@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { test } from "./fixture/time.ts";
 import { Matrix } from "./line.ts";
 import { loadLists, saveLists } from "./listCopies.ts";
 import { readOffers } from "./offers.ts";

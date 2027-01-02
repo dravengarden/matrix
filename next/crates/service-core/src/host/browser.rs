@@ -1,7 +1,9 @@
 //! The Machine browser of an account, taken over from the old service
 //! (docs/machine-browser.md): the same paths, answers, times and rules. A
-//! person opens and uses it, never an agent. The service passes picture and
-//! input on without looking at them, and keeps and prints nothing about it.
+//! person opens and uses it. A session of that person may open, send on and
+//! stop it through `control.apply`, as before, and never sees the picture. The
+//! service passes picture and input on without looking at them, and keeps and
+//! prints nothing about it.
 mod kept;
 
 use super::{

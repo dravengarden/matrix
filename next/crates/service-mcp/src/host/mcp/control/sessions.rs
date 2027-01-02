@@ -4,7 +4,7 @@ use super::{
     errors::{self, Error, argument, only_keys, text},
     patient, protected,
 };
-use crate::join::control::{INVALID, Target, acts, again};
+use crate::join::control::{INVALID, Target, acts, again, past::NEEDS_PERSON};
 use serde_json::{Value, json};
 
 pub(super) const PART: Part = Part {
@@ -28,7 +28,7 @@ pub(super) const PART: Part = Part {
         Operation {
             name: "sessions.pause",
             write: true,
-            input: "{session_id:string,paused:true}; holds the queue after the running turn. Only a person resumes it",
+            input: "{session_id:string,paused:boolean}; true holds the queue after the running turn, false lets it go on. A queue whose prompts may already have been sent waits for a person",
         },
         Operation {
             name: "sessions.rename",
@@ -39,6 +39,11 @@ pub(super) const PART: Part = Part {
             name: "sessions.configure",
             write: true,
             input: "{session_id:string,config_id:'model'|'effort'|'reasoning_effort'|'thought_level',value:string}; from the next prompt on. The access mode is for a person",
+        },
+        Operation {
+            name: "sessions.config_revert_restore",
+            write: true,
+            input: "{session_id:string}; Back: sets the model and the effort of sessions.config_revert back, together; refused once a message was sent. The access mode stays as it is, for a person",
         },
         Operation {
             name: "sessions.cancel",
@@ -91,7 +96,7 @@ pub(super) fn target(write: &Write, session: &str) -> Result<bool, Value> {
     )
 }
 
-fn closed() -> Value {
+pub(super) fn closed() -> Value {
     json!({"status":"rejected","error":acts::PERSON_ONLY,
         "message":"This session's provider is closed for other sessions in the new Matrix. Only a person can act on it."})
 }
@@ -102,8 +107,10 @@ enum Act {
     Sleep { reload: bool },
     Cancel,
     Pause,
+    Resume,
     Rename(String),
     Configure(String, Value),
+    Restore,
 }
 
 /// Codes of the old Matrix that leave the operation unused.
@@ -131,11 +138,7 @@ fn act(write: &Write) -> Result<Act, Error> {
         }
         "sessions.pause" => match &input["paused"] {
             Value::Bool(true) => Act::Pause,
-            Value::Bool(false) => {
-                return Err(argument(
-                    "only a person resumes a queue here, in the app; paused takes true",
-                ));
-            }
+            Value::Bool(false) => Act::Resume,
             _ => return Err(argument("paused must be a boolean")),
         },
         "sessions.rename" => match input["title"].as_str().map(str::trim) {
@@ -155,6 +158,7 @@ fn act(write: &Write) -> Result<Act, Error> {
             }
             Act::Configure(option.into(), input["value"].clone())
         }
+        "sessions.config_revert_restore" => Act::Restore,
         "sessions.hibernate" => Act::Sleep { reload: false },
         "sessions.cancel" => Act::Cancel,
         _ => Act::Wake,
@@ -188,6 +192,8 @@ async fn single(write: Write) -> Value {
     let no = |said: &str| {
         if sleeps {
             json!({"status":"rejected","http_status":409,"result":old_reason(said)})
+        } else if said == NEEDS_PERSON {
+            json!({"status":"rejected","error":said})
         } else {
             json!({"status":"rejected","completion":"observe domain state","message":said})
         }
@@ -208,7 +214,9 @@ async fn single(write: Write) -> Value {
             Act::Sleep { reload } => root.sleep_now(session, id, order, *reload),
             Act::Wake => root.wake_now(session, id, order).await,
             Act::Pause => root.pause_now(session, id, order),
+            Act::Resume => root.resume_now(session, id, order).await,
             Act::Rename(title) => root.rename_now(session, id, order, title),
+            Act::Restore => root.restore_now(session, id, order),
             Act::Configure(option, value) => {
                 root.choose_now(session, id, order, (option.as_str(), value))
             }
@@ -237,11 +245,22 @@ pub(super) fn settle(write: &Write, done: anyhow::Result<()>, no: impl Fn(&str) 
             ),
         );
     }
-    if again(&said) {
+    if again(&said) && !definite(&said) {
         return write.settled(Some(error));
     }
     // A definite no of the service. Whatever got a receipt meanwhile wins.
     write.rejected(no(said.strip_prefix("not accepted: ").unwrap_or(&said)))
+}
+
+/// A code of the service that says no for good.
+pub(super) fn definite(said: &str) -> bool {
+    [
+        acts::INTERRUPTS,
+        acts::ELSEWHERE,
+        acts::PERSON_ONLY,
+        NEEDS_PERSON,
+    ]
+    .contains(&said)
 }
 
 /// The reasons that the old Matrix gave in its own words.
@@ -255,7 +274,7 @@ fn old_reason(said: &str) -> &str {
     }
 }
 
-fn ids(input: &Value, key: &str, what: &str) -> Result<Vec<String>, Error> {
+pub(super) fn ids(input: &Value, key: &str, what: &str) -> Result<Vec<String>, Error> {
     let Some(list) = input.get(key) else {
         return Ok(vec![]);
     };

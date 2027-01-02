@@ -33,7 +33,12 @@ pub(super) fn permitted(service: &Joined, reg: &Registration) -> Result<()> {
 }
 
 impl Joined {
-    fn time_draft(&self, who: Caller, q: TimeDraft) -> Result<Stored> {
+    pub(super) fn time_draft(
+        &self,
+        who: Caller,
+        q: TimeDraft,
+        order: Option<&control::Order>,
+    ) -> Result<Stored> {
         let s = &q.session;
         ensure!(
             !self.db.needs_review() && self.owns_session(who, s),
@@ -144,7 +149,7 @@ impl Joined {
                 "INSERT INTO draft_timer_ops VALUES(?,?,?)",
                 (s, &q.operation, &digest[..]),
             )?;
-            Ok(())
+            control::Order::also(order, tx, self, s)
         })?;
         self.changed(s);
         self.wake_dispatch();
@@ -160,7 +165,7 @@ impl Joined {
             "/v1/drafts/time",
             post(
                 move |Extension(w): Extension<Caller>, Json(q): Json<TimeDraft>| async move {
-                    tasks::blocking(move || service.time_draft(w, q))
+                    tasks::blocking(move || service.time_draft(w, q, None))
                         .await
                         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
                         .map(Json)

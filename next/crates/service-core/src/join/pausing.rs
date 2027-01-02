@@ -147,7 +147,7 @@ pub(super) fn others(state: &Value) -> bool {
 }
 
 /// Held by the pause alone. A Stop keeps its own decision.
-fn released(state: &Value) -> bool {
+pub(super) fn released(state: &Value) -> bool {
     state["cursor"]["stopped"] == true
         && state["paused_by_stop"] != true
         && match state["cursor"]["phase"].as_str() {
@@ -266,7 +266,7 @@ impl Intake {
     }
 }
 
-fn unpause(session: &str, operation: &str) -> Pause {
+pub(super) fn unpause(session: &str, operation: &str) -> Pause {
     Pause {
         pause_mark: None,
         tag: PauseTag::Pause,

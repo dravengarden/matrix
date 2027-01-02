@@ -162,6 +162,9 @@ pub struct Machines {
     draining: std::sync::atomic::AtomicBool,
     shared: Vec<Arc<Shared>>,
     reclaims: Mutex<reclaim::Reclaims>,
+    /// What the page reads and changes, for the sessions of its owner.
+    pub(super) pages: std::sync::OnceLock<std::sync::Weak<super::pages::Pages>>,
+    pub(super) extensions: std::sync::OnceLock<std::sync::Weak<super::extension::Manager>>,
 }
 impl Machines {
     pub(super) fn new(
@@ -222,6 +225,8 @@ impl Machines {
             draining: false.into(),
             shared,
             reclaims: Default::default(),
+            pages: Default::default(),
+            extensions: Default::default(),
         }))
     }
 
@@ -231,6 +236,10 @@ impl Machines {
     pub(super) fn link(&self, id: &str) -> &Link<Adapter> {
         &self.peers[id].link
     }
+    pub(super) fn all_routes(&self) -> impl Iterator<Item = &Route> {
+        self.peers.values().flat_map(|peer| &peer.routes)
+    }
+
     /// Only the account's own places. Never fall back to another account on that Machine.
     pub(super) fn login_places<'a>(&'a self, scope: &'a str) -> impl Iterator<Item = &'a Route> {
         self.peers

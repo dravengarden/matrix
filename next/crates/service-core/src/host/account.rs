@@ -18,6 +18,49 @@ use tokio::{
     net::{UnixListener, UnixStream},
 };
 
+/// The accounts that the old service could close. The others have no controls.
+fn controlled(provider: &str) -> bool {
+    matches!(provider, "antigravity" | "claude-code")
+}
+
+impl Machines {
+    /// Every place of an account with controls.
+    fn controlled_places(&self, account: &str) -> Vec<&Route> {
+        self.all_routes()
+            .filter(|route| {
+                route
+                    .account
+                    .as_ref()
+                    .is_some_and(|a| controlled(&a.provider) && a.part_of(&route.scope, account))
+            })
+            .collect()
+    }
+
+    /// Whether the account is closed by [`Self::block_account`] or by a
+    /// suspension. `None` without such an account.
+    pub fn account_blocked(&self, account: &str) -> anyhow::Result<Option<bool>> {
+        let mut blocked = None;
+        for route in self.controlled_places(account) {
+            let state = (route.authority.state(&route.scope))
+                .map_err(|_| anyhow::anyhow!("unavailable"))?;
+            let held = (state.holds.iter()).any(|h| h.reason == super::END_WORKERS);
+            blocked = Some(blocked == Some(true) || held);
+        }
+        Ok(blocked)
+    }
+
+    /// The old kill switch: closes the account first, and then ends each of
+    /// its workers. Only a person opens it again.
+    pub fn block_account(&self, account: &str) -> anyhow::Result<()> {
+        for route in self.controlled_places(account) {
+            (route.authority.hold(&route.scope, super::END_WORKERS))
+                .map_err(|_| anyhow::anyhow!("not stored"))?;
+            route.service.wake_dispatch();
+        }
+        Ok(())
+    }
+}
+
 fn checked(result: Result<ac::Answer, ac::Failed>) -> Result<(), Code> {
     match result {
         Ok(ac::Answer::Done | ac::Answer::Same) => Ok(()),

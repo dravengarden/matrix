@@ -166,16 +166,29 @@ async fn folders_are_kept_once() -> Result<()> {
     again(&mut l, true, alive.clone()).await?;
     assert_eq!(ask(&l.host, None, &person).await?, (200, before.clone()));
 
-    // What was inside goes to the top, the rest of the tree stays.
-    let out = stored(&l.host, "out", json!({"tag":"remove","id":"f1"})).await?;
-    assert_eq!(names(&out), [("f4", None), ("f3", None), ("f2", None)]);
-    assert_eq!(out["places"], before["places"]);
-    let top = stored(&l.host, "top", json!({"tag":"remove","id":"f2"})).await?;
+    // What was inside goes one level up behind the others, in its order.
+    for (operation, id) in [("five", "f6"), ("six", "f5")] {
+        let inside = json!({"tag":"create","id":id,"name":id,"parent":"f2"});
+        stored(&l.host, operation, inside).await?;
+    }
+    let out = stored(&l.host, "out", json!({"tag":"remove","id":"f2"})).await?;
+    let up = [
+        ("f4", None),
+        ("f3", None),
+        ("f6", Some("f1")),
+        ("f1", None),
+        ("f5", Some("f1")),
+    ];
+    assert_eq!(names(&out), up);
+    assert_eq!(out["places"], json!([{"session":"n-a","folder":"f1"}]));
+    let top = stored(&l.host, "top", json!({"tag":"remove","id":"f1"})).await?;
+    let up = [("f4", None), ("f3", None), ("f6", None), ("f5", None)];
+    assert_eq!(names(&top), up);
     assert_eq!(top["places"], json!([{"session":"n-a"}]));
     again(&mut l, true, alive).await?;
     // Late copies of earlier changes bring nothing back.
     assert_eq!(stored(&l.host, "one", one).await?, top);
-    assert_eq!(top["revision"], 10);
+    assert_eq!(top["revision"], 12);
     assert_eq!(older(l.root())?, "");
     l.host.stop().await
 }
