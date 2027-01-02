@@ -10,7 +10,7 @@ pub(super) fn collect(h: &Reader<'_>, kinds: &BTreeSet<&str>) -> Result<Vec<Valu
         sources
             .accounts
             .get(account)
-            .is_some_and(|a| a.provider == runtime && reads::accounts::state(sources, account, a).2)
+            .is_some_and(|a| a.provider == runtime && reads::accounts::state(a).1)
     })
 }
 

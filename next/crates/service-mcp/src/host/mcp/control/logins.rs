@@ -5,6 +5,7 @@
 //! A sign-in shows its state only. Its address and its code stay with the
 //! person. The new Matrix has no revocation, transition or promotion, so each
 //! of these is answered as the old one answered when there was none.
+use super::accounts::aside;
 use super::{
     super::{
         Ask as Asked, Door, Family, Mode, Reply,
@@ -16,6 +17,7 @@ use super::{
     page::{self, Ask},
 };
 use serde_json::{Value, json};
+use service_core::host::account_names::{self, Rename};
 
 const fn family(operations: &'static [&'static str], receipts: &'static str) -> Family {
     Family {
@@ -79,7 +81,7 @@ export interface Cowboy{accounts:{
 // Only a person can start a sign-in. Sessions may observe and cancel one:
 // matrix_execute({action:"accounts.login_cancel_request",operation,arguments:{account_id,request_id}}).
 // Its address and code are shown to the person only. Observe the end through login_status.
-// accounts.update: labels and whether an account is used stand in the deployed configuration.
+// accounts.update: {expected_revision,change:{type:'rename',id,label}} renames an account for every page (revision of accounts.list). Whether an account and its browser are used stands in the deployed configuration.
 // Browser: control.apply accounts.browser_open|navigate|snapshot|hibernate. Close an Antigravity account: accounts.control.
 "#;
 
@@ -98,8 +100,8 @@ async fn answer(door: Door, ask: Asked) -> Value {
     }
 }
 
-/// None of these operations leaves a receipt: a cancellation is repeated
-/// without harm, and a session starts none of the others.
+/// Only a rename leaves a receipt: a cancellation is repeated without harm,
+/// and a session starts none of the others.
 fn receipt(door: &Door, ask: &Asked) -> Value {
     let args = &ask.arguments;
     if only_keys(args, &["domain", "operation"]).is_err()
@@ -112,6 +114,14 @@ fn receipt(door: &Door, ask: &Asked) -> Value {
     }
     ok(if args["domain"] == "logins" {
         json!({"status":"unknown","dispatch_reserved":false})
+    } else if args["domain"] == "accounts"
+        && let Ok(Some(done)) = account_names::kept(
+            &door.root,
+            &door.binding.launch.session_id,
+            args["operation"].as_str().unwrap_or_default(),
+        )
+    {
+        done
     } else {
         json!({"status":"unknown"})
     })
@@ -386,6 +396,8 @@ async fn options(door: &Door, account: &str, machine: &str) -> Result<Value, Err
         (_, _, Some(row)) if row["signed_in"] == true => Some("already_signed_in"),
         _ => Some("account_disabled"),
     };
+    let names = account_names::Names::now(&door.root);
+    let revision = names.map_err(|_| "unavailable")?.revision;
     let methods: Vec<_> = (method(&place.provider).into_iter())
         .map(|id| json!({"id":id,"available":reason.is_none(),"reason":reason}))
         .collect();
@@ -400,7 +412,7 @@ async fn options(door: &Door, account: &str, machine: &str) -> Result<Value, Err
         });
     Ok(
         json!({"account_id":account,"provider_id":place.provider,"machine_id":machine,
-        "registry_revision":0,"available":reason.is_none(),"reason":reason,"release":release,
+        "registry_revision":revision,"available":reason.is_none(),"reason":reason,"release":release,
         "methods":methods,"native_profile":profile,"session_admission":"enabled"}),
     )
 }
@@ -418,7 +430,7 @@ async fn act(door: &Door, ask: &Asked) -> Result<Value, Error> {
         | "accounts.login_start"
         | "accounts.promote_native_login"
         | "accounts.transition_plan" => Err("owner_only_preference".into()),
-        "accounts.update" => update(door, args),
+        "accounts.update" => update(door, operation, args).await,
         "accounts.login_cancel" => {
             only_keys(args, &[])?;
             page::owner(door)?;
@@ -472,7 +484,7 @@ const CHANGES: &[(&str, &[&str])] = &[
     ("set_browser_share", &["member", "share_id"]),
 ];
 
-fn update(door: &Door, args: &Value) -> Result<Value, Error> {
+async fn update(door: &Door, operation: &str, args: &Value) -> Result<Value, Error> {
     only_keys(args, &["expected_revision", "change"])?;
     if !args["expected_revision"].is_u64() {
         return Err(argument("expected_revision must be a number"));
@@ -490,11 +502,46 @@ fn update(door: &Door, args: &Value) -> Result<Value, Error> {
         return Err("owner_only_preference".into());
     }
     page::owner(door)?;
-    account(door, &json!({"account_id":change["id"]}))?;
+    let id = account(door, &json!({"account_id":change["id"]}))?.to_owned();
+    if kind == "rename" {
+        return rename(door, operation, args, id).await;
+    }
     Err(Error {
         code: "deployed_configuration".into(),
-        detail: Some("The label of an account, its use and its browser stand in the deployed configuration of the new Matrix, so nothing was changed. accounts.control can block an Antigravity account now".into()),
+        detail: Some("Whether an account and its browser are used stands in the deployed configuration of the new Matrix, so nothing was changed. accounts.control can block an Antigravity account now".into()),
     })
+}
+
+async fn rename(door: &Door, operation: &str, args: &Value, id: String) -> Result<Value, Error> {
+    let label = text(&args["change"], "label")?.to_owned();
+    let expected = args["expected_revision"].as_u64().unwrap_or_default();
+    let (operation, digest) = (operation.to_owned(), super::digest(args.clone()));
+    let caller = door.binding.launch.session_id.clone();
+    let named = door.sources.named(&id).to_owned();
+    let root = door.root.clone();
+    let done = aside(move || {
+        Rename {
+            caller: &caller,
+            operation: &operation,
+            digest: &digest,
+            expected,
+            account: (&id, &named),
+            label: &label,
+        }
+        .run(&root, page::now())
+    });
+    match done.await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err("revision_conflict")) => Err(Error {
+            code: "revision_conflict".into(),
+            detail: Some("nothing was changed; read accounts.list for the present revision".into()),
+        }),
+        Ok(Err(code)) => Err(code.into()),
+        Err(_) => Err(Error {
+            code: "unavailable".into(),
+            detail: Some("the outcome is not known; check receipts.get with domain accounts and the same operation".into()),
+        }),
+    }
 }
 
 #[cfg(test)]
