@@ -112,12 +112,12 @@ fn target(tx: &Transaction<'_>, s: &str) -> Result<Option<(String, String, u64, 
     if modes::changed(tx, s)? {
         return Ok(None);
     }
-    Ok(tx.query_row("SELECT substr(o.id,9),l.turn,r.epoch,r.worker FROM steer_live l
+    Ok(tx.query_row(&format!("SELECT substr(o.id,9),l.turn,r.epoch,r.worker FROM steer_live l
         JOIN service_cursor c USING(session) JOIN service_runs r USING(session) JOIN service_ops o USING(session)
         WHERE l.session=? AND c.active=l.turn AND o.attempt=l.turn AND r.exited=0 AND r.worker IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM service_ends WHERE session=l.session AND epoch=r.epoch)
-        AND NOT EXISTS(SELECT 1 FROM link_targets t JOIN attempts a ON t.id=a.attempt_id WHERE a.destination=l.session AND t.turn=l.turn AND t.action=?)",
-        (s,serde_json::to_vec(&Action::Cancel)?),|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?)
+        AND NOT EXISTS(SELECT 1 FROM link_targets t JOIN attempts a ON t.id=a.attempt_id WHERE a.destination=l.session AND t.turn=l.turn AND t.action={})", machine::CANCEL),
+        [s],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?)
 }
 
 // A single prompt and all its additions must fit on one history page.

@@ -144,7 +144,7 @@ pub(super) fn readable(title: &str) -> bool {
 
 /// Nothing new goes to the worker of such a session.
 pub(super) fn resting(tx: &Transaction<'_>, session: &str) -> Result<bool> {
-    Ok(trashed(tx, session)?.is_some() || machine::pending_review(tx, session)?.is_some())
+    Ok(trashed(tx, session)?.is_some() || machine::troubled(tx, session)?)
 }
 
 impl Place {
