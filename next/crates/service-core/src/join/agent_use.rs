@@ -127,10 +127,6 @@ pub(crate) fn change(
     Ok(Ok(choices))
 }
 
-/// The code of the old service for a model that only a person starts.
-pub(super) const PERSONS_MODEL: &str = "fable_explicit_user_request_required";
-const ONLY_PERSON: &str = "Only a person starts Fable, so nothing was started";
-
 fn refused(refusal: Option<Refusal>) -> Result<()> {
     match refusal {
         Some((code, reason)) => Err(control::create::No(code, Some(reason)).into()),
@@ -157,7 +153,7 @@ impl Joined {
     }
 
     /// The same, and whether the owner ticked the provider for the starter and
-    /// its model is not for a person alone. A call asks for the tick itself,
+    /// its model and effort are not for a person alone. A call asks for the tick itself,
     /// together with its limits.
     pub(super) fn may_begin(
         &self,
@@ -202,8 +198,8 @@ impl Joined {
             return Ok(Some((UNTICKED, unticked(provider))));
         }
         let owner = super::purge::person_of(tx, caller)?;
-        let person = beginning.for_a_person(tx, owner.as_deref(), provider)?;
-        Ok(person.then(|| (PERSONS_MODEL, ONLY_PERSON.into())))
+        let code = beginning.for_a_person(tx, owner.as_deref(), provider)?;
+        Ok(code.map(|code| (code, model::reason(code).unwrap_or(code).into())))
     }
 
     /// Two rows by their keys and the short walk from a child to its person.
@@ -230,8 +226,8 @@ impl Joined {
             Self::only_owner(&self.account_scope())
         } else if proof == UNTICKED {
             "The owner has not ticked this provider for agents".into()
-        } else if proof == PERSONS_MODEL {
-            ONLY_PERSON.into()
+        } else if let Some(reason) = model::reason(&proof) {
+            reason.into()
         } else {
             proof
         }
@@ -271,7 +267,7 @@ impl Joined {
 mod begins;
 mod model;
 use model::Beginning;
-pub(super) use model::persons_model;
+pub(super) use model::persons_choice;
 #[cfg(test)]
 mod tests {
     use super::*;
