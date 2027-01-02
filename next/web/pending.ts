@@ -127,7 +127,7 @@ export function description(q: Write): string {
 type FormFields<T> = {
   readonly [K in keyof T as K extends "operation" | "session"
     ? never
-    : K]: T[K] extends number
+    : K]: NonNullable<T[K]> extends number
     ? number
     : K extends "after_stop"
       ? T[K]

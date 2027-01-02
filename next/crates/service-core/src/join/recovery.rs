@@ -556,7 +556,8 @@ impl Joined {
             self.continue_ends(&mut pending)?;
             self.recover_steers(now, &mut pending)?;
             self.whole("messages", &self.push_rest().await);
-            self.whole("notices", &self.call_notices(now).await);
+            let told = super::wait::IN_PASS.scope((), self.call_notices(now)).await;
+            self.whole("notices", &told);
         }
         pending.sort();
         pending.dedup();

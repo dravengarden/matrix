@@ -11,7 +11,9 @@ mod config;
 pub(crate) mod everyday;
 pub(crate) mod extension;
 mod files;
+mod flush;
 mod folders;
+mod leaving;
 mod limits;
 mod link;
 mod reviews;
@@ -23,6 +25,7 @@ pub use access::credential;
 #[cfg(any(test, feature = "claude-open"))]
 pub use access::protect;
 pub use config::Config;
+pub use storage::check_signed_out;
 pub(crate) use translation::{forget_pin, forget_session, install_reader_schema};
 mod machine;
 mod pack;
@@ -168,6 +171,9 @@ async fn application(
         if offers.agent_create {
             db.write_with(crate::join::control::routes::install)?;
         }
+        if offers.renewal {
+            db.write_with(crate::join::renewal::install)?;
+        }
         if offers.delete_permanently || offers.empty_trash {
             db.write_with(crate::join::project::install_cleanup)?;
         }
@@ -227,6 +233,9 @@ async fn application(
     } else {
         Router::new()
     };
+    if cfg.cache_renewal && !db.needs_review() {
+        tokio::spawn(service.clone().read_conversations(stop.clone()));
+    }
     let hosts = auth.clone();
     let mut browser_end = Router::new();
     if cfg.settings_sign_out_all && !db.needs_review() {
@@ -289,6 +298,8 @@ async fn application(
         .merge(call_stop::routes(cfg, service.clone()))
         .merge(service.visibility_routes(cfg.call_clear && cfg.call_view))
         .merge(service.linked_routes(cfg.create_context))
+        .merge(service.delegated_routes())
+        .merge(service.renewal_routes(cfg.cache_renewal))
         .merge(service.handoff_routes(!blocked))
         .merge(service.pin_routes(cfg.message_pins))
         .merge(service.artifact_routes(widgets || !cfg.image_generations.is_empty()))
@@ -333,7 +344,9 @@ async fn application(
         .merge(pictures)
         .merge(health);
     let guard = auth.clone();
+    let admission = machines.clone();
     let app = requests(
+        move || admission.draining(),
         updates::mount(router, cfg, selection, stop)?,
         cfg_uploads,
         move |headers| hosts.accepts_host(headers),
@@ -398,12 +411,14 @@ pub async fn recorded_routes(cfg: &Config, enter: mcp::Enter) -> Result<Vec<(Str
 /// `known` is the decision of the guard inside, asked before a large body. The
 /// guard asks again when the body is here.
 fn requests(
+    draining: impl Fn() -> bool + Clone + Send + Sync + 'static,
     router: Router,
     uploads: bool,
     accepts: impl Fn(&axum::http::HeaderMap) -> bool + Clone + Send + Sync + 'static,
     known: impl Fn(&Request) -> Result<(), signin::Refusal> + Clone + Send + Sync + 'static,
 ) -> Router {
     router.layer(middleware::from_fn(move |req: Request, next: Next| {
+        let draining = draining.clone();
         let valid = accepts(req.headers());
         let known = known.clone();
         async move {
@@ -455,15 +470,15 @@ fn requests(
             };
             // A slow upload has no effect yet. Once admitted, let a handler
             // finish its write even when the client stops reading.
-            let active = HANDLER.try_with(Clone::clone).ok();
-            if let Some(tx) = &active {
-                tx.send_replace(true);
+            if draining() || HTTP.try_with(|h| *h.stop.borrow()).unwrap_or(false) {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
-            let response = next.run(Request::from_parts(parts, bytes.into())).await;
-            if let Some(tx) = active {
-                tx.send_replace(false);
-            }
-            response
+            let write = !leaving::ends_with_client(&parts.method, parts.uri.path());
+            let _ = HTTP.try_with(|h| {
+                h.write.set(write);
+                h.running.send_replace(true);
+            });
+            next.run(Request::from_parts(parts, bytes.into())).await
         }
     }))
 }
@@ -588,6 +603,7 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
         };
         tokio::spawn(newest.serve(connection(tcp, app.clone(), shutdown.subscribe())));
     }
+    machines.close_admission();
     drop(listener);
     machines.drain_gateway().await;
     drop(machines);
@@ -596,8 +612,25 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     Ok(())
 }
 
+// Hyper can discard its response future on a peer reset. Keep the one HTTP/1
+// request here so a write, its admission permits and trace survive that cut.
+type Reply = Result<axum::response::Response, std::convert::Infallible>;
+struct Http {
+    stop: watch::Receiver<bool>,
+    /// From the admission until the whole answer exists, packed if it will be.
+    running: watch::Sender<bool>,
+    /// Goes on without its client. Everything else ends with it.
+    write: std::cell::Cell<bool>,
+    pending: std::cell::Cell<Option<futures_util::future::BoxFuture<'static, Reply>>>,
+}
+
 tokio::task_local! {
-    static HANDLER: watch::Sender<bool>;
+    static HTTP: Http;
+}
+
+/// For a handler that learns only from the body that it changes nothing.
+pub(crate) fn only_reads() {
+    let _ = HTTP.try_with(|h| h.write.set(false));
 }
 
 async fn connection(
@@ -605,33 +638,60 @@ async fn connection(
     app: Router,
     mut closing: watch::Receiver<bool>,
 ) {
+    use hyper::service::Service;
     let router = hyper_util::service::TowerToHyperService::new(app);
+    // Poll in this task, inside the normal connection and request limits.
+    let service = hyper::service::service_fn(move |request| {
+        HTTP.with(|h| h.pending.set(Some(Box::pin(router.call(request)))));
+        std::future::poll_fn(|cx| {
+            HTTP.with(|h| {
+                let mut work = h.pending.take().expect("one HTTP/1 request");
+                let result = work.as_mut().poll(cx);
+                if result.is_pending() {
+                    h.pending.set(Some(work));
+                } else {
+                    h.running.send_replace(false);
+                }
+                result
+            })
+        })
+    });
+    let progress = flush::Progress::default();
+    let stream = progress.observe(stream);
     let connection = hyper::server::conn::http1::Builder::new()
         .timer(hyper_util::rt::TokioTimer::new())
         .header_read_timeout(HEADERS)
-        .serve_connection(hyper_util::rt::TokioIo::new(stream), router)
+        .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
         .with_upgrades();
-    // HTTP/1 runs one handler at a time. Never wait for an idle page,
-    // unfinished request body or backpressured response during a release.
-    let (activity, mut running) = watch::channel(false);
-    HANDLER
-        .scope(activity, async move {
-            tokio::pin!(connection);
-            tokio::select! {
-                _ = &mut connection => {},
-                _ = closing.changed() => {
-                    let admitted = *running.borrow_and_update();
-                    if admitted {
-                        connection.as_mut().graceful_shutdown();
-                        tokio::select! {
-                            _ = &mut connection => {},
-                            _ = running.wait_for(|active| !*active) => {},
-                        }
+    let (running, mut active) = watch::channel(false);
+    let http = Http {
+        stop: closing.clone(),
+        running,
+        write: Default::default(),
+        pending: Default::default(),
+    };
+    HTTP.scope(http, async move {
+        tokio::pin!(connection);
+        tokio::select! {
+            _ = &mut connection => {},
+            _ = closing.changed() => {
+                connection.as_mut().graceful_shutdown();
+                tokio::select! {
+                    _ = &mut connection => {},
+                    _ = async { let _ = active.wait_for(|v| !*v).await; } => {
+                        progress.finish(connection.as_mut()).await;
                     }
                 }
             }
-        })
-        .await;
+        }
+        // On disconnect, finish an accepted write, never recreate the request.
+        // Anything else is dropped here with what it holds for its client.
+        let accepted = *active.borrow() && HTTP.with(|h| h.write.get());
+        if accepted && let Some(request) = HTTP.with(|h| h.pending.take()) {
+            let _ = request.await;
+        }
+    })
+    .await;
 }
 
 #[cfg(test)]

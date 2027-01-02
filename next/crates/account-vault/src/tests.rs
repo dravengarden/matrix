@@ -425,3 +425,36 @@ fn a_changed_entry_disables_only_its_own_account() {
     fs::write(&path, intact).unwrap();
     assert!(Vault::open(root.path()).unwrap().unavailable().is_empty());
 }
+
+#[test]
+fn what_remains_of_a_credential_is_read_beside_the_running_service() {
+    let root = tempfile::tempdir().unwrap();
+    let ask = |last| remains(root.path(), &id(last), "codex");
+    // A wrong directory is no proof.
+    assert!(ask('1').is_err());
+    let vault = Vault::open(root.path()).unwrap();
+    assert_eq!(ask('1').unwrap(), Remains::Nothing);
+    let account = vault.account(&id('1')).unwrap();
+    account.commit(&codex(), &token("one"), None, 0).unwrap();
+    account.offered("codex", ("far", "enrolled")).unwrap();
+    assert_eq!(ask('1').unwrap(), Remains::SignedIn);
+    let held = |last, machine| held_by(root.path(), &id(last), "codex", machine).unwrap();
+    assert!(held('1', "far") && !held('1', "near") && !held('2', "far"));
+    assert_eq!(ask('2').unwrap(), Remains::Nothing);
+    account.expire("codex", 1).unwrap();
+    assert_eq!(ask('1').unwrap(), Remains::SignedIn);
+    let out = account.sign_out("codex").unwrap().generation;
+    assert_eq!(ask('1').unwrap(), Remains::Machines(vec!["far".into()]));
+    account.wiped("codex", ("far", "enrolled"), out).unwrap();
+    assert!(!held('1', "far"));
+    assert_eq!(ask('1').unwrap(), Remains::Nothing);
+    account.commit(&codex(), &token("two"), None, 0).unwrap();
+    assert_eq!(ask('1').unwrap(), Remains::SignedIn);
+    account.sign_out("codex").unwrap();
+    let home = root
+        .path()
+        .join("account-vault/accounts")
+        .join(id('1').as_str());
+    fs::write(home.join("deliveries.json"), "{").unwrap();
+    assert!(ask('1').is_err());
+}

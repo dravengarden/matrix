@@ -29,7 +29,19 @@ import { type Send, NO_DRAFTS, type Known, older, type Growing, queued, unclear,
 
 // Managed calls are reached through the parent. Never hide a row whose
 // parent has no Calls entry, or which requires a direct person action.
-function sidebarFacts(summary: T_Summary, parent: T_Summary | undefined): Json {
+/** A session which an automation began. */
+function automationMeta(summary: T_Summary, title: string): Json {
+  if (summary.automation === undefined) return {};
+  const outcome = summary.approvals + summary.questions > 0 ? "needs_approval"
+    : summary.automation_state === "completed" ? "resolved"
+    : summary.automation_state === "unknown" ? "escalated"
+    : summary.automation_state === "running" || summary.automation_state === "starting" ? "running" : "failed";
+  return {
+    title: summary.automation + " · " + title,
+    trigger: { kind: "automation", source: summary.automation, correlation_key: summary.session, outcome },
+  };
+}
+export function sidebarFacts(summary: T_Summary, parent: T_Summary | undefined): Json {
   const call = summary.call;
   const managed = call !== undefined && parent?.calls === true && parent.session !== summary.session &&
     parent.trashed_ms === undefined && summary.trashed_ms === undefined && summary.queued === 0 &&
@@ -42,6 +54,12 @@ function sidebarFacts(summary: T_Summary, parent: T_Summary | undefined): Json {
       cwd: summary.worktree ?? summary.project ?? "",
     } } : {}),
     ...(isTruthy(summary.background) ? { background_tasks: summary.background } : {}),
+    ...(isTruthy(summary.passive) ? { passive_background_tasks: summary.passive } : {}),
+    ...(summary.broken === "failed_start" ? { startup_failed: true } : {}),
+    ...(summary.updating === undefined ? {} : { provider_update: {
+      from: summary.updating.source, to: summary.updating.target,
+      automatic: summary.updating.automatic, started_at_ms: summary.updating.since,
+    } }),
     ...(summary.watching === undefined ? {} : {
       awaiting: {
         delegations: summary.watching.count,
@@ -239,7 +257,13 @@ export abstract class LineState {
       }, this.sendingMs);
     }
   }
-  #wait(reason: string): string {
+  /** The step, and for a place also who has it. */
+  #step(summary: T_Summary, reasons: Set<string>): string | undefined {
+    const step = waitStep(summary, reasons);
+    return summary.start.tag === "waiting" && step === "Waiting for a free session slot"
+      ? step + this.waitText(summary.start.reason).replace(/^Waiting for a free start place/, "") : step;
+  }
+  protected waitText(reason: string): string {
     const prefix = "Waiting for a free start place. Occupied by ";
     if (!reason.startsWith(prefix)) return reason;
     return prefix + reason.slice(prefix.length).split(", ").map(id => nonEmpty(this.titles.get(id)) ?? id).join(", ");
@@ -470,7 +494,7 @@ export abstract class LineState {
     const waits = network !== undefined && reasons.delete(floor ?? "");
     const transient = waits && reasons.size === 0;
     if (waits) reasons.add(network);
-    const step = waitStep(summary, reasons);
+    const step = this.#step(summary, reasons);
     return {
       ...this.actions.show(summary),
       ...this.service.questions.metadata(summary.session),
@@ -495,7 +519,8 @@ export abstract class LineState {
       next_reviewer: summary.review_model ?? known?.record?.summary.review_model,
       ...(call === undefined
         ? summary.call === undefined && summary.parent !== undefined && summary.parent !== summary.session
-          ? { parent_session_id: summary.parent, parent_relation: "delegation" }
+          ? { parent_session_id: summary.parent, parent_relation: "delegation",
+              ...(summary.task === undefined ? {} : { delegation_task_id: summary.task }) }
           : {}
         : {
             parent_session_id: summary.parent,
@@ -506,17 +531,11 @@ export abstract class LineState {
       ...(summary.muted === true ? { next_muted: true } : {}),
       ...(summary.paused === true || this.stopHold(summary.session) ? { paused: true } : {}),
       ...this.trash.show(summary, title),
-      status: rests ? "exited" : status(summary),
+      status: rests && summary.updating === undefined && summary.broken === undefined ? "exited" : status(summary),
       origin: "web",
       ...sidebarFacts(summary, summary.parent === undefined ? undefined :
         listing === undefined ? this.actions.row(summary.parent) : listing.get(summary.parent)),
-      ...(summary.automation === undefined ? {} : {
-        title: summary.automation + " · " + title,
-        trigger: { kind: "automation", source: summary.automation, correlation_key: summary.session, outcome: approvals + questions > 0 ? "needs_approval"
-            : summary.automation_state === "completed" ? "resolved"
-            : summary.automation_state === "unknown" ? "escalated"
-            : summary.automation_state === "running" || summary.automation_state === "starting" ? "running" : "failed" },
-      }),
+      ...automationMeta(summary, title),
       ...(needsPerson
         ? { attention: { approvals, questions, other: 1 } }
         : approvals + questions === 0
@@ -526,7 +545,7 @@ export abstract class LineState {
         : (reload || gap !== undefined || isTruthy(recovery) || isTruthy(deliveryAttempt(summary))) && !isTruthy(summary.holds?.length) ? { resource_wait_action: "reload" } : {}),
       ...(gap !== undefined ? { next_start: gap } : (step != null && step !== "") ? { next_wait_step: step } : {}),
       ...(transient || ((step != null && step !== "") && reasons.size > 0) ? { resource_wait_kind: "transient" } : {}),
-      ...(reasons.size === 0 ? {} : { resource_wait: [...new Set([...reasons].map(reason => this.#wait(reason)))].join(isTruthy(deliveryAttempt(summary)) ? " · " : "\n") }),
+      ...(reasons.size === 0 ? {} : { resource_wait: [...new Set([...reasons].map(reason => this.waitText(reason)))].join(isTruthy(deliveryAttempt(summary)) ? " · " : "\n") }),
       ...(usage === undefined
         ? {}
         : {

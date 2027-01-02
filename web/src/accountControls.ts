@@ -31,6 +31,7 @@ export interface AccountControl {
   admitted: boolean;
   requires_admission?: boolean;
   supports_logout?: boolean;
+  actions?: { clear: boolean; block: boolean; pending: boolean };
   /** One sign-in for every Machine, held by Matrix: signing out needs no block. */
   shared_sign_in?: boolean;
   state: AccountControlState | string;
@@ -64,6 +65,8 @@ function validControl(value: unknown): value is AccountControl {
   return record(value) && text(value.account_id) && text(value.provider_id) && typeof value.admitted === "boolean" &&
     optional(value.requires_admission, (v) => typeof v === "boolean") &&
     optional(value.supports_logout, (v) => typeof v === "boolean") &&
+    (value.actions === undefined || (record(value.actions) && typeof value.actions.clear === "boolean" &&
+      typeof value.actions.block === "boolean" && typeof value.actions.pending === "boolean")) &&
     optional(value.shared_sign_in, (v) => typeof v === "boolean") &&
     text(value.state) && optional(value.reason, (reason) => typeof reason === "string") &&
     optional(value.quota_holds, (holds) => record(holds) && record(holds.groups) && Object.values(holds.groups).every(number) &&
@@ -331,8 +334,8 @@ export function controlActions(control: AccountControl, now = Date.now()): Contr
   const loggedOutThisBlock = logout !== undefined && logout !== null && logout.revision === control.revision &&
     ["pending", "signed_out", "not_signed_in"].includes(logout.state);
   return {
-    clear: (control.state !== "ok" && !blocked) || (heldLimits(control, now)?.length ?? 0) > 0,
-    block: !blocked,
+    clear: control.actions?.clear ?? ((control.state !== "ok" && !blocked) || (heldLimits(control, now)?.length ?? 0) > 0),
+    block: !blocked && (control.actions?.block ?? true),
     unblock: blocked,
     logout: controlSupportsLogout(control) &&
       (control.shared_sign_in === true || (blocked && control.stop_confirmed && !loggedOutThisBlock)),
@@ -447,7 +450,7 @@ export function controlErrorText(code: string | undefined): string {
     case "action_unsupported": return "This control action is not supported for this provider.";
     case "account_blocked": return "This account is blocked by its owner.";
     case "outcome_unknown": return "The outcome is not confirmed. Check the account before retrying.";
-    default: return `Action refused (${code ?? "unavailable"}).`;
+    default: return "This action is unavailable. Check the account’s current status.";
   }
 }
 

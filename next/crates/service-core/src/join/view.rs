@@ -33,7 +33,7 @@ pub(super) fn gated_start(gate: StartGate) -> Option<Start> {
             tag: HeldTag::Held,
             reason: "Crash brake needs a person to review it.".into(),
         }),
-        StartGate::LoginPending => Start::Held(Held {
+        StartGate::LoginPending | StartGate::LoginLost => Start::Held(Held {
             tag: HeldTag::Held,
             reason: "Waiting for login confirmation before starting.".into(),
         }),
@@ -75,6 +75,10 @@ fn blank(session: &str, provider: &str, start: Start) -> Summary {
         call: None,
         calls_open: None,
         background: None,
+        passive: None,
+        task: None,
+        broken: None,
+        updating: None,
         watching: None,
         split_place: None,
         steer: None,
@@ -231,12 +235,14 @@ impl Joined {
                     {
                         bail!("foreign start")
                     }
-                    Some((_, _, Some(Outcome::Written(_)))) => Start::Ready(Ready {
-                        tag: ReadyTag::Ready,
-                    }),
+                    Some((_, _, Some(Outcome::Written(_)))) => {
+                        self.waiting_turn(session)?.unwrap_or(Start::Ready(Ready {
+                            tag: ReadyTag::Ready,
+                        }))
+                    }
                     Some((_, _, Some(Outcome::NotWritten(n)))) => Start::Refused(Refused {
                         tag: RefusedTag::Refused,
-                        reason: n.proof,
+                        reason: self.readable_proof(n.proof),
                     }),
                     Some((_, _, Some(Outcome::Unknown(_))))
                         if self.live_start(session, &e.effect_id) =>
@@ -246,6 +252,10 @@ impl Joined {
                     Some((_, _, Some(Outcome::Unknown(_)))) => {
                         Start::Unknown(unknown(session, &e.effect_id))
                     }
+                    None if self.call_withdrawn(session)? => Start::Held(Held {
+                        tag: HeldTag::Held,
+                        reason: "Nothing was sent. A new message starts it.".into(),
+                    }),
                     None if floor.is_some() => Start::Held(Held {
                         tag: HeldTag::Held,
                         reason: floor.clone().unwrap_or_default(),
@@ -389,6 +399,8 @@ impl Joined {
                 reason: if n.proof == machine::UNDELIVERED || n.proof == attempt.attempt_id {
                     "The worker did not send this prompt. You can decide whether to send it again."
                         .into()
+                } else if n.proof == calls::TAKEN_BACK {
+                    "Its call ended before this prompt was sent.".into()
                 } else {
                     n.proof
                 },
@@ -403,7 +415,7 @@ impl Joined {
                     )?)
                 })?;
                 if ended {
-                    match replies.get(&id, || self.answer(session, &id, 0)) {
+                    match replies.get(&id, || self.shown_answer(session, &id)) {
                         Ok(Some(reply)) => {
                             return Ok(Visible::Delivered(Delivered {
                                 tag: DeliveredTag::Delivered,
@@ -416,7 +428,15 @@ impl Joined {
                     }
                     return Ok(Visible::Ended(Ended {
                         tag: EndedTag::Ended,
-                        reason: "sent, turn ended without a reply".into(),
+                        reason: if self
+                            .stop_reason(session, &id)?
+                            .is_some_and(|r| events::Ending::of(&r) == events::Ending::Failed)
+                        {
+                            "sent, turn ended with an error and without a reply"
+                        } else {
+                            "sent, turn ended without a reply"
+                        }
+                        .into(),
                     }));
                 }
                 // A question the worker closed itself must not hide a later one.
@@ -854,6 +874,15 @@ impl Joined {
                         && q.options.contains(&x.option)),
                     "stale approval"
                 );
+                // An ID starts over with each worker. The place does not.
+                if let Some(shown) = x.position {
+                    ensure!(
+                        self.db.read_with(|tx| control::delegated::same_question(
+                            tx, session, x.sequence, shown
+                        ))?,
+                        "stale approval"
+                    );
+                }
                 if x.answer.is_some() {
                     self.check_form(session, x, &state)?;
                 }
@@ -1146,7 +1175,9 @@ impl Joined {
         }
         if let Request::Lookup(x) = r {
             return Ok(Response::LookupResult(LookupResult {
-                not_written: self.not_written(session, &x.operation)?,
+                not_written: self
+                    .not_written(session, &x.operation)?
+                    .map(|proof| self.readable_proof(proof)),
                 tag: LookupResultTag::LookupResult,
                 operation: x.operation.clone(),
                 record: page,

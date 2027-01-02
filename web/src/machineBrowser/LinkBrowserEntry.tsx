@@ -1,16 +1,8 @@
-/** The only way a sign-in dialog shows its verification link: in the
- * account's ordinary Machine browser on the login's Machine, so every
- * request of the Provider page leaves from that Machine (owner decision
- * 2026-11-17). It opens (or attaches to) that tab browser and navigates it
- * once; the person completes the page and copies anything it shows back
- * into the dialog themselves. The browser never reads or fills anything of
- * the login. When the browser cannot be offered, the entry says why and
- * never falls back to a browser of this device. */
-import { Button, Stack, Typography } from "@mui/material";
+import { Button, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
 import { productSessionSignal } from "../productSessionEnd";
 import { productSyncPrincipal } from "../productSyncIdentity";
-import { browserErrorText, type MachineBrowserApi, machineBrowserApi } from "./api";
+import { type MachineBrowserApi, machineBrowserApi } from "./api";
 import { linkBrowserOffered } from "./entryRules";
 import { linkRequiresControllerUpgrade } from "./linkNavigation";
 import { MachineBrowserSheet } from "./MachineBrowserSheet";
@@ -23,6 +15,8 @@ export function LinkBrowserEntry({
   machine,
   url,
   disabled,
+  device,
+  zh = false,
   api = machineBrowserApi,
 }: {
   owner: string;
@@ -32,19 +26,19 @@ export function LinkBrowserEntry({
   machine: string;
   url: string;
   disabled: boolean;
+  device: (primary: boolean) => React.JSX.Element;
+  zh?: boolean;
   api?: MachineBrowserApi;
 }): React.JSX.Element | null {
   /** `undefined` while the browser read is pending. */
   const [offered, setOffered] = useState<boolean>();
   const [expectedBrowser, setExpectedBrowser] = useState<string>();
-  const [reason, setReason] = useState("");
   const [open, setOpen] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const abort = new AbortController();
     setOffered(undefined);
     setExpectedBrowser(undefined);
-    setReason("");
     api
       .read(
         account,
@@ -58,49 +52,37 @@ export function LinkBrowserEntry({
             const ok = !upgrade && linkBrowserOffered(read, machine);
             setOffered(ok);
             setExpectedBrowser(ok ? read.browser_identity : undefined);
-            if (!ok) {
-              setReason(
-                upgrade
-                  ? browserErrorText("browser_navigate_identity_unsupported")
-                  : read.admission
-                    ? browserErrorText(read.admission)
-                    : `This account’s Machine browser cannot run on ${machine} now.`,
-              );
-            }
           }
         },
         () => {
           if (!abort.signal.aborted) {
             setOffered(false);
             setExpectedBrowser(undefined);
-            setReason("Could not read this account’s Machine browser.");
           }
         },
       );
     return () => abort.abort();
   }, [account, api, machine, owner, attempt]);
-  if (!offered) {
-    if (offered === undefined) {
-      return <Typography variant="caption" color="text.secondary">Checking this account’s Machine browser…</Typography>;
-    }
-    return (
-      <Stack spacing={0.5} data-link-browser-unavailable="">
-        <Typography variant="caption" color="error">
-          {reason} The sign-in page opens only in the Machine browser, never on this device.
-          Enable or free the browser, then check again.
-        </Typography>
-        <Button size="small" sx={{ alignSelf: "flex-start" }} disabled={disabled} onClick={() => setAttempt((n) => n + 1)}>
-          Check again
-        </Button>
-      </Stack>
-    );
-  }
   return (
     <>
-      <Button variant="contained" disabled={disabled} onClick={() => setOpen(true)}>
-        Open sign-in in this account’s Machine browser
-      </Button>
-      {open && (
+      {offered ? (
+        <Button variant="contained" disabled={disabled} onClick={() => setOpen(true)}>
+          {zh ? "在此账号的 Machine 浏览器中登录" : "Open sign-in in this account’s Machine browser"}
+        </Button>
+      ) : (
+        <Typography variant="caption" color="text.secondary" data-link-browser-unavailable={offered === false ? "" : undefined}>
+          {offered === undefined
+            ? zh ? "正在检查 Machine 浏览器…" : "Checking this account’s Machine browser…"
+            : zh ? "Machine 浏览器暂不可用。" : "The Machine browser is unavailable."}
+        </Typography>
+      )}
+      {device(!offered)}
+      {offered === false && (
+        <Button size="small" sx={{ alignSelf: "flex-start" }} disabled={disabled} onClick={() => setAttempt((n) => n + 1)}>
+          {zh ? "重新检查 Machine 浏览器" : "Check Machine browser again"}
+        </Button>
+      )}
+      {offered && open && (
         <MachineBrowserSheet
           key={`${account}:${machine}`}
           open

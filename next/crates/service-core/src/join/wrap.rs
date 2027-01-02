@@ -5,6 +5,9 @@ use super::*;
 use machine_link::View;
 use rusqlite::{OptionalExtension, Transaction};
 
+pub(super) const CHANGED: &str =
+    "not accepted: The active turn changed. Review this message before sending.";
+
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS service_wrap_live(session TEXT PRIMARY KEY,scope TEXT NOT NULL,worker TEXT NOT NULL,turn TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS service_wrap_pending(effect TEXT PRIMARY KEY,session TEXT NOT NULL,revision INTEGER NOT NULL) STRICT;
@@ -50,6 +53,28 @@ fn current(tx: &Transaction<'_>, s: &str) -> Result<Option<(DeliveryTarget, u64)
     Ok(tx.query_row("SELECT w.worker,w.turn,r.epoch FROM service_wrap_live w JOIN service_runs r USING(session,worker) JOIN service_cursor c USING(session)
     WHERE w.session=? AND r.exited=0 AND c.active=w.turn AND NOT EXISTS (SELECT 1 FROM service_ends e WHERE e.session=r.session AND e.epoch=r.epoch)",[s],
     |r|Ok((DeliveryTarget{worker_epoch:r.get(0)?,turn_id:r.get(1)?},r.get(2)?))).optional()?)
+}
+
+/// The check before this command waited for its place. A Stop and the end of its
+/// turn can come in between, so the same is asked once more inside the write:
+/// the text stays where it is and never starts a turn after that Stop.
+pub(super) fn still_runs(tx: &Transaction<'_>, s: &str, target: &DeliveryTarget) -> Result<()> {
+    ensure!(
+        current(tx, s)?.is_some_and(|(now, _)| now == *target),
+        CHANGED
+    );
+    Ok(())
+}
+
+fn author(tx: &Transaction<'_>, s: &str, prompt: &str) -> Result<Option<Principal>> {
+    let found: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT principal FROM service_ops WHERE session=? AND id=?",
+            (s, command(prompt)),
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found.map(|by| serde_json::from_slice(&by)).transpose()?)
 }
 
 pub(super) fn valid(tx: &Transaction<'_>, s: &str, id: &str) -> Result<bool> {
@@ -100,16 +125,32 @@ impl Joined {
             .read_with(|tx| Ok(current(tx, s)?.map(|(target, _)| target)))
     }
 
+    /// A text which waits already goes first only in a queue that runs, and a
+    /// queued one only if a person wrote it.
+    pub(super) fn wraps_waiting(&self, s: &str, queued: Option<&Id>) -> Result<()> {
+        ensure!(
+            self.latest(s)?.1["paused_by_stop"] != true,
+            "not accepted: Queue is paused"
+        );
+        let Some(prompt) = queued else { return Ok(()) };
+        let by = self.db.read_with(|tx| author(tx, s, prompt))?;
+        ensure!(
+            by.is_some_and(|by| by.signed_in()),
+            "not accepted: Only your own messages can request wrap-up"
+        );
+        Ok(())
+    }
+
     pub(super) fn wrap_up(
         &self,
-        q: &Prompt,
+        s: &str,
+        prompt: &Id,
         target: &DeliveryTarget,
         reg: &Registration,
     ) -> Result<()> {
-        let s = &q.session;
         let (revision, state) = self.latest(s)?;
         ensure!(
-            state["cursor"]["queue"][0] == q.operation
+            state["cursor"]["queue"][0] == *prompt
                 && self.wrap_target(s, reg)?.as_ref() == Some(target),
             "front changed"
         );
@@ -119,13 +160,13 @@ impl Joined {
             .read(&actor, None)?
             .map_or(0, |t| t.expected_rev + 1);
         let effect = format!("steer:{s}:{}", rev + 1);
-        let operation = format!("wrap/{}", q.operation);
+        let operation = format!("wrap/{}", prompt);
         let input = serde_json::to_string(&Steer {
             tag: SteerTag::Steer,
             consume_source: None,
-            session: s.clone(),
-            operation: q.operation.clone(),
-            prompt: q.operation.clone(),
+            session: s.into(),
+            operation: prompt.clone(),
+            prompt: prompt.clone(),
             target: Some(target.clone()),
             checkpoint: None,
             text: String::new(),
@@ -139,10 +180,10 @@ impl Joined {
             Self::check_revision(tx,s,revision)?;
             let (now,epoch)=current(tx,s)?.context("turn changed")?;
             ensure!(now==*target,"turn changed");
-            let person:Vec<u8>=tx.query_row("SELECT principal FROM service_ops WHERE session=? AND id=?",(s,command(&q.operation)),|r|r.get(0))?;
-            ensure!(serde_json::from_slice::<Principal>(&person)?.signed_in(),"person required");
+            let person=author(tx,s,prompt)?.filter(Principal::signed_in).context("person required")?;
+            let person=serde_json::to_vec(&person)?;
             tx.execute("INSERT INTO service_steers(session,operation,scope,person,prompt,epoch,worker,turn,effect,text,google,state)
-              VALUES(?,?,?,?,?,?,?,?,?,'',1,'waiting')",rusqlite::params![s,operation,self.scope,person,q.operation,epoch,target.worker_epoch,target.turn_id,effect])?;
+              VALUES(?,?,?,?,?,?,?,?,?,'',1,'waiting')",rusqlite::params![s,operation,self.scope,person,prompt,epoch,target.worker_epoch,target.turn_id,effect])?;
             tx.execute("INSERT INTO service_wrap_pending VALUES(?,?,?)",(&effect,s,revision))?;
             Ok(())
         })?;

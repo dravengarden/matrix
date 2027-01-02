@@ -26,6 +26,8 @@ pub const CLEANUP_PREFIX: &str = "reclaim-";
 pub const FLOOR_PREFIX: &str = "matrix.egress_facts.v1:";
 pub use connection::vendor;
 pub use machine_floor::Vendor;
+/// Whether the Machine has a line now.
+pub type LineCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 pub type FloorCheck = Arc<dyn Fn(Vendor) -> Result<(), String> + Send + Sync>;
 pub use connection::execution::{Execution, Line};
 pub use connection::{Challenge, Connection, Link, Trust};
@@ -191,6 +193,9 @@ pub trait Ledger: Send {
         Ok(())
     }
     /// Positive evidence for every stale request in a caught-up worker snapshot.
+    /// It reads the turns of this worker that ended, the newest first, until it
+    /// has found every request. While a prompt waits for its first byte, the
+    /// answer of its preparation stands, so no frame makes the link ask again.
     fn questions_ended(&self, view: &View, requests: &[String]) -> Result<bool, Error>;
     /// A display count only. Never used for admission or retirement.
     fn background(&self, _binding: &Session, _worker: &str, _count: Option<u32>) {}
@@ -261,6 +266,10 @@ pub trait Ledger: Send {
     /// record cannot be read. A person must be able to see that.
     fn unreadable(&self, _session: &str) {}
     fn receipt(&self, id: &str) -> Result<Option<Receipt>, Error>;
+    /// Ask again what the claim of this prompt asked. None when it may not
+    /// leave any more, or when its attempt has an outcome. This runs at each
+    /// look before the first byte, so it may not read the history of a session.
+    fn unsent(&self, request: &Request) -> Result<Option<View>, Error>;
     /// The unique latest claimed start in this binding, including a ready worker.
     fn start_for(&self, binding: &Session) -> Result<Option<Receipt>, Error>;
     /// Sessions of this line whose launch got no answer that names a worker.

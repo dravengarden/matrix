@@ -69,7 +69,7 @@ async fn held_automation_never_creates_a_session() -> Result<()> {
     fs::write(&cfg, config.to_string())?;
     let host = Process::start(&cfg).await?;
     let show = json!({"action":"show","id":"morning"}).to_string();
-    timeout(Duration::from_secs(6), async {
+    awaited(async {
         loop {
             let (status, body) = host.request(PATH, Some(&show), &headers).await?;
             assert_eq!(status, 200);
@@ -80,7 +80,7 @@ async fn held_automation_never_creates_a_session() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
-    .await??;
+    .await?;
     host.stop().await?;
     journal()?.read_with(|tx| {
         assert_eq!(
@@ -90,6 +90,109 @@ async fn held_automation_never_creates_a_session() -> Result<()> {
         );
         Ok(())
     })
+}
+
+/// The run ends as refused. Nothing of it was submitted.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn no_automation_runs_on_an_account_closed_for_agents() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = projects::config(root.path())?;
+    let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    v["access_modes"] = json!(true);
+    v["settings_automations"] = json!(true);
+    fs::write(&cfg, v.to_string())?;
+    let host = Process::start(&cfg).await?;
+    automation(
+        &host,
+        json!({"action":"stage","id":"daily","operation":"stage","expected":0,
+           "plan":{"account":"fixture","machine":"fixture","title":"Daily","project":"demo",
+           "text":"report","every_ms":3600000,"window_ms":0}}),
+    )
+    .await?;
+    host.stop().await?;
+    let journal = || Journal::open(&root.path().join("ledger"), &root.path().join("witness"));
+    journal()?.write_with(|tx| {
+        tx.execute(
+            "INSERT INTO service_about_layout VALUES('agent-use
+'||'person',1,'','{\"deny\":[\"fixture\"]}')",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE automations SET state='active',revision=2,due=?",
+            [Time.now().day_ms],
+        )?;
+        Ok(())
+    })?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let _ws = online(&host, &key, &enc).await?;
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let data = automation(&host, json!({"action":"show","id":"daily"})).await?;
+            match data["runs"][0]["state"].as_str() {
+                Some("failed") => {
+                    assert_eq!(data["runs"][0]["error"], "agent_initiated_use_denied");
+                    return Ok(());
+                }
+                None | Some("queued" | "waiting" | "starting" | "blocked") => {}
+                Some(other) => anyhow::bail!("{other}"),
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    host.stop().await?;
+    journal()?.read_with(|tx| {
+        let made: usize =
+            tx.query_row("SELECT count(*) FROM service_sessions", [], |r| r.get(0))?;
+        assert_eq!(made, 0);
+        Ok(())
+    })?;
+
+    // The release before does not know the choice (see `AGENT_USE_OLD` in
+    // control_create.rs). Paused, or with the setting off, it starts none.
+    let before = std::env::var_os("AGENT_USE_OLD");
+    let old = before.as_deref().map_or(Path::new(BIN), Path::new);
+    for (state, offered) in [("paused", true), ("active", false), ("active", true)] {
+        journal()?.write_with(|tx| {
+            if before.is_none() {
+                tx.execute(
+                    "DELETE FROM service_about_layout WHERE owner GLOB 'agent-use*'",
+                    [],
+                )?;
+            }
+            // Two runs of one automation begin at least a minute apart.
+            tx.execute("UPDATE automation_runs SET created=created-120000", [])?;
+            tx.execute(
+                "UPDATE automations SET state=?,due=?",
+                (state, Time.now().day_ms),
+            )?;
+            Ok(())
+        })?;
+        v["settings_automations"] = json!(offered);
+        fs::write(&cfg, v.to_string())?;
+        let host = Process::start_with(&cfg, old).await?;
+        let mut ws = online(&host, &key, &enc).await?;
+        let held = state == "paused" || !offered;
+        // A run first asks the Machine for its checkout.
+        let wait = Duration::from_secs(if held { 4 } else { 20 });
+        let made = match timeout(wait, ws.next()).await {
+            Err(_) => 0,
+            Ok(frame) => {
+                let frame = frame.context("closed")??;
+                let frame: Value = serde_json::from_str(frame.to_text()?)?;
+                usize::from(
+                    frame["command"]["payload"]["session_id"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("n-auto-")),
+                )
+            }
+        };
+        host.stop().await?;
+        assert_eq!(made, usize::from(!held), "{state} {offered}");
+    }
+    Ok(())
 }
 
 async fn automation(host: &Process, q: Value) -> Result<Value> {
@@ -313,7 +416,7 @@ async fn state_of(host: &Process) -> Result<Value> {
 }
 async fn until(host: &Process, want: &str) -> Result<Value> {
     let mut last = Value::Null;
-    for _ in 0..140 {
+    for () in asking() {
         last = state_of(host).await?;
         if last["runs"][0]["state"] == want {
             return Ok(last);
@@ -343,12 +446,12 @@ async fn offline(root: &Path) -> Result<(PathBuf, Process)> {
     // transaction exists, otherwise this would exercise lost intake.
     let row = until(&host, "starting").await?;
     let history = json!({"tag":"history","session":row["runs"][0]["session"]});
-    timeout(Duration::from_secs(8), async {
+    awaited(async {
         while api(&host, &history).await.is_err() {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
     })
-    .await?;
+    .await;
     Ok((cfg, host))
 }
 fn activate(root: &Path) -> Result<()> {
@@ -731,7 +834,15 @@ async fn several_definitions_share_account_limit() -> Result<()> {
     let (key, enc) = enroll(&host, root.path()).await?;
     let mut ws = online(&host, &key, &enc).await?;
     let mut sent = vec![];
-    while let Ok(Ok(f)) = timeout(Duration::from_secs(3), read(&mut ws)).await {
+    // Both reports, and then nothing more for three seconds.
+    loop {
+        let f = if sent.len() < 2 {
+            read(&mut ws).await?
+        } else if let Ok(f) = timeout(Duration::from_secs(3), read(&mut ws)).await {
+            f?
+        } else {
+            break;
+        };
         let c = &f["command"];
         if c["command"] == "adapter_request" {
             let s = c["payload"]["session_id"].as_str().unwrap().to_owned();

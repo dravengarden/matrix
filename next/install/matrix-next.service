@@ -25,7 +25,9 @@ StateDirectoryMode=0700
 ExecStart=@package@/bin/service --config %d/service.json
 Restart=always
 RestartSec=5s
-TimeoutStopSec=15s
+# The service ends within 14 s: 1 for the gateway, 10 for requests, 1 for the
+# ledger, 2 for its threads. The rest is for a busy host.
+TimeoutStopSec=20s
 KillMode=mixed
 NoNewPrivileges=yes
 PrivateTmp=yes

@@ -394,6 +394,9 @@ impl Ledger for Host {
                 pause_mark::check(tx, session, i.pause_mark.as_deref())?;
                 i.order
                     .check(tx, session, pausing::mark(tx, session)?.as_ref(), None)?;
+                if let Some(target) = &i.wrap {
+                    wrap::still_runs(tx, session, target)?;
+                }
             }
             ensure!(pausing::mark(tx, session)? == *mark, CHANGED);
             decision.commit(
@@ -451,6 +454,7 @@ impl Ledger for Host {
             let emptied = matches!(i.edit, Some(Request::Withdraw(_) | Request::Clear(_)))
                 && serde_json::from_str::<Value>(&p.state)?["cursor"]["queue"] == json!([]);
             let revision = turn.expected_rev + 1;
+            let renewal = self.service.plan_renewal(session, i, start);
             let service = self.service.clone();
             // Read at the revision this turn is committed for.
             let moved = match &i.edit {
@@ -550,6 +554,9 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 service.direct_send(tx,session,i,link.as_ref())?;
                 reload::guard(tx,session,&i.id)?;
                 service.guard_update(tx,session,&i.id)?;
+                if let (Some(plan), Some(epoch)) = (&renewal, start) {
+                    service.renew(tx, session, &i.registration, epoch, plan)?;
+                }
                 Joined::record_start(tx, session, i, revision, start)?;
                 save(tx)
             });

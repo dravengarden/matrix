@@ -1,0 +1,105 @@
+--- a/components/machine/src/machine_broker.rs
++++ b/components/machine/src/machine_broker.rs
+@@ -3373,4 +3373,6 @@ async fn run_broker(
+     durable_state: DurableStateView,
+ ) -> Result<()> {
++    // A restarted broker finds the socket of the one before it.
++    let _ = std::fs::remove_file(&args.socket);
+     let listener = UnixListener::bind(&args.socket)?;
+     run_broker_with_runtime_cleanup(
+@@ -6495,5 +6497,5 @@ mod tests {
+             .current_turn_id = None;
+         broker
+-            .hibernate_session("sess-1".into(), "hibernate".into(), None)
++            .hibernate_session("sess-1".into(), "hibernate".into(), None, None)
+             .await;
+         assert!(matches!(rx.recv().await,
+@@ -6931,5 +6933,5 @@ mod tests {
+             .insert("sess-1".into(), u32::MAX);
+         broker
+-            .hibernate_session("sess-1".into(), "unconfirmed".into(), None)
++            .hibernate_session("sess-1".into(), "unconfirmed".into(), None, None)
+             .await;
+         let Some(Frame::CommandAck {
+@@ -6948,5 +6950,5 @@ mod tests {
+         broker.direct_worker_pids.lock().remove("sess-1");
+         broker
+-            .hibernate_session("sess-1".into(), "retry".into(), None)
++            .hibernate_session("sess-1".into(), "retry".into(), None, None)
+             .await;
+         assert!(
+@@ -6968,5 +6970,5 @@ mod tests {
+ 
+         broker
+-            .hibernate_session("sess-1".to_owned(), "hibernate-1".to_owned(), None)
++            .hibernate_session("sess-1".to_owned(), "hibernate-1".to_owned(), None, None)
+             .await;
+         let Some(Frame::CommandAck {
+@@ -6989,5 +6991,5 @@ mod tests {
+ 
+         broker
+-            .hibernate_session("sess-1".to_owned(), "hibernate-2".to_owned(), None)
++            .hibernate_session("sess-1".to_owned(), "hibernate-2".to_owned(), None, None)
+             .await;
+         let Some(Frame::Snapshot { worker }) = controller_rx.recv().await else {
+@@ -7038,5 +7040,5 @@ mod tests {
+             broker.sessions.lock().insert("sess-1".to_owned(), session);
+             broker
+-                .hibernate_session("sess-1".to_owned(), "hibernate-cache".to_owned(), None)
++                .hibernate_session("sess-1".to_owned(), "hibernate-cache".to_owned(), None, None)
+                 .await;
+             assert!(!broker.workers.lock().contains_key("sess-1"));
+@@ -7426,5 +7428,5 @@ mod tests {
+         // Nor does a deleted session hibernate, which would lift its tombstone.
+         broker
+-            .hibernate_session("sess-1".into(), "hibernate-1".into(), None)
++            .hibernate_session("sess-1".into(), "hibernate-1".into(), None, None)
+             .await;
+         assert!(broker.cancelled_sessions.lock().contains("sess-1"));
+@@ -7574,5 +7576,5 @@ mod tests {
+         broker.update_snapshot(idle, 1);
+         broker
+-            .hibernate_session("sess-1".to_owned(), "hibernate-lineage".to_owned(), None)
++            .hibernate_session("sess-1".to_owned(), "hibernate-lineage".to_owned(), None, None)
+             .await;
+         assert!(!broker.workers.lock().contains_key("sess-1"));
+--- a/components/machine/src/machine_broker/tests/hibernation_stop.rs
++++ b/components/machine/src/machine_broker/tests/hibernation_stop.rs
+@@ -21,5 +21,5 @@ async fn hibernation_covers_terminal_events_sent_during_stop_even_after_disconne
+             .insert("sess-1".into(), u32::MAX);
+         let hibernate =
+-            broker.hibernate_session("sess-1".into(), "hibernate".into(), Some("epoch-1".into()));
++            broker.hibernate_session("sess-1".into(), "hibernate".into(), Some("epoch-1".into()), None);
+         let flush = async {
+             assert!(matches!(
+@@ -95,5 +95,5 @@ async fn hibernation_never_stops_a_running_worker_with_native_work_or_prompt_ing
+         while worker_rx.try_recv().is_ok() {}
+         broker
+-            .hibernate_session("sess-1".into(), case.into(), None)
++            .hibernate_session("sess-1".into(), case.into(), None, None)
+             .await;
+         assert!(matches!(
+@@ -116,5 +116,5 @@ async fn hibernation_preserves_unrelated_failures_and_releases_signal_scope_on_a
+     idle.current_turn_id = None;
+     assert!(broker.update_snapshot(idle, 1));
+-    let (_, reservation) = broker.reserve_hibernation("sess-1", None).unwrap();
++    let (_, reservation) = broker.reserve_hibernation("sess-1", None, None).unwrap();
+     let mut event = RuntimeEvent::Status {
+         state: WorkerState::Crashed,
+--- a/components/machine/src/machine_broker/tests/sleep_queue.rs
++++ b/components/machine/src/machine_broker/tests/sleep_queue.rs
+@@ -16,4 +16,5 @@ fn worker(broker: &Broker, name: &str) -> mpsc::UnboundedReceiver<Frame> {
+ fn sleep(name: &str) -> CoreCommand {
+     CoreCommand::HibernateSession {
++        ended_questions: None,
+         session_id: name.into(),
+         command_id: format!("sleep-{name}"),
+--- a/components/machine/src/machine_broker/wrap_up.rs
++++ b/components/machine/src/machine_broker/wrap_up.rs
+@@ -2010,5 +2010,5 @@ mod tests {
+                 .lock()
+                 .insert("s1".into(), u32::MAX);
+-            let stop = broker.hibernate_session("s1".into(), "hibernate".into(), Some("e1".into()));
++            let stop = broker.hibernate_session("s1".into(), "hibernate".into(), Some("e1".into()), None);
+             let flush = async {
+                 assert!(matches!(

@@ -40,7 +40,8 @@ import { dropCopies, dropScreen, PageLedger } from "./pageLedger.ts";
 import { Waiting } from "./waiting.ts";
 import { ReviewSubmit } from "./reviewSubmit.ts";
 import { EarlierText } from "./earlierText.ts";
-import { LATER, heldAction, folderTrashConfirmation } from "./held.ts";
+import { NO_REMOVAL } from "./accountRights.ts";
+import { LATER, heldAction, folderTrashConfirmation, removesAccount } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
 import { type Change, type Changed } from "./manage.ts";
 import { signedTransport } from "./proof.ts";
@@ -713,7 +714,7 @@ if (!migrating) {
       layouts = new BroadcastChannel("matrix-layout");
       layouts.onmessage = ({data}: MessageEvent<unknown>) => {
         if (record(data) && descriptor != null && data["dataset"] === descriptor["dataset_id"])
-          routes.layoutChanged(data["revision"]);
+          routes.layoutChanged(data["revision"], data["scope"]);
       };
     } catch { /* A browser without channels still refreshes the editing tab. */ }
     timings.appOpens();
@@ -763,10 +764,11 @@ if (!migrating) {
     }, true);
     document.addEventListener("click", event => {
       const path = event.composedPath();
-      if (!heldAction(path, browsersOffered(choice)) && (folderTrashEnabled() || !folderTrashConfirmation(path))) return;
+      const removal = removesAccount(path);
+      if (!removal && !heldAction(path, browsersOffered(choice)) && (folderTrashEnabled() || !folderTrashConfirmation(path))) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      active?.tell(LATER);
+      active?.tell(removal ? NO_REMOVAL : LATER);
     }, true);
     for (const press of ["click", "auxclick"] as const)
       document.addEventListener(press, event => transcriptLink(event,

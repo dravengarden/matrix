@@ -25,10 +25,16 @@ fn mark(tx: &Transaction<'_>, id: &str, parent: &str, from: &str, to: &str) -> R
 }
 
 fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
-    let result = match state {
-        "unclear" => "unclear, a person must look",
-        "needs_person" => "a person must look",
-        other => other,
+    let cause = calls::unstarted(tx, id)?.filter(|_| state == "stopped");
+    let state = if cause.is_some() { "failed" } else { state };
+    let result = match (state, cause) {
+        (_, Some(why)) => format!(
+            "failed, error {}: {} and its prompt was not sent",
+            why.code, why.text
+        ),
+        ("unclear", _) => "unclear, a person must look".into(),
+        ("needs_person", _) => "a person must look".into(),
+        (other, _) => other.into(),
     };
     // The title the caller gave it, as in the old notice. Never words of its task.
     let title: String = tx
@@ -59,6 +65,37 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
         tx.execute(
             "UPDATE agent_calls SET state=? WHERE call=? AND state IN ('unclear','needs_person')",
             (state, id),
+        )?;
+    }
+    // Its result is stored, so the worker of the child gives its place back at
+    // once. The dispatcher ends it once it is idle, also one whose start left
+    // while the prompt was taken back. A newer prompt takes this back, and after one that came before the end the usual idle time counts.
+    if changed == 1 {
+        tx.execute(
+            "DELETE FROM service_retired WHERE effect=?",
+            [Clock::row(id)],
+        )?;
+    }
+    if changed == 1 && matches!(state, "finished" | "failed" | "stopped") {
+        // The stop of this call is a newer command of the child too.
+        let stop = tx
+            .query_row(
+                "SELECT caller,cancel_operation FROM agent_calls WHERE call=? AND cancel_operation IS NOT NULL",
+                [id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .map(|(caller, op)| calls::call_id(&caller, &op))
+            .transpose()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO service_rest
+             SELECT session,epoch FROM service_runs JOIN agent_calls ON child=session
+             WHERE call=?1 AND exited=0 AND NOT EXISTS(
+                SELECT 1 FROM service_ops o JOIN service_ops own
+                ON own.session=child AND own.id='command:'||prompt
+                WHERE o.session=child AND o.rowid>own.rowid AND o.id GLOB 'command:*'
+                AND o.id IS NOT 'command:'||?2)",
+            (id, stop),
         )?;
     }
     Ok(())
@@ -155,6 +192,72 @@ impl Notice {
             "notice changed"
         );
         Ok(())
+    }
+}
+
+/// As in the old system: a call that cannot start fails instead of waiting for
+/// ever. What `Launches` names does not count.
+const LAUNCH_LIMIT_MS: u64 = 10 * 60_000;
+
+/// What the ten minutes of a call count from, over every restart. `Waits`: it
+/// waits for something that has its own end, a hold of the account, the crash
+/// brake, a place or the next permitted start. Otherwise the last of its
+/// creation and the stored end of such a wait.
+///
+/// It is kept among the retired effects, so that the release before reads the
+/// ledger as ever. A call has one row at most, written when this changes and
+/// gone with its end.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Clock {
+    Waits,
+    Since(u64),
+}
+impl Clock {
+    fn row(call: &str) -> String {
+        format!("launch:{call}")
+    }
+    fn read(tx: &Transaction<'_>, call: &str) -> Result<Option<Self>> {
+        let text: Option<String> = tx
+            .query_row(
+                "SELECT reason FROM service_retired WHERE effect=?",
+                [Self::row(call)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        text.map(|text| {
+            Ok(match text.as_str() {
+                "waits" => Self::Waits,
+                ms => Self::Since(ms.parse()?),
+            })
+        })
+        .transpose()
+    }
+    fn save(self, tx: &Transaction<'_>, call: &str, child: &str) -> Result<()> {
+        let text = match self {
+            Self::Waits => "waits".into(),
+            Self::Since(ms) => ms.to_string(),
+        };
+        tx.execute(
+            "INSERT INTO service_retired VALUES(?,?,'launch',?,0)
+             ON CONFLICT(effect) DO UPDATE SET reason=excluded.reason",
+            (Self::row(call), child, text),
+        )?;
+        Ok(())
+    }
+    /// `began`: when this service first looked. A call from before it without
+    /// a row is of an older release, and nobody knows what it waited for.
+    fn next(stored: Option<Self>, created: u64, free: bool, began: u64, now: u64) -> Self {
+        match stored {
+            _ if free => Self::Waits,
+            // The wait ended since the last look, or while no service ran.
+            Some(Self::Waits) => Self::Since(now),
+            Some(since) => since,
+            None if created < began => Self::Since(now),
+            None => Self::Since(0),
+        }
+    }
+    fn late(self, created: u64, now: u64) -> bool {
+        matches!(self, Self::Since(ms) if now.saturating_sub(ms.max(created)) > LAUNCH_LIMIT_MS)
     }
 }
 
@@ -636,6 +739,20 @@ impl Joined {
         if matches!(status, ledger::Status::Possible(_)) {
             return Ok(None);
         }
+        if matches!(&status, ledger::Status::Recorded(_, a::Outcome::NotWritten(n)) if n.proof == calls::TAKEN_BACK)
+        {
+            return Ok(Some("stopped"));
+        }
+        // Nothing of it can be sent any more, whatever its start does.
+        if self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_dropped WHERE session=? AND id=?)",
+                (child, command(prompt)),
+                |r| r.get(0),
+            )?)
+        })? {
+            return Ok(Some("stopped"));
+        }
         let reg = self.registration(child)?;
         let summary = self.summary(child, &reg)?;
         if let Start::Unknown(ref u) = summary.start {
@@ -659,31 +776,12 @@ impl Joined {
         {
             return Ok(Some("failed"));
         }
-        if self.db.read_with(|tx| {
-            Ok(tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM service_dropped WHERE session=? AND id=?)",
-                (child, command(prompt)),
-                |r| r.get(0),
-            )?)
-        })? {
-            return Ok(Some("stopped"));
-        }
         if matches!((self.gate)(child), StartGate::AccountHold) {
-            let manual = self.db.read_with(|tx| {
-                let bytes: Option<Vec<u8>> = tx
-                    .query_row(
-                        "SELECT state FROM snapshots WHERE scope=?",
-                        [&self.account_scope()],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let Some(bytes) = bytes else { return Ok(true) };
-                let state = account_authority::State::read(&bytes).map_err(anyhow::Error::msg)?;
-                Ok(state
-                    .holds
+            let manual = self.account_holds()?.is_none_or(|holds| {
+                holds
                     .iter()
-                    .any(|h| h.lift != account_authority::Lift::Time))
-            })?;
+                    .any(|h| h.lift != account_authority::Lift::Time)
+            });
             if manual {
                 return Ok(Some("needs_person"));
             }
@@ -697,8 +795,130 @@ impl Joined {
         .then_some("needs_person"))
     }
 
+    /// The only prompt of this child was taken back before its worker started.
+    /// The start stays for a later message, and until then takes no place.
+    pub(super) fn call_withdrawn(&self, session: &str) -> Result<bool> {
+        let dropped = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_calls JOIN service_dropped
+                 ON session=child AND id='command:'||prompt WHERE child=?)",
+                [session],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })?;
+        Ok(dropped && {
+            let c = &self.latest(session)?.1["cursor"];
+            c["current"].is_null() && c["queue"] == json!([])
+        })
+    }
+
+    /// Known only where a host serves the line.
+    pub(super) fn offline(&self) -> bool {
+        self.line.get().is_some_and(|line| !line())
+    }
+
+    /// The account of this child refused its sign-in. Only a new one helps.
+    fn sign_in_refused(&self) -> Result<bool> {
+        Ok(self.account_holds()?.is_some_and(|holds| {
+            holds
+                .iter()
+                .any(|h| h.lift == account_authority::Lift::Login)
+        }))
+    }
+
+    /// `None`: nothing of the account is stored.
+    fn account_holds(&self) -> Result<Option<Vec<account_authority::Hold>>> {
+        self.db.read_with(|tx| {
+            let bytes: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT state FROM snapshots WHERE scope=?",
+                    [&self.account_scope()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            bytes
+                .map(|bytes| {
+                    account_authority::State::read(&bytes)
+                        .map(|state| state.holds)
+                        .map_err(anyhow::Error::msg)
+                })
+                .transpose()
+        })
+    }
+
+    /// Why this call fails now, with nothing of it sent: its start did not leave,
+    /// or its worker runs and the account lets no turn of it leave. A lost sign-in fails at once. A place or a permitted start comes
+    /// some day, so waiting for one never does.
+    fn unstarted(
+        &self,
+        call: &str,
+        child: &str,
+        prompt: &str,
+        now: u64,
+    ) -> Result<Option<&'static calls::Unstarted>> {
+        let (created, unsent, bound, clock) = self.db.read_with(|tx| {
+            let (created, unsent, bound) = tx.query_row(
+                "SELECT created_ms,cancel_operation IS NULL AND EXISTS(SELECT 1 FROM service_ops
+                 WHERE session=?2 AND id=?3 AND NOT EXISTS(
+                 SELECT 1 FROM attempts WHERE attempt_id=attempt)) AND NOT EXISTS(
+                 SELECT 1 FROM service_dropped WHERE session=?2 AND id=?3),
+                 EXISTS(SELECT 1 FROM service_ops WHERE session=?2 AND id=?3 AND attempt IS NOT NULL)
+                 FROM agent_calls WHERE call=?1",
+                (call, child, command(prompt)),
+                |r| {
+                    Ok((
+                        r.get::<_, u64>(0)?,
+                        r.get::<_, bool>(1)?,
+                        r.get::<_, bool>(2)?,
+                    ))
+                },
+            )?;
+            Ok((created, unsent, bound, Clock::read(tx, call)?))
+        })?;
+        if !unsent {
+            return Ok(None);
+        }
+        let gate = (self.gate)(child);
+        let signed_out = match gate {
+            StartGate::LoginLost => true,
+            StartGate::AccountHold => self.sign_in_refused()?,
+            _ => false,
+        };
+        let cause = if signed_out {
+            &calls::SIGNED_OUT
+        } else {
+            let free = matches!(
+                gate,
+                StartGate::AccountHold
+                    | StartGate::CrashUntil(_)
+                    | StartGate::Brake
+                    | StartGate::Spacing
+            ) || self.runtime.lock().unwrap().waiting.contains_key(child);
+            let began = *self.looked.get_or_init(|| now);
+            let next = Clock::next(clock, created, free, began, now);
+            if clock != Some(next) {
+                self.db.write_with(|tx| next.save(tx, call, child))?;
+            }
+            if !next.late(created, now) {
+                return Ok(None);
+            }
+            &calls::LATE
+        };
+        if bound {
+            return Ok(Some(cause));
+        }
+        let start = self.summary(child, &self.registration(child)?)?.start;
+        let waits = match start {
+            Start::Pending(_) | Start::Held(_) => true,
+            Start::Starting(s) => self.db.attempt(&s.attempt_id)?.is_none(),
+            _ => false,
+        };
+        Ok(waits.then_some(cause))
+    }
+
     pub(super) async fn call_notices(&self, now: u64) -> Result<()> {
         self.settle_watches(now)?;
+        self.looked.get_or_init(|| now);
         // One account sweep handles its own children, then its own parents.
         let mut after = 0u64;
         loop {
@@ -711,6 +931,10 @@ impl Joined {
             }
             for (pos, id, child, prompt) in rows {
                 after = pos;
+                if let Ok(Some(cause)) = self.unstarted(&id, &child, &prompt, now) {
+                    // A refusal leaves it open for the next sweep.
+                    let _ = self.expire_call(&id, cause).await;
+                }
                 if let Ok(Some(state)) = self.resting(&id, &child, &prompt, now) {
                     let done = self.db.write_with(|tx| rest(tx, &id, state, now));
                     if self.apart(&child, "notices", done).is_some() {
@@ -719,6 +943,7 @@ impl Joined {
                 }
             }
         }
+        self.stop_wished().await?;
         let before = {
             let mut rt = self.runtime.lock().unwrap();
             rt.notice.clear();
@@ -933,7 +1158,12 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
     let mut db = rusqlite::Connection::open_in_memory()?;
     let tx = db.transaction()?;
     tx.execute_batch(
-        "CREATE TABLE agent_calls(call,input_digest,state,ended_ms,notice_text,notice,child);
+        "CREATE TABLE agent_calls(call,input_digest,state,ended_ms,notice_text,notice,
+            caller,child,prompt,cancel_operation);
+         CREATE TABLE service_runs(session,epoch,exited);
+         CREATE TABLE service_ops(session,id);
+         CREATE TABLE service_rest(session PRIMARY KEY,epoch);
+         CREATE TABLE service_retired(effect);
          CREATE TABLE service_creation_titles(session); CREATE TABLE service_activity(session,title);
          INSERT INTO service_creation_titles VALUES('named'); INSERT INTO service_activity VALUES('named','A (b)\nc'),('task','private words');",
     )?;
@@ -945,7 +1175,7 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
         ("abcdef", "owed"),
     ] {
         tx.execute(
-            "INSERT INTO agent_calls VALUES(?1,?1,'open',NULL,NULL,'none',?2)",
+            "INSERT INTO agent_calls(call,input_digest,state,notice,child) VALUES(?1,?1,'open','none',?2)",
             (tag, if tag == "abcdef" { "named" } else { "task" }),
         )?;
         rest(&tx, tag, "finished", 1)?;
@@ -985,4 +1215,36 @@ fn managed_notices_are_opt_in_and_native_calls_keep_their_notices() -> Result<()
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn launches_count_ten_minutes_over_every_restart() {
+    const MIN: u64 = 60_000;
+    let next = |clock, free, now| Clock::next(clock, MIN, free, 0, now);
+    // Nothing held it: from its creation, also after a restart.
+    let clock = next(None, false, 2 * MIN);
+    assert!(!clock.late(MIN, 11 * MIN));
+    assert!(clock.late(MIN, 11 * MIN + 1));
+    assert_eq!(
+        Clock::next(Some(clock), MIN, false, 9 * MIN, 9 * MIN),
+        clock
+    );
+    // A place: from the end of the wait, each time anew.
+    for end in [30 * MIN, 90 * MIN] {
+        let clock = next(Some(clock), true, end - 1);
+        assert!(!clock.late(MIN, end));
+        let clock = next(Some(clock), false, end);
+        assert!(!clock.late(MIN, end + 10 * MIN));
+        assert!(clock.late(MIN, end + 10 * MIN + 1));
+    }
+    // A restart every 9 minutes, the Machine never back: one window, not many.
+    let mut clock = Some(Clock::Waits);
+    for n in 1..=3 {
+        clock = Some(Clock::next(clock, MIN, false, n * 9 * MIN, n * 9 * MIN));
+    }
+    assert!(clock.is_some_and(|c| c.late(MIN, 27 * MIN)));
+    // The release before kept nothing, so its calls begin anew once.
+    let old = Clock::next(None, MIN, false, 100 * MIN, 100 * MIN);
+    assert!(!old.late(MIN, 110 * MIN) && old.late(MIN, 111 * MIN));
 }

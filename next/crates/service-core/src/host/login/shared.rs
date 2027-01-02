@@ -240,6 +240,10 @@ impl Shared {
         {
             sign_ins.mark(&row, "cancelled")?;
         }
+        // The page that asked for a key was answered by the previous process.
+        if b.method == "api-key" {
+            sign_ins.end_entry()?;
+        }
         Ok(Self {
             scope: scope.into(),
             account: b.account_id.clone(),
@@ -332,7 +336,12 @@ impl Shared {
     }
     pub fn can_sign_out(&self) -> Result<bool> {
         Ok(self.status().is_some_and(|s| s.state != State::SignedOut)
-            && !self.sign_ins.read(None)?.is_some_and(|r| r.open()))
+            && (self.by_key() || !self.sign_ins.read(None)?.is_some_and(|r| r.open())))
+    }
+    /// A person enters a key here, so an open entry holds nothing yet: no
+    /// provider and no Machine knows of it. It can end at any time.
+    fn by_key(&self) -> bool {
+        self.binding.method == "api-key"
     }
     /// Send the wipe to a Machine that has no place for this account any more.
     pub fn wipe(
@@ -632,7 +641,11 @@ impl Login {
     pub(super) fn one_status(&self, place: &Place) -> Result<(bool, bool, bool)> {
         Ok((
             self.live.lock().unwrap().installed,
-            place.shared.sign_ins.read(None)?.is_some_and(|r| r.open()),
+            place
+                .shared
+                .sign_ins
+                .read(None)?
+                .is_some_and(|r| r.open() && !(place.shared.by_key() && r.expired(now()))),
             false,
         ))
     }
@@ -667,6 +680,14 @@ impl Login {
         let records = &place.shared.sign_ins;
         let mut live = self.live.lock().unwrap();
         let _gate = place.shared.sign_in_gate.lock().unwrap();
+        let by_key = place.shared.by_key();
+        if by_key
+            && records
+                .read(None)?
+                .is_some_and(|r| r.open() && r.expired(now()))
+        {
+            records.end_entry()?;
+        }
         if let Command::Logout(q) = cmd {
             self.one_sign_out(place, route, q.generation)?;
             return Ok(None);
@@ -694,7 +715,13 @@ impl Login {
         if id.is_none() && place.shared.over(&row) {
             return Ok(None);
         }
-        ensure!(row.who == who, "different requester");
+        ensure!(
+            row.who == who
+                || (by_key
+                    && who == "local"
+                    && matches!(cmd, Command::LoginStatus(_) | Command::CancelLogin(_))),
+            "different requester"
+        );
         if self.codex_place()
             && route.scope == place.shared.scope
             && !place.shared.places.contains(&row.binding.machine)
@@ -772,6 +799,7 @@ impl Login {
             let begun = live.device.as_ref() == Some(&row.id);
             let key = nonce()?;
             let sent = online
+                && !by_key
                 && send(Out::CancelLoginRequest {
                     request_id: key.clone(),
                     login_request_id: row.id.clone(),
@@ -800,6 +828,9 @@ impl Login {
             "not signed in, or a sign-in is open"
         );
         ensure!(self.current().unwrap_or(0) == seen, "another sign-in");
+        if shared.by_key() {
+            shared.sign_ins.end_entry()?;
+        }
         shared.vault()?.sign_out(&self.binding.provider)?;
         eprintln!("Account signed out, its Machines are to confirm");
         shared.changed.notify_one();
@@ -846,6 +877,10 @@ impl Login {
                 state.lost.max(shared.native_floor.load(Ordering::Relaxed)),
                 u64::max,
             );
+        // The one before may have lost its page. It can save nothing any more.
+        if shared.by_key() {
+            shared.sign_ins.end_entry()?;
+        }
         let row = shared
             .sign_ins
             .reserve(id, who, &self.binding, floor, None)?;

@@ -1,6 +1,8 @@
 """Offline: one more provider account, on both Machines of the new Matrix.
 
 Nothing here reaches a service, a Machine or a provider, and no input is a key.
+CONFIG is a fresh copy of the live settings. CANDIDATE.from records which ones,
+and `service.py accounts` refuses the candidate once anything in them changed.
 The result is a candidate. The operator checks it with kit/check_places.py and
 `service --check-config` before it replaces anything.
 
@@ -8,12 +10,22 @@ The result is a candidate. The operator checks it with kit/check_places.py and
                    --machines A B [--name N] [--accept-title-request]
     share.py update PROVIDER CONFIG CONTENT TARGET --scope S
     share.py close CONFIG CANDIDATE --scope S
+    share.py remove CONFIG CANDIDATE --scope S
     share.py back CONFIG BEFORE CANDIDATE --scope S
 
 `update` moves the account to a newer signed version and keeps its key and its
-sessions. `close` is the way back once a session exists: no start and no prompt, while
-every session stays readable and the key can still be removed. `back` restores
-the settings from before and refuses when anything else changed since.
+sessions. `close` stops the account once a session exists: no start and no prompt, while
+every session stays readable and the key can still be removed. The account stays
+in the settings, and a service that does not know its provider refuses them.
+`remove` takes it out and keeps its sessions readable. `back` restores the
+settings from before and refuses when anything else changed since.
+
+After `remove` the same package can be staged again. That is a new account: the
+sessions of the removed one stay readable and do not go on.
+
+Sign out in Settings before `remove` or `back`. Without the account no service
+can remove the key any more, so the release kit refuses the candidate until the
+key is gone from the vault and from every Machine that had it.
 """
 import argparse
 import base64
@@ -45,6 +57,12 @@ def need(ok, reason):
 
 def sha(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def made_from(cfg, candidate):
+    """Binds a candidate to the exact settings it was made from."""
+    return {name: sha(json.dumps(item, sort_keys=True, allow_nan=False).encode())
+            for name, item in (("from", cfg), ("candidate", candidate))}
 
 
 def text(item):
@@ -118,6 +136,11 @@ def home(cfg, machine):
     return row
 
 
+def unused(cfg, provider, digest):
+    """No account has this pack. A removed one left its kind for its sessions."""
+    return digest not in [p["digest"] for p in cfg["plugins"]] and cfg["provider_kinds"].get(digest) in (None, KINDS[provider])
+
+
 def switch(cfg, provider, scope, second, machines, account, target, facts, *, name=None, title_request=False):
     """Pure. Adds one account with two places and changes no other account."""
     need(provider in KINDS, "this provider cannot be shared on these Machines")
@@ -135,7 +158,7 @@ def switch(cfg, provider, scope, second, machines, account, target, facts, *, na
          [a["provider_account_id"] for a in [cfg["account"], *accounts.values()]], "account id not available")
     need(cfg.get("account_vault") and not cfg.get("pi_anthropic"), "unexpected configuration")
     need(all(provider != a["provider"] for a in accounts.values()), "provider already has an account")
-    need(cfg["provider_kinds"].get(facts["digest"]) is None, "pack already known")
+    need(unused(cfg, provider, facts["digest"]), "pack already known")
     target = Path(target)
     need(target.is_absolute(), "use an absolute path")
     homes = [home(cfg, machine) for machine in machines]
@@ -174,7 +197,7 @@ def update(cfg, provider, scope, target, facts):
     result = copy.deepcopy(cfg)
     found, target = rows(result, scope), Path(target)
     need(len(found) == 2 and scope in found and found[scope]["provider"] == provider, "no such shared account")
-    need(target.is_absolute() and facts["digest"] not in result["provider_kinds"], "not a new version")
+    need(target.is_absolute() and unused(result, provider, facts["digest"]), "not a new version")
     need(all(a["auth_contract_fingerprint"] == facts["fingerprint"] for a in found.values()),
          "another sign-in contract needs a new key")
     old = pack_of(result, found[scope])
@@ -201,18 +224,29 @@ def close(cfg, scope):
     return result
 
 
+def remove(cfg, scope):
+    """Pure. Takes the account out. The kind of its pack stays, so that its
+    sessions are still known as sessions of this provider."""
+    result = copy.deepcopy(cfg)
+    found = rows(result, scope)
+    need(len(found) == 2 and scope in found, "no such shared account")
+    result["plugins"].remove(pack_of(result, found[scope]))
+    for label in found:
+        del result["accounts"][label]
+        result.get("display_names", {}).get("accounts", {}).pop(label, None)
+    if found[scope]["provider"] == "matrix-pi-openai":
+        result.pop("pi_openai", None)
+    return result
+
+
 def back(actual, before, scope):
     """Pure. Only for an account that never had a session."""
-    found = rows(actual, scope)
-    need(len(found) == 2 and scope in found and not found.keys() & before.get("accounts", {}).keys(),
-         "no such shared account")
-    digest = pack_of(actual, found[scope])["digest"]
-    rest = copy.deepcopy(actual)
-    for label in found:
-        del rest["accounts"][label]
-        rest.get("display_names", {}).get("accounts", {}).pop(label, None)
-    rest["plugins"] = [p for p in rest["plugins"] if p["digest"] != digest]
-    del rest["provider_kinds"][digest]
+    rest = remove(actual, scope)
+    gone = rows(actual, scope)
+    need(not gone.keys() & before.get("accounts", {}).keys(), "no such shared account")
+    digest = pack_of(actual, gone[scope])["digest"]
+    if digest not in before["provider_kinds"]:
+        del rest["provider_kinds"][digest]
     for key in ("accounts", "shared_provider_machines", "pi_openai"):
         if key in before:
             rest[key] = rest[key] if key == "accounts" else before[key]
@@ -241,7 +275,7 @@ def main():
     newer.add_argument("provider", choices=sorted(KINDS))
     for name in ("config", "content", "target"):
         newer.add_argument(name, type=Path)
-    for action, names in (("close", ("config", "candidate")), ("back", ("config", "before", "candidate"))):
+    for action, names in (("close", ("config", "candidate")), ("remove", ("config", "candidate")), ("back", ("config", "before", "candidate"))):
         sub = command.add_parser(action)
         for name in names:
             sub.add_argument(name, type=Path)
@@ -258,12 +292,14 @@ def main():
     elif args.action == "update":
         facts = prepare(args.provider, args.content, args.target)
         result, candidate = update(cfg, args.provider, args.scope, args.target, facts), args.target / "candidate.json"
-    elif args.action == "close":
-        result, candidate = close(cfg, args.scope), args.candidate
+    elif args.action in ("close", "remove"):
+        result, candidate = (close if args.action == "close" else remove)(cfg, args.scope), args.candidate
     else:
         result, candidate = back(cfg, json.loads(args.before.read_bytes()), args.scope), args.candidate
     with candidate.open("x") as out:
         json.dump(result, out, indent=2)
+    with Path(f"{candidate}.from").open("x") as out:
+        json.dump(made_from(cfg, result), out)
     print(candidate)
 
 

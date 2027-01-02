@@ -139,10 +139,7 @@ async fn attach(
 }
 async fn picture(socket: &mut Socket) -> Result<Vec<u8>> {
     loop {
-        match timeout(Duration::from_secs(4), socket.next())
-            .await?
-            .context("closed")??
-        {
+        match awaited(socket.next()).await.context("closed")?? {
             Message::Binary(bytes) => return Ok(bytes.to_vec()),
             Message::Ping(_) => {}
             other => anyhow::bail!("{other:?}"),
@@ -151,7 +148,8 @@ async fn picture(socket: &mut Socket) -> Result<Vec<u8>> {
 }
 async fn ended(socket: &mut Socket) -> Result<Option<u16>> {
     loop {
-        match timeout(Duration::from_secs(5), socket.next()).await? {
+        let claim = "the picture ends with its right or its Machine, not at the next 25 s beat";
+        match within(Duration::from_secs(10), claim, socket.next()).await {
             Some(Ok(Message::Close(frame))) => return Ok(frame.map(|f| f.code.into())),
             None | Some(Err(_)) => return Ok(None),
             Some(Ok(_)) => {}
@@ -207,6 +205,19 @@ async fn browsers_stay_with_their_person_and_account() -> Result<()> {
         assert_eq!(host.http(&at, body).await?.0, 401, "{at}");
     }
     assert_eq!(ask(&host, "bound-none", "", None).await.0, 404);
+    // The list of the sidebar asks no Machine, and names no account of one.
+    let index = "/v1/machine-browser/index";
+    assert_eq!(host.request(index, None, &agent).await?.0, 403);
+    assert_eq!(host.http(index, None).await?.0, 401);
+    let (code, none) = ask(&host, "index", "", None).await;
+    let rows = none["browsers"].as_array().context("no list")?.clone();
+    assert_eq!((code, rows.len()), (200, 2), "{none}");
+    for row in &rows {
+        assert_eq!(row["machines"], json!([]), "{none}");
+        assert_eq!(row["state"], Value::Null);
+        assert_ne!(row["id"], UUID);
+    }
+    assert!(!none.to_string().contains(UUID));
 
     let (key, encryption) = enroll(&host, root).await?;
     let mut ws = online(&host, &key, &encryption).await?;
@@ -214,7 +225,7 @@ async fn browsers_stay_with_their_person_and_account() -> Result<()> {
     assert_eq!(read["admission"], "browser_machine_unavailable");
     // Without its closed list of sites a guarded Machine opens nothing.
     tell(&mut ws, capability(false)).await?;
-    let refused = timeout(Duration::from_secs(3), async {
+    let refused = awaited(async {
         loop {
             let size = json!({"width":720,"height":1280,"scale":1});
             let (_, reply) = ask(&host, "bound-fixture", "/open", Some(size)).await;
@@ -223,7 +234,7 @@ async fn browsers_stay_with_their_person_and_account() -> Result<()> {
             }
         }
     })
-    .await?;
+    .await;
     assert_eq!(
         refused["error"]["code"],
         "browser_destination_guard_unavailable"
@@ -248,6 +259,12 @@ async fn browsers_stay_with_their_person_and_account() -> Result<()> {
         one["state"]["instance"]["instance_id"],
         two["state"]["instance"]["instance_id"]
     );
+    let now = ask(&host, "index", "", None).await.1;
+    for (row, before) in now["browsers"].as_array().unwrap().iter().zip(&rows) {
+        assert_eq!(row["id"], before["id"]);
+        assert_eq!(row["machines"][0]["machine_id"], "fixture", "{now}");
+        assert!(row["state"].is_string(), "{now}");
+    }
     let crossed = json!({"machine_id":"fixture","instance":two["state"]["instance"]});
     assert_eq!(
         ask(&host, "bound-fixture", "/hibernate", Some(crossed))
@@ -262,7 +279,7 @@ async fn browsers_stay_with_their_person_and_account() -> Result<()> {
         asked = next(&mut ws) => asked?,
     };
     assert_eq!(asked["kind"], "attach");
-    let (_, left) = timeout(Duration::from_secs(5), next(&mut ws)).await??;
+    let (_, left) = awaited(next(&mut ws)).await?;
     assert_eq!(
         (&left["kind"], &left["attachment_id"]),
         (&json!("detach"), &asked["attachment_id"])

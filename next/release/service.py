@@ -10,6 +10,9 @@
 
   service.py on NAME=VALUE...             settings that were not there, for the program that runs; `back` takes them out again
   service.py off NAME...                  the same out again, at once
+  service.py accounts CANDIDATE           a candidate of install/paid/share-providers/share.py, never by hand with setting.sh: refused
+                                          while the service that `back` goes to does not know the provider of a new account,
+                                          and when the live settings are not the ones it was made from
   service.py workers                      check the running worker registrations against all account placements
   service.py back                         return any later page first, then the service
 
@@ -28,6 +31,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import page
+from kit.check_places import PROVIDERS
 from page import KEEP, KIT, asked, no, remote, run, step
 
 HOME = "/opt/matrix-next"
@@ -231,6 +235,8 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False, ove
 
     initial = live_config()
     evidence(initial, changed(initial, values or {})[0])
+    can_return(old, initial, values or {})
+    keeps_return(initial, changed(initial, values or {})[0], made["base"])
     if remote(f"test -d {HOME}/releases/{label}")[0]:
         run("rsync", "-r", f"{out}/pack/", f"ovh:{pack}/")
         print(asked(f"sudo nice -n 15 ionice -c3 python3 {pack}/release.py stage {pack} --apply"))
@@ -275,20 +281,89 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False, ove
     remote(f"rm -r {pack}")      # this run's own upload; the release is staged and healthy
 
 
-def page_reader(rev):
+# Once on, the ledger gets rows that a program without the code refuses to go back to.
+NO_RETURN = {"cache_renewal"}
+
+
+def can_return(label, config, values):
+    """Ask the release that `back` goes to, before a setting goes on that could close the way there. CONFIG is its own."""
+    wanted = {name: True for name in NO_RETURN if values.get(name) is True}
+    if not wanted:
+        return
+    file = f"service.ask-{label}.json"
+    put({**config, **wanted}, file)
+    code, text = remote(f"sudo bash -c '. {KIT}/common.sh; check_config \"$1\" \"$2\"' ask {label} /etc/matrix-next/{file}")
+    remote(f"sudo rm -f /etc/matrix-next/{file}")
+    if code:
+        no(f"{label} does not take {' '.join(wanted)}, so there would be no way back: {text[-300:]}")
+
+
+def host_source(rev, name):
     # Rollback can cross the move of the host into service-core.
-    new = "next/crates/service-core/src/host/page.rs"
-    old = "next/crates/service/src/host/page.rs"
+    new = "next/crates/service-core/src/host/" + name
+    old = "next/crates/service/src/host/" + name
     path = run("git", "ls-tree", "--full-tree", "--name-only", rev, "--", new, old)
     if path not in (new, old):
-        no("cannot locate the previous page reader")
+        no(f"cannot locate {name} of the previous service")
     return run("git", "show", f"{rev}:{path}")
+
+
+def page_reader(rev):
+    return host_source(rev, "page.rs")
+
+
+def unknown(config, rev):
+    """{scope: provider} of the accounts that the service of this commit refuses."""
+    paid = {a["one_sign_in"]: a["provider"] for a in config.get("accounts", {}).values()
+            if a.get("provider") in PROVIDERS and a.get("one_sign_in")}
+    source = host_source(rev, "login/shared.rs") if paid else ""
+    return {scope: provider for scope, provider in sorted(paid.items()) if f'"{provider}"' not in source}
+
+
+def sharing():
+    sys.path.insert(0, str(page.HERE.parent / "install/paid/share-providers"))
+    import share
+    return share
+
+
+def known(config, rev):
+    """The settings without these accounts. back.sh takes them only once each of
+    the accounts is signed out."""
+    for scope, provider in unknown(config, rev).items():
+        config = sharing().remove(config, scope)
+        step(f"the service before does not know {provider}, without the account {scope}")
+    return config
+
+
+def keeps_return(config, wanted, rev):
+    """A new account with a key needs a service before that knows its provider.
+    Otherwise nothing could go back when the new service does not start."""
+    if new := {s: p for s, p in unknown(wanted, rev).items() if s not in config.get("accounts", {})}:
+        no(f"the service before does not know {' '.join(sorted(set(new.values())))}. Add the account one service release later")
+
+
+def returned(state):
+    """The settings for the release before, and the same with its own values."""
+    config = moved(live_config(), manifest(state["new"])["service"], manifest(state["old"])["service"])
+    # Files of sessions that are already deleted are still removed only with this setting on.
+    config = closed(config, sorted(set(state.get("added", [])) - {"delete_permanently"}))
+    return config, known(changed(config, state.get("values", {}))[0], state["before"])
 
 
 def back(state):
     old, new = state["old"], state["new"]
     if current() != new:
         no(f"{new} is not the release that runs")
+    # The page before may not offer the sign-out that is still missing, so this
+    # is asked while the new page is there.
+    candidate = returned(state)[1]
+    if live_config().get("accounts", {}).keys() - candidate.get("accounts", {}).keys():
+        file = f"service.ask-{old}.json"
+        put(candidate, file)
+        code, text = remote(f"sudo bash -c '. {KIT}/common.sh; signed_out $E/service.json \"$1\"' ask /etc/matrix-next/{file}")
+        remote(f"sudo rm -f /etc/matrix-next/{file}")
+        if code:
+            no(f"nothing changed: {text[-300:]}")
     target = state.get("page")
     if not target and page.released().get("kind") == "page":
         target = json.loads(asked(f"sudo cat /etc/matrix-next/service.of-{old}.json"))["page"]
@@ -298,12 +373,9 @@ def back(state):
         elif page.switch(target, "back-page-" + time.strftime("%m%d%H%M%S"), busy=True):
             no("page return failed")
         page.remember(state)
-    config = moved(live_config(), manifest(new)["service"], manifest(old)["service"])
+    config, candidate = returned(state)
     if not remote(f"sudo test -e {config['page']}/{LIST}")[0] and LIST not in page_reader(state["before"]):
         no("the service before does not start with the page that is live: page.py back first")
-    # Files of sessions that are already deleted are still removed only with this setting on.
-    config = closed(config, sorted(set(state.get("added", [])) - {"delete_permanently"}))
-    candidate = changed(config, state.get("values", {}))[0]
     proof = page.return_proof(config, candidate)
     put(candidate, f"service.of-{old}.json")
     code, text = remote(f"sudo systemd-run --quiet --pipe --wait --collect bash {KIT}/back.sh {old} {new} --busy", proof)
@@ -316,11 +388,12 @@ def back(state):
 
 
 def setting(name, change, minutes, busy=False, near=lambda: None):
-    """One changed service.json for the program that runs. The host refuses it when the file changed meanwhile."""
+    """One changed service.json for the program that runs. The host refuses it when the file changed meanwhile.
+    BUSY does not wait for running turns, only, for these minutes, for what the host refuses and what then changed nothing."""
     was = asked("sudo sha256sum /etc/matrix-next/service.json").split()[0]
     current = live_config()
     candidate = change(current)
-    prove = page.return_proof if busy and name.startswith("off-") else page.worker_proof
+    prove = page.return_proof if busy and name.startswith(("off-", "undo-")) else page.worker_proof
     prove(current, candidate)
     put(candidate, f"service.set-{name}.json")
 
@@ -331,7 +404,10 @@ def setting(name, change, minutes, busy=False, near=lambda: None):
         return code
     if not busy:
         return page.when_quiet(switch, minutes)
-    if code := switch():
+    end = time.time() + minutes * 60
+    while (code := switch()) in (2, 9) and time.time() < end:
+        time.sleep(15)
+    if code:
         no(f"setting.sh ended with {code}; 9 means an upload is near, repeat in three minutes")
 
 
@@ -356,6 +432,8 @@ def note(state, names):
 
 def turn_on(values, minutes):
     state = page.released()
+    if NO_RETURN & set(values):
+        can_return(under()["old"], returned(under())[1], values)
     before, old = page.before_change(), under().get("added", [])
     stamp = time.strftime("%m%d%H%M%S")
     setting(f"on-{stamp}", lambda config: opened(config, values), minutes, near=before.again)
@@ -385,6 +463,54 @@ def turn_off(names):
     step("off: " + " ".join(names))
 
 
+# What a candidate of share.py can change.
+ACCOUNTS = {"accounts", "plugins", "provider_kinds", "shared_provider_machines", "pi_openai", "display_names"}
+
+
+def accounts(wanted, made, minutes):
+    """A candidate of install/paid/share-providers/share.py, made from the settings that are live. MADE is its record of them."""
+    was = live_config()
+    if made != sharing().made_from(was, wanted):
+        no("this candidate was not made from the settings that are live now. Copy those and run share.py again")
+    if other := sorted(name for name in was.keys() | wanted.keys() if name not in ACCOUNTS and was.get(name) != wanted.get(name)):
+        no(f"more than accounts would change: {other}")
+    keeps_return(was, wanted, under()["before"])
+
+    def replaced(new, old):
+        return lambda config: new if config == old else no("the settings changed meanwhile")
+    before, stamp = page.before_change(), time.strftime("%m%d%H%M%S")
+    setting(f"accounts-{stamp}", replaced(wanted, was), minutes, near=before.again)
+    try:
+        bad = page.healthy(page.local(was["page"]), before)
+    except (Exception, SystemExit) as error:      # a check that cannot be made is red too
+        bad = [f"check failed: {error!r}"]
+    page.unproven(bad)
+    if bad:
+        print("FAULTS", *bad, sep="\n  ")
+        undo_accounts(stamp, was, wanted, minutes)
+        no("the accounts are as before")
+    step("the accounts are live")
+
+
+def undo_accounts(stamp, was, wanted, minutes):
+    """Back to WAS, also while somebody works. As with `off`, a running turn goes on in its worker and a waiting prompt
+    stays in the ledger. The kind of a new package stays, so that a session started meanwhile is still known."""
+    old = {**was, "provider_kinds": {**wanted["provider_kinds"], **was["provider_kinds"]}}
+    name = f"undo-accounts-{stamp}"
+    try:
+        setting(name, lambda config: old if config == wanted else no("the settings changed meanwhile"), minutes, busy=True)
+    except (Exception, SystemExit) as error:
+        try:
+            now = live_config()
+        except (Exception, SystemExit):
+            now = None
+        state = ("THE FAULTY ACCOUNTS ARE STILL LIVE" if now == wanted else
+                 "the settings from before are in place, but not known to be healthy" if now == old else
+                 "NOT KNOWN WHICH SETTINGS ARE LIVE")
+        no(f"{state}: the way back failed ({error}). See setting.sh above. A cut step needs recover.sh on the host, "
+           f"and service.set-{name}.json there holds the settings from before")
+
+
 def under():
     state = page.released()
     return state if state.get("kind") == "service" else state.get("under") or no("no service release is known that can be taken back")
@@ -411,6 +537,9 @@ if __name__ == "__main__":
     on.add_argument("--wait", type=int, default=15, help="minutes")
     on.add_argument("values", nargs="+", metavar="NAME=VALUE")
     does.add_parser("off").add_argument("names", nargs="+")
+    rows = does.add_parser("accounts", help="put a candidate of share.py live")
+    rows.add_argument("candidate", type=Path)
+    rows.add_argument("--wait", type=int, default=15, help="minutes")
     two = does.add_parser("live")
     two.add_argument("id")
     two.add_argument("--wait", type=int, default=15, help="minutes")
@@ -436,6 +565,10 @@ if __name__ == "__main__":
     elif a.do == "on":
         with page.locked("new settings"):
             turn_on({n: json.loads(v) for n, v in (x.split("=", 1) for x in a.values)}, a.wait)
+    elif a.do == "accounts":
+        with page.locked("new accounts"):
+            made = Path(f"{a.candidate}.from")
+            accounts(json.loads(a.candidate.read_text()), json.loads(made.read_text()) if made.exists() else None, a.wait)
     elif a.do == "off":
         with page.locked("settings off"):
             turn_off(a.names)

@@ -76,7 +76,7 @@ async fn projects_bind_before_start() -> Result<()> {
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         serde_json::from_str::<Value>(&body)?,
-        json!({"prompt_holds":true,"projects":[{"name":"demo","machine":"fixture"}],"accounts":[{"scope":"fixture","provider":"codex","machine":"fixture"}]})
+        json!({"prompt_holds":true,"answer_position":true,"delegated":true,"projects":[{"name":"demo","machine":"fixture"}],"accounts":[{"scope":"fixture","provider":"codex","machine":"fixture"}]})
     );
     let token = admin(&cfg, "issue", "host", "fixture").await?;
     assert_eq!(
@@ -142,7 +142,7 @@ async fn refused_or_shared_checkout_never_launches() -> Result<()> {
             reply(&mut ws, id, path, session != "n-shared").await?;
         }
         let history = json!({"tag":"history","session":session});
-        timeout(Duration::from_secs(4), async {
+        awaited(async {
             loop {
                 let page = api(&host, &history).await?;
                 let state = &page["summary"]["start"];
@@ -160,7 +160,7 @@ async fn refused_or_shared_checkout_never_launches() -> Result<()> {
             }
             Ok::<_, anyhow::Error>(())
         })
-        .await??;
+        .await?;
         api(&host, &q).await?;
     }
     host.stop().await?;
@@ -206,7 +206,7 @@ async fn interrupted(kill: bool) -> Result<()> {
     assert_ne!(id, lost);
     reply(&mut ws, lost, "/wrong/n-a", true).await?;
     prepared(&mut ws, id, "/worktrees/n-a", true, false).await?;
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         loop {
             let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
             let start = &page["summary"]["start"];
@@ -228,7 +228,7 @@ async fn interrupted(kill: bool) -> Result<()> {
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     api(&host, &create("n-a")).await?;
     ensure!(
         timeout(Duration::from_millis(250), read(&mut ws))
@@ -306,13 +306,13 @@ async fn recover_worktree_before_launch_and_keep_it_across_end() -> Result<()> {
     )
     .await?;
     let history = json!({"tag":"history","session":"n-a"});
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         while api(&host, &history).await?["items"][0]["state"]["tag"] != "ended" {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     api(
         &host,
         &json!({"tag":"end_worker","operation":"end","session":"n-a","attempt_id":id}),
@@ -325,13 +325,13 @@ async fn recover_worktree_before_launch_and_keep_it_across_end() -> Result<()> {
     ended["state"] = json!("exited");
     ended["exit_detail"] = json!("hibernated");
     send(&mut ws, json!({"type":"snapshot","worker":ended})).await?;
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         while api(&host, &history).await?["summary"]["worker"]["state"] != "ended" {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     host.stop().await?;
     let host = Process::start(&cfg).await?;
     let mut ws = online(&host, &key, &enc).await?;
@@ -399,7 +399,7 @@ async fn enabling_projects_does_not_move_legacy_sessions() -> Result<()> {
 }
 
 async fn ticket(host: &Process) -> Result<String> {
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         loop {
             let page = api(host, &json!({"tag":"history","session":"n-a"})).await?;
             if let Some(id) = page["summary"]["issue"]["input_id"]
@@ -411,7 +411,7 @@ async fn ticket(host: &Process) -> Result<String> {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await?
+    .await
 }
 async fn refused_before_checkout(host: &Process, request: Value) -> Result<()> {
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
