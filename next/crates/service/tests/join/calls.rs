@@ -993,6 +993,38 @@ async fn calls_exit_proof_and_return_guard() -> Result<()> {
     Ok(())
 }
 
+/// An older reader cannot follow a session of Matrix Pi, whoever pays for it.
+#[tokio::test]
+#[ignore = "staged session"]
+async fn matrix_pi_sessions_allow_no_rollback() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let s = fixture_service(db.clone(), catalog_for("codex").await?, "fixture".into());
+    parent(&s, "n-a").await?;
+    for (provider, named) in [
+        ("codex-deepseek", false),
+        ("matrix-pi-openai", true),
+        ("matrix-pi-deepseek", true),
+    ] {
+        db.write_with(|tx| {
+            tx.execute(
+                "UPDATE service_sessions SET registration=CAST(json_set(CAST(registration AS TEXT),'$.provider',?) AS BLOB)
+                 WHERE session='n-a'",
+                [provider],
+            )?;
+            Ok(())
+        })?;
+        let text = refusal(&root.path().join("db"))?.unwrap_or_default();
+        assert_eq!(
+            text.contains("no rollback for n-a"),
+            named,
+            "{provider}: {text}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "staged session"]
 async fn calls_limit_changes_after_intake() -> Result<()> {
