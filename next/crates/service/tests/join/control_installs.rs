@@ -80,10 +80,13 @@ struct Issuer {
 impl Issuer {
     /// Changes the settings, and starts the service behind a local issuer.
     async fn start(root: &Path, cfg: &Path, service: &Path) -> Result<Self> {
+        // Its files have the names of the files of the Machine.
+        let own = root.join("issuer");
+        fs::create_dir(&own)?;
         let mut child = tokio::process::Command::new("node")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/signin.mjs"))
             .args([service, cfg, Path::new("serve")])
-            .current_dir(root)
+            .current_dir(own)
             .kill_on_drop(true)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -99,7 +102,7 @@ impl Issuer {
         })
     }
     fn behind(root: &Path, service: &Path) -> Result<PathBuf> {
-        let at: Value = serde_json::from_slice(&fs::read(root.join("issuer.json"))?)?;
+        let at: Value = serde_json::from_slice(&fs::read(root.join("issuer/issuer.json"))?)?;
         let name = service.to_string_lossy();
         let program = root.join(format!("service-{:x}", Sha256::digest(name.as_bytes())));
         fs::write(
@@ -335,5 +338,57 @@ async fn an_extension_is_installed_once_and_only_by_a_person_who_signed_in_just_
     let again = r.wants(TARGET, "again", catalog).await?;
     assert_eq!(again["value"]["error"], "refused_before", "{again}");
     ensure!(r.cards().await?.is_empty());
+    r.host.stop().await
+}
+
+/// The release before knows neither the question nor the setting. It changes
+/// nothing, and the way forward finds the open card again and only reads the
+/// install that a person confirmed.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn an_open_and_a_confirmed_extension_survive_the_release_before() -> Result<()> {
+    let before = std::env::var_os("RETURN_SERVICE").map(PathBuf::from);
+    let before = before.as_deref().unwrap_or(Path::new(BIN));
+    let root = tempfile::tempdir()?;
+    let (mut r, mut issuer) = desk(root.path(), Path::new(BIN)).await?;
+    let person = issuer.sign_in(&r.host).await?;
+    r.extensions.silent = true;
+    r.wants("n-a", "sent", json!({"file":"two.json"})).await?;
+    let card = r.cards().await?[0].clone();
+    let body = json!({"session":"n-a","operation":"sent","binding":card["binding"],"install":true});
+    let (at, text, headers) = (r.host.addr, body.to_string(), browser(&person));
+    let lost = tokio::spawn(async move { post(at, &text, &headers).await });
+    r.until("no installation", |r| r.extensions.installed.len() == 1)
+        .await?;
+    r.wants(TARGET, "open", json!({"file":"one.json"})).await?;
+    let open = r.cards().await?;
+    ensure!(
+        open.len() == 1 && open[0]["operation"] == "open",
+        "{open:?}"
+    );
+
+    r.host.child.kill().await?;
+    ensure!(lost.await?.is_err());
+    let settings = fs::read(&r.cfg)?;
+    r.check_return(before)?;
+    let read = r.extensions.read;
+    let program = Issuer::behind(root.path(), before)?;
+    r.host = Process::start_with(&r.cfg, &program).await?;
+    r.managed(&["n-a", TARGET]).await?;
+    r.pump(1500).await?;
+    assert_eq!(r.extensions.installed, ["two"]);
+    assert_eq!(r.extensions.read, read);
+
+    r.host.child.kill().await?;
+    fs::write(&r.cfg, settings)?;
+    r.host = Process::start_with(&r.cfg, &issuer.program).await?;
+    r.managed(&["n-a", TARGET]).await?;
+    r.granted().await?;
+    assert_eq!(r.cards().await?, open);
+    r.until("the step was not read", |r| r.extensions.read > read)
+        .await?;
+    r.pump(500).await?;
+    assert_eq!(r.control_receipt("sent").await?["status"], "accepted");
+    assert_eq!(r.extensions.installed, ["two"]);
     r.host.stop().await
 }
