@@ -119,6 +119,13 @@ pub(super) fn written() -> Result<std::collections::BTreeMap<String, bool>> {
                 if table == "ui" && path.ends_with("service-core/src/host/storage/ui_history.rs") {
                     continue;
                 }
+                // Store::open creates these on node.sqlite of a node only. A
+                // node has no release to go back to: its copy is made anew.
+                if ["facts", "answers", "stands"].contains(&table)
+                    && path.ends_with("service-core/src/join/facts.rs")
+                {
+                    continue;
+                }
                 let whole = part.split(';').next().unwrap_or(part);
                 *written.entry(table.to_owned()).or_insert(true) &=
                     !whole.contains("WITHOUT ROWID");
