@@ -4,6 +4,7 @@
 //! own and never starts the run.
 use crate::{Cron, GRACE_MS, Refusal, SHORTEST_MS, Step};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +60,48 @@ pub fn digest_of(binding: &str) -> &str {
 pub const fn interval(every: u64) -> Result<(), Refusal> {
     if every > 0 && every < SHORTEST_MS.unsigned_abs() {
         return Err(Refusal::TooOften);
+    }
+    Ok(())
+}
+
+/// A number with `s`, `m`, `h` or `d`, in milliseconds.
+#[must_use]
+pub fn duration(s: &str) -> Option<u64> {
+    let (n, unit) = s.split_at_checked(s.len().checked_sub(1)?)?;
+    if !n.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    n.parse::<u64>().ok()?.checked_mul(match unit {
+        "s" => 1000,
+        "m" => 60000,
+        "h" => 3600000,
+        "d" => 86400000,
+        _ => return None,
+    })
+}
+
+/// Two things of an old plan that no run ever had: the old Matrix refused
+/// them with these codes, or its Machine did at every start.
+pub fn unused(args: &Value) -> Result<(), (String, String)> {
+    let file = args["files"]["automation.jsonc"].as_str();
+    let file = file.and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let spec = file.as_ref().unwrap_or(&args["spec"]);
+    let scopes = &spec["agent"]["cowboy_read_scopes"];
+    for (asked, code, why) in [
+        (
+            !scopes.is_null() && *scopes != json!([]),
+            "incompatible_mcp_scopes",
+            "A run has no Matrix tools, so it can read nothing of Matrix. Leave cowboy_read_scopes out.",
+        ),
+        (
+            !spec["preflight"].is_null(),
+            "preflight_runtime_not_pinned",
+            "No script runs before a run here, and none did in the old Matrix. Leave preflight out.",
+        ),
+    ] {
+        if asked {
+            return Err((code.into(), why.into()));
+        }
     }
     Ok(())
 }
