@@ -99,6 +99,18 @@ impl Joined {
             {
                 return Ok(Some(issue));
             }
+            // Both Machines are there and the worker is not. What a person can
+            // do is to end it, not to reconnect.
+            if ticket.is_none()
+                && reason == Reason::Interrupted
+                && self
+                    .db
+                    .read_with(|tx| machine::view(tx, session))?
+                    .is_some_and(|v| v.unreachable && !v.exited)
+                && let Some(issue) = self.end_issue(session)?
+            {
+                return Ok(Some(issue));
+            }
             let detail = match reason {
                 Reason::WorkerOffline
                     if self

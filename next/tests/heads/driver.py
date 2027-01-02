@@ -124,7 +124,9 @@ class Heads(World):
     def account_on(self, machine, account):
         place = dict(machine=machine, exit="192.0.2.10", network="ipv4_only_v1")
         policy = json.loads(Path("/etc/policy.json").read_text())
-        policy.update(places=[place], own_login_allowed=True)
+        policy.update(places=[place], own_login_allowed=True,
+                      # The service is killed more often here than any account allows.
+                      brake_crashes=16, brake_window_ms=1000)
         policy["limits"].update(sessions_at_once=4, turns_at_once=4)
         return dict(
             policy=policy, plugin=json.loads(Path("/etc/account.json").read_text()) | dict(limits=policy["limits"]),
@@ -348,19 +350,20 @@ def lost(w):
 
 
 def leave(w, session):
+    """End the worker. A command whose end nobody saw becomes uncertain a few
+    seconds after the turn. The person then decides once more, as in the page."""
     worker = lambda: w.page(session)["summary"].get("worker") or {}
-    if worker().get("state") == "available":
-        for _ in range(4):
-            # A command whose end nobody saw becomes uncertain a few seconds
-            # after the turn. The person then decides once more, as in the page.
-            w.do("end_worker", session, attempt_id=worker()["attempt_id"])
-            end = time.monotonic() + 15
-            while worker().get("state", "ended") != "ended" and time.monotonic() < end:
-                time.sleep(.2)
-            if worker().get("state", "ended") == "ended":
-                return
-            print("still ending:", w.page(session)["summary"].get("worker"), flush=True)
-        raise AssertionError(w.raw(session)[-3000:])
+    state = lambda: worker().get("state", "ended")
+    for _ in range(6):
+        if state() != "ended":
+            w.ask("/v1/commands", w.command("end_worker", session, attempt_id=worker()["attempt_id"]))
+        end = time.monotonic() + 15
+        while state() != "ended" and time.monotonic() < end:
+            time.sleep(.2)
+        if state() == "ended":
+            return
+        print("still ending:", worker(), w.issue(session), flush=True)
+    raise AssertionError((w.view(session), w.raw(session)[-3000:]))
 
 
 def slept(w):
@@ -529,6 +532,11 @@ def unworked(w):
         assert alive(name)
         wanted(w, "end", session, prompt)
         print("WITHOUT THE WORKER | restarted", again, "| gone", gone(w, session, name, 20), "s |", w.issue(session), flush=True)
+        # Its end is proven by nobody. A person frees the place.
+        press = lambda: w.ask("/v1/commands", w.command("end_anyway", session, end_id=w.issue(session).get("input_id", "none")))
+        answers = []
+        until(lambda: answers.append(press()) or answers[-1][0] == 200, 120, lambda: (answers[-1], w.view(session)))
+        until(lambda: (w.page(session)["summary"].get("worker") or {}).get("state", "ended") == "ended", 15, lambda: w.view(session))
     done("without its worker End reaches the command")
 
 
