@@ -217,6 +217,9 @@ function showSessionNotification(message) {
 const SHELL_NETWORK_PARAMS = ["matrix-recover", "matrix-update", "cowboy-recover", "cowboy-update"];
 const BOOT_ASSET_FETCHES = 6;
 let shellRefresh;
+/** The build that is being stored, and whether a page has opened a newer one since. */
+let storing;
+let overtaken = false;
 // Pages watching the refresh that is running now. The update control fills from
 // this count, so every client sees one download — including a page that joined
 // the refresh a navigation had already started, which is told the current count
@@ -536,7 +539,7 @@ async function cacheBootAssets(urls, fresh = false) {
   let lastProgress = 0;
   publishShellProgress(0, urls.length);
   async function worker() {
-    while (!failed && next < urls.length) {
+    while (!failed && !overtaken && next < urls.length) {
       const url = urls[next++];
       try {
         if (fresh || !await cachedBootAsset(url, assets)) {
@@ -562,12 +565,19 @@ async function cacheBootAssets(urls, fresh = false) {
     }
   }
   await Promise.all(Array.from({ length: Math.min(BOOT_ASSET_FETCHES, urls.length) }, worker));
-  return !failed;
+  return !failed && !overtaken;
 }
 
 // Fetch the deployed shell and cache its boot assets; promote it only when the
 // whole set is here, so a cached shell can always boot without the network.
 function refreshShell(candidate, fresh = false) {
+  // On a slow line a page can open a newer build while the first one is still
+  // being stored. Storing the first would take that page back to it.
+  const tag = candidate?.headers.get("etag");
+  if (shellRefresh && tag && storing && tag !== storing) {
+    overtaken = true;
+    return shellRefresh.then(() => refreshShell(candidate, fresh));
+  }
   shellRefresh ??= (async () => {
     try {
       // A device that rolled back has already watched this build fail to
@@ -575,6 +585,7 @@ function refreshShell(candidate, fresh = false) {
       if (await rollbackAttempts() > 0) return false;
       const response = candidate ?? await deployedIndex();
       if (!isShellResponse({ pathname: "/" }, response)) return false;
+      storing = response.headers.get("etag");
       // A body that stays silent for good would hold back every later refresh.
       const html = await Promise.race([
         response.clone().text(),
@@ -586,7 +597,7 @@ function refreshShell(candidate, fresh = false) {
       if (!await cacheBootAssets(urls, fresh)) return false;
       // Re-checked: a rollback can land while this refresh is in flight, and
       // promoting here would undo it.
-      if (await rollbackAttempts() > 0) return false;
+      if (await rollbackAttempts() > 0 || overtaken) return false;
       await (await caches.open(SHELL_CACHE)).put("/", response);
       await pruneGenerations().catch(reportCacheFailure);
       return true;
@@ -597,6 +608,8 @@ function refreshShell(candidate, fresh = false) {
   })().finally(() => {
     shellRefresh = undefined;
     shellProgress = undefined;
+    storing = undefined;
+    overtaken = false;
   });
   return shellRefresh;
 }

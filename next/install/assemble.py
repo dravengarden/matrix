@@ -139,7 +139,7 @@ def assemble(base, adapter, output, generation, guard=None, earlier=(), bundle=N
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bundle", help="HTTPS origin for verified asset downloads")
+    parser.add_argument("--bundle", help="HTTPS address of the page itself, for a page that checks every file")
     parser.add_argument("web", type=Path)
     parser.add_argument("adapter", type=Path)
     parser.add_argument("output", type=Path)

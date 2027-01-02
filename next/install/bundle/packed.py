@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .publish import PACKABLE, PACKED, files, unpacked
+from .files import PACKABLE, PACKED, files, unpacked
 
 HERE = Path(__file__).parent
 

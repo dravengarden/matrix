@@ -2,7 +2,7 @@
 import json
 import shutil
 
-from .publish import files
+from .files import files
 
 HISTORY = ".bundle-history"
 

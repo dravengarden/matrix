@@ -229,10 +229,12 @@ http://:{$PLACE_MAIN_PORT:7603} {
 	request_header -Matrix-Place
 	request_header Matrix-Device {http.request.remote.host}
 	# Parts of the page have their content in their name, and the page checks
-	# them. What is not here comes from the service.
+	# them. What is not here comes from the service, and so does a part that the
+	# page found wrong: it asks for that once more with this word.
 	@here {
 		method GET HEAD
 		path /assets/*
+		not query from=service
 		file {
 			root {$PLACE_PAGE}
 		}

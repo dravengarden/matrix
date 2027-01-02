@@ -9,6 +9,8 @@ with background work off, a tool whose review was left out does not run
 with background work off, a command ends with its call
 host::storage::claude_requires_unknown_holds_before_admission
 host::storage::login::tests::a_moved_account_opens_only_after_the_record_and_by_a_person
+host::storage::login::tests::fresh_subscription_requires_own_login_and_bound_browser_evidence
+host::storage::login::tests::fresh_subscriptions_cannot_claim_the_same_identity
 join::account::tests::claude_crash
 join::account::tests::claude_inventory
 join::account::tests::claude_start
