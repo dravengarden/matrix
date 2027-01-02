@@ -46,7 +46,8 @@ if [[ $full ]] || native; then
   export SESSION_FIXTURE=$home/session-$parts
   if [[ ! -d $SESSION_FIXTURE ]]; then
     find "$home" -maxdepth 1 -name 'session-*' -mtime +3 -exec rm -rf {} +
-    wasm=$(shell bash crates/session-core/build-wasm.sh | tail -1)
+    # Its stable Cargo refuses the name of a code generator, and has only LLVM.
+    wasm=$(shell env -u CARGO_PROFILE_DEV_CODEGEN_BACKEND bash crates/session-core/build-wasm.sh | tail -1)
     [[ -s $wasm ]]
     shell bash packs/session/stage.sh "$wasm" "$SESSION_FIXTURE.new"
     mv "$SESSION_FIXTURE.new" "$SESSION_FIXTURE"
