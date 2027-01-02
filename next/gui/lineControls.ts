@@ -8,7 +8,7 @@ import { delivery } from "./delivery.ts";
 import { deliveryAttempt, endDelivery, launchAction, recoverLaunch, reload } from "./reload.ts";
 import { queuedEnd, type Outcome } from "./actions.ts";
 import { configRevert } from "./configRevert.ts";
-import { array, decodeDeliveryTarget, record, Refusal } from "../crates/service/contract.generated.ts";
+import { array, decodeDeliveryTarget, record, Refusal, type T_Entry } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { pageEdit, queueFrame, sameParts } from "./pageQueue.ts";
 import { editQueue, type Edit, type Edited } from "./queue.ts";
@@ -138,11 +138,20 @@ export abstract class Controls extends Conversation {
       }
       case "permission": {
         const key = await questionKey(message["request_id"]);
-        const matches = this.known(session).record?.items.filter(
-          (entry) => waitingApproval(entry)?.request === key,
-        );
+        const named = (items: readonly T_Entry[] | undefined) =>
+          items?.filter((entry) => waitingApproval(entry)?.request === key);
+        let matches = named(this.known(session).record?.items);
+        // A child is answered from its parent before anybody opened it.
+        if (matches?.length !== 1)
+          matches = named((await this.history(session).catch(() => undefined))?.items);
         const item = matches?.length === 1 ? matches[0] : undefined;
         const question = item === undefined ? undefined : waitingApproval(item);
+        // The ID alone can name a later question of a new worker. The place
+        // of the one on the screen goes with the answer.
+        const seq = message["seq"];
+        const position = typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0 ? seq : undefined;
+        if (this.actions.answerPosition && position === undefined)
+          return this.error(session, "Read this question again before you answer it. Nothing was sent.");
         const choice =
           question === undefined ? undefined : chosen(question.options, message["option_id"]);
         if (question === undefined || choice === undefined)
@@ -157,6 +166,7 @@ export abstract class Controls extends Conversation {
           sequence: question.sequence,
           request: question.request,
           ...choice,
+          ...(this.actions.answerPosition && position !== undefined ? { position } : {}),
         });
         return;
       }

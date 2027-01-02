@@ -36,7 +36,7 @@ export function DelegatedQuestionSheet({
   );
   const elicitation = useMemo(() => (toolCall ? elicitationOf(toolCall) : null), [toolCall]);
   const invalid = elicitation === null && toolCall !== null && hasElicitationPayload(toolCall);
-  const response = usePermissionResponse(input.child, input.request_id);
+  const response = usePermissionResponse(input.child, input.request_id, input.seq);
   const respond = (optionId: string): void => {
     haptic();
     response.respond(optionId);

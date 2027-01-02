@@ -175,6 +175,8 @@ export interface SessionAwaiting {
 interface PeerWatchInputBase {
   child: string;
   request_id: string;
+  /** The place of the request in its session, where the server tells it. */
+  seq?: number;
   title: string;
   summary: string;
 }
@@ -659,6 +661,8 @@ export type Inbound =
       type: "permission";
       session_id: string;
       request_id: string;
+      /** The place of the request that was shown. Its ID starts over with each worker. */
+      seq?: number;
       option_id?: string;
     }
   | { type: "delete_session"; session_id: string }

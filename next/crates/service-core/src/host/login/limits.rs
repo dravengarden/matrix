@@ -159,6 +159,43 @@ impl Route {
                 })
                 .is_ok()
             }
+            Out::ConsumePortableReset {
+                request_id,
+                request,
+            } => {
+                let Some(login) = self.login() else {
+                    return false;
+                };
+                let n = request.auth_generation;
+                if login.usage_replica() != Some(n) || !usage_ready(self) {
+                    return false;
+                }
+                // A write that broke in the middle may have arrived. It is no
+                // reason to send the reset to another Machine.
+                let mut broke = false;
+                let sent = link.spend_reset(conn, request_id, request, |send| {
+                    if !self.guard.valid() {
+                        return None;
+                    }
+                    // A used up limit is why a person spends a reset. Every
+                    // other hold stops it, as it stops a question.
+                    login
+                        .while_current(n, || {
+                            let passes = |hold: &ac::Hold| login.passes(hold);
+                            let mut send = || {
+                                let sent = send();
+                                broke = sent.is_err();
+                                sent
+                            };
+                            self.authority
+                                .observe_past(&self.scope, passes, |_| send())
+                                .ok()
+                                .flatten()
+                        })
+                        .flatten()
+                });
+                sent.is_ok() || broke
+            }
             command => link.login(conn, command).is_ok(),
         }
     }
@@ -344,7 +381,11 @@ impl Login {
                         Err("sign_in_changed")
                     } else if *accepted {
                         let read = if codex { windows } else { figures };
-                        read(payload.as_ref(), now()).ok_or("no_reading")
+                        let read = read(payload.as_ref(), now()).ok_or("no_reading");
+                        if codex && read.is_ok() {
+                            self.saw_resets(reading.login, payload.as_ref(), now());
+                        }
+                        read
                     } else {
                         Err(reason(detail.as_deref()))
                     });

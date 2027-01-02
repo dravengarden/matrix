@@ -54,6 +54,13 @@ impl Kept {
         known.iter().filter(gone).cloned().collect()
     }
 
+    pub fn has(&self, machine: &str, account: &str) -> bool {
+        let known = self.profiles.lock().unwrap();
+        known
+            .iter()
+            .any(|p| p.machine_id == machine && p.account_id == account)
+    }
+
     pub fn add(&self, profile: Profile) -> Result<(), Refused> {
         self.change(|all| {
             let new = !all.contains(&profile);

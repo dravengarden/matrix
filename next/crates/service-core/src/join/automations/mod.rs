@@ -300,7 +300,9 @@ fn read(
             result.proposed_digest = Some(digest(&bytes));
             result.proposed_plan = Some(serde_json::from_slice(&bytes)?);
         }
-        let mut runs=tx.prepare("SELECT session,title,revision,created,due,CASE state WHEN 'launch_unknown' THEN 'unknown' ELSE state END,seen,rowid FROM automation_runs WHERE owner=?1 AND id=?2 AND (?3 IS NULL OR session=?3) AND rowid<?4 ORDER BY rowid DESC LIMIT 32")?;
+        let mut runs=tx.prepare("SELECT session,title,revision,created,due,CASE state WHEN 'launch_unknown' THEN 'unknown' ELSE state END,seen,rowid,
+            state='failed' AND NOT EXISTS(SELECT 1 FROM service_sessions s WHERE s.session=automation_runs.session)
+            FROM automation_runs WHERE owner=?1 AND id=?2 AND (?3 IS NULL OR session=?3) AND rowid<?4 ORDER BY rowid DESC LIMIT 32")?;
         result.runs = runs
             .query_map(
                 (owner, id, &q.run, q.before.unwrap_or(i64::MAX as u64)),
@@ -314,6 +316,9 @@ fn read(
                         state: r.get(5)?,
                         seen: r.get(6)?,
                         position: r.get(7)?,
+                        // Only an account closed to agents fails a run before
+                        // it has a session. Later its session has the reason.
+                        error: r.get::<_, bool>(8)?.then(|| agent_use::DENIED.into()),
                     })
                 },
             )?

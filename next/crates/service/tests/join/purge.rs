@@ -134,6 +134,18 @@ fn rows(root: &Path) -> Result<Rows> {
     }
     Ok(all)
 }
+/// What the service noted of conversations that the provider still has.
+pub(super) fn remains(root: &Path) -> Result<Vec<Value>> {
+    let db = rusqlite::Connection::open_with_flags(
+        root.join("ledger/ledger.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    db.prepare("SELECT body FROM service_about_layout WHERE owner GLOB 'provider-conversation*' ORDER BY owner")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .map(|body| Ok(serde_json::from_str(&body?)?))
+        .collect()
+}
 /// What names this session, by table.
 fn naming(root: &Path, session: &str) -> Result<Vec<String>> {
     Ok(rows(root)?
@@ -372,6 +384,8 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
         "deliveries",
         "effects",
         "log",
+        // Where its conversation is, see `remains`.
+        "service_about_layout",
         "service_trash_plans",
         "service_tree_names",
         "snapshots",
@@ -738,9 +752,15 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     }
     let tree = copy_of(&host, &mut ws, "n-b").await?;
     event(&mut ws, 6, json!({"event":"error","message":SECRET})).await?;
+    for seq in [7, 8] {
+        event(&mut ws, seq, json!({"event":"update","update":{"sessionUpdate":"cowboy_subagent","sessionId":"helper","title":SECRET,"state":"completed"}})).await?;
+    }
+    assert!(remains(root.path())?.is_empty());
     soon(&host, &change("trash", "away")).await?;
     workers::next(&mut ws, "hibernate_session").await?;
-    send(&mut ws, json!({"type":"snapshot","worker":slept(&start,6)})).await?;
+    let mut rested = slept(&start, 8);
+    rested["agent_session_id"] = json!("thread");
+    send(&mut ws, json!({"type":"snapshot","worker":rested})).await?;
     at_last(&host, "n-a", "a copy of it has not started").await?;
     reply(&mut ws, tree, "/worktrees/n-b", true).await?;
     let copy = workers::next(&mut ws, "ensure_session").await?;
@@ -756,6 +776,28 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     let gone = erased(&host, "n-a").await?;
     assert_eq!(gone["gone"], json!([{"session":"n-a","archived":true}]));
     assert!(!mentions(root.path(), SECRET)?);
+    // The provider still has both. Where they are is known, and no word of them.
+    let left = remains(root.path())?;
+    assert_eq!(
+        left.iter()
+            .map(|r| (r["conversation"].as_str(), r["kind"].as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (Some("helper"), Some("helper")),
+            (Some("thread"), Some("own"))
+        ]
+    );
+    for row in &left {
+        let mut row = row.clone();
+        let fields = row.as_object_mut().context("row")?;
+        ensure!(fields.remove("at").is_some_and(|at| at.as_u64() > Some(0)));
+        fields.retain(|name, _| name != "conversation" && name != "kind");
+        assert_eq!(
+            row,
+            json!({"provider":start["session"]["provider"],"machine":"fixture","account":"fixture",
+                "account_id":start["session"]["provider_account_id"],"session":"n-a"})
+        );
+    }
     let read_source = |host: &Process| {
         let ask = json!({"session":"n-a","limit":50}).to_string();
         let headers = person();
@@ -815,6 +857,12 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
         .remove("native_fork");
     send(&mut ws, json!({"type":"snapshot","worker":done})).await?;
     erased(&host, "n-b").await?;
+    // The copy names what it was made from, which it can still need there.
+    let now = remains(root.path())?;
+    assert_eq!(now[..2], left[..]);
+    assert_eq!(now.len(), 3);
+    assert_eq!(now[2]["conversation"], "copy");
+    assert_eq!(now[2]["base"], "thread");
     assert!(!mentions(root.path(), "shown in the copy")?);
     assert!(read_source(&host).await?.starts_with("HTTP/1.1 409"));
     // Only the original proven workspace is eligible. The other Machine
@@ -1158,3 +1206,6 @@ async fn steer_survives_another_sessions_late_checkout() -> Result<()> {
     assert_eq!(sent["turn_id"], *id);
     host.stop().await
 }
+
+#[path = "way_back.rs"]
+mod way_back;

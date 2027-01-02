@@ -200,8 +200,12 @@ export class Line extends EventTarget {
     if (!this.#app.migrating && this.#both.up.has("new") && record(this.#app.choice) && this.#app.choice["mute"] === true) showMute(message);
     if (!this.#app.migrating && this.#app.active === this) this.#app.earlier.take(message);
     if (this.#app.active === this && this.#app.targetScreen != null) message = this.#app.targetScreen.receive(message);
-    if (this.readyState === Line.OPEN)
-      this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(message) }));
+    if (this.readyState !== Line.OPEN) return;
+    this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(message) }));
+    if (this.#app.migrating || message["type"] !== "session_updated" || !record(message["session"])) return;
+    const row = this.#matrix.summary(message["session"]["id"]);
+    for (const session of row === undefined ? [] : this.#matrix.watches.changed(row))
+      this.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ type: "peer_watches_updated", session_id: session }) }));
   }
 
   // A change of either side opens the GUI's line anew. Its own recovery then reads

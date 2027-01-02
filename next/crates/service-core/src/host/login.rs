@@ -6,6 +6,8 @@ mod limits;
 mod portable;
 #[path = "login/records.rs"]
 mod records;
+#[path = "login/resets.rs"]
+mod resets;
 #[path = "login/shared.rs"]
 mod shared;
 use super::{Account, Authority, Route, ac, now, protected};
@@ -20,6 +22,7 @@ use machine_wire::{
 use provider_plugins::{Package, Policy, ProfileCheck};
 pub(crate) use records::Binding;
 use records::{Records, Row};
+pub(in crate::host) use resets::{Order as ResetOrder, Spent, credit as reset_credit};
 use sha2::{Digest, Sha256};
 pub(in crate::host) use shared::{Shared, google_ready, usage_ready};
 use std::sync::{
@@ -58,6 +61,7 @@ pub(in crate::host) struct Login {
     /// As in `live`, which stays locked while a row is written.
     installed: AtomicBool,
     limits: Mutex<Option<limits::Reading>>,
+    resets: Mutex<resets::Resets>,
     /// One sign-in serves this and other Machines.
     place: Option<shared::Place>,
 }
@@ -145,6 +149,7 @@ impl Login {
             live: Mutex::default(),
             installed: AtomicBool::default(),
             limits: Mutex::default(),
+            resets: Mutex::default(),
             place: None,
         })
     }
@@ -625,7 +630,10 @@ impl Login {
         {
             return self.confirm_logout(request_id, observation);
         }
-        if !event.private_reply() || self.limits_event(route, event, send) {
+        if !event.private_reply()
+            || self.reset_event(event)
+            || self.limits_event(route, event, send)
+        {
             return Ok(());
         }
         if let Some(place) = &self.place {

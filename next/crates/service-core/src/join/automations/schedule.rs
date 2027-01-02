@@ -258,18 +258,19 @@ impl Joined {
                 effort: None,
                 mode: Some("read-only".into()),
             });
+            let run = Principal::Automation {
+                run: s.clone(),
+                approver: owner,
+            };
             let state = if request.validate().is_err() {
                 "blocked"
-            } else if Box::pin(self.execute_here(
-                Principal::Automation {
-                    run: s.clone(),
-                    approver: owner,
-                },
-                &request,
-            ))
-            .await
-            .is_ok()
+            } else if self
+                .may_start(&run)
+                .is_err_and(|e| e.is::<control::create::No>())
             {
+                // Nothing was submitted, so its result is known.
+                "failed"
+            } else if Box::pin(self.execute_here(run, &request)).await.is_ok() {
                 "starting"
             } else {
                 self.run_status(&s)?

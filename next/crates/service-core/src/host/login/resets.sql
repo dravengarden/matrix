@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS subscription_resets(scope TEXT PRIMARY KEY) STRICT;

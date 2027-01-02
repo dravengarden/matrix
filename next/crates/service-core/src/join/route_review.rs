@@ -136,15 +136,13 @@ pub(super) fn select(
     root.db.read_with(|tx| {
         let defaults = agent_defaults::read(tx, owner, &reg.provider)?;
         let (revision, config) = skills::read(tx, owner)?;
+        let choices = agent_use::read(tx, owner)?;
         let (target, preset) = choose(
             &config.review,
             defaults.settings.as_ref(),
             q,
             &reg.provider,
-            |p| {
-                !root.person_only_account(p)
-                    && root.members.values().any(|(provider, _)| provider == p)
-            },
+            |p| root.callable(&choices, p),
         )?;
         q.provider = target.to_owned();
         Ok(Some(Selection {
@@ -214,10 +212,10 @@ impl Joined {
         policy: &Value,
         q: &CallStart,
     ) -> Result<Value> {
+        let choices = agent_use::read(tx, owner)?;
         let available = |p: &str| {
             matches!(p, "codex" | "antigravity")
-                && !self.person_only_account(p)
-                && self.members.values().any(|(provider, _)| provider == p)
+                && self.callable(&choices, p)
                 && policy["targets"]
                     .as_array()
                     .is_some_and(|ts| ts.iter().any(|t| t["agent"] == p))

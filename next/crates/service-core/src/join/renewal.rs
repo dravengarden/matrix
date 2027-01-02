@@ -10,7 +10,7 @@
 use super::*;
 use facts::Facts;
 use rules::{Digest, Policy};
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 
 mod facts;
 mod rules;
@@ -23,7 +23,10 @@ const RECORDED_MS: u64 = 300_000;
 /// Looking costs a few reads. Nothing becomes due within seconds.
 const LOOK: std::time::Duration = std::time::Duration::from_secs(5);
 
-pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+/// Only a service with the switch has these tables: the release before refuses
+/// every deletion while there is a table that it does not know. Whatever reads
+/// them without the switch asks `installed` first.
+pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS service_cache_boundaries(
            session TEXT NOT NULL,position INTEGER NOT NULL,at_ms INTEGER NOT NULL,
@@ -40,8 +43,16 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     facts::install(tx)
 }
 
+/// All of them come in one write. They stay when the switch goes off again.
+pub(crate) fn installed(tx: &Connection) -> Result<bool> {
+    Ok(tx.table_exists(None, "service_cache_boundaries")?)
+}
+
 /// The newest fresh conversation begins after this position.
-fn boundary(tx: &Transaction<'_>, session: &str) -> Result<u64> {
+pub(crate) fn boundary(tx: &Connection, session: &str) -> Result<u64> {
+    if !installed(tx)? {
+        return Ok(0);
+    }
     Ok(tx.query_row(
         "SELECT coalesce(max(position),0) FROM service_cache_boundaries WHERE session=?",
         [session],
@@ -57,6 +68,9 @@ pub(super) fn context_start(tx: &Transaction<'_>, session: &str) -> Result<u64> 
 
 /// The newest boundary that no clear made void, with its stored words.
 fn opening(tx: &Transaction<'_>, session: &str) -> Result<Option<(u64, String)>> {
+    if !installed(tx)? {
+        return Ok(None);
+    }
     let newest: Option<(u64, String)> = tx
         .query_row(
             "SELECT position,preamble FROM service_cache_boundaries WHERE session=? ORDER BY position DESC LIMIT 1",
