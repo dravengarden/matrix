@@ -281,7 +281,7 @@ fn adopt_review_scope(action: &str, input: &mut CallInput) -> Result<bool, CallR
     }
     if input.child_session_id.is_some() {
         return Err(refuse(
-            "focus, task, base and fresh start a fresh review; continue a review child with {purpose:\"review\"|\"design_review\", child_session_id, instruction, risk, notify} instead",
+            "focus, task, base and fresh start a fresh review; a review child cannot be continued: omit child_session_id and put the earlier findings in focus",
         ));
     }
     input.design = input.purpose.as_deref() == Some("design_review");
@@ -546,7 +546,7 @@ pub fn parse(action: &str, args: Value, operation: &str) -> Result<Start, CallRe
     let review = adopt_review_scope(action, &mut input)? || action == "review.start";
     if review && input.child_session_id.is_some() {
         return Err(refuse(
-            "review.start always starts a fresh review; routine reviews are 1 round per turn, and to continue a high-risk review child (up to 3 rounds while critical/high findings remain) or an explicit user follow-up, use calls.start({purpose:\"review\"|\"design_review\",child_session_id,instruction,risk}) without preset, or omit child_session_id on review.start with the same task, base and root to reuse captured input",
+            "review.start always starts a fresh review, and a review child cannot be continued: omit child_session_id and put the earlier findings in focus",
         ));
     }
     if review

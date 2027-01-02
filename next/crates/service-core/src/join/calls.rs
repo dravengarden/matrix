@@ -9,6 +9,16 @@ enum Plan {
     Native(Option<Box<selection::Plan>>),
     Managed(Box<managed::Start>, String),
 }
+
+impl Plan {
+    fn digest(&self, action: &str, args: &Value) -> Result<String> {
+        match self {
+            Self::Native(Some(plan)) => Ok(plan.digest.clone()),
+            Self::Native(None) => digest((action, args)),
+            Self::Managed(_, hash) => Ok(hash.clone()),
+        }
+    }
+}
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
@@ -21,10 +31,11 @@ impl std::fmt::Display for PresetDenied {
 }
 impl std::error::Error for PresetDenied {}
 
-/// The account or the prompt moved between the look and the write. Nothing was
-/// accepted, so the same operation may look again.
+/// The account, the session or the prompt moved between the look and the write. Nothing was
+/// accepted, so the same operation may look again. Outside this module it also
+/// says that the operation has no receipt: `invoke_as` looked after the move.
 #[derive(Debug)]
-struct Moved(&'static str);
+pub struct Moved(&'static str);
 impl std::fmt::Display for Moved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.0)
@@ -124,6 +135,7 @@ pub(super) struct Record {
     cancel: Option<String>,
     selected: Option<selection::Plan>,
     mode: Option<&'static str>,
+    reads: Option<managed::Reads>,
 }
 #[derive(Clone)]
 enum Authority {
@@ -247,8 +259,11 @@ impl Record {
             )?,
             "children cannot call"
         );
-        if self.purpose == "review" {
+        if self.purpose == "review" && self.reads.is_none() {
             same_repository(tx, caller, child)?;
+        }
+        if let Some(reads) = &self.reads {
+            reads.check(tx, caller, child)?;
         }
         let count = |sql: &str| tx.query_row(sql, [caller], |r| r.get::<_, u32>(0));
         ensure!(
@@ -465,7 +480,7 @@ const SELECT: &str = "SELECT rowid,caller,call,input_digest,child,prompt,purpose
 fn lookup(s: &Joined, parent: &str, id: &str) -> Result<Option<Row>> {
     s.db.read_with(|tx| {
         Ok(tx
-            .query_row(&format!("{SELECT}AND call=?"), (parent, id), Row::read)
+            .kept_row(&format!("{SELECT}AND call=?"), (parent, id), Row::read)
             .optional()?)
     })
 }
@@ -514,7 +529,7 @@ fn receipt(s: &Joined, parent: &str, op: &str) -> Result<Option<Row>> {
     })
 }
 pub(super) fn describe(tx: &Transaction<'_>, row: &mut Summary) -> Result<()> {
-    let count: u64 = tx.query_row(
+    let count: u64 = tx.kept_row(
         "SELECT count(*) FROM agent_calls WHERE caller=? AND state='open'",
         [&row.session],
         |r| r.get(0),
@@ -522,13 +537,13 @@ pub(super) fn describe(tx: &Transaction<'_>, row: &mut Summary) -> Result<()> {
     if count > 0 {
         row.calls_open = Some(count);
     }
-    if let Some((parent,id,purpose,state,notice))=tx.query_row("SELECT caller,call,purpose,state,notice FROM agent_calls WHERE child=? ORDER BY rowid DESC LIMIT 1",[&row.session],|r|Ok((r.get(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?))).optional()?{
+    if let Some((parent,id,purpose,state,notice))=tx.kept_row("SELECT caller,call,purpose,state,notice FROM agent_calls WHERE child=? ORDER BY rowid DESC LIMIT 1",[&row.session],|r|Ok((r.get(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?))).optional()?{
         let selection=selection::read(tx,&id)?;
         row.parent=Some(parent);
         let mut call:CallView=serde_json::from_value(json!({"id":id,"purpose":purpose,"state":state,"notice":notice}))?;
         call.selection=selection;
         if call.purpose == CallPurpose::Review {
-            call.preset = tx.query_row("SELECT preset FROM agent_call_models WHERE session=?", [&row.session], |r| r.get::<_,Option<String>>(0)).optional()?.flatten();
+            call.preset = tx.kept_row("SELECT preset FROM agent_call_models WHERE session=?", [&row.session], |r| r.get::<_,Option<String>>(0)).optional()?.flatten();
         }
         if call.state == CallState::Failed {
             call.error = unstarted(tx, &call.id)?.map(|cause| cause.code.into());
@@ -661,8 +676,13 @@ pub(super) const SIGNED_OUT: Unstarted = Unstarted {
     code: "authentication_required",
     text: "its account is signed out",
 };
+pub(super) const NO_COPY: Unstarted = Unstarted {
+    stop: "preparation-failed:",
+    code: "preparation_failed",
+    text: "the worktree of its caller could not be copied",
+};
 fn cause(operation: &str) -> Option<&'static Unstarted> {
-    [&LATE, &OFFLINE, &SIGNED_OUT]
+    [&LATE, &OFFLINE, &SIGNED_OUT, &NO_COPY]
         .into_iter()
         .find(|cause| operation.starts_with(cause.stop))
 }
@@ -677,6 +697,49 @@ pub(super) fn unstarted(tx: &Transaction<'_>, id: &str) -> Result<Option<&'stati
         .optional()?
         .flatten();
     Ok(stop.as_deref().and_then(cause))
+}
+
+/// What the Machine said when it could not copy the tree of the caller.
+pub(super) fn copy_reason(tx: &Transaction<'_>, id: &str) -> Result<Option<String>> {
+    let said: Option<String> = tx
+        .query_row(
+            "SELECT failure FROM agent_calls JOIN service_projects ON session=child WHERE call=?",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(said
+        .as_deref()
+        .and_then(|said| said.strip_prefix(project::FAILED))
+        .map(without_places))
+}
+
+/// Names inside the tree are the caller's own. Absolute paths can name the
+/// project, another session or the Machine, so they are left out.
+fn without_places(text: &str) -> String {
+    let mut words = vec![];
+    let mut quote = None;
+    for word in text.split_whitespace() {
+        if let Some(q) = quote {
+            if word.contains(q) {
+                quote = None;
+            }
+            continue;
+        }
+        let Some((before, after)) = word.split_once('/').filter(|(before, _)| {
+            !before.ends_with(|c: char| c.is_alphanumeric() || "._-".contains(c))
+        }) else {
+            words.push(word);
+            continue;
+        };
+        words.push("[path hidden]");
+        quote = before
+            .chars()
+            .last()
+            .filter(|q| matches!(q, '\'' | '"' | '`') && !after.contains(*q));
+    }
+    words.join(" ")
 }
 
 /// A result that will never come, with the code of its cause.
@@ -729,6 +792,7 @@ impl Joined {
             cancel: Some(id.into()),
             selected: None,
             mode: None,
+            reads: None,
         };
         self.stop_call(by.clone(), &by, &request, record, point)
             .await
@@ -910,16 +974,15 @@ async fn invoke_as(
     limits: Limits,
     plan: Plan,
 ) -> Result<Value> {
-    // Starts and ends of workers move the account under a new call, the end of
-    // a worker keeps its session busy for a moment, and the prompt moves from
-    // the queue to its turn under a stop. Each refusal changed nothing, so the
-    // same operation looks again. Its receipt is read first each time, so it
-    // is never accepted twice.
-    let repeats = matches!(action, "calls.start" | "calls.continue" | "calls.cancel");
+    // The prompt moves from the queue to its turn under a stop, and the end of a
+    // worker keeps its session busy for a moment. Each refusal changed nothing,
+    // so the same stop looks again. Its receipt is read first each time. A start
+    // never looks again by itself: its caller may have been stopped meanwhile.
+    let repeats = action == "calls.cancel";
     let mut pauses = [20, 40, 80, 160, 320, 320, 320, 320, 320]
         .into_iter()
         .filter(|_| repeats);
-    loop {
+    let result = loop {
         let result = invoke_once(
             root,
             who.clone(),
@@ -931,13 +994,30 @@ async fn invoke_as(
         )
         .await;
         if !matches!(&result, Err(e) if e.is::<Moved>() || control::busy(&e.to_string())) {
-            return result;
+            break result;
         }
         let Some(pause) = pauses.next() else {
-            return result;
+            break result;
         };
         tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+    };
+    // The account can also move before the receipt of an operation that was
+    // accepted earlier was looked for. Only without one nothing happened.
+    if let (Err(error), Some(op)) = (&result, &operation)
+        && (error.is::<Moved>() || control::busy(&error.to_string()))
+    {
+        if let Some(row) = receipt(root, &who.1, op)? {
+            ensure!(
+                row.digest == plan.digest(action, &args)?,
+                "operation conflict"
+            );
+            return row.view(root);
+        }
+        if !error.is::<Moved>() {
+            return Err(Moved("session busy").into());
+        }
     }
+    result
 }
 
 async fn invoke_once(
@@ -1040,13 +1120,10 @@ async fn invoke_once(
         "invalid operation"
     );
     let id = call_id(&parent, &op)?;
-    let (selected, managed, input_digest) = match plan {
-        Plan::Native(Some(p)) => {
-            let hash = p.digest.clone();
-            (Some(*p), None, hash)
-        }
-        Plan::Native(None) => (None, None, digest((action, &args))?),
-        Plan::Managed(q, hash) => (None, Some(q), hash),
+    let input_digest = plan.digest(action, &args)?;
+    let (selected, managed) = match plan {
+        Plan::Native(plan) => (plan.map(|plan| *plan), None),
+        Plan::Managed(q, _) => (None, Some(q)),
     };
     if let Some(row) = receipt(root, &parent, &op)? {
         ensure!(row.digest == input_digest, "operation conflict");
@@ -1055,6 +1132,10 @@ async fn invoke_once(
     let mut requested_preset = None;
     let mut review = None;
     let fresh = action == "calls.start";
+    let reads = managed
+        .as_ref()
+        .map(|start| managed::Reads::of(root, &parent, start))
+        .transpose()?;
     let mut stopped = None;
     let (request, account, title, purpose, text, cancel) = match action {
         "calls.cancel" => {
@@ -1072,8 +1153,8 @@ async fn invoke_once(
             )
         }
         "calls.start" => {
-            let mut q: CallStart = match &managed {
-                Some(input) => input.request(root, &parent, &reg.provider)?,
+            let mut q: CallStart = match managed.as_ref().zip(reads.as_ref()) {
+                Some((input, reads)) => input.request(root, &parent, &reg.provider, reads)?,
                 None => serde_json::from_value(args)?,
             };
             if q.purpose == CallPurpose::Task && q.preset.is_some() {
@@ -1090,7 +1171,6 @@ async fn invoke_once(
                 requested_preset = q.preset.take();
             }
             let (purpose, mut text) = if managed.is_some() && q.purpose == CallPurpose::Review {
-                ensure!(reg.project().is_some(), "review requires a project");
                 ("review", q.text.clone())
             } else {
                 instruction(&q, reg.project())?
@@ -1121,6 +1201,10 @@ async fn invoke_once(
                     q.account = Some(service.scope.clone());
                 }
             }
+            if let Some(reads) = &reads {
+                let one = root.members.is_empty() && !root.directory_root;
+                reads.local(one || q.account.is_some())?;
+            }
             let req = Request::Create(Create {
                 title: None,
                 sources: None,
@@ -1145,8 +1229,8 @@ async fn invoke_once(
             )
         }
         "calls.continue" => {
-            let mut q: CallContinue = match &managed {
-                Some(input) => Row::continuation(root, &parent, input)?,
+            let mut q: CallContinue = match managed.as_ref().zip(reads.as_ref()) {
+                Some((input, reads)) => Row::continuation(root, &parent, input, reads)?,
                 None => serde_json::from_value(args)?,
             };
             let row = get(&q.call)?;
@@ -1250,6 +1334,7 @@ async fn invoke_once(
     let record = Record {
         image: managed.as_ref().and_then(|q| q.image.clone()),
         mode,
+        reads,
         policy,
         requested_preset,
         review,

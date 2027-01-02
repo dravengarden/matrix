@@ -1,0 +1,196 @@
+# The place near the person. It serves one name as if the service stood here:
+# page, sign-in and calls. Two ways lead to the service, a and b, each over a
+# proxy exit of its own, and each has one line for calls and one for what is
+# large or lasts. It decides nothing and never sends a request a second time.
+{
+	# No certificate authority, no control port, no copy of this file.
+	admin off
+	auto_https off
+	persist_config off
+	# At its end it takes no new connection and gives the last answers this long.
+	grace_period 3s
+	# An error names the request, so it stays out. The answer tells it.
+	log default {
+		exclude http.log.error http.handlers.reverse_proxy
+	}
+	servers {
+		# HTTP/3 needs UDP and larger packets than the overlay carries.
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			idle 120s
+		}
+	}
+}
+
+(line) {
+	# The first line that answers. The other one only replaces it.
+	lb_policy first
+	# A line that refused the connection never saw the request. Anything else
+	# is unclear, and the page finds out by the operation ID.
+	lb_retries 1
+	lb_retry_match {
+		method OPTIONS
+	}
+	fail_duration 2s
+	# It also keeps one connection on each line open and warm.
+	health_uri /healthz
+	health_interval 5s
+	health_timeout 4s
+	health_fails 2
+	health_headers {
+		Host {$PLACE_NAME}
+	}
+	# A browser has one connection for everything. A body that waits for the long
+	# leg would fill it, and every other call behind it would stand still. So a
+	# body is taken whole, and a half one never leaves. The service allows 16 MiB.
+	request_buffers 17MiB
+	flush_interval -1
+	header_up Host {$PLACE_NAME}
+	header_up Matrix-Place gz
+	# Agents and Machines do not come this way.
+	header_up -Authorization
+	header_up -X-Forwarded-For
+	header_up -X-Forwarded-Host
+	header_up -X-Forwarded-Proto
+	header_up -Via
+	header_down -Alt-Svc
+	header_down -Via
+	header_down -Server
+	transport http {
+		dial_timeout 2s
+		versions 2
+		tls
+		tls_server_name {$PLACE_NAME}
+		{$SERVICE_TRUST}
+	}
+}
+
+# `prefer.py` leaves this file while way b is the better one. Without that
+# program a is the first, and b still replaces it. Nothing under way is moved.
+(calls) {
+	@b file {
+		root {$PLACE_STATE}
+		try_files /prefer-b
+	}
+	handle @b {
+		reverse_proxy {$B_CALLS} {$A_CALLS} {
+			import line
+		}
+	}
+	handle {
+		reverse_proxy {$A_CALLS} {$B_CALLS} {
+			import line
+		}
+	}
+}
+
+(long) {
+	@b file {
+		root {$PLACE_STATE}
+		try_files /prefer-b
+	}
+	handle @b {
+		reverse_proxy {$B_LONG} {$A_LONG} {
+			import line
+		}
+	}
+	handle {
+		reverse_proxy {$A_LONG} {$B_LONG} {
+			import line
+		}
+	}
+}
+
+{$PLACE_ADDRESS} {
+	bind {$PLACE_BIND}
+	tls {$PLACE_CERT} {$PLACE_KEY}
+
+	# Route, status, size, times and the two IDs of the trace, for `watch.py`. No
+	# address, no header, no person. A datagram never waits for its reader.
+	map {path} {route} {
+		~^(/v1/(?:transcript/follow|transcript/search|commands/retry|push/presence))$ ${1}
+		~^(/v1/[a-z-]{1,32})(?:/.*)?$ ${1}
+		~^(/auth/[a-z-]{1,32})(?:/.*)?$ ${1}
+		~^/assets/ /assets
+		~^/$ /
+		~^/sw\.js$ /sw.js
+		default other
+	}
+	map {header.User-Agent} {device} {
+		~iPhone iphone
+		~iPad ipad
+		~Macintosh mac
+		~Android android
+		default other
+	}
+	# Before the answer, so that a broken one has them too.
+	log_append <route {route}
+	log_append <device {device}
+	log_append <parent {header.Traceparent}
+	log_append line {http.reverse_proxy.upstream.hostport}
+	log_append first {http.reverse_proxy.upstream.latency_ms}
+	log_append upstream {http.reverse_proxy.upstream.duration_ms}
+	log_append proxy {http.reverse_proxy.duration_ms}
+	log_append retries {http.reverse_proxy.retries}
+	log {
+		output net udp/{$PLACE_WATCH}
+		format filter {
+			wrap json
+			fields {
+				request delete
+				resp_headers delete
+				user_id delete
+			}
+		}
+	}
+
+	header {
+		defer
+		Matrix-Place gz
+		-Server
+	}
+
+	# The phones that are named, and nobody else of the overlay.
+	# A plain `abort` would come after every `handle` and so never.
+	@outside not remote_ip {$PLACE_FROM}
+	handle @outside {
+		abort
+	}
+
+	# Programs have their own way to the service.
+	@programs path /mcp /mcp/* /api/* /accounts/* /healthz /v1/link-report
+	handle @programs {
+		respond 404
+	}
+	# Parts of the page have their content in their name, and the page checks
+	# them. What is not here comes from the service.
+	@here {
+		method GET HEAD
+		path /assets/*
+		file {
+			root {$PLACE_PAGE}
+		}
+	}
+	handle @here {
+		header Cache-Control "public, max-age=31536000, immutable"
+		header X-Content-Type-Options nosniff
+		file_server {
+			root {$PLACE_PAGE}
+			precompressed br
+		}
+	}
+	# What is large or lasts long leaves the calls alone.
+	@long path / /assets/* /v1/watch /v1/transcript /v1/transcript/* /v1/file /v1/uploads/* /v1/drafts/library/* /v1/machine-browser/* /v1/translation/documents/*/events /sw.js *.html *.png *.json *.js *.css *.woff2
+	handle @long {
+		import long
+	}
+	handle {
+		import calls
+	}
+	handle_errors {
+		header Matrix-Place gz
+		header -Server
+		respond {err.status_code}
+	}
+}

@@ -470,7 +470,7 @@ export abstract class Following extends Directory {
     let expired = false;
     const ended = () => { expired = performance.now() - start >= 29_000; };
     signal?.addEventListener("abort", ended, { once: true });
-    const early = this.service.expects(session);
+    const early = this.service.expects(session) || !this.greeted;
     return this.serial(session, async () => {
       cancel?.throwIfAborted();
       const debt = this.known(session).owed;

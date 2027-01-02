@@ -4,6 +4,7 @@ import json
 import os
 from contextlib import contextmanager
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -172,35 +173,51 @@ class Native(unittest.TestCase):
                      "next/Cargo.lock", "rust-toolchain.toml", "next/contract/contract.tsp"]:
             self.assertEqual(len(pick(path)), 4)
 
-    def test_desk_scope(self):
-        help_file = native.MCP + "mcp/help.rs"
-        page = native.HOST + "page.rs"
-        for files, change, scope in [
-                ([help_file], "+topic", "mcp"), ([page], "-cache", "host"),
-                ([help_file, page], "+topic", "host"),
-                ([help_file], "+CREATE TABLE new", None),
-                ([help_file], '-#[cfg(feature = "other")]', None),
-                ([help_file, "next/crates/service-core/src/join/mod.rs"], "", None),
-                ([native.HOST + "translation/erase.rs"], "", None),
-                ([native.HOST + "login/schema.sql"], "", None)]:
-            with patch.object(native, "git", side_effect=["\0".join(files), change]):
-                self.assertEqual(native.host_scope(set(files), "base"), scope)
-        with patch.object(native, "git", return_value=""):
-            self.assertIsNone(native.host_scope({help_file}, "base"))
-        for scope in ["host", "mcp"]:
-            for name in native.SOURCE:
-                self.assertIn(name, native.host_tests(scope))
+    def test_areas(self):
+        core, mcp = "next/crates/service-core/src/", "next/crates/service-mcp/src/"
+        for file, area in [
+                (core + "join/calls.rs", "calls"), (core + "join/calls/images.rs", "calls"),
+                (core + "join/calls.sql", "calls"), (core + "join/calls_notice.rs", "calls"),
+                (mcp + "host/mcp/calls/mod.rs", "calls"), (mcp + "host/mcp/help.rs", "mcp"),
+                (core + "host/login/tests.rs", "accounts"), (core + "join/mod.rs", None),
+                ("next/crates/service/tests/join/pausing.rs", "pausing"),
+                ("next/crates/service/tests/join/waits.rs", None)]:
+            self.assertEqual((native.area_of(file) or [None])[0], area, file)
+        reached, kernel = native.areas({core + "join/calls.rs", core + "lib.rs", "next/gui/a.ts"})
+        self.assertEqual((reached, kernel), ({"calls": {"join/calls"}}, [core + "lib.rs"]))
 
-    def test_each_desk_group_is_required(self):
-        for scope, names in [
-            ("host", ["host::assembly", "join::person_send::browser_tests::logout"]),
-            ("mcp", ["host::assembly", "host::mcp::help::topic"]),
-        ]:
-            lines = [f" PASS [ 0.001s] (1/5) service {name}" for name in names + native.SOURCE]
-            native.verify_groups(scope, lines)
-            for i in range(len(lines)):
-                with self.assertRaisesRegex(SystemExit, "Missing desk test group"):
-                    native.verify_groups(scope, lines[:i] + lines[i + 1:])
+    def test_table_names_what_exists(self):
+        """A renamed file or test must not leave its area silently."""
+        home = Path(native.__file__).parent.parent / "crates"
+        roots = [(home / r.removeprefix("next/crates/"), p) for r, p in native.ROOTS.items()]
+        named = [f"{p}{f.relative_to(root)}" for root, p in roots for f in root.rglob("*") if f.is_file()]
+        for area, row in native.TABLE["area"].items():
+            for path in row["source"]:
+                self.assertTrue(any(n.startswith((path + ".", path + "/")) for n in named), (area, path))
+        text = "".join(f.read_text() for f in (home / "service/tests").rglob("*.rs"))
+        table = native.TABLE
+        rows = [*table["area"].values(), table["fixed"], table["late"], table["way_back"]]
+        for name in [n for r in rows for key in ("host", "joined", "rollback") for n in r.get(key, [])]:
+            last = name.removesuffix("::*").split("::")[-1]
+            self.assertTrue(last == "*" or re.search(rf"\b(fn|mod) {last}\b", text), name)
+        fixed = table["fixed"]
+        self.assertLessEqual(len(fixed["host"]) + len(fixed["rollback"]), 40)
+        self.assertFalse(set(fixed["host"]) & set(table["late"]["host"]))
+
+    def test_full_run_belongs_to_the_release(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as tmp, patch.object(native, "git", return_value="one"):
+            lock = Path(tmp) / "lock"
+            lock.touch()
+            with patch.object(native, "RELEASE", lock):
+                with lock.open() as held:
+                    fcntl.flock(held, fcntl.LOCK_EX)
+                    with patch.dict(os.environ, NEXT_CANDIDATE="one"):
+                        native.release_only("staged")
+                    with patch.dict(os.environ, NEXT_CANDIDATE="two"), self.assertRaises(SystemExit):
+                        native.release_only("staged")
+                with patch.dict(os.environ, NEXT_CANDIDATE="one"), self.assertRaises(SystemExit):
+                    native.release_only("staged")
 
     def test_split_keeps_the_whole_service_suite(self):
         packages = [package("service-core"), package("service-mcp", "service-core"),
@@ -211,7 +228,7 @@ class Native(unittest.TestCase):
                 with patch.object(native, "git", return_value=file), \
                         patch.object(native, "output", return_value=json.dumps(dict(packages=packages))), \
                         patch.object(native, "clean_tree", return_value=None), patch.object(native, "run"), \
-                        patch.object(native, "test_and_lint") as run:
+                        patch.object(native, "staged_pack"), patch.object(native, "test_and_lint") as run:
                     record = {}
                     native.check(mode, "base", record, [])
                     selected = set(record["selected"])

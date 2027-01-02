@@ -289,6 +289,7 @@ impl Process {
         mut child: tokio::process::Child,
         harness: bool,
     ) -> Result<Self> {
+        awaited::chosen();
         let mut lines = BufReader::new(child.stdout.as_mut().unwrap()).lines();
         let addr = awaited(async {
             loop {

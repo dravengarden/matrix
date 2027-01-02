@@ -4005,6 +4005,8 @@ const cases: Readonly<
   },
   async offlineTakeBack(context,url,phone) {
     const page = await openWorkSession(context,url,["holdMarks","slowReceipt"]);
+    // On a new phone the field follows the text. Without it there is nothing to type in.
+    await editorOf(page,phone).waitFor();
     await context.setOffline(true);
     for (const line of lines) line.destroy();
     await pause(1500);

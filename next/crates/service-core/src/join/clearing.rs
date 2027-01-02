@@ -29,7 +29,7 @@ pub(super) fn waits(tx: &Transaction<'_>, session: &str) -> Result<bool> {
 /// What the worker reported before this position is about the old conversation.
 pub(super) fn position(tx: &Transaction<'_>, session: &str) -> Result<u64> {
     Ok(tx
-        .query_row(
+        .kept_row(
             "SELECT position FROM service_cleared WHERE session=?",
             [session],
             |r| r.get(0),
