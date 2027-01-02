@@ -145,6 +145,7 @@ impl Joined {
         }
         let mentions = self.mentions(stored.iter().cloned().collect())?;
         self.db.erase_with(&[], |tx, _| {
+            let newer = mentions.newer()?;
             // The error may have come after the commit.
             if tx
                 .prepare("SELECT 1 FROM agent_operations WHERE caller=? AND operation=?")?
@@ -158,7 +159,7 @@ impl Joined {
                     (&person, session, id),
                 )?;
             }
-            self.drop_uploads(tx, stored.into_iter().collect(), &[], &mentions)
+            self.drop_uploads(tx, stored.into_iter().collect(), &[], &mentions, &newer)
         })
     }
 }

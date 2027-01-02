@@ -520,6 +520,17 @@ pub(super) struct Mentions {
     linked: bool,
 }
 
+impl Mentions {
+    /// The rows that others wrote since. Ask at the beginning of the deletion:
+    /// what it removes itself names nothing and can be any number of rows.
+    pub(super) fn newer(&self) -> Result<ledger::Rows> {
+        match &self.since {
+            Some(since) => since.rows().context(CHANGED),
+            None => Ok(ledger::Rows::new()),
+        }
+    }
+}
+
 fn each(
     tx: &Transaction<'_>,
     sql: &str,
@@ -676,6 +687,8 @@ fn needed(tx: &Transaction<'_>) -> Result<BTreeMap<String, u64>> {
 const STEP: i64 = 256 << 10;
 /// So at most 256 rows.
 const ROW: i64 = 1 << 10;
+/// One look for the names of uploads reads for so long at once.
+const PIECE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Drop a piece of what no copy shows any more, and records that have nothing
 /// left to say. False when nothing is left to do.
@@ -1123,6 +1136,7 @@ impl Joined {
         })?)?;
         let result = self.db.erase_with(&all, |tx, tables| {
             known(tables)?;
+            let newer = mentions.newer()?;
             if let Some((who, operation)) = who
                 && let Some(done) = planned(tx, who, operation, &digest)?
             {
@@ -1203,7 +1217,7 @@ impl Joined {
                 };
                 folder_erase::erase(tx, &self.offers, &operation, items)?;
             }
-            self.drop_uploads(tx, uploads, &all, &mentions)?;
+            self.drop_uploads(tx, uploads, &all, &mentions, &newer)?;
             let done = Outcome {
                 gone: plan.keys().cloned().collect(),
                 drafts,
@@ -1386,21 +1400,32 @@ impl Joined {
                 _ => "*",
             };
             ensure!(numbered, "{table} has no row numbers");
-            self.db.read_with(|tx| {
-                let sql = format!("SELECT rowid,{columns} FROM \"{table}\"");
-                let mut all = tx.prepare(&sql)?;
-                let width = all.column_count();
-                let mut all = all.query([])?;
-                while let Some(row) = all.next()? {
-                    for column in 1..width {
-                        if text(row, column)?.is_some_and(|text| names_one(text, &uploads)) {
-                            rows.insert((table.clone(), row.get(0)?));
-                            break;
+            // In pieces, since a read ends with an error after some seconds and a
+            // table has no bound. What changes between two of them is followed.
+            let sql =
+                format!("SELECT rowid,{columns} FROM \"{table}\" WHERE rowid>? ORDER BY rowid");
+            let mut after = Some(i64::MIN);
+            while let Some(last) = after {
+                after = self.db.read_with(|tx| {
+                    let begun = std::time::Instant::now();
+                    let mut all = tx.prepare(&sql)?;
+                    let width = all.column_count();
+                    let mut all = all.query([last])?;
+                    while let Some(row) = all.next()? {
+                        let number = row.get(0)?;
+                        for column in 1..width {
+                            if text(row, column)?.is_some_and(|text| names_one(text, &uploads)) {
+                                rows.insert((table.clone(), number));
+                                break;
+                            }
+                        }
+                        if begun.elapsed() > PIECE {
+                            return Ok(Some(number));
                         }
                     }
-                }
-                Ok(())
-            })?;
+                    Ok(None)
+                })?;
+            }
         }
         Ok(Mentions {
             uploads,
@@ -1417,14 +1442,13 @@ impl Joined {
         mut uploads: BTreeSet<String>,
         actors: &[String],
         seen: &Mentions,
+        newer: &ledger::Rows,
     ) -> Result<()> {
-        let Some(since) = &seen.since else {
-            ensure!(uploads.is_empty(), CHANGED);
-            return Ok(());
-        };
         ensure!(uploads.is_subset(&seen.uploads), CHANGED);
-        let newer = since.rows().context(CHANGED)?;
-        for (table, row) in seen.rows.union(&newer) {
+        if uploads.is_empty() {
+            return Ok(());
+        }
+        for (table, row) in seen.rows.union(newer) {
             let sql = if table == "deliveries" {
                 "SELECT payload FROM deliveries WHERE rowid=?1 AND recipient NOT IN (SELECT value FROM json_each(?2))".into()
             } else if refers(table) {
@@ -3640,6 +3664,11 @@ pub(crate) mod tests {
         };
         draft("old", &ids[0])?;
         draft("gone", &ids[1])?;
+        // The deletion itself can remove more rows than are followed.
+        shelf.run(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
+             INSERT INTO service_drafts SELECT 'b','own'||i,1,x'7b7d' FROM n",
+        )?;
         let joined = &shelf.joined;
         let all: BTreeSet<String> = ids.iter().cloned().collect();
         let seen = joined.mentions(all.clone())?;
@@ -3647,7 +3676,9 @@ pub(crate) mod tests {
         shelf.run("DELETE FROM service_drafts WHERE id='gone'")?;
         let drop = || {
             joined.db.erase_with(&[], |tx, _| {
-                joined.drop_uploads(tx, all.clone(), &[], &seen)
+                let newer = seen.newer()?;
+                tx.execute("DELETE FROM service_drafts WHERE id GLOB 'own*'", [])?;
+                joined.drop_uploads(tx, all.clone(), &[], &seen, &newer)
             })
         };
         drop()?;
