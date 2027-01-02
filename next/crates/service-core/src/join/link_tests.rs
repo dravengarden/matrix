@@ -300,6 +300,7 @@ async fn a_refused_message_of_a_session_takes_back_its_own_files() -> Result<()>
         turn: None,
         plain: false,
         asleep: None,
+        seen: None,
         certain: false,
         place: None,
         route: None,

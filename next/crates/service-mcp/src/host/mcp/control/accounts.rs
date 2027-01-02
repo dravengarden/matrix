@@ -154,7 +154,7 @@ async fn control(write: &Write) -> Result<Value, Value> {
 }
 
 /// Away from the network thread: the accounts stand in the ledger.
-async fn aside<T: Send + 'static>(
+pub(super) async fn aside<T: Send + 'static>(
     look: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
 ) -> anyhow::Result<T> {
     tokio::task::spawn_blocking(look).await?

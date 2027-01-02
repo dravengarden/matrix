@@ -18,6 +18,7 @@ pub mod served;
 mod wave;
 pub(super) use goal::Progress;
 pub mod past;
+mod rows;
 
 /// A watch older than this stops silently; the sender can still read state.
 const MAX_WATCH_MS: u64 = 24 * 60 * 60 * 1000;
@@ -137,6 +138,8 @@ pub struct Order {
     pub helps: bool,
     /// Refused while nobody knows whether a prompt there was sent.
     pub certain: bool,
+    /// It repeats what was read in this state of the session.
+    pub seen: Option<rows::Seen>,
 }
 
 /// Whether a session, or the root of a child of a call, is one of `owner`.
@@ -169,6 +172,7 @@ impl Order {
             turn: None,
             asleep: None,
             certain: false,
+            seen: None,
             place: None,
             route: None,
         }
@@ -187,10 +191,11 @@ impl Order {
         let sender = self.sender(tx, service)?;
         let reg = Joined::registration_in(tx, target)?.context("unknown session")?;
         ensure!(sender.owner == reg.owner, "not the owner");
-        ensure!(
-            !self.certain || !past::uncertain(&past::state(tx, target)?),
-            past::NEEDS_PERSON
-        );
+        if self.certain
+            && let Some(doubt) = service.doubt(tx, target, &past::state(tx, target)?)?
+        {
+            bail!(doubt);
+        }
         Ok(sender)
     }
 
@@ -268,6 +273,9 @@ impl Order {
         self.admits(tx, service, target)?;
         if self.helps {
             return Ok(());
+        }
+        if let Some(seen) = &self.seen {
+            seen.holds(tx, target, prompt)?;
         }
         self.receipt(tx, now)?;
         if let Some(pin) = &self.route {
@@ -684,7 +692,7 @@ impl Joined {
         }
         let (front, past) = match way {
             Way::Past(turn) => {
-                let before = self.before(session, prompt, turn.as_ref())?;
+                let before = self.lane(session)?.before(session, prompt, turn.as_ref())?;
                 order.receipt["past"] = serde_json::to_value(&before)?;
                 order.turn = turn;
                 (true, Some(before))

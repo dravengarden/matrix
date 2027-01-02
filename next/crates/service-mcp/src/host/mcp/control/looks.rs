@@ -2,7 +2,7 @@
 //! the folders, the Machines, the projects and the settings. They answer from
 //! what the page and the other reads show, to the same person.
 use super::{
-    Door, Operation,
+    Door, Operation, accounts,
     copies::reading,
     errors::{Error, argument, only_keys, text},
     page::{self, Answer, Ask, Read, limit, query, read},
@@ -41,7 +41,7 @@ pub(super) const READS: &[(Operation, Read)] = &[
     ),
     looks!(
         "sessions.questions",
-        "{session_id:string,query?:{before?:number,limit?:number}}; index of the messages of the conversation, newest first; page is the number for sessions.question and next for before",
+        "{session_id:string,query?:{before?:number,limit?:number}}; index of the messages of the conversation, newest first, default 50, at most 200; page is the number for sessions.question and next the one for before, null at the first message. The numbers have gaps",
         questions
     ),
     looks!(
@@ -213,21 +213,18 @@ async fn lineage(door: &Door, input: &Value) -> Result<Value, Error> {
     Ok(json!({"session_id":row["session"],"ancestors":hops,"children":children}))
 }
 
-/// Every message of the conversation, the first one first.
-async fn messages(door: &Door, session: &str) -> Result<Vec<Value>, Error> {
-    let mut all = Vec::new();
-    let mut body = json!({"tag":"history","session":session});
-    loop {
-        let mut part = page::ask(door, service_wire::PATH, Some(body), "").await?;
-        let Value::Array(rows) = part["items"].take() else {
-            return Err("unavailable".into());
-        };
-        all.extend(rows);
-        if part["next"].is_null() {
-            return Ok(all);
-        }
-        body = json!({"tag":"history","session":session,"after":part["next"]});
-    }
+/// Away from the network thread, in the name of the owner of this session.
+async fn rows<T: Send + 'static>(
+    door: &Door,
+    look: impl FnOnce(&crate::join::Joined, &str) -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, Error> {
+    page::owner(door)?;
+    let (root, caller) = (door.root.clone(), door.binding.launch.session_id.clone());
+    let found = accounts::aside(move || look(&root, &caller)).await;
+    found.map_err(|error| match error.to_string().as_str() {
+        "missing session" => "not_found".into(),
+        _ => "unavailable".into(),
+    })
 }
 
 async fn questions(door: &Door, input: &Value) -> Result<Value, Error> {
@@ -238,43 +235,38 @@ async fn questions(door: &Door, input: &Value) -> Result<Value, Error> {
     };
     let q = query(&wrapped, &["before", "limit"])?;
     let limit = limit(&q, 50, 200)?;
-    let (row, _) = named(door, input).await?;
-    let all = messages(door, row["session"].as_str().unwrap_or_default()).await?;
-    let end = match q.get("before") {
-        None => all.len(),
-        Some(n) => n
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .map(|n| n.saturating_sub(1).min(all.len()))
-            .ok_or_else(|| argument("before must be a page number"))?,
+    let before = match q.get("before") {
+        None => None,
+        Some(n) => Some(
+            n.as_u64()
+                .ok_or_else(|| argument("before must be a page number"))?,
+        ),
     };
-    let from = end.saturating_sub(limit);
-    let pages: Vec<_> = (from..end)
-        .rev()
-        .map(|n| {
-            let text: String = all[n]["text"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(160)
-                .collect();
-            json!({"page":(n + 1).to_string(),"prompt":all[n]["prompt"],
-                "state":all[n]["state"]["tag"],"text":text})
+    let session = text(input, "session_id")?.to_owned();
+    let (found, next) = rows(door, move |root, caller| {
+        root.numbered_before(caller, &session, before, limit)
+    })
+    .await?;
+    let pages: Vec<_> = found
+        .into_iter()
+        .map(|(n, entry)| {
+            let text: String = entry.text.chars().take(160).collect();
+            let state = serde_json::to_value(&entry.state).unwrap_or_default();
+            json!({"page":n.to_string(),"prompt":entry.prompt,"state":state["tag"],"text":text})
         })
         .collect();
-    Ok(json!({"pages":pages,"total":all.len(),"next":(from > 0).then_some(from + 1)}))
+    Ok(json!({"pages":pages,"next":next}))
 }
 
 async fn question(door: &Door, input: &Value) -> Result<Value, Error> {
     only_keys(input, &["session_id", "page"])?;
-    let n: usize = text(input, "page")?
+    let n: u64 = text(input, "page")?
         .parse()
         .map_err(|_| argument("page must be a page number of sessions.questions"))?;
-    let (row, _) = named(door, input).await?;
-    let all = messages(door, row["session"].as_str().unwrap_or_default()).await?;
-    n.checked_sub(1)
-        .and_then(|n| all.into_iter().nth(n))
-        .ok_or_else(|| "not_found".into())
+    let session = text(input, "session_id")?.to_owned();
+    let found = rows(door, move |root, caller| root.numbered(caller, &session, n)).await?;
+    let entry = found.ok_or("not_found")?;
+    serde_json::to_value(entry).map_err(|_| "unavailable".into())
 }
 
 async fn calls(door: &Door, input: &Value) -> Result<Value, Error> {

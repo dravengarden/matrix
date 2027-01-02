@@ -19,20 +19,12 @@ impl Rig {
         let args = json!({"name":name,"input":input,"selection":{"describe":false}});
         self.ask("n-a", "", "control.read", args).await
     }
-    /// Around the start and the end of a turn nobody knows for a moment what
-    /// was sent, and the answer then leaves it to a person.
+    /// It is accepted at once, also around the start and the end of a turn,
+    /// when the worker has a message and its outcome is not settled yet.
     pub(super) async fn calm(&mut self, op: &str, ask: &Value) -> Result<(String, Value)> {
-        for n in 0..20 {
-            let id = format!("{op}{n}");
-            let said = self.apply(&id, ask.clone()).await?;
-            if said["value"]["status"] == "accepted" {
-                return Ok((id, said));
-            }
-            let why = said["value"]["error"].as_str().unwrap_or_default();
-            ensure!(why.contains("A person must look at it"), "{op}: {said}");
-            self.pump(250).await?;
-        }
-        anyhow::bail!("{op} was never accepted")
+        let said = self.apply(op, ask.clone()).await?;
+        ensure!(said["value"]["status"] == "accepted", "{op}: {said}");
+        Ok((op.to_owned(), said))
     }
     async fn drafts(&mut self, session: &str) -> Result<usize> {
         let list = api(&self.host, &json!({"tag":"drafts","session":session})).await?;

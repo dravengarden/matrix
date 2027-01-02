@@ -244,10 +244,6 @@ async fn drafts(write: Write) -> Value {
         let done = if write.name == "drafts.clear" {
             patient(|| async { root.clear_drafts(&session, &order) }).await
         } else {
-            let order = Order {
-                plain: false,
-                ..order
-            };
             patient(|| root.send_drafts(&session, domain, &order)).await
         };
         return sessions::settle(&write, done, no);

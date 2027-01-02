@@ -9,6 +9,10 @@ use std::time::Duration;
 pub(crate) const TURN_CHANGED: &str = "not accepted: the captured turn has changed";
 pub(crate) const NOT_CANCELLED: &str = "not accepted: the captured turn could not be cancelled";
 pub const NEEDS_PERSON: &str = "This queue is paused because its prompts may already have been sent. A person must look at it and resume it in the app. Nothing was changed.";
+/// The worker has the last message and has not reported its turn yet. This is
+/// over in a moment, unlike what only a person can clear.
+pub const ON_ITS_WAY: &str =
+    "not accepted: the session still works, its last message is on its way; try again in a moment";
 /// Reasons that the old Matrix said without a prefix.
 pub fn is_reason(said: &str) -> bool {
     [TURN_CHANGED, NOT_CANCELLED]
@@ -71,6 +75,51 @@ pub(super) fn uncertain(state: &Value) -> bool {
 }
 
 impl Joined {
+    /// Why nothing may be sent or stopped there now, if anybody has to wait.
+    pub(super) fn doubt(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        state: &Value,
+    ) -> Result<Option<&'static str>> {
+        if !uncertain(state) {
+            return Ok(None);
+        }
+        let cursor = &state["cursor"];
+        let lost = state["restored"] == true || cursor["missing_until"].as_u64().unwrap_or(0) > 0;
+        let Some(id) = cursor["attempt_id"].as_str().filter(|_| !lost) else {
+            return Ok(Some(NEEDS_PERSON));
+        };
+        // Written or refused for certain: the session takes that over next.
+        let settled = || -> Result<bool> {
+            let outcome: Option<Option<Vec<u8>>> = tx
+                .query_row(
+                    "SELECT outcome FROM attempts WHERE attempt_id=?",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(match outcome.flatten() {
+                Some(raw) => !matches!(serde_json::from_slice(&raw)?, a::Outcome::Unknown(_)),
+                None => false,
+            })
+        };
+        Ok(Some(if self.delivery_wait(session, id) || settled()? {
+            ON_ITS_WAY
+        } else {
+            NEEDS_PERSON
+        }))
+    }
+
+    /// The same as the answer to an operation.
+    pub(super) fn free(&self, tx: &Transaction<'_>, session: &str, state: &Value) -> Result<()> {
+        match self.doubt(tx, session, state)? {
+            None => Ok(()),
+            Some(ON_ITS_WAY) => bail!(ON_ITS_WAY),
+            Some(doubt) => bail!("not accepted: {doubt}"),
+        }
+    }
+
     /// What is known about a message that replaces a turn. Only a write that
     /// the worker got counts as submitted.
     pub(super) fn past_outcome(&self, receipt: &mut Value) -> Result<()> {
@@ -94,7 +143,7 @@ impl Joined {
                 exists("service_ops")?,
                 exists("service_dropped")?,
                 steered_into(tx, &target, &prompt)?,
-                uncertain(&state(tx, &target)?),
+                service.doubt(tx, &target, &state(tx, &target)?)? == Some(NEEDS_PERSON),
             ))
         })?;
         let (status, error) = match (stored, steered) {
@@ -140,7 +189,7 @@ impl Joined {
     ) -> Result<Past> {
         self.db.read_with(|tx| {
             let state = state(tx, session)?;
-            ensure!(!uncertain(&state), "not accepted: {NEEDS_PERSON}");
+            self.free(tx, session, &state)?;
             let now = running(tx, session)?;
             if let Some(captured) = captured {
                 ensure!(

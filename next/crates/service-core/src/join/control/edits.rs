@@ -64,15 +64,11 @@ impl Joined {
         self.offers.session_replace && self.offers.agent_sessions
     }
 
-    /// What was sent there may have arrived. Only a person looks at it.
+    /// What was sent there may have arrived. Only a person looks at it. Asked
+    /// of the service of its account, which knows what is on its way.
     fn certain(&self, session: &str) -> Result<()> {
-        let state = self.db.read_with(|tx| past::state(tx, session))?;
-        ensure!(
-            !past::uncertain(&state),
-            "not accepted: {}",
-            past::NEEDS_PERSON
-        );
-        Ok(())
+        self.db
+            .read_with(|tx| self.free(tx, session, &past::state(tx, session)?))
     }
 
     pub async fn edit_queue(
@@ -109,7 +105,7 @@ impl Joined {
                 prompts: prompts.clone(),
             }),
             QueueEdit::Next(prompt) => {
-                self.certain(&session)?;
+                service.certain(&session)?;
                 Request::SendNow(SendNow {
                     tag: SendNowTag::SendNow,
                     operation,
@@ -123,7 +119,7 @@ impl Joined {
                     queue.contains(prompt),
                     "not accepted: this message no longer waits"
                 );
-                let mut past = self.before(&session, prompt, None)?;
+                let mut past = service.before(&session, prompt, None)?;
                 if past.turn.is_none() {
                     Box::pin(self.edit_queue(&session, id, order, &QueueEdit::Next(prompt.into())))
                         .await?;
@@ -256,7 +252,7 @@ impl Joined {
                 service.drop_draft(&owner, &wish, Some(order))?;
             }
             DraftEdit::Move(draft, to) => {
-                self.certain(&session)?;
+                service.certain(&session)?;
                 let wish = MoveDraft {
                     session: session.clone(),
                     to_session: to.clone(),
@@ -332,31 +328,78 @@ impl Joined {
         Ok(())
     }
 
-    /// One prompt for each draft without a time, in their order. The receipt is
-    /// stored with the first. A draft that is left stays a draft.
+    /// One prompt for each draft without a time, in their order. It ends at
+    /// the first one that is refused. The receipt names what was sent and what
+    /// is still a draft; it is open until then.
     pub async fn send_drafts(&self, session: &str, id: &str, order: &Order) -> Result<()> {
         let service = self.lane(session)?;
         let (owner, _) = self.person_caller(order)?;
-        let waiting = service.drafts_now(&owner, session)?;
-        let waiting = waiting.into_iter().filter(|draft| {
+        let mut waiting = service.drafts_now(&owner, session)?;
+        waiting.retain(|draft| {
             draft.schedule.is_none() && !draft.id.starts_with(library::UNCONFIRMED)
         });
-        let mut first = true;
-        for (n, draft) in waiting.enumerate() {
-            if first {
-                self.send_draft(session, id, draft, order).await?;
-                first = false;
+        self.begin(order)?;
+        let (mut sent, mut left, mut why) = (Vec::new(), Vec::new(), None);
+        for (n, draft) in waiting.into_iter().enumerate() {
+            let name = draft.id.clone();
+            if why.is_some() {
+                left.push(name);
                 continue;
             }
-            let mut next = Order::helping(order.caller.clone(), &order.operation);
-            next.plain = false;
-            self.send_draft(session, &format!("{id}-{n}"), draft, &next)
-                .await?;
+            let prompt = match n {
+                0 => id.to_owned(),
+                _ => format!("{id}-{n}"),
+            };
+            match self.send_one(session, &prompt, draft, order).await {
+                Ok(()) => sent.push(name),
+                Err(error) => {
+                    let said = error.to_string();
+                    let said = said.strip_prefix("not accepted: ");
+                    why = Some(said.unwrap_or("this draft could not be sent").to_owned());
+                    left.push(name);
+                }
+            }
         }
-        if first {
-            self.keep(order)?;
+        let mut order = order.clone();
+        if sent.is_empty() && why.is_some() {
+            order.receipt["status"] = json!("rejected");
         }
-        Ok(())
+        order.receipt["result"] = json!({"activated":sent,"left":left});
+        if let Some(why) = why {
+            order.receipt["error"] = json!(why);
+        }
+        self.conclude(&order)
+    }
+
+    /// One of several. What was stored in spite of an error counts as sent.
+    async fn send_one(
+        &self,
+        session: &str,
+        prompt: &str,
+        draft: Draft,
+        order: &Order,
+    ) -> Result<()> {
+        let mut next = Order::helping(order.caller.clone(), &order.operation);
+        next.plain = false;
+        let mut pauses = [100, 300, 800].into_iter();
+        loop {
+            let done = self.send_draft(session, prompt, draft.clone(), &next).await;
+            let Err(error) = done else { return Ok(()) };
+            let stored = self.db.read_with(|tx| {
+                Ok(tx
+                    .prepare_cached("SELECT 1 FROM service_ops WHERE session=? AND id=?")?
+                    .exists((session, command(prompt)))?)
+            })?;
+            if stored {
+                return Ok(());
+            }
+            match pauses.next() {
+                Some(pause) if busy(&error.to_string()) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+                }
+                _ => return Err(error),
+            }
+        }
     }
 
     /// All of them or none.
@@ -410,57 +453,35 @@ impl Joined {
         Ok(())
     }
 
-    /// The last prompt again, if it ended without an answer.
+    /// The last prompt that the agent got, again, if it ended without an
+    /// answer.
     pub async fn repeat_last(&self, session: &str, id: &str, order: &Order) -> Result<()> {
-        const NOTHING: &str = "not accepted: there is no failed prompt to repeat";
-        let service = self.lane(session)?;
         let (owner, _) = self.person_caller(order)?;
-        let read = Request::History(History {
-            tag: HistoryTag::History,
-            session: session.into(),
-            after: None,
-        });
-        let Response::RecordPage(page) = service.read(&owner, &read)? else {
-            bail!("no record")
-        };
-        ensure!(
-            matches!(page.summary.activity, Activity::Idle)
-                && page.summary.queued == 0
-                && page.summary.issue.is_none(),
-            "not accepted: the session still works or waits"
-        );
-        self.certain(session)?;
-        let last = service.last_entry(&owner, session, page)?;
-        let last = last.context(NOTHING)?;
-        ensure!(
-            last.origin.is_none()
-                && last.moved != Some(true)
-                && matches!(last.state, Visible::Ended(_) | Visible::Kept(_)),
-            NOTHING
-        );
-        self.deliver(session, id, (&last.text, last.content), false, None, order)
+        let (service, named) = (self.lane(session)?, session.to_owned());
+        let found = tokio::task::spawn_blocking(move || service.to_repeat(&owner, &named)).await?;
+        let (last, seen) = found?;
+        let mut order = order.clone();
+        order.seen = Some(seen);
+        self.deliver(session, id, (&last.text, last.content), false, None, &order)
             .await?;
         Ok(())
     }
 
-    fn last_entry(
-        &self,
-        owner: &Principal,
-        session: &str,
-        mut page: RecordPage,
-    ) -> Result<Option<Entry>> {
-        while let Some(after) = page.next.take() {
-            let read = Request::History(History {
-                tag: HistoryTag::History,
-                session: session.into(),
-                after: Some(after),
-            });
-            let Response::RecordPage(next) = self.read(owner, &read)? else {
-                bail!("no record")
-            };
-            page = next;
-        }
-        Ok(page.items.pop())
+    fn to_repeat(&self, owner: &Principal, session: &str) -> Result<(Entry, rows::Seen)> {
+        let now = self.summary(session, &self.registration(session)?)?;
+        ensure!(
+            matches!(now.activity, Activity::Idle) && now.queued == 0 && now.issue.is_none(),
+            "not accepted: the session still works or waits"
+        );
+        self.certain(session)?;
+        // The list can be a moment behind the session itself.
+        let (_, state) = self.latest(session)?;
+        ensure!(
+            matches!(state["cursor"]["phase"].as_str(), Some("ready" | "cold")),
+            "not accepted: the session still works or waits"
+        );
+        self.failed(owner, session)?
+            .context("not accepted: there is no failed prompt to repeat")
     }
 
     /// Which delivery the next messages prefer.

@@ -238,6 +238,42 @@ async fn drafts_are_kept_moved_timed_and_sent() -> Result<()> {
             .await?;
     }
     assert_eq!(r.texts(TARGET), ["keep", "c", "A", "e"]);
+    r.finish(TARGET, "EndTurn").await?;
+    r.pump(1000).await?;
+    // The second of three cannot be sent. Both answers name the first.
+    for text in ["x1", "x2", "x3"] {
+        r.good(text, on("drafts.add", TARGET, json!({"text":text})))
+            .await?;
+    }
+    let ids: Vec<_> = r.draft_rows().await?.into_iter().map(|d| d.0).collect();
+    r.restart(
+        "UPDATE service_drafts SET body=CAST(replace(CAST(body AS TEXT),'x2','') AS BLOB)
+         WHERE instr(CAST(body AS TEXT),'x2')>0",
+    )
+    .await?;
+    let part = on("drafts.activate_all", TARGET, json!({}));
+    let said = r.good("part", part.clone()).await?;
+    assert_eq!(
+        said["value"]["result"],
+        json!({"activated":[ids[0]],"left":[ids[1],ids[2]]}),
+        "{said}"
+    );
+    ensure!(said["value"]["error"].is_string(), "{said}");
+    assert_eq!(r.apply("part", part.clone()).await?, said);
+    r.until("the first was not sent", |r| r.texts(TARGET).len() == 5)
+        .await?;
+    // Now it is the first one, and nothing goes out.
+    let said = r.bad("stuck", part.clone()).await?;
+    assert_eq!(said["value"]["status"], "rejected", "{said}");
+    assert_eq!(
+        said["value"]["result"]["left"],
+        json!([ids[1], ids[2]]),
+        "{said}"
+    );
+    assert_eq!(r.apply("stuck", part).await?, said);
+    r.finish(TARGET, "EndTurn").await?;
+    r.pump(1000).await?;
+    assert_eq!(r.texts(TARGET)[4..], ["x1"]);
     r.good("add-f", on("drafts.add", TARGET, json!({"text":"f"})))
         .await?;
     r.good("clear", on("drafts.clear", TARGET, json!({})))
@@ -251,16 +287,8 @@ async fn drafts_are_kept_moved_timed_and_sent() -> Result<()> {
 async fn a_session_is_cleared_repeated_and_narrowed() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut r = rig(root.path()).await?;
-    // Until the first prompt is settled it may still be of unknown outcome.
-    let mut busy = Value::Null;
-    for n in 0..20 {
-        let retry = on("sessions.retry", TARGET, json!({}));
-        busy = r.bad(&format!("busy{n}"), retry).await?;
-        if busy.to_string().contains("still works") {
-            break;
-        }
-        r.pump(250).await?;
-    }
+    let retry = on("sessions.retry", TARGET, json!({}));
+    let busy = r.bad("busy", retry).await?;
     ensure!(busy.to_string().contains("still works"), "{busy}");
     for name in ["sessions.reset", "sessions.retry"] {
         let own = r.bad(name, on(name, "n-a", json!({}))).await?;
@@ -276,16 +304,8 @@ async fn a_session_is_cleared_repeated_and_narrowed() -> Result<()> {
     r.says(TARGET, "done").await?;
     r.finish(TARGET, "EndTurn").await?;
     r.pump(1000).await?;
-    // Until the end of the turn is settled it may still be of unknown outcome.
-    let mut none = Value::Null;
-    for n in 0..20 {
-        let retry = on("sessions.retry", TARGET, json!({}));
-        none = r.bad(&format!("none{n}"), retry).await?;
-        if none.to_string().contains("no failed prompt") {
-            break;
-        }
-        r.pump(500).await?;
-    }
+    let retry = on("sessions.retry", TARGET, json!({}));
+    let none = r.bad("none", retry).await?;
     ensure!(none.to_string().contains("no failed prompt"), "{none}");
     let wide = json!({"body":{"calls":{"max_per_turn":1000}}});
     let wide = r
@@ -365,5 +385,209 @@ async fn a_session_is_copied_and_goes_on_with_another_agent() -> Result<()> {
         .to_owned();
     r.until("it did not start", |r| r.texts(&to).len() == 1)
         .await?;
+    r.host.stop().await
+}
+
+/// The worker has a message and has not said yet that its turn began. That is
+/// not a doubt for a person, however the other session acts.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_message_on_its_way_is_no_doubt_for_a_person() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path()).await?;
+    r.finish(TARGET, "EndTurn").await?;
+    r.pump(1000).await?;
+    r.lag = u64::MAX;
+    r.good("one", submit(TARGET, "one", json!({}))).await?;
+    r.until("it was not sent", |r| r.texts(TARGET).len() == 2)
+        .await?;
+    let retry = on("sessions.retry", TARGET, json!({}));
+    let said = r.bad("retry", retry.clone()).await?;
+    ensure!(said.to_string().contains("still works"), "{said}");
+    ensure!(!said.to_string().contains("A person"), "{said}");
+    let wait = r.good("two", submit(TARGET, "two", json!({}))).await?;
+    let now = on(
+        "queue.force_send",
+        TARGET,
+        json!({"id":wait["value"]["prompt"]}),
+    );
+    for (op, ask) in [("retry2", retry), ("now", now.clone())] {
+        let said = r.bad(op, ask).await?;
+        ensure!(said.to_string().contains("still works"), "{op} {said}");
+        ensure!(!said.to_string().contains("A person"), "{op} {said}");
+    }
+    // As soon as the turn is there, the same is done.
+    let id = r.prompts.last().context("no prompt")?.2.clone();
+    r.ev(
+        TARGET,
+        json!({"event":"turn_started","command_id":id,"turn_id":id}),
+    )
+    .await?;
+    r.good("later", now).await?;
+    r.host.stop().await
+}
+
+/// Only what the agent got last is sent again, and only if it has no answer.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_message_that_the_agent_never_got_is_not_repeated() -> Result<()> {
+    for way in ["clear", "remove", "withdraw", "edit", "draft"] {
+        for answered in [true, false] {
+            let root = tempfile::tempdir()?;
+            let mut r = rig(root.path()).await?;
+            r.person(
+                json!({"tag":"prompt","session":TARGET,"operation":"mine","text":"never mind"}),
+            )
+            .await?;
+            let one = json!({"id":"mine"});
+            match way {
+                "clear" => {
+                    r.person(
+                        json!({"tag":"clear","session":TARGET,"operation":"c","expected":["mine"]}),
+                    )
+                    .await?;
+                }
+                "withdraw" => {
+                    r.person(
+                        json!({"tag":"withdraw","session":TARGET,"operation":"w","prompt":"mine"}),
+                    )
+                    .await?;
+                }
+                "remove" => {
+                    r.good("rm", on("queue.remove", TARGET, one)).await?;
+                }
+                "draft" => {
+                    r.good("rm", on("queue.to_draft", TARGET, one)).await?;
+                }
+                _ => {
+                    let text = json!({"id":"mine","text":"changed","content":[]});
+                    r.good("ed", on("queue.edit", TARGET, text)).await?;
+                    r.good("rm", on("queue.remove", TARGET, one)).await?;
+                }
+            }
+            if answered {
+                r.says(TARGET, "a full answer").await?;
+                r.finish(TARGET, "EndTurn").await?;
+            } else {
+                r.finish(TARGET, "Error").await?;
+            }
+            r.pump(1500).await?;
+            let retry = on("sessions.retry", TARGET, json!({}));
+            let said = r.apply("again", retry).await?;
+            r.pump(1000).await?;
+            if answered {
+                ensure!(
+                    said.to_string().contains("no failed prompt"),
+                    "{way} {said}"
+                );
+                assert_eq!(r.texts(TARGET), ["keep"], "{way}");
+            } else {
+                assert_eq!(said["value"]["status"], "accepted", "{way} {said}");
+                assert_eq!(r.texts(TARGET), ["keep", "keep"], "{way}");
+            }
+            r.host.stop().await?;
+        }
+    }
+    Ok(())
+}
+
+/// After End nobody knows what became of the message, and after a reset it is
+/// not part of the conversation.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn an_ended_or_forgotten_message_is_not_repeated() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path()).await?;
+    r.finish(TARGET, "Error").await?;
+    r.pump(1000).await?;
+    let one = "(SELECT attempt FROM service_ops WHERE session='n-b' AND attempt IS NOT NULL)";
+    r.restart(&format!(
+        "DELETE FROM service_end WHERE attempt IN {one};
+         UPDATE link_targets SET reviewed=1 WHERE id IN {one};
+         UPDATE attempts SET outcome=CAST(json_object('tag','unknown') AS BLOB) WHERE attempt_id IN {one}"
+    ))
+    .await?;
+    let retry = on("sessions.retry", TARGET, json!({}));
+    let said = r.bad("ended", retry.clone()).await?;
+    ensure!(said.to_string().contains("no failed prompt"), "{said}");
+    r.host.stop().await?;
+
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path()).await?;
+    r.finish(TARGET, "Error").await?;
+    r.pump(1000).await?;
+    r.good("new", on("sessions.reset", TARGET, json!({})))
+        .await?;
+    r.pump(1000).await?;
+    let said = r.bad("reset", retry).await?;
+    ensure!(said.to_string().contains("no failed prompt"), "{said}");
+    assert_eq!(r.texts(TARGET), ["keep"]);
+    r.host.stop().await
+}
+
+/// A long conversation costs no more than a short one, and the index goes on
+/// where it stopped.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_long_conversation_is_read_from_its_end() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path()).await?;
+    for n in 0..60 {
+        let ids: Vec<_> = (0..10).map(|m| format!("h{n}-{m}")).collect();
+        for id in &ids {
+            r.person(
+                json!({"tag":"prompt","session":TARGET,"operation":id,"text":format!("text {id}")}),
+            )
+            .await?;
+        }
+        r.person(
+            json!({"tag":"clear","session":TARGET,"operation":format!("c{n}"),"expected":ids}),
+        )
+        .await?;
+    }
+    r.finish(TARGET, "Error").await?;
+    r.pump(1500).await?;
+    let ask = async |r: &mut Rig, name: &str, input: Value| -> Result<Value> {
+        let args = json!({"name":name,"input":input,"selection":{"limit":200,"chars":4000,"describe":false}});
+        Ok(r.ask("n-a", "", "control.read", args).await?["value"]["page"]["data"].clone())
+    };
+    let (mut before, mut all) = (Value::Null, Vec::new());
+    let began = std::time::Instant::now();
+    loop {
+        let mut query = json!({"limit":100});
+        if !before.is_null() {
+            query["before"] = before;
+        }
+        let part = ask(
+            &mut r,
+            "sessions.questions",
+            json!({"session_id":TARGET,"query":query}),
+        )
+        .await?;
+        let pages = part["pages"].as_array().context("no pages")?;
+        ensure!(pages.len() <= 100);
+        all.extend(pages.iter().cloned());
+        before = part["next"].clone();
+        if before.is_null() {
+            break;
+        }
+    }
+    println!("LONG all {:?}", began.elapsed());
+    assert_eq!(all.len(), 601);
+    assert_eq!(all[0]["text"], "text h59-9");
+    assert_eq!(all[600]["text"], "keep");
+    for at in [0, 300, 600] {
+        let one = json!({"session_id":TARGET,"page":all[at]["page"]});
+        let began = std::time::Instant::now();
+        let one = ask(&mut r, "sessions.question", one).await?;
+        println!("LONG one {:?}", began.elapsed());
+        assert_eq!(one["text"], all[at]["text"]);
+    }
+    let began = std::time::Instant::now();
+    r.good("again", on("sessions.retry", TARGET, json!({})))
+        .await?;
+    println!("LONG retry {:?}", began.elapsed());
+    r.until("no repeat", |r| r.texts(TARGET).len() == 2).await?;
+    assert_eq!(r.texts(TARGET), ["keep", "keep"]);
     r.host.stop().await
 }

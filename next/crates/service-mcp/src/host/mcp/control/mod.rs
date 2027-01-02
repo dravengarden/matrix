@@ -26,7 +26,7 @@ use super::{
     answer::ok,
     help::{Topic, declared, missing},
 };
-use crate::join::control::{Order, busy, domain_operation};
+use crate::join::control::{Order, busy, domain_operation, past::ON_ITS_WAY};
 use errors::Error;
 pub(super) use inline::{LIMIT_MS as WAIT_LIMIT_MS, handed_over};
 pub(super) use logins::{ACCOUNTS, LOGINS, PROMOTIONS, TOPIC as ACCOUNT_TOPIC};
@@ -125,6 +125,7 @@ impl Write {
             asleep: None,
             certain: false,
             place: None,
+            seen: None,
             route: None,
             helps: false,
         }
@@ -183,7 +184,7 @@ async fn patient<F: Future<Output = anyhow::Result<()>>>(
 ) -> anyhow::Result<()> {
     for pause in [100, 300, 800] {
         match attempt().await {
-            Err(error) if busy(&error.to_string()) => {}
+            Err(error) if busy(&error.to_string()) || error.to_string() == ON_ITS_WAY => {}
             done => return done,
         }
         tokio::time::sleep(Duration::from_millis(pause)).await;

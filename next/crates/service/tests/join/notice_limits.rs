@@ -20,7 +20,7 @@ struct Rig {
     n: u64,
     epoch: BTreeMap<String, u64>,
     log: BTreeMap<String, Vec<(u64, Value)>>,
-    lag: u64, // ms between a prompt and turn_started
+    lag: u64, // ms between a prompt and turn_started, MAX: the test sends it
     starts: Vec<Value>,
     slept: Vec<String>,
     /// The Machine is slow to end a worker.
@@ -262,6 +262,9 @@ impl Rig {
                         self.blocks = c["content"].clone();
                         self.trace = c["trace"].clone();
                         self.prompts.push((s.clone(), text.to_owned(), id.clone()));
+                        if self.lag == u64::MAX {
+                            continue;
+                        }
                         if self.lag > 0 {
                             tokio::time::sleep(Duration::from_millis(self.lag)).await;
                         }
