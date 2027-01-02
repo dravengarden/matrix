@@ -9,7 +9,7 @@ mod checkout;
 mod checks;
 mod config;
 pub(crate) mod everyday;
-pub(crate) mod extension;
+pub mod extension;
 mod files;
 mod flush;
 mod folders;
@@ -30,6 +30,7 @@ pub(crate) use translation::{forget_pin, forget_session, install_reader_schema};
 mod machine;
 mod pack;
 mod page;
+pub mod pages;
 mod proof;
 mod push;
 mod storage;
@@ -130,6 +131,26 @@ pub async fn release_restored(cfg: &Config) -> Result<String> {
         .context("sequence exhausted")?;
     crate::join::restored::release(&db, &cfg.signin.owner, floor, now())?;
     newest(&db)
+}
+
+/// Takes over what the old Matrix knew of agents, folders and the usage bar. The
+/// service is stopped for it, because only one process may write the ledger.
+pub fn carry(cfg: &Config, step: &str, plan: &Path) -> Result<Vec<String>> {
+    use crate::join::profiles::carry::{Step, run};
+    let step = match step {
+        "check" => Step::Check,
+        "apply" => Step::Apply,
+        "back" => Step::Back,
+        _ => anyhow::bail!("expected check, apply or back"),
+    };
+    let plan = serde_json::from_slice(&fs::read(plan)?).context("invalid plan")?;
+    let db = Journal::open(&cfg.ledger, &cfg.witness)?;
+    ensure!(!db.needs_review(), "the ledger is blocked");
+    if step == Step::Check {
+        db.read_with(|tx| run(tx, &cfg.signin.owner, &plan, step))
+    } else {
+        db.write_with(|tx| run(tx, &cfg.signin.owner, &plan, step))
+    }
 }
 
 fn newest(db: &Journal) -> Result<String> {
@@ -342,11 +363,14 @@ async fn application(
         .merge(notifications)
         .merge(timings.as_ref().map(reports).unwrap_or_default())
         .fallback(|| async { StatusCode::NOT_FOUND });
+    let pages = pages::Pages::offer(&api, &machines);
     let doors = access::protect(auth.clone(), http::marked(api, mark), left);
     let doors = match device {
         Some(push) => push::forget_on_sign_out(push, auth.clone(), doors),
         None => doors,
     };
+    // They live as long as the page itself.
+    let doors = doors.layer(axum::Extension(pages));
     let router = doors
         .merge(browser_end)
         .merge(routes)

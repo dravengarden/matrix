@@ -1,0 +1,16 @@
+--- a/components/machine/src/machine_cli.rs
++++ b/components/machine/src/machine_cli.rs
+@@ -723,6 +723,13 @@
+     broker
+         .worker_environment
+         .insert("COWBOY_LOGS_MACHINE_ID".into(), machine_id.clone());
++    // A login shell of an agent may find the command of the old Matrix first.
++    // It must not use a login of this computer there.
++    for key in ["MATRIX_ORIGIN", "COWBOY_ORIGIN"] {
++        broker
++            .worker_environment
++            .insert(key.into(), controller_url.clone());
++    }
+     let code_adapter_socket = args.code_adapter_socket.clone();
+     let zed_adapter_socket = args.zed_adapter_socket.clone();
+     let provider_usage = crate::provider_usage_spool::ProviderUsageSpool::open(

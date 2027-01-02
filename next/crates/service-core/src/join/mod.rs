@@ -881,7 +881,7 @@ impl Joined {
                     body["front"] = json!(true);
                 }
                 if c.draft.is_some() {
-                    ensure!(by == "person", "person required");
+                    ensure!(by == "person" || control.is_some(), "person required");
                     ensure!(self.offers.drafts || repeated, drafts::OFF);
                 }
                 if let Some(choice) = &c.after_stop {
@@ -1418,11 +1418,11 @@ impl Joined {
                 Err(e) => Err(e),
             }
         } else if let Request::ClearConversation(q) = request {
-            self.clear_conversation(&owner, q)
+            self.clear_conversation(&owner, q, None)
         } else if let Request::SaveDraft(q) = request {
-            self.save_draft(&owner, q, request)
+            self.save_draft(&owner, q, request, None)
         } else if let Request::DropDraft(q) = request {
-            self.drop_draft(&owner, q)
+            self.drop_draft(&owner, q, None)
         } else if let Request::Pause(q) = request {
             self.pause(&owner, q).await
         } else if let Request::Trash(q) = request {

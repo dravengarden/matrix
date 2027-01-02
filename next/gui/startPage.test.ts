@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { readIdentity } from "./startPage.ts";
 
 const person = { person: "fixture", expires_ms: 123456 };
@@ -43,7 +44,7 @@ test("an unavailable second read cannot defeat the first or start a third", asyn
     return new Response(null, { status: 503 });
   }, AbortSignal.timeout(2000), true, 5);
   await second.promise;
-  await Bun.sleep(10);
+  await sleep(10);
   first.resolve(Response.json(person));
   expect(await result).toEqual(person);
   expect(count).toBe(2);

@@ -106,6 +106,21 @@ impl Sources {
         self.everyday.handle().reload(change).is_some()
     }
 
+    /// The persisted Service file with its revision.
+    pub fn service_file(&self) -> anyhow::Result<Value> {
+        self.everyday.saved()
+    }
+
+    /// Change it. Both may wait for a file lock and belong on a blocking thread.
+    pub fn change_service_file(
+        &self,
+        expected: &str,
+        changes: &Value,
+        allowed: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        self.everyday.save(expected, changes, allowed)
+    }
+
     fn image_login(
         &self,
         scope: &str,

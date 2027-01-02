@@ -179,7 +179,7 @@ export async function agentRequest(
     body: JSON.stringify(next),
   });
   if (response.status === 409 || response.status === 428)
-    return await refused("Defaults", response, req.signal);
+    return await refused("Defaults", response, { place: "defaults" });
   if (!response.ok) return response;
   const saved = decodeAgentPolicy(await response.json());
   if (

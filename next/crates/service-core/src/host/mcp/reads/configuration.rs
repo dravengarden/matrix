@@ -37,19 +37,45 @@ fn canonical_digest(value: &serde_json::Value) -> String {
 }
 // Use the same registry for discovery and reads. Only publish the everyday
 // fields wired into this Service and the Machine capacity controls.
+const SERVICE: &[&str] = {
+    use matrix_config::schema as keys;
+    &[
+        keys::SESSIONS_HIBERNATE_AFTER.path,
+        keys::ACCOUNT_MAX_SESSIONS.path,
+        keys::ACCOUNT_MAX_TURNS.path,
+        keys::ACCOUNT_MAX_STARTS_PER_HOUR.path,
+        keys::CALLS_MAX_ACTIVE_PER_PARENT.path,
+        keys::CALLS_MAX_CHILDREN_PER_PARENT.path,
+        keys::CALLS_MAX_PER_HOUR_PER_PARENT.path,
+        keys::CALLS_MAX_PER_HOUR.path,
+        keys::PLUGIN_AUTO_UPDATE_IDLE_SESSIONS.path,
+        keys::PLUGIN_AUTO_UPDATE_IDLE_AFTER.path,
+        keys::PLUGIN_AUTO_UPDATE_IDLE_LIMIT.path,
+    ]
+};
+
+/// Whether this Service does anything with a setting of its file.
+pub fn reads_setting(key: &str) -> bool {
+    SERVICE.contains(&key)
+}
+
+/// What of it a session may change. The old Matrix had no such limits as the
+/// others; at the nearest thing, the shared rules for calls, it refused every
+/// session.
+pub fn takes_setting(key: &str) -> bool {
+    use matrix_config::schema as keys;
+    [
+        keys::PLUGIN_AUTO_UPDATE_IDLE_SESSIONS.path,
+        keys::PLUGIN_AUTO_UPDATE_IDLE_AFTER.path,
+        keys::PLUGIN_AUTO_UPDATE_IDLE_LIMIT.path,
+    ]
+    .contains(&key)
+}
+
 fn public_fields(mut value: Value, scope: matrix_config::Scope) -> Value {
     use matrix_config::{Scope, schema as keys};
     let allowed: &[&str] = match scope {
-        Scope::Service => &[
-            keys::SESSIONS_HIBERNATE_AFTER.path,
-            keys::ACCOUNT_MAX_SESSIONS.path,
-            keys::ACCOUNT_MAX_TURNS.path,
-            keys::ACCOUNT_MAX_STARTS_PER_HOUR.path,
-            keys::CALLS_MAX_ACTIVE_PER_PARENT.path,
-            keys::CALLS_MAX_CHILDREN_PER_PARENT.path,
-            keys::CALLS_MAX_PER_HOUR_PER_PARENT.path,
-            keys::CALLS_MAX_PER_HOUR.path,
-        ],
+        Scope::Service => SERVICE,
         Scope::Device => &[keys::DEVICE_MAX_SESSIONS.path, keys::DEVICE_DRAINING.path],
     };
     if let Some(fields) = value["fields"].as_array_mut() {

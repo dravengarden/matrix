@@ -1840,15 +1840,21 @@ fn a_stop_holds_for_its_turn_and_not_for_the_next() {
     let start = |id: &str| {
         let params = json!({"processId": id});
         ask_on(&n, "n-one", "code", id, "process/start", params);
-        reply_to(&n, "code", said(json!({"result":{}})));
         n.end_commands().unwrap();
         asked(&n, "code").len()
     };
     db.write_with(|tx| wish(tx, "n-one")).unwrap();
-    assert_eq!(start("late"), 1, "asked for after the Stop");
+    drain(&n, "worker");
+    assert_eq!(start("late"), 0, "asked for after the Stop");
+    // Neither refused nor unknown: it would be repeated, or need a person.
+    assert!(drain(&n, "worker").iter().any(|f| matches!(f,
+        Frame::Runtime { frame: Runtime::ExecutionReply { reply } }
+            if matches!(&reply.response, Response::Call { response: p::Response::Operation {
+                outcome: p::Outcome::Completed { reply } } } if reply["error"].is_object()))));
+    assert_eq!(now_stopping(&db), Some(Stopped::Ended));
     db.write_with(|tx| go_on(tx, "n-one")).unwrap();
-    assert_eq!(start("next"), 0);
-    assert!(matches!(now_stopping(&db), Some(Stopped::Asked(_))));
+    assert_eq!(start("next"), 1);
+    assert_eq!(now_stopping(&db), None);
 }
 
 #[test]

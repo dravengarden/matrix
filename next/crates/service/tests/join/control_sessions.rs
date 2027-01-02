@@ -34,9 +34,14 @@ async fn acting_on_sessions_is_closed_without_its_setting() -> Result<()> {
     }
     let no = r.apply("trash", trash(&[TARGET])).await?;
     assert_eq!(no["error"]["code"], "capability_disabled", "{no}");
-    let list = r.ask("n-a", "", "control.list", json!({})).await?;
-    // Only the read of the placements.
-    assert_eq!(list["value"]["domains"]["sessions"], 1, "{list}");
+    let list = json!({"domain":"sessions"});
+    let list = r.ask("n-a", "", "control.list", list).await?;
+    let all = list["value"]["operations"].as_array().context("no list")?;
+    // Only reads.
+    ensure!(
+        !all.is_empty() && all.iter().all(|op| op["write"] == false),
+        "{list}"
+    );
     ensure!(r.other.is_empty() && !r.trashed(TARGET).await?);
     r.host.stop().await
 }

@@ -58,7 +58,7 @@ pub(super) struct Account {
 }
 // Preserve the stop obligation across restarts, including workers whose
 // first authenticated snapshot arrives after the refusal.
-const END_WORKERS: &str = "end_account_workers";
+pub(super) const END_WORKERS: &str = "end_account_workers";
 impl Account {
     pub(super) fn fresh(&self) -> bool {
         self.fresh_subscription
@@ -81,6 +81,10 @@ impl Account {
         self.one_sign_in
             .as_deref()
             .is_some_and(|name| name != scope)
+    }
+    /// Whether `scope` is this account or one of its further places.
+    pub(super) fn part_of(&self, scope: &str, account: &str) -> bool {
+        scope == account || self.one_sign_in.as_deref() == Some(account)
     }
     /// The login of the authority is the one that this place works with. Where
     /// one sign-in serves several Machines it may be an earlier one.

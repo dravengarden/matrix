@@ -43,6 +43,7 @@ machine-link = { path = "../machine-link", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "ws"], optional = true }
+tower = { version = "0.5", features = ["util"], optional = true }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "signal", "time", "sync"], optional = true }
 
 matrix-config = { path = "../../../components/config", default-features = false, optional = true }
@@ -64,6 +65,7 @@ server = [
     "dep:axum", "dep:clock", "dep:tokio", "dep:actor-contract", "dep:anyhow",
     "dep:pack-host", "dep:account-authority", "dep:account-vault", "dep:machine-link",
     "dep:ledger", "dep:transcript", "dep:timings", "dep:rusqlite",
+    "dep:tower",
 ]
 
 [dev-dependencies]

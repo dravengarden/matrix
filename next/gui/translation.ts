@@ -1,4 +1,5 @@
 import { record } from "../crates/service/contract.generated.ts";
+import { freshSignIn } from "./freshSignIn.ts";
 import {
   decodeReaderAgain,
   decodeReaderDocument,
@@ -147,8 +148,10 @@ export async function translationRequest(
       headers: { "content-type": "application/json" },
       body: JSON.stringify(edit),
     });
-    if (reply.status === 428)
+    if (reply.status === 428) {
+      freshSignIn({ place: "translation" });
       return error("step_up_required", 428);
+    }
     if (!reply.ok && reply.status !== 409) return reply.status === 422 ? unavailable() : invalid();
     const result = decodeReaderView(await reply.json().catch(() => undefined));
     if (result instanceof Refusal) return invalid();

@@ -16,7 +16,12 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 }
 
 impl Joined {
-    fn reorder_drafts(&self, who: Caller, q: DraftOrder) -> Result<DraftOrder> {
+    pub(super) fn reorder_drafts(
+        &self,
+        who: Caller,
+        q: DraftOrder,
+        by: Option<&control::Order>,
+    ) -> Result<DraftOrder> {
         let s = &q.session;
         ensure!(
             !self.db.needs_review() && self.owns_session(who, s),
@@ -51,7 +56,7 @@ impl Joined {
                 ON CONFLICT(session) DO UPDATE SET revision=revision+1",
                 [s],
             )?;
-            Ok(())
+            control::Order::also(by, tx, self, s)
         })?;
         self.changed(s);
         Ok(q)
@@ -68,7 +73,7 @@ impl Joined {
                     if !matches!(who, Caller::Person { .. }) {
                         return Err(StatusCode::FORBIDDEN.into());
                     }
-                    tokio::task::spawn_blocking(move || service.reorder_drafts(who, q))
+                    tokio::task::spawn_blocking(move || service.reorder_drafts(who, q, None))
                         .await
                         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
                         .map(Json)

@@ -117,6 +117,7 @@ impl Joined {
             q,
             None,
             crate::http::action(&Request::Fork(q.clone())),
+            None,
         )
         .await
     }
@@ -127,6 +128,7 @@ impl Joined {
         q: &Fork,
         handoff: Option<Handoff>,
         browser: Option<crate::http::Browser>,
+        control: Option<control::Order>,
     ) -> Result<Response> {
         self.check_person(&caller, &q.source)?;
         ensure!(self.offers.fork, "not accepted: forking is not available");
@@ -233,11 +235,12 @@ impl Joined {
             revision,
             cursor: state["cursor"].take(),
         };
+        let by = control.as_ref().map_or(caller, control::Order::by);
         // Only the copy explicitly requested by this browser inherits its grant.
         let answer = crate::http::BROWSER
             .scope(
                 browser.map(|b| (b, create.clone())),
-                self.accept_with(caller, &create, None, None, Some(order)),
+                self.accept_all(by, &create, None, None, Some(order), control),
             )
             .await?;
         // The list of folders can have the new session as well.

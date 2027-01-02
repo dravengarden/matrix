@@ -320,7 +320,7 @@ impl Joined {
         };
         self.enqueue_end(&q, &v, operation, |tx| {
             ensure!(!ending(tx, s, &v)?, "worker changed");
-            Ok(())
+            crate::execution::wish(tx, s)
         })?;
         Ok(true)
     }
