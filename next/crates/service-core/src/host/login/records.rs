@@ -274,6 +274,13 @@ impl Records {
     }
     pub fn browser_reset(&self, pending: bool) -> Result<()> {
         self.db.write_with(|tx| {
+            // Made by its first row: the release before deletes nothing for
+            // good while this table is there.
+            if pending {
+                tx.execute_batch(include_str!("resets.sql"))?;
+            } else if !tx.table_exists(None, "subscription_resets")? {
+                return Ok(());
+            }
             let sql = if pending {
                 "INSERT OR IGNORE INTO subscription_resets(scope) VALUES(?)"
             } else {
@@ -292,7 +299,10 @@ impl Records {
         adopt: Option<u64>,
     ) -> Result<Row> {
         self.db.write_with(|tx| {
-            if protected::admits(&b.provider) && adopt.is_none() {
+            if protected::admits(&b.provider)
+                && adopt.is_none()
+                && tx.table_exists(None, "subscription_resets")?
+            {
                 let pending: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM subscription_resets WHERE scope=?)",
                     [&self.scope],
