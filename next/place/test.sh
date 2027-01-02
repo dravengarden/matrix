@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The gateway against the installed edge and a made-up service, on loopback, and
-# the two lines with a real sshd.
+# the lines with a real sshd. `guest.nix` runs all units together in a machine of
+# 2 GiB, and tests/slow-line a browser through them.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 pinned() { nix build --no-link --print-out-paths --inputs-from "$here/../.." "nixpkgs#$1" | tail -1; }

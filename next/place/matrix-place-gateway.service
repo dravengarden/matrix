@@ -17,7 +17,7 @@ LoadCredential=cert.pem:/etc/matrix-place/tls/cert.pem
 LoadCredential=key.pem:/etc/matrix-place/tls/key.pem
 # While neither way leads to the service a phone is refused here, and its
 # browser takes the next address of the name. `prefer.py` leaves the file.
-ExecStartPre=/bin/sh -c 'while test -e "$PLACE_STATE/no-way"; do sleep 1; done'
+ExecStartPre=/bin/sh -c 'while test -e "$PLACE_STATE/no-way"; do sleep 1 || exit 1; done'
 TimeoutStartSec=infinity
 ExecStart=/opt/matrix-place/caddy/bin/caddy run --adapter caddyfile --config /opt/matrix-place/Caddyfile --pidfile ${PLACE_PID}
 RuntimeDirectory=matrix-place

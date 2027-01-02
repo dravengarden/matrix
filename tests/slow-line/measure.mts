@@ -2,9 +2,11 @@
 // measure.mts [line...] [case...] [phone|desktop|webkit] [rounds=N]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { crc32, deflateSync } from "node:zlib";
 import { chromium, webkit, type BrowserContext, type Locator, type Page, type Request } from "playwright";
@@ -26,14 +28,16 @@ const lines = {
   busy: { trip: 234, spread: 60, loss: 1, speed: 0.33 },
 } as const;
 type Line = keyof typeof lines;
-const names = ["cold", "warm", "unread", "read", "send", "stop", "approve", "picture", "stream", "cut3", "cut15", "back", "find", "lost"] as const;
+const names = ["cold", "warm", "unread", "read", "send", "stop", "approve", "picture", "stream", "cut3", "cut15", "back", "find", "signin", "reload", "lost", "blind", "away", "update"] as const;
+/** Cases of the way through the gateway. They need PLACE=1. */
+const GATEWAY: readonly string[] = ["signin", "reload", "lost", "blind", "away", "update"];
 /** With PLACE=1: the phone to the place (84 to 88 ms, 445 to 597 KB/s in the
  *  same evening), and the place to the service (275 ms, lossy). */
 const near = { quiet: { trip: 86, spread: 8, loss: 0, speed: 8 }, busy: { trip: 86, spread: 20, loss: 0.3, speed: 4 } };
 const long = { quiet: { trip: 275, spread: 10, loss: 1, speed: 50 }, busy: { trip: 275, spread: 30, loss: 4, speed: 50 } };
 type Name = (typeof names)[number];
 
-const { NEAR = "", GATE = "", OUT = "", SPKI = "" } = process.env;
+const { NEAR = "", GATE = "", OUT = "", SPKI = "", PLACE_PROGRAM = "", NEXT_PAGE = "", STAND = "" } = process.env;
 const chosen = process.argv.slice(2);
 const rounds = Number(chosen.find((arg) => arg.startsWith("rounds="))?.slice(7) ?? 3);
 const pick = <T extends string>(all: readonly T[], other: readonly T[]): readonly T[] => {
@@ -75,6 +79,23 @@ function net(dev: string): readonly [number, number] {
   return [cells[0] ?? 0, cells[8] ?? 0];
 }
 
+/** A way or both away or back, the timings off or on. */
+const order = (signal: "SIGUSR1" | "SIGHUP" | "SIGUSR2"): void => { process.kill(Number(readFileSync(PLACE_PROGRAM, "utf8")), signal); };
+/** The next page, as the host gate publishes it on the running service. */
+async function publish(page: string): Promise<void> {
+  const settings = JSON.parse(readFileSync(join(STAND, "root/settings.json"), "utf8")) as { page: string; ledger: string };
+  const ident = createHash("sha256").update(page).digest("hex"), slot = join(STAND, "updates", ident);
+  mkdirSync(slot);
+  symlinkSync(page, join(slot, "payload"));
+  writeFileSync(join(slot, "source"), page);
+  const said = await new Promise<string>((done, fail) => {
+    let text = "";
+    const peer = connect(join(dirname(settings.ledger), "component.sock"), () => peer.end(JSON.stringify([createHash("sha256").update(settings.page).digest("hex"), { page: ident }])));
+    peer.on("data", (part: Buffer) => { text += part.toString(); }).on("end", () => done(text)).on("error", fail);
+  });
+  assert.equal(said, "ok");
+}
+
 interface Asked { place: boolean; path: string; from: number; to: number }
 /** Requests to the service, and the longest chain of them one after the other. */
 class Watched {
@@ -86,10 +107,14 @@ class Watched {
     };
     context.on("request", (request) => {
       const { host, pathname } = new URL(request.url());
-      if (!["service.invalid", "gz.service.invalid"].includes(host) || request.serviceWorker()) return;
+      if (host !== "service.invalid" || request.serviceWorker()) return;
       let tag = "";
       try { tag = String((JSON.parse(request.postData() ?? "{}") as { tag?: string }).tag ?? ""); } catch { /* bytes */ }
-      this.rows.set(request, { place: host.startsWith("gz."), path: pathname.replace(/[0-9a-f]{40,}/, "…") + (tag && " " + tag), from: Date.now(), to: Infinity });
+      this.rows.set(request, { place: false, path: pathname.replace(/[0-9a-f]{40,}/, "…") + (tag && " " + tag), from: Date.now(), to: Infinity });
+    });
+    context.on("response", (response) => {
+      const row = this.rows.get(response.request());
+      if (row && response.headers()["matrix-place"] === "gz") row.place = true;
     });
     context.on("requestfinished", at);
     context.on("requestfailed", at);
@@ -138,12 +163,11 @@ async function holds(page: Page, check: string, limit = 45_000): Promise<void> {
   }
 }
 const shown = (text: string, id?: string) => `[...document.querySelectorAll(${JSON.stringify(id ? `[data-transcript-session="${id}"]` : "[data-transcript-session]")})].some(node => node.getClientRects().length && node.innerText.includes(${JSON.stringify(text)}))`;
-const placed = `JSON.parse(localStorage.getItem("matrix.place") ?? "{}").up === true`;
 const live = `globalThis.matrixNewAccess === "ready" && globalThis.slowLive === true`;
 const settled = `!/Saving…|Sending…|Delivery unconfirmed/.test(document.body.innerText)`;
 const rowShown = `[...document.querySelectorAll('[data-desktop-item^="n-"], [data-session-id^="n-"], [data-session-row]')].some(node => node.getClientRects().length)`;
 
-async function start(kind: Kind, dir: string, engine = kind === "webkit" ? webkit : chromium): Promise<{ context: BrowserContext; page: Page; watched: Watched }> {
+async function start(kind: Kind, dir: string, engine = kind === "webkit" ? webkit : chromium, known = true): Promise<{ context: BrowserContext; page: Page; watched: Watched }> {
   const phone = kind !== "desktop";
   const context = await engine.launchPersistentContext(dir, {
     args: engine === webkit ? [] : ["--no-sandbox", `--ignore-certificate-errors-spki-list=${SPKI}`],
@@ -153,7 +177,7 @@ async function start(kind: Kind, dir: string, engine = kind === "webkit" ? webki
     viewport: phone ? { width: 390, height: 844 } : { width: 1400, height: 920 },
   });
   context.setDefaultTimeout(45_000);
-  await context.addCookies([{ name: "__Host-session", value: "synthetic", url, secure: true, httpOnly: true, sameSite: "Lax" }]);
+  if (known) await context.addCookies([{ name: "__Host-session", value: "synthetic", url, secure: true, httpOnly: true, sameSite: "Lax" }]);
   await context.addInitScript(() => {
     addEventListener("matrix-connected", () => Object.assign(globalThis, { slowLive: true }));
     addEventListener("matrix-new-access", () => { if (Reflect.get(globalThis, "matrixNewAccess") !== "ready") Object.assign(globalThis, { slowLive: false }); });
@@ -167,7 +191,8 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
   const phone = kind !== "desktop";
   const dir = mkdtempSync(join(tmpdir(), "slow-"));
   shape(line);
-  let { context, page, watched } = await start(kind, dir);
+  const signs = wanted.includes("signin");
+  let { context, page, watched } = await start(kind, dir, undefined, !signs);
   const report = (name: string, from: number, before: { up: number; down: number }, values: Record<string, number>) => {
     const now = bytes();
     const { requests, place, chain, paths } = watched.since(from, Date.now());
@@ -193,12 +218,34 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
     let from = Date.now();
     let before = bytes();
     await page.goto(url + "?session=" + session(0), { waitUntil: "commit" });
+    if (signs) {
+      const button = page.locator('a[href="/auth/sign-in"]').filter({ visible: true }).first();
+      await button.waitFor();
+      const offered = Date.now() - from;
+      const at = Date.now();
+      await button.click();
+      await page.locator("#approve").waitFor();
+      const asked = Date.now() - at;
+      const approved = Date.now();
+      await page.locator("#approve").click();
+      const text = await seen(page, approved, shown("begins", session(0)));
+      const [cookie] = (await context.cookies(url)).filter((one) => one.name === "__Host-session");
+      // The same cookie as without the gateway: of this one name, for no script, over TLS only.
+      assert.deepEqual([cookie?.domain, cookie?.path, cookie?.httpOnly, cookie?.secure, cookie?.sameSite], ["service.invalid", "/", true, true, "Lax"]);
+      report("signin", from, before, { offered, asked, text });
+    }
     const text = await seen(page, from, shown("begins", session(0)));
     const isLive = await seen(page, from, live);
     if (wanted.includes("cold")) report("cold", from, before, { text, live: isLive });
     await holds(page, `navigator.serviceWorker.controller?.state === "activated"`);
     await pause(6000);
-    if (GATE !== "") await holds(page, placed, 60_000);
+    if (GATE !== "") await step("reload", async () => {
+      from = Date.now(); before = bytes();
+      await page.reload({ waitUntil: "commit" });
+      const text = await seen(page, from, shown("begins", session(0)));
+      report("reload", from, before, { text, live: await seen(page, from, live) });
+      await pause(3000);
+    });
     await step("warm", async () => {
       await context.close();
       ({ context, page, watched } = await start(kind, dir));
@@ -214,6 +261,16 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
         await pause(500);
       }
       const row = page.locator(`[data-desktop-item="${id}"], [data-session-id="${id}"], [data-mobile-session="${id}"], [data-item-id="${id}"]`).filter({ visible: true }).first();
+      // The list opens at the conversation shown. The one wanted can be above it.
+      for (let turn = 0; phone && turn < 20 && await row.count() === 0; turn++) {
+        // WebKit on a phone has no wheel.
+        await page.evaluate((by) => {
+          let node = document.elementFromPoint(170, 400);
+          while (node && (node.scrollHeight <= node.clientHeight || !/auto|scroll/.test(getComputedStyle(node).overflowY))) node = node.parentElement;
+          node?.scrollBy(0, by);
+        }, turn < 10 ? -400 : 400);
+        await pause(200);
+      }
       from = Date.now(); before = bytes();
       await row.click();
     };
@@ -359,26 +416,93 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       await pause(4000);
       await quiet();
     });
-    // The place is gone while a message leaves. It is accepted once, straight.
+    // Way a is gone while a message leaves. The Machine has it once.
     await step("lost", async () => {
-      if (GATE === "") return;
       await quiet();
-      await holds(page, placed);
       const prompts = () => readFileSync(join(OUT, "service.log"), "utf8").split(`prompt mark${count} `).length - 1;
-      shapePlace(line, 100);
+      const sent = send("say something");
+      await pause(60);
+      order("SIGUSR1");
+      const times = await sent;
+      const first = await seen(page, from, shown(`reply${count} `));
+      assert.equal(prompts(), 1);
+      await quiet();
+      await holds(page, live);
+      order("SIGUSR1");
+      report("lost", from, before, { ...times, first, ran: prompts() });
+      await pause(4000);
+      assert.equal(prompts(), 1);
+    });
+    // The timings are away. Nobody waits for them, and they begin again.
+    await step("blind", async () => {
+      await quiet();
+      const rows = () => readFileSync(join(OUT, "vela.jsonl"), "utf8").split("\n").length;
+      order("SIGUSR2");
+      await pause(1000);
+      const old = rows();
       const times = await send("say something");
       const first = await seen(page, from, shown(`reply${count} `));
-      const ran = prompts();
-      const gone = bytes();
       await quiet();
-      shapePlace(line);
+      assert.equal(rows(), old);
+      order("SIGUSR2");
+      report("blind", from, before, { ...times, first });
+      await pause(3000);
+      await send("say something");
+      await quiet();
+      await pause(3000);
+      assert.ok(rows() > old, "timings came back");
+    });
+    // No way leads from the place to the service. It refuses, and the browser
+    // takes the service's own address, the second one of the name.
+    await step("away", async () => {
+      await quiet();
+      execFileSync("ip", ["route", "del", "prohibit", "10.9.1.1/32"]);
+      order("SIGHUP");
       const at = Date.now();
-      // The third loss in a short time waits two minutes before it looks again.
-      await holds(page, placed, 200_000);
-      report("lost", from, before, { ...times, first, ran, back: Date.now() - at, spent: gone.down - before.down });
-      assert.equal(ran, 1);
-      await pause(1000);
+      await pause(8000);
+      await holds(page, live, 90_000);
+      const again = Date.now() - at;
+      const times = await send("say something");
+      const first = await seen(page, from, shown(`reply${count} `));
+      const { place } = watched.since(from, Date.now());
+      const prompts = () => readFileSync(join(OUT, "service.log"), "utf8").split(`prompt mark${count} `).length - 1;
+      assert.deepEqual([place, prompts()], [0, 1]);
+      report("away", from, before, { again, ...times, first });
+      await quiet();
+      await pause(4000);
       assert.equal(prompts(), 1);
+      // The place is back and the service's own address closed again.
+      order("SIGHUP");
+      await pause(12_000);
+      execFileSync("ip", ["route", "add", "prohibit", "10.9.1.1/32"]);
+      // Open connections stay where they are, so this is the app opened again.
+      await context.close();
+      ({ context, page, watched } = await start(kind, dir));
+      from = Date.now(); before = bytes();
+      await page.goto(url + "?session=" + session(0), { waitUntil: "commit" });
+      await seen(page, from, shown("begins", session(0)));
+      const back = await seen(page, from, live);
+      assert.ok(watched.since(from, Date.now()).place > 0);
+      report("away-back", from, before, { back });
+      await pause(3000);
+    });
+    // A new page, whose parts the gateway does not have yet.
+    await step("update", async () => {
+      const script = `document.querySelector("script[data-main]")?.getAttribute("src")`;
+      const next = /<script data-old="off"[^>]* src="([^"]+)"/.exec(readFileSync(join(NEXT_PAGE, "index.html"), "utf8"))?.[1];
+      assert.ok(next && await page.evaluate(script) !== next);
+      if (!readFileSync(join(OUT, "rows.jsonl"), "utf8").includes('"name":"update"')) await publish(NEXT_PAGE);
+      from = Date.now(); before = bytes();
+      await page.reload({ waitUntil: "commit" });
+      while (await page.evaluate(script).catch(() => undefined) !== next) {
+        if (Date.now() - from > 90_000) throw new Error("the new page does not come");
+        await pause(1000);
+        if ((Date.now() - from) % 10_000 < 1100) await page.reload({ waitUntil: "commit" });
+      }
+      const text = await seen(page, from, shown("begins", session(0)));
+      report("update", from, before, { text, live: await seen(page, from, live) });
+      assert.equal(await page.evaluate(script), next);
+      await pause(3000);
     });
     // Up to the first message of a conversation of 28 turns, as fast as a hand scrolls.
     await step("back", async () => {
@@ -597,7 +721,7 @@ if (chosen.includes("queueRows")) {
   for (const line of pick(Object.keys(lines) as Line[], ["200", "400", "800"]))
     for (let round = 1; round <= rounds; round++)
       for (const kind of pick<Kind>(["desktop", "phone", "webkit"], ["desktop", "phone"]))
-        await measure(line, kind, round, pick(names, names)).catch((error: unknown) => {
+        await measure(line, kind, round, pick(names, names.filter((name) => GATE !== "" || !GATEWAY.includes(name)))).catch((error: unknown) => {
           console.log("FAILED", line, kind, round, "open", String(error).split("\n")[0]);
         });
 }

@@ -14,6 +14,8 @@ EnvironmentFile=/etc/matrix-place/link.env
 # LISTEN here, PROXY: the local door to one proxy exit.
 EnvironmentFile=/opt/matrix-place/line-%i.env
 LoadCredential=key:/etc/matrix-place/link.key
+# ssh starts nc through this shell; the one of the user lets nobody in.
+Environment=SHELL=/bin/sh
 ExecStart=/usr/bin/ssh -F none -N -T -o BatchMode=yes -o ConnectTimeout=15 -o ExitOnForwardFailure=yes -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/matrix-place/known_hosts -o HostKeyAlias=matrix-service -o IdentitiesOnly=yes -i %d/key "-oProxyCommand=/usr/bin/nc -X 5 -x ${PROXY} %%h %%p" -L ${LISTEN}:${EDGE} matrix-place-link@${HOST}
 Restart=always
 RestartSec=2s
