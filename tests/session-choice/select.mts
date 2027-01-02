@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { text as readText } from "node:stream/consumers";
 import { brotliDecompressSync, gzipSync } from "node:zlib";
-import { chromium, webkit, type BrowserContext, type Locator, type Page } from "playwright";
+import { chromium, webkit, type BrowserContext, type Locator, type Page, type Request as Asked } from "playwright";
 import { answerAll, asking, freeText, Questions, readWhole, starts } from "./answers.mts";
 import { gaps, gap as deliveryGap, pending as pendingPrompts } from "./gap.mts";
 import { CLOCK, every, follow, pause, serving, time, workerClock, withProgram } from "./clock.mts";
@@ -2145,7 +2145,8 @@ async function decided(page: Page, phone: boolean, id: string, texts: readonly s
     const text = await open();
     assert(text !== undefined && left.delete(text), text);
     const sheet = page.getByRole("dialog").filter({ hasText: title });
-    assert.equal(await page.getByText(/restore/).filter({ visible: true }).count() > 0, title.includes("restored"));
+    // Not "Connection restored", which the desktop says at the same time.
+    assert.equal(await page.getByText(/service was restored|before (?:a|the) restore/).filter({ visible: true }).count() > 0, title.includes("restored"));
     await sheet.getByText(text, { exact: true }).waitFor();
     // The last one was written after the page was opened again.
     const again = text === texts.at(-1);
@@ -10213,7 +10214,10 @@ try {
             }),
           );
           const foreign: string[] = [];
+          const under = new Set<Asked>();
+          for (const end of ["requestfinished", "requestfailed"] as const) context.on(end as "requestfinished", asked => { under.delete(asked); });
           context.on("request", (asked) => {
+            under.add(asked);
             const { protocol, host, pathname } = new URL(asked.url());
             if (name.startsWith("loginChoices") && asked.isNavigationRequest() && [signInAddress,deviceAddress].includes(asked.url())) return;
             if (bundle && [remote, missing].includes(new URL(asked.url()).origin)) return;
@@ -10230,6 +10234,8 @@ try {
           } catch (error) {
             failed++;
             if (bundle) console.error("edge", edgeRequests.slice(0, 3), "local", requests.slice(0, 6), "policy", broken.slice(0, 2));
+            console.error(error instanceof Error ? error.stack?.split("\n").filter(line => line.includes("select.mts") || line.includes("gap.mts")).slice(0, 6).join("\n") : error);
+            console.error("under way", [...under].slice(0, 12).map(asked => new URL(asked.url()).pathname));
             const sent = prompts().map((row) => row["session"]);
             console.log("FAILED", label, round, String(error).slice(0, 400), "prompts to:", sent);
             if (results !== undefined)

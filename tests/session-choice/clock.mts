@@ -239,7 +239,7 @@ export async function follow(context: BrowserContext): Promise<() => Promise<voi
   await context.clock.pauseAt(at + 1);
   // The page puts its own fetch in place of this one.
   await context.addInitScript(() => { Object.assign(globalThis, { testAsk: fetch.bind(globalThis) }); });
-  let missed = 0;
+  let missed = 0, asks = 0;
   // A window that is only being opened has no frame yet.
   const main = (asked: Request): boolean => { try { return asked.frame().parentFrame() === null; } catch { return false; } };
   context.on("request", asked => { if (asked.isNavigationRequest() && main(asked)) opening = true; });
@@ -268,7 +268,12 @@ export async function follow(context: BrowserContext): Promise<() => Promise<voi
       }
       at += step;
       const page = context.pages()[0];
-      if (page && !await atMost(opening ? 20 : 300, moved(page, at, missed > 2)) && !opening) missed++;
+      // A worker that only was slow is awaited again: one step in twenty asks it.
+      const alone = missed > 2 && ++asks % 20 !== 0;
+      if (page) {
+        const heard = await atMost(opening ? 20 : 300, moved(page, at, alone));
+        if (!opening && !alone) missed = heard ? 0 : missed + 1;
+      }
       // The page cannot move the worker that it waits for. Chromium lets the test do it.
       if (opening) await Promise.all(context.serviceWorkers().map(worker => atMost(20, worker.evaluate(to => {
         (globalThis as unknown as { testMove?: (told: { data: number }) => void }).testMove?.({ data: to });
