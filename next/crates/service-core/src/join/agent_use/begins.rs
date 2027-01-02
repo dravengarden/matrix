@@ -7,7 +7,8 @@ use super::super::control::{
 };
 use super::*;
 use crate::generated::{
-    Create, CreateTag, Fork, ForkTag, ForkTarget, Handoff, Prompt, PromptTag, Request,
+    Create, CreateTag, Fork, ForkTag, ForkTarget, Handoff, Prompt, PromptTag, Request, SetOption,
+    SetOptionTag,
 };
 use crate::join::project::Project;
 use crate::join::{ProviderKind, manage::Offers};
@@ -449,9 +450,13 @@ async fn every_road_asks_for_the_model() -> Result<()> {
         assert_eq!(said, FABLE, "{road}");
     }
     // What the person chose for the waiting session stands.
-    let chosen = serde_json::from_value(
-        json!({"tag":"set_option","operation":"o","session":"n-claude","option":"model","value":MODEL}),
-    )?;
+    let chosen = SetOption {
+        tag: SetOptionTag::SetOption,
+        operation: "o".into(),
+        session: "n-claude".into(),
+        option: "model".into(),
+        value: json!(MODEL),
+    };
     let options = claude.clone().with_options(true);
     options.store_option(&Principal::Person("me".into()), &chosen)?;
     assert_eq!(waiting()?, "ready");
