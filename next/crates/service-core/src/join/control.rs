@@ -9,6 +9,7 @@ pub mod acts;
 pub mod content;
 pub mod copies;
 pub mod create;
+pub(super) mod delegated;
 pub mod edits;
 mod goal;
 pub mod gone;
@@ -53,6 +54,8 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
          CREATE INDEX IF NOT EXISTS agent_watch_open ON agent_watches(created_ms) WHERE state='open';
          CREATE INDEX IF NOT EXISTS agent_watch_caller ON agent_watches(caller,child);
          CREATE INDEX IF NOT EXISTS agent_watch_child ON agent_watches(child);
+         CREATE INDEX IF NOT EXISTS agent_task ON agent_operations(caller,json_extract(receipt,'$.result.session_id'))
+          WHERE json_extract(receipt,'$.task_id') IS NOT NULL;
          CREATE INDEX IF NOT EXISTS agent_past ON agent_operations(caller) WHERE json_extract(receipt,'$.past') IS NOT NULL;
          CREATE INDEX IF NOT EXISTS agent_watch_due ON agent_watches(notice) WHERE notice='owed';",
     )?;

@@ -52,7 +52,7 @@ tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY
             tx.execute_batch("CREATE INDEX IF NOT EXISTS service_held_credentials
                 ON service_reviews(session) WHERE input_id GLOB 'codex-held:*';")?;
             delivery::install(tx)?;
-            options::install(tx)?; modes::install(tx)?; manage::install(tx)?; folders::install(tx)?; fork::install(tx)?; pausing::install(tx)?; drafts::install(tx)?; clearing::install(tx)?; renewal::install(tx)?; reads::install(tx)?; form::install(tx)?;
+            options::install(tx)?; modes::install(tx)?; manage::install(tx)?; folders::install(tx)?; fork::install(tx)?; pausing::install(tx)?; drafts::install(tx)?; clearing::install(tx)?; reads::install(tx)?; form::install(tx)?;
             activity::install(tx)?; commands::install(tx)?;
             call_visibility::install(tx)?;
             observations::install(tx)?;

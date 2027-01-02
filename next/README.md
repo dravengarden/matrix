@@ -121,6 +121,22 @@ cannot read these records and can close the Machine's line for all its
 sessions. The check then always refuses and names the sessions. The only way
 is forward to a corrected new version.
 
+### Returning to a service without the choice "owner-started only"
+
+A person can close an account for sessions that an agent or an automation
+starts. A service from before this choice opens the same ledger and ignores
+it: **agents can start sessions with a closed account again.** The choice is
+kept and counts again once the current version returns.
+
+Where an account is closed, hold these before the older version starts:
+
+- take `agent_create` and `agent_calls` out of the service settings
+- pause the automations of that account, or take out `settings_automations`
+- stop each session that an agent made and that still waits for its place
+
+The older version would start the last ones by itself. Sessions that run
+already, and those that a person starts, are not affected.
+
 ## Development measurements
 
 Run `nix develop -c just --justfile next/justfile dev-speed` from the

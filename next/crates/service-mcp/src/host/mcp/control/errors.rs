@@ -106,6 +106,9 @@ pub(super) fn hint(code: &str) -> String {
         "capability_disabled" => {
             "use the native tool if available, or discover the capabilities permitted in this session with matrix_status and matrix_read({help:\"index\"})"
         }
+        "agent_initiated_use_denied" => {
+            "this Account is owner-started only; choose an Agent on an allowed Account, or ask the owner to allow agent-initiated use in Settings > Accounts"
+        }
         "invalid_preset" => {
             "give preset as provider/preset; see matrix.control.describe('sessions.delegate') and matrix_read({help:\"models\"}) for available presets"
         }

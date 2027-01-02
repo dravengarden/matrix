@@ -41,7 +41,7 @@ function automationMeta(summary: T_Summary, title: string): Json {
     trigger: { kind: "automation", source: summary.automation, correlation_key: summary.session, outcome },
   };
 }
-function sidebarFacts(summary: T_Summary, parent: T_Summary | undefined): Json {
+export function sidebarFacts(summary: T_Summary, parent: T_Summary | undefined): Json {
   const call = summary.call;
   const managed = call !== undefined && parent?.calls === true && parent.session !== summary.session &&
     parent.trashed_ms === undefined && summary.trashed_ms === undefined && summary.queued === 0 &&

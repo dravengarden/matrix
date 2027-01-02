@@ -142,6 +142,9 @@ impl Joined {
  SELECT ?1,?2,max(position),0 FROM service_frames WHERE session=?1",
                 (s, epoch),
             )?;
+            if let Some(view) = machine::view(tx, s)? {
+                self.note_cleared(tx, s, &view)?;
+            }
             forget(tx, s)?;
             control::Order::also(order, tx, self, s)
         })

@@ -9,12 +9,16 @@ mod apart;
 mod created;
 #[path = "control_edits.rs"]
 mod edits;
+#[path = "control_delegated.rs"]
+mod delegated;
 #[path = "control_more.rs"]
 mod more;
 #[path = "control_pages.rs"]
 mod pages;
 #[path = "control_purge.rs"]
 mod purged;
+#[path = "control_reset.rs"]
+mod reset;
 #[path = "control_sessions.rs"]
 mod sessions;
 #[path = "control_wide.rs"]

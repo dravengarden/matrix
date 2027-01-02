@@ -165,7 +165,12 @@ export function displayPlan(usage: ProviderUsage, plan: string | undefined): str
 export function usageResetTarget(card: UsageAccountCard): UsageResetTarget | undefined {
   const collected = card.native?.usage;
   if (!collected || card.native?.resets_supported !== true || usageResetProvider(collected) === undefined) return undefined;
-  return record(collected.rate_limits?.rateLimitResetCredits) ? { kind: "account", accountId: card.id } : undefined;
+  if (!record(collected.rate_limits?.rateLimitResetCredits)) return undefined;
+  return {
+    kind: "account",
+    accountId: card.id,
+    ...(card.native.reset_scheduling === false ? { nowOnly: true as const } : {}),
+  };
 }
 
 /** The owner's pending schedule of this card's account reset. */

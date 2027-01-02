@@ -210,6 +210,8 @@ impl From<Action> for Request {
                 epoch,
                 sequence,
                 answer,
+                // The caller names epoch and sequence itself, which is exact.
+                position: None,
             }),
             Action::Lookup { session, operation } => Self::Lookup(Lookup {
                 tag: LookupTag::Lookup,
