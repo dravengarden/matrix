@@ -645,6 +645,28 @@ impl Joined {
         purge::back(tx, session, now)
     }
 
+    /// The worker that runs now still has work of its own. It writes files
+    /// while the session has no turn.
+    pub(super) fn background_work(&self, session: &str) -> Result<bool> {
+        let known = self
+            .runtime
+            .lock()
+            .unwrap()
+            .background
+            .get(session)
+            .cloned();
+        let Some((worker, _)) = known else {
+            return Ok(false);
+        };
+        self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_runs WHERE session=? AND worker=? AND exited=0)",
+                (session, worker),
+                |r| r.get(0),
+            )?)
+        })
+    }
+
     /// Refuses what the end of the worker could interrupt or leave unclear.
     pub(super) fn check_rest(&self, tx: &Transaction<'_>, s: &str, cursor: &Value) -> Result<()> {
         let v = machine::view(tx, s)?.filter(|v| !v.exited);

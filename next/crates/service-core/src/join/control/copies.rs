@@ -132,6 +132,7 @@ impl Joined {
             && service.execution.is_none();
         let (_, state) = service.latest(source)?;
         let cursor = &state["cursor"];
+        let background = service.background_work(source)?;
         let (ready, rest) = self.db.read_with(|tx| {
             Ok((
                 calls::managed::ready_tree(tx, source)?.is_some(),
@@ -149,7 +150,7 @@ impl Joined {
             );
             return Ok(None);
         }
-        let rest = rest && cursor["queue"].as_array().is_none_or(Vec::is_empty);
+        let rest = rest && !background && cursor["queue"].as_array().is_none_or(Vec::is_empty);
         ensure!(rest || uncommitted != Some(true), fork::BUSY_TREE);
         Ok(Some(if rest && uncommitted != Some(false) {
             CopiedTree::Whole

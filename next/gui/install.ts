@@ -276,7 +276,7 @@ function publish(next: Access, finishReply = false): void {
     outgoing = undefined;
     present();
     showSlow();
-    reviewState = new ReviewState();
+    reviewState = new ReviewState(localStorage);
     extensionManager.clear();
     confirmed = 0;
   }
@@ -637,7 +637,7 @@ const BEAT_MS = 15_000;
 /** What waited for the page while it slept arrives within this time. */
 const WAKE_MS = 3000;
 
-let reviewState = new ReviewState();
+let reviewState = new ReviewState(localStorage);
 
 Object.assign(globalThis, {
   WebSocket: new Proxy(Native, {

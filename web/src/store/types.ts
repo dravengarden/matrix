@@ -21,6 +21,8 @@ export interface ErrorNotice {
   message: string;
   /** Snackbar severity — defaults to "error" when absent. */
   severity?: "error" | "warning" | "info";
+  /** What the person can do about it. */
+  action?: { readonly label: string; readonly run: () => void };
 }
 
 /// One staged message — a queued prompt or a draft. SERVER-AUTHORITATIVE: the

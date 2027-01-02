@@ -358,7 +358,7 @@ async fn a_session_is_copied_and_goes_on_with_another_agent() -> Result<()> {
         .to_owned();
     ensure!(r.hist(&id).await?["summary"].is_object());
     assert_eq!(
-        r.apply("copy", on("sessions.duplicate", TARGET, copy))
+        r.apply("copy", on("sessions.duplicate", TARGET, copy.clone()))
             .await?,
         copied
     );
@@ -393,6 +393,28 @@ async fn a_session_is_copied_and_goes_on_with_another_agent() -> Result<()> {
             .await?;
         assert_eq!(r.base(&made), base, "{op}");
     }
+    // Work that runs on after the turn still writes files.
+    let work =
+        json!({"event":"update","update":{"sessionUpdate":"cowboy_background_tasks","count":1}});
+    r.ev(TARGET, work).await?;
+    r.pump(1000).await?;
+    let all = json!({"body":{"provider":"codex","include_uncommitted":true}});
+    let all = r.bad("all", on("sessions.duplicate", TARGET, all)).await?;
+    ensure!(all.to_string().contains("background work"), "{all}");
+    let made = r
+        .good("work", on("sessions.duplicate", TARGET, copy))
+        .await?;
+    let made = made["value"]["result"]["session_id"]
+        .as_str()
+        .context("no id")?
+        .to_owned();
+    r.until("no worktree", |r| r.bases.contains_key(&made))
+        .await?;
+    assert_eq!(r.base(&made), json!([TARGET, false]));
+    let over =
+        json!({"event":"update","update":{"sessionUpdate":"cowboy_background_tasks","count":0}});
+    r.ev(TARGET, over).await?;
+    r.pump(1000).await?;
     let stage = |revision: u64, next: Value| {
         on(
             "sessions.context_set",

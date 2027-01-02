@@ -44,6 +44,8 @@ pub(super) struct Order {
     pub(super) q: Fork,
     revision: u64,
     cursor: Value,
+    /// Work runs on in the source after its turn, as far as this account knows.
+    background: bool,
 }
 
 /// The end of a finished turn: the ID of its last answer, if the worker named
@@ -244,6 +246,7 @@ impl Joined {
             q: q.clone(),
             revision,
             cursor: state["cursor"].take(),
+            background: self.background_work(&q.source)?,
         };
         let by = control.as_ref().map_or(caller, control::Order::by);
         // Only the copy explicitly requested by this browser inherits its grant.
@@ -296,6 +299,7 @@ impl Joined {
             q,
             revision,
             cursor,
+            background,
         } = order;
         let s = &q.source;
         let source = Self::registration_in(tx, s)?.context("unknown session")?;
@@ -329,7 +333,7 @@ impl Joined {
                 }
             }
             if let Some(tree) = &t.tree {
-                self.copies_tree(tx, s, &q.session, tree, cursor)?;
+                self.copies_tree(tx, s, &q.session, tree, (cursor, *background))?;
             }
             tx.execute(
                 "INSERT INTO service_duplicates VALUES(?,?)",
@@ -442,7 +446,7 @@ impl Joined {
         source: &str,
         copy: &str,
         tree: &CopiedTree,
-        cursor: &Value,
+        (cursor, background): (&Value, bool),
     ) -> Result<()> {
         ensure!(
             self.execution.is_none() && calls::same_repository(tx, source, copy).is_ok(),
@@ -451,7 +455,8 @@ impl Joined {
         ensure!(calls::managed::ready_tree(tx, source)?.is_some(), NO_TREE);
         ensure!(
             *tree == CopiedTree::Committed
-                || (cursor["queue"].as_array().is_none_or(Vec::is_empty)
+                || (!background
+                    && cursor["queue"].as_array().is_none_or(Vec::is_empty)
                     && self.check_rest(tx, source, cursor).is_ok()),
             BUSY_TREE
         );
