@@ -80,6 +80,16 @@ impl Record {
         }
     }
 
+    /// For a turn that is not counted as a `Call`.
+    pub(crate) fn waited(&self, place: &'static Location<'static>, waited: Duration) {
+        self.note(&Over {
+            place,
+            writes: true,
+            waited,
+            held: Duration::ZERO,
+        });
+    }
+
     pub(crate) fn tell(&self, over: &Over) {
         let tell = self
             .tell

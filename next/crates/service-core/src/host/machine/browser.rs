@@ -10,11 +10,7 @@ use machine_wire::{
     BrowserCapability, BrowserNetwork, MachineEvent,
     browser::{Command, Event, InstanceRef, State, StateEvent},
 };
-use std::{
-    collections::BTreeMap,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::{oneshot, watch};
 
 const TOKEN: Duration = Duration::from_secs(30);

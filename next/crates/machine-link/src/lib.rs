@@ -120,6 +120,8 @@ pub type CheckGone =
 
 /// Intake check only. Dispatch still validates the worker under the line lock.
 /// None asks only about the authenticated line for a new session.
+/// Ends when it is dropped. See `Ledger::unsent`.
+pub type Hold = Box<dyn Send>;
 pub type CheckReady = Arc<dyn Fn(Option<&str>) -> bool + Send + Sync>;
 
 /// Native adapter over the one attempts table and the transcript. Each
@@ -269,7 +271,10 @@ pub trait Ledger: Send {
     /// Ask again what the claim of this prompt or steer asked. None when it may not
     /// leave any more, or when its attempt has an outcome. This runs at each
     /// look before the first byte, so it may not read the history of a session.
-    fn unsent(&self, request: &Request) -> Result<Option<View>, Error>;
+    /// Nothing may be accepted from this answer on until the hold that comes with
+    /// it is dropped: an End or a Stop is either seen here, or comes after the
+    /// first byte. Who has the hold asks the ledger nothing and waits for no lock.
+    fn unsent(&self, request: &Request) -> Result<Option<(View, Hold)>, Error>;
     /// The unique latest claimed start in this binding, including a ready worker.
     fn start_for(&self, binding: &Session) -> Result<Option<Receipt>, Error>;
     /// Sessions of this line whose launch got no answer that names a worker.

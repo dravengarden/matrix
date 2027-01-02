@@ -5,11 +5,7 @@ use super::finish::{MAX_RESULT_BYTES, largest_fields};
 use aside::Mutex;
 use clock::Instant;
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    sync::LazyLock,
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
 const OVERFLOW_ROOT: &str = "cowboy://overflow/";
 const READ_PREFIX: &str = "// cowboy:mcp-overflow-read ";

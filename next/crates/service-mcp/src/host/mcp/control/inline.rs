@@ -2,8 +2,8 @@
 use super::{Door, Value, ok, view};
 use crate::join::control::inline::Offered;
 use aside::Mutex;
-use std::{collections::BTreeMap, sync::PoisonError, time::Duration};
 use clock::Instant;
+use std::{collections::BTreeMap, sync::PoisonError, time::Duration};
 
 /// The longest wait, for every provider that has these tools.
 pub(crate) const LIMIT_MS: u64 = 60_000;

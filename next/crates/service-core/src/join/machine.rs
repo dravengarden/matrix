@@ -1337,7 +1337,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .read_with(|tx| receipt(tx, &self.service.scope, id))
             .map_err(storage)
     }
-    fn unsent(&self, request: &Request) -> Result<Option<View>, Error> {
+    fn unsent(&self, request: &Request) -> Result<Option<(View, machine_link::Hold)>, Error> {
         let a = &request.attempt;
         let claimed = {
             let rt = self.service.runtime.lock().unwrap();
@@ -1350,8 +1350,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         if claimed.is_none() && !matches!(request.action, Action::Steer { .. }) {
             return Ok(None);
         }
-        self.db()
-            .read_with(|tx| {
+        let (found, still) = self
+            .db()
+            .still_with(|tx| {
                 let open: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM attempts JOIN link_targets ON id=attempt_id
                      WHERE id=? AND scope=? AND destination=? AND epoch=?
@@ -1383,7 +1384,8 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         .is_some();
                 Ok((!closed).then_some(v))
             })
-            .map_err(storage)
+            .map_err(storage)?;
+        Ok(found.map(|v| (v, Box::new(still) as machine_link::Hold)))
     }
     fn start_for(&self, b: &Session) -> Result<Option<Receipt>, Error> {
         self.db()

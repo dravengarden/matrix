@@ -10,12 +10,7 @@ use ledger::Journal;
 use rusqlite::{OptionalExtension, Transaction};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::HashMap,
-    path::PathBuf,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 type Leases = HashMap<String, (String, Instant)>;
 #[cfg(test)]
 mod tests;

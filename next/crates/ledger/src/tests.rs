@@ -802,3 +802,29 @@ fn paired_command_does_not_publish_an_effect_without_the_other_actor() {
         assert_eq!(db.item(actor, "i").unwrap().unwrap().input, body);
     }
 }
+
+/// An End between the last look and the first byte would be accepted and not
+/// seen. It waits for the hold that came with the look.
+#[test]
+fn nothing_is_committed_between_a_last_look_and_what_follows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness")).unwrap();
+    db.write_with(|tx| Ok(tx.execute_batch("CREATE TABLE ends(id)")?))
+        .unwrap();
+    let count = |tx: &rusqlite::Transaction<'_>| {
+        Ok(tx.query_row("SELECT count(*) FROM ends", [], |r| r.get::<_, u64>(0))?)
+    };
+    let (seen, still) = db.still_with(count).unwrap();
+    assert_eq!(seen, 0);
+    let other = db.clone();
+    let end = std::thread::spawn(move || {
+        other.write_with(|tx| Ok(tx.execute("INSERT INTO ends VALUES(1)", [])?))
+    });
+    while db.0.line.waiting() == 0 {
+        std::thread::yield_now();
+    }
+    assert_eq!(db.read_with(count).unwrap(), 0);
+    drop(still);
+    end.join().unwrap().unwrap();
+    assert_eq!(db.still_with(count).unwrap().0, 1);
+}
