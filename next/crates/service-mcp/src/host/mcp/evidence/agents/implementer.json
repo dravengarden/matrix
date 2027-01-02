@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "implementer",
+  "description": "Implement scoped changes and verify them",
+  "version": "1",
+  "purposes": [
+    "delegate"
+  ],
+  "skills": [
+    {
+      "id": "implementer",
+      "name": "implementer",
+      "description": "Implement scoped changes and verify them",
+      "tags": [
+        "delegate"
+      ],
+      "examples": [
+        "Implement scoped changes and verify them"
+      ]
+    }
+  ],
+  "requires": [],
+  "avoid": [
+    {
+      "trait": "security",
+      "behaviour": "security_topic_interruptions"
+    }
+  ],
+  "default_class": "routine",
+  "outcome": "Deliver the role contract with verifiable evidence",
+  "output_contract": "STATUS and EVIDENCE"
+}

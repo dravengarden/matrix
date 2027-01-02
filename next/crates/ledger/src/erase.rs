@@ -5,6 +5,12 @@ use crate::{Journal, encode, id};
 use actor_contract::{Effect, EffectClass, Input, Proposal, Timer, TimerTag, Turn};
 use anyhow::{Result, ensure};
 use rusqlite::{Transaction, params};
+use std::panic::Location;
+use std::time::Duration;
+
+/// A page reads for less, so the old text has left the log when this returns.
+/// A backup that runs keeps it until the backup ends.
+const GONE: Duration = Duration::from_secs(1);
 
 /// The kind of an effect whose content was erased.
 pub const ERASED: &str = "erased";
@@ -16,7 +22,7 @@ pub struct Table {
 }
 
 /// Rows that only the journal itself changes.
-pub(crate) const OWN: [&str; 9] = [
+pub const OWN: [&str; 9] = [
     "home",
     "log",
     "effects",
@@ -32,6 +38,7 @@ impl Journal {
     /// Erase these actors and what the callback removes, in one commit. The
     /// callback runs first and gets every attached table. Its refusal, or an
     /// attempt without any outcome, leaves everything as it was.
+    #[track_caller]
     pub fn erase_with<T>(
         &self,
         actors: &[String],
@@ -40,7 +47,7 @@ impl Journal {
         for actor in actors {
             id(actor)?;
         }
-        let mut db = self.lock()?;
+        let result = self.turn(Location::caller(), |db| {
         let access = db.access.clone();
         // Overwrite what is freed. The setting covers only this change.
         db.db.pragma_update(None, "secure_delete", true)?;
@@ -59,6 +66,11 @@ impl Journal {
             Ok(value)
         });
         db.db.pragma_update(None, "secure_delete", false)?;
+        result
+});
+        if result.is_ok() {
+            self.0.upkeep.cut(GONE);
+        }
         result
     }
 }
@@ -122,10 +134,8 @@ fn empty(tx: &Transaction<'_>, actor: &str) -> Result<()> {
             class: EffectClass::NeverRepeat,
             payload: String::new(),
         };
-        tx.execute(
-            "UPDATE effects SET payload=?,held=0 WHERE effect_id=?",
-            params![encode(&effect)?, effect.effect_id],
-        )?;
+        tx.prepare_cached("UPDATE effects SET payload=?,held=0 WHERE effect_id=?")?
+            .execute(params![encode(&effect)?, effect.effect_id])?;
     }
     let mut rows = tx.prepare("SELECT id,input_id FROM deliveries WHERE recipient=?")?;
     for row in rows.query_map([actor], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))? {
@@ -135,10 +145,10 @@ fn empty(tx: &Transaction<'_>, actor: &str) -> Result<()> {
             timer_id,
             payload: String::new(),
         });
-        tx.execute(
+        tx.prepare_cached(
             "UPDATE deliveries SET payload=?,answer=NULL,reason=NULL,raw=NULL WHERE id=?",
-            params![encode(&input)?, row],
-        )?;
+        )?
+        .execute(params![encode(&input)?, row])?;
     }
     let mut rows =
         tx.prepare("SELECT receipt,input_id,source_pos,revision FROM log WHERE actor=?")?;
@@ -158,10 +168,8 @@ fn empty(tx: &Transaction<'_>, actor: &str) -> Result<()> {
                 effects: vec![],
             },
         };
-        tx.execute(
-            "UPDATE log SET body=? WHERE receipt=?",
-            params![encode(&turn)?, row.get::<_, i64>(0)?],
-        )?;
+        tx.prepare_cached("UPDATE log SET body=? WHERE receipt=?")?
+            .execute(params![encode(&turn)?, row.get::<_, i64>(0)?])?;
     }
     Ok(())
 }

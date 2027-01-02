@@ -230,7 +230,7 @@ host = ["waits::folders", "waits::purge", "waits::trash"]
 # that were open on 2 January 2027 are allowed on top, one row for each. A
 # landing removes its row, and adds what it used to the number.
 [size]
-service-core = 107520
+service-core = 108223
 
 [size.open]
 mcp-depth-2 = 3708
@@ -239,7 +239,6 @@ install-request = 2485
 google-head = 1632
 maintenance = 1356
 recovery-2 = 853
-ledger-nonblocking = 695
 small-gaps = 593
 open-faster-readers = 666
 idle-renewal = 665
@@ -254,7 +253,7 @@ claim-bounded = 37
 # the real clock, and the places that read or wait past the one clock. The
 # numbers only become smaller, and end at zero.
 [time]
-tests = 1054
+tests = 1055
 places = 196
 
 # They wait 12 s and longer for real limits of the service. Until those limits

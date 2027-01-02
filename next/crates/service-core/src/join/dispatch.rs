@@ -69,20 +69,32 @@ impl Reservation {
             }
             _ => bail!("unsupported action"),
         };
-        if !waiting(&result)
-            && let Some((scope, stored, prior)) = self.db.attempt(&attempt.attempt_id)?
-        {
-            ensure!(
-                scope == self.scope && stored == attempt,
-                "different attempt"
-            );
-            if let Some(outcome) = prior {
-                return Ok(outcome);
-            }
-            self.db.settle(&self.scope, &attempt, &result)?;
+        if waiting(&result) {
+            return Ok(result);
         }
-        Ok(result)
+        record(&self.db, &self.scope, &attempt, result)
     }
+}
+
+/// The Machine's own report can settle the attempt at any moment, also
+/// between these calls. What the ledger has is then the result.
+fn record(db: &Journal, scope: &str, attempt: &a::Attempt, result: Outcome) -> Result<Outcome> {
+    let prior = || -> Result<Option<Option<Outcome>>> {
+        let Some((owner, stored, prior)) = db.attempt(&attempt.attempt_id)? else {
+            return Ok(None);
+        };
+        ensure!(owner == scope && stored == *attempt, "different attempt");
+        Ok(Some(prior))
+    };
+    match prior()? {
+        None => return Ok(result),
+        Some(Some(outcome)) => return Ok(outcome),
+        Some(None) => {}
+    }
+    if let Err(error) = db.settle(scope, attempt, &result) {
+        return prior()?.flatten().ok_or(error);
+    }
+    Ok(result)
 }
 
 fn waiting(outcome: &Outcome) -> bool {
@@ -1031,6 +1043,7 @@ impl Joined {
                         waiting.push(session);
                     }
                 }
+                self.whole("heal", &self.heal_dispatch(&pending));
                 self.end_commands();
                 self.sleep_workers(link, &waiting);
                 self.end_pass();

@@ -328,7 +328,7 @@ async fn slow_machine_does_not_hold_up_another() -> Result<()> {
     let prompt = next_prompt(&mut second).await?;
     assert_eq!(prompt["session_id"], "n-other");
     // So the second Machine did not wait for the end of the stuck write.
-    assert_eq!(state(host).await?, "sending");
+    sending(host).await?;
     let claim = "the write limit of 10 s ends the stuck line, not the 30 s of silence";
     within(Duration::from_secs(18), claim, async {
         while host.health().await?["machine_away_since_ms"]["fixture"].is_null() {
@@ -337,7 +337,12 @@ async fn slow_machine_does_not_hold_up_another() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })
     .await?;
-    assert_eq!(state(host).await?, "unknown");
+    // The interrupted send settles in a step of its own, after the Machine is away.
+    awaited(async {
+        while state(host).await? != "unknown" {}
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?;
     assert!(host.health().await?["machine_away_since_ms"]["second"].is_null());
     r.path.go();
     r.ws = online(&r.host, &r.key, &r.enc).await?;

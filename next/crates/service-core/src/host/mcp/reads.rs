@@ -83,7 +83,7 @@ pub struct Sources {
     layout_accounts: Vec<String>,
     pub drafts: bool,
     about: bool,
-    code: bool,
+    pub code: bool,
     pub projects: Vec<Value>,
     service: Value,
     everyday: crate::host::everyday::Everyday,
@@ -226,6 +226,7 @@ macro_rules! family {
 // Families
 pub mod accounts;
 pub mod automations;
+pub mod calls;
 pub mod configuration;
 pub mod docs;
 pub mod documents;

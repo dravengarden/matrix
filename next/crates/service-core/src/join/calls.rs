@@ -1150,7 +1150,6 @@ async fn invoke_once(
                     .context("invalid limit")? as usize,
             );
         }
-        "managed.capabilities" => return managed::capabilities(root, &parent, &reg, limits),
         "managed.result" => {
             return managed::answer(
                 root,

@@ -64,6 +64,11 @@ fn purpose(args: &Value) -> Option<&'static str> {
 pub(super) fn requested(args: &Value) -> bool {
     purpose(args).is_some()
 }
+/// The entry of the pictures in calls.capabilities.
+pub(super) fn entry(d: &Door) -> Value {
+    json!({"id":"image","tasks":["image.generate","image.edit"],"enabled":target(d).is_ok(),
+        "providers":target(d).map_or(vec![],|_|vec!["codex"])})
+}
 pub(super) fn capability(d: &Door, args: &Value) -> Value {
     if args.as_object().is_none_or(|o| {
         o.keys()
