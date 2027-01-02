@@ -13,6 +13,7 @@ import { restoreKnownRows } from "../lastKnownRows";
 import { reportClientLog } from "../observability";
 import { pendingEditsDurable } from "../pendingEditStore";
 import { type ProductSyncScope, productSyncDatabase as syncDatabase } from "../productSyncDatabase";
+import { startsHeld } from "../ownStarts";
 import { type ReplicaTail } from "../replica";
 import type { HistoryPage } from "../historyFetch";
 import { olderPage, type ReplicaOlder } from "../replicaOlder";
@@ -486,6 +487,7 @@ function syncStatusInput(): SyncStatusInput {
     ...(capacity?.position !== undefined && capacity.position !== null ? { position: capacity.position } : {}),
     pausedForAuth: rt.productSessionPausedForAuth,
     fenced: rt.datasetFenced,
+    startsHeld: startsHeld(),
     silenceMs,
     behindMs,
     ...(lastLiveAt !== undefined ? { lastLiveAt } : {}),

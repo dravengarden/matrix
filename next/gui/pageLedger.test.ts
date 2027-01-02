@@ -116,7 +116,8 @@ test("who signed in instead decides, and a later sign-out does not change it bac
   }, { ownKeys: () => [...kept.keys()], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }) });
   const mark = () => kept.get(store("a") + "ledger-drop");
   const open = globalThis.indexedDB;
-  Object.assign(globalThis, { indexedDB: { open: () => ({}) } });
+  const install = (value: unknown) => Object.defineProperty(globalThis, "indexedDB", { configurable: true, writable: true, value });
+  install({ open: () => ({}) });
   try {
     kept.set(store("a") + "person", "first");
     endCopies("first", storage);
@@ -125,5 +126,5 @@ test("who signed in instead decides, and a later sign-out does not change it bac
     expect(mark()).toBe("other");
     endCopies(undefined, storage);
     expect(mark()).toBe("other");
-  } finally { Object.assign(globalThis, { indexedDB: open }); }
+  } finally { install(open); }
 });

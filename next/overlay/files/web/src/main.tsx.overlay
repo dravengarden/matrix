@@ -30,6 +30,7 @@ import { whenReady } from "./whenReady";
 import { loadSurface } from "./surfaceLoad";
 import { CrashRecoverySettled } from "./CrashRecoverySettled";
 import { isBundleRecoveryUrl, settledBundleRecoveryUrl } from "./moduleRecovery";
+import { startAgain } from "./ownStarts";
 import {
   clearUpdateAttempt,
   rollbackToPreviousBuild,
@@ -202,6 +203,7 @@ if (bootFailure) {
       );
       return;
     }
+    if (!startAgain()) return;
     markClientReloadIntent("update_boot_failure_rollback", result.version);
     globalThis.location.replace(
       rolledBackNavigationUrl(globalThis.location.href, Date.now()),

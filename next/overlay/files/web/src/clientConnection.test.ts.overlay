@@ -97,6 +97,18 @@ test("all update signals verify the loaded bundle, and a failed navigation canno
     assertEquals(await replayed.downloadUpdate(() => {}), "unsupported");
     await replayed.reloadIntoUpdate("unsupported");
     assertEquals(navigations.length, 2);
+
+    // Two builds in turn, as two origins of one release can serve them: after
+    // two starts within a minute only a press takes the next one.
+    deployed = "/assets/fourth.js";
+    const held = createClientConnection();
+    await held.checkForUpdate();
+    override("matrixStartAgain", () => false);
+    assertEquals(await held.downloadUpdate(() => {}), "rejected");
+    assertEquals(navigations.length, 2);
+    assertEquals(await held.downloadUpdate(() => {}, true), "unsupported");
+    await held.reloadIntoUpdate("unsupported");
+    assertEquals(navigations.length, 3);
   } finally {
     stopRecovery();
     for (const [name, descriptor] of saved) {

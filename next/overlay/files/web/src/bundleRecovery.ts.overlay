@@ -2,6 +2,7 @@ import { fetchWithRecoveryTimeout } from "./api/authExtraApi";
 import { forcedBundleRecoveryUrl } from "./moduleRecovery";
 import { readNativeFunction } from "./nativeBridge";
 import { markClientReloadIntent, reportClientLog } from "./observability";
+import { startAgain } from "./ownStarts";
 import { settleUpdateAttempt } from "./updateAttempt";
 import { completeStoredShell, MAX_AUTOMATIC_RECOVERIES, prepareCleanRestart, readCrashRecovery, recordCrashRecovery, resetCrashedView } from "./crashRecovery";
 
@@ -65,7 +66,7 @@ export async function recoverLatestBundle(
     );
     return "unavailable";
   }
-  if (!recordCrashRecovery("automatic")) return "exhausted";
+  if (!startAgain() || !recordCrashRecovery("automatic")) return "exhausted";
   // This document stopped for a missing chunk, not because its build is bad.
   settleUpdateAttempt();
   markClientReloadIntent("module_error_automatic_recovery");

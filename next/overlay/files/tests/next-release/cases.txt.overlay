@@ -272,6 +272,7 @@ rvLateIdentity
 rvReadyTabOut
 rvReloads
 savedTail
+scrollWithoutRest
 sendPause
 sendingLabel
 sessionLogin
@@ -302,6 +303,7 @@ startDenied
 startOtherTab
 startOwner
 startSlow
+startsHeld
 startupPress
 steerWait
 stopRace

@@ -24,6 +24,14 @@ const COPIES = ["new", "old", "list-copies", "offers", "recent-list-pages"];
 const PERSON = /^(matrix\.joined\.".*"\.)person$/u;
 const JOINED = /^matrix\.joined\.(".*")\.ledger-drop$/u;
 
+/** Whether the page may start again by itself once more. The shell counts it
+ *  (web/index.html). After two within a minute the page stays as it is, takes
+ *  nothing of the new ledger, and waits for a press. */
+export function startAgain(): boolean {
+  const guard: unknown = Reflect.get(globalThis, "matrixStartAgain");
+  return typeof guard !== "function" || Reflect.apply(guard, undefined, []) !== false;
+}
+
 interface Store extends Shelf {
   load(key: string): string | null;
   save(key: string, value: string): void;
