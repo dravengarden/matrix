@@ -29,6 +29,8 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS service_past_workers(session TEXT, worker TEXT, body BLOB NOT NULL, PRIMARY KEY(session,worker)) STRICT;
         CREATE TABLE IF NOT EXISTS service_missing_output(session TEXT, worker TEXT, first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY(session,worker)) STRICT;
         CREATE TABLE IF NOT EXISTS service_hibernated(session TEXT, worker TEXT, effect TEXT NOT NULL, position INTEGER NOT NULL, PRIMARY KEY(session,worker)) STRICT;
+        -- When the service decided that an idle worker sleeps. Only for display.
+        CREATE TABLE IF NOT EXISTS service_idle_ends(session TEXT PRIMARY KEY, effect TEXT NOT NULL, at_ms INTEGER NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS service_forced_ends(session TEXT, worker TEXT, epoch INTEGER NOT NULL, effect TEXT UNIQUE NOT NULL,
             PRIMARY KEY(session,worker)) STRICT;
         CREATE TABLE IF NOT EXISTS service_late_events(id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, raw TEXT NOT NULL) STRICT;
@@ -952,6 +954,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 (last,s,v.binding.epoch,&v.binding.worker,serde_json::to_vec(&Action::Hibernate)?))?;
             super::anyway::finish_hibernation(tx,v)
         }).map_err(storage)?;
+        self.service.runtime.lock().unwrap().asleep.remove(s);
         self.service.wake_dispatch();
         Ok(())
     }
@@ -1042,6 +1045,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             {
                 active.insert(s.clone(), id);
             }
+        }
+        // What it says about them depends on the line, which is back.
+        let asleep = std::mem::take(&mut self.service.runtime.lock().unwrap().asleep);
+        for s in asleep.into_keys() {
+            self.service.changed(&s);
         }
         let mut rt = self.service.runtime.lock().unwrap();
         rt.ending.retain(|s, _| active.contains_key(s));
