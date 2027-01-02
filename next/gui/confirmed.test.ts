@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { record } from "../crates/service/contract.generated.ts";
 import { Delivery } from "./dispatch.ts";
 
 test("the sender takes up what waits on every line, whichever of sign-in and offers answers first", async () => {
@@ -71,9 +72,10 @@ test("the sender takes up what waits on every line, whichever of sign-in and off
         while (Reflect.get(globalThis, "matrixNewAccess") !== "ready") await new Promise(resolve => setTimeout(resolve, 5));
         expect(await line()).toBe(true);
         // What the page itself notes of a sign-in.
-        const dataset = await (await fetch("https://fixture.invalid/api/sync/dataset")).json() as { user_id: string };
-        store.set("cowboy:sync-dataset:" + dataset.user_id, JSON.stringify(dataset));
-        store.set("cowboy:auth-status-cache", JSON.stringify({ me: { user_id: dataset.user_id }, expiresAt: null }));
+        const dataset: unknown = await (await fetch("https://fixture.invalid/api/sync/dataset")).json();
+        if (!record(dataset)) throw new Error("no dataset");
+        store.set("cowboy:sync-dataset:" + String(dataset["user_id"]), JSON.stringify(dataset));
+        store.set("cowboy:auth-status-cache", JSON.stringify({ me: dataset, expiresAt: null }));
         continue;
       }
       expect([slow, "start", await line(), resumed.mock.calls.length]).toEqual([slow, "start", true, 1]);
