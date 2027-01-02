@@ -235,7 +235,7 @@ host = ["waits::folders", "waits::purge", "waits::trash"]
 # that were open on 2 January 2027 are allowed on top, one row for each. A
 # landing removes its row, and adds what it used to the number.
 [size]
-service-core = 110641
+service-core = 110563
 
 [size.open]
 mcp-depth-2 = 3708
