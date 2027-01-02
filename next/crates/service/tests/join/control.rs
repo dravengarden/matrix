@@ -1355,8 +1355,11 @@ async fn agent_stages_over_an_approved_plan_through_the_gateway() -> Result<()> 
         .await?;
     assert_eq!(code, 200, "{body}");
     // As in the staged owner test, only the stopped fixture simulates approval.
-    r.restart("UPDATE automations SET state='active',revision=2,due=4102444800000 WHERE id='job'")
-        .await?;
+    r.restart(
+        "UPDATE automations SET state='active',revision=2,due=4102444800000,
+         binding=replace(binding,'}',',\"approved\":{}}') WHERE id='job'",
+    )
+    .await?;
     let ask = json!({"agent_id":"service:codex:fixture","prompt_text":"proposal","spec":{
         "schema":"cowboy.automation/v1","slug":"job","title":"New",
         "agent":{"provider":"codex","execution_profile":"read_only_offline"},

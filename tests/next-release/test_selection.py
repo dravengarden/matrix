@@ -171,7 +171,7 @@ class Selection(unittest.TestCase):
         labels = ["webkit-phone reload"]
         self.assertTrue(complete(good, labels))
         for bad in ("", good*2, good.replace("reload", "reloadOther"), good.replace("1", "2"),
-                    good+"FAILED webkit-phone reload 1", good+"Asset privacy failure"):
+                    good+"FAILED webkit-phone reload 1"):
             self.assertFalse(complete(bad, labels))
 
     def test_nightly_red_and_mismatched_head_block(self):

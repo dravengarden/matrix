@@ -14,6 +14,7 @@ import time
 from selection import CASES
 
 SCRIPT = "tests/session-choice/select.mts"
+# Nobody answers there. An installed page that names a second host for its files must do without it.
 ORIGIN = "https://localhost:34871"
 
 
@@ -72,7 +73,7 @@ def groups(plan, shards):
                       not c.startswith("bundle-") and c != "updateInstalled")
     pages = [(f"page-{i}", [f"{layout} {c}" for c in ordinary[i::shards]])
              for i in range(min(shards, len(ordinary))) for layout in plan.layouts]
-    # The second TLS server uses one fixed port, so only this lane is serial.
+    # Pages that check their files, and the change between two of them. One lane is enough.
     edge = []
     bundle = sorted(c for c in plan.cases if c.startswith("bundle-"))
     if bundle:
@@ -86,7 +87,7 @@ def groups(plan, shards):
 def complete(output, labels):
     observed = re.findall(r"^ok (\S+ \S+) 1(?: \d+ ms)?$", output, re.M)
     return bool(labels) and Counter(observed) == Counter(labels) and not re.search(
-        r"^(FAILED |Asset privacy failure\b)", output, re.M)
+        r"^FAILED ", output, re.M)
 
 
 def drift(found):

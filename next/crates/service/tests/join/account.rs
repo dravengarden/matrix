@@ -10,7 +10,9 @@ use std::sync::{
 };
 
 const ACCOUNT: &str = "fixture";
-const WRITE_MS: u64 = 40;
+/// As on the live host. A test of this limit itself sets its own, see `slow.rs`:
+/// a few milliseconds end a healthy line whenever the disk is busy.
+const WRITE_MS: u64 = 15_000;
 #[derive(Clone)]
 pub struct Time(Arc<AtomicU64>);
 impl Clock for Time {

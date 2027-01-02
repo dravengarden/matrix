@@ -5,14 +5,16 @@
 use super::{
     super::{Config, access, limits, now, page, requests, transfers},
     Main,
+    check::{Checks, Counts},
     follow::{self, Followed},
-    passing::Way,
+    wire::Question,
 };
 use crate::{
     http,
     join::{Joined, facts::Store},
 };
 use anyhow::Result;
+use aside::Mutex;
 use axum::{
     Router,
     body::{Body, Bytes},
@@ -21,6 +23,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use hyper::service::Service;
+use node_wire::passing::Way;
 use signin::SignIn;
 use std::{
     os::unix::fs::DirBuilderExt,
@@ -37,6 +40,8 @@ const AGE: &str = "matrix-age";
 /// So long the main may think before an earlier answer of it is shown. A good
 /// line needs less. Whoever got the earlier one is told when it was wrong.
 const THINKS: Duration = Duration::from_millis(600);
+/// So long a sign-out waits for the main. It holds here before that.
+const SIGNS_OUT: Duration = Duration::from_secs(3);
 /// Pages are told so at most this often.
 const TELLS_MS: u64 = 10_000;
 const SILENT_MS: u64 = 8_000;
@@ -52,6 +57,7 @@ struct Node {
     told: AtomicU64,
     /// One waits for the line and tells them then.
     waits: AtomicBool,
+    checked: Arc<Mutex<Counts>>,
 }
 
 /// At an answer of the main: it is not the one from before.
@@ -84,12 +90,13 @@ pub(in crate::host) async fn application(
     let store = Arc::new(store);
     let catalog = Arc::new(cfg.catalog().await?);
     let node = Arc::new(Node {
-        way: Way::new(main, &cfg.public_name, &cfg.ledger)?,
+        way: Way::new(&main.main, &main.credential, &cfg.public_name, &cfg.ledger)?,
         auth: auth.clone(),
         store: store.clone(),
         here: OnceLock::new(),
         told: AtomicU64::new(0),
         waits: AtomicBool::new(false),
+        checked: Arc::default(),
     });
     // For every stream that is open here.
     let shut = Arc::new(watch::Sender::new(false));
@@ -100,7 +107,7 @@ pub(in crate::host) async fn application(
         let (options, modes, profiles) =
             (cfg.session_options, cfg.access_modes, cfg.agent_profiles);
         let (auth, shut, facts) = (auth.clone(), shut.subscribe(), store.clone());
-        move |journal: ledger::Journal| -> Result<(Router, Joined, String)> {
+        move |journal: ledger::Journal| -> Result<(Router, Router, Joined, String)> {
             let mut service = Joined::new(journal, catalog, scope)
                 .with_provider_kinds(kinds)
                 .with_clock(now)
@@ -119,20 +126,22 @@ pub(in crate::host) async fn application(
             let reads = http::commands(service.clone())
                 .merge(service.upload_routes())
                 .merge(service.clone().read_routes().layer(axum::Extension(shut)));
+            let plain = reads.clone();
             let reads = http::seen(http::marked(reads, mark.clone()), service.notices.clone());
             let reads = access::protect(auth, reads, || {});
-            Ok((reads, service, mark))
+            Ok((reads, plain, service, mark))
         }
     };
     let (own, directory) = (node.clone(), cfg.ledger.clone());
     let mut ends = stop.clone();
     let last = shut.clone();
+    let (person, shadow) = (cfg.signin.owner.clone(), main.shadow);
     let work = async move {
         let copy = follow::first(&own.way, directory.clone()).await;
         let started = async {
             let directory = directory.clone();
             let journal = copy.journal();
-            let (reads, service, mark) = tasks::blocking(move || reads(journal)).await??;
+            let (reads, plain, service, mark) = tasks::blocking(move || reads(journal)).await??;
             let followed = Arc::new(Followed::new(
                 copy,
                 own.store.clone(),
@@ -148,10 +157,23 @@ pub(in crate::host) async fn application(
                 followed: followed.clone(),
                 reads,
             });
-            anyhow::Ok(followed)
+            anyhow::Ok(Checks {
+                followed,
+                way: own.way.clone(),
+                reads: plain,
+                person,
+                shadow,
+                counts: own.checked.clone(),
+            })
         };
         match started.await {
-            Ok(followed) => followed.run(own.way.clone(), stop).await,
+            Ok(checks) => {
+                let followed = checks.followed.clone();
+                tokio::select! {
+                    () = followed.run(own.way.clone(), stop) => {}
+                    () = checks.run() => {}
+                }
+            }
             // Reads and changes go on, only over the slow line. Seldom, because
             // each new copy fills that line.
             Err(e) => {
@@ -220,6 +242,18 @@ fn local(parts: &Parts, body: &[u8]) -> bool {
     }
 }
 
+/// The reads that are compared with those of the main. None of them waits.
+pub(super) fn compared(asked: &Question) -> bool {
+    match &asked.path[..] {
+        "/v1/transcript" => true,
+        crate::PATH => matches!(
+            asked.body["tag"].as_str(),
+            Some("list" | "history" | "drafts")
+        ),
+        _ => false,
+    }
+}
+
 /// The highest number of a change that the page saw.
 fn seen(parts: &Parts) -> u64 {
     (parts.headers.get(http::SEEN))
@@ -239,6 +273,7 @@ impl Node {
             "node": true,
             "copy": self.here().is_some(),
             "age_ms": here.map(|h| h.followed.age_ms()),
+            "checked": *self.checked.lock().unwrap_or_else(|e| e.into_inner()),
         });
         if low {
             body["storage_low"] = true.into();
@@ -252,7 +287,14 @@ impl Node {
         let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else {
             return StatusCode::BAD_REQUEST.into_response();
         };
+        if parts.method == Method::POST && parts.uri.path() == signin::SIGN_OUT {
+            return self.sign_out(parts, body).await;
+        }
         let person = (self.auth.identify(&parts.method, &parts.headers)).is_ok();
+        // The main may not know yet that this session ended here.
+        if !person && parts.uri.path().starts_with("/v1/") && self.auth.has_left(&parts.headers) {
+            return signin::Refusal::BadCredential.into_response();
+        }
         let here = self.here().filter(|_| person && local(&parts, &body));
         let Some(here) = here else {
             return self.pass(parts, body, person).await;
@@ -275,6 +317,21 @@ impl Node {
             return aged(answer, age);
         }
         self.pass(parts, body, person).await
+    }
+
+    /// First here, where it is kept, then at the main. If that does not answer,
+    /// the person is signed out all the same, and the line tells it later.
+    async fn sign_out(self: Arc<Self>, parts: Parts, body: Bytes) -> Response {
+        let (auth, headers) = (self.auth.clone(), parts.headers.clone());
+        let here = tasks::blocking(move || auth.leave(&headers)).await;
+        let main = self.ask(parts, body, None);
+        let Ok(Ok(Some(here))) = here else {
+            return main.await;
+        };
+        match clock::timeout(SIGNS_OUT, main).await {
+            Ok(answer) if answer.status().is_success() => answer,
+            _ => here,
+        }
     }
 
     /// The main answers. Only what it said about a read before can take its

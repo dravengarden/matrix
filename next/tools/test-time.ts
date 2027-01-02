@@ -10,6 +10,12 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 const LIST = new URL("test-time.json", import.meta.url);
 const WAITS = /\bBun\.sleep\(|\.waitForTimeout\(|\bsetTimeout\(|\bsetInterval\(|["'](?:node:)?timers\/promises["']/g;
 const MEASURING = ["tests/slow-line/measure.mts", "next/place/slow-line.mts"];
+/** The Rust tests start these as a process beside the real service, which takes its clients through a real line while a
+ *  simulated clock needs them in memory. A bridge for the clock would cost more than these six scripts give. */
+const REAL_SERVICE: Readonly<Record<string, number>> = {
+  "next/gui/fixture/claudeChain.ts": 3, "next/gui/fixture/claudeHop.ts": 2, "next/gui/fixture/deliveryModel.ts": 2,
+  "next/gui/fixture/hold-order.ts": 1, "next/gui/fixture/press-order.ts": 9, "next/gui/fixture/refusals.ts": 8,
+};
 /** The tools and the stand that starts them. */
 const STARTS = /slow-line\/(?:stand\.sh|measure\.mts|place\.mts)/;
 /** What a test run, a landing, a gate or a release reads to know what it runs. */
@@ -48,7 +54,7 @@ if (import.meta.main) {
     if (STARTS.test(readFileSync(file, "utf8"))) wrong.push(`${file}: names a tool that measures a real line. Nothing that runs by itself may start one.`);
   for (const file of files) {
     if (MEASURING.includes(file)) continue;
-    const count = waits(readFileSync(file, "utf8"));
+    const count = waits(readFileSync(file, "utf8")) - (REAL_SERVICE[file] ?? 0);
     if (count > 0) now[file] = count;
     if (count > (listed.get(file) ?? 0)) wrong.push(`${file}: ${String(count)} real waits, ${String(listed.get(file) ?? 0)} allowed. ` +
       "Take `test` and `sleep` from next/gui/fixture/time.ts.");
@@ -58,5 +64,5 @@ if (import.meta.main) {
   else for (const [file] of lower) wrong.push(`${file}: waits less than listed. Run with --update.`);
   for (const line of wrong) console.error(line);
   if (wrong.length > 0) process.exit(1);
-  console.log(`real waits left in tests: ${String(Object.values(now).reduce((a, b) => a + b, 0))} in ${String(Object.keys(now).length)} files`);
+  console.log(`real waits left in tests: ${String(Object.values(now).reduce((a, b) => a + b, 0))} in ${String(Object.keys(now).length)} files, and ${String(Object.values(REAL_SERVICE).reduce((a, b) => a + b, 0))} allowed against the real service`);
 }

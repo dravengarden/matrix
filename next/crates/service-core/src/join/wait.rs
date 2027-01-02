@@ -92,6 +92,8 @@ pub(super) struct Runtime {
     pub(super) goals: BTreeMap<String, control::Progress>,
     pub(super) direct: Option<super::direct::Permit>,
     pub(super) automation_wait: BTreeMap<String, automations::StartWait>,
+    /// Since when the worker of a run has not confirmed its options.
+    pub(super) automation_asked: BTreeMap<String, clock::Instant>,
     pub(super) waiting: BTreeMap<String, (String, String, Vec<String>)>,
     /// First starts that had a place on an account closed to agents.
     pub(super) closed_to_agents: BTreeMap<String, String>,

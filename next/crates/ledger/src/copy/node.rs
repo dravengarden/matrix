@@ -1,7 +1,7 @@
 //! The side that only reads. One place here changes the file, whoever brings the
 //! increment, and each increment is one transaction: a reader sees the state
 //! before it or after it.
-use super::feed::{Compared, Parts, group};
+use super::feed::{CHECKED, Compared, Parts, group};
 use super::pages::{self, Images, Increment, Page, Sum, short};
 use super::{GROUP, LOCKED, PAGE};
 use crate::Journal;
@@ -297,6 +297,31 @@ impl State {
 }
 
 impl Copy {
+    /// Whether the file still is what was written, a few pages from this one
+    /// on. Then the page to go on from, or None at the end.
+    pub fn check(&self, from: u32) -> Result<(bool, Option<u32>)> {
+        let state = self.state();
+        // From the disk, and not as it is remembered.
+        state.db.release_memory()?;
+        let size = u32::try_from(state.sums.len())?;
+        let end = size.min(from + CHECKED - 1);
+        for number in from..=end {
+            if pages::sum(number, &pages::read(&state.db, number)?) != state.sums[index(number)] {
+                return Ok((false, None));
+            }
+        }
+        let same = pages::count(&state.db)? == size;
+        Ok((same, (end < size).then_some(end + 1)))
+    }
+
+    /// What an interrupted comparison left. It can hold text that was erased.
+    pub fn sweep(directory: &Path) -> Result<()> {
+        match fs::remove_file(directory.join("ledger.part")) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
     /// Empties the log file, which can still hold text that was erased since.
     pub fn fold(&self) -> Result<()> {
         let state = self.state();

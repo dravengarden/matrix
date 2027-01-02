@@ -27,7 +27,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 // The earlier opt-in build recorded the approver as the sender. Remove that
 // authority even with scheduling switched off. Never replay an old person input.
 pub(super) fn isolate_previous(tx: &Transaction<'_>) -> Result<()> {
-    timing::stop_timeless(tx)?;
+    timing::stop_unseen(tx)?;
     let mut query = tx.prepare(
         "SELECT r.session,s.registration,r.owner FROM automation_runs r
         JOIN service_sessions s USING(session)
@@ -131,9 +131,14 @@ impl Joined {
                             {
                                 return Err(StatusCode::PRECONDITION_REQUIRED);
                             }
-                            service
-                                .automation(&owner, q, fresh)
-                                .map_err(|_| StatusCode::CONFLICT)
+                            service.automation(&owner, q, fresh).map_err(|e| {
+                                // The plan itself is refused, whatever its revision.
+                                if e.is::<cron::Refusal>() || e.is::<control::create::No>() {
+                                    StatusCode::UNPROCESSABLE_ENTITY
+                                } else {
+                                    StatusCode::CONFLICT
+                                }
+                            })
                         })
                     })
                     .await
@@ -155,10 +160,7 @@ impl Joined {
             "unavailable"
         );
         if matches!(q.action, A::List | A::Show) {
-            let mut shown = self.db.read_with(|tx| read(tx, owner, &q, fresh()))?;
-            let decided = shown.proposed_plan.as_ref().or(shown.plan.as_ref());
-            shown.runs_a_day = decided.and_then(timing::a_day);
-            return Ok(shown);
+            return self.db.read_with(|tx| read(tx, owner, &q, fresh()));
         }
         let id = q.id.as_deref().context("missing id")?;
         ensure!(
@@ -214,6 +216,10 @@ impl Joined {
         Ok(result)
     }
     fn binding(&self, p: &AutomationPlan) -> Result<String> {
+        Ok(timing::stored(p, self.approved_against(p)?)?.1)
+    }
+    /// The digest of everything that an approval depends on beside the plan.
+    fn approved_against(&self, p: &AutomationPlan) -> Result<String> {
         let project = self
             .projects
             .as_ref()
@@ -225,7 +231,8 @@ impl Joined {
                 && project.machine == p.machine
                 && self.access_modes
                 && self.provider_kinds.get(pin.digest()) == Some(&ProviderKind::Codex)
-                && !self.person_only_account("codex"),
+                && !self.person_only_account("codex")
+                && (p.preset.is_none() || self.session_options),
             "unknown placement"
         );
         ensure!(
@@ -236,16 +243,30 @@ impl Joined {
                 && p.window_ms <= 604_800_000,
             "invalid plan"
         );
-        let digest = digest(&serde_json::to_vec(&(
+        Ok(digest(&serde_json::to_vec(&(
             self.automation_account
                 .as_ref()
                 .context("account unavailable")?,
             &project.source_path,
             pin.digest(),
             (self.first_login)().or_else(|| (self.login_generation)()),
-        ))?);
-        Ok(timing::stored(p, digest)?.1)
+        ))?))
     }
+}
+
+/// The model and the effort of a plan with a preset, by name.
+fn runs_with(plan: &AutomationPlan) -> Option<String> {
+    plan.preset.as_ref()?;
+    Some(timing::runs(plan).ok()?.to_string())
+}
+
+/// What a person decides about: the plan, and what its preset means now.
+fn shown_digest(plan: &AutomationPlan) -> Result<String> {
+    let plain = serde_json::to_vec(plan)?;
+    Ok(match runs_with(plan) {
+        Some(runs) => digest(&serde_json::to_vec(&(plain, runs))?),
+        None => digest(&plain),
+    })
 }
 
 fn read(
@@ -288,6 +309,8 @@ fn read(
         proposed_plan: None,
         proposed_digest: None,
         runs_a_day: None,
+        runs_with: None,
+        paused_why: None,
         rows,
         runs: vec![],
         token: None,
@@ -302,12 +325,25 @@ fn read(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let plan = timing::plan(&bytes, &binding)?;
-        result.digest = Some(digest(&serde_json::to_vec(&plan)?));
+        // Only what is shown says it. A stored answer has no place for it.
+        let shown = q.action == A::Show;
+        result.runs_a_day = shown.then(|| timing::a_day(&plan, &binding)).flatten();
+        if shown {
+            result.runs_with = runs_with(&plan);
+            if result.rows.first().is_some_and(|r| r.state == "paused") {
+                result.paused_why = timing::outdated(&plan, &binding)?;
+            }
+        }
+        result.digest = Some(shown_digest(&plan)?);
         result.plan = Some(plan);
         if result.rows.first().is_some_and(|r| r.proposal.is_some()) {
             let (_, bytes, binding) = proposal::load(tx, owner, id)?.context("missing proposal")?;
             let plan = timing::plan(&bytes, &binding)?;
-            result.proposed_digest = Some(digest(&serde_json::to_vec(&plan)?));
+            result.runs_a_day = shown.then(|| timing::a_day(&plan, &binding)).flatten();
+            if shown {
+                result.runs_with = runs_with(&plan);
+            }
+            result.proposed_digest = Some(shown_digest(&plan)?);
             result.proposed_plan = Some(plan);
         }
         let mut runs=tx.prepare("SELECT session,title,revision,created,due,CASE state WHEN 'launch_unknown' THEN 'unknown' ELSE state END,seen,rowid,
@@ -386,7 +422,7 @@ fn change(
     ensure!(q.run.is_none() && q.before.is_none(), "invalid command");
     let old = tx
         .query_row(
-            "SELECT revision,state,every_ms,binding FROM automations WHERE owner=? AND id=?",
+            "SELECT revision,state,every_ms,binding,plan FROM automations WHERE owner=? AND id=?",
             key,
             |r| {
                 Ok((
@@ -394,11 +430,12 @@ fn change(
                     r.get::<_, String>(1)?,
                     r.get::<_, u64>(2)?,
                     r.get::<_, String>(3)?,
+                    r.get::<_, Vec<u8>>(4)?,
                 ))
             },
         )
         .optional()?;
-    let (rev, state, every, pin) = old.unwrap_or_default();
+    let (rev, state, every, mut pin, bytes) = old.unwrap_or_default();
     let pending = Joined::pending_automation_revision(tx, owner, id)?;
     let deciding = pending.is_some()
         && matches!(
@@ -475,12 +512,13 @@ fn change(
                 )?;
             }
             let due = if next == "active" {
+                pin = timing::approve(&timing::plan(&bytes, &pin)?, &pin)?;
                 timing::first(every, &pin, now)?
             } else {
                 None
             };
-            ensure!(tx.execute("UPDATE automations SET state=?,due=?,revision=revision+1,challenge=NULL WHERE owner=? AND id=? AND challenge=? AND operation=? AND expires>? AND expires<=?",
-                (next,due,owner,id,token,&q.operation,now,now+120_000))?==1,"expired challenge");
+            ensure!(tx.execute("UPDATE automations SET state=?,due=?,binding=?,revision=revision+1,challenge=NULL WHERE owner=? AND id=? AND challenge=? AND operation=? AND expires>? AND expires<=?",
+                (next,due,pin,owner,id,token,&q.operation,now,now+120_000))?==1,"expired challenge");
         }
         A::Pause if state == "active" => {
             tx.execute("UPDATE automations SET state='paused',due=NULL,challenge=NULL,revision=revision+1 WHERE owner=? AND id=?",key)?;

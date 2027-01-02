@@ -174,11 +174,25 @@ class Test(unittest.TestCase):
     def test_refuses_everything_but_the_page(self):
         self.assertEqual(page.outside(["next/gui/line.ts", "web/shown.ts", "web/src/App.tsx", "next/install/phone-guard.ts",
                                        "tests/session-choice/select.mts", "next/release/page.py",
-                                       # Only assemble.py imports it, and only to put a page together.
-                                       "next/install/bundle/release.py", "next/install/test_bundle.py"]), [])
+                                       # Only assemble.py imports them, and only to put a page together.
+                                       "next/install/bundle/release.py", "next/install/bundle/history.py", "next/install/test_bundle.py"]), [])
         for path in ("next/crates/service-core/src/http.rs", "next/contract/commands.generated.ts", "next/install/matrix-next.service",
-                     "next/install/login-guard.ts", "next/install/bundle/publish.py", "next/install/bundle/history.py", "next/gui/signIn.ts", "components/server/src/a.rs", "flake.nix", "next/Cargo.lock"):
+                     "next/install/login-guard.ts", "next/gui/signIn.ts", "components/server/src/a.rs", "flake.nix", "next/Cargo.lock"):
             self.assertEqual(page.outside([path]), [path])
+
+    def test_a_small_repair_leaves_worker_store_and_start_alone(self):
+        self.assertIsNone(page.too_much({"web/src/composerExpand.ts": "", "next/gui/link.ts": "", "tests/session-choice/select.mts": "caches.open()",
+                                         **{f"web/src/a{n}.test.ts": "" for n in range(9)}}))
+        for name, text in (("web/public/sw.js", ""), ("next/gui/off-worker.js", ""), ("next/gui/queue.ts", ""), ("web/src/store/rows.ts", ""),
+                           ("web/src/main.tsx", ""), ("web/index.html", ""), ("next/install/start-guard.js", ""), ("web/src/other.ts", "await caches.open(name)")):
+            self.assertIn(name, page.too_much({name: text}))
+        self.assertIn("6 files", page.too_much({f"web/src/a{n}.ts": "" for n in range(6)}))
+
+    def test_an_unsteady_case_is_kept_and_named_again(self):
+        with tempfile.TemporaryDirectory() as home, patch.object(page, "KEEP", Path(home)), patch.object(page, "step") as step:
+            page.unsteady([("webkit-phone link", "late")], "a" * 40)
+            page.unsteady([], "b" * 40)
+            self.assertIn("webkit-phone link: 1 times", step.call_args.args[0])
 
     def test_back_names_the_previous_page_and_keeps_later_settings(self):
         host = {"page": page.PAGES + "/b/page", "places": 8}
@@ -303,13 +317,19 @@ class Test(unittest.TestCase):
             (out / "tried").touch()
             (out / "commit").write_text("b")
             (out / "was").write_text("/opt/a/page")
-            with patch.multiple(page, KEEP=Path(home), publish=Mock(), run=Mock(), before_change=Mock(), released=lambda: {"commit": "a"}, remember=Mock(), live_page=lambda: "/opt/a/page",
+            with patch.multiple(page, KEEP=Path(home), near=Mock(), run=Mock(), before_change=Mock(), released=lambda: {"commit": "a"}, remember=Mock(), live_page=lambda: "/opt/a/page",
                                 remote=lambda *_: (0, "next timer in 3000 s"), switch=lambda *_: 0,
-                                healthy=Mock(side_effect=ValueError), back=Mock()), patch("shutil.which", return_value="there"), self.assertRaises(SystemExit):
+                                healthy=Mock(side_effect=ValueError), back=Mock()), self.assertRaises(SystemExit):
                 try:
                     page.live("b", 1)
                 finally:
                     page.back.assert_called_once()
+
+    def test_a_release_does_not_wait_for_guangzhou(self):
+        for error in (subprocess.TimeoutExpired("rsync", 300), subprocess.CalledProcessError(255, "rsync"), OSError("no rsync")):
+            with patch.object(page, "run", side_effect=error), patch.object(page, "step") as said:
+                page.near(Path("/pages/x/page"))
+            self.assertIn("WARNING", said.call_args[0][0])
 
     def test_the_service_under_a_page_can_still_be_taken_back(self):
         service_state = {"commit": "b", "kind": "service", "new": "n", "old": "o", "before": "a"}

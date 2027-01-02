@@ -1,0 +1,3 @@
+#!/bin/sh
+# Run a test outside the mount of tools/warm.py. Nextest calls it, see .config/nextest.toml.
+exec python3 -B "$(dirname "$0")/warm.py" outside "$@"

@@ -419,10 +419,66 @@ impl Persons {
         if !grant(name) {
             return Err(ErrorKind::InvalidInput.into());
         }
+        let _lock = self.exclusive()?;
+        let left = Self::left_name(name);
         match text {
+            // It ended here, and the service that decides does not know it yet.
+            Some(_) if self.0.0.join(&left).try_exists()? => Ok(()),
             Some(text) => self.0.write(name, text),
-            None => self.0.remove(name).map(drop),
+            None => {
+                self.0.remove(name)?;
+                self.0.remove(&left).map(drop)
+            }
         }
+    }
+
+    /// A hidden file is never a grant.
+    fn left_name(name: &str) -> String {
+        format!(".left-{name}")
+    }
+
+    /// Ends one session of the copy in one step, and keeps that it must still be
+    /// told. False if it is not here. The name has the digest of its 256 random
+    /// bits, so it can never mean another session.
+    pub(crate) fn leave(&self, name: &str) -> io::Result<bool> {
+        let _lock = self.exclusive()?;
+        let left = self.0.0.join(Self::left_name(name));
+        match fs::rename(self.0.0.join(name), &left) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return left.try_exists(),
+            done => done?,
+        }
+        self.0.sync()?;
+        Ok(true)
+    }
+
+    pub(crate) fn has_left(&self, name: &str) -> bool {
+        self.0.0.join(Self::left_name(name)).exists()
+    }
+
+    /// What must still be told. One that is over by its time needs no word.
+    pub(crate) fn left(&self, now: u64) -> io::Result<Vec<String>> {
+        let mut all = Vec::new();
+        for entry in fs::read_dir(&self.0.0)? {
+            let entry = entry?;
+            let file = entry.file_name();
+            let Some(name) = file.to_str().and_then(|f| f.strip_prefix(".left-")) else {
+                continue;
+            };
+            let text = fs::read_to_string(entry.path()).unwrap_or_default();
+            match serde_json::from_str::<Person>(&text) {
+                Ok(person) if person.expires <= now => drop(fs::remove_file(entry.path())),
+                _ => all.push(name.to_owned()),
+            }
+        }
+        Ok(all)
+    }
+
+    /// At the service that decides. Once or several times is the same.
+    pub(crate) fn end(&self, names: &[String]) -> io::Result<()> {
+        for name in names.iter().filter(|name| grant(name)) {
+            self.0.remove(name)?;
+        }
+        Ok(())
     }
 }
 

@@ -55,6 +55,9 @@ test("one selected Codex account, fixed-rate skip or bounded catch-up and no ign
   } }, 0)?.["plan"];
   const cron = { kind: "cron", expr: "0 9 * * 1", timezone: "Asia/Shanghai" };
   expect(timed(cron)).toEqual({ ...plan, every_ms: 0, window_ms: 0, cron: cron.expr, timezone: cron.timezone });
+  const own = { ...config, agent: { ...config.agent, preset: "luna-6-low" } };
+  const files2 = { ...files, "automation.jsonc": JSON.stringify(own) };
+  expect(staged(row.id, { ...body, files: files2 }, 0)?.["plan"]).toEqual({ ...plan, preset: "luna-6-low" });
   expect(timed({ kind: "cron", expr: cron.expr })).toBeUndefined();
   expect(timed({ ...cron, every: "1h" })).toBeUndefined();
   expect(timed({ kind: "manual", expr: cron.expr })).toBeUndefined();
@@ -178,6 +181,7 @@ test("a pending replacement has its own approval and keeps the active plan visib
   const active = { ...row, state: "active", revision: 2, proposal: 3 };
   const read = async () => Response.json({
     ...fixture, rows: [active], proposed_plan: { ...plan, text: "new" }, runs_a_day: 288,
+    runs_with: "gpt-6-luna, low effort",
   });
   const detail = await automationRequest(get(""), path.slice(0, -1), offered, read);
   expect(await detail?.json()).toMatchObject({
@@ -191,7 +195,22 @@ test("a pending replacement has its own approval and keeps the active plan visib
     const shown: unknown = await intent?.json();
     expect(shown).toMatchObject({ revision: { id: "3", prompt_text: "new" } });
     expect(JSON.stringify(shown)).toContain("at most 288 times");
+    expect(JSON.stringify(shown)).toContain("gpt-6-luna, low effort");
   }
+});
+
+test("a card that stayed open over an update cannot approve what it did not show", async () => {
+  let digest = "a".repeat(64);
+  const read = async () => Response.json({ ...fixture, digest, token: "once" });
+  const shown = await automationRequest(get(""), path + "intents/approve-1", offered, read);
+  const operation = fieldAt(await shown?.json(), "intent", "operation_id");
+  const confirm = async () => automationRequest(new Request(get("challenges"), {
+    method: "POST",
+    body: JSON.stringify({ action: "approve", revision_id: "1", operation_id: operation }),
+  }), path + "challenges", offered, read);
+  expect((await confirm())?.ok).toBe(true);
+  digest = "b".repeat(64);
+  expect((await confirm())?.ok).toBe(false);
 });
 
 test("a run that was refused before it had a session says why and has nothing to continue", async () => {

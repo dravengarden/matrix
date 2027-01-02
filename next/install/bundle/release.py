@@ -5,8 +5,8 @@ import json
 import re
 from pathlib import Path
 
+from .files import TYPES, files, origin
 from .history import HISTORY
-from .publish import TYPES, files, origin
 
 HERE = Path(__file__).parent
 LIST = "bundle-hashes.json"
@@ -32,8 +32,8 @@ def bind_entry(page, main):
 
 def set_apart(page, first):
     """The digests of the files the first view does not need, as a file of the
-    release. The page names it with the files it starts from. So a new device
-    reads them from the asset host, and not with the page over the slow line."""
+    release. The page names it with the files it starts from. So the document
+    of a new device stays small."""
     hashes = {path: digest for path, digest in digests(page).items() if path not in first}
     data = json.dumps(hashes, separators=(",", ":")).encode()
     path = f"/assets/release-files-{hashlib.sha256(data).hexdigest()}.js"
@@ -52,8 +52,10 @@ def digests(page):
     }
 
 
-def enable(page, remote):
-    origin(remote)
+def enable(page, site):
+    """`site` is the address of the page itself. Its files come from there alone.
+    The service reads it in the first line of the worker to make its policy."""
+    origin(site)
     html = (page / "index.html").read_text()
     worker = (page / "sw.js").read_text()
     if "self.matrixBundle.download" not in worker:
@@ -79,15 +81,15 @@ def enable(page, remote):
 
     html = re.sub(r'(<(?:script|link)\b[^>]*?\s(?:src|href)="(/assets/[^"]+)")', integrity, html)
     start = (HERE / "start.js").read_text()
-    html = html.replace("</head>", f'<meta name="matrix-bundle" content="{remote}"><script>{start}</script></head>')
+    html = html.replace("</head>", f'<meta name="matrix-bundle" content="{site}"><script>{start}</script></head>')
     # Keep the manifest after the splash, out of the first paint.
     html = html.replace("</body>", f'<script type="application/json" id="bundle-hashes">{manifest}</script></body>')
     if html.count('id="bundle-hashes"') != 1 or html.count('id="bundle-start"') != 1:
         raise ValueError("missing bundle entry or manifest")
     mime = {suffix[1:]: values for suffix, values in TYPES.items()}
     setup = (HERE / "worker.js").read_text()
-    worker = (f"// bundle {remote}\n{setup}\n"
-              f"self.matrixBundle = verifiedBundle({json.dumps(remote)},{{}},{json.dumps(mime)});\n"
+    worker = (f"// bundle {site}\n{setup}\n"
+              f"self.matrixBundle = verifiedBundle({{}},{json.dumps(mime)});\n"
               + worker)
     (page / "index.html").write_text(html)
     (page / "sw.js").write_text(worker)
