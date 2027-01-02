@@ -38,7 +38,7 @@ import { watchSessionMenus } from "../install/session-menu-guard.ts";
 import { screen } from "../install/prompt-guard.ts";
 import { openingSession, PromptTarget } from "./promptTarget.ts";
 import { Presses, withoutHolds } from "./pressed.ts";
-import { dropCopies, dropScreen, PageLedger } from "./pageLedger.ts";
+import { dropCopies, dropScreen, endCopies, PageLedger } from "./pageLedger.ts";
 import { Waiting } from "./waiting.ts";
 import { EarlierText } from "./earlierText.ts";
 import { NO_REMOVAL } from "./accountRights.ts";
@@ -246,7 +246,7 @@ function forgetPage(): void {
   preparedProjects = undefined;
   clearTimeout(timer);
   localStorage.removeItem(IDENTITY);
-  localStorage.removeItem("cowboy:boot-snapshot");
+  endCopies();
   if (returning || started) {
     targetScreen?.reset(true);
     globalThis.dispatchEvent(new Event("matrix-device-closed"));
@@ -415,7 +415,7 @@ async function check(signal: AbortSignal): Promise<boolean> {
     expires = raw["expires_ms"];
     const expire = (): void => {
       const left = expires - Date.now();
-      if (left <= 0) publish("signed-out");
+      if (left <= 0) publish(migrating ? "signed-out" : "away"); // Only the service ends it, and then the copies go.
       else timer = setTimeout(expire, Math.min(2147483647, left));
     };
     timer = setTimeout(expire, Math.min(2147483647, expires - Date.now()));

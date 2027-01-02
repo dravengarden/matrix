@@ -6244,6 +6244,7 @@ const cases: Readonly<
     await page.locator("a[href='/auth/sign-in']").filter({ visible: true }).last().waitFor({timeout:8000});
     assert.equal(await page.evaluate(() => localStorage.getItem("cowboy:auth-status-cache")), null);
     assert.equal(await page.getByText(/History of|private text/).filter({visible:true}).count(), 0);
+    await until("nothing of the service on the device", async () => (await heldContent(page)).length === 0);
     unreachable = true;
     for (const line of lines) line.destroy();
     await page.reload({waitUntil:"commit"});
@@ -9098,6 +9099,32 @@ const runs = async (page: Page, dist: string): Promise<boolean> => {
   return (await page.content().then(build, () => "")) === wanted;
 };
 /** The earlier page, stored as after some days of use. */
+/** Where this device still holds a title or a text that the service gave it. */
+function heldContent(page: Page): Promise<string[]> {
+  return page.evaluate(async () => {
+    const told = (value: unknown) => /History of|Title n-/.test(String(JSON.stringify(value)));
+    const asked = <T,>(ask: IDBRequest<T>) => new Promise<T>((done, fail) => {
+      ask.onsuccess = () => done(ask.result);
+      ask.onerror = () => fail(new Error(ask.error?.message));
+    });
+    const held = [localStorage, sessionStorage].flatMap((store) => Object.keys(store).filter((key) => told(store.getItem(key))));
+    for (const { name } of await indexedDB.databases()) {
+      const database = await asked(indexedDB.open(name ?? ""));
+      for (const store of database.objectStoreNames) {
+        const rows = database.transaction(store).objectStore(store);
+        const [keys, values] = await Promise.all([asked(rows.getAllKeys()), asked(rows.getAll())]);
+        held.push(...keys.map(String).filter((_, at) => told(values[at])));
+      }
+      database.close();
+    }
+    for (const name of await caches.keys()) {
+      if (name.endsWith("-assets")) continue;
+      const cache = await caches.open(name);
+      for (const key of await cache.keys()) if (told(await (await cache.match(key))?.text())) held.push(name);
+    }
+    return held;
+  });
+}
 async function fullDevice(context: BrowserContext, url: string, phone: boolean, free: number): Promise<void> {
   const page = await old(context, url, phone);
   const typed = "earlier " + "o".repeat(32_768);
