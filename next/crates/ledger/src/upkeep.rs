@@ -164,6 +164,8 @@ fn run(db: &Connection, line: &Line, readers: &Readers, strain: &Record, bell: &
             wish.fold = false;
             (wish.gone < wish.asked).then_some(wish.asked)
         };
+        // A simulated program is not at rest meanwhile, and `block` counts on this.
+        let _busy = clock::Clock::current().busy();
         // Beside the writer and the readers. Nobody waits for it.
         let move_all = || checkpoint(db, "PASSIVE").unwrap_or((true, 0, i64::MIN));
         let (_, mut log, _) = move_all();
