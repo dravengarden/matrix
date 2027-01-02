@@ -21,6 +21,7 @@ test("every boolean service offer has a deliberate rehearsal setting", () => {
     "pack_reads",
     "pi_anthropic",
     "schedule_draft",
+    "settings_reset",
   ]);
   for (const name of [
     "queue_lease",

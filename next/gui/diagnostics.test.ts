@@ -97,3 +97,25 @@ test("reopening Diagnostics reads earlier UI failures using the service, with no
   expect(await (await query(false))?.json()).toMatchObject({items:[]});
   expect((await new UiLogs().submit(request(),"owner","d",async()=>new Response(null,{status:503}))).status).toBe(503);
 });
+
+test("the overview says whether timings are off, arrive, or stay away", async () => {
+  const overview = async (choice: unknown, told: () => Response): Promise<unknown> => (await operationalRead(
+    new Request("https://example.test/api/observability/overview?window=1h"),
+    async (path) => path === "/v1/timings" ? told() : Response.json({ about: "test" }), async () => [], choice, new UiLogs()))?.json();
+  const never = () => { throw new Error("not asked without the offer"); };
+  expect(await overview({}, never)).toMatchObject({ pilot: { enabled: false }, storage: { frontend_performance: { available: false } },
+    issues: ["Timings are off. The service has no collector.", expect.any(String), expect.any(String)] });
+  const on = { timings: true };
+  const told = (last_ms: number | null) => () => Response.json({ arrived: 7, batches: 2, lost: 1, last_ms });
+  expect(await overview(on, told(Date.now()))).toMatchObject({ pilot: { enabled: true },
+    storage: { controller_logs: { available: true, health: { accepted: 2, accepted_events: 7, dropped: 1 } } } });
+  for (const last of [null, Date.now() - 600_000])
+    expect(await overview(on, told(last))).toMatchObject({ pilot: { enabled: false }, storage: { controller_logs: { available: false } } });
+  // A service of before knows the setting, but not the question.
+  expect(await overview(on, () => new Response(null, { status: 405 }))).toMatchObject({
+    issues: ["The service did not say whether timings arrive.", expect.any(String), expect.any(String)] });
+  const health = (choice: unknown) => operationalRead(new Request("https://example.test/api/evals/health"),
+    async () => Response.json({ about: "test" }), async () => [], choice);
+  expect(await (await health(on))?.json()).toMatchObject({ vela: { configured: true, readable: false } });
+  expect(await (await health({}))?.json()).toMatchObject({ vela: { configured: false } });
+});

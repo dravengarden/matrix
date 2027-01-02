@@ -86,14 +86,15 @@ test("the account-only service lists only offered browsers under stable workspac
   const ask = async (path: string, user = "person", method = "GET") =>
     browserRequest(new Request("https://service.invalid" + path, { method }), path,
       list, { ...dataset, user_id: user }, no);
-  const read = async (user = "person") => {
+  const read = async (user = "person"): Promise<unknown> => {
     const answer = await ask("/api/browser-index", user);
     expect(answer?.headers.get("cache-control")).toBe("no-store");
-    return answer?.json();
+    const result: unknown = await answer?.json();
+    return result;
   };
   const index = await read();
   expect(index).toEqual({ browsers: [expect.objectContaining({
-    origin: "account", id: expect.stringMatching(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/),
+    origin: "account", id: "7f37b85f-3c83-1ec6-0bfb-658450dde732",
     accounts: [{ id: "bound-one", provider: "codex", label: "one", browser_enabled: true }],
   })] });
   expect(await read()).toEqual(index);

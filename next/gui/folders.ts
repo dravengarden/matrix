@@ -110,6 +110,8 @@ function patches(now: T_Folders, confirmed?: { state: unknown; id: string }, res
   }));
 }
 
+interface Placeable { readonly session: string; readonly project?: string }
+
 export class Folders {
   readonly #service: Service;
   readonly #send: (message: Json) => void;
@@ -148,6 +150,21 @@ export class Folders {
 
   detached(session: string): boolean {
     return this.#detach && this.#known?.detached?.some((id) => id === session) === true;
+  }
+
+  /** Whether the list shows a session in the folder of the one above it. A
+   *  session that nobody put into a folder follows it. */
+  together(child: Placeable, root: Placeable): boolean {
+    const places = this.#known?.places ?? [];
+    if (!places.some((p) => p.session === child.session)) return true;
+    return this.#folder(child) === this.#folder(root);
+  }
+  #folder({ session, project }: Placeable): string | undefined {
+    const folders = this.#known?.folders ?? [];
+    const place = this.#known?.places.find((p) => p.session === session);
+    if (place !== undefined && (place.folder === undefined || folders.some((f) => f.id === place.folder))) return place.folder;
+    return project === undefined ? undefined
+      : folders.find((f) => f.trashed_ms === undefined && f.project === project)?.id;
   }
 
   trash(id: string, restore: boolean, only = false, receipt?: string, owner?: unknown): Promise<Response> {

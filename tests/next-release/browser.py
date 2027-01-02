@@ -89,15 +89,25 @@ def complete(output, labels):
         r"^(FAILED |Asset privacy failure\b)", output, re.M)
 
 
+def drift(found):
+    """What cases.txt and the harness do not share, in words."""
+    return "; ".join(f"{what}: {' '.join(sorted(names))}" for what, names in (
+        ("not in cases.txt", set(found) - CASES), ("in no harness", CASES - set(found))) if names)
+
+
+def inventory(env):
+    found = json.loads(subprocess.check_output(
+        ["node", SCRIPT, "--inventory"], env=dict(env, BUNDLE_TEST="1")))
+    if text := drift(found):
+        raise RuntimeError("case inventory drift, " + text)
+
+
 def browser(plan, root, logs, jobs, shards):
     env = dict(os.environ, FONTCONFIG_FILE=os.environ["MATRIX_VISUAL_FONTS"],
                ROUNDS="1", PAGE=str(root / "current"))
     for key in ("BUNDLE_TEST", "BUNDLE_TRANSITION", "PICTURES", "PYTHONOPTIMIZE"):
         env.pop(key, None)
-    inventory = json.loads(subprocess.check_output(
-        ["node", SCRIPT, "--inventory"], env=dict(env, BUNDLE_TEST="1")))
-    if Counter(inventory) != Counter(CASES):
-        raise RuntimeError(f"case inventory drift: {set(inventory) ^ CASES}")
+    inventory(env)
     full = "updateInstalled" in plan.cases
     package = logs / "packages" / "page"
     if not full and package.is_dir():
@@ -146,3 +156,10 @@ def run_groups(plan, root, logs, jobs, shards, env):
                                         serial.map(run, edge)))
     if not all(outcomes):
         raise RuntimeError(f"{outcomes.count(False)} browser groups failed or incomplete")
+
+
+if __name__ == "__main__":      # next/tools/check-page, so that a landing sees it too
+    try:
+        inventory(dict(os.environ, PAGE="unused"))
+    except RuntimeError as error:
+        raise SystemExit(str(error))
