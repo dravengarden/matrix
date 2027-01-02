@@ -79,8 +79,8 @@ impl Joined {
         let left = at.map_or(0, |at| {
             SLEEP_LIMIT_MS.saturating_sub((self.now)().saturating_sub(at))
         });
-        let late = (left > 0)
-            .then(|| tokio::time::Instant::now() + std::time::Duration::from_millis(left));
+        let late =
+            (left > 0).then(|| clock::Instant::now() + std::time::Duration::from_millis(left));
         self.runtime.lock().unwrap().asleep.insert(s.into(), late);
         let (state, reason) = if self.offline() {
             (

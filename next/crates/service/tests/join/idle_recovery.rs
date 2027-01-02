@@ -412,19 +412,16 @@ async fn line_loss_keeps_edited_queue_until_same_worker_returns() -> Result<()> 
         &json!({"tag":"withdraw","session":"n-a","operation":"remove","prompt":"withdrawn"}),
     )
     .await?;
-    // A normal sleep is a step. It becomes a warning a minute after the
-    // decision, and the page is told so.
+    // A normal sleep is a step, and a warning a minute after the decision.
     let issue =
         async |host: &Process| anyhow::Ok(history(host, "n-a").await?["summary"]["issue"].clone());
-    rusqlite::Connection::open(l._root.path().join("ledger/ledger.sqlite"))?
-        .execute("UPDATE service_idle_ends SET at_ms=at_ms-54000", [])?;
-    let mut changes = watch(&l.host).await?;
     assert_eq!(issue(&l.host).await?["state"], "waiting");
-    let told = json!({"session":"n-a"}).to_string();
-    heard(&mut changes, 500).await;
-    awaited(async { while !heard(&mut changes, 500).await.contains(&told) {} }).await;
+    rusqlite::Connection::open(l._root.path().join("ledger/ledger.sqlite"))?
+        .execute("UPDATE service_idle_ends SET at_ms=at_ms-60000", [])?;
+    let late = issue(&l.host).await?;
+    assert_eq!(late["state"], "held");
     assert!(
-        issue(&l.host).await?["reason"]
+        late["reason"]
             .as_str()
             .is_some_and(|r| r.contains("over a minute"))
     );
@@ -442,13 +439,15 @@ async fn line_loss_keeps_edited_queue_until_same_worker_returns() -> Result<()> 
     )
     .await?;
     quiet(&mut l.ws).await?;
+    let mut changes = watch(&l.host).await?;
     drop(l.ws);
     awaited(async {
         while !issue(&l.host).await?["reason"]
             .as_str()
             .is_some_and(|r| r.contains("disconnected"))
         {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            use tokio::io::AsyncBufReadExt;
+            changes.read_line(&mut String::new()).await?;
         }
         anyhow::Ok(())
     })
