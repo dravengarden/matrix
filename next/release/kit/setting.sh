@@ -10,7 +10,7 @@ lock; page_pending && no "recover pending page first"; [ ! -e "$MARK" ] || no "a
 [ "$(sha256sum < $E/service.json | cut -c1-64)" = "$WAS" ] || no "service.json is not the file this change was made from"
 [ "$(stat -c %a:%u "$E/service.set-$NAME.json")" = 600:0 ] || no "service.set-$NAME.json is missing or open"
 [ ! -e "$E/service.before-$NAME.json" ] || no "service.before-$NAME.json exists, choose another name"
-mode=
+mode= undo=
 if [[ $NAME = back-* && ${3:-} = --busy ]]; then
   python3 -IB -c 'import json,sys
 a,b=[json.load(open(name)) for name in sys.argv[1:]]
@@ -23,16 +23,25 @@ def canonical(v): return json.dumps(v, sort_keys=True, allow_nan=False)
 sys.exit(not (b.keys() < a.keys() and canonical(b)==canonical({k:a[k] for k in b})))' \
     "$E/service.json" "$E/service.set-$NAME.json" || no "off may only remove settings"
   mode=return
+elif [[ $NAME = undo-accounts-* && ${3:-} = --busy ]]; then
+  # Only to what `accounts` replaced. The kind of a newer package may stay: sessions started meanwhile need it.
+  python3 -IB -c 'import json,sys
+now,to,old=[json.load(open(name)) for name in sys.argv[1:]]
+def canonical(v): return json.dumps(v, sort_keys=True, allow_nan=False)
+sys.exit(canonical(to)!=canonical(dict(old,provider_kinds={**now["provider_kinds"],**old["provider_kinds"]})))' \
+    "$E/service.json" "$E/service.set-$NAME.json" "$E/service.before-${NAME#undo-}.json" || no "undo may only restore the accounts from before"
+  mode=return undo=1
 fi
 preflight "$(basename "$(readlink "$H/current")")" "$E/service.set-$NAME.json" "" "$mode"
-health || no "the service is not healthy"
-quiet "${3:-}"
+# As in back.sh: a service that does not answer cannot make a copy, and must not keep the faulty settings.
+if [ -n "$undo" ] && ! answers; then echo "the service does not answer, so no fresh copy"
+else health || no "the service is not healthy"; quiet "${3:-}"; fi
 has() { python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get(sys.argv[2]) is not True)' "$1" "$2"; }
 for g in uploads steer; do if has $E/service.json $g && ! has "$E/service.set-$NAME.json" $g; then      # it goes off: the copy quiet.py just read
   python3 -I "$HERE/pair.py" --$g || no "settle what is named above first"
 fi; done
+window      # before the copy: it ends the script, and the same NAME can then be tried again
 put $E/service.json "$E/service.before-$NAME.json" || no "copy failed"
-window
 begin setting "$NAME"
 put "$E/service.set-$NAME.json" $E/service.json
 systemctl restart matrix-next.service

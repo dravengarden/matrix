@@ -14,6 +14,16 @@ pub enum Remains {
     Machines(Vec<String>),
 }
 
+/// Whether `machine` may still hold a copy, also while the account is signed in.
+pub fn held_by(data: &Path, id: &ProviderAccountId, provider: &str, machine: &str) -> Result<bool> {
+    let accounts = fs::canonicalize(data)?.join("account-vault/accounts");
+    fs::read_dir(&accounts).context("no account vault here")?;
+    Ok(deliveries::Deliveries::read(&accounts.join(id.as_str()))?
+        .unwiped(provider, true, &BTreeSet::new())
+        .iter()
+        .any(|m| m == machine))
+}
+
 pub fn remains(data: &Path, id: &ProviderAccountId, provider: &str) -> Result<Remains> {
     let accounts = fs::canonicalize(data)?.join("account-vault/accounts");
     fs::read_dir(&accounts).context("no account vault here")?;

@@ -19,9 +19,7 @@ struct Lab {
 /// The next frame, with the floor answered on the way.
 async fn frame_of(ws: &mut Socket, floor: Option<&Floor>) -> Result<Value> {
     loop {
-        let message = timeout(Duration::from_secs(4), ws.next())
-            .await?
-            .context("closed")??;
+        let message = awaited(ws.next()).await.context("closed")??;
         match message {
             Message::Ping(bytes) => {
                 if let Some(text) = floor.map(|f| f.answer(&bytes)).transpose()?.flatten() {
@@ -365,7 +363,7 @@ impl Lab {
         );
         stream.write_all(ask.as_bytes()).await?;
         let mut answer = vec![];
-        timeout(Duration::from_secs(5), stream.read_to_end(&mut answer)).await??;
+        awaited(stream.read_to_end(&mut answer)).await?;
         let head = String::from_utf8_lossy(&answer[..answer.len().min(1024)]).into_owned();
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
         assert!(

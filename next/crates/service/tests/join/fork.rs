@@ -53,7 +53,7 @@ async fn ends(ws: &mut Socket, seq: &mut u64, id: &Value) -> Result<()> {
     .await
 }
 async fn until(host: &Process, s: &str, check: impl Fn(&Value) -> bool) -> Result<Value> {
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         loop {
             let page = api_reading(host, &json!({"tag":"history","session":s}), "forked").await?;
             if check(&page["summary"]) {
@@ -63,7 +63,6 @@ async fn until(host: &Process, s: &str, check: impl Fn(&Value) -> bool) -> Resul
         }
     })
     .await
-    .with_context(|| s.to_owned())?
 }
 fn mode(name: &str) -> Value {
     json!({"event":"config_options","options":[{"id":"mode","currentValue":name,"options":[{"value":"read-only","name":"r"},{"value":"agent","name":"a"}]}]})
@@ -366,13 +365,13 @@ async fn copied(kill: usize) -> Result<()> {
         send(&mut ws, tell(n, body)).await?;
     }
     // From here on it is a session like any other, also for an older reader.
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while older(root.path())?.contains("first worker of a fork") {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
 
     // The answer to a command is no point to begin at.
     ends(&mut ws, &mut seq, &two).await?;

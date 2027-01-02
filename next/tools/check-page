@@ -8,6 +8,7 @@ bun install --frozen-lockfile
 mkdir -p tests/session-choice/node_modules
 ln -sfn "${MATRIX_VISUAL_PLAYWRIGHT:?}/playwright" tests/session-choice/node_modules/playwright
 node_modules/.bin/tsc --noEmit -p tests/session-choice
+python3 -B tests/next-release/browser.py
 (cd web && bun run typecheck && bun run lint)
 next/node_modules/.bin/oxlint --deny-warnings tests/session-choice/*.mts tools/provider-marks.ts next/install/*.js next/install/bundle/*.js
 cd next

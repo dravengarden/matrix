@@ -1,5 +1,4 @@
 use account_authority::{Place, Policy};
-const WRITE_MS: u64 = 40;
 pub fn place() -> Place {
     Place {
         machine: "node".into(),
@@ -47,8 +46,9 @@ pub fn policy() -> Policy {
         unlisted_signal_holds: true,
         longest_hold_ms: 10000,
         own_login_allowed: false,
-        lease_ms: 1000,
-        write_ms: WRITE_MS,
+        // No test of this fixture proves these. Too short, they cut a good line.
+        lease_ms: 10_000,
+        write_ms: 15_000,
         cut_ms: 5,
     }
 }

@@ -569,7 +569,7 @@ pub(super) fn one_sign_in(cfg: &Config) -> Result<()> {
 /// Before the account with this scope may leave the configuration: its
 /// credential is gone here and on every Machine that had it. A service without
 /// the account has no sign-out for it and delivers no wipe.
-pub fn check_signed_out(cfg: &Config, scope: &str) -> Result<()> {
+pub fn check_signed_out(cfg: &Config, scope: &str, machine: Option<&str>) -> Result<()> {
     use account_vault::Remains;
     use anyhow::Context as _;
     let account = (cfg.accounts.get(scope))
@@ -577,7 +577,15 @@ pub fn check_signed_out(cfg: &Config, scope: &str) -> Result<()> {
         .filter(|a| a.one_sign_in.as_deref() == Some(scope))
         .context("no account with one sign-in has this scope")?;
     let vault = cfg.account_vault.as_ref().context("no account vault")?;
-    match account_vault::remains(vault, &account.provider_account_id, &account.provider)? {
+    let (id, provider) = (&account.provider_account_id, &account.provider);
+    if let Some(machine) = machine {
+        anyhow::ensure!(
+            !account_vault::held_by(vault, id, provider, machine)?,
+            "Machine {machine} did not confirm yet that the credential of account {scope} is gone"
+        );
+        return Ok(());
+    }
+    match account_vault::remains(vault, id, provider)? {
         Remains::Nothing => Ok(()),
         Remains::SignedIn => anyhow::bail!(
             "account {scope} is still signed in. Sign out in Settings first and wait for its Machines"

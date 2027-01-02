@@ -17,6 +17,7 @@ import {
   isRefusedInput,
   REFUSED_INPUT_HINT,
   TURN_CONTINUATION_PROMPT,
+  needsAnotherStep,
   turnFailureTelemetry,
 } from "../turnRecovery";
 
@@ -105,7 +106,8 @@ export function TurnFailureRecoveryView({
 }): React.JSX.Element {
   const refusedInput = isRefusedInput(detail);
   const blocked = isBlockedPrompt(detail);
-  const continuable = !refusedInput && !blocked && canContinueFailedTurn(status);
+  const limited = needsAnotherStep(detail);
+  const continuable = !refusedInput && !blocked && !limited && canContinueFailedTurn(status);
   useEffect(() => {
     if (reportedTurnFailures.has(itemKey)) return;
     reportedTurnFailures.add(itemKey);
@@ -118,7 +120,7 @@ export function TurnFailureRecoveryView({
   }, [detail, itemKey, provider]);
   return (
     <Stack direction="row" alignItems="center" spacing={0.75} sx={{ mt: 0.25, flexWrap: "wrap" }}>
-      <Typography variant="caption" sx={{ color: "text.secondary" }}>
+      {!limited && <Typography variant="caption" sx={{ color: "text.secondary" }}>
         {refusedInput
           ? REFUSED_INPUT_HINT
           : blocked
@@ -126,7 +128,7 @@ export function TurnFailureRecoveryView({
           : continuable
             ? "The session is still open where it stopped."
             : "Send a message to continue."}
-      </Typography>
+      </Typography>}
       {continuable && (
         <Button
           size="small"
