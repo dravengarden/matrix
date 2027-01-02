@@ -9,7 +9,7 @@ with the Pack gate, a boot selection or an archive. The running service must
 support the separate bundle list. Earlier pages still use the original path.
 
 Keep the existing release scope, exact base and test receipt, adapter generated
-with the service contract, asset publication, transfer hash and prior-generation
+with the service contract, transfer hash and prior-generation
 checks. Under the same host release and cleanup locks, refuse any interrupted
 change. Stage and sync immutable root-owned directories first. Run the following
 inside the independent gate unit, with trusted paths only.
@@ -40,6 +40,5 @@ inside the independent gate unit, with trusted paths only.
    usual release receipt only after success.
 
 Run test_page_switch.py with PAGE_PAIR=/absolute/old:/absolute/new inside
-unshare -Urn using two assembled copies with the same asset origin. Use a
-private TMPDIR on that filesystem. The integration rehearsal uses the
+unshare -Urn using two assembled copies. Use a private TMPDIR on that filesystem. The integration rehearsal uses the
 slow_guest fixture and two actual old-off pages in a private network namespace.
