@@ -2,7 +2,8 @@ import { textBody, objects } from "./fixture/inspect.ts";
 import { nonEmpty } from "./truth.ts";
 // What a notice is about must reach the page without a hand, whatever happens
 // to the stream and to the reads, and what the page shows never goes back.
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { record } from "../crates/service/contract.generated.ts";
 import { Delivery } from "./dispatch.ts";
 import { Memory, locks } from "./fixture/journal.ts";
@@ -146,7 +147,7 @@ const quick = (line: Matrix) => {
   line.restMs = 10;
 };
 const until = async (done: () => boolean, ms = 4000): Promise<void> => {
-  for (const end = performance.now() + ms; !done() && performance.now() < end; ) await Bun.sleep(2);
+  for (const end = performance.now() + ms; !done() && performance.now() < end; ) await sleep(2);
 };
 const all = (last: number) => Array.from({ length: last }, (_, i) => i + 1);
 
@@ -162,7 +163,7 @@ for (const end of ["ends", "stays silent"]) for (const refusals of [0, 1, 4])
     await line.connect(screen.take);
     for (const message of objects((await line.bootstrap(session))?.["messages"])) screen.take(message);
     await until(() => far.asked.includes("transcript/follow"));
-    await Bun.sleep(20);
+    await sleep(20);
     far.asked = [];
     let left = refusals;
     far.way = async (path) => path === "/v1/transcript" && left-- > 0 ? new Response(null, { status: 429 }) : undefined;
@@ -171,7 +172,7 @@ for (const end of ["ends", "stays silent"]) for (const refusals of [0, 1, 4])
     far.change(2, true);
     following.take(session);
     await until(() => screen.seen.length >= 100 && screen.versions.at(-1) === 1);
-    await Bun.sleep(30);
+    await sleep(30);
     expect(screen.seen).toEqual(all(100));
     expect(screen.versions.at(-1)).toBe(1);
     expect(far.asked).not.toContain("commands list");
@@ -189,15 +190,15 @@ test("the stream alone settles what its notices are about", async () => {
   const end = new AbortController();
   const following = new Following((key) => line.follow(nonEmpty(key) ?? null, end.signal), () => { throw new Error("lost"); });
   const watching = (async () => { for await (const notice of line.watch(end.signal)) if ((notice != null && notice !== "")) following.take(notice); })();
-  await Bun.sleep(20);
+  await sleep(20);
   far.asked = [];
   for (let i = 0; i < 30; i++) {
     // Every third is about nothing that a line would show.
     far.change(Boolean(i % 3) === true ? 1 : 0, i % 5 === 0);
-    await Bun.sleep(5);
+    await sleep(5);
   }
   // Longer than a stream may be silent when something is missing.
-  await Bun.sleep(80);
+  await sleep(80);
   expect(far.asked).toEqual([]);
   expect(screen.seen).toEqual(all(30));
   expect(screen.versions.at(-1)).toBe(6);
@@ -278,11 +279,11 @@ test("two files of a message are on their way at once, the same one only once", 
     peak = Math.max(peak, ++active);
     under.set(path, (under.get(path) ?? 0) + 1);
     expect(under.get(path)).toBe(1);
-    await Bun.sleep(20);
+    await sleep(20);
     under.set(path, 0);
     active--;
     return Response.json({ digest: path.split("/").at(-1), media: "image/png", bytes: 1 }, { headers: { "matrix-ledger": mark } });
-  }, () => true, () => undefined, locks(), () => Bun.sleep(1));
+  }, () => true, () => undefined, locks(), () => sleep(1));
   const put = (id: string) => out.call("/v1/uploads/" + id.repeat(64), {
     method: "PUT", body: new Uint8Array([1]), headers: { "matrix-session": session, "content-type": "image/png" },
   });
@@ -303,7 +304,7 @@ test("in any order the page ends with what the service has", async () => {
     const far = new Truth();
     far.last = Math.floor(next() * 60);
     let calm = false;
-    const slow = () => Bun.sleep(calm ? 0 : next() * next() * 25);
+    const slow = () => sleep(calm ? 0 : next() * next() * 25);
     const bad = next() * 0.35;
     far.way = async () => {
       await slow();
@@ -351,18 +352,18 @@ test("in any order the page ends with what the service has", async () => {
         end.abort();
         mine.close();
         lines.push(screen.versions.splice(0));
-        await Bun.sleep(1);
+        await sleep(1);
       }
     };
     void open().catch(error => globalThis.reportError(error));
     for (let i = 0; i < 40; i++) {
       far.change(next() < 0.7 ? Math.floor(next() * 4) : 0, next() < 0.4);
-      if (next() < 0.7) await Bun.sleep(next() * 12);
+      if (next() < 0.7) await sleep(next() * 12);
     }
     calm = true;
     const good = () => screen.seen.length === far.last && screen.versions.at(-1) === far.version;
     await until(good, 6000);
-    await Bun.sleep(60);
+    await sleep(60);
     streams += far.asked.filter((ask) => ask === "transcript/follow").length;
     try {
       expect(screen.seen).toEqual(all(far.last));
@@ -381,6 +382,27 @@ test("in any order the page ends with what the service has", async () => {
   expect(streams).toBeGreaterThan(seeds);
   if (seeds > 20) expect(anew).toBeGreaterThan(0);
 }, 120_000);
+
+test("a conversation read before the watch answers is read once more behind it", async () => {
+  const far = new Truth();
+  far.last = 5;
+  const line = new Matrix(new Service(far.call));
+  quick(line);
+  line.grows = false;
+  const screen = new Screen();
+  const greeting = Promise.withResolvers<void>();
+  const connected = line.connect(screen.take, {}, [], undefined, greeting.promise);
+  for (const message of objects((await line.bootstrap(session))?.["messages"])) screen.take(message);
+  far.change(0, true); // Only the state, and no watch is there to name it.
+  far.asked = [];
+  greeting.resolve();
+  await connected;
+  expect(line.behind).toBe(false);
+  // The list shows the new row. Queue and state come only with the record.
+  await until(() => far.asked.includes("commands history"));
+  expect(far.asked).toContain("commands history");
+  line.close();
+});
 
 test("a hidden tab keeps one selected stream with no extra requests on return", async () => {
   const far = new Truth();

@@ -45,8 +45,15 @@ def outside(paths, read=()):
     return [p for p in paths if p not in read and (not SERVICE.match(p) or (re.match("next/crates/[^/]+/src/", p) and CAREFUL.search(p)))]
 
 
-def moved(config, old, new):
-    """The same settings with the Packs of another installation. The page, a Pack of its own beside the releases and all else stay."""
+def pack_digest(home):
+    """The digest of the session Pack inside an installation that is on the host."""
+    rows = dict(reversed(line.split()) for line in asked(f"cat {home}/share/matrix-next/digests").splitlines())
+    return rows.get("session") or no(f"{home} names no session Pack")
+
+
+def moved(config, old, new, digest=None):
+    """The same settings with the Packs of another installation. The page, a Pack of its own beside the releases and all else stay.
+    DIGEST is that of the session Pack there, which can differ from the one before."""
     config = json.loads(json.dumps(config))
     for plugin in config["plugins"]:
         for key in ("directory", "replay"):
@@ -54,6 +61,8 @@ def moved(config, old, new):
                 if not plugin[key].startswith(old + "/"):
                     no(f"{plugin[key]} is not from the release that runs")
                 plugin[key] = new + plugin[key][len(old):]
+                if digest and key == "directory" and plugin[key].endswith("/session"):
+                    plugin["digest"] = digest
     return config
 
 
@@ -96,7 +105,7 @@ def tested(out, rev, base):
         no(f"no green tests are recorded for {rev[:12]} since {base[:12]}")
 
 
-def build(rev, read, base=None, full=False, thin=False, upload=None, plain=False):
+def build(rev, read, base=None, full=False, thin=False, upload=None, plain=False, session=None):
     rev = run("git", "rev-parse", rev + "^{commit}")
     base = run("git", "rev-parse", base + "^{commit}") if base else page.released()["commit"]
     run("git", "merge-base", "--is-ancestor", base, rev)
@@ -108,7 +117,7 @@ def build(rev, read, base=None, full=False, thin=False, upload=None, plain=False
     out.mkdir(parents=True)
     tests = testing(out, rev, base, full)
     try:
-        pack(out, rev, base, thin, upload, plain)
+        pack(out, rev, base, thin, upload, plain, session)
     except BaseException:
         tests.terminate()
         raise
@@ -148,10 +157,13 @@ def repack(label):
         (KEEP / label).unlink()
     for name in ("tool", "pack"):
         shutil.rmtree(out / name, ignore_errors=True)
-    pack(out, made["commit"], made["base"], made.get("thin", False), made.get("upload"))
+    pack(out, made["commit"], made["base"], made.get("thin", False), made.get("upload"), session=made.get("session"))
 
 
-def pack(out, rev, base, thin=False, upload=None, plain=False):
+def pack(out, rev, base, thin=False, upload=None, plain=False, session=None):
+    if session:     # a staged session Pack, kept as it is in the store
+        session = run("nix-store", "--add", session) if not str(session).startswith("/nix/store/") else str(session)
+        run("nix-store", "-r", session, "--add-root", out / "session")
     run("scp", "-q", HERE / "package.nix", "falcon:/tmp/matrix-next-package.nix")
     nix = "nix build --impure --no-link --print-out-paths --argstr rev " + rev
     program = nix + " --max-jobs 1 --cores 8" + (" --arg plain true" if plain else "")
@@ -167,7 +179,8 @@ def pack(out, rev, base, thin=False, upload=None, plain=False):
         upload = asked(f"sudo readlink {HOME}/upload-active")
     installation = run(*nix.replace("--no-link", "").split(), "--out-link", out / "installation", "--argstr", "service", package,
                        "--argstr", "before", was["service"], "--arg", "thin", str(thin).lower(),
-                       *(["--argstr", "upload", upload] if upload else []), "-f", HERE / "package.nix", "installation")
+                       *(["--argstr", "upload", upload] if upload else []),
+                       *(["--argstr", "session", session] if session else []), "-f", HERE / "package.nix", "installation")
     for kept in sorted((Path(installation) / "share/matrix-next").glob("provider*/manifest.json")):
         here, there = kept.read_text(), run("git", "show", f"{rev}:next/plugins/{json.loads(kept.read_text())['id']}/manifest.json")
         if here.strip() != there.strip():
@@ -181,7 +194,7 @@ def pack(out, rev, base, thin=False, upload=None, plain=False):
     print(run("python3", "-B", tool / "release.py", "pack", "--service", installation, "--edge", was["edge"],
               "--ledger-format", was["ledger_format"], "--present", out / "present", "--output", out / "pack"))
     label = json.loads((out / "pack/manifest.json").read_text())["id"]
-    (out / "from.json").write_text(json.dumps({"commit": rev, "old": old, "base": base, "thin": thin, "upload": upload}))
+    (out / "from.json").write_text(json.dumps({"commit": rev, "old": old, "base": base, "thin": thin, "upload": upload, "session": session}))
     (KEEP / label).symlink_to(out.name)
     step(f"packed {label}, its tests may still run")
 
@@ -246,9 +259,10 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False, ove
     # The tool of this release drives the switch, as before.
     asked(f"sudo install -m 644 {HOME}/releases/{label}/release.py {KIT}/release.py")
     old_home, new_home = manifest(old)["service"], manifest(label)["service"]
+    new_pack = pack_digest(new_home)
 
     def wanted():
-        config = moved(live_config(), old_home, new_home)
+        config = moved(live_config(), old_home, new_home, new_pack)
         if hidden:
             config["projects"] = [p for p in config["projects"] if p["machine"] != hidden]
         return changed(config, values or {})[0]
@@ -344,7 +358,8 @@ def keeps_return(config, wanted, rev):
 
 def returned(state):
     """The settings for the release before, and the same with its own values."""
-    config = moved(live_config(), manifest(state["new"])["service"], manifest(state["old"])["service"])
+    home = manifest(state["old"])["service"]
+    config = moved(live_config(), manifest(state["new"])["service"], home, pack_digest(home))
     # Files of sessions that are already deleted are still removed only with this setting on.
     config = closed(config, sorted(set(state.get("added", [])) - {"delete_permanently"}))
     return config, known(changed(config, state.get("values", {}))[0], state["before"])
@@ -524,6 +539,7 @@ if __name__ == "__main__":
     one.add_argument("--plain", action="store_true", help="build without the release dependency layer")
     one.add_argument("--thin", action="store_true")
     one.add_argument("--upload", help="pinned standalone uploader store output")
+    one.add_argument("--session", metavar="DIRECTORY", help="a staged session Pack of this commit; without it the Pack that runs stays")
     one.add_argument("--base", metavar="REV", help="the page that goes live before this, so that both can be built at once")
     one.add_argument("--read", nargs="*", default=[])
     one.add_argument("--full", action="store_true", help="careful lane: every native test too")
@@ -558,7 +574,7 @@ if __name__ == "__main__":
             no(str(error))
         print(page.worker_proof(live_config()), end="")
     elif a.do == "build":
-        build(a.rev, a.read, a.base, a.full, a.thin, a.upload, a.plain)
+        build(a.rev, a.read, a.base, a.full, a.thin, a.upload, a.plain, a.session)
     elif a.do == "back":
         with page.locked("back to the service before"):
             back(under())

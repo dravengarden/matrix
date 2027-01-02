@@ -29,10 +29,15 @@ echo "tests chosen by main $chosen"
 git archive "$chosen" next/overlay | tar -x -C "$tool"
 # The shell of the tested commit. The Pack needs a Rust with the Wasm target, which that shell does not hold.
 export WASM_TOOLCHAIN=/nix/store/2yhb985pk1li9ixgd26kcybcj95m33is-rust-minimal-1.99.1
+# The full regression runs only for a named candidate, while the lock above is held. See tools/native.py.
+export NEXT_CANDIDATE; NEXT_CANDIDATE=$(git rev-parse "$rev^{commit}")
 # Each shell nests a folder in TMPDIR, and sockets need short paths.
 short=$(mktemp -d -p /srv/storage/fast0/agent/tmp t.XXXX)
 trap 'rm -rf "$tool" "$short"' EXIT
-shell() { nix develop "git+file://$work?rev=$rev&allRefs=1" -c env TMPDIR="$short" "$@" 9>&-; }
+# What goes live is built by LLVM, so its tests are too. An older commit has no other way.
+llvm=()
+[[ ! -x $work/next/tools/with-llvm ]] || llvm=("$work/next/tools/with-llvm")
+shell() { nix develop "git+file://$work?rev=$rev&allRefs=1" -c env TMPDIR="$short" "${llvm[@]}" "$@" 9>&-; }
 shell bash "$tool/next/overlay/related" "$work" "$base" "$logs"
 cd "$work/next"
 native() { git diff --name-only --no-renames "$base" "$rev" | grep -E '^next/(crates|contract|packs|Cargo\.|tools/staged-filter)|^components/config/|^(rust-toolchain|flake\.|\.cargo/)' >/dev/null; }

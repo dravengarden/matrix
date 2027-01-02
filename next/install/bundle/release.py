@@ -30,21 +30,43 @@ def bind_entry(page, main):
     index.write_text(index.read_text().replace(f'"{main}"', f'"{entry}"'))
 
 
+def set_apart(page, first):
+    """The digests of the files the first view does not need, as a file of the
+    release. The page names it with the files it starts from. So a new device
+    reads them from the asset host, and not with the page over the slow line."""
+    hashes = {path: digest for path, digest in digests(page).items() if path not in first}
+    data = json.dumps(hashes, separators=(",", ":")).encode()
+    path = f"/assets/release-files-{hashlib.sha256(data).hexdigest()}.js"
+    (page / path[1:]).write_bytes(data)
+    index = page / "index.html"
+    html = index.read_text()
+    block, = re.findall(r'<script type="application/json" id="cowboy-boot-assets">(.*?)</script>', html)
+    # Stored with the app: without a network the worker still needs them.
+    index.write_text(html.replace(block, json.dumps([*json.loads(block), path], separators=(",", ":"))))
+
+
+def digests(page):
+    return {
+        "/assets/" + file.name: base64.b64encode(hashlib.sha256(file.read_bytes()).digest()).decode()
+        for file in files(page)
+    }
+
+
 def enable(page, remote):
     origin(remote)
     html = (page / "index.html").read_text()
     worker = (page / "sw.js").read_text()
     if "self.matrixBundle.download" not in worker:
         raise ValueError("web input lacks the verified download hook")
-    hashes = {
-        "/assets/" + file.name: base64.b64encode(hashlib.sha256(file.read_bytes()).digest()).decode()
-        for file in files(page)
-    }
+    hashes = digests(page)
     # Every kept file, for the service and for a tab of an earlier release. The
-    # page itself names only its own.
+    # page itself names only the first of its own, and a file that names the rest.
     (page / LIST).write_text(json.dumps(hashes, separators=(",", ":")))
     own = json.loads((page / HISTORY).read_text())[0]
-    manifest = json.dumps({f"/assets/{name}": hashes[f"/assets/{name}"] for name in own}, separators=(",", ":"))
+    apart, = re.findall(r'"(/assets/release-files-[0-9a-f]{64}\.js)"', html)
+    rest = json.loads((page / apart[1:]).read_text())
+    manifest = json.dumps({path: hashes[path] for path in (f"/assets/{name}" for name in own) if path not in rest},
+                          separators=(",", ":"))
     adapter, = re.findall(r'<script data-old="off"[^>]+></script>', html)
     main, = re.findall(r'data-main="([^"]+)"', adapter)
     secured = adapter.replace("></script>", f' data-integrity="sha256-{hashes[main]}"></script>')
@@ -58,7 +80,7 @@ def enable(page, remote):
     html = re.sub(r'(<(?:script|link)\b[^>]*?\s(?:src|href)="(/assets/[^"]+)")', integrity, html)
     start = (HERE / "start.js").read_text()
     html = html.replace("</head>", f'<meta name="matrix-bundle" content="{remote}"><script>{start}</script></head>')
-    # Keep the full manifest after the splash, out of the first paint.
+    # Keep the manifest after the splash, out of the first paint.
     html = html.replace("</body>", f'<script type="application/json" id="bundle-hashes">{manifest}</script></body>')
     if html.count('id="bundle-hashes"') != 1 or html.count('id="bundle-start"') != 1:
         raise ValueError("missing bundle entry or manifest")
