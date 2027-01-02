@@ -587,7 +587,9 @@ export function useTranscriptPresentation(input: UseTranscriptPresentationInput)
   const compacting = working && isCompactingTail(presentedTimeline);
   const showLiveCompactionRequest = working && isCompactionRequestTail(presentedTimeline);
   const compactedAtTail = isCompactionCompletionTail(presentedTimeline);
-  const showTrailingDots = working && !lastIsStreamingAssistant && !compacting && !compactedAtTail;
+  // An open command is worth saying also below a finished "I wait for it".
+  const showTrailingDots = working && !compacting && !compactedAtTail &&
+    (!lastIsStreamingAssistant || runningCommand !== undefined);
   const { pendingMessages, optimisticMsgs, optimisticCmids } = useOptimisticTranscriptMessages(
     sessionId,
     timeline,
