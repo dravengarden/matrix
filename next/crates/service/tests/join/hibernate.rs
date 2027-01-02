@@ -282,6 +282,80 @@ async fn automatic_release_survives_restart_and_waits_for_idle() -> Result<()> {
     l.host.stop().await
 }
 
+/// The everyday file of the old service moves every quiet session.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn automatic_for_everyone_after_four_quiet_hours() -> Result<()> {
+    const MINUTE: u64 = 60_000;
+    let mut l = lab_with(600_000, false, true).await?;
+    until_running(&l.host).await?;
+    let target = install_next(&l)?;
+    let everyday = |l: &Lab, text: &str| -> Result<()> {
+        let dir = l.root().join("config");
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("new"), format!("schema = 1\n{text}"))?;
+        Ok(fs::rename(
+            dir.join("new"),
+            dir.join("matrix-service.toml"),
+        )?)
+    };
+    let quiet_for = |l: &Lab, ms: u64| -> Result<()> {
+        let now = clock::wall().duration_since(std::time::UNIX_EPOCH)?;
+        let at = u64::try_from(now.as_millis())? - ms;
+        let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        let set = "UPDATE service_activity SET changed=? WHERE session='n-a'";
+        ensure!(db.execute(set, [at])? == 1);
+        Ok(())
+    };
+    let on = "[plugins]\nauto_update_idle_sessions = true\nauto_update_idle_after = \"4h\"\n";
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    everyday(&l, on)?;
+    // The file alone does nothing: service.json allows it first.
+    let alive = vec![worker(&l.start, 4)];
+    again(&mut l, true, alive.clone()).await?;
+    quiet_for(&l, 241 * MINUTE)?;
+    ensure!(frames(&mut l.ws, 2500).await?.is_empty());
+    quiet_for(&l, 0)?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    cfg["automatic_updates"] = json!(true);
+    fs::write(&l.cfg, cfg.to_string())?;
+    again(&mut l, true, alive).await?;
+    // Used a while ago, or by nobody for longer than the limit of 12 h.
+    for minutes in [0, 238, 721] {
+        quiet_for(&l, minutes * MINUTE)?;
+        ensure!(frames(&mut l.ws, 2500).await?.is_empty(), "{minutes}");
+    }
+    // An edit of the file counts without a restart.
+    everyday(&l, "")?;
+    ensure!(frames(&mut l.ws, 7000).await?.is_empty());
+    quiet_for(&l, 241 * MINUTE)?;
+    ensure!(frames(&mut l.ws, 2500).await?.is_empty());
+    everyday(&l, on)?;
+    let mut seen = vec![];
+    for _ in 0..30 {
+        seen = kinds_of(&frames(&mut l.ws, 300).await?);
+        if !seen.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(seen, ["hibernate_session"]);
+    // It is not the session's own choice.
+    let q = json!({"tag":"history","session":"n-a"});
+    assert_eq!(
+        api_reading(&l.host, &q, "automatic").await?["summary"]["automatic"],
+        json!({"enabled":false,"revision":0})
+    );
+    let gone = vec![slept(&l.start, 4)];
+    again(&mut l, true, gone).await?;
+    let next = workers::next(&mut l.ws, "ensure_session").await?;
+    assert_eq!(next["session"]["agent_session_id"], "thread");
+    assert_eq!(next["session"]["provider_generation_digest"], target);
+    quiet(&mut l.ws).await?;
+    l.host.stop().await
+}
+
 async fn restart_with_offer(l: &mut Lab) -> Result<Value> {
     until_running(&l.host).await?;
     install_next(l)?;

@@ -36,12 +36,12 @@ def archive(name, body):
     return gzip.compress(out.getvalue(), mtime=0)
 
 
-def build(pack, target, kind):
+def build(pack, target, kind, write=source.write, fake=here / "fake.py"):
     target = Path(target)
     target.mkdir()
     work = target / "work"
     work.mkdir()
-    source.write(work / "source")
+    write(work / "source")
     if kind == "earlier":
         for name in ("plugin.json", "provider.json"):
             data = json.loads((work / "source" / name).read_text())
@@ -61,7 +61,7 @@ def build(pack, target, kind):
     release = content / "package.release.json"
     bundle = content / "package.hostbundle.json"
 
-    fake = (here / "fake.py").read_bytes()
+    fake = Path(fake).read_bytes()
     platforms, commands = [], {}
     for platform in provider["runtime"]["platforms"]:
         parts = []
@@ -104,7 +104,7 @@ def build(pack, target, kind):
     (content / "publisher.pub").write_text((work / "key.pub").read_text())
     package = json.loads(artifact.read_text())
     rules = package["payload"]["contract"]["manifest"]["runtime"]["behavior"]["error_rules"]
-    retries = [r["classification"] for r in rules if r["retry_once_without_visible_update"]]
+    retries = [r["classification"] for r in rules if r.get("retry_once_without_visible_update")]
     assert retries == (["provider-empty-stream"] if kind == "shared" else [])
     (content / "package.cowboy-provider").write_text(json.dumps(
         package["payload"]["contract"], separators=(",", ":"), ensure_ascii=False))

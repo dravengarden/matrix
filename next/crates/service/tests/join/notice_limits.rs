@@ -7,6 +7,11 @@ struct Rig {
     defer_start: bool,
     late: Vec<Value>,
     defer_checkout: bool,
+    /// The tree with which each checkout begins, and the reason to refuse them.
+    bases: BTreeMap<String, Value>,
+    no_checkout: Option<&'static str>,
+    /// The requests that `defer_checkout` left without an answer.
+    unanswered: Vec<(String, Value)>,
     host: Process,
     ws: Socket,
     grants: BTreeMap<String, Value>,
@@ -22,7 +27,7 @@ struct Rig {
     log: BTreeMap<String, Vec<(u64, Value)>>,
     /// A Machine that says nothing for 30 s loses its line.
     beat: tokio::time::Instant,
-    lag: u64, // ms between a prompt and turn_started
+    lag: u64, // ms between a prompt and turn_started, MAX: the test sends it
     /// The worker has its prompt and does not begin the turn.
     mute: bool,
     starts: Vec<Value>,
@@ -76,6 +81,9 @@ impl Rig {
         let ws = trusted::connect(&host, &key, &enc, "0.1.0", &["/", "/source"]).await?;
         Ok(Self {
             defer_checkout: false,
+            bases: Default::default(),
+            no_checkout: None,
+            unanswered: vec![],
             defer_start: false,
             late: vec![],
             host,
@@ -143,7 +151,15 @@ impl Rig {
             match c["command"].as_str() {
                 Some("adapter_request") => {
                     let s = c["payload"]["session_id"].as_str().unwrap().to_owned();
+                    let base = c["payload"]["base_session_id"].clone();
+                    self.bases.insert(s.clone(), base);
+                    if let Some(why) = self.no_checkout {
+                        let no = json!({"type":"event","event":{"event":"adapter_response","request_id":c["request_id"],"accepted":false,"detail":why}});
+                        self.ws.send(Message::Text(no.to_string().into())).await?;
+                        continue;
+                    }
                     if self.defer_checkout && s != "n-a" {
+                        self.unanswered.push((s, c["request_id"].clone()));
                         continue;
                     }
                     reply(
@@ -161,11 +177,45 @@ impl Rig {
                     let ack = json!({"type":"event","event":{"event":"execution_response","request_id":c["request_id"],"response":{"kind":"call_gateway"}}});
                     self.ws.send(Message::Text(ack.to_string().into())).await?;
                 }
+                Some("observe_plugin_installation" | "uninstall_plugin_step") => {
+                    if let Some(event) = control::plugins::answer(c, &mut self.other) {
+                        let event = json!({"type":"event","event":event});
+                        self.ws
+                            .send(Message::Text(event.to_string().into()))
+                            .await?;
+                    }
+                }
                 Some("managed_call_reply") => {
                     self.replies.insert(
                         c["request_id"].as_str().unwrap().into(),
                         c["response"].clone(),
                     );
+                }
+                Some("browser") => {
+                    let (id, asked) = (c["request_id"].clone(), c["browser"].clone());
+                    let event = if asked["kind"] == "navigate" {
+                        json!({"event":"command_result","request_id":id,"accepted":false,"detail":"no"})
+                    } else {
+                        let of = &asked["instance"];
+                        let account = (asked.get("account_id")).unwrap_or(&of["account_id"]);
+                        let name = (asked.get("instance_id")).unwrap_or(&of["instance_id"]);
+                        let name = name.as_str().unwrap_or_default();
+                        let state = match asked["kind"].as_str() {
+                            Some("query" | "hibernate") => "hibernated",
+                            _ => "detached",
+                        };
+                        json!({"event":"browser","browser":{"kind":"state","request_id":id,"state":state,
+                            "instance":{"account_id":account,"instance_id":name,"incarnation":u64::from(!name.is_empty())},
+                            "network":"ipv4_only_v1","policy_variant":"guarded","profile_revision":3,"observed_at_ms":5}})
+                    };
+                    self.other.push(format!("browser {asked}"));
+                    let event = json!({"type":"event","event":event});
+                    self.ws
+                        .send(Message::Text(event.to_string().into()))
+                        .await?;
+                }
+                Some(k @ ("begin_native_login" | "cancel_login_request")) => {
+                    self.other.push(format!("{k} {c}"));
                 }
                 _ => {}
             }
@@ -247,6 +297,9 @@ impl Rig {
                         self.blocks = c["content"].clone();
                         self.trace = c["trace"].clone();
                         self.prompts.push((s.clone(), text.to_owned(), id.clone()));
+                        if self.lag == u64::MAX {
+                            continue;
+                        }
                         if self.lag > 0 {
                             tokio::time::sleep(Duration::from_millis(self.lag)).await;
                         }
@@ -340,6 +393,21 @@ impl Rig {
         }
         self.raw(g, a).await
     }
+    /// A call beside the end of another, as an agent makes it. The service does
+    /// not try again by itself: it says that nothing was started, and the same
+    /// operation is accepted soon.
+    async fn ask_again(&mut self, s: &str, op: &str, name: &str, args: Value) -> Result<Value> {
+        let mut answer = self.ask(s, op, name, args.clone()).await?;
+        for _ in 0..40 {
+            if answer["error"]["code"] != "account_changed" {
+                break;
+            }
+            ensure!(answer["error"]["admission"] == "not_submitted", "{answer}");
+            self.pump(50).await?;
+            answer = self.ask(s, op, name, args.clone()).await?;
+        }
+        Ok(answer)
+    }
     async fn hist(&mut self, s: &str) -> Result<Value> {
         self.person(json!({"tag":"history","session":s})).await
     }
@@ -390,7 +458,7 @@ async fn blocked_by_notice(
         r.finish("n-a", "EndTurn").await?;
         r.idle("n-a").await?;
         let a = r
-            .ask(
+            .ask_again(
                 "n-a",
                 &format!("op{n}"),
                 "calls.start",
@@ -679,7 +747,7 @@ async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
         r.finish("n-a", "EndTurn").await?;
         r.idle("n-a").await?;
         let b = r
-            .ask(
+            .ask_again(
                 "n-a",
                 "two",
                 "calls.continue",

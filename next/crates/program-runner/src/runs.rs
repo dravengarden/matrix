@@ -5,12 +5,12 @@
 //! for, and sends back the answers. The Machine decides nothing about access:
 //! an operation leaves here as the program wrote it.
 use crate::{BoxFuture, Host, error, pool, problem};
+use clock::Instant;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{Notify, oneshot};
-use tokio::time::Instant;
 
 /// Longest answer to one poll without news. The resident waits 35 seconds.
 const HOLD: Duration = Duration::from_secs(10);
@@ -91,7 +91,7 @@ impl Run {
     /// Ends once no poll is open and none came for the length of the lease.
     async fn abandoned(&self) {
         loop {
-            tokio::time::sleep(LEASE / 5).await;
+            clock::sleep(LEASE / 5).await;
             let state = self.lock();
             if state.polls == 0 && state.seen.is_none_or(|at| at.elapsed() >= LEASE) {
                 return;
@@ -215,7 +215,7 @@ pub fn start(
         return Err("invalid program");
     }
     let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|_| "entropy unavailable")?;
+    ids::fill(&mut bytes).map_err(|_| "entropy unavailable")?;
     let id = format!("{:032x}", u128::from_be_bytes(bytes));
     let run = Arc::new(Run {
         session: session.to_owned(),
@@ -290,7 +290,7 @@ pub fn poll(session: &str, id: &str) -> Result<Value, &'static str> {
                     return Ok(json!({"calls":take(&mut state.calls)}));
                 }
             }
-            if tokio::time::timeout_at(deadline, run.news.notified())
+            if clock::timeout_at(deadline, run.news.notified())
                 .await
                 .is_err()
             {

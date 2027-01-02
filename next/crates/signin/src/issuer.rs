@@ -337,7 +337,7 @@ impl Issuer {
             .collect::<Vec<_>>()
             .join("&");
         let mut id = [0; 16];
-        getrandom::fill(&mut id).map_err(io::Error::other)?;
+        ids::fill(&mut id).map_err(io::Error::other)?;
         let assertion = match &self.key {
             Key::V1(key) => client_assertion(key, &self.client_id, id, now),
             Key::V4 {
@@ -347,7 +347,7 @@ impl Issuer {
                 capability_generation,
             } => {
                 let mut hedge = [0; 32];
-                getrandom::fill(&mut hedge).map_err(io::Error::other)?;
+                ids::fill(&mut hedge).map_err(io::Error::other)?;
                 let binding = PrincipalBinding {
                     principal_id: &self.client_id,
                     key_generation: *key_generation,

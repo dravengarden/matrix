@@ -35,7 +35,7 @@ impl fmt::Debug for Secret {
 /// 256 bits from the operating system as URL-safe text.
 pub(crate) fn random() -> io::Result<String> {
     let mut bytes = [0; 32];
-    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+    ids::fill(&mut bytes).map_err(io::Error::other)?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 

@@ -39,6 +39,10 @@ one after the other, and look at the round trips first: they do not depend on it
 `EDGE_RTO_MAX_MS` limits how long the edge waits before it repeats a lost
 segment (Linux 6.15 or later).
 
+`again` restarts the service under the open page and counts from the first
+request the new service can answer up to the live line. `phone` and `mac` are
+the two real lines of the owner.
+
 For the delivered-history regression run
 `SLOW_CONFIG='{"transcript_follow":true}' bash tests/slow-line/stand.sh /fresh/five /page /results queueRows`
 with the same tools as above. This standalone Chromium check exits nonzero on failure.

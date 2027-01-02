@@ -178,7 +178,7 @@ fn joined(parts: &mut Parts, answer: reqwest::Response) -> Result<Answered> {
         .context("no upgrade")?;
     let mut reply = StatusCode::SWITCHING_PROTOCOLS.into_response();
     *reply.headers_mut() = answer.headers().clone();
-    tokio::spawn(async move {
+    tasks::spawn(async move {
         let (Ok(here), Ok(mut there)) = tokio::join!(here, answer.upgrade()) else {
             return;
         };

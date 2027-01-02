@@ -5,10 +5,11 @@ use super::pages::{self, Images, Increment, MOST, Page, Ready, Sum, short};
 use super::{GROUP, LOCKED};
 use crate::Journal;
 use anyhow::{Result, bail, ensure};
+use clock::Instant;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::Location;
 use std::sync::{Mutex, PoisonError, TryLockError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 /// A state is held for so long at most.
 const HELD: Duration = Duration::from_millis(80);
@@ -72,7 +73,7 @@ impl Journal {
     /// For copies on other hosts. Reads nothing before somebody asks.
     pub fn feed(&self) -> Result<Feed> {
         ensure!(!self.needs_review(), "review required");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
+        let now = clock::wall().duration_since(UNIX_EPOCH)?;
         // Room for a thousand commits in each millisecond, and far below the
         // largest number a page can hold.
         let began = u64::try_from(now.as_millis())? * 1024;
@@ -140,7 +141,7 @@ impl Feed {
         let commits = &self.journal.0.commits;
         for turn in 0..2000 {
             if turn > 20 {
-                std::thread::sleep(Duration::from_millis(1));
+                clock::block(Duration::from_millis(1));
             }
             let last = commits.last();
             let at = self.began + last.count;
@@ -208,7 +209,7 @@ impl Feed {
                 return Ok(());
             }
             // The next ones in a state of their own, and time for others.
-            std::thread::sleep(Duration::from_millis(5));
+            clock::block(Duration::from_millis(5));
         }
         bail!("the ledger changes too fast to follow")
     }
@@ -269,7 +270,7 @@ impl Feed {
                 Ok(state) => break state,
                 Err(TryLockError::Poisoned(state)) => break state.into_inner(),
                 Err(TryLockError::WouldBlock) if Instant::now() < until => {
-                    std::thread::sleep(Duration::from_millis(1));
+                    clock::block(Duration::from_millis(1));
                 }
                 Err(TryLockError::WouldBlock) => return Ok(None),
             }

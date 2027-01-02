@@ -30,6 +30,8 @@ import { Attachments } from "./uploads.ts";
 import { newSession, Service, type Listings } from "./service.ts";
 import type { Json } from "./wire.ts";
 import { accountProvider } from "./placements.ts";
+import { readOffers } from "./offers.ts";
+import { loadLists } from "./listCopies.ts";
 import { me } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { watchSessionMenus } from "../install/session-menu-guard.ts";
@@ -456,7 +458,7 @@ let holdsTaken = true;
 /** A good list without a mark comes from a service before the marks, after a
  *  way back. The texts under the last mark still belong to it. */
 function enableDelivery(reply: Response, list?: unknown): void {
-  if (migrating || !reply.ok || (identity == null || identity === "") || state !== "ready") return;
+  if (migrating || !reply.ok || (identity == null || identity === "")) return;
   const named = ledger(reply);
   if (list !== undefined) holdsTaken = record(list) && list["prompt_holds"] === true;
   const mark = named ?? (list === undefined ? undefined : page.mark);
@@ -474,7 +476,7 @@ function enableDelivery(reply: Response, list?: unknown): void {
     sender.onDecision = decision => { if (outgoing === sender) present(decision); };
     sender.onRestore = () => {
       void direct("/v1/projects",{cache:"no-store",signal:AbortSignal.timeout(15000)}).then(fresh=>{
-        if (outgoing === sender && ledger(fresh) !== mark) enableDelivery(fresh);
+        if (outgoing === sender && state === "ready" && ledger(fresh) !== mark) enableDelivery(fresh);
       }).catch(()=>active?.tell("Reconnect to check messages from before the restore."));
     };
     outgoing = sender;
@@ -538,11 +540,12 @@ async function checked(path: string, init: RequestInit): Promise<Response> {
     return no(away("new"));
   if (state !== "ready" || Date.now() >= expires)
     return no("New service unavailable.", state === "away" ? 503 : 401);
+  // Its own small read, beside the large one and not behind it.
+  const clocks = timingTrash() && (path === "/v1/folders" || path === "/v1/drafts/library") ? trashClock.beside(call) : undefined;
   const reply = await (outgoing != null ? outgoing.call(path, init) : direct(path, init));
   same(reply);
   if (reply.ok && path === "/v1/trash" && init.method === "POST") checkoutReport.refresh();
-  if (reply.ok && timingTrash() && (path === "/v1/folders" || path === "/v1/drafts/library") &&
-      (await reply.clone().text()).includes('"trashed_')) await trashClock.read(call);
+  if (reply.ok && clocks !== undefined) await clocks((await reply.clone().text()).includes('"trashed_'));
   return reply;
 }
 
@@ -598,6 +601,7 @@ const app:PageContext={
   get BACK_MS(){return BACK_MS;},
   get cameBack(){return cameBack;},
   get watchFirst(){return watchFirst;}, set watchFirst(value){watchFirst=value;},
+  get silent(){return silent;}, set silent(value){silent=value;},
   get silentAttempts(){return silentAttempts;}, set silentAttempts(value){silentAttempts=value;},
   get QUIET_MS(){return QUIET_MS;},
   get BEAT_MS(){return BEAT_MS;},
@@ -621,9 +625,11 @@ const ANSWER_MS = migrating ? 4000 : 15_000;
 /** The same right after the page comes back: what a phone cut hangs, it is not slow. */
 const BACK_MS = 6000;
 let cameBack = 0;
-// After a connection breaks, WebKit can still reuse dead connections for
-// parallel GETs. Let a new watch prove the line before starting those reads.
+// The last line broke. The next one has the short limit of a retry.
 let watchFirst = false;
+/** It broke because an answer did not come. WebKit can then still give dead
+ *  connections to parallel GETs: one answer proves the line before those. */
+let silent = false;
 let silentAttempts = 0;
 /** A sign-in confirmed for the page or for a failed attempt counts this long. */
 const KEPT_MS = 30_000;
@@ -669,13 +675,16 @@ const projects = (signal: AbortSignal): Promise<Response> => {
   const init: RequestInit = { cache: "no-store", redirect: "error", signal };
   const before = preparedProjects;
   preparedProjects = undefined;
-  return before?.catch(() => network("/v1/projects", init)) ?? network("/v1/projects", init);
+  return before?.catch(() => readOffers(network, saved, init)) ?? readOffers(network, saved, init);
 };
 function prepare(): void {
   preparedProjects = projects(AbortSignal.timeout(ANSWER_MS));
   preparedProjects.catch(() => undefined);
-  if ((firstSession != null && firstSession !== "")) return;
+  loadLists(saved, listings);
+  // With copies here the conversation shows before any answer. 128 frames, as the line asks for.
+  if (firstSession != null && firstSession !== "" && returning) return;
   prepared = new Service(network, undefined, undefined, listings, firstSession, priority, tailScope);
+  if (firstSession != null && newSession(firstSession)) prepared.earlyConversation(firstSession, 128);
   prepared.earlyList(0);
   prepared.earlyFolders();
 }

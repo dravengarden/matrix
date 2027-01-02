@@ -1,4 +1,5 @@
-import { test, expect } from "bun:test";
+import { expect } from "bun:test";
+import { test } from "./fixture/time.ts";
 import { runInNewContext } from "node:vm";
 import { readFileSync } from "node:fs";
 function listener(file: string, kind?: string) {
@@ -104,6 +105,9 @@ test("a press opens its session, also when the open page cannot be moved", async
   }
 });
 
+type Bundle = (origin: string, hashes: object, types: object) => {
+  learn: (html: string, response: Response) => void; download: (url: string, cache: string, read: (path: string) => Promise<Response>) => Promise<Response>;
+};
 /** The part of the worker that brings files, with a static host that answers. */
 async function bundle(headers: Record<string, string>, here: string | undefined): Promise<{ readonly asked: string[]; readonly ready: Promise<string> }> {
   const text = "let part = 1;", path = "/assets/part-12345678.js";
@@ -112,17 +116,15 @@ async function bundle(headers: Record<string, string>, here: string | undefined)
   const shell = new Response(html, { headers: { "content-type": "text/html", ...headers } });
   Object.defineProperty(shell, "url", { value: "https://service.test/" });
   const asked: string[] = [];
-  const context = {
+  const context: { verifiedBundle?: Bundle; [name: string]: unknown } = {
     self: { location: { origin: "https://service.test" } }, URL, Response, Blob, AbortController, AbortSignal, TypeError, Uint8Array, crypto, btoa, setTimeout, Date,
     isShellResponse: () => true, cachedShell: () => Promise.resolve(undefined),
     fetch: (url: string) => { asked.push(url); return Promise.resolve(new Response(text, { headers: {
       "content-type": "text/javascript", "access-control-allow-origin": "https://service.test", "cross-origin-resource-policy": "cross-origin", "x-content-type-options": "nosniff" } })); },
-    verifiedBundle: undefined as unknown,
   };
   runInNewContext(readFileSync(new URL("../install/bundle/worker.js", import.meta.url), "utf8"), context);
-  const made = (context.verifiedBundle as (origin: string, hashes: object, types: object) => {
-    learn: (html: string, response: Response) => void; download: (url: string, cache: string, read: (path: string) => Promise<Response>) => Promise<Response>;
-  })("https://static.test", {}, { js: ["text/javascript"] });
+  const made = context.verifiedBundle?.("https://static.test", {}, { js: ["text/javascript"] });
+  if (made === undefined) throw new Error("the worker has no bundle part");
   made.learn(html, shell);
   const read = (file: string): Promise<Response> => {
     asked.push(file);

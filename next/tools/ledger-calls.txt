@@ -36,7 +36,7 @@ whole-table crates/ledger/src/packed.rs decode  parts of a packed copy, one at a
 whole-table crates/ledger/src/snapshots.rs highest  one row for each account
 whole-table crates/ledger/src/snapshots.rs restrict  one row for each account, at a restore
 whole-table crates/push/src/lib.rs edit  at most the allowed devices
-whole-table crates/service-core/src/execution/network.rs new  at start, before anyone is served
+whole-table crates/service-core/src/execution/network.rs open  at start, before anyone is served
 whole-table crates/service-core/src/host/storage/dashboard.rs routes  VIOLATION of a read only: counts every frame for the storage page, in a snapshot of its own
 whole-table crates/service-core/src/host/translation/settings.rs view  one row
 whole-table crates/service-core/src/join/again.rs start_again  starts that wait, at most one for each session
@@ -52,7 +52,6 @@ whole-table crates/service-core/src/join/options.rs valid  each use names the se
 whole-table crates/service-core/src/join/pausing.rs all  one row for each session
 whole-table crates/service-core/src/join/person_send.rs unproven_work  one row for each session
 whole-table crates/service-core/src/join/provider_update.rs updates_ready  updates that run, at most one for each session
-whole-table crates/service-core/src/join/purge.rs mentions  before the deletion, a snapshot for each table; the deletion itself looks at the rows found and at newer ones, 10,000 at most
 whole-table crates/service-core/src/join/reload.rs reload_ready  reloads that wait, at most one for each session
 whole-table crates/service-core/src/join/return_check/mod.rs actor_records  a copy, in the check before a return
 whole-table crates/service-core/src/join/return_check/mod.rs contents  a copy, in the check before a return

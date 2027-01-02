@@ -11,7 +11,12 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 }
 
 impl Joined {
-    fn move_draft(&self, who: Caller, q: MoveDraft) -> Result<MoveDraft> {
+    pub(super) fn move_draft(
+        &self,
+        who: Caller,
+        q: MoveDraft,
+        order: Option<&control::Order>,
+    ) -> Result<MoveDraft> {
         let from = &q.session;
         let to = &q.to_session;
         ensure!(
@@ -66,7 +71,7 @@ impl Joined {
             tx.execute("INSERT OR REPLACE INTO draft_departures VALUES(?,?,?)",
                 (from,id,q.draft.revision+1))?;
             tx.execute("INSERT INTO draft_moves VALUES(?,?,?)", (from,&q.operation,encoded))?;
-            Ok(())
+            control::Order::also(order, tx, self, to)
         })?;
         self.changed(from);
         self.changed(to);
@@ -82,7 +87,7 @@ impl Joined {
             "/v1/drafts/move",
             post(
                 move |Extension(who): Extension<Caller>, Json(q): Json<MoveDraft>| async move {
-                    tokio::task::spawn_blocking(move || service.move_draft(who, q))
+                    tasks::blocking(move || service.move_draft(who, q, None))
                         .await
                         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
                         .map(Json)

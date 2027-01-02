@@ -112,13 +112,13 @@ pub(super) fn version(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
         return Ok(known);
     }
     if !tx
-        .prepare("SELECT 1 FROM sqlite_temp_schema WHERE name='service_content'")?
+        .prepare_cached("SELECT 1 FROM sqlite_temp_schema WHERE name='service_content'")?
         .exists([])?
     {
         return Ok(None);
     }
     Ok(tx
-        .query_row(
+        .kept_row(
             "SELECT version FROM service_content WHERE session=?",
             [s],
             |r| r.get(0),

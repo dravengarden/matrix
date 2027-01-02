@@ -511,6 +511,38 @@ impl Journal {
         })
     }
 
+    /// The committed state of now, and a hold that keeps it so until the caller
+    /// has acted on it. It reads in the turn of a writer, so it waits for no
+    /// free reader, and may only read a few rows by their key.
+    #[track_caller]
+    pub fn still_with<T>(
+        &self,
+        read: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+    ) -> Result<(T, crate::Still)> {
+        let place = Location::caller();
+        aside::aside(|| {
+            ensure!(
+                !crate::attached::reentered(),
+                "journal callback cannot re-enter"
+            );
+            ensure!(self.2 == std::process::id(), "process changed");
+            let writer = self.0.db.as_ref();
+            let writer = writer.ok_or_else(|| anyhow::anyhow!("a copy changes nothing"))?;
+            let asked = clock::Instant::now();
+            let still = crate::Still::enter(self.0.line.clone());
+            self.0.strain.waited(place, asked.elapsed());
+            let mut all = writer
+                .lock()
+                .map_err(|_| anyhow::anyhow!("journal unavailable"))?;
+            let access = all.access.clone();
+            let connection = &mut all.db;
+            let tx = connection.transaction()?;
+            let value = access.extension(|| read(&tx))?;
+            tx.rollback()?;
+            Ok((value, still))
+        })
+    }
+
     #[cfg(test)]
     #[track_caller]
     pub(crate) fn lock(&self) -> Result<Call<'_, Writer<'_>>> {

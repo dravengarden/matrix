@@ -72,7 +72,7 @@ fn read_with<T: serde::Serialize + Send + 'static>(
                 if !matches!(caller, Caller::Person { .. }) {
                     return Err(StatusCode::FORBIDDEN);
                 }
-                let data = tokio::task::spawn_blocking(move || snapshot(headers))
+                let data = tasks::blocking(move || snapshot(headers))
                     .await
                     .ok()
                     .and_then(Result::ok)

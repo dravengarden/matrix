@@ -13,7 +13,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 
 pub(super) fn read(tx: &Transaction<'_>, s: &str) -> Result<DeliveryPolicy> {
     let stored: Option<Vec<u8>> = tx
-        .query_row(
+        .kept_row(
             "SELECT policy FROM service_delivery_policy WHERE session=?",
             [s],
             |r| r.get(0),
@@ -29,10 +29,11 @@ pub(super) fn read(tx: &Transaction<'_>, s: &str) -> Result<DeliveryPolicy> {
 }
 
 impl Joined {
-    fn preference(
+    pub(super) fn preference(
         &self,
         who: Caller,
         q: PolicyRequest,
+        order: Option<&control::Order>,
     ) -> Result<(StatusCode, Json<DeliveryPolicy>)> {
         let s = &q.session;
         ensure!(
@@ -55,6 +56,7 @@ impl Joined {
             policy.revision+=1;
             tx.execute("INSERT INTO service_delivery_policy VALUES(?,?) ON CONFLICT(session) DO UPDATE SET policy=excluded.policy",
                 (s,serde_json::to_vec(&policy)?))?;
+            control::Order::also(order, tx, self, s)?;
             Ok((StatusCode::OK,policy))
         })?;
         if status == StatusCode::OK {
@@ -75,7 +77,7 @@ impl Joined {
                     if !matches!(who, Caller::Person { .. }) {
                         return Err(StatusCode::FORBIDDEN.into());
                     }
-                    tokio::task::spawn_blocking(move || service.preference(who, q))
+                    tasks::blocking(move || service.preference(who, q, None))
                         .await
                         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
                         .map_err(|e| shelved::said(StatusCode::SERVICE_UNAVAILABLE, &e))

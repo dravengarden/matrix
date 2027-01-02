@@ -131,7 +131,7 @@ impl Joined {
             )?;
             ensure!(n < 128, "pin limit reached");
             let mut bytes = [0; 16];
-            getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("pin unavailable"))?;
+            ids::fill(&mut bytes).map_err(|_| anyhow::anyhow!("pin unavailable"))?;
             let doc = PinMeta {
                 presentation: None,
                 unpinned: None,
@@ -287,7 +287,7 @@ impl Joined {
 async fn run<T: Send + 'static>(
     f: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<Json<T>, shelved::Refused> {
-    tokio::task::spawn_blocking(f)
+    tasks::blocking(f)
         .await
         .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
         .map(Json)

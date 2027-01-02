@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer as createNet } from "node:net";
+import { connect as tls } from "node:tls";
 import { readFileSync, writeFileSync } from "node:fs";
 import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
 import { join } from "node:path";
@@ -87,6 +88,19 @@ test("the page, the sign-in and the calls pass, and the ways of programs do not"
   await one.ask("/v1/me", { origin: "https://evil.test", authorization: "Bearer very-secret" });
   assert.equal(stand.seen.at(-1)?.headers.origin, "https://evil.test");
   assert.equal(stand.seen.at(-1)?.headers.authorization, undefined);
+});
+
+test("a device that is not named gets no answer at all", async () => {
+  const ask = (from: string, path: string): Promise<string> => new Promise((done) => {
+    let text = "";
+    const line = tls({ host: "127.0.0.1", port: stand.gatewayPort, localAddress: from, servername: NAME, ca: readFileSync(join(stand.dir, `${NAME}.crt`)), ALPNProtocols: ["http/1.1"] });
+    line.on("secureConnect", () => line.write(`GET ${path} HTTP/1.1\r\nHost: ${NAME}\r\nConnection: close\r\n\r\n`));
+    line.on("data", (part: Buffer) => { text += part.toString(); }); line.on("error", () => undefined); line.on("close", () => done(text));
+  });
+  assert.match(await ask("127.0.0.1", "/v1/me"), /^HTTP\/1\.1 200/);
+  const before = stand.seen.length;
+  for (const path of ["/", "/v1/me", "/v1/watch", "/assets/none-12345678.js", "/mcp"]) assert.equal(await ask("127.0.0.2", path), "", path);
+  assert.equal(stand.seen.length, before);
 });
 
 test("parts of the page come from here, and from the service when they are missing", async () => {

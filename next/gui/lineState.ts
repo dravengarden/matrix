@@ -2,7 +2,7 @@ import { isNotice } from "./notices.ts";
 import type { UploadProgress } from "./uploadProgress.ts";
 import { validMark } from "./holds.ts";
 import { isTruthy, nonEmpty } from "./truth.ts";
-import { waitStep } from "./waitStep.ts";
+import { GOING_TO_SLEEP, lateSleep, waitStep } from "./waitStep.ts";
 import { PaidReturns } from "./paid.ts";
 import { Presses } from "./pressed.ts";
 import { ReplyRanges } from "./documents.ts";
@@ -402,7 +402,7 @@ export abstract class LineState {
     const { id, name } = this.placed(summary);
     const route = summary.split_place;
     const machine = id ?? route?.runtime;
-    const label = route !== undefined && route.runtime === machine && route.files !== machine
+    const label = route !== undefined && route.runtime !== route.files && (machine === route.runtime || machine === route.files)
       ? machineName(this.choice, route.runtime) + " → " + machineName(this.choice, route.files)
       : name;
     return { id: machine, name: label };
@@ -463,7 +463,7 @@ export abstract class LineState {
     // As in the old page, only a prompt waits for the Machine. No notice follows
     // when it has proved its network, so an idle session would keep the text.
     const floor = summary.issue?.input_id === "floor" ? summary.issue.reason : undefined;
-    if (summary.issue !== undefined && ((!confirming && floor === undefined) || summary.queued > 0)) {
+    if (summary.issue !== undefined && ((!confirming && floor === undefined && summary.issue.reason !== GOING_TO_SLEEP) || summary.queued > 0)) {
       const last = this.sessions
         .get(summary.session)
         ?.record?.items.findLast((item) => !queued(item));
@@ -495,6 +495,7 @@ export abstract class LineState {
     const transient = waits && reasons.size === 0;
     if (waits) reasons.add(network);
     const step = this.#step(summary, reasons);
+    const sleeping = lateSleep(summary, reasons);
     return {
       ...this.actions.show(summary),
       ...this.service.questions.metadata(summary.session),
@@ -545,6 +546,7 @@ export abstract class LineState {
         : (reload || gap !== undefined || isTruthy(recovery) || isTruthy(deliveryAttempt(summary))) && !isTruthy(summary.holds?.length) ? { resource_wait_action: "reload" } : {}),
       ...(gap !== undefined ? { next_start: gap } : (step != null && step !== "") ? { next_wait_step: step } : {}),
       ...(transient || ((step != null && step !== "") && reasons.size > 0) ? { resource_wait_kind: "transient" } : {}),
+      ...(!sleeping ? {} : { resource_wait_scope: "session" }),
       ...(reasons.size === 0 ? {} : { resource_wait: [...new Set([...reasons].map(reason => this.waitText(reason)))].join(isTruthy(deliveryAttempt(summary)) ? " · " : "\n") }),
       ...(usage === undefined
         ? {}
@@ -567,6 +569,8 @@ export abstract class LineState {
   /** Where the pages of the list began last time. */
   listPages: Pages = new Pages();
   protected prefetched = false;
+  /** Whether the watch of this line has answered. What was read before may miss a change. */
+  protected greeted = false;
   paid?: PaidReturns;
   stopMissing?: () => void;
   readable?: () => void;

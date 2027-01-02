@@ -1,11 +1,12 @@
 //! How long a thread waited for the database and held it, for measurements.
 //! The longest of each is kept with the place in the source that asked.
+use clock::Instant;
 use std::{
     cell::Cell,
     ops::{Deref, DerefMut},
     panic::Location,
     sync::{Mutex, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// Nobody may wait longer for a turn, and nobody may take one for longer.
@@ -77,6 +78,16 @@ impl Record {
         if slow {
             self.tell(over);
         }
+    }
+
+    /// For a turn that is not counted as a `Call`.
+    pub(crate) fn waited(&self, place: &'static Location<'static>, waited: Duration) {
+        self.note(&Over {
+            place,
+            writes: true,
+            waited,
+            held: Duration::ZERO,
+        });
     }
 
     pub(crate) fn tell(&self, over: &Over) {

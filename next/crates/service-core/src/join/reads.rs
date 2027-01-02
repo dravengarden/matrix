@@ -10,10 +10,7 @@ use axum::{
 };
 use futures_util::{StreamExt, stream};
 use rusqlite::{OptionalExtension, Transaction};
-use tokio::{
-    sync::watch,
-    time::{self, Duration},
-};
+use tokio::{sync::watch, time::Duration};
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS service_frames(
@@ -652,7 +649,7 @@ impl Joined {
         }
         let answers = self.offers.answer_history && crate::http::reads(&headers, "answers");
         let bounded = self.link_owner.is_some();
-        let result = tokio::task::spawn_blocking(timings::carry_call(move || {
+        let result = tasks::blocking(timings::carry_call(move || {
             let _slot = slot;
             self.check_read(identity.as_deref(), &q.session)?;
             let hint = headers.get("matrix-tail").and_then(|v| v.to_str().ok());
@@ -740,21 +737,24 @@ impl Joined {
             );
         }
         let rx = self.notices.subscribe();
-        let mut ticks = time::interval(Duration::from_secs(10));
-        ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        let mut ticks = clock::interval(Duration::from_secs(10));
+        ticks.set_missed_tick_behavior(clock::MissedTickBehavior::Skip);
         let beats = crate::http::reads(headers, "beat");
         let orders = crate::http::reads(headers, "order");
         let ages = crate::http::reads(headers, "age");
+        // The first line then names the last notice that is not in this watch.
+        // A list that was begun after that needs no second reading.
+        let mut began = crate::http::reads(headers, "began").then(|| self.notices.told());
         let notices = self.notices.clone();
-        let lines = stream::unfold(
-            (rx, ticks, notices),
-            move |(mut rx, mut ticks, notices)| async move {
+        let lines = stream::unfold((rx, ticks), move |(mut rx, mut ticks)| {
+            let (began, notices) = (began.take(), notices.clone());
+            async move {
                 // A heartbeat never means "reload". End on lag so reconnect
                 // forces a full list read instead of hiding missed updates.
                 // A page that knows the word can tell it from a change of the list.
                 let (session, order, beat) = tokio::select! {
                     biased;
-                    _ = ticks.tick() => (None, None, beats.then_some(true)),
+                    _ = ticks.tick() => (None, began, beats.then_some(true)),
                     // Without a name something beside the sessions changed.
                     change = rx.recv() => {
                         let (session, order) = change.ok()?;
@@ -764,16 +764,16 @@ impl Joined {
                 let library = (session.as_deref() == Some("library")).then_some(true);
                 let session = session.filter(|_| library.is_none());
                 let line = serde_json::to_string(&Notice {
-                    order: order.filter(|_| orders && session.is_some()),
+                    order: order.filter(|_| began.is_some() || (orders && session.is_some())),
                     session,
                     library,
                     age_ms: notices.age_ms().filter(|_| ages && beat.is_some()),
                     beat,
                 })
                 .map(|s| s + "\n");
-                Some((line, (rx, ticks, notices)))
-            },
-        );
+                Some((line, (rx, ticks)))
+            }
+        });
         (
             [
                 (header::CONTENT_TYPE, "application/x-ndjson"),

@@ -2,10 +2,11 @@
 //! Adapt only the session, launch and generated command IDs to this Lab.
 //! Keep event positions, retransmissions, worker epochs and replies intact.
 use super::*;
+use clock::Instant;
 use service::http::Backend;
 use std::{
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 fn adapt(w: &mut Value) {

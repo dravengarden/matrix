@@ -139,7 +139,7 @@ async fn failed_and_stalled_delivery_never_lock_the_journal_or_retry() -> Result
     record(&p, "first", None)?;
     let (started, ready) = tokio::sync::oneshot::channel();
     let worker = p.clone();
-    let task = tokio::spawn(async move {
+    let task = tasks::spawn(async move {
         worker
             .once(|_| async move {
                 started.send(()).unwrap();

@@ -59,6 +59,7 @@ pub fn settle(&self, scope: &str, attempt: &Attempt, outcome: &Outcome) -> Resul
 pub fn settle_with( &self, scope: &str, attempt: &Attempt, outcome: &Outcome, apply: impl FnOnce(&rusqlite::Transaction, &Attempt) -> Result<()>, ) -> Result<()>
 pub fn share(&self, scope: &str, account: &str) -> Result<()>
 pub fn spent() -> (Duration, Duration)
+pub fn still_with<T>( &self, read: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>, ) -> Result<(T, crate::Still)>
 pub fn strain(&self) -> Strain
 pub fn troubled(&self, actor: &str) -> Result<Vec<Entry>>
 pub fn unclaimed(&self, after: i64, limit: u32) -> Result<Vec<Pending>>
@@ -77,14 +78,18 @@ pub struct Log { pub bytes: u64, /// The read that runs longest now, if any. pub
 pub struct Over { pub place: &'static Location<'static>, pub writes: bool, pub waited: Duration, pub held: Duration, }
 pub struct Pending { pub cursor: i64, pub actor: String, pub revision: u64, pub item: String, pub effect: Effect, }
 pub struct Slowest { pub place: Option<&'static Location<'static>>, pub took: Duration, }
+pub struct Still(Arc<Line>);  impl Still { pub(crate) fn enter(line: Arc<Line>) -> Self { line.come(); Self(line) }
 pub struct Strain { /// For a turn to write, or for a free connection to read. pub wait: Slowest, pub write: Slowest, pub read: Slowest, /// Calls that were over a limit. pub over: u64, }
 pub struct Table { pub name: String, pub columns: Vec<String>, }
 pub struct Unresolved { pub cursor: i64, pub scope: String, pub attempt: Attempt, pub outcome: Option<Outcome>, }
+pub trait Kept {
 pub type Rows = BTreeSet<(String, i64)>;
 pub type Watch = fn(&[Table]) -> String;
 pub use attempts::{Claimed, Item, Status};
 pub use erase::{ERASED, OWN, Table};
 pub use follow::{Follow, Rows};
+pub use kept::Kept;
+pub use line::Still;
 pub use packed::packed_bound;
 pub use pages::{Cause, Entry, Pending, Unresolved};
 pub use readers::HOLD;

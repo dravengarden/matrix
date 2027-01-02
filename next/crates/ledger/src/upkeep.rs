@@ -6,11 +6,12 @@ use crate::line::Line;
 use crate::readers::{HOLD, Readers};
 use crate::spent::{LONG_READ, Over, Record};
 use anyhow::Result;
+use clock::Instant;
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// 4 MiB of log. So much is moved and synced at once.
 pub(crate) const PAGES: i32 = 1024;
@@ -98,9 +99,9 @@ impl Upkeep {
         )?);
         let bell = Arc::new(Bell::default());
         let hears = bell.clone();
-        let thread = std::thread::Builder::new()
-            .name("ledger-upkeep".into())
-            .spawn(move || run((&db, &pin), &line, &readers, &strain, &commits, &hears))?;
+        let thread = tasks::named("ledger-upkeep", move || {
+            run((&db, &pin), &line, &readers, &strain, &commits, &hears)
+        })?;
         Ok(Self {
             bell,
             thread: Mutex::new(Some(thread)),
@@ -125,12 +126,7 @@ impl Upkeep {
             if left.is_zero() {
                 return false;
             }
-            wish = self
-                .bell
-                .ring
-                .wait_timeout(wish, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            wish = clock::wait(&self.bell.ring, wish, left);
         }
         true
     }
@@ -199,11 +195,7 @@ fn run(
             let mut wish = bell.wish();
             while !wish.stop && !wish.fold && (again.is_some() || wish.gone == wish.asked) {
                 if let Some(pause) = again.take() {
-                    wish = bell
-                        .ring
-                        .wait_timeout(wish, pause)
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .0;
+                    wish = clock::wait(&bell.ring, wish, pause);
                     break;
                 }
                 wish = bell.ring.wait(wish).unwrap_or_else(PoisonError::into_inner);
@@ -268,6 +260,6 @@ fn run(
                 }
             }
         }
-        std::thread::sleep(PAUSE);
+        clock::block(PAUSE);
     }
 }

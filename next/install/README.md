@@ -241,11 +241,41 @@ runuser -u matrix-next -- "$installation/bin/service" credentials \
   /run/credentials/matrix-next.service/service.json issue session "$name" > "$destination"
 ```
 
+The command for people is `matrix-next` (`cargo build -p cli --bin matrix-next`).
+It needs `--endpoint` and `--credential-file` each time, has no default and
+never falls back to the old Matrix. It refuses the session IDs of that one.
+It is not installed on any host.
+
 Alert on HTTP 503, stale local copies and a failed upload unit. If a full disk
 allowed the database journal write but prevented the witness write, freeing
 space can leave `blocked=true` and 503. Free space and restart the service.
 This case needs no restore review. If the block persists or the cause is
 unclear, keep sends blocked and investigate before any release.
+
+## Named agents and defaults of the old Matrix
+
+One step brings over the named agents of Codex and Antigravity, the defaults of
+folders and the usage bar order. `install/carry.py` reads the old ledger on its
+host and writes a plan; it names on stderr what has no counterpart. Take a
+backup, stop the service, then run as the service user:
+
+```sh
+"$installation/bin/service" carry "$config" check plan.json
+"$installation/bin/service" carry "$config" apply plan.json
+```
+
+It is one write, and a second `apply` makes nothing again. What exists under
+the same name stays as it is. `back` removes what nobody changed or used since.
+
+Updates after four idle hours are the default of the old Matrix and need the
+file `config/matrix-service.toml` beside the directory of the ledger:
+
+```toml
+schema = 1
+[plugins]
+auto_update_idle_sessions = true
+auto_update_idle_after = "4h"
+```
 
 ## Permanent deletion and Empty Trash
 
@@ -785,12 +815,41 @@ account there.
 `NEXT_EXECUTION` names the execution configuration in the store. Set it only on
 the Machine that serves files and commands for a worker on another Machine. The
 service names the digest of its executor in `execution.executor_digest`. Such a
-Machine serves no account, and the service refuses a configuration that places
-one there. On a host that already has a Machine use `matrix-next-code.service`
+Machine serves no account when `execution` names it, and the service refuses a
+configuration that places one there. On a host that already has a Machine use `matrix-next-code.service`
 with a private root of its own at `~/.config/matrix-next-code`. Generate its
 workspace file as above. `execution.workspace` is the name people choose as the
 project. A worker Machine that was enrolled by an earlier service keeps that
 service ID, and `execution.worker_service` names it.
+
+`heads` of the service is for a worker Machine without projects, whose
+sessions have their files on Machines that also run workers of their own. It
+excludes `execution`. Nobody is offered such a Machine as a place for a project:
+
+```json
+"heads": {
+  "ovh-next-01": {
+    "providers": ["antigravity"],
+    "hands": {"hawk-next-01": "sha256:<executor>", "falcon-next-01": "sha256:<executor>"}
+  }
+}
+```
+
+Place the accounts for these providers on the head, without a project. Every
+project of the named Machines can then be used with them. An account that is
+ready on the project's own Machine always comes first. The head needs its
+worker, its floor and its sign-in as any other, but no `NEXT_EXECUTION`. Each
+Machine under `hands` sets `NEXT_EXECUTION` beside its `NEXT_WORKER`, with the
+executor whose digest is named here. It gets no credential of the account.
+
+Before the service starts with it, `next/tests/heads/run.sh` must pass with the
+Machine and worker to be used, once per provider. To withdraw a head, close its
+accounts first, let its sessions finish, then remove `heads` together with
+those accounts. The sessions stay readable and take no prompt until the
+configuration is back. A service without this setting refuses to start with
+it, so remove it before going back to one. Deleting such a session for good
+first closes its workspace on the Machine with the files. While that Machine
+is away the session stays in the trash and the page says why.
 
 `NEXT_FLOOR` names the network rule of this Machine, a file directly in the
 Nix store. A Google provider cannot start without it. Build it for the public

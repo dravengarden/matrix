@@ -19,6 +19,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
+use clock::Instant;
 use ledger::{
     Journal,
     copy::{Answer, Feed as Pages, Increment},
@@ -27,7 +28,7 @@ use signin::SignIn;
 use std::{
     collections::HashMap,
     sync::{Arc, MutexGuard, TryLockError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::sync::watch;
 
@@ -93,7 +94,7 @@ impl Feed {
             stop: stop.clone(),
         });
         let (look, mut ends) = (feed.clone().look(), stop);
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             tokio::select! {
                 _ = ends.changed() => {}
                 () = look => {}
@@ -122,15 +123,15 @@ impl Feed {
             let fast = !whole || notices.general(since);
             since = notices.next();
             let feed = self.clone();
-            let all = tokio::task::spawn_blocking(move || feed.service.sessions()).await;
+            let all = tasks::blocking(move || feed.service.sessions()).await;
             let Ok(Ok(all)) = all else {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                clock::sleep(Duration::from_secs(1)).await;
                 continue;
             };
             let pause = ROUND / u32::try_from(all.len()).unwrap_or(u32::MAX).max(1);
             for session in all {
                 let feed = self.clone();
-                let _ = tokio::task::spawn_blocking(move || {
+                let _ = tasks::blocking(move || {
                     let mut known = feed.rows();
                     let order = feed.service.notices.next();
                     let row = feed.row(&session);
@@ -143,20 +144,20 @@ impl Feed {
                 })
                 .await;
                 if fast {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    clock::sleep(Duration::from_millis(1)).await;
                     continue;
                 }
                 tokio::select! {
                     () = notices.told_general(since) => continue 'rounds,
-                    () = tokio::time::sleep(pause) => {}
+                    () = clock::sleep(pause) => {}
                 }
             }
             self.rows().whole = true;
             if fast {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                clock::sleep(Duration::from_secs(1)).await;
             } else {
                 // Also without any session.
-                tokio::time::sleep(TOGETHER).await;
+                clock::sleep(TOGETHER).await;
             }
         }
     }
@@ -199,7 +200,7 @@ impl Feed {
                     Ok(known) => break known,
                     Err(TryLockError::Poisoned(known)) => break known.into_inner(),
                     Err(TryLockError::WouldBlock) if Instant::now() < until => {
-                        std::thread::sleep(Duration::from_millis(1));
+                        clock::block(Duration::from_millis(1));
                     }
                     Err(TryLockError::WouldBlock) => return Ok(None),
                 }
@@ -291,14 +292,14 @@ impl Feed {
         if size.is_none_or(|size| size > 1 << 20) {
             return answer;
         }
-        let message = tokio::task::spawn_blocking(move || {
+        let message = tasks::blocking(move || {
             (self.message(&has, Some(WITH_ANSWER)).ok().flatten())
                 .filter(|m| m.head.rows != Rows::Compare)
                 .and_then(|m| m.bytes().ok())
                 .filter(|bytes| bytes.len() <= BYTES_WITH_ANSWER)
         });
         // The reading that it waits for ends by itself.
-        let Ok(Ok(Some(message))) = tokio::time::timeout(WITH_ANSWER * 3, message).await else {
+        let Ok(Ok(Some(message))) = clock::timeout(WITH_ANSWER * 3, message).await else {
             return answer;
         };
         let (mut parts, body) = answer.into_parts();
@@ -392,18 +393,18 @@ impl Feed {
                 let mut stop = self.stop.clone();
                 let stops = async move { drop(stop.wait_for(|stop| *stop).await) };
                 tokio::select! {
-                    () = self.service.notices.told(has.order) => {
-                        tokio::time::sleep(TOGETHER).await;
+                    () = self.service.notices.told_after(has.order) => {
+                        clock::sleep(TOGETHER).await;
                         break;
                     }
                     () = stops => {
                         return StatusCode::SERVICE_UNAVAILABLE.into_response();
                     }
-                    () = tokio::time::sleep(second) => {}
+                    () = clock::sleep(second) => {}
                 }
                 // Somebody signed in or out.
                 let feed = self.clone();
-                let moved = tokio::task::spawn_blocking(move || feed.persons_moved()).await;
+                let moved = tasks::blocking(move || feed.persons_moved()).await;
                 if since.elapsed() >= BEAT || !matches!(moved, Ok(Ok(false))) {
                     break;
                 }
@@ -436,7 +437,7 @@ struct OfNode;
 
 async fn blocking(make: impl FnOnce() -> Result<Vec<u8>> + Send + 'static) -> Response {
     let since = now();
-    match tokio::task::spawn_blocking(make).await {
+    match tasks::blocking(make).await {
         Ok(Ok(bytes)) => (
             [(header::CONTENT_TYPE, "application/octet-stream")],
             Body::from(bytes),

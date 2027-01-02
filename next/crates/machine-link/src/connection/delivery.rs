@@ -1,7 +1,7 @@
 //! A pending send owns the right to the stream, not the connection lock.
 //! A disconnect can therefore revoke it even when no byte is moving.
 use super::{Connection, Inner, Link, Phase};
-use crate::{Action, Error, Gate, Ledger, Request, unknown, valid, wire};
+use crate::{Action, Error, Gate, Hold, Ledger, Request, unknown, valid, wire};
 use account_authority::{Authority, Kind, Reason, Sent, Stream};
 use actor_contract::{Attempt, Outcome};
 use std::{
@@ -193,23 +193,27 @@ impl<L: Ledger> Link<L> {
         };
         // A busy account keeps this one claim. Sleep outside the link
         // lock. Only admission is retried, never the send.
-        let deadline = tokio::time::Instant::now() + timeout;
+        let deadline = clock::Instant::now() + timeout;
         let sent = loop {
             match authority.admit(&account, &admission) {
-                Err(why)
-                    if why.why == Reason::Leaving && tokio::time::Instant::now() < deadline =>
-                {
-                    tokio::time::sleep(RETRY).await;
+                Err(why) if why.why == Reason::Leaving && clock::Instant::now() < deadline => {
+                    clock::sleep(RETRY).await;
                 }
                 Err(why) => break Sent::NotWritten(why),
                 Ok(lease) => {
                     // Timeout drops the send even when the stream never wakes.
-                    let sent = tokio::time::timeout(
+                    let sent = clock::timeout(
                         timeout,
                         lease.send(&mut writer, frame.as_bytes(), || {
+                            // It may ask the ledger, so it comes before the hold.
+                            if !guard.valid() {
+                                return None;
+                            }
+                            // Kept until the byte is out or refused.
+                            let mut hold = None;
                             if self.0.inner.try_lock().is_ok_and(|mut i| {
                                 looked.store(true, Ordering::SeqCst);
-                                i.look_again(&req, &frame, &first);
+                                hold = i.look_again(&req, &frame, &first);
                                 i.connection != conn
                                     || i.pending.is_none()
                                     || i.phase != Phase::Online
@@ -219,7 +223,7 @@ impl<L: Ledger> Link<L> {
                             }) {
                                 return None;
                             }
-                            guard.valid().then_some(())
+                            Some(hold)
                         }),
                     )
                     .await;
@@ -242,7 +246,7 @@ impl<L: Ledger> Link<L> {
             .with(|i| Ok(i.ledger.pending_report()?.is_some()))
             .unwrap_or(false)
         {
-            tokio::time::sleep(RETRY).await;
+            clock::sleep(RETRY).await;
         }
         let result = self.with(|i| {
             if i.connection != conn || i.pending.is_none() {
@@ -310,34 +314,33 @@ impl<L: Ledger> Inner<L> {
     /// its turn, and the first byte. It refuses the text only if it would not be claimed and
     /// prepared as the same frame now. An attempt is admitted once, so a
     /// refusal hands the text back to a person. None runs after the write limit.
-    fn look_again(&mut self, req: &Request, frame: &str, first: &First) {
+    fn look_again(&mut self, req: &Request, frame: &str, first: &First) -> Option<Hold> {
         let moved = std::mem::take(&mut self.moved);
         // An End or a pause can be accepted without any frame of the worker,
         // so a prompt asks at each look: one read of a few rows by their key.
-        let goes = match req.action {
-            Action::Prompt(_) | Action::Steer { .. } => {
-                self.same(req, frame, first).unwrap_or(false)
-            }
-            _ => !moved,
-        };
-        if !goes {
-            self.changed = true;
+        if !matches!(req.action, Action::Prompt(_) | Action::Steer { .. }) {
+            self.changed |= moved;
+            return None;
         }
+        let hold = self.same(req, frame, first).unwrap_or(None);
+        self.changed |= hold.is_none();
+        hold
     }
-    fn same(&self, req: &Request, frame: &str, first: &First) -> Result<bool, Error> {
+    fn same(&self, req: &Request, frame: &str, first: &First) -> Result<Option<Hold>, Error> {
         let session = &req.attempt.session;
-        let Some(v) = self.ledger.unsent(req)? else {
-            return Ok(false);
+        let Some((v, hold)) = self.ledger.unsent(req)? else {
+            return Ok(None);
         };
         let worker = self.workers.get(session);
-        Ok(self.pending.as_ref() == Some(session)
+        let same = self.pending.as_ref() == Some(session)
             && v.binding.epoch == req.attempt.epoch
             && !v.held
             && !v.worker_fault
             && !v.unreachable
             && v.ready == first.worker
             && worker.and_then(|w| w.config_options.as_ref()) == first.options.as_ref()
-            && wire::command(&self.ledger, req, &v, worker, &first.found).as_deref() == Ok(frame))
+            && wire::command(&self.ledger, req, &v, worker, &first.found).as_deref() == Ok(frame);
+        Ok(same.then_some(hold))
     }
     fn refused(&mut self, a: &Attempt, why: &account_authority::Refusal) -> Result<Outcome, Error> {
         let outcome = not_written(&a.attempt_id);
@@ -475,6 +478,9 @@ impl<L: Ledger> Inner<L> {
         let mut found = wire::Found::default();
         if kind == Some(Kind::Turn) {
             found.trace = self.ledger.prompt_trace(&stream.binding, id);
+        }
+        if let Some(worker) = worker {
+            found.reviewed = Some(wire::reviewed(&self.ledger, session, &worker.worker_epoch));
         }
         let Ok(frame) = wire::command(&self.ledger, req, wire_view, worker, &found) else {
             return Ok(Err(not_written("waiting-worker")));

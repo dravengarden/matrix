@@ -1,6 +1,7 @@
 import { kept } from "./queueFixtures.ts";
 import { matcher, readObject } from "./fixture/inspect.ts";
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { decodeEntry, record, Refusal } from "../crates/service/contract.generated.ts";
 import { waitingReason } from "./lineShared.ts";
 import { Matrix } from "./line.ts";
@@ -188,7 +189,7 @@ test("only a definite busy refusal can retry Resume on the same stopped queue", 
   }
 });
 
-test.each(["a person", "an agent"])("completed queue withdrawals by %s leave no live wait but preserve drafts and other warnings",async(who)=>{
+for (const who of ["a person", "an agent"]) test(`completed queue withdrawals by ${who} leave no live wait but preserve drafts and other warnings`,async()=>{
   const removed = `Removed from the queue by ${who}.`;
   const moved = `Moved to drafts by ${who}.`;
   const items = [
@@ -211,7 +212,7 @@ test.each(["a person", "an agent"])("completed queue withdrawals by %s leave no 
   }
 });
 
-test.each(["a person", "an agent"])("only the cleanup of a history copy withdrawn by %s is stale", async (who) => {
+for (const who of ["a person", "an agent"]) test(`only the cleanup of a history copy withdrawn by ${who} is stale`, async () => {
   const removed = { ...kept("a"), state: { tag: "kept", reason: `Removed from the queue by ${who}.` } };
   const dropped = { ...removed, prompt: "dropped", moved: false };
   const moved = { ...removed, prompt: "moved", moved: true };
@@ -322,7 +323,7 @@ test("only a freshly dispatched prompt waits for worker evidence, for a bounded 
   await line.changed(session);
   expect(latest()).toBeUndefined(); // the original outgoing row then shows Sending…
   await line.changed(session);
-  await Bun.sleep(200);
+  await sleep(200);
   expect(latest()).toBe("Delivery unconfirmed. Check before sending again. text a");
   await line.changed(session);
   expect(latest()).toBe("Delivery unconfirmed. Check before sending again. text a");
@@ -408,7 +409,7 @@ test("idle model acknowledgement is quiet and cannot flash an unknown delivery o
   expect(await update(1)).toBe(reason);
   items[0] = waiting("a", { state: { tag:"unknown",attempt_id:"new",link:"/sessions/"+session } });
   expect(await update(0)).toBeUndefined();
-  await Bun.sleep(200);
+  await sleep(200);
   expect(await update(0)).toContain("Delivery unconfirmed");
   items.length = 0;
   expect(await update(0)).toBeUndefined();
@@ -434,7 +435,7 @@ test("a watch ahead of the submit receipt starts just one evidence interval", as
   release.resolve();
   await pending;
   expect(early).not.toHaveProperty("resource_wait",expect.stringContaining("Delivery unconfirmed"));
-  await Bun.sleep(160);
+  await sleep(160);
   expect(latest()).toHaveProperty("resource_wait",expect.stringContaining("Delivery unconfirmed"));
   line.close();
 });

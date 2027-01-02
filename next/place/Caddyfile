@@ -187,8 +187,12 @@ http://:{$PLACE_MAIN_PORT:7603} {
 		-Server
 	}
 
-	@outside not remote_ip {$PLACE_FROM:100.64.0.0/10 fd7a:115c:a1e0::/48}
-	abort @outside
+	# The phones that are named, and nobody else of the overlay.
+	# A plain `abort` would come after every `handle` and so never.
+	@outside not remote_ip {$PLACE_FROM}
+	handle @outside {
+		abort
+	}
 
 	# Programs have their own way to the service.
 	@programs path /mcp /mcp/* /api/* /accounts/* /healthz /v1/link-report

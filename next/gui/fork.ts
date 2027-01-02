@@ -42,6 +42,7 @@ function linkedProfile(choice: unknown, project: string | undefined, body: Json)
     overrides: record(options) ? Object.fromEntries(Object.entries(options).filter(([,v]) => v !== undefined)) : {},
   }, true);
   if (target == null || target === false || typeof target["provider"] !== "string") return false;
+  // A linked session may run away from its files; the service decides.
   const eligible = choices(choice, target["provider"]).filter(c =>
     c.project === project && (c.of ?? c.account) === target["account"]);
   if (eligible.length !== 1 || eligible[0]?.account !== placeIn(choice, String(target["account"]), project))

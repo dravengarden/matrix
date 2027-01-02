@@ -154,12 +154,14 @@ pub const AUTOMATIONS: Family = Family {
         "automations.stage",
         "automations.mark_seen",
         "automations.pause",
+        "automations.run_now",
+        "automations.report_outcome",
     ],
     receipts: Some("automations"),
     open: reads::automations::FAMILY.open,
     answer: |d, q| Box::pin(async move { automation(&d, q) }),
 };
-const ACTIONS: &str = "// automations.check({spec}), stage({agent_id,spec,prompt_text} or {agent_id,files}), pause({automation}), mark_seen({automation,run_id}). Only offline read-only Codex plans on this Machine. Stage waits for human approval. Only a person starts a run by hand.\n";
+const ACTIONS: &str = "// automations.check({spec}), stage({agent_id,spec,prompt_text} or {agent_id,files}), pause({automation}), mark_seen({automation,run_id}), run_now({automation}). Only offline read-only Codex plans on this Machine. Stage waits for human approval. run_now starts only an approved, active plan, once a minute, and not beside another run of it. A run has no Matrix tools, so report_outcome answers automation_run_required; its outcome is the end of its turn.\n";
 pub const AUTOMATION_TOPIC: Topic = Topic {
     actions: |_| ACTIONS.into(),
     value: |d| {
@@ -193,7 +195,8 @@ fn automation(d: &Door, q: Ask) -> Value {
             }
             value
         }
-        "automations.mark_seen" | "automations.pause" => {
+        "automations.report_outcome" => return no("automation_run_required"),
+        "automations.mark_seen" | "automations.pause" | "automations.run_now" => {
             let seen = q.action == "automations.mark_seen";
             if args
                 .as_object()
@@ -205,7 +208,8 @@ fn automation(d: &Door, q: Ask) -> Value {
             if seen {
                 json!({"id":args["automation"],"action":"seen","run":args["run_id"]})
             } else {
-                json!({"id":args["automation"],"action":"pause"})
+                let run = q.action == "automations.run_now";
+                json!({"id":args["automation"],"action":if run { "run" } else { "pause" }})
             }
         }
         "receipts.get" => Value::Null,
@@ -223,10 +227,15 @@ fn automation(d: &Door, q: Ask) -> Value {
             authorized(d, tx)
         }) {
         Ok(v) => ok(v),
-        Err(e) if e.to_string() == "operation conflict" => no("operation_conflict"),
-        Err(_) => {
-            json!({"schema":1,"state":"error","error":{"code":"automation_unavailable","message":"Check the automations receipt before retrying."}})
-        }
+        Err(e) => match e.to_string().as_str() {
+            "operation conflict" => no("operation_conflict"),
+            "not_found" => no("not_found"),
+            "not_runnable" => no("not_runnable"),
+            "manual_run_rate_limited" => no("manual_run_rate_limited"),
+            _ => {
+                json!({"schema":1,"state":"error","error":{"code":"automation_unavailable","message":"Check the automations receipt before retrying."}})
+            }
+        },
     }
 }
 pub mod layout;

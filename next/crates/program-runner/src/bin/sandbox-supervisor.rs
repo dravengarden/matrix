@@ -7,12 +7,13 @@
 //! caller dies. Protocol: one bounded JSON request per stdin line, one JSON
 //! verdict per stdout line, correlated by `id`.
 
+use clock::Instant;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use program_runner::supervisor::{
     Delegated, Limits, MAX_HORIZON, MAX_OUTPUT, Stage, Verdict, launch_main, monotonic_ns,
@@ -38,7 +39,7 @@ enum Control {
 /// without waiting for the main loop to finish.
 fn control_reader(cancelled: Arc<AtomicU64>) -> mpsc::Receiver<Control> {
     let (tx, rx) = mpsc::sync_channel(1);
-    std::thread::spawn(move || {
+    tasks::thread(move || {
         let stdin = std::io::stdin();
         let mut input = stdin.lock();
         loop {
@@ -113,7 +114,7 @@ fn main() {
     let cancelled = Arc::new(AtomicU64::new(0));
     let control = control_reader(cancelled.clone());
     loop {
-        let line = match control.recv_timeout(CLEANUP_TICK) {
+        let line = match clock::recv_timeout(&control, CLEANUP_TICK) {
             Ok(Control::Line(line)) => line,
             Ok(Control::Invalid) => {
                 let _ = writeln!(out, "{}", json!({"verdict": "invalid_request"}));

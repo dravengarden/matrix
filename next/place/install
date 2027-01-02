@@ -16,6 +16,8 @@ case ${1:-} in
   host)
     need /etc/matrix-place/link.pub
     user matrix-place-link
+    # Its user reads the key file in here, as the lines read theirs at the place.
+    chmod 755 /etc/matrix-place
     chown root:root /etc/matrix-place/link.pub; chmod 644 /etc/matrix-place/link.pub
     install -m 644 "$here/sshd.conf" /etc/ssh/sshd_config.d/30-matrix-place.conf
     sshd -t || { rm /etc/ssh/sshd_config.d/30-matrix-place.conf; exit 1; }
@@ -25,6 +27,7 @@ case ${1:-} in
   gateway)
     caddy=${2:?the store path of Caddy}
     need /etc/matrix-place/{gateway.env,link.env,link.key,known_hosts,tls/cert.pem,tls/key.pem} /usr/bin/nc
+    grep -q "^PLACE_FROM=." /etc/matrix-place/gateway.env || { echo "gateway.env does not say who may connect" >&2; exit 1; }
     nix store verify --recursive --sigs-needed 1 "$caddy"
     user matrix-place; user matrix-place-link
     install -d -m 755 /opt/matrix-place /opt/matrix-place/page
@@ -32,6 +35,7 @@ case ${1:-} in
     ln -sfn "$caddy" /opt/matrix-place/caddy
     ln -sfn /opt/matrix-place/caddy /nix/var/nix/gcroots/matrix-place
     install -m 644 "$here"/{Caddyfile,prefer.py,watch.py,lines.env,line-*.env} /opt/matrix-place/
+    chmod 755 /etc/matrix-place; chmod 700 /etc/matrix-place/tls
     chmod 600 /etc/matrix-place/tls/* /etc/matrix-place/link.key
     chmod 644 /etc/matrix-place/{gateway.env,link.env,known_hosts}
     install -m 644 "$here"/matrix-place-{gateway,prefer,watch}.service "$here/matrix-place-link@.service" /etc/systemd/system/

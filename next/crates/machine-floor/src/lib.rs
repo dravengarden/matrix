@@ -7,12 +7,13 @@ mod signature;
 #[cfg(test)]
 mod tests;
 
+use clock::Instant;
 use observation::{PREFIX, Reply};
 use policy::Policy;
 pub use policy::Vendor;
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use uuid::Uuid;
 
@@ -78,7 +79,7 @@ impl Connection {
         let mut bytes = [0; 16];
         self.core.issue(
             now,
-            getrandom::fill(&mut bytes)
+            ids::fill(&mut bytes)
                 .map(|()| u128::from_be_bytes(bytes))
                 .map_err(|_| Refusal::Challenge),
         )

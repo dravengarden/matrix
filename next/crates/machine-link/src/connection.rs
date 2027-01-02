@@ -12,13 +12,13 @@ mod snapshot;
 use super::{Channel, Error, Ledger, wire};
 use actor_contract::Outcome;
 use aside::Mutex;
+use clock::Instant;
 use machine_wire::{
     ConnectionMode, Frame, MACHINE_PROTOCOL_VERSION as VERSION, MAX_FRAME_BYTES,
     MachineEnrollRequest, MachineEnrollResponse, MachineFrame, MachineHello, WorkerSnapshot,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Instant;
 
 #[derive(Clone)]
 pub struct Challenge {
@@ -67,11 +67,11 @@ pub(super) struct Inner<L> {
     socket: Option<Box<dyn Channel>>,
     connection: Connection,
     serial: u64,
-    execution_wake: Option<std::sync::mpsc::SyncSender<()>>,
+    execution_wake: Option<tasks::Signal>,
     candidate: Option<Candidate>,
     clock: Box<dyn Fn() -> Instant + Send>,
     last_frame: Instant,
-    alarm: Option<std::sync::mpsc::SyncSender<()>>,
+    alarm: Option<tasks::Signal>,
     evidence: absence::Evidence,
     phase: Phase,
     calls: calls::Calls,
@@ -486,7 +486,8 @@ impl<L: Ledger> Inner<L> {
             .is_some_and(|r| !r.reviewed && matches!(r.outcome, Outcome::NotWritten(_))))
     }
 
-    fn snapshot(&mut self, worker: WorkerSnapshot, initial: bool) -> Result<(), Error> {
+    fn snapshot(&mut self, mut worker: WorkerSnapshot, initial: bool) -> Result<(), Error> {
+        execution::forget_reviewed(&self.ledger, &mut worker);
         self.evidence.snapshot(&worker);
         let id = worker.session_id.clone();
         if worker.worker_epoch == format!("broker-{id}") {
@@ -1031,6 +1032,7 @@ impl<L: Ledger> Inner<L> {
                 && runtime_seq > w.last_runtime_seq
             {
                 snapshot::observe(w, event);
+                execution::forget_reviewed(&self.ledger, w);
                 w.last_runtime_seq = runtime_seq;
             }
             return Ok(());
@@ -1111,6 +1113,7 @@ impl<L: Ledger> Inner<L> {
                 {
                     let before = worker.background_tasks;
                     snapshot::observe(worker, e);
+                    execution::forget_reviewed(&self.ledger, worker);
                     if before != worker.background_tasks {
                         background = Some(worker.background_tasks);
                     }

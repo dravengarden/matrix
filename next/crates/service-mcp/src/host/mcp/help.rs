@@ -4,7 +4,7 @@
 //! declares an operation is only shown while that operation is registered,
 //! so a family that joins needs no change here.
 use super::{
-    Door, FAMILIES,
+    Door, FAMILIES, absent,
     answer::{no, ok, refused},
     calls::{self, Mode},
     control, documents, own,
@@ -244,7 +244,7 @@ const TOPICS: &[Topic] = &[
     super::reads::usage::OFFERED,
     super::reads::models::TOPIC,
     super::reads::skills::TOPIC,
-    super::reads::accounts::TOPIC,
+    control::ACCOUNT_TOPIC,
     super::resources::AUTOMATION_TOPIC,
     super::reads::machines::TOPIC,
     calls::TOPIC,
@@ -298,7 +298,18 @@ pub(super) fn known_before(name: &str) -> bool {
         || HELP_TOPICS.contains(&namespace)
 }
 
+#[cfg(test)]
+pub(super) fn old_operations() -> impl Iterator<Item = &'static str> {
+    READ_OPERATIONS.iter().chain(INVOKE_OPERATIONS).copied()
+}
+
 pub(super) fn missing(name: &str) -> Value {
+    if let Some(reason) = absent::reason(name) {
+        return refused(
+            "capability_disabled",
+            &format!("{name} is not available in the new Matrix. {reason}"),
+        );
+    }
     refused(
         "capability_disabled",
         &format!(
@@ -424,6 +435,7 @@ fn single(door: &Door, name: &str, revision: &str) -> Result<Value, Value> {
         let namespace = name.split('.').next().unwrap_or(name);
         let topic = match namespace {
             "docs" | "skills" => namespace,
+            "browsers" => "accounts",
             _ if INVOKE_OPERATIONS.contains(&name) => "actions",
             _ => namespace,
         };
@@ -433,7 +445,9 @@ fn single(door: &Door, name: &str, revision: &str) -> Result<Value, Value> {
             "read" | "api" => json!({"types":read_types(door)}),
             _ => match TOPICS.iter().find(|t| t.name == topic) {
                 Some(found) if (found.open)(door) => (found.value)(door),
-                _ if known_before(topic) => return Err(missing(name)),
+                _ if known_before(topic) || absent::reason(name).is_some() => {
+                    return Err(missing(name));
+                }
                 _ => return Err(no("invalid_help")),
             },
         }
@@ -471,7 +485,7 @@ fn index(door: &Door) -> Value {
         .iter()
         .filter(|op| !READ_OPERATIONS.contains(op) || INVOKE_OPERATIONS.contains(op))
         .collect();
-    let mut value = json!({"read":read,"actions":actions,"help":help});
+    let mut value = json!({"read":read,"actions":actions,"help":help,"left_out":absent::NAMES});
     if working.contains(&"sessions.list") {
         value["example"] = json!(EXAMPLE);
     }

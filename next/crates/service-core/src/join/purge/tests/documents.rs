@@ -115,11 +115,9 @@ async fn docs_present_removed_pin_is_gone_from_pages_and_unpacked_backup() -> Re
         service.pin_routes(true).oneshot(request).await?.status(),
         200
     );
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while kept()? && std::time::Instant::now() < until {
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    while kept()? {
+        tokio::task::yield_now().await;
     }
-    let clean_after_remove = !kept()?;
     assert_eq!(
         shelf.texts("SELECT operation FROM presented_files WHERE content IS NULL")?,
         ["one"]
@@ -149,6 +147,5 @@ async fn docs_present_removed_pin_is_gone_from_pages_and_unpacked_backup() -> Re
         }
     }
     assert!(leaked.is_empty(), "removed text survived in {leaked:?}");
-    assert!(clean_after_remove);
     Ok(())
 }

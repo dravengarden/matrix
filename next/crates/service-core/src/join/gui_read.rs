@@ -210,7 +210,7 @@ async fn live_and_late() -> Result<()> {
         })?;
         s.follow("n-0", epoch, n + 1).await?;
         assert_eq!(
-            tokio::time::timeout(std::time::Duration::from_secs(1), lines.next())
+            clock::timeout(std::time::Duration::from_secs(1), lines.next())
                 .await?
                 .unwrap()?,
             "{\"session\":\"n-0\"}\n"
@@ -441,7 +441,7 @@ async fn slow_prior_input_refuses_before_admission() -> Result<()> {
     };
     let mut pending = Vec::new();
     for n in 0..16 {
-        pending.push(tokio::spawn(send(json!({"tag":"prompt","session":"n-0","operation":format!("second-{n}"),"text":"private"}))));
+        pending.push(tasks::spawn(send(json!({"tag":"prompt","session":"n-0","operation":format!("second-{n}"),"text":"private"}))));
     }
     s.dispatch.notified().await;
     let lookup = |n| json!({"tag":"lookup","session":"n-0","operation":format!("second-{n}")});
@@ -471,7 +471,7 @@ async fn receipt_guard_survives_a_panicking_holder() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let service = s.clone();
     assert!(
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             let _guard = service.active.lock().unwrap();
             panic!("scripted registry failure")
         })
@@ -831,7 +831,7 @@ async fn an_open_conversation_is_sent_as_it_grows() -> Result<()> {
     assert_eq!(r.status(), 200);
     let mut lines = r.into_body().into_data_stream();
     let mut line = async || -> Result<Followed> {
-        let next = tokio::time::timeout(std::time::Duration::from_secs(2), lines.next()).await?;
+        let next = clock::timeout(std::time::Duration::from_secs(2), lines.next()).await?;
         let bytes = next.context("ended")??;
         assert_eq!(bytes.last(), Some(&b'\n'));
         Ok(serde_json::from_slice(&bytes)?)
@@ -855,11 +855,7 @@ async fn an_open_conversation_is_sent_as_it_grows() -> Result<()> {
     // With the real follow stream caught up, only its idle deadline
     // should end this read. A closed stream is not a quiet one.
     tokio::time::pause();
-    assert!(
-        line()
-            .await
-            .is_err_and(|e| e.is::<tokio::time::error::Elapsed>())
-    );
+    assert!(line().await.is_err_and(|e| e.is::<clock::Elapsed>()));
     tokio::time::resume();
     // A missed notice ends the stream.
     for _ in 0..300 {
@@ -1016,6 +1012,52 @@ async fn quiet_list_rechecks_access_and_keeps_fresh_orders_without_a_body() -> R
     assert_eq!(changed.status(), 200);
     let data: Value = serde_json::from_slice(&to_bytes(changed.into_body(), 4096).await?)?;
     assert_eq!(data["sessions"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+/// A page that asks for its list together with the notices reads it again only
+/// when the list may have begun before the notices did.
+#[tokio::test]
+async fn a_list_tells_which_changes_it_cannot_miss() -> Result<()> {
+    let (_root, service) = fixture(1)?;
+    let app = crate::http::router(service.clone())
+        .merge(service.clone().read_routes())
+        .layer(Extension(Caller::Person {
+            subject: "reader".into(),
+        }));
+    let ask = async |path: &str, body: &'static str, reads: &str| {
+        let request = HttpRequest::post(path)
+            .header("content-type", "application/json")
+            .header("matrix-reads", reads)
+            .body(Body::from(body))?;
+        anyhow::Ok(app.clone().oneshot(request).await?)
+    };
+    let began = async |known: &str| -> Result<u64> {
+        let list = ask(crate::PATH, r#"{"tag":"list"}"#, known).await?;
+        Ok(list.headers()["matrix-began"].to_str()?.parse()?)
+    };
+    let greeting = async || -> Result<u64> {
+        // As the page asks.
+        let reply = ask("/v1/watch", "{}", "order,began,beat").await?;
+        let mut watch = reply.into_body().into_data_stream();
+        let line: Value = serde_json::from_slice(&watch.next().await.unwrap()?)?;
+        line["order"].as_u64().context("no order")
+    };
+    // Both were asked for at once, and nothing changed between them.
+    let list = began("began").await?;
+    assert!(list > greeting().await?);
+    // This change is in neither.
+    service.changed("n-0");
+    assert!(list < greeting().await?);
+    assert!(began("began").await? > greeting().await?);
+    // An older page meets neither.
+    let old = ask(crate::PATH, r#"{"tag":"list"}"#, "order").await?;
+    assert!(!old.headers().contains_key("matrix-began"));
+    let mut old = ask("/v1/watch", "{}", "order")
+        .await?
+        .into_body()
+        .into_data_stream();
+    assert_eq!(&old.next().await.unwrap()?[..], b"{}\n");
     Ok(())
 }
 
@@ -1600,7 +1642,7 @@ async fn old_reports_do_not_make_the_daemons_dearer() -> Result<()> {
             )?;
             Ok(())
         })?;
-        let begun = std::time::Instant::now();
+        let begun = clock::Instant::now();
         steps.push(s.db.read_with(|tx| {
             let mut q = tx.prepare(states::REPORTED)?;
             assert!(q.query(("n-0", states::REPORTS))?.next()?.is_none());

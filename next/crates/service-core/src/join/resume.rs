@@ -22,7 +22,7 @@ impl Joined {
     // Their NotWritten results also advance the revision used by Resume.
     pub(super) fn finishing_end(&self, session: &str) -> Result<bool> {
         let pending = self.db.read_with(|tx| {
-            Ok(tx.query_row(
+            Ok(tx.kept_row(
                 "SELECT EXISTS(SELECT 1 FROM service_runs r JOIN service_ends USING(session,epoch)
                  WHERE session=?1 AND (r.exited=0
                    OR EXISTS(SELECT 1 FROM service_ops o WHERE o.session=?1 AND o.attempt IS NOT NULL
@@ -32,25 +32,27 @@ impl Joined {
                 |r| r.get::<_, bool>(0),
             )?)
         })?;
+        if pending {
+            return Ok(true);
+        }
         // A prompt that never left waits again. Its old write must be settled.
-        let mut cursor = 0;
-        loop {
-            let page = self.db.unclaimed(cursor, 64)?;
-            let Some(last) = page.last() else { break };
-            cursor = last.cursor;
-            let unsent = page
+        // Ask for the worker first: a list does this for each of its rows.
+        let exited = self
+            .db
+            .read_with(|tx| machine::view(tx, session))?
+            .is_some_and(|v| v.exited);
+        let mut cursor = exited.then_some(0);
+        while let Some(after) = cursor {
+            let page = self.db.unclaimed(after, 64)?;
+            cursor = page.last().map(|last| last.cursor);
+            if page
                 .iter()
-                .any(|p| p.actor == key(session) && p.effect.kind == "write_prompt");
-            if unsent
-                && self
-                    .db
-                    .read_with(|tx| machine::view(tx, session))?
-                    .is_some_and(|v| v.exited)
+                .any(|p| p.actor == key(session) && p.effect.kind == "write_prompt")
             {
                 return Ok(true);
             }
         }
-        Ok(pending || self.db.next(&key(session), (self.now)())?.is_some())
+        Ok(self.db.next(&key(session), (self.now)())?.is_some())
     }
 
     pub(super) fn resume_start(
@@ -120,7 +122,7 @@ impl Joined {
     /// person, whose next prompt goes behind it and starts the worker.
     pub(super) fn rested(&self, session: &str) -> Result<bool> {
         if !self.db.read_with(|tx| {
-            Ok(tx.query_row(
+            Ok(tx.kept_row(
                 "SELECT EXISTS(SELECT 1 FROM service_ends JOIN service_runs USING(session,epoch)
                  WHERE session=? AND effect GLOB 'end:idle:*')",
                 [session],
@@ -134,6 +136,22 @@ impl Joined {
         };
         let state: Value = serde_json::from_str(&turn.proposal.state)?;
         Ok(state["cursor"]["stopped"] == true && state["normal_idle"] != true)
+    }
+
+    /// The child of a call rests after a full stop by this same caller. Its
+    /// next call lifts that stop, as a person's next prompt would. With a
+    /// waiting prompt or anything unclear the stop stays for a person.
+    pub(super) fn may_go_on(&self, caller: &Principal, session: &str) -> Result<bool> {
+        let (_, state) = self.latest(session)?;
+        Ok(pausing::queue(&state).is_empty()
+            && state["restored"] != true
+            && state["cursor"]["missing_until"] == 0
+            && self.db.read_with(|tx| {
+                Ok(calls::stopped_by(tx, caller, session)?
+                    && machine::view(tx, session)?.is_some_and(|v| {
+                        v.exited && !v.uncertain_effect && v.uncertain_sequence.is_none()
+                    }))
+            })?)
     }
 }
 

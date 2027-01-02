@@ -42,7 +42,7 @@ pub(crate) struct Notices {
 const KEPT: usize = 256;
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
+    clock::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
 }
@@ -67,7 +67,7 @@ impl Notices {
             shared: Arc::new(Shared {
                 count: AtomicU64::new(count),
                 copied,
-                last: AtomicU64::new(if copied { count } else { 0 }),
+                last: AtomicU64::new(count),
                 heard: AtomicU64::new(0),
                 told: Mutex::default(),
                 wake: tokio::sync::Notify::new(),
@@ -91,14 +91,16 @@ impl Notices {
                 told.insert(session.clone(), order);
                 self.shared.wake.notify_waiters();
             }
+            // Before it is told: who begins to listen after that finds it here.
             self.shared.last.fetch_max(order, Ordering::SeqCst);
             order
         };
         let _ = held(&self.tell).send((session, order));
     }
-    /// A state with at least this number has every change that was told here.
-    /// It grows only with a change, so a copy that is up to date has it too.
-    pub(crate) fn last(&self) -> u64 {
+    /// Ask after `subscribe`. No notice with a higher number is missed then. A
+    /// state with at least this number has every change that was told here. It
+    /// grows only with a change, so a copy that is up to date has it too.
+    pub(crate) fn told(&self) -> u64 {
         self.shared.last.load(Ordering::SeqCst)
     }
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<(String, u64)> {
@@ -120,7 +122,7 @@ impl Notices {
         (order, changed.map(|(s, at)| (s.clone(), *at)).collect())
     }
     /// Until something is told after `since`.
-    pub(crate) async fn told(&self, since: u64) {
+    pub(crate) async fn told_after(&self, since: u64) {
         let any = || {
             held(&self.shared.told)
                 .iter()

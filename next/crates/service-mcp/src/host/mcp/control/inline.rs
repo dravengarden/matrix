@@ -2,8 +2,8 @@
 use super::{Door, Value, ok, view};
 use crate::join::control::inline::Offered;
 use aside::Mutex;
+use clock::Instant;
 use std::{collections::BTreeMap, sync::PoisonError, time::Duration};
-use tokio::time::Instant;
 
 /// The longest wait, for every provider that has these tools.
 pub(crate) const LIMIT_MS: u64 = 60_000;
@@ -44,7 +44,7 @@ pub(super) async fn wait(
         if Instant::now() >= until {
             return None;
         }
-        tokio::time::sleep_until(until.min(Instant::now() + POLL)).await;
+        clock::sleep_until(until.min(Instant::now() + POLL)).await;
     };
     let mut all = OFFERED.lock().unwrap_or_else(PoisonError::into_inner);
     all.retain(|_, (at, _)| at.elapsed() < HANDOFF);
@@ -69,11 +69,11 @@ pub(in super::super) fn handed_over(door: &Door, operation: &str) {
         return;
     };
     let root = door.root.clone();
-    tokio::spawn(async move {
+    tasks::spawn(async move {
         // The notice leaves the state `owed` at the latest with the turn.
         let end = Instant::now() + LONGEST;
         while Instant::now() < end && !root.inline_seen(&offered).unwrap_or(false) {
-            tokio::time::sleep(POLL * 3).await;
+            clock::sleep(POLL * 3).await;
         }
     });
 }

@@ -64,7 +64,11 @@ const OF_CALL: &str = "SELECT caller FROM agent_calls WHERE call=row.call UNION 
 const NOBODY: &str = "SELECT NULL";
 const HERE: &str = "SELECT row.session";
 /// The wait goes on by itself. That is no change of the session.
-pub(super) const QUIET: [(&str, &str); 1] = [("service_trash_moves", "waited")];
+pub(super) const QUIET: [(&str, &str); 2] = [
+    ("service_trash_moves", "waited"),
+    // Closing its workspace is the first step of its deletion.
+    ("execution_sessions", "state"),
+];
 const BY_CALL: &str = "call IN (SELECT call FROM agent_calls WHERE caller=?1 OR child=?1)";
 
 /// In this order, since some find what is theirs through rows that go later.
@@ -194,6 +198,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_forced_ends", SESSION),
     ("service_forks", SESSION),
     ("service_hibernated", SESSION),
+    ("service_idle_ends", SESSION),
     ("service_idle_queue", SESSION),
     ("service_late_events", SESSION),
     ("service_link_uploads", SESSION),
@@ -439,14 +444,37 @@ pub(super) fn shown_by(tx: &Transaction<'_>, session: &str) -> Result<Vec<String
         .collect::<rusqlite::Result<_>>()?)
 }
 
-/// Why a session cannot go. `lasting` waits for a person, not for the Machine.
+/// What an obstacle waits for.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Until {
+    /// The Machine or the account, which answer by themselves.
+    Soon,
+    /// The work of another session.
+    Later,
+    Person,
+}
+
+/// What stays, and whether the same order can succeed a moment later.
+pub struct Kept {
+    pub item: KeptItem,
+    pub soon: bool,
+}
+
+/// Why a session cannot go.
 pub(super) struct Obstacle {
-    pub lasting: bool,
+    pub until: Until,
     pub reason: String,
 }
 
 fn exists(tx: &Transaction<'_>, sql: &str, session: &str) -> Result<bool> {
     Ok(tx.query_row(&format!("SELECT EXISTS({sql})"), [session], |r| r.get(0))?)
+}
+
+/// Nobody may lose a prompt that was not sent yet.
+pub(super) fn prompts_wait(tx: &Transaction<'_>, s: &str, cursor: &Value) -> Result<bool> {
+    Ok(cursor["queue"].as_array().is_none_or(|q| !q.is_empty())
+        || !cursor["current"].is_null()
+        || exists(tx, "SELECT 1 FROM service_idle_queue WHERE session=?", s)?)
 }
 
 fn actors(session: &str) -> [String; 4] {
@@ -518,6 +546,17 @@ pub(super) struct Mentions {
     since: Option<ledger::Follow>,
     /// The links between sessions and uploads are short and have no numbers.
     linked: bool,
+}
+
+impl Mentions {
+    /// The rows that others wrote since. Ask at the beginning of the deletion:
+    /// what it removes itself names nothing and can be any number of rows.
+    pub(super) fn newer(&self) -> Result<ledger::Rows> {
+        match &self.since {
+            Some(since) => since.rows().context(CHANGED),
+            None => Ok(ledger::Rows::new()),
+        }
+    }
 }
 
 fn each(
@@ -676,6 +715,8 @@ fn needed(tx: &Transaction<'_>) -> Result<BTreeMap<String, u64>> {
 const STEP: i64 = 256 << 10;
 /// So at most 256 rows.
 const ROW: i64 = 1 << 10;
+/// One look for the names of uploads reads for so long at once.
+const PIECE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Drop a piece of what no copy shows any more, and records that have nothing
 /// left to say. False when nothing is left to do.
@@ -813,7 +854,7 @@ pub(crate) struct Remains {
 }
 
 /// Deletions of the last minutes, and whether they were looked at again.
-pub(super) type Fresh = Arc<aside::Mutex<BTreeMap<String, (std::time::Instant, bool)>>>;
+pub(super) type Fresh = Arc<aside::Mutex<BTreeMap<String, (clock::Instant, bool)>>>;
 /// No request that began before the deletion takes this long.
 const LATE: std::time::Duration = std::time::Duration::from_secs(600);
 
@@ -831,7 +872,7 @@ pub(super) type Observed = Arc<aside::Mutex<Looks>>;
 
 /// A checked plan: each session with the number of its move to the Trash, and
 /// what a person saw of its content.
-type Plan = BTreeMap<String, (u64, u64)>;
+pub(super) type Plan = BTreeMap<String, (u64, u64)>;
 #[derive(Default)]
 struct Outcome {
     gone: Vec<String>,
@@ -903,9 +944,9 @@ impl Joined {
         cursor: &Value,
         with: &BTreeSet<String>,
     ) -> Result<Option<Obstacle>> {
-        let stop = |lasting, reason: &str| {
+        let stop = |until, reason: &str| {
             Ok(Some(Obstacle {
-                lasting,
+                until,
                 reason: reason.into(),
             }))
         };
@@ -914,24 +955,15 @@ impl Joined {
             let reason = text
                 .strip_prefix("not accepted: ")
                 .context("rest unknown")?;
-            return stop(cursor["phase"] == "uncertain", reason);
+            let until = match cursor["phase"] == "uncertain" {
+                true => Until::Person,
+                false => Until::Soon,
+            };
+            return stop(until, reason);
         }
-        // A worker that was never bound has no process.
-        if machine::view(tx, s)?.is_some_and(|v| !v.exited && v.binding.worker.is_some())
-            || exists(
-                tx,
-                "SELECT 1 FROM service_runs WHERE session=? AND exited=0 AND worker IS NOT NULL",
-                s,
-            )?
-        {
-            return stop(false, "its worker is still ending, try again");
-        }
-        if cursor["queue"].as_array().is_none_or(|q| !q.is_empty())
-            || !cursor["current"].is_null()
-            || exists(tx, "SELECT 1 FROM service_idle_queue WHERE session=?", s)?
-        {
+        if prompts_wait(tx, s, cursor)? {
             return stop(
-                true,
+                Until::Person,
                 "prompts are waiting, restore it and withdraw them first",
             );
         }
@@ -951,13 +983,80 @@ impl Joined {
                 s,
             )?
         {
-            return stop(true, "an outcome is unknown, review it first");
+            return stop(Until::Person, "an outcome is unknown, review it first");
         }
-        if crate::execution::reserved_in(tx, s)? {
+        if crate::execution::reserved_in(tx, s)? && self.closer().is_none() {
             return stop(
-                true,
-                "its commands ran on another Machine, that is not cleaned up yet",
+                Until::Person,
+                "its commands ran on another Machine, and no such Machine is set now",
             );
+        }
+        if crate::execution::reserved_in(tx, s)?
+            && exists(tx, "SELECT 1 FROM execution_pending WHERE session=?", s)?
+        {
+            return stop(Until::Person, "an outcome is unknown, review it first");
+        }
+        // Nobody looked yet at how this call ended.
+        if exists(
+            tx,
+            "SELECT 1 FROM agent_calls c WHERE c.state='unclear' AND (c.caller=?1 OR c.child=?1)
+             AND NOT EXISTS(SELECT 1 FROM service_ops o JOIN link_targets t ON t.id=o.attempt
+             WHERE o.session=c.child AND o.id='command:'||c.prompt AND t.reviewed=1)",
+            s,
+        )? {
+            return stop(
+                Until::Person,
+                "the outcome of a call is unknown, review it first",
+            );
+        }
+        if exists(
+            tx,
+            "SELECT 1 FROM agent_calls WHERE state='open' AND (caller=?1 OR child=?1)",
+            s,
+        )? {
+            return stop(Until::Later, "a call between sessions is still open");
+        }
+        // A result that the caller has not read would be lost for it.
+        let callers = tx
+            .prepare(&format!(
+                "SELECT DISTINCT c.caller FROM {} c WHERE c.child=? AND (c.notice='owed'
+                 OR (c.notice='queued' AND NOT EXISTS(SELECT 1 FROM service_ops o LEFT JOIN attempts a ON a.attempt_id=o.attempt
+                 LEFT JOIN service_dropped d ON d.session=o.session AND d.id=o.id
+                 WHERE o.session=c.caller AND o.id='command:notice:'||c.call AND (a.outcome IS NOT NULL OR d.id IS NOT NULL))))",
+                calls_notice::OWING
+            ))?
+            .query_map([s], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        if callers.iter().any(|caller| !with.contains(caller)) {
+            return stop(
+                Until::Later,
+                "the session that asked for its result has not read it yet",
+            );
+        }
+        let copies = tx
+            .prepare(
+                "SELECT f.session FROM service_forks f JOIN service_sessions USING(session) WHERE f.source=?",
+            )?
+            .query_map([s], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        for copy in copies.iter().filter(|copy| !with.contains(*copy)) {
+            // Its first worker still reads the conversation and worktree of this one.
+            if clearing::position(tx, copy)? == 0
+                && machine::view(tx, copy)?.is_none_or(|v| v.thread_id().is_none())
+            {
+                return stop(Until::Later, "a copy of it has not started yet");
+            }
+        }
+        // What ends by itself comes last, so that it hides nothing else.
+        // A worker that was never bound has no process.
+        if machine::view(tx, s)?.is_some_and(|v| !v.exited && v.binding.worker.is_some())
+            || exists(
+                tx,
+                "SELECT 1 FROM service_runs WHERE session=? AND exited=0 AND worker IS NOT NULL",
+                s,
+            )?
+        {
+            return stop(Until::Soon, "its worker is still ending, try again");
         }
         for actor in actors(s) {
             if exists(
@@ -966,7 +1065,7 @@ impl Joined {
                  AND (parked=1 OR json_extract(CAST(payload AS TEXT),'$.tag')<>'timer')",
                 &actor,
             )? {
-                return stop(false, "an input is still being handled, try again");
+                return stop(Until::Soon, "an input is still being handled, try again");
             }
         }
         for (sql, reason) in [
@@ -983,10 +1082,6 @@ impl Joined {
                 "a command is still being settled, try again",
             ),
             (
-                "SELECT 1 FROM agent_calls WHERE state='open' AND (caller=?1 OR child=?1)",
-                "a call between sessions is still open",
-            ),
-            (
                 "SELECT 1 FROM service_provider_updates WHERE session=?",
                 "its agent is still being updated, try again",
             ),
@@ -996,49 +1091,23 @@ impl Joined {
             ),
         ] {
             if exists(tx, sql, s)? {
-                return stop(false, reason);
+                return stop(Until::Soon, reason);
             }
         }
-        // Nobody looked yet at how this call ended.
-        if exists(
-            tx,
-            "SELECT 1 FROM agent_calls c WHERE c.state='unclear' AND (c.caller=?1 OR c.child=?1)
-             AND NOT EXISTS(SELECT 1 FROM service_ops o JOIN link_targets t ON t.id=o.attempt
-             WHERE o.session=c.child AND o.id='command:'||c.prompt AND t.reviewed=1)",
-            s,
-        )? {
-            return stop(true, "the outcome of a call is unknown, review it first");
-        }
-        // A result that the caller has not read would be lost for it.
-        let callers = tx
-            .prepare(&format!(
-                "SELECT DISTINCT c.caller FROM {} c WHERE c.child=? AND (c.notice='owed'
-                 OR (c.notice='queued' AND NOT EXISTS(SELECT 1 FROM service_ops o LEFT JOIN attempts a ON a.attempt_id=o.attempt
-                 LEFT JOIN service_dropped d ON d.session=o.session AND d.id=o.id
-                 WHERE o.session=c.caller AND o.id='command:notice:'||c.call AND (a.outcome IS NOT NULL OR d.id IS NOT NULL))))",
-                calls_notice::OWING
-            ))?
+        // The next sweep turns this into a notice. It drops what never ends.
+        let watchers = tx
+            .prepare("SELECT DISTINCT caller FROM agent_watches WHERE child=? AND state='open'")?
             .query_map([s], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?;
-        if callers.iter().any(|caller| !with.contains(caller)) {
+        if watchers.iter().any(|caller| !with.contains(caller)) {
             return stop(
-                false,
-                "the session that asked for its result has not read it yet",
+                Until::Soon,
+                "the session that waits for its answer has not been told yet, try again",
             );
         }
-        let copies = tx
-            .prepare(
-                "SELECT f.session FROM service_forks f JOIN service_sessions USING(session) WHERE f.source=?",
-            )?
-            .query_map([s], |r| r.get(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()?;
-        for copy in copies.iter().filter(|copy| !with.contains(*copy)) {
-            // Its first worker still reads the conversation and worktree of this one.
-            if clearing::position(tx, copy)? == 0
-                && machine::view(tx, copy)?.is_none_or(|v| v.thread_id().is_none())
-            {
-                return stop(false, "a copy of it has not started yet");
-            }
+        // The last one: nothing else speaks against the deletion.
+        if crate::execution::reserved_in(tx, s)? && !crate::execution::closed(tx, s)? {
+            return stop(Until::Soon, CLOSES);
         }
         Ok(None)
     }
@@ -1077,6 +1146,39 @@ impl Joined {
         folders: Option<&FolderPlan>,
         swept: &Swept,
     ) -> Result<Result<Outcome, Vec<KeptItem>>> {
+        Ok(self
+            .erase_also(who, plan, drafts, folders, swept, &|_| Ok(()))?
+            .map_err(|kept| kept.into_iter().map(|one| one.item).collect()))
+    }
+
+    /// The same for `who` with a receipt of its own in the same transaction.
+    pub(super) fn erase_for(
+        &self,
+        who: &Principal,
+        operation: &str,
+        plan: &Plan,
+        folders: Option<&FolderPlan>,
+        also: &dyn Fn(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Result<(), Vec<Kept>>> {
+        let who = Some((who, operation));
+        let done = self.erase_also(who, plan, &[], folders, &Swept::default(), also)?;
+        if let Err(kept) = &done {
+            // The caller asks again soon and finds them closed.
+            let kept: Vec<_> = kept.iter().map(|one| one.item.clone()).collect();
+            self.close_kept(&kept, std::time::Duration::ZERO)?;
+        }
+        Ok(done.map(drop))
+    }
+
+    fn erase_also(
+        &self,
+        who: Option<(&Principal, &str)>,
+        plan: &Plan,
+        drafts: &[TrashDraft],
+        folders: Option<&FolderPlan>,
+        swept: &Swept,
+        also: &dyn Fn(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Result<Outcome, Vec<Kept>>> {
         ensure!(!self.db.needs_review(), "review required");
         // Keep old receipts readable across an upgrade.
         let digest = match folders {
@@ -1123,6 +1225,7 @@ impl Joined {
         })?)?;
         let result = self.db.erase_with(&all, |tx, tables| {
             known(tables)?;
+            let newer = mentions.newer()?;
             if let Some((who, operation)) = who
                 && let Some(done) = planned(tx, who, operation, &digest)?
             {
@@ -1141,6 +1244,7 @@ impl Joined {
                 }
                 if content::version(tx, s)? != Some(saw) {
                     keep(&mut kept, s, "something in it changed since it was shown")?;
+                    kept.last_mut().context("kept")?.soon = true;
                     continue;
                 }
                 if let Some(wait) = &wait
@@ -1172,6 +1276,7 @@ impl Joined {
                 Self::check_revision(tx, s, *revision)?;
                 if let Some(o) = self.obstacle(tx, s, cursor, &with)? {
                     keep(&mut kept, s, &o.reason)?;
+                    kept.last_mut().context("kept")?.soon = o.until == Until::Soon;
                 }
             }
             ensure!(kept.is_empty(), STAYS);
@@ -1203,7 +1308,7 @@ impl Joined {
                 };
                 folder_erase::erase(tx, &self.offers, &operation, items)?;
             }
-            self.drop_uploads(tx, uploads, &all, &mentions)?;
+            self.drop_uploads(tx, uploads, &all, &mentions, &newer)?;
             let done = Outcome {
                 gone: plan.keys().cloned().collect(),
                 drafts,
@@ -1211,6 +1316,7 @@ impl Joined {
             if let Some((who, operation)) = who {
                 record(tx, who, operation, Some((&digest, &done)))?;
             }
+            also(tx)?;
             Ok(done)
         });
         if !kept.is_empty() {
@@ -1225,7 +1331,7 @@ impl Joined {
         self.overwrite();
         let mut fresh = self.erased.lock().expect("fresh deletions");
         for s in &done.gone {
-            fresh.insert(s.clone(), (std::time::Instant::now(), false));
+            fresh.insert(s.clone(), (clock::Instant::now(), false));
             self.changed(s);
         }
         if !done.drafts.is_empty() {
@@ -1386,21 +1492,32 @@ impl Joined {
                 _ => "*",
             };
             ensure!(numbered, "{table} has no row numbers");
-            self.db.read_with(|tx| {
-                let sql = format!("SELECT rowid,{columns} FROM \"{table}\"");
-                let mut all = tx.prepare(&sql)?;
-                let width = all.column_count();
-                let mut all = all.query([])?;
-                while let Some(row) = all.next()? {
-                    for column in 1..width {
-                        if text(row, column)?.is_some_and(|text| names_one(text, &uploads)) {
-                            rows.insert((table.clone(), row.get(0)?));
-                            break;
+            // In pieces, since a read ends with an error after some seconds and a
+            // table has no bound. What changes between two of them is followed.
+            let sql =
+                format!("SELECT rowid,{columns} FROM \"{table}\" WHERE rowid>? ORDER BY rowid");
+            let mut after = Some(i64::MIN);
+            while let Some(last) = after {
+                after = self.db.read_with(|tx| {
+                    let begun = clock::Instant::now();
+                    let mut all = tx.prepare(&sql)?;
+                    let width = all.column_count();
+                    let mut all = all.query([last])?;
+                    while let Some(row) = all.next()? {
+                        let number = row.get(0)?;
+                        for column in 1..width {
+                            if text(row, column)?.is_some_and(|text| names_one(text, &uploads)) {
+                                rows.insert((table.clone(), number));
+                                break;
+                            }
+                        }
+                        if begun.elapsed() > PIECE {
+                            return Ok(Some(number));
                         }
                     }
-                }
-                Ok(())
-            })?;
+                    Ok(None)
+                })?;
+            }
         }
         Ok(Mentions {
             uploads,
@@ -1417,14 +1534,13 @@ impl Joined {
         mut uploads: BTreeSet<String>,
         actors: &[String],
         seen: &Mentions,
+        newer: &ledger::Rows,
     ) -> Result<()> {
-        let Some(since) = &seen.since else {
-            ensure!(uploads.is_empty(), CHANGED);
-            return Ok(());
-        };
         ensure!(uploads.is_subset(&seen.uploads), CHANGED);
-        let newer = since.rows().context(CHANGED)?;
-        for (table, row) in seen.rows.union(&newer) {
+        if uploads.is_empty() {
+            return Ok(());
+        }
+        for (table, row) in seen.rows.union(newer) {
             let sql = if table == "deliveries" {
                 "SELECT payload FROM deliveries WHERE rowid=?1 AND recipient NOT IN (SELECT value FROM json_each(?2))".into()
             } else if refers(table) {
@@ -1502,13 +1618,24 @@ impl Joined {
                     !plan.is_empty() || !drafts.is_empty() || q.folders.is_some(),
                     "not accepted: nothing is named"
                 );
-                match self.erase_all(
-                    Some((&who, &q.operation)),
-                    &plan,
-                    drafts,
-                    q.folders.as_ref(),
-                    &Swept::default(),
-                )? {
+                let erase = || {
+                    self.erase_all(
+                        Some((&who, &q.operation)),
+                        &plan,
+                        drafts,
+                        q.folders.as_ref(),
+                        &Swept::default(),
+                    )
+                };
+                let mut done = erase()?;
+                // The whole deletion takes the turn to write. It is asked once
+                // more when the workspaces are closed, not while they close.
+                if let Err(kept) = &done
+                    && self.close_kept(kept, CLOSE_WAIT)?
+                {
+                    done = erase()?;
+                }
+                match done {
                     Ok(done) => self.told(done),
                     Err(kept) => Ok(TrashState {
                         done: Some(false),
@@ -1678,11 +1805,39 @@ impl Joined {
         })
     }
 
+    /// Closes the workspaces on other Machines once nothing else keeps any of
+    /// these sessions. Says whether all are closed within this time.
+    fn close_kept(&self, kept: &[KeptItem], wait: std::time::Duration) -> Result<bool> {
+        use crate::execution::Closing;
+        let Some(router) = self.closer() else {
+            return Ok(false);
+        };
+        if kept.is_empty() || kept.iter().any(|k| k.reason != CLOSES) {
+            return Ok(false);
+        }
+        let end = clock::Instant::now() + wait;
+        loop {
+            let (mut closed, mut offline) = (true, false);
+            for item in kept {
+                let now = router.close(&item.session)?;
+                closed &= now == Closing::Done;
+                offline |= now == Closing::Offline;
+            }
+            if closed || offline || clock::Instant::now() >= end {
+                return Ok(closed);
+            }
+            clock::block(std::time::Duration::from_millis(200));
+        }
+    }
+
     /// A refusal is asked again at the next look, as it is then.
     fn expired(&self, plan: &Plan, swept: &Swept) -> Result<Vec<String>> {
         match self.erase_all(None, plan, &[], None, swept) {
             Ok(Ok(outcome)) => Ok(outcome.gone),
-            Ok(Err(_)) => Ok(vec![]),
+            // The next look finds them closed.
+            Ok(Err(kept)) => self
+                .close_kept(&kept, std::time::Duration::ZERO)
+                .map(|_| vec![]),
             Err(error) if error.to_string().starts_with("not accepted: ") => Ok(vec![]),
             Err(error) => Err(error),
         }
@@ -1697,7 +1852,7 @@ impl Joined {
         let left = self.remains()?;
         let mut fresh = self.erased.lock().expect("fresh deletions");
         for item in left {
-            fresh.insert(item.session, (std::time::Instant::now(), false));
+            fresh.insert(item.session, (clock::Instant::now(), false));
         }
         Ok(())
     }
@@ -1813,7 +1968,7 @@ impl Joined {
         }
         let mut kept = self
             .obstacle(tx, s, cursor, &BTreeSet::new())?
-            .filter(|o| o.lasting)
+            .filter(|o| o.until == Until::Person)
             .map(|o| o.reason);
         // Its folder goes with all that is in it, so the last of them counts.
         let unit = trash_waits::unit(tx, Some(s), None)?;
@@ -1869,10 +2024,13 @@ pub(super) fn waited(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
         .optional()?)
 }
 
-fn keep(kept: &mut Vec<KeptItem>, s: &str, reason: &str) -> Result<()> {
-    kept.push(KeptItem {
-        session: s.parse().map_err(|_| anyhow::anyhow!("invalid session"))?,
-        reason: reason.chars().take(256).collect(),
+fn keep(kept: &mut Vec<Kept>, s: &str, reason: &str) -> Result<()> {
+    kept.push(Kept {
+        item: KeptItem {
+            session: s.parse().map_err(|_| anyhow::anyhow!("invalid session"))?,
+            reason: reason.chars().take(256).collect(),
+        },
+        soon: false,
     });
     Ok(())
 }
@@ -1909,6 +2067,10 @@ fn take_batch(tx: &Transaction<'_>, owner: &str, drafts: &[TrashDraft]) -> Resul
     )?)
 }
 
+/// How long a person waits for that. A Machine needs at most this to end one.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
+/// The Machine with its files has to confirm this first.
+const CLOSES: &str = "its workspace on another Machine is not closed yet, try again";
 const CHANGED: &str = "not accepted: its files changed meanwhile, try again";
 const STAYS: &str = "not accepted: something in the plan stays in Trash";
 
@@ -3640,6 +3802,11 @@ pub(crate) mod tests {
         };
         draft("old", &ids[0])?;
         draft("gone", &ids[1])?;
+        // The deletion itself can remove more rows than are followed.
+        shelf.run(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001)
+             INSERT INTO service_drafts SELECT 'b','own'||i,1,x'7b7d' FROM n",
+        )?;
         let joined = &shelf.joined;
         let all: BTreeSet<String> = ids.iter().cloned().collect();
         let seen = joined.mentions(all.clone())?;
@@ -3647,7 +3814,9 @@ pub(crate) mod tests {
         shelf.run("DELETE FROM service_drafts WHERE id='gone'")?;
         let drop = || {
             joined.db.erase_with(&[], |tx, _| {
-                joined.drop_uploads(tx, all.clone(), &[], &seen)
+                let newer = seen.newer()?;
+                tx.execute("DELETE FROM service_drafts WHERE id GLOB 'own*'", [])?;
+                joined.drop_uploads(tx, all.clone(), &[], &seen, &newer)
             })
         };
         drop()?;
@@ -3726,6 +3895,23 @@ pub(crate) mod tests {
         // The older release can read what is left.
         let db = rusqlite::Connection::open(shelf.path.join("ledger.sqlite"))?;
         super::super::return_check::contents(&db)
+    }
+
+    #[test]
+    fn a_session_stays_until_the_one_that_waits_for_it_was_told() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["asks", "answers"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        shelf.run(
+            "INSERT INTO agent_watches(call,caller,child,prompt,created_ms)
+             VALUES('w','asks','answers','p',1)",
+        )?;
+        assert!(shelf.refusal("answers")?.contains("has not been told yet"));
+        // Nobody is left to tell when both go.
+        assert_eq!(shelf.erase(&["asks", "answers"])?, ["answers", "asks"]);
+        assert!(shelf.left()?.is_empty());
+        Ok(())
     }
 
     #[test]

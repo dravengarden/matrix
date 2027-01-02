@@ -1,7 +1,9 @@
 //! The Machine browser of an account, taken over from the old service
 //! (docs/machine-browser.md): the same paths, answers, times and rules. A
-//! person opens and uses it, never an agent. The service passes picture and
-//! input on without looking at them, and keeps and prints nothing about it.
+//! person opens and uses it. A session of that person may open, send on and
+//! stop it through `control.apply`, as before, and never sees the picture. The
+//! service passes picture and input on without looking at them, and keeps and
+//! prints nothing about it.
 mod kept;
 
 use super::{
@@ -24,6 +26,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use clock::timeout;
 use futures_util::StreamExt;
 use kept::{Kept, Profile};
 use machine_link::Connection;
@@ -42,7 +45,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{sync::watch, time::timeout};
+use tokio::sync::watch;
 
 const PROTOCOL: &str = "cowboy-browser-v1";
 const SIGN_IN_AGAIN: u16 = 4001;
@@ -551,7 +554,7 @@ async fn act(
     if action == "reset" {
         // A lost HTTP client must not abandon the reset or its receipt.
         return respond(
-            tokio::spawn(async move { door.act(&caller, &account, &action, &text).await })
+            tasks::spawn(async move { door.act(&caller, &account, &action, &text).await })
                 .await
                 .unwrap_or(Err("browser_command_failed")),
         );
@@ -839,7 +842,7 @@ impl View {
         };
         // The person may have left between the two halves.
         let check = self.access.0.clone();
-        if !matches!(tokio::task::spawn_blocking(move || check()).await, Ok(true)) {
+        if !matches!(tasks::blocking(move || check()).await, Ok(true)) {
             return End::SignIn;
         }
         if let Some(first) = self.first.take() {
@@ -848,7 +851,7 @@ impl View {
                 return End::Over;
             }
         }
-        let mut heartbeat = tokio::time::interval(HEARTBEAT);
+        let mut heartbeat = clock::interval(HEARTBEAT);
         heartbeat.tick().await;
         loop {
             tokio::select! {

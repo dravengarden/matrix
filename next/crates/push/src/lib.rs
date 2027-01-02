@@ -4,17 +4,13 @@ mod generated;
 use anyhow::{Result, bail, ensure};
 use aside::Mutex;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use clock::Instant;
 pub use generated::*;
 use ledger::Journal;
 use rusqlite::{OptionalExtension, Transaction};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::HashMap,
-    path::PathBuf,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 type Leases = HashMap<String, (String, Instant)>;
 #[cfg(test)]
 mod tests;
@@ -307,7 +303,7 @@ impl Push {
             tokio::select! {
                 _=stop.changed()=>break,
                 _=self.wake.notified()=>{},
-                _=tokio::time::sleep(Duration::from_secs(1))=>{},
+                _=clock::sleep(Duration::from_secs(1))=>{},
             }
         }
     }

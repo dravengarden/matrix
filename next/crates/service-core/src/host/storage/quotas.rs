@@ -178,7 +178,7 @@ impl Quotas {
                 for (_, label) in accounts {
                     self.refresh(&label).await;
                 }
-                tokio::time::sleep(LOOK).await;
+                clock::sleep(LOOK).await;
             };
             tokio::select! { _ = stop.changed() => break, () = round => {} }
         }
@@ -266,7 +266,7 @@ impl Quotas {
     pub(in crate::host) async fn refresh(self: &Arc<Self>, label: &str) -> Answer {
         let this = self.clone();
         let label = self.named(label);
-        tokio::spawn(async move { this.ask(label).await })
+        tasks::spawn(async move { this.ask(label).await })
             .await
             .unwrap_or(Answer::Unavailable)
     }
@@ -283,7 +283,7 @@ impl Quotas {
         }
         let _busy = Busy(self.clone(), label.clone());
         let look = (self.clone(), label.clone(), provider.clone());
-        let due = tokio::task::spawn_blocking(move || look.0.due(&look.1, &look.2, now())).await;
+        let due = tasks::blocking(move || look.0.due(&look.1, &look.2, now())).await;
         if !matches!(due, Ok(true)) {
             return Answer::NotDue;
         }
@@ -305,7 +305,7 @@ impl Quotas {
             answer
         } else {
             let order = (self.clone(), label.clone());
-            let places = tokio::task::spawn_blocking(move || order.0.ordered(&order.1)).await;
+            let places = tasks::blocking(move || order.0.ordered(&order.1)).await;
             let mut answer = Answer::Unavailable;
             for place in places.unwrap_or_default() {
                 answer = self.limits(place, label.clone()).await;
@@ -319,8 +319,7 @@ impl Quotas {
             return answer;
         };
         let (this, scope) = (self.clone(), asked);
-        let settled =
-            tokio::task::spawn_blocking(move || quota::settle(&this.db, &scope, outcome)).await;
+        let settled = tasks::blocking(move || quota::settle(&this.db, &scope, outcome)).await;
         let failures = settled.ok().and_then(Result::ok).unwrap_or(0);
         let mut state = self.state.lock().unwrap();
         state.refused.remove(&label);
@@ -346,7 +345,7 @@ impl Quotas {
         } else {
             READER
         };
-        let asked = tokio::task::spawn_blocking(move || {
+        let asked = tasks::blocking(move || {
             let free = if codex {
                 route.login().is_some_and(|l| l.unstopped(&route))
             } else {
@@ -367,10 +366,10 @@ impl Quotas {
             Ok(Ok(None)) => return Answer::NotDue,
             _ => return Answer::Unavailable,
         };
-        match tokio::time::timeout(wait, answer).await {
+        match clock::timeout(wait, answer).await {
             Ok(Ok(Ok(quota))) => {
                 let db = self.db.clone();
-                let saved = tokio::task::spawn_blocking(move || {
+                let saved = tasks::blocking(move || {
                     let legacy = if codex {
                         let prior = quota::previous_generation(&db, &scope)?;
                         anyhow::ensure!(
@@ -399,7 +398,7 @@ impl Quotas {
     async fn windows(self: &Arc<Self>, route: Route) -> Answer {
         let at = now();
         let (this, scope) = (self.clone(), route.scope.clone());
-        let send = tokio::task::spawn_blocking(move || {
+        let send = tasks::blocking(move || {
             let row = provider(&route, "", false).map_err(|_| Error::Account)?;
             if !row.signed_in || row.pending || row.uncertain || !row.holds.is_empty() {
                 return Err(Error::Account);
@@ -436,7 +435,7 @@ impl Quotas {
         }
         // Wait only for the answer to this question. Never ask again on timeout.
         for _ in 0..110 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            clock::sleep(Duration::from_millis(100)).await;
             match quota::answered(&self.db, &scope, at) {
                 Ok(Some(true)) => return Answer::Read,
                 Ok(None) => {}

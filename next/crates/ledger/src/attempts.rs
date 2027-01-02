@@ -1,5 +1,6 @@
 //! Adapted from actor_ledger/effects.rs at 68e580ad7ad79c634f211474a3e522253b27a265.
 //! All classes use one reservation. Only native reconciliation can resolve it.
+use crate::Kept;
 use crate::{Journal, decode, encode, id};
 use actor_contract::{
     Attempt, AttemptRef, CommandAnswer, Effect, EffectResult, EffectResultTag, Input, Outcome,
@@ -42,7 +43,7 @@ pub(crate) fn lookup(
     key: &str,
 ) -> Result<Option<(String, Attempt, Option<Outcome>)>> {
     let row = db
-        .query_row(
+        .kept_row(
             "SELECT scope,destination,epoch,number,outcome FROM attempts WHERE attempt_id=?",
             [key],
             |r| {

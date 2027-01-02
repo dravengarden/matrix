@@ -27,7 +27,7 @@ pub(super) fn dead(v: &View) -> bool {
 }
 
 pub(super) fn ending(tx: &Transaction<'_>, s: &str, v: &View) -> Result<bool> {
-    Ok(tx.query_row(
+    Ok(tx.kept_row(
         "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
         (s, v.binding.epoch),
         |r| r.get(0),
@@ -35,7 +35,7 @@ pub(super) fn ending(tx: &Transaction<'_>, s: &str, v: &View) -> Result<bool> {
 }
 
 pub(super) fn wished(tx: &Transaction<'_>, s: &str) -> Result<bool> {
-    Ok(tx.query_row(
+    Ok(tx.kept_row(
         "SELECT EXISTS(SELECT 1 FROM service_again WHERE session=?)",
         [s],
         |r| r.get(0),
@@ -320,7 +320,7 @@ impl Joined {
         };
         self.enqueue_end(&q, &v, operation, |tx| {
             ensure!(!ending(tx, s, &v)?, "worker changed");
-            Ok(())
+            crate::execution::wish(tx, s)
         })?;
         Ok(true)
     }

@@ -9,6 +9,10 @@ use std::time::Duration;
 pub(crate) const TURN_CHANGED: &str = "not accepted: the captured turn has changed";
 pub(crate) const NOT_CANCELLED: &str = "not accepted: the captured turn could not be cancelled";
 pub const NEEDS_PERSON: &str = "This queue is paused because its prompts may already have been sent. A person must look at it and resume it in the app. Nothing was changed.";
+/// The worker has the last message and has not reported its turn yet. This is
+/// over in a moment, unlike what only a person can clear.
+pub const ON_ITS_WAY: &str =
+    "not accepted: the session still works, its last message is on its way; try again in a moment";
 /// Reasons that the old Matrix said without a prefix.
 pub fn is_reason(said: &str) -> bool {
     [TURN_CHANGED, NOT_CANCELLED]
@@ -24,9 +28,13 @@ pub(super) struct Past {
     session: String,
     prompt: String,
     /// The turn to stop, with its prompt. Never a later one.
-    turn: Option<(String, DeliveryTarget)>,
+    pub(super) turn: Option<(String, DeliveryTarget)>,
     /// The queue was paused when the message came.
     held: bool,
+    /// Who sends it past the others and the number of that, if the message is
+    /// not one that this session sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) by: Option<(String, String)>,
 }
 
 /// The turn that runs now, with its prompt.
@@ -58,7 +66,7 @@ pub(super) fn state(tx: &Transaction<'_>, session: &str) -> Result<Value> {
 }
 
 /// Something was sent there and nobody knows what became of it.
-fn uncertain(state: &Value) -> bool {
+pub(super) fn uncertain(state: &Value) -> bool {
     state["restored"] == true
         || state["cursor"]["phase"] == "uncertain"
         || state["cursor"]["missing_until"]
@@ -67,6 +75,51 @@ fn uncertain(state: &Value) -> bool {
 }
 
 impl Joined {
+    /// Why nothing may be sent or stopped there now, if anybody has to wait.
+    pub(super) fn doubt(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        state: &Value,
+    ) -> Result<Option<&'static str>> {
+        if !uncertain(state) {
+            return Ok(None);
+        }
+        let cursor = &state["cursor"];
+        let lost = state["restored"] == true || cursor["missing_until"].as_u64().unwrap_or(0) > 0;
+        let Some(id) = cursor["attempt_id"].as_str().filter(|_| !lost) else {
+            return Ok(Some(NEEDS_PERSON));
+        };
+        // Written or refused for certain: the session takes that over next.
+        let settled = || -> Result<bool> {
+            let outcome: Option<Option<Vec<u8>>> = tx
+                .query_row(
+                    "SELECT outcome FROM attempts WHERE attempt_id=?",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(match outcome.flatten() {
+                Some(raw) => !matches!(serde_json::from_slice(&raw)?, a::Outcome::Unknown(_)),
+                None => false,
+            })
+        };
+        Ok(Some(if self.delivery_wait(session, id) || settled()? {
+            ON_ITS_WAY
+        } else {
+            NEEDS_PERSON
+        }))
+    }
+
+    /// The same as the answer to an operation.
+    pub(super) fn free(&self, tx: &Transaction<'_>, session: &str, state: &Value) -> Result<()> {
+        match self.doubt(tx, session, state)? {
+            None => Ok(()),
+            Some(ON_ITS_WAY) => bail!(ON_ITS_WAY),
+            Some(doubt) => bail!("not accepted: {doubt}"),
+        }
+    }
+
     /// What is known about a message that replaces a turn. Only a write that
     /// the worker got counts as submitted.
     pub(super) fn past_outcome(&self, receipt: &mut Value) -> Result<()> {
@@ -90,7 +143,7 @@ impl Joined {
                 exists("service_ops")?,
                 exists("service_dropped")?,
                 steered_into(tx, &target, &prompt)?,
-                uncertain(&state(tx, &target)?),
+                service.doubt(tx, &target, &state(tx, &target)?)? == Some(NEEDS_PERSON),
             ))
         })?;
         let (status, error) = match (stored, steered) {
@@ -136,7 +189,7 @@ impl Joined {
     ) -> Result<Past> {
         self.db.read_with(|tx| {
             let state = state(tx, session)?;
-            ensure!(!uncertain(&state), "not accepted: {NEEDS_PERSON}");
+            self.free(tx, session, &state)?;
             let now = running(tx, session)?;
             if let Some(captured) = captured {
                 ensure!(
@@ -154,6 +207,7 @@ impl Joined {
                 prompt: prompt.into(),
                 turn: now,
                 held: pausing::mark(tx, session)?.is_some() || state["paused_by_stop"] == true,
+                by: None,
             })
         })
     }
@@ -162,7 +216,7 @@ impl Joined {
     /// fails here leaves it first in the queue.
     pub(super) async fn push(&self, caller: &str, operation: &str, past: &Past) {
         for wait in TRIES {
-            tokio::time::sleep(Duration::from_millis(wait)).await;
+            clock::sleep(Duration::from_millis(wait)).await;
             if self.pushed(caller, operation, past).await {
                 return;
             }
@@ -215,8 +269,12 @@ impl Joined {
         let (session, prompt) = (past.session.as_str(), past.prompt.as_str());
         // Stopping and sending past a pause belong to the owner of both. The
         // record names the session that sent the message.
-        let Principal::Agent(caller) = self.command_sender(session, &command(prompt), None)? else {
-            bail!("unknown sender")
+        let (caller, number) = match &past.by {
+            Some((caller, number)) => (caller.clone(), number.as_str()),
+            None => match self.command_sender(session, &command(prompt), None)? {
+                Principal::Agent(caller) => (caller, prompt),
+                _ => bail!("unknown sender"),
+            },
         };
         let order = Order::helping(caller, prompt);
         let (state, held, now) = self.db.read_with(|tx| {
@@ -237,7 +295,7 @@ impl Joined {
         if past.held && (held || state["paused_by_stop"] == true) {
             let now = Request::SendNow(SendNow {
                 tag: SendNowTag::SendNow,
-                operation: format!("now-{prompt}"),
+                operation: format!("now-{number}"),
                 session: session.into(),
                 prompt: prompt.into(),
                 wrap: None,
@@ -251,7 +309,7 @@ impl Joined {
         {
             let stop = Request::Stop(Stop {
                 tag: StopTag::Stop,
-                operation: format!("stop-{prompt}"),
+                operation: format!("stop-{number}"),
                 session: session.into(),
                 prompt: turn.clone(),
                 turn_only: Some(true),

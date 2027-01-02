@@ -123,12 +123,15 @@ impl Commits {
 
     /// Until there is a later commit than this one, or the time is over.
     pub(super) fn after(&self, count: u64, most: Duration) -> bool {
-        let last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        let (last, _) = self
-            .ring
-            .wait_timeout_while(last, most, |last| last.count <= count)
-            .unwrap_or_else(PoisonError::into_inner);
-        last.count > count
+        let until = clock::Instant::now() + most;
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let left = until.saturating_duration_since(clock::Instant::now());
+            if last.count > count || left.is_zero() {
+                return last.count > count;
+            }
+            last = clock::wait(&self.ring, last, left);
+        }
     }
 }
 

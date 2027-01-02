@@ -134,7 +134,7 @@ pub(super) fn routes(
         client,
         on: Arc::default(),
     };
-    tokio::spawn(reading.clone().erase_all(stop));
+    tasks::spawn(reading.clone().erase_all(stop));
     Ok(Some(router(reading)))
 }
 
@@ -173,7 +173,7 @@ fn plain(code: Code, kind: &'static str, body: Body) -> Response {
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T, Code> {
-    match tokio::task::spawn_blocking(work).await {
+    match tasks::blocking(work).await {
         Ok(Ok(value)) => Ok(value),
         _ => Err(Code::SERVICE_UNAVAILABLE),
     }
@@ -204,7 +204,7 @@ async fn write(
     Json(q): Json<ReaderWrite>,
 ) -> Answer {
     let owner = person(c)?;
-    let edited = tokio::task::spawn_blocking(move || {
+    let edited = tasks::blocking(move || {
         auth.browser_edit(&headers, &owner, |recent| r.edit(&owner, q, recent()))
     })
     .await

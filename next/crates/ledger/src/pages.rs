@@ -51,7 +51,7 @@ impl Journal {
         // The set of these lives in the writer's connection.
         self.turn(Location::caller(), |db| {
             ensure!(!db.blocked, "review required");
-            let mut stmt = db.db.prepare(
+            let mut stmt = db.db.prepare_cached(
                 "SELECT e.cursor,l.actor,l.revision,d.input_id,e.payload,e.effect_id
             FROM unclaimed_effects u CROSS JOIN dispatchable e ON e.cursor=u.cursor
             JOIN log l USING(receipt) JOIN deliveries d ON d.id=e.item
@@ -172,7 +172,7 @@ impl Journal {
         values: &[&dyn rusqlite::ToSql],
     ) -> Result<Vec<Entry>> {
         self.look(Location::caller(), |db, _| {
-            let mut stmt = db.prepare(sql)?;
+            let mut stmt = db.prepare_cached(sql)?;
             let mut rows = stmt.query(values)?;
             let mut page = Vec::new();
             while let Some(row) = rows.next()? {

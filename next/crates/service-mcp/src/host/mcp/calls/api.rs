@@ -136,7 +136,7 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
     if name == "calls.cancel" && operation.as_deref() != query["call"].as_str() {
         return no("operation_must_be_call_id");
     }
-    let started = tokio::time::Instant::now();
+    let started = clock::Instant::now();
     let deadline = started + Duration::from_millis(wait);
     loop {
         let response = calls::invoke(
@@ -231,7 +231,12 @@ pub(super) fn finish(door: &Door, result: anyhow::Result<Value>) -> Value {
         {
             no("preset_refused")
         }
+        Err(e) if e.is::<calls::managed::NoSource>() => {
+            let why = e.downcast_ref::<calls::managed::NoSource>();
+            refused("source_unavailable", why.map_or("", |e| e.0))
+        }
         Err(e) if e.is::<No>() => no(agent_use::DENIED),
+        Err(e) if e.is::<calls::Moved>() => account_changed(),
         Err(_) => uncertain(),
     }
 }

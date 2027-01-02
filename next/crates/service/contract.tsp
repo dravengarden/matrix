@@ -246,10 +246,12 @@ alias FolderFileTag = "file";
 model FolderFile { tag: FolderFileTag; sessions: PlacedSessions; folder?: Id; }
 alias FolderRemoveTag = "remove";
 model FolderRemove { tag: FolderRemoveTag; id: Id; }
+// named: the order holds only some. In the list of sessions they change places
+// among themselves, in the list of rows they go first. The rest stays as it is.
 alias SortSessionsTag = "sort_sessions";
-model SortSessions { tag: SortSessionsTag; order: RowKeys; }
+model SortSessions { tag: SortSessionsTag; order: RowKeys; named?: CallFlag; }
 alias SortRowsTag = "sort_rows";
-model SortRows { tag: SortRowsTag; order: RowKeys; }
+model SortRows { tag: SortRowsTag; order: RowKeys; named?: CallFlag; }
 alias FolderTrashTag = "folder_trash";
 model FolderTrash { tag: FolderTrashTag; id: Id; revision: Count; only?: CallFlag; }
 alias FolderRestoreTag = "folder_restore";
@@ -402,7 +404,7 @@ alias AcceptedTag = "accepted";
 alias ListingTag = "listing";
 alias RecordTag = "record";
 alias ErrorTag = "error";
-model Accepted { tag: AcceptedTag; session: Id; operation: Id; start?: Start; }
+model Accepted { tag: AcceptedTag; session: Id; operation: Id; start?: Start; stopping?: Detail; }
 model Listing { tag: ListingTag; sessions: Sessions; next?: PageCursor; }
 model RecordPage { tag: RecordTag; summary: Summary; items: Entries; next?: PageCursor; stopped_queue?: QueueView; queue?: QueueView; pause_mark?: UploadDigest; }
 model Problem { tag: ErrorTag; field: Detail; rule: Detail; value: Detail; }

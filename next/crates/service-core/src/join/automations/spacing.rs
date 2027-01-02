@@ -1,6 +1,7 @@
 use super::*;
 use account_authority::{Reason, Refusal};
-use std::time::{Duration, Instant};
+use clock::Instant;
+use std::time::Duration;
 
 // Discount only observed start admission waits, up to three one-minute gaps including recovery.
 // Samples are one dispatcher sweep apart. Bound each interval so a long

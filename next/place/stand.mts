@@ -298,6 +298,7 @@ export class Stand {
     child.kill(signal);
     await gone;
   }
+  get gatewayPort(): number { return this.#ports.gateway; }
   /** One phone: one HTTP/2 connection through the gateway, or straight to the edge. */
   phone(straight = false): Phone {
     return new Phone(straight ? this.#ports.edge : this.near.port, NAME, readFileSync(join(this.dir, `${NAME}.crt`)));

@@ -772,6 +772,71 @@ fn moved_account_config() -> Result<()> {
     Ok(())
 }
 
+/// A worker Machine without files, with its accounts and the Machines that
+/// hold the projects.
+#[test]
+fn head_config() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = setup(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let token = |name: &str| json!(format!("{:x}", Sha256::digest(name)));
+    let digest = format!("sha256:{}", "a".repeat(64));
+    for name in ["one", "two"] {
+        cfg["machines"][name] = token(name);
+    }
+    cfg["account"] = account();
+    cfg["projects"] = json!([
+        {"name":"alpha","machine":"one","source_path":"/alpha"},
+        {"name":"beta","machine":"two","source_path":"/beta"},
+        {"name":"gamma","machine":"one","source_path":"/gamma"}]);
+    cfg["heads"] = json!({"fixture":{"providers":["codex"],"hands":{"one":digest,"two":digest}}});
+    let accepted = |cfg: &Value| -> Result<bool> {
+        fs::write(&path, cfg.to_string())?;
+        Ok(Config::read(&path).is_ok())
+    };
+    assert!(accepted(&cfg)?);
+    type Change = fn(&mut Value);
+    let changes: [(&str, Change); 10] = [
+        ("no such head", |c| {
+            c["heads"]["none"] = c["heads"]["fixture"].clone();
+        }),
+        ("no such hands", |c| {
+            c["heads"]["fixture"]["hands"] = json!({"none":format!("sha256:{}", "a".repeat(64))});
+        }),
+        ("no hands", |c| {
+            c["heads"]["fixture"]["hands"] = json!({});
+        }),
+        ("its own hands", |c| {
+            c["heads"]["fixture"]["hands"]["fixture"] = json!(format!("sha256:{}", "a".repeat(64)));
+        }),
+        ("bad executor", |c| {
+            c["heads"]["fixture"]["hands"]["one"] = json!("sha256:x");
+        }),
+        ("no provider", |c| {
+            c["heads"]["fixture"]["providers"] = json!([]);
+        }),
+        ("unknown provider", |c| {
+            c["heads"]["fixture"]["providers"] = json!(["grok"]);
+        }),
+        ("account of another provider", |c| {
+            c["heads"]["fixture"]["providers"] = json!(["antigravity"]);
+        }),
+        ("a project on the head", |c| {
+            c["projects"][0]["machine"] = json!("fixture");
+        }),
+        ("beside the dedicated Machine", |c| {
+            c["execution"] = json!({"worker":"fixture","code":"one","service":SERVICE_ID,"workspace":"alpha",
+                "source_path":"/alpha","executor_digest":format!("sha256:{}", "a".repeat(64))});
+        }),
+    ];
+    for (name, change) in changes {
+        let mut bad = cfg.clone();
+        change(&mut bad);
+        assert!(!accepted(&bad)?, "{name}");
+    }
+    Ok(())
+}
+
 /// The Machine of the moved account is one exact ID. A second Machine takes
 /// neither the account nor the permission, however similar its name is.
 #[test]

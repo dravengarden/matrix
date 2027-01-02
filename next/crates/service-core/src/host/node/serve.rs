@@ -123,8 +123,7 @@ pub(in crate::host) async fn application(
         let started = async {
             let copy = follow::first(&own.way, directory.clone()).await?;
             let journal = copy.journal();
-            let (reads, service, mark) =
-                tokio::task::spawn_blocking(move || reads(journal)).await??;
+            let (reads, service, mark) = tasks::blocking(move || reads(journal)).await??;
             let followed = Arc::new(Followed::new(
                 copy,
                 own.store.clone(),
@@ -134,7 +133,7 @@ pub(in crate::host) async fn application(
                 (service, mark),
             ));
             let look = followed.clone();
-            tokio::task::spawn_blocking(move || look.look()).await??;
+            tasks::blocking(move || look.look()).await??;
             let _ = own.here.set(Here {
                 followed: followed.clone(),
                 reads,
@@ -147,7 +146,7 @@ pub(in crate::host) async fn application(
             Err(e) => eprintln!("no copy of the ledger: {e}"),
         }
     };
-    tokio::spawn(async move {
+    tasks::spawn(async move {
         tokio::select! {
             _ = ends.changed() => {}
             () = work => {}
@@ -278,12 +277,12 @@ impl Node {
             _ => THINKS,
         };
         // It goes on behind, and the next question gets its answer.
-        let mut asked = tokio::spawn(asked);
-        let in_time = tokio::time::timeout(patience, &mut asked).await;
+        let mut asked = tasks::spawn(asked);
+        let in_time = clock::timeout(patience, &mut asked).await;
         match in_time {
             Ok(Ok(answer)) if answer.status() != StatusCode::BAD_GATEWAY => return answer,
-            Ok(_) => drop(tokio::spawn(self.correct(None))),
-            Err(_) => drop(tokio::spawn(self.correct(Some(asked)))),
+            Ok(_) => drop(tasks::spawn(self.correct(None))),
+            Err(_) => drop(tasks::spawn(self.correct(Some(asked)))),
         }
         aged(before, now().saturating_sub(at))
     }
@@ -301,7 +300,7 @@ impl Node {
             Some(_) => {}
             None if self.waits.swap(true, Ordering::SeqCst) => return,
             None => loop {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                clock::sleep(Duration::from_secs(1)).await;
                 if (self.here()).is_none_or(|h| h.followed.age_ms() < SILENT_MS) {
                     self.waits.store(false, Ordering::SeqCst);
                     break;
@@ -310,7 +309,7 @@ impl Node {
         }
         let told = self.told.load(Ordering::SeqCst);
         let wait = (told + TELLS_MS).saturating_sub(now());
-        tokio::time::sleep(Duration::from_millis(wait)).await;
+        clock::sleep(Duration::from_millis(wait)).await;
         // One of several says it for all.
         let last = self.told.load(Ordering::SeqCst);
         if last > known
@@ -350,7 +349,7 @@ impl Node {
 
     async fn before(&self, key: &str) -> Option<(u64, Response)> {
         let (store, key) = (self.store.clone(), key.to_owned());
-        let kept = tokio::task::spawn_blocking(move || store.answer(&key)).await;
+        let kept = tasks::blocking(move || store.answer(&key)).await;
         let (at, kept) = kept.ok()?.ok()??;
         let (kind, body) = kept.split_at_checked(*kept.first()? as usize + 1)?;
         let mut answer = Body::from(body.to_vec()).into_response();
@@ -373,7 +372,7 @@ impl Node {
         kept.extend(kind.as_bytes());
         kept.extend(&body);
         let store = self.store.clone();
-        let other = tokio::task::spawn_blocking(move || {
+        let other = tasks::blocking(move || {
             let before = store.answer(&key).ok().flatten();
             let _ = store.keep(&key, now(), &kept);
             before.is_none_or(|(_, before)| before != kept)

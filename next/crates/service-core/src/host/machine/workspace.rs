@@ -5,7 +5,7 @@ use crate::join::{
     Joined,
     project::{self, Checkout},
 };
-use std::time::Instant;
+use clock::Instant;
 
 pub(super) type Pending = BTreeMap<String, Preparation>;
 pub(super) struct Preparation {
@@ -17,7 +17,21 @@ pub(super) struct Preparation {
     root: String,
     name: String,
     machine: String,
+    /// The tree of another session with which this one begins.
+    base: Option<String>,
     since: Instant,
+}
+
+/// After this time the Machine has given up, so its answer is not awaited.
+const LIMIT: Duration = Duration::from_secs(330);
+impl Preparation {
+    /// The copy takes the Git lock of its source tree, and a second one of the
+    /// same tree would be refused. A lost answer frees the tree by its time,
+    /// also if nobody asks for that session any more. A lost connection and a
+    /// new service begin with none.
+    fn copies(&self, base: &str) -> bool {
+        self.base.as_deref() == Some(base) && self.since.elapsed() < LIMIT
+    }
 }
 
 impl Machines {
@@ -33,7 +47,7 @@ impl Machines {
         };
         let mut state = peer.presence.lock().unwrap();
         let (root, name, operation, attest) = match service.checkout(session) {
-            Ok(Checkout::Legacy) => return true,
+            Ok(Checkout::Legacy | Checkout::Remote(_)) => return true,
             Ok(Checkout::Ready(cwd)) => {
                 let Some(account) = account else { return true };
                 match service.attestation(session, machine, account, cwd) {
@@ -57,7 +71,7 @@ impl Machines {
             return false;
         };
         if let Some(work) = state.preparing.get(session) {
-            if work.since.elapsed() >= Duration::from_secs(330)
+            if work.since.elapsed() >= LIMIT
                 && if let Some(a) = &work.attest {
                     a.finish(&self.db, Err("Machine response timed out.".into()))
                         .is_ok()
@@ -79,7 +93,22 @@ impl Machines {
             return false;
         }
         let mut bytes = [0; 16];
-        if state.preparing.len() >= 16 || getrandom::fill(&mut bytes).is_err() {
+        if state.preparing.len() >= 16 || ids::fill(&mut bytes).is_err() {
+            return false;
+        }
+        let Ok(base) = attest
+            .is_none()
+            .then(|| service.fork_tree(session))
+            .transpose()
+        else {
+            return false;
+        };
+        let base = base.flatten();
+        // The dispatcher looks again within a second.
+        if base
+            .as_deref()
+            .is_some_and(|base| state.preparing.values().any(|p| p.copies(base)))
+        {
             return false;
         }
         let id = format!("workspace-{:032x}", u128::from_be_bytes(bytes));
@@ -89,9 +118,6 @@ impl Machines {
                     .attest_workspace(conn, id.clone(), a.pending.clone(), a.cwd.clone())
             }
             None => {
-                let Ok(base) = service.fork_tree(session) else {
-                    return false;
-                };
                 let Some(op) = operation.as_deref() else {
                     return false;
                 };
@@ -111,6 +137,7 @@ impl Machines {
                     root,
                     name,
                     machine: machine.into(),
+                    base,
                     since: Instant::now(),
                 },
             );

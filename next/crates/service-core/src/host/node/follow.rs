@@ -67,7 +67,7 @@ pub(super) async fn first(way: &Way, directory: PathBuf) -> Result<Copy> {
             }
             Err(e) => {
                 eprintln!("first copy of the ledger: {e}");
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                clock::sleep(Duration::from_secs(2)).await;
             }
         }
     }
@@ -279,7 +279,7 @@ impl Followed {
     /// As long as the process lives. The main may be away for any time.
     pub(super) async fn run(self: Arc<Self>, way: Way, mut stop: watch::Receiver<bool>) {
         let (mut next, mut failed) = (Next::Ask, 0);
-        let mut folded = tokio::time::Instant::now();
+        let mut folded = clock::Instant::now();
         loop {
             let step = tokio::select! {
                 _ = stop.changed() => return,
@@ -311,13 +311,13 @@ impl Followed {
                 }
             };
             if folded.elapsed() > FOLD {
-                folded = tokio::time::Instant::now();
+                folded = clock::Instant::now();
                 let own = self.clone();
                 let _ = blocking(move || own.copy.fold()).await;
             }
             tokio::select! {
                 _ = stop.changed() => return,
-                () = tokio::time::sleep(pause) => {}
+                () = clock::sleep(pause) => {}
             }
         }
     }
@@ -326,5 +326,5 @@ impl Followed {
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    tokio::task::spawn_blocking(work).await?
+    tasks::blocking(work).await?
 }
