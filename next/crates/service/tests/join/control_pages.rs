@@ -103,18 +103,40 @@ async fn diagnostics_show_codes_and_states_and_no_text() -> Result<()> {
     let perf = r.page("diagnostics.perf", perf).await?;
     assert_eq!(perf["coverage"]["available"], false, "{perf}");
 
-    // Newer faults push that day out, and then nothing is known of it.
-    for batch in 0..17 {
-        let items: Vec<_> = (0..64)
-            .map(|index| fault(index, "network.http_failed"))
-            .collect();
-        let batch = json!({"digest":format!("{batch:064x}"),"surface":"desktop","build":"v1",
-            "items":items});
+    // Without a fault from before the week nobody knows how complete it is.
+    assert!(digest["findings"][0]["previous_7d"].is_null(), "{digest}");
+    assert_eq!(
+        digest["findings"][0]["flags"],
+        json!(["new_in_retained_evidence"])
+    );
+    for (name, days) in [("c", 3), ("d", 9)] {
+        let digest = name.repeat(64);
+        let batch = json!({"digest":digest,"surface":"desktop","build":"v1",
+            "items":[fault(0, "network.http_failed")]});
         let (status, text) = r.browser("/v1/settings/ui-history", Some(batch)).await?;
         ensure!(status == 204, "{status} {text}");
+        let at = now - days * 86_400_000;
+        rusqlite::Connection::open(root.path().join("ledger").join("ui-history.sqlite"))?.execute(
+            "UPDATE ui SET at=?1,body=CAST(json_set(CAST(body AS TEXT),'$.item.ts_ms',?1) AS BLOB) WHERE digest=?2",
+            (at, digest),
+        )?;
     }
-    let gone = r.page("diagnostics.signal_digest", json!({})).await?;
-    assert_eq!(gone["status"], "no_digest", "{gone}");
+    let digest = r.page("diagnostics.signal_digest", json!({})).await?;
+    let found = |code: &str| {
+        let all = digest["findings"].as_array().into_iter().flatten();
+        all.into_iter()
+            .find(|f| f["code"] == code)
+            .map(|f| (f["previous_7d"].clone(), f["flags"].clone()))
+    };
+    assert_eq!(
+        found("network.http_failed"),
+        Some((json!(1), json!([]))),
+        "{digest}"
+    );
+    assert_eq!(
+        found("delivery.anomaly.timeout"),
+        Some((json!(0), json!(["new_code"])))
+    );
 
     let metrics = r.page("diagnostics.metrics", json!({})).await?;
     assert_eq!(metrics["sessions_live"], 2, "{metrics}");

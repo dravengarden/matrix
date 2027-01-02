@@ -2,6 +2,8 @@
 pub(super) mod fleet;
 #[path = "quotas.rs"]
 pub(super) mod quotas;
+#[path = "usage_range.rs"]
+mod usage_range;
 use super::*;
 use crate::{account_contract::*, http::Caller};
 use anyhow::Context;
@@ -103,6 +105,7 @@ pub(super) fn routes(
                 api = api.merge(quotas::resets::routes(quotas.clone()));
             }
         }
+        api = api.merge(usage_range::ranges(all.clone(), db.clone()));
         let db = db.clone();
         let accounts = all.clone();
         api = api.merge(read_with("/v1/settings/usage", move |headers| {

@@ -21,6 +21,7 @@ mod wave;
 pub(super) use goal::Progress;
 pub mod past;
 mod rows;
+mod troubles;
 
 /// A watch older than this stops silently; the sender can still read state.
 const MAX_WATCH_MS: u64 = 24 * 60 * 60 * 1000;
