@@ -1,6 +1,8 @@
 """Offline: one more provider account, on both Machines of the new Matrix.
 
 Nothing here reaches a service, a Machine or a provider, and no input is a key.
+CONFIG is a fresh copy of the live settings. CANDIDATE.from records which ones,
+and `service.py accounts` refuses the candidate once anything in them changed.
 The result is a candidate. The operator checks it with kit/check_places.py and
 `service --check-config` before it replaces anything.
 
@@ -55,6 +57,12 @@ def need(ok, reason):
 
 def sha(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def made_from(cfg, candidate):
+    """Binds a candidate to the exact settings it was made from."""
+    return {name: sha(json.dumps(item, sort_keys=True, allow_nan=False).encode())
+            for name, item in (("from", cfg), ("candidate", candidate))}
 
 
 def text(item):
@@ -290,6 +298,8 @@ def main():
         result, candidate = back(cfg, json.loads(args.before.read_bytes()), args.scope), args.candidate
     with candidate.open("x") as out:
         json.dump(result, out, indent=2)
+    with Path(f"{candidate}.from").open("x") as out:
+        json.dump(made_from(cfg, result), out)
     print(candidate)
 
 

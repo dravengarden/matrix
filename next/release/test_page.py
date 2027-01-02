@@ -2,6 +2,7 @@
 import json
 import os
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -114,12 +115,60 @@ class Test(unittest.TestCase):
                     local=Mock(), healthy=Mock(return_value=[])), patch.multiple(
                     service, live_config=lambda: live, host_source=lambda *_: source,
                     setting=lambda name, change, minutes, **_: sent.append(change(live))):
+                made = service.sharing().made_from(live, file)
                 if refusal:
                     with self.assertRaisesRegex(SystemExit, refusal):
-                        service.accounts(file, 1)
+                        service.accounts(file, made, 1)
                 else:
-                    service.accounts(file, 1)
+                    service.accounts(file, made, 1)
             self.assertEqual(sent, [] if refusal else [wanted])
+
+    def test_an_outdated_accounts_candidate_is_refused(self):
+        row = dict(provider="deepseek-harness", one_sign_in="ds", admitted=True)
+        live = dict(page="/page", plugins=[], provider_kinds={}, accounts={"ds": row, "ds-far": row})
+        with tempfile.TemporaryDirectory() as folder:
+            config, candidate = Path(folder, "live.json"), Path(folder, "candidate.json")
+            config.write_text(json.dumps(live))
+            tool = Path(service.__file__).parents[1] / "install/paid/share-providers/share.py"
+            subprocess.run([sys.executable, "-B", tool, "close", config, candidate, "--scope", "ds"], check=True, stdout=subprocess.PIPE)
+            wanted, made = json.loads(candidate.read_text()), json.loads(Path(f"{candidate}.from").read_text())
+        sent = Mock()
+        for now, record in ((live | dict(accounts=live["accounts"] | {"new": row}), made), (live, None)):
+            with patch.multiple(service, live_config=lambda: now, setting=sent), self.assertRaisesRegex(SystemExit, "not made from"):
+                service.accounts(wanted, record, 1)
+        sent.assert_not_called()
+        with patch.multiple(service, live_config=lambda: live, setting=sent, under=lambda: dict(before="b"), keeps_return=Mock()), patch.multiple(
+                page, before_change=Mock(), local=Mock(), healthy=Mock(return_value=[])):
+            service.accounts(wanted, made, 1)
+        sent.assert_called_once()
+
+    def test_faulty_accounts_go_back_while_somebody_works_or_are_named_live(self):
+        was = dict(page="/page", plugins=[], provider_kinds={"old": "deepseek"}, accounts={})
+        wanted = was | dict(provider_kinds={"old": "deepseek", "new": "deepseek"}, accounts={"new": {}})
+        # A write under way is waited for. What the host cannot do is told as it is.
+        for codes, end in (([2, 0], "as before"), ([1], "STILL LIVE")):
+            host, put, tries = dict(was), {}, list(codes)
+
+            def remote(command, stdin=None):
+                if "setting.sh accounts-" in command:
+                    self.assertNotIn("--busy", command)
+                else:
+                    self.assertRegex(command, "setting.sh undo-accounts-.* --busy$")
+                    if code := tries.pop(0):
+                        return code, ""
+                host.clear()
+                host.update(put["config"])
+                return 0, "SET"
+            with self.subTest(codes=codes), patch.multiple(
+                    page, before_change=Mock(), local=Mock(), healthy=Mock(return_value=["red"]), worker_proof=lambda *_: "{}",
+                    when_quiet=lambda change, _: change()), patch.multiple(
+                    service, live_config=lambda: dict(host), remote=remote, asked=lambda *_: "sha", under=lambda: dict(before="b"),
+                    keeps_return=Mock(), put=lambda config, _: put.update(config=config)), patch.object(
+                    service.time, "sleep"), self.assertRaisesRegex(SystemExit, end):
+                service.accounts(wanted, service.sharing().made_from(was, wanted), 1)
+            self.assertEqual(tries, [])
+            # The kind stays, for a session that somebody started meanwhile.
+            self.assertEqual(host, wanted if codes == [1] else wanted | dict(accounts={}))
 
     def test_refuses_everything_but_the_page(self):
         self.assertEqual(page.outside(["next/gui/line.ts", "web/shown.ts", "web/src/App.tsx", "next/install/phone-guard.ts",

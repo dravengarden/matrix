@@ -11,7 +11,8 @@
   service.py on NAME=VALUE...             settings that were not there, for the program that runs; `back` takes them out again
   service.py off NAME...                  the same out again, at once
   service.py accounts CANDIDATE           a candidate of install/paid/share-providers/share.py, never by hand with setting.sh: refused
-                                          while the service that `back` goes to does not know the provider of a new account
+                                          while the service that `back` goes to does not know the provider of a new account,
+                                          and when the live settings are not the ones it was made from
   service.py workers                      check the running worker registrations against all account placements
   service.py back                         return any later page first, then the service
 
@@ -319,13 +320,17 @@ def unknown(config, rev):
     return {scope: provider for scope, provider in sorted(paid.items()) if f'"{provider}"' not in source}
 
 
+def sharing():
+    sys.path.insert(0, str(page.HERE.parent / "install/paid/share-providers"))
+    import share
+    return share
+
+
 def known(config, rev):
     """The settings without these accounts. back.sh takes them only once each of
     the accounts is signed out."""
     for scope, provider in unknown(config, rev).items():
-        sys.path.insert(0, str(page.HERE.parent / "install/paid/share-providers"))
-        import share
-        config = share.remove(config, scope)
+        config = sharing().remove(config, scope)
         step(f"the service before does not know {provider}, without the account {scope}")
     return config
 
@@ -383,11 +388,12 @@ def back(state):
 
 
 def setting(name, change, minutes, busy=False, near=lambda: None):
-    """One changed service.json for the program that runs. The host refuses it when the file changed meanwhile."""
+    """One changed service.json for the program that runs. The host refuses it when the file changed meanwhile.
+    BUSY does not wait for running turns, only, for these minutes, for what the host refuses and what then changed nothing."""
     was = asked("sudo sha256sum /etc/matrix-next/service.json").split()[0]
     current = live_config()
     candidate = change(current)
-    prove = page.return_proof if busy and name.startswith("off-") else page.worker_proof
+    prove = page.return_proof if busy and name.startswith(("off-", "undo-")) else page.worker_proof
     prove(current, candidate)
     put(candidate, f"service.set-{name}.json")
 
@@ -398,7 +404,10 @@ def setting(name, change, minutes, busy=False, near=lambda: None):
         return code
     if not busy:
         return page.when_quiet(switch, minutes)
-    if code := switch():
+    end = time.time() + minutes * 60
+    while (code := switch()) in (2, 9) and time.time() < end:
+        time.sleep(15)
+    if code:
         no(f"setting.sh ended with {code}; 9 means an upload is near, repeat in three minutes")
 
 
@@ -458,9 +467,11 @@ def turn_off(names):
 ACCOUNTS = {"accounts", "plugins", "provider_kinds", "shared_provider_machines", "pi_openai", "display_names"}
 
 
-def accounts(wanted, minutes):
-    """A candidate of install/paid/share-providers/share.py, made from the settings that are live."""
+def accounts(wanted, made, minutes):
+    """A candidate of install/paid/share-providers/share.py, made from the settings that are live. MADE is its record of them."""
     was = live_config()
+    if made != sharing().made_from(was, wanted):
+        no("this candidate was not made from the settings that are live now. Copy those and run share.py again")
     if other := sorted(name for name in was.keys() | wanted.keys() if name not in ACCOUNTS and was.get(name) != wanted.get(name)):
         no(f"more than accounts would change: {other}")
     keeps_return(was, wanted, under()["before"])
@@ -476,9 +487,28 @@ def accounts(wanted, minutes):
     page.unproven(bad)
     if bad:
         print("FAULTS", *bad, sep="\n  ")
-        setting(f"undo-accounts-{stamp}", replaced(was, wanted), minutes)
-        no("the settings are as before")
+        undo_accounts(stamp, was, wanted, minutes)
+        no("the accounts are as before")
     step("the accounts are live")
+
+
+def undo_accounts(stamp, was, wanted, minutes):
+    """Back to WAS, also while somebody works. As with `off`, a running turn goes on in its worker and a waiting prompt
+    stays in the ledger. The kind of a new package stays, so that a session started meanwhile is still known."""
+    old = {**was, "provider_kinds": {**wanted["provider_kinds"], **was["provider_kinds"]}}
+    name = f"undo-accounts-{stamp}"
+    try:
+        setting(name, lambda config: old if config == wanted else no("the settings changed meanwhile"), minutes, busy=True)
+    except (Exception, SystemExit) as error:
+        try:
+            now = live_config()
+        except (Exception, SystemExit):
+            now = None
+        state = ("THE FAULTY ACCOUNTS ARE STILL LIVE" if now == wanted else
+                 "the settings from before are in place, but not known to be healthy" if now == old else
+                 "NOT KNOWN WHICH SETTINGS ARE LIVE")
+        no(f"{state}: the way back failed ({error}). See setting.sh above. A cut step needs recover.sh on the host, "
+           f"and service.set-{name}.json there holds the settings from before")
 
 
 def under():
@@ -537,7 +567,8 @@ if __name__ == "__main__":
             turn_on({n: json.loads(v) for n, v in (x.split("=", 1) for x in a.values)}, a.wait)
     elif a.do == "accounts":
         with page.locked("new accounts"):
-            accounts(json.loads(a.candidate.read_text()), a.wait)
+            made = Path(f"{a.candidate}.from")
+            accounts(json.loads(a.candidate.read_text()), json.loads(made.read_text()) if made.exists() else None, a.wait)
     elif a.do == "off":
         with page.locked("settings off"):
             turn_off(a.names)

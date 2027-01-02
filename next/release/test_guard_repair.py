@@ -1,5 +1,6 @@
 """Worker check regressions. No external transports."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -84,8 +85,6 @@ check_places() { echo admitted; exit 0; }
             )
             old = root / "service.json"
             old.write_text('{"page":"p","x":true,"y":1}')
-            import hashlib
-
             sha = hashlib.sha256(old.read_bytes()).hexdigest()
             for obj, ok in [
                 ({"page": "p", "y": 1}, True),
@@ -106,6 +105,38 @@ check_places() { echo admitted; exit 0; }
                 self.assertEqual("admitted" in r.stdout, ok, r)
                 if ok:
                     self.assertIn("WARNING", r.stderr)
+
+    def test_host_undo_of_accounts_restores_only_what_was_there(self):
+        kit = Path(__file__).resolve().parent / "kit"
+        before = {"page": "p", "accounts": {"a": 1}, "provider_kinds": {"old": "k"}}
+        live = {"page": "p", "accounts": {}, "provider_kinds": {"old": "k", "new": "k"}}
+        undone = dict(before, provider_kinds=live["provider_kinds"])
+        # With a service that answers, work is accepted. Without one there is no copy to ask.
+        for wanted, up, said in ((undone, 1, "QUIET --busy"), (undone, 0, "no fresh copy"), (live, 1, "only restore")):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "setting.sh").write_bytes((kit / "setting.sh").read_bytes())
+                (root / "common.sh").write_text((kit / "common.sh").read_text() + """
+E=$ROOT H=$ROOT MARK=$ROOT/mark
+lock() { :; }
+page_pending() { return 1; }
+id() { echo 0; }
+stat() { echo 600:0; }
+preflight() { echo "MODE $4"; }
+health() { return $((1-UP)); }
+answers() { return $((1-UP)); }
+quiet() { echo "QUIET $1"; }
+window() { echo ADMITTED; exit 9; }
+""")
+                for name, obj in (("service.json", live), ("service.set-undo-accounts-1.json", wanted), ("service.before-accounts-1.json", before)):
+                    (root / name).write_text(json.dumps(obj))
+                sha = hashlib.sha256((root / "service.json").read_bytes()).hexdigest()
+                r = subprocess.run(["bash", root / "setting.sh", "undo-accounts-1", sha, "--busy"], text=True, input="",
+                                   capture_output=True, env=dict(os.environ, ROOT=tmp, UP=str(up)))
+                self.assertIn(said, r.stdout)
+                self.assertEqual("MODE return" in r.stdout and "ADMITTED" in r.stdout, wanted is undone, r)
+                # Refused for the upload, it can be tried again under the same name.
+                self.assertFalse((root / "service.before-undo-accounts-1.json").exists())
 
     def test_unknown_and_missing_candidate(self):
         with patch.object(workers, "observe", side_effect=lambda host, *_: (host, {"fallback": PROGRAM})):
