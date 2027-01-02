@@ -5,7 +5,9 @@
 // start gives the same order every time.
 import { jest, test as real } from "bun:test";
 
-const START = Date.UTC(2027, 0, 1);
+const DAY = 86_400_000;
+/** Each test begins a day after the one before, so what a module remembers of it is old. */
+let today = Date.UTC(2027, 0, 1);
 // Taken before any test replaces them.
 const soon = globalThis.setImmediate;
 const turn = (): Promise<void> => new Promise(resolve => { soon(resolve); });
@@ -27,7 +29,7 @@ function counted(): () => void {
 }
 
 async function simulated(run: () => unknown): Promise<void> {
-  jest.useFakeTimers({ now: START });
+  jest.useFakeTimers({ now: today += DAY });
   const end = counted();
   let over = false;
   const body = (async () => { await run(); })().finally(() => { over = true; });

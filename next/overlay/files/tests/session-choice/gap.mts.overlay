@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { setTimeout as pause } from "node:timers/promises";
+import { pause, time } from "./clock.mts";
 import type { BrowserContext, Page } from "playwright";
 
 type Json = Readonly<Record<string, unknown>>;
@@ -101,11 +101,11 @@ export async function gap(
   // Do not close the watch. The stream still looks connected at Send.
   h.cut(true);
   await context.setOffline(true);
-  const cut = Date.now();
+  const cut = time();
   await page.waitForFunction(() => !navigator.onLine);
-  await pause(Math.max(0, cut + lead * 1000 - Date.now()));
+  await pause(Math.max(0, cut + lead * 1000 - time()));
   assert(h.watching());
-  const pressed = Date.now();
+  const pressed = time();
   await h.send();
   await shown(texts[0]!).waitFor({ timeout: 4000 });
   // Wait for the first POST, not just the optimistic bubble. A phone can
@@ -135,14 +135,14 @@ export async function gap(
     assert.deepEqual(await pending(page), original);
   }
   if (away >= 30) {
-    await pause(Math.max(0, pressed + 26000 - Date.now()));
+    await pause(Math.max(0, pressed + 26000 - time()));
     await waiting();
   }
-  await pause(Math.max(0, pressed + away * 1000 - Date.now()));
+  await pause(Math.max(0, pressed + away * 1000 - time()));
   await waiting();
   assert.deepEqual(await pending(page), original);
   assert.equal(h.arrived().length, 0);
-  const back = Date.now();
+  const back = time();
   h.cut(false);
   await context.setOffline(false);
   for (let i = 0; i < 450 && h.accepted().length < 2; i++) await pause(100);

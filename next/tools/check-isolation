@@ -23,6 +23,7 @@ def shared(root, package):
 # Texts that both systems serve under the same name. Neither side may read the
 # other's file, so each has its own copy and this check keeps them one text.
 TEXTS = "src/cowboy_skills_catalog", "crates/service-core/src/join/skills"
+CLOCK = "web/src/time.fixture.ts", "gui/fixture/time.ts"
 EVIDENCE = "models", "crates/service-mcp/src/host/mcp/evidence"
 
 
@@ -37,6 +38,13 @@ def texts(root):
         copy = new / file.relative_to(old)
         if not copy.exists() or copy.read_bytes() != file.read_bytes():
             yield f"different text: {copy}: copy {file}"
+
+
+def clock(root):
+    """The simulated time of the tests, one text for both sides."""
+    old, new = root.parent / CLOCK[0], root / CLOCK[1]
+    if old.exists() and old.read_bytes() != new.read_bytes():
+        yield f"different text: {old}: copy {new}"
 
 
 def cargo(root):
@@ -136,7 +144,7 @@ if __name__ == "__main__":
     root = Path.cwd().resolve()
     if root.name != "next":
         sys.exit("run from next/")
-    errors = [*cargo(root), *sources(root), *texts(root)]
+    errors = [*cargo(root), *sources(root), *texts(root), *clock(root)]
     if errors:
         sys.exit("\n".join(errors))
     print("isolation ok")

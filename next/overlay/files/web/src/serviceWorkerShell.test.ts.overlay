@@ -2,7 +2,7 @@
 // (docs/offline-first-sync.md §Boot). The worker is plain JS, so it is
 // evaluated here against in-memory fakes of `caches`, `fetch` and `self`.
 import { readFile } from "node:fs/promises";
-import { test } from "bun:test";
+import { test } from "./time.fixture.ts";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 
 const source = await readFile(new URL("../public/sw.js", import.meta.url), "utf8");
