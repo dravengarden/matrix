@@ -392,6 +392,64 @@ async fn pausing_holds_the_first_prompt() -> Result<()> {
     host.stop().await
 }
 
+/// The worker takes longer to start than the person needs to pause and to
+/// release. Each decision counts, whatever the start is doing.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pausing_and_releasing_while_the_worker_starts() -> Result<()> {
+    for (paused_late, released_early) in [(false, true), (true, true), (true, false)] {
+        let case = format!("paused late {paused_late}, released early {released_early}");
+        let root = tempfile::tempdir()?;
+        let cfg = config(root.path(), None, 1)?;
+        let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+        settings["queue_control"] = json!(true);
+        fs::write(&cfg, settings.to_string())?;
+        let host = Process::start(&cfg).await?;
+        let (key, enc) = enroll(&host, root.path()).await?;
+        api(&host, &create("n-a")).await?;
+        if !paused_late {
+            api(&host, &pause("hold", true)).await?;
+        }
+        let mut ws = line(&host, &key, &enc, vec![]).await?;
+        let start = workers::next(&mut ws, "ensure_session").await?;
+        // The start has left and the worker has not answered yet.
+        let ledger = rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?;
+        timeout(Duration::from_secs(20), async {
+            loop {
+                let phase: String = ledger.query_row(
+                    "SELECT json_extract(CAST(body AS TEXT),'$.proposal.state') ->> '$.cursor.phase'
+                     FROM log WHERE actor='session:n-a' ORDER BY revision DESC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if phase == "uncertain" {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .context("the start did not leave")??;
+        if paused_late {
+            soon(&host, &pause("hold", true)).await?;
+        }
+        if released_early {
+            soon(&host, &pause("on", false)).await?;
+        }
+        let mut w = snapshot(&start);
+        w["generation"] = start["session"]["generation"].clone();
+        send(&mut ws, json!({"type":"snapshot","worker":w})).await?;
+        told(&mut ws, "w", 1, json!({"event":"status","state":"running"})).await?;
+        if !released_early {
+            quiet(&mut ws).await.context(case.clone())?;
+            soon(&host, &pause("on", false)).await?;
+        }
+        sent(&mut ws, "hello").await.context(case)?;
+        host.stop().await?;
+    }
+    Ok(())
+}
+
 fn first(operation: &str) -> Value {
     json!({"tag":"prompt","session":"n-a","operation":operation,"text":operation,"front":true})
 }

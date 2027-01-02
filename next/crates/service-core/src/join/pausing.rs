@@ -183,12 +183,19 @@ impl Mark {
                 .context("invalid state")?
                 .remove("paused_by_stop");
         } else {
+            // No worker yet. An unknown result sends nothing, so it holds nothing:
+            // a release before the worker is there has nothing to undo.
+            let starts =
+                matches!(phase, Some("starting" | "uncertain")) && cursor["current"].is_null();
             let ends = match input {
                 a::Input::WorkerEvent(w) => {
-                    serde_json::from_str::<Value>(&w.payload)?["tag"] == "finished"
+                    let event: Value = serde_json::from_str(&w.payload)?;
+                    event["tag"] == "finished" || (starts && event["tag"] == "exit")
                 }
                 a::Input::EffectResult(r) => {
-                    phase == Some("starting")
+                    (starts
+                        && cursor["attempt_id"] == r.attempt_id
+                        && !matches!(r.outcome, a::Outcome::Unknown(_)))
                         || (matches!(r.outcome, a::Outcome::NotWritten(_))
                             && cursor["current"]
                                 .as_str()
