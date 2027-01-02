@@ -185,7 +185,8 @@ pub(super) fn read(
                         op["machine_receipt"]=receipt;
                     }
                     op["affected_session_count"]=json!(0);
-                    op["purge_after_ms"]=json!(0);
+                    // No session ends with it. The page reads a time here.
+                    op["purge_after_ms"]=json!(start);
                     op["cause"]=Value::Null;
                     entries.push(json!({"kind":kind,"operation":op,"resolution":null}));
                 }
