@@ -976,6 +976,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(signIn.id ? { login:{request_id:signIn.id,state:signIn.state,generation:1,expires_at_ms:open ? Date.now() + 600_000 : 0,
         ...(open ? { input_required:true,verification_url:"https://platform.deepseek.com/api_keys" } : {})} } : {})});
   }
+  if (path === "/v1/machine-browser/bound-fixture" && offers.has("sidebarBrowser"))
+    return json({machine_id:null,state:null,placements:[],admission:null,choose_machine:false,capable_machines:[{machine_id:"fixture"}],pinned:false,pinned_machine:null,guarded_machines:["fixture"],share:null,browser_identity:"own",restricted_placements:[],navigate_identity_fenced:true});
+  if (path === "/v1/machine-browser/bound-fixture/open" && offers.has("sidebarBrowser"))
+    return json({error:{code:"browser_machine_unavailable"}},409);
   if (path === "/v1/machine-browser/bound-fixture" && offers.has("loginBrowser"))
     return json({ machine_id:null, state:null, admission:null, placements:[], capable_machines:[{machine_id:"fixture"}] });
   if (offers.has("session_login") && (path === "/v1/account/fixture" || (offers.has("multi") && path === "/v1/account/second"))) {
@@ -3508,6 +3512,21 @@ const cases: Readonly<
     assert.deepEqual(prompts().map(row => row["text"]), ["first edit"]);
   },
   // Smoke test of a page release: the stored quota, one answered message, a reload.
+  async accountBrowserSidebar(context, url, phone) {
+    if (phone) return;
+    const page = await opened(context, url, phone, ["session_login", "sharedCodex", "loginBrowser", "sidebarBrowser"]);
+    const title = page.getByText("Browsers", {exact:true}).filter({visible:true}).first();
+    await title.waitFor();
+    const other = page.getByText(/^Other accounts/).first();
+    if (!(await other.isVisible())) await title.click();
+    await other.click();
+    await page.locator('[data-workspace-kind="browser"]').first().click();
+    const target = "/v1/machine-browser/bound-fixture";
+    await until("browser open requested", () => requests.includes(target + "/open"));
+    assert.match(page.url(), /#browser\/account\/[a-f0-9-]{36}$/);
+    assert(requests.includes(target));
+    assert.equal(requests.filter(x => x.endsWith("/browser/open") || x === target + "/open").length, 1);
+  },
   async releaseSmoke(context, url, phone) {
     const page = await openWorkSession(context, url, ["settings", "quota", "commands", "answered"]);
     const quota = page.locator("[data-desktop-quota]").filter({ visible: true }).first();
