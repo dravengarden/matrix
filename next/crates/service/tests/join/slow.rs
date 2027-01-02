@@ -319,14 +319,15 @@ async fn slow_machine_does_not_hold_up_another() -> Result<()> {
     r.path.stop();
     picture(host, 8 << 20).await?;
     sending(host).await?;
-    accounts::scoped(
-        host,
-        accounts::SECOND,
-        &json!({"tag":"prompt","session":"n-other","operation":"say","text":"test"}),
-    )
+    let claim = "the other Machine is served while the first is stuck";
+    within(Duration::from_secs(4), claim, async {
+        let say = json!({"tag":"prompt","session":"n-other","operation":"say","text":"test"});
+        accounts::scoped(host, accounts::SECOND, &say).await?;
+        let prompt = next_prompt(&mut second).await?;
+        assert_eq!(prompt["session_id"], "n-other");
+        Ok::<_, anyhow::Error>(())
+    })
     .await?;
-    let prompt = next_prompt(&mut second).await?;
-    assert_eq!(prompt["session_id"], "n-other");
     // So the second Machine did not wait for the end of the stuck write.
     assert_eq!(state(host).await?, "sending");
     let claim = "the write limit of 10 s ends the stuck line, not the 30 s of silence";

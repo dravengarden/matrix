@@ -274,7 +274,13 @@ def check(mode, base, record, lines):
         # One of them runs the translator beside the service.
         run(lines, "translator/build.sh")
         os.environ["TRANSLATOR_FIXTURE"] = str(Path("translator/.test").resolve())
-        run(lines, *test, "--workspace", "--run-ignored", "only", "-E", expression, on_start=built)
+        with tempfile.NamedTemporaryFile("r", prefix="slow-waits-") as slow:
+            os.environ["SLOW_WAITS"] = slow.name
+            try:
+                run(lines, *test, "--workspace", "--run-ignored", "only", "-E", expression, on_start=built)
+            finally:
+                for line in sorted(slow):
+                    print(f"WARNING slow wait: {line}", end="", flush=True)
         return
     if mode == "full":
         run(lines, *test, "--workspace", on_start=built)

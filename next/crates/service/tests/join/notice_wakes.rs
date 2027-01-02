@@ -60,13 +60,15 @@ impl Rig {
     /// Like the page: a busy session is asked again with the same operation.
     pub(super) async fn say(&mut self, s: &str, op: &str) -> Result<()> {
         let prompt = json!({"tag":"prompt","session":s,"operation":op,"text":op});
-        for () in asking() {
-            match api_once(&self.host, &prompt).await {
-                Err(e) if later(&e) => self.pump(50).await?,
-                reply => return reply.map(drop),
+        let mut reply = api_once(&self.host, &prompt).await;
+        for pause in repeats(&prompt) {
+            if !reply.as_ref().is_err_and(busy) {
+                break;
             }
+            self.pump(pause.as_millis() as u64).await?;
+            reply = api_once(&self.host, &prompt).await;
         }
-        anyhow::bail!("{s} stayed busy for {op}")
+        reply.map(drop)
     }
     async fn person_first(&mut self) -> Result<()> {
         self.until("no first turn", |r| r.texts("n-a").len() >= 2)

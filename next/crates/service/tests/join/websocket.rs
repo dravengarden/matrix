@@ -172,23 +172,34 @@ fn initialize_account(
     )?;
     Ok(path)
 }
-/// Like the page: a busy session is asked again with the same operation.
-/// Nothing was stored yet: the same operation may come again.
-fn later(error: &anyhow::Error) -> bool {
-    let error = error.to_string();
-    error.contains("not accepted: session busy")
-        || error.contains("previous input still pending, command not sent")
+/// The pauses after which the page sends a command again that met a busy
+/// session, with the same operation: two, or ten for a Resume. Nothing was
+/// stored yet. Every other refusal is shown to the person at once, so a test
+/// that needs longer waits for what ends the busy time. See gui/dispatch.ts.
+fn repeats(command: &Value) -> impl Iterator<Item = Duration> + use<> {
+    let resumes = command["pause_mark"].is_string()
+        && (command["tag"] == "resume" || command["paused"] == false);
+    let (times, pause) = if resumes { (10, 300) } else { (2, 125) };
+    (0..times).map(move |n| Duration::from_millis(if resumes { pause } else { pause << n }))
 }
-async fn api(host: &Process, command: &Value) -> Result<Value> {
-    let mut last = api_once(host, command).await;
-    for () in asking() {
-        if !last.as_ref().is_err_and(later) {
+fn busy(error: &anyhow::Error) -> bool {
+    error
+        .to_string()
+        .contains("not accepted: session busy, retry with the same operation ID")
+}
+async fn as_page(command: &Value, send: impl AsyncFn() -> Result<Value>) -> Result<Value> {
+    let mut reply = send().await;
+    for pause in repeats(command) {
+        if !reply.as_ref().is_err_and(busy) {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        last = api_once(host, command).await;
+        tokio::time::sleep(pause).await;
+        reply = send().await;
     }
-    last
+    reply
+}
+async fn api(host: &Process, command: &Value) -> Result<Value> {
+    as_page(command, async || api_once(host, command).await).await
 }
 async fn api_once(host: &Process, command: &Value) -> Result<Value> {
     api_reading(

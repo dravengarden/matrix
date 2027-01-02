@@ -59,23 +59,12 @@ pub(super) async fn scoped(host: &Process, uuid: &str, command: &Value) -> Resul
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
     let path = format!("/accounts/{scope}/v1/commands");
     let payload = command.to_string();
-    let mut asked = asking();
-    loop {
+    as_page(command, async || {
         let (status, body) = host.request(&path, Some(&payload), &headers).await?;
-        if status == 409
-            && command["tag"] == "prompt"
-            && let Ok(problem) = serde_json::from_str::<service::generated::Problem>(&body)
-            && problem.field == "operation"
-            && problem.value.is_empty()
-            && problem.rule == "not accepted: session busy, retry with the same operation ID"
-            && asked.next().is_some()
-        {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            continue;
-        }
         ensure!(status == 200, "{status} {body}");
-        return Ok(serde_json::from_str(&body)?);
-    }
+        Ok(serde_json::from_str(&body)?)
+    })
+    .await
 }
 pub(super) async fn start(
     host: &Process,
