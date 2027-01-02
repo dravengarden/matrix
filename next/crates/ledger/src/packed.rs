@@ -20,7 +20,7 @@ fn finish_block(file: &File) -> Result<()> {
     #[cfg(test)]
     SYNCED.set(SYNCED.get() + 1);
     rustix::fs::fadvise(file, 0, None, rustix::fs::Advice::DontNeed)?;
-    std::thread::sleep(std::time::Duration::from_millis(12));
+    clock::block(std::time::Duration::from_millis(12));
     Ok(())
 }
 

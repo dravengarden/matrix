@@ -1,10 +1,11 @@
 use super::*;
+use clock::Instant;
 use std::{
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 struct Line {

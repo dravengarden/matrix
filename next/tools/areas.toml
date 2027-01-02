@@ -251,6 +251,11 @@ continue-after-stop = 172
 accounts-resets = 142
 claim-bounded = 37
 
+# No test waits for real time: a test moves the clock. These are the old places
+# that still do, in all tests. The number only becomes smaller, and ends at zero.
+[time]
+places = 466
+
 # They wait 12 s and longer for real limits of the service. Until those limits
 # are short in the tests, only a release runs them, or somebody by name.
 [late]

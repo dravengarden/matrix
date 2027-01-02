@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use clock::Instant;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
-use tokio::time::Instant;
 
 /// Concurrent programs across the Controller.
 pub(super) const GLOBAL_SLOTS: usize = 6;
@@ -119,18 +119,14 @@ impl Admission {
                 ticket.session = Some(session.to_owned());
                 break;
             }
-            if Instant::now() >= deadline
-                || tokio::time::timeout_at(deadline, notified).await.is_err()
-            {
+            if Instant::now() >= deadline || clock::timeout_at(deadline, notified).await.is_err() {
                 return Err(Scope::Session);
             }
         }
         let global = match Arc::clone(&self.global).try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
-                match tokio::time::timeout_at(deadline, Arc::clone(&self.global).acquire_owned())
-                    .await
-                {
+                match clock::timeout_at(deadline, Arc::clone(&self.global).acquire_owned()).await {
                     // A late wake can deliver a permit after the deadline passed.
                     Ok(Ok(permit)) if Instant::now() <= deadline => permit,
                     _ => return Err(Scope::Controller),
@@ -261,7 +257,7 @@ mod tests {
                     .is_ok()
             })
         };
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        clock::sleep(Duration::from_millis(30)).await;
         drop(held);
         assert!(waiter.await.unwrap());
         assert!(admission.holders().is_empty());
@@ -295,7 +291,7 @@ mod tests {
         for _ in 0..3 {
             let pending = admission.acquire("s2", Duration::from_secs(5));
             assert!(
-                tokio::time::timeout(Duration::from_millis(10), pending)
+                clock::timeout(Duration::from_millis(10), pending)
                     .await
                     .is_err()
             );
@@ -319,7 +315,7 @@ mod tests {
                     .is_ok()
             })
         };
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        clock::sleep(Duration::from_millis(20)).await;
         // Running + queued is full: refused at once, without waiting.
         let started = Instant::now();
         assert_eq!(

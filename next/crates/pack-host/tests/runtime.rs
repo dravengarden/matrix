@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use actor_contract::{EffectClass, Proposal};
 use anyhow::Result;
 use pack_host::{Catalog, Directory, Limits, Rejected, Runtime, Sample};

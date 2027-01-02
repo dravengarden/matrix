@@ -490,7 +490,7 @@ mod tests {
                     let _ = fs::remove_file(t2.join("b"));
                 }
                 let _ = fs::write(t2.join("b"), format!("v{i}"));
-                std::thread::sleep(std::time::Duration::from_millis(i % 40));
+                clock::block(std::time::Duration::from_millis(i % 40));
             }
         });
         fs::write(tree.join("id_rsa"), "PRIVATE")?;

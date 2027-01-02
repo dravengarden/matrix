@@ -106,7 +106,7 @@ impl Quotas {
         };
         let spent = match sent {
             None => Spent::Unsent("machine_unavailable"),
-            Some(answer) => match tokio::time::timeout(ANSWER, answer).await {
+            Some(answer) => match clock::timeout(ANSWER, answer).await {
                 Ok(Ok(spent)) => spent,
                 _ => Spent::Unknown,
             },

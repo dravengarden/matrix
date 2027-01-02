@@ -337,10 +337,8 @@ fn shutdown_ignores_paused_wait_until_reply_is_ready() {
     run(async {
         tokio::time::pause();
         link.enable_calls("svc".into(), |_, _| async {
-            machine_link::pause_wait_reply(
-                tokio::time::Instant::now() + Duration::from_millis(250),
-            )
-            .await;
+            machine_link::pause_wait_reply(clock::Instant::now() + Duration::from_millis(250))
+                .await;
             // Keep the completed snapshot in the handler until we observe the drain decision.
             tokio::time::sleep(Duration::from_millis(100)).await;
             json!({"state":"running"})

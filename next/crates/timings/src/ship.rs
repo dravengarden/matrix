@@ -1,5 +1,6 @@
 //! A bounded queue and one task that empties it into the collector.
 use crate::{Row, now_ms};
+use clock::{sleep, timeout};
 use serde_json::{Map, Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -13,7 +14,6 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
     sync::mpsc,
-    time::{sleep, timeout},
 };
 
 /// More than that is lost while the collector is away.

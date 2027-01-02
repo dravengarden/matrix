@@ -17,11 +17,11 @@ use crate::supervisor::{
     BROKER_SOCKET, CA_BUNDLE, RUN_FILES, ToolClosure, monotonic_ns, resolve_tool_closure,
 };
 use crate::supervisor_client::{SupervisorClient, decode_base64, seccomp_filter_count};
+use clock::Instant;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::UnixListener;
 use tokio::sync::Mutex;
-use tokio::time::Instant;
 
 use crate::{
     CallBudget, Host, MAX_BROKER_BYTES, MAX_CALLS, MAX_REPLY_BYTES, ReplyBudget, error, problem,
@@ -836,7 +836,7 @@ impl BlitzPool {
             (sup, v)
         });
         let compile_res =
-            match tokio::time::timeout_at(deadline + HARD_TIMEOUT_GRACE, compile_handle).await {
+            match clock::timeout_at(deadline + HARD_TIMEOUT_GRACE, compile_handle).await {
                 Ok(res) => res,
                 Err(_) => {
                     cancel_flag.store(true, Ordering::SeqCst);
@@ -959,7 +959,7 @@ impl BlitzPool {
         use futures_util::stream::FuturesUnordered;
         let mut active_calls = FuturesUnordered::new();
         let hard_deadline = deadline + HARD_TIMEOUT_GRACE;
-        let hard_timeout = tokio::time::sleep_until(hard_deadline);
+        let hard_timeout = clock::sleep_until(hard_deadline);
         tokio::pin!(hard_timeout);
 
         let stage_res = loop {
@@ -1000,12 +1000,12 @@ impl BlitzPool {
         shutting_down.store(true, Ordering::Release);
         budget.close();
         if stage_res.is_some() {
-            let _ = tokio::time::timeout_at(hard_deadline, async {
+            let _ = clock::timeout_at(hard_deadline, async {
                 while active_calls.next().await.is_some() {}
             })
             .await;
         } else {
-            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            let _ = clock::timeout(Duration::from_secs(2), async {
                 while active_calls.next().await.is_some() {}
             })
             .await;
@@ -1050,14 +1050,13 @@ impl BlitzPool {
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let _cancel_guard = CancelOnDrop(Arc::clone(&cancel_flag));
 
-        let sup =
-            match tokio::time::timeout_at(deadline + HARD_TIMEOUT_GRACE, self.acquire_supervisor())
-                .await
-            {
-                Ok(Ok(sup)) => sup,
-                Ok(Err(_)) => return error("runtime_unavailable"),
-                Err(_) => return error("timeout"),
-            };
+        let sup = match clock::timeout_at(deadline + HARD_TIMEOUT_GRACE, self.acquire_supervisor())
+            .await
+        {
+            Ok(Ok(sup)) => sup,
+            Ok(Err(_)) => return error("runtime_unavailable"),
+            Err(_) => return error("timeout"),
+        };
         let (sup, compiled_js) = match self
             .compile_stage(
                 sup,
@@ -1121,7 +1120,7 @@ async fn handle_broker_connection<H: Host>(
     deadline: Instant,
     host: &H,
 ) {
-    let Ok(Some(body)) = tokio::time::timeout_at(
+    let Ok(Some(body)) = clock::timeout_at(
         deadline,
         read_http_post_body(&mut stream, nonce, MAX_REPLY_BYTES),
     )
@@ -1174,7 +1173,7 @@ async fn handle_broker_connection<H: Host>(
     let remaining = deadline.saturating_duration_since(Instant::now());
     let call_budget = CallBudget::new(budget);
     let echo = args.to_string();
-    let reply = match tokio::time::timeout(
+    let reply = match clock::timeout(
         remaining,
         host.call_with_budget(op, args.clone(), remaining, &call_budget),
     )

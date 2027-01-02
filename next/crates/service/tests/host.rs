@@ -1,4 +1,5 @@
 #![cfg(feature = "server")]
+#![allow(clippy::disallowed_methods)]
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};

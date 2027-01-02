@@ -296,7 +296,7 @@ impl Joined {
         }
         {
             let mut rt = self.runtime.lock().unwrap();
-            let now = std::time::Instant::now();
+            let now = clock::Instant::now();
             if rt.cache_look.get(session).is_some_and(|t| now < *t) {
                 return rt.cache_due.contains(session);
             }

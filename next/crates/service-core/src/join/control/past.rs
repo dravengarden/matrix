@@ -162,7 +162,7 @@ impl Joined {
     /// fails here leaves it first in the queue.
     pub(super) async fn push(&self, caller: &str, operation: &str, past: &Past) {
         for wait in TRIES {
-            tokio::time::sleep(Duration::from_millis(wait)).await;
+            clock::sleep(Duration::from_millis(wait)).await;
             if self.pushed(caller, operation, past).await {
                 return;
             }

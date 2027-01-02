@@ -368,12 +368,12 @@ fn next_step(notify: bool, own: bool) -> &'static str {
 }
 
 async fn taken(write: &Write, wait: Duration) -> Value {
-    let until = tokio::time::Instant::now() + wait;
+    let until = clock::Instant::now() + wait;
     loop {
         let answer = write.settled(None);
-        if answer["value"]["status"] != "pending" || tokio::time::Instant::now() >= until {
+        if answer["value"]["status"] != "pending" || clock::Instant::now() >= until {
             return answer;
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        clock::sleep(Duration::from_millis(25)).await;
     }
 }
