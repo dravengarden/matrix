@@ -57,7 +57,7 @@ impl Joined {
     }
 
     /// The same reads as on the main, from a copy and the rows that came with it.
-    pub(crate) fn from_copy(mut self, facts: Arc<Store>) -> Self {
+    pub(crate) fn with_copy(mut self, facts: Arc<Store>) -> Self {
         let held = facts.clone();
         self.notices = order::Notices::copied(facts.order());
         self.copied = Some(facts);

@@ -6,6 +6,7 @@ use super::{
     wire::{self, Has, Message, Packed, Rows, What},
 };
 use crate::join::{
+    Joined,
     facts::{News, Store},
     order::Notices,
     restored,
@@ -45,6 +46,9 @@ pub(super) struct Followed {
     directory: PathBuf,
     /// One message at a time, whoever brings it.
     taking: Mutex<()>,
+    /// What every answer from here is marked with, so that a page knows a ledger
+    /// that came back from a backup.
+    marked: (Joined, String),
     /// This release can read all that is in the copy.
     known: AtomicBool,
 }
@@ -138,6 +142,7 @@ impl Followed {
         notices: Notices,
         auth: SignIn,
         directory: PathBuf,
+        marked: (Joined, String),
     ) -> Self {
         Self {
             store,
@@ -145,6 +150,7 @@ impl Followed {
             copy,
             auth,
             directory,
+            marked,
             taking: Mutex::default(),
             known: AtomicBool::new(false),
         }
@@ -153,6 +159,11 @@ impl Followed {
     /// Checks whether this release can read what is in the copy. A newer main
     /// may have begun to store more, and then every read goes to the main.
     pub(super) fn look(&self) -> Result<()> {
+        if self.marked.0.restore_mark()? != self.marked.1 {
+            // As the main, which is another process after that too.
+            eprintln!("The ledger was restored. The node starts again.");
+            std::process::exit(1);
+        }
         let known = self
             .copy
             .journal()

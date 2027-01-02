@@ -93,7 +93,7 @@ pub(in crate::host) async fn application(
         let (options, modes, profiles) =
             (cfg.session_options, cfg.access_modes, cfg.agent_profiles);
         let (auth, stop, facts) = (auth.clone(), stop.clone(), store.clone());
-        move |journal: ledger::Journal| -> Result<(Router, Joined)> {
+        move |journal: ledger::Journal| -> Result<(Router, Joined, String)> {
             let mut service = Joined::new(journal, catalog, scope)
                 .with_provider_kinds(kinds)
                 .with_clock(now)
@@ -101,7 +101,7 @@ pub(in crate::host) async fn application(
                 .with_modes(modes)
                 .with_profiles(profiles)
                 .with_offers(offers)
-                .from_copy(facts);
+                .with_copy(facts);
             if uploads {
                 service = service.with_uploads();
             }
@@ -112,9 +112,9 @@ pub(in crate::host) async fn application(
             let reads = http::commands(service.clone())
                 .merge(service.upload_routes())
                 .merge(service.clone().read_routes().layer(axum::Extension(stop)));
-            let reads = http::seen(http::marked(reads, mark), service.notices.clone());
+            let reads = http::seen(http::marked(reads, mark.clone()), service.notices.clone());
             let reads = access::protect(auth, reads, || {});
-            Ok((reads, service))
+            Ok((reads, service, mark))
         }
     };
     let (own, directory) = (node.clone(), cfg.ledger.clone());
@@ -123,13 +123,15 @@ pub(in crate::host) async fn application(
         let started = async {
             let copy = follow::first(&own.way, directory.clone()).await?;
             let journal = copy.journal();
-            let (reads, service) = tokio::task::spawn_blocking(move || reads(journal)).await??;
+            let (reads, service, mark) =
+                tokio::task::spawn_blocking(move || reads(journal)).await??;
             let followed = Arc::new(Followed::new(
                 copy,
                 own.store.clone(),
                 service.notices.clone(),
                 own.auth.clone(),
                 directory,
+                (service, mark),
             ));
             let look = followed.clone();
             tokio::task::spawn_blocking(move || look.look()).await??;

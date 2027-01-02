@@ -767,9 +767,7 @@ impl Joined {
                     order: order.filter(|_| orders && session.is_some()),
                     session,
                     library,
-                    age_ms: notices
-                        .age_ms()
-                        .filter(|_| ages && beat.is_some()),
+                    age_ms: notices.age_ms().filter(|_| ages && beat.is_some()),
                     beat,
                 })
                 .map(|s| s + "\n");
