@@ -18,6 +18,9 @@ in the settings, and a service that does not know its provider refuses them.
 `remove` takes it out and keeps its sessions readable. `back` restores the
 settings from before and refuses when anything else changed since.
 
+After `remove` the same package can be staged again. That is a new account: the
+sessions of the removed one stay readable and do not go on.
+
 Sign out in Settings before `remove` or `back`. Without the account no service
 can remove the key any more, so the release kit refuses the candidate until the
 key is gone from the vault and from every Machine that had it.
@@ -125,6 +128,11 @@ def home(cfg, machine):
     return row
 
 
+def unused(cfg, provider, digest):
+    """No account has this pack. A removed one left its kind for its sessions."""
+    return digest not in [p["digest"] for p in cfg["plugins"]] and cfg["provider_kinds"].get(digest) in (None, KINDS[provider])
+
+
 def switch(cfg, provider, scope, second, machines, account, target, facts, *, name=None, title_request=False):
     """Pure. Adds one account with two places and changes no other account."""
     need(provider in KINDS, "this provider cannot be shared on these Machines")
@@ -142,7 +150,7 @@ def switch(cfg, provider, scope, second, machines, account, target, facts, *, na
          [a["provider_account_id"] for a in [cfg["account"], *accounts.values()]], "account id not available")
     need(cfg.get("account_vault") and not cfg.get("pi_anthropic"), "unexpected configuration")
     need(all(provider != a["provider"] for a in accounts.values()), "provider already has an account")
-    need(cfg["provider_kinds"].get(facts["digest"]) is None, "pack already known")
+    need(unused(cfg, provider, facts["digest"]), "pack already known")
     target = Path(target)
     need(target.is_absolute(), "use an absolute path")
     homes = [home(cfg, machine) for machine in machines]
@@ -181,7 +189,7 @@ def update(cfg, provider, scope, target, facts):
     result = copy.deepcopy(cfg)
     found, target = rows(result, scope), Path(target)
     need(len(found) == 2 and scope in found and found[scope]["provider"] == provider, "no such shared account")
-    need(target.is_absolute() and facts["digest"] not in result["provider_kinds"], "not a new version")
+    need(target.is_absolute() and unused(result, provider, facts["digest"]), "not a new version")
     need(all(a["auth_contract_fingerprint"] == facts["fingerprint"] for a in found.values()),
          "another sign-in contract needs a new key")
     old = pack_of(result, found[scope])
@@ -228,7 +236,9 @@ def back(actual, before, scope):
     rest = remove(actual, scope)
     gone = rows(actual, scope)
     need(not gone.keys() & before.get("accounts", {}).keys(), "no such shared account")
-    del rest["provider_kinds"][pack_of(actual, gone[scope])["digest"]]
+    digest = pack_of(actual, gone[scope])["digest"]
+    if digest not in before["provider_kinds"]:
+        del rest["provider_kinds"][digest]
     for key in ("accounts", "shared_provider_machines", "pi_openai"):
         if key in before:
             rest[key] = rest[key] if key == "accounts" else before[key]
