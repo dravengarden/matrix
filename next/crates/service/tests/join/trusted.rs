@@ -93,7 +93,7 @@ async fn refusal(build: &str, path: &str, known: bool) -> Result<()> {
     let history = json!({"tag":"history","session":"n-a"});
     awaited(async {
         while api(&host, &history).await?["summary"]["issue"].is_null() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -129,7 +129,7 @@ async fn refusal(build: &str, path: &str, known: bool) -> Result<()> {
                 match api(&host, &resume).await {
                     Ok(_) => break,
                     Err(e) if e.to_string().contains("session busy") => {
-                        tokio::time::sleep(Duration::from_millis(10)).await
+                        clock::sleep(Duration::from_millis(10)).await
                     }
                     Err(e) => return Err(e),
                 }

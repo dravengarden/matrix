@@ -115,7 +115,7 @@ impl Lab {
         } = self;
         drop((s, link, db, peer, line));
         // A background reader may still have the journal open. Let it finish.
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let deadline = clock::Instant::now() + Duration::from_secs(2);
         let db = loop {
             match Journal::open(&root.path().join("db"), &root.path().join("stamp")) {
                 Ok(db) => break db,
@@ -123,9 +123,9 @@ impl Lab {
                     if matches!(
                         e.downcast_ref::<std::fs::TryLockError>(),
                         Some(std::fs::TryLockError::WouldBlock)
-                    ) && std::time::Instant::now() < deadline =>
+                    ) && clock::Instant::now() < deadline =>
                 {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    clock::sleep(Duration::from_millis(1)).await;
                 }
                 Err(e) => return Err(e),
             }
@@ -155,7 +155,7 @@ impl Lab {
             binding.epoch = r.attempt.epoch;
             r.action != machine_link::Action::Start || link.bind(binding).is_ok()
         };
-        let _ = tokio::time::timeout(
+        let _ = clock::timeout(
             Duration::from_millis(ms),
             self.s.dispatch_with(&self.link, seen, bind),
         )
@@ -190,9 +190,9 @@ impl Lab {
         tokio::select! {
             () = self.work(2000) => {}
             () = async {
-                tokio::time::sleep(Duration::from_millis(minimum_ms)).await;
+                clock::sleep(Duration::from_millis(minimum_ms)).await;
                 while self.peer.commands().len() < count {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    clock::sleep(Duration::from_millis(10)).await;
                 }
             } => {}
         }
@@ -608,7 +608,7 @@ async fn an_old_send_expires() -> Result<()> {
     let mut lab = Lab::new().await?;
     lab.s = lab.s.with_person_window(Duration::from_millis(50));
     lab.person(create()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    clock::sleep(Duration::from_millis(60)).await;
     lab.work(1300).await;
     assert!(lab.sent().is_empty());
     Ok(())

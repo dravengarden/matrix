@@ -62,7 +62,7 @@ pub fn watch(
     let mut next = first;
     if clock::Clock::current().is_simulated() {
         let (way, mut rings) = tokio::sync::mpsc::channel(1);
-        tokio::spawn(async move {
+        crate::spawn(async move {
             loop {
                 let rang = match next {
                     Next::After(wait) => clock::timeout(wait, rings.recv()).await,

@@ -151,7 +151,7 @@ async fn next_prompt(ws: &mut Socket) -> Result<Value> {
 async fn sending(host: &Process) -> Result<()> {
     awaited(async {
         while state(host).await? != "sending" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
@@ -206,7 +206,7 @@ async fn slow_machine_gets_every_longest_prompt() -> Result<()> {
         )
         .await?;
     }
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    clock::sleep(Duration::from_secs(5)).await;
     assert!(r.host.health().await?["machine_away_since_ms"]["fixture"].is_null());
     r.path.go();
     let mut seen = std::collections::BTreeSet::new();
@@ -232,7 +232,7 @@ async fn slow_machine_gets_the_largest_picture_once() -> Result<()> {
         r.ws.send(Message::Ping(b"there?".to_vec().into())).await?;
         said(&mut r.ws, "n-a", seq, json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}}})).await?;
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    clock::sleep(Duration::from_millis(500)).await;
     r.path.go();
     let prompt = next_prompt_or_pong(&mut r.ws).await?;
     assert_eq!(prompt["content"].as_array().unwrap().len(), 2);
@@ -332,7 +332,7 @@ async fn slow_machine_does_not_hold_up_another() -> Result<()> {
     let claim = "the write limit of 10 s ends the stuck line, not the 30 s of silence";
     within(Duration::from_secs(18), claim, async {
         while host.health().await?["machine_away_since_ms"]["fixture"].is_null() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            clock::sleep(Duration::from_millis(50)).await;
         }
         Ok::<_, anyhow::Error>(())
     })

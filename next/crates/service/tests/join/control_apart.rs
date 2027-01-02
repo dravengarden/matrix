@@ -257,7 +257,7 @@ async fn an_appointment_outlives_a_moment_without_its_session() -> Result<()> {
     let mut r = pair(root.path(), every).await?;
     r.finish(TARGET, "EndTurn").await?;
     r.pump(1000).await?;
-    let due = std::time::SystemTime::now()
+    let due = clock::wall()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_millis() as u64
         + 1000;

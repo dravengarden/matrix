@@ -56,7 +56,7 @@ pub(super) async fn state(l: &Lab, prompt: &str) -> Result<Value> {
 pub(super) async fn running(l: &Lab, prompt: &str) -> Result<()> {
     awaited(async {
         while state(l, prompt).await?["tag"] != "running" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
@@ -215,7 +215,7 @@ async fn pausing_keeps_questions_open() -> Result<()> {
             if state["approval"].is_object() {
                 return Ok::<_, anyhow::Error>(state["approval"].clone());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await?;
@@ -425,7 +425,7 @@ async fn pausing_and_releasing_while_the_worker_starts() -> Result<()> {
                 if phase == "uncertain" {
                     return Ok::<_, anyhow::Error>(());
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                clock::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -644,7 +644,7 @@ async fn dp_socket_cuts_close_and_restart() -> Result<()> {
                 );
                 let addr = l.host.addr;
                 requests.spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    clock::sleep(Duration::from_millis(delay)).await;
                     let mut stream = TcpStream::connect(addr).await?;
                     if cut == 0 && copy > 1 {
                         stream
@@ -1002,7 +1002,7 @@ async fn the_order_of_presses_holds_for_every_text() -> Result<()> {
     let mut lines = BufReader::new(page.stdout.take().context("stdout")?).lines();
     let mut seq = 4;
     let mut current = Some(json!({"command_id":l.start["turn"]}));
-    let mut beat = tokio::time::interval(Duration::from_secs(5));
+    let mut beat = clock::interval(Duration::from_secs(5));
     loop {
         tokio::select! {
             // A queue that stays paused for long is no silent machine.

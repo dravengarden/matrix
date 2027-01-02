@@ -42,7 +42,7 @@ impl Lab {
         drop(service);
         drop(db);
         // The idle timer can briefly upgrade its weak link while we drop it.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = clock::Instant::now() + std::time::Duration::from_secs(2);
         let db = loop {
             match Journal::open(&root.path().join("db"), &root.path().join("stamp")) {
                 Ok(db) => break db,
@@ -50,7 +50,7 @@ impl Lab {
                     if matches!(
                         e.downcast_ref::<std::fs::TryLockError>(),
                         Some(std::fs::TryLockError::WouldBlock)
-                    ) && std::time::Instant::now() < deadline =>
+                    ) && clock::Instant::now() < deadline =>
                 {
                     std::thread::sleep(std::time::Duration::from_millis(1))
                 }

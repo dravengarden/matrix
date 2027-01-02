@@ -849,7 +849,7 @@ async fn sleep_parent(
             {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await?;
@@ -867,7 +867,7 @@ async fn sleep_parent(
     send(ws, json!({"type":"snapshot","worker":ended})).await?;
     awaited(async {
         while api(host, &history).await?["summary"]["worker"]["state"] != "ended" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -1012,7 +1012,7 @@ async fn stop_child(parent: Parent) -> Result<()> {
             if h["items"][0]["state"]["tag"] == "running" {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
     })
     .await;
@@ -1036,7 +1036,7 @@ async fn stop_child(parent: Parent) -> Result<()> {
                 [],
                 |r| r.get::<_, bool>(0),
             )? {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                clock::sleep(Duration::from_millis(10)).await;
             }
             Ok::<_, anyhow::Error>(())
         })
@@ -2844,7 +2844,7 @@ async fn widget_image_from_message_and_later_tool_result() -> Result<()> {
             if raw.contains("tool_call_update") {
                 break serde_json::from_str::<Value>(&raw).map_err(anyhow::Error::from);
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await?;
@@ -2960,7 +2960,7 @@ async fn wait_for_running_child(stopping: bool) -> Result<()> {
     });
     let answer = if stopping {
         let shutdown = async {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            clock::sleep(Duration::from_millis(300)).await;
             host.stop().await
         };
         let (response, status) = tokio::join!(answer, shutdown);
@@ -3009,7 +3009,7 @@ async fn release_socket_is_private_and_the_caller_holds_the_gate() -> Result<()>
         let reply = ask(&mut ws, &g, invoke("calls.start", task())).await?;
         assert_eq!(reply["error"]["admission"], "not_submitted", "{reply}");
         drop(lines);
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        clock::sleep(Duration::from_millis(100)).await;
     }
     let list = ask(&mut ws, &g, invoke("calls.list", json!({}))).await?;
     assert_eq!(list["value"]["calls"], json!([]), "{list}");
@@ -3080,7 +3080,7 @@ async fn restart_poll(ms: u64) -> Result<()> {
     assert_eq!(refused["response"]["error"]["admission"], "not_submitted");
     if ms != 0 {
         // A full seven-second poll would now exceed the eight-second deadline.
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        clock::sleep(Duration::from_secs(2)).await;
     }
     ws.send(ack(&install["request_id"])).await?;
     let read = restart_reply(&mut ws).await?;
@@ -3112,7 +3112,7 @@ async fn restart_read_cannot_outlive_or_override_the_grant() -> Result<()> {
         Message::Text(json!({"type":"event","event":{"event":"execution_response","request_id":install["request_id"],"response":{"kind":kind}}}).to_string().into())
     };
     ws.send(send_read("expired")).await?;
-    let before = std::time::Instant::now();
+    let before = clock::Instant::now();
     let reply = restart_reply(&mut ws).await?;
     assert!(before.elapsed() >= Duration::from_secs(7));
     assert_eq!(reply["request_id"], "expired");

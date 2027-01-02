@@ -268,7 +268,7 @@ async fn return_with_all_offers() -> Result<()> {
             if page["summary"]["steer"]["target"] == target {
                 return anyhow::Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await

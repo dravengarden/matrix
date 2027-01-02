@@ -80,6 +80,7 @@ fn command(path: &Path) -> Command {
 impl Runtime {
     /// Check the pinned runtime before loading any Pack.
     pub async fn pinned() -> Result<Self> {
+        let _busy = clock::Clock::current().busy();
         let workerd = tool("workerd")?;
         let version = "workerd 2026-12-17";
         let result = timeout(
@@ -179,6 +180,8 @@ impl Runtime {
             (1..=MAX_REPLAY).contains(&samples.len()),
             "expected 1..={MAX_REPLAY} replay cases"
         );
+        // A process of its own: who waits for it is not at rest.
+        let _busy = clock::Clock::current().busy();
         timeout(PREPARE, async {
             let mut isolate = self.spawn(pack, limits.memory_mb).await?;
             // The first answer waits for the process, its config and the Pack's

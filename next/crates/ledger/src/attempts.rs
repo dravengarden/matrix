@@ -186,7 +186,8 @@ fn reserve(
     let item = bound;
     ensure!(
         !tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM attempts WHERE destination=? AND scope<>?)",
+            "SELECT EXISTS(SELECT 1 FROM attempts WHERE destination=?1 AND scope<?2)
+             OR EXISTS(SELECT 1 FROM attempts WHERE destination=?1 AND scope>?2)",
             params![reference.session, scope],
             |r| r.get::<_, bool>(0)
         )?,

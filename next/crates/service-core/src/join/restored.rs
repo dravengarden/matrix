@@ -152,7 +152,6 @@ const QUIET: &[(&str, &[&str])] = &[
         &[
             "service_runs",
             "service_hibernated",
-            "service_idle_ends",
             "link_private",
             "link_reports",
             "link_targets",

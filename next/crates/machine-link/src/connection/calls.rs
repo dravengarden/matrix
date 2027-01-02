@@ -112,7 +112,7 @@ impl<L: Ledger + 'static> Link<L> {
         F: Fn(crate::Session, Value) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Value> + Send + 'static,
     {
-        let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Closed)?;
+        let runtime = tasks::Runtime::try_current().ok_or(Error::Closed)?;
         let weak = Arc::downgrade(&self.0);
         let invoke = Arc::new(invoke);
         self.with(|i| {

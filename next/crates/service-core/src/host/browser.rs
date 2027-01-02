@@ -792,7 +792,7 @@ impl Drop for Taken {
             attachment_id: self.attachment.clone(),
         };
         // Another viewer that took over has an attachment of its own.
-        if let Ok(here) = tokio::runtime::Handle::try_current() {
+        if let Some(here) = tasks::Runtime::try_current() {
             here.spawn(async move {
                 let _ = machines
                     .browser_command(&machine, Some(line), detach, QUERY)

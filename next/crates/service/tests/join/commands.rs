@@ -17,7 +17,7 @@ async fn after(host: &Process, before: &Value) -> Result<Value> {
             if now != before {
                 return Ok(now.clone());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
@@ -36,7 +36,7 @@ async fn the_newest_command_list_is_named_and_sent_as_a_prompt() -> Result<()> {
     .await?;
     awaited(async {
         while history(&l.host, "n-a").await?["summary"]["last"] != 5 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
