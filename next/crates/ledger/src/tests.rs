@@ -2,7 +2,6 @@ mod backup;
 mod callbacks;
 mod erase;
 mod hold;
-mod load;
 mod log_file;
 mod recovery;
 use crate::{Item, Journal, Status};

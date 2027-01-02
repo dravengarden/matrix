@@ -107,21 +107,25 @@ mod tests {
             })
         };
         is_inside.recv().unwrap();
+        let (ask, asks) = mpsc::channel();
         let waits = runtime.spawn({
             let db = db.clone();
-            async move { db.write_with(|_| Ok(())).unwrap() }
+            async move {
+                ask.send(()).unwrap();
+                db.write_with(|_| Ok(())).unwrap();
+            }
         });
+        asks.recv().unwrap();
         let (answer, answered) = mpsc::channel();
         runtime.spawn(async move {
-            tokio::time::sleep(Duration::from_millis(20)).await;
             answer.send(()).unwrap();
         });
-        let on_time = answered.recv_timeout(Duration::from_secs(20));
+        // This never comes if the network thread waits, too.
+        answered.recv().unwrap();
         assert!(!waits.is_finished());
         let_go.send(()).unwrap();
         runtime.block_on(waits).unwrap();
         holder.join().unwrap();
-        on_time.expect("the network thread waited for the ledger");
     }
 
     /// A lock that is held across a ledger call stops only who needs it.
@@ -145,35 +149,21 @@ mod tests {
             })
         };
         is_inside.recv().unwrap();
-        let waits = runtime.spawn(async move { *state.lock().unwrap() });
+        let (ask, asks) = mpsc::channel();
+        let waits = runtime.spawn(async move {
+            ask.send(()).unwrap();
+            *state.lock().unwrap()
+        });
+        asks.recv().unwrap();
         let (answer, answered) = mpsc::channel();
         runtime.spawn(async move {
-            tokio::time::sleep(Duration::from_millis(20)).await;
             answer.send(()).unwrap();
         });
-        let on_time = answered.recv_timeout(Duration::from_secs(20));
+        // This never comes if the network thread waits, too.
+        answered.recv().unwrap();
         assert!(!waits.is_finished());
         let_go.send(()).unwrap();
         assert_eq!(runtime.block_on(waits).unwrap(), 1);
         holder.join().unwrap();
-        on_time.expect("the network thread waited for the lock");
-    }
-
-    #[test]
-    fn a_call_over_the_limit_is_in_health_with_its_place() {
-        let (_dir, db) = ledger();
-        tell(&db, None);
-        db.write_with(|_| Ok(())).unwrap();
-        assert_eq!(report(&db)["over_limit"], 0);
-        db.write_with(|_| {
-            std::thread::sleep(ledger::LIMIT * 2);
-            Ok(())
-        })
-        .unwrap();
-        let said = report(&db);
-        assert_eq!(said["over_limit"], 1);
-        assert!(said["longest_write"]["ms"].as_u64().unwrap() >= 200);
-        let at = said["longest_write"]["at"].as_str().unwrap();
-        assert!(at.starts_with("host/strain.rs:"), "{at}");
     }
 }

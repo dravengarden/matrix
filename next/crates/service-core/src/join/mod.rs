@@ -495,7 +495,7 @@ impl Joined {
                 }
                 // A pass does not see what came after it began.
                 let pass = std::time::Duration::from_millis(25);
-                if tokio::time::timeout(pass, next).await.is_err() {
+                if clock::timeout(pass, next).await.is_err() {
                     self.wake_dispatch();
                 }
             }

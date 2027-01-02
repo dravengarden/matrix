@@ -43,9 +43,7 @@ async fn kept(host: &Process, s: &str, version: &Value, why: &str) -> Result<()>
 /// The same once the service has heard of all that goes before it.
 async fn at_last(host: &Process, s: &str, why: &str) -> Result<()> {
     awaited(async {
-        while kept(host, s, &version(host, s).await?, why).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        while kept(host, s, &version(host, s).await?, why).await.is_err() {}
         Ok(())
     })
     .await
@@ -53,16 +51,13 @@ async fn at_last(host: &Process, s: &str, why: &str) -> Result<()> {
 /// The service may still be writing what follows from the last command.
 async fn version(host: &Process, s: &str) -> Result<Value> {
     let ask = json!({"tag":"history","session":s});
-    let mut last = Value::Null;
-    for _ in 0..50 {
+    let (mut last, mut same) = (Value::Null, 0);
+    while same < 20 {
         let page = api_reading(host, &ask, "trash_kept").await?;
         let row = &page["summary"];
         let now = json!({"version":row["trash_version"],"content":row["trash_content"]});
-        if now == last {
-            break;
-        }
+        same = if now == last { same + 1 } else { 0 };
         last = now;
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     Ok(last)
 }
@@ -513,12 +508,13 @@ async fn a_kill_during_the_deletion_leaves_all_or_nothing() -> Result<()> {
             assert_eq!(left.1["gone"], json!([{"session":"n-a","archived":false}]));
             // The deletion was decided, but nobody was told yet. A new service
             // overwrites what is left by itself.
-            let begun = std::time::Instant::now();
-            while mentions(l.root(), SECRET)? {
-                assert!(begun.elapsed() < Duration::from_secs(10), "after {wait} ms");
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            eprintln!("after {wait} ms, overwritten {:?} later", begun.elapsed());
+            awaited(async {
+                while mentions(l.root(), SECRET)? {
+                    tokio::task::yield_now().await;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await?;
         }
         // The receipt says the same, and closes a plan that is still on its way.
         let receipt = trash_api(&l.host, &json!({"tag":"erased","operation":"one"})).await?;

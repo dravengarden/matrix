@@ -484,11 +484,12 @@ impl Journal {
             let asked = clock::Instant::now();
             let still = crate::Still::enter(self.0.line.clone());
             self.0.strain.waited(place, asked.elapsed());
-            let mut db = (self.0.db)
+            let mut all = (self.0.db)
                 .lock()
                 .map_err(|_| anyhow::anyhow!("journal unavailable"))?;
-            let access = db.access.clone();
-            let tx = db.db.transaction()?;
+            let access = all.access.clone();
+            let connection = &mut all.db;
+            let tx = connection.transaction()?;
             let value = access.extension(|| read(&tx))?;
             tx.rollback()?;
             Ok((value, still))

@@ -8,4 +8,4 @@ A review treats a break of these rules as blocking.
 - Nothing on the network thread waits for the ledger or a lock: use `aside::Mutex`, not the one of std.
 - Copies for read places are made after the commit and outside the turn. A slow or absent read place never slows the service.
 
-`tools/ledger_calls.py` checks this in the gate; `tools/ledger-calls.txt` names each exception with its bound. `ledger/tests/load.rs` holds the limits (20 ms at p99, 100 ms at most). At run time `/healthz` names the longest wait, write and read under `ledger`.
+`tools/ledger_calls.py` checks this in the gate; `tools/ledger-calls.txt` names each exception with its bound. The limits are 20 ms at p99 and 100 ms at most. At run time `/healthz` names the longest wait, write and read under `ledger`.

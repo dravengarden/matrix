@@ -1037,13 +1037,9 @@ async fn an_erase_ends_the_open_reader_and_nothing_comes_back() -> Result<()> {
     assert_eq!(lab.listen("a").await.status(), 404);
     assert_eq!(lab.open("a").await.status(), 422);
     // The note of it goes after the answer from there.
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while open_erases(&lab.reading)? > 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        Ok::<_, anyhow::Error>(())
-    })
-    .await??;
+    while open_erases(&lab.reading)? > 0 {
+        tokio::task::yield_now().await;
+    }
     let sent = lab.lines().iter().filter(|l| l.starts_with("POST")).count();
     assert_eq!(sent, 1);
     Ok(())
