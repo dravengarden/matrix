@@ -64,6 +64,8 @@ pub(super) struct Runtime {
     pub(super) waiting: BTreeMap<String, (String, String, Vec<String>)>,
     /// First starts that had a place on an account closed to agents.
     pub(super) closed_to_agents: BTreeMap<String, String>,
+    /// Why the account does not let a prompt leave whose worker runs.
+    pub(super) turns: BTreeMap<String, (String, String)>,
     // Only diagnostic suppression, never proof that a command took effect.
     pub(super) prompts: BTreeMap<String, Flight>,
     pub(super) ending: BTreeMap<String, Flight>,
@@ -221,6 +223,57 @@ impl Joined {
             (a.id.clone(), reason.chars().take(512).collect(), holders),
         );
     }
+    /// The same for a turn, `None` once it is permitted.
+    pub(super) fn turn_waits(&self, a: &ac::Attempt, state: &ac::State, r: Option<&ac::Refusal>) {
+        let reason = r.map(|r| match r.why {
+            ac::Reason::TurnsAtOnce => {
+                let busy = state
+                    .sessions
+                    .iter()
+                    .filter(|(_, s)| s.turn.is_some())
+                    .map(|(k, _)| k.as_str())
+                    .collect::<Vec<_>>();
+                format!("Waiting for a free turn. Occupied by {}", busy.join(", "))
+            }
+            ac::Reason::Spent => {
+                "Waiting for points for turns that no person sends. None are left.".into()
+            }
+            ac::Reason::PersonNeeded => "Waiting for a message from a person.".into(),
+            ac::Reason::Held { .. } => "Account is on hold.".into(),
+            ac::Reason::CrashLoop => "Waiting for the end of the crash brake.".into(),
+            _ => "Waiting for the account to permit its turn.".into(),
+        });
+        let next = reason.map(|text| (a.id.clone(), text.chars().take(512).collect()));
+        let mut rt = self.runtime.lock().unwrap();
+        let old = match next.clone() {
+            Some(next) => rt.turns.insert(a.session.clone(), next),
+            None => rt.turns.remove(&a.session),
+        };
+        drop(rt);
+        if old != next {
+            self.changed(&a.session);
+        }
+    }
+    /// Only a call shows it: its caller must see that nothing runs.
+    pub(super) fn waiting_turn(&self, s: &str) -> Result<Option<Start>> {
+        let Some((attempt, reason)) = self.runtime.lock().unwrap().turns.get(s).cloned() else {
+            return Ok(None);
+        };
+        let held = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_calls JOIN service_ops
+                 ON session=child AND id='command:'||prompt
+                 WHERE child=?1 AND state='open' AND attempt=?2)
+                 AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=?2)",
+                (s, attempt),
+                |r| r.get::<_, bool>(0),
+            )?)
+        })?;
+        Ok(held.then_some(Start::Pending(Pending {
+            tag: PendingTag::Waiting,
+            reason,
+        })))
+    }
     pub(super) fn waiting_start(&self, s: &str, id: &str) -> Option<Start> {
         let rt = self.runtime.lock().unwrap();
         let (attempt, reason, _) = rt.waiting.get(s)?;
@@ -250,6 +303,12 @@ impl std::fmt::Display for WrittenAhead {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(BUSY)
     }
+}
+
+tokio::task_local! {
+    /// The dispatcher is in the part of its pass that tells callers. It cannot
+    /// wait for an input there: no other task takes one.
+    pub(super) static IN_PASS: ();
 }
 
 pub(super) fn check_head(db: &Journal, actor: &str, now: u64, unstaged: bool) -> Result<()> {
