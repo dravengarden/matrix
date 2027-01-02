@@ -11,7 +11,7 @@ use crate::{
     generated::{Handoff, HandoffAction},
     join::{
         Joined,
-        control::{copies::Options, create::No, past},
+        control::{Target, Way, content::Message, copies::Options, create::No, past},
     },
 };
 use serde_json::{Value, json};
@@ -27,17 +27,17 @@ pub(super) const PART: Part = Part {
         Operation {
             name: "sessions.duplicate",
             write: true,
-            input: "{session_id:string,body:{operation?:string,provider:string,provider_account_id?:string,preset?:string|null,inherit_settings?:boolean,config?:{model?:string,reasoning_effort?:string},before_seq?:number}}; a linked copy on another provider or account, or up to an earlier answer (before_seq is the position after it). It starts from a clean checkout of the project: copy_workspace is not available. Inspect the destination before retrying",
+            input: "{session_id:string,body:{operation?:string,provider:string,provider_account_id?:string,preset?:string|null,inherit_settings?:boolean,config?:{model?:string,reasoning_effort?:string},before_seq?:number,copy_workspace?:boolean,include_uncommitted?:boolean}}; a linked copy on another provider or account, or up to an earlier answer (before_seq is the position after it). On the same project and Machine its worktree begins as the one of the source: with uncommitted changes while the source is idle, else at its committed HEAD. include_uncommitted:false takes only what is committed, copy_workspace:false a clean checkout of the project. Inspect the destination before retrying",
         },
         Operation {
             name: "sessions.context_set",
             write: true,
-            input: "{session_id:string,body:{revision:number,sources:string[],next_agent?:{provider:string,provider_account_id?:string,machine_id?:string,cwd?:string,preset?:string,inherit_settings?:boolean}|null,resolve_operation?:string}}; CAS staging only, see sessions.context. Up to 32 same-owner sources. The new agent goes on in a session of its own; links alone are chosen when a session is created (context_sources of sessions.create). Without next_agent and sources it takes the staged change back. resolve_operation, the operation of the last send, lets the old session go on beside its continuation",
+            input: "{session_id:string,body:{revision:number,sources:string[],next_agent?:{provider:string,provider_account_id?:string,machine_id?:string,cwd?:string,preset?:string,inherit_settings?:boolean}|null,resolve_operation?:string}}; CAS staging only, see sessions.context. Up to 32 same-owner sources. The new agent goes on in a session of its own. Without next_agent the sources are links alone: the next message of this session carries them, and a staged change is taken back. Without both, staged change and waiting links are gone. resolve_operation, the operation of the last send, lets the old session go on beside its continuation",
         },
         Operation {
             name: "sessions.context_send",
             write: true,
-            input: "{session_id:string,body:{revision:number,operation?:string,text:string}}; the first prompt of the staged agent. It creates that session and returns destination. The source must be at rest and its queue empty. Later messages use queue.submit",
+            input: "{session_id:string,body:{revision:number,operation?:string,text?:string,consume_queued_id?:string}}; the first prompt of the staged agent. It creates that session and returns destination; the drafts of the source go along. The source must be at rest and its queue empty, but for consume_queued_id: that message is the first prompt then (text is omitted or the same); if the send is refused, it is a draft of the source. With links alone it is the next message of this session. Attachments use queue.submit",
         },
     ],
     answer: |write| Box::pin(answer(write)),
@@ -196,14 +196,10 @@ async fn duplicate(write: &Write, session: &str) -> Result<Value, Stop> {
             "include_uncommitted",
         ],
     )?;
-    if flag(body, "copy_workspace")? == Some(true)
-        || flag(body, "include_uncommitted")? == Some(true)
-    {
-        return Err(argument(
-            "a copy starts from a clean checkout of the project; commit in the source first, or use sessions.fork",
-        )
-        .into());
-    }
+    let tree = (
+        flag(body, "copy_workspace")?,
+        flag(body, "include_uncommitted")?,
+    );
     let before = match &body["before_seq"] {
         Value::Null => None,
         n => Some(
@@ -215,7 +211,8 @@ async fn duplicate(write: &Write, session: &str) -> Result<Value, Stop> {
     let wanted = wanted_target(body, root.place_of(session)?)?;
     let ready = root.prepare_session(write.caller(), &write.domain, &wanted)?;
     let inherit = flag(body, "inherit_settings")?;
-    let (target, _) = Joined::linked_target(&ready, before, inherit, &options(body)?)?;
+    let (mut target, machine) = Joined::linked_target(&ready, before, inherit, &options(body)?)?;
+    target.tree = root.wanted_tree(session, (&target, &machine), tree)?;
     let wish = Joined::linked_copy(session, &write.domain, target)?;
     Ok(copied(write, wish).await)
 }
@@ -246,6 +243,7 @@ async fn stage(write: &Write, session: &str) -> Result<Value, Stop> {
         target: None,
         machine: None,
         sources: Some(sources.clone()),
+        draft: None,
     };
     if body.get("resolve_operation").is_some() {
         let operation = id(body, "resolve_operation")?;
@@ -258,14 +256,7 @@ async fn stage(write: &Write, session: &str) -> Result<Value, Stop> {
         }
         wish.action = HandoffAction::Resume;
         wish.sources = None;
-    } else if next.is_null() {
-        if !sources.is_empty() {
-            return Err(argument(
-                "sources need next_agent here; links alone are chosen when a session is created",
-            )
-            .into());
-        }
-    } else {
+    } else if !next.is_null() {
         only_keys(
             next,
             &[
@@ -305,12 +296,12 @@ pub(super) fn reading(session: &str) -> Handoff {
         target: None,
         machine: None,
         sources: None,
+        draft: None,
     }
 }
 
 /// A session of the owner whose text may be read, wherever it runs.
 fn readable(write: &Write, source: &str) -> Result<(), Value> {
-    use crate::join::control::Target;
     match write.door.root.message_target(write.caller(), source) {
         Ok(Target::Open(_) | Target::Elsewhere | Target::PersonOnly) => Ok(()),
         Ok(_) => Err(write.refused("not_found".into())),
@@ -340,11 +331,65 @@ fn plainly(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
+/// The next message of the session itself, which carries the links.
+async fn linked(write: &Write, session: &str, text: &str, queued: bool) -> Result<Value, Stop> {
+    let root = &write.door.root;
+    if queued {
+        return Err(Stop::Said(
+            "Consuming a queued message requires a fresh agent".into(),
+        ));
+    }
+    match root.message_target(write.caller(), session) {
+        Ok(Target::Open(_)) => {}
+        Ok(Target::Elsewhere) => return Err(Stop::Refused("machine_scope_denied".into())),
+        _ => return Err(Stop::Refused("unavailable".into())),
+    }
+    if root.waiting_messages(session)? > 0 {
+        return Err(Stop::Said("queued prompts".into()));
+    }
+    let message = Message::new(text, &[]).map_err(argument)?;
+    let order = write.order(json!({"status":"accepted","http_status":202,
+        "result":{"destination":session,"operation":write.domain,
+            "initial_prompt_id":write.domain}}));
+    let way = Way::Queue { front: false };
+    let done =
+        patient(|| root.send_message(session, &write.domain, &message, way.clone(), order.clone()))
+            .await;
+    Ok(sessions::settle(write, done, refusal))
+}
+
 async fn send(write: &Write, session: &str) -> Result<Value, Stop> {
     let body = &write.input["body"];
-    only_keys(body, &["revision", "operation", "text"])?;
+    only_keys(
+        body,
+        &["revision", "operation", "text", "consume_queued_id"],
+    )?;
     let root = &write.door.root;
     let now = root.hand_over(reading(session), None).await?;
+    let revision = body["revision"]
+        .as_u64()
+        .ok_or_else(|| argument("revision of sessions.context is required"))?;
+    let text = match &body["text"] {
+        Value::Null => None,
+        Value::String(text) => Some(text.as_str()).filter(|text| !text.trim().is_empty()),
+        _ => return Err(argument("text must be a string").into()),
+    };
+    let queued = match &body["consume_queued_id"] {
+        Value::Null => None,
+        _ => Some(id(body, "consume_queued_id")?),
+    };
+    if text.is_none() && queued.is_none() {
+        return Err(argument("text is required").into());
+    }
+    if revision != now.revision {
+        return Err(Stop::Said("stale revision".into()));
+    }
+    if let (None, Some(text)) = (&now.target, text) {
+        let links = root.links(session)?;
+        if !links.claimed && !links.sources.is_empty() {
+            return linked(write, session, text, queued.is_some()).await;
+        }
+    }
     let (Some(target), true) = (&now.target, now.destination.is_none()) else {
         return Err(Stop::Said("no staged change".into()));
     };
@@ -356,24 +401,27 @@ async fn send(write: &Write, session: &str) -> Result<Value, Stop> {
     {
         return Err(Stop::Refused("machine_scope_denied".into()));
     }
-    let text = body["text"]
-        .as_str()
-        .filter(|text| !text.trim().is_empty())
-        .ok_or_else(|| argument("text is required"))?;
+    let (text, draft) = match &queued {
+        None => (text.unwrap_or_default().to_owned(), None),
+        Some(prompt) => {
+            let order = write.order(Value::Null);
+            let (text, mark) = root
+                .first_from_queue(session, &write.domain, prompt, (&order, text))
+                .await?;
+            (text, Some(mark))
+        }
+    };
     let destination = Joined::continuation(session, &write.domain)?;
     let wish = Handoff {
         session: session.into(),
         action: HandoffAction::Send,
-        revision: Some(
-            body["revision"]
-                .as_u64()
-                .ok_or_else(|| argument("revision of sessions.context is required"))?,
-        ),
+        revision: Some(revision),
         operation: Some(write.domain.clone()),
-        text: Some(text.into()),
+        text: Some(text),
         target: None,
         machine: None,
         sources: None,
+        draft,
     };
     let order = write.order(json!({"status":"accepted","http_status":200,
         "result":{"destination":destination,"operation":write.domain,

@@ -6659,6 +6659,31 @@ const cases: Readonly<
     assert.equal(await read(page, phone), "second text", String(await page.evaluate(() => JSON.stringify(Reflect.get(window, "wrote")))));
     assert.deepEqual(prompts().map(row => row["text"]), ["first text"]);
   },
+  // A file is read while the person has gone on to another text field.
+  async typeWhileFileReads(context, url, phone) {
+    const page = await opened(context, url, phone);
+    await page.evaluate(() => {
+      const other = document.body.appendChild(document.createElement("input"));
+      other.setAttribute("data-other-field", "");
+      other.style.cssText = "position:fixed;top:40%;left:40%;z-index:99999";
+      const read = FileReader.prototype.readAsDataURL;
+      FileReader.prototype.readAsDataURL = function (file) {
+        document.addEventListener("read-file", () => read.call(this, file), { once: true });
+        document.body.setAttribute("data-reading", "");
+      };
+    });
+    await page.locator("input[type=file]").first().setInputFiles({ name: "notes.bin", mimeType: "application/octet-stream", buffer: Buffer.from([1, 2, 3]) });
+    await page.locator("body[data-reading]").waitFor();
+    await page.locator("[data-other-field]").click();
+    await page.keyboard.insertText("one ");
+    await page.evaluate(() => document.dispatchEvent(new Event("read-file")));
+    await page.getByText("notes.bin").filter({ visible: true }).first().waitFor();
+    await page.evaluate(async () => {
+      for (let paint = 0; paint < 5; paint++) await new Promise(requestAnimationFrame);
+    });
+    await page.keyboard.insertText("two");
+    assert.equal(await page.locator("[data-other-field]").inputValue(), "one two");
+  },
   earlyStay: (...it) => early(...it, "stay", false),
   earlyReload: (...it) => early(...it, "reload", false),
   earlyClose: (...it) => early(...it, "close", false),

@@ -86,6 +86,33 @@ fn linked_source_trashed_at_claim() -> Result<()> {
     })
 }
 
+/// A conversation that began fresh opens with words of its own. They must not
+/// stand before the links, or the message of the person is never claimed.
+#[test]
+fn links_go_first_in_a_renewed_conversation() -> Result<()> {
+    let (_dir, svc) = fixture()?;
+    svc.db.write_with(|tx| {
+        crate::join::renewal::install(tx)?;
+        tx.execute_batch(
+            "INSERT INTO service_links VALUES('n-a','n-b',0,NULL);
+             INSERT INTO service_cache_boundaries VALUES('n-a',5,1,1,1,'what was before; ');",
+        )?;
+        let person = serde_json::to_vec(&crate::join::Principal::Person("owner".into()))?;
+        tx.execute(
+            "INSERT INTO service_ops VALUES('n-a','command:m',?,NULL)",
+            [person],
+        )?;
+        Ok(())
+    })?;
+    let action = svc.prompt_action("n-a", "command:m", "go on", None)?;
+    let machine_link::Action::Prompt(sent) = &action else {
+        anyhow::bail!("no prompt")
+    };
+    assert!(sent.ends_with("what was before; go on"));
+    svc.db
+        .write_with(|tx| linked::claim(tx, &request(action), ac::By::Person))
+}
+
 #[test]
 fn paused_automation_rejected_at_preview_and_claim() -> Result<()> {
     let (_dir, mut svc) = fixture()?;

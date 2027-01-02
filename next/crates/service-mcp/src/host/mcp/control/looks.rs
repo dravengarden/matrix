@@ -216,7 +216,11 @@ async fn context(door: &Door, input: &Value) -> Result<Value, Error> {
     let session = row["session"].as_str().unwrap_or_default();
     let now = door.root.hand_over(reading(session), None).await;
     let now = now.map_err(|_| "unavailable")?;
-    serde_json::to_value(now).map_err(|_| "unavailable".into())
+    let mut now = serde_json::to_value(now).map_err(|_| "unavailable")?;
+    let links = door.root.links(session).map_err(|_| "unavailable")?;
+    now["links"] =
+        json!({"sources":links.sources,"waiting":!links.claimed && !links.sources.is_empty()});
+    Ok(now)
 }
 
 /// The session from which this one came, and how.

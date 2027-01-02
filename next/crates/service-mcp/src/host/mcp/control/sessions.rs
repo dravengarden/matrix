@@ -46,6 +46,11 @@ pub(super) const PART: Part = Part {
             input: "{session_id:string}; Back: sets the model and the effort of sessions.config_revert back, together; refused once a message was sent. The access mode stays as it is, for a person",
         },
         Operation {
+            name: "sessions.review_open",
+            write: true,
+            input: "{session_id:string,path:string,line?:integer}; select a worktree-relative file in this session's Review using the existing tabs. Markdown opens as rendered preview; other files use their normal viewer. line (1-based) moves Desktop Review's cursor to that line. Does not switch the user's active session, grant filesystem access, or start an agent. accepted means navigation state saved, NOT proof a browser displayed it. Offline clients adopt the newest one when they next open this session. Use native Git to identify changed paths",
+        },
+        Operation {
             name: "sessions.cancel",
             write: true,
             input: "{session_id:string}; accepted means cancellation requested, not confirmed stopped",
@@ -111,6 +116,7 @@ enum Act {
     Rename(String),
     Configure(String, Value),
     Restore,
+    Show(String, Option<u64>),
 }
 
 /// Codes of the old Matrix that leave the operation unused.
@@ -123,6 +129,7 @@ fn act(write: &Write) -> Result<Act, Error> {
         "sessions.pause" => &["session_id", "paused"],
         "sessions.rename" => &["session_id", "title"],
         "sessions.configure" => &["session_id", "config_id", "value"],
+        "sessions.review_open" => &["session_id", "path", "line"],
         _ => &["session_id"],
     };
     only_keys(input, keys)?;
@@ -159,6 +166,29 @@ fn act(write: &Write) -> Result<Act, Error> {
             Act::Configure(option.into(), input["value"].clone())
         }
         "sessions.config_revert_restore" => Act::Restore,
+        "sessions.review_open" => {
+            let path = input["path"]
+                .as_str()
+                .ok_or_else(|| argument("path must be a string"))?;
+            if path.len() > 1024
+                || path.trim().is_empty()
+                || path.chars().any(char::is_control)
+                || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+            {
+                return Err(argument("path must name a file below the worktree"));
+            }
+            let line = match input.get("line") {
+                None => None,
+                Some(line) => Some(
+                    line.as_u64()
+                        .filter(|line| (1..=u64::from(u32::MAX)).contains(line))
+                        .ok_or_else(|| {
+                            argument(format!("line must be an integer 1..={}", u32::MAX))
+                        })?,
+                ),
+            };
+            Act::Show(path.into(), line)
+        }
         "sessions.hibernate" => Act::Sleep { reload: false },
         "sessions.cancel" => Act::Cancel,
         _ => Act::Wake,
@@ -217,6 +247,7 @@ async fn single(write: Write) -> Value {
             Act::Resume => root.resume_now(session, id, order).await,
             Act::Rename(title) => root.rename_now(session, id, order, title),
             Act::Restore => root.restore_now(session, id, order),
+            Act::Show(path, line) => root.show_now(session, order, path, *line),
             Act::Configure(option, value) => {
                 root.choose_now(session, id, order, (option.as_str(), value))
             }

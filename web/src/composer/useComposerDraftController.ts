@@ -44,6 +44,7 @@ import {
   type NativeClipboardImagePasteRequest,
   runNativeClipboardImagePaste,
 } from "./nativeClipboardImagePaste";
+import { writingHoldsFocus } from "./mobileComposerFocus";
 import { prepareUserPrompt } from "./slashCommandIntent";
 import {
   clearLoadedRecoveredDraft,
@@ -177,7 +178,7 @@ function addFilesToDraft(
       // In compact touch mode, inserting the first image atomically promotes
       // the focused native textarea to CM6. Transfer focus once after React
       // commits that replacement so UIKit keeps the existing keyboard open.
-      requestAnimationFrame(() => editorRef.current?.focus());
+      requestAnimationFrame(() => { if (!writingHoldsFocus()) editorRef.current?.focus(); });
     }
   });
 }

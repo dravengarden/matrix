@@ -1,0 +1,12 @@
+[package]
+name = "cron"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The time zones are in the program: a calculation never reads a file.
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }

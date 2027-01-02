@@ -352,6 +352,16 @@ function AppErrorNotice(props: AppErrorSnackbarProps): React.JSX.Element {
         });
       }
     : undefined;
+  const offered = lastError?.action;
+  const action = providerAuthShortcut && authenticate
+    ? { label: providerAuthShortcut.actionLabel, run: authenticate }
+    : offered && {
+        label: offered.label,
+        run: () => {
+          dismiss();
+          offered.run();
+        },
+      };
   if (!mobile) {
     return (
       <ToastStack>
@@ -363,15 +373,7 @@ function AppErrorNotice(props: AppErrorSnackbarProps): React.JSX.Element {
           durationMs={UNDO_NOTICE_MS}
           onDismiss={dismiss}
           actions={
-            providerAuthShortcut && authenticate
-              ? [
-                  {
-                    label: providerAuthShortcut.actionLabel,
-                    kind: "primary",
-                    onClick: authenticate,
-                  },
-                ]
-              : undefined
+            action ? [{ label: action.label, kind: "primary", onClick: action.run }] : undefined
           }
         />
       </ToastStack>
@@ -400,9 +402,9 @@ function AppErrorNotice(props: AppErrorSnackbarProps): React.JSX.Element {
         severity={lastError?.severity ?? "error"}
         variant="filled"
         action={
-          providerAuthShortcut ? (
-            <Button color="inherit" size="small" onClick={authenticate}>
-              {providerAuthShortcut.actionLabel}
+          action ? (
+            <Button color="inherit" size="small" onClick={action.run}>
+              {action.label}
             </Button>
           ) : undefined
         }

@@ -115,8 +115,8 @@ impl Machines {
         let base = base.flatten();
         // The dispatcher looks again within a second.
         if base
-            .as_deref()
-            .is_some_and(|base| state.preparing.values().any(|p| p.copies(base)))
+            .as_ref()
+            .is_some_and(|(base, _)| state.preparing.values().any(|p| p.copies(base)))
         {
             return false;
         }
@@ -130,8 +130,9 @@ impl Machines {
                 let Some(op) = operation.as_deref() else {
                     return false;
                 };
+                let base = base.as_ref().map(|(tree, all)| (tree.as_str(), *all));
                 peer.link
-                    .prepare_workspace(conn, id.clone(), &name, &root, base.as_deref(), op)
+                    .prepare_workspace(conn, id.clone(), &name, &root, base, op)
             }
         };
         if sent.is_ok() {
@@ -146,7 +147,7 @@ impl Machines {
                     root,
                     name,
                     machine: machine.into(),
-                    base,
+                    base: base.map(|(tree, _)| tree),
                     since: Instant::now(),
                 },
             );

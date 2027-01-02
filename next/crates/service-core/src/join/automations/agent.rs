@@ -64,6 +64,7 @@ impl Joined {
             ensure!(p.machine == machine, "placement");
             let (provider, service) = self.members.get(&p.account).context("account")?;
             ensure!(provider == "codex", "provider");
+            timing::check(p)?;
             Some(service.binding(p)?)
         } else {
             None
