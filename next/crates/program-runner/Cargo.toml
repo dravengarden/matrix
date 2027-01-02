@@ -18,6 +18,7 @@ name = "matrix-sandbox-supervisor"
 path = "src/bin/sandbox-supervisor.rs"
 
 [dependencies]
+tasks = { path = "../tasks" }
 clock = { path = "../clock" }
 libc = "0.2"
 rustix = { version = "1.1", features = ["fs", "process", "time", "stdio", "thread"] }

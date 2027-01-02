@@ -210,7 +210,7 @@ async fn apply(door: Door, ask: Ask) -> Value {
     let (door, operation, until) = (write.door.clone(), write.operation.clone(), write.until);
     // A caller that goes away must not cut an effect from its receipt.
     let work = (part.answer)(write);
-    let answer = tokio::spawn(async move {
+    let answer = tasks::spawn(async move {
         let _running = running;
         work.await
     })

@@ -10,7 +10,6 @@ use std::{
     sync::{
         Mutex,
         atomic::{AtomicU64, Ordering},
-        mpsc::SyncSender,
     },
 };
 
@@ -57,7 +56,7 @@ impl Target {
 }
 struct Peer {
     line: Line,
-    wake: SyncSender<()>,
+    wake: tasks::Signal,
     out: VecDeque<Frame>,
 }
 #[derive(Default)]
@@ -73,10 +72,7 @@ impl Lines for Ports {
         if peer.line != *to || peer.out.len() >= LIMIT {
             return false;
         }
-        if matches!(
-            peer.wake.try_send(()),
-            Err(std::sync::mpsc::TrySendError::Disconnected(_))
-        ) {
+        if peer.wake.ring().is_err() {
             return false;
         }
         peer.out.push_back(frame);
@@ -500,7 +496,7 @@ impl Execution for Network {
     fn code_only(&self, machine: &str) -> bool {
         machine == self.target.code
     }
-    fn online(&self, line: Line, wake: SyncSender<()>) -> Checked<()> {
+    fn online(&self, line: Line, wake: tasks::Signal) -> Checked<()> {
         let mut t = self.lock()?;
         if t.lines.0.contains_key(&line.machine) {
             return Err(Error::Conflict);

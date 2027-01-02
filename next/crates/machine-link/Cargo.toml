@@ -12,6 +12,7 @@ workspace = true
 claude-open = []
 
 [dependencies]
+tasks = { path = "../tasks" }
 clock = { path = "../clock" }
 machine-floor = { path = "../machine-floor" }
 actor-contract.workspace = true

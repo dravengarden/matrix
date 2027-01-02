@@ -684,7 +684,7 @@ impl Joined {
         // The task also owns the fallback if its caller disappears.
         let service = self.clone();
         let session = session.to_owned();
-        tokio::spawn(async move { service.durable(&session, now, event, None).await }).await?
+        tasks::spawn(async move { service.durable(&session, now, event, None).await }).await?
     }
 
     pub(super) async fn durable(

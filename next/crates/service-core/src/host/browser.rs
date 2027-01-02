@@ -552,7 +552,7 @@ async fn act(
     if action == "reset" {
         // A lost HTTP client must not abandon the reset or its receipt.
         return respond(
-            tokio::spawn(async move { door.act(&caller, &account, &action, &text).await })
+            tasks::spawn(async move { door.act(&caller, &account, &action, &text).await })
                 .await
                 .unwrap_or(Err("browser_command_failed")),
         );
@@ -840,7 +840,7 @@ impl View {
         };
         // The person may have left between the two halves.
         let check = self.access.0.clone();
-        if !matches!(tokio::task::spawn_blocking(move || check()).await, Ok(true)) {
+        if !matches!(tasks::blocking(move || check()).await, Ok(true)) {
             return End::SignIn;
         }
         if let Some(first) = self.first.take() {

@@ -595,7 +595,7 @@ fn execution_offline_is_visible() -> Result<()> {
         },
     )?;
     let network = joined.execution.as_ref().unwrap();
-    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, _rx) = tasks::Signal::pair();
     network
         .online(
             Line {

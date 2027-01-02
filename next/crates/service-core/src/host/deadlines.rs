@@ -19,7 +19,7 @@ async fn partial(request: &[u8], seconds: u64, body: bool) -> String {
     );
     client.write_all(request).await.unwrap();
     let start = Instant::now();
-    let task = tokio::spawn(connection(server, app, closing));
+    let task = tasks::spawn(connection(server, app, closing));
     if body {
         let mut response = [0; 25];
         timeout(Duration::from_secs(2), client.read_exact(&mut response))
@@ -76,7 +76,7 @@ async fn shutdown_drops_a_page_that_stopped_reading() {
         |_| true,
         |_| Ok(()),
     );
-    let task = tokio::spawn(connection(server, app, closing));
+    let task = tasks::spawn(connection(server, app, closing));
     client
         .write_all(b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")
         .await
@@ -115,7 +115,7 @@ async fn shutdown_waits_for_the_admitted_write_only() {
         |_| true,
         |_| Ok(()),
     );
-    let task = tokio::spawn(connection(server, app, closing));
+    let task = tasks::spawn(connection(server, app, closing));
     client
         .write_all(b"POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1\r\n\r\nx")
         .await
@@ -144,7 +144,7 @@ async fn disconnected_write_still_holds_the_drain_until_commit() {
     let handler = move || async move {
         entered.send(()).await.unwrap();
         released.notified().await;
-        tokio::task::spawn_blocking(move || {
+        tasks::blocking(move || {
             let db = rusqlite::Connection::open(file).unwrap();
             db.execute_batch(
                 "BEGIN; CREATE TABLE IF NOT EXISTS effects(n); INSERT INTO effects VALUES(1); COMMIT;"
@@ -161,17 +161,17 @@ async fn disconnected_write_still_holds_the_drain_until_commit() {
         |_| true,
         |_| Ok(()),
     );
-    let task = tokio::spawn(connection(server, app, closing));
+    let task = tasks::spawn(connection(server, app, closing));
     client.write_all(POST).await.unwrap();
     assert_eq!(admission.recv().await, Some(()));
     drop(client);
     // The connection must still own the admitted request after EOF.
-    let drain = tokio::spawn(super::drain(shutdown));
+    let drain = tasks::spawn(super::drain(shutdown));
     clock::sleep(Duration::from_millis(5)).await;
     assert!(!drain.is_finished());
     commit.notify_one();
     drain.await.unwrap();
-    let count = tokio::task::spawn_blocking(move || {
+    let count = tasks::blocking(move || {
         assert!(path.is_file(), "drain returned before commit");
         rusqlite::Connection::open(path)
             .unwrap()
@@ -195,7 +195,7 @@ async fn shutdown_flushes_a_committed_receipt() {
         |_| true,
         |_| Ok(()),
     );
-    let task = tokio::spawn(connection(server, app, closing));
+    let task = tasks::spawn(connection(server, app, closing));
     client.write_all(POST).await.unwrap();
     client.read_exact(&mut [0; 1]).await.unwrap();
     shutdown.send_replace(true);
@@ -224,14 +224,14 @@ async fn nonreader_cannot_cut_another_reply_or_hold_shutdown() {
     let mut clients = Vec::new();
     for _ in 0..2 {
         let (mut client, server) = tokio::io::duplex(128);
-        tokio::spawn(connection(server, app.clone(), closing.clone()));
+        tasks::spawn(connection(server, app.clone(), closing.clone()));
         client.write_all(POST).await.unwrap();
         client.read_exact(&mut [0; 1]).await.unwrap();
         clients.push(client);
     }
     drop(closing);
     let start = Instant::now();
-    let drain = tokio::spawn(super::drain(shutdown));
+    let drain = tasks::spawn(super::drain(shutdown));
     clock::sleep(Duration::from_millis(5)).await;
     let mut rest = String::new();
     clients[1].read_to_string(&mut rest).await.unwrap();
@@ -264,7 +264,7 @@ async fn shutdown_ends_streams_with_the_terminal_chunk() {
             |_| true,
             |_| Ok(()),
         );
-        let task = tokio::spawn(connection(server, app, closing));
+        let task = tasks::spawn(connection(server, app, closing));
         client
             .write_all(format!("POST {path} HTTP/1.1\r\nHost: example.test\r\n\r\n").as_bytes())
             .await
@@ -294,7 +294,7 @@ async fn gateway_drain_refuses_a_body_that_arrives_late() {
         |_| true,
         |_| Ok(()),
     );
-    let task = tokio::spawn(connection(server, app, closing));
+    let task = tasks::spawn(connection(server, app, closing));
     client.write_all(b"POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").await.unwrap();
     client.read_exact(&mut [0; 25]).await.unwrap();
     gate.send_replace(true);
@@ -360,7 +360,7 @@ async fn only_a_write_goes_on_when_its_client_leaves() {
             |_| true,
             |_| Ok(()),
         );
-        let task = tokio::spawn(connection(server, app, closing));
+        let task = tasks::spawn(connection(server, app, closing));
         let request =
             format!("{line} HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1\r\n\r\nx");
         client.write_all(request.as_bytes()).await.unwrap();
@@ -414,7 +414,7 @@ async fn a_command_that_only_reads_ends_with_its_client() {
             |_| true,
             |_| Ok(()),
         );
-        let task = tokio::spawn(connection(server, app, closing));
+        let task = tasks::spawn(connection(server, app, closing));
         let request = format!(
             "POST {} HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             crate::PATH,
@@ -452,7 +452,7 @@ async fn shutdown_waits_for_an_answer_that_is_still_being_packed() {
             response
         }
     }));
-    let task = tokio::spawn(connection(server, app, closing));
+    let task = tasks::spawn(connection(server, app, closing));
     client.write_all(POST).await.unwrap();
     started.recv().await.unwrap();
     shutdown.send_replace(true);

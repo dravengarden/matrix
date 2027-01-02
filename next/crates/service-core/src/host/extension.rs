@@ -254,7 +254,7 @@ impl Manager {
 
     async fn confirm(&self, id: String, outcome: Value) -> Result<()> {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || history::complete(&db, &id, outcome))
+        tasks::blocking(move || history::complete(&db, &id, outcome))
             .await
             .map_err(|_| UNKNOWN)?
     }
@@ -290,7 +290,7 @@ impl Manager {
         };
         let auth = self.auth.clone();
         let db = self.db.clone();
-        let cmd = tokio::task::spawn_blocking(move || {
+        let cmd = tasks::blocking(move || {
             history::claim(&db, &cmd)?;
             Ok::<_, Code>(cmd)
         })
@@ -350,7 +350,7 @@ async fn change(
 ) -> Result<Response> {
     person(caller)?;
     // A page that leaves during a long installation must not lose its receipt.
-    tokio::spawn(apply(m, machine, plugin, action, headers, req))
+    tasks::spawn(apply(m, machine, plugin, action, headers, req))
         .await
         .map_err(|_| UNKNOWN)?
 }
@@ -368,7 +368,7 @@ async fn apply(
     }
     let auth = m.auth.clone();
     let check = headers.clone();
-    let deadline = tokio::task::spawn_blocking(move || auth.recent_browser(&check))
+    let deadline = tasks::blocking(move || auth.recent_browser(&check))
         .await
         .map_err(|_| UNKNOWN)??;
     let expires_at_ms = now()

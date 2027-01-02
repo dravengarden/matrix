@@ -73,7 +73,7 @@ pub(super) async fn pack(response: Response) -> Response {
     let version = parts.headers.get("matrix-version").cloned();
     #[cfg(test)]
     let probe = parts.extensions.remove::<Probe>();
-    let Ok(Some((packed, cost))) = tokio::task::spawn_blocking(move || {
+    let Ok(Some((packed, cost))) = tasks::blocking(move || {
         // Cancelling the HTTP future does not cancel blocking work.
         let _slot = slot;
         #[cfg(test)]
@@ -311,7 +311,7 @@ mod tests {
         for _ in 0..10 {
             let mut held = Vec::new();
             for _ in 0..4 {
-                let request = tokio::spawn(read());
+                let request = tasks::spawn(read());
                 held.push(
                     clock::timeout(Duration::from_secs(5), jobs.recv())
                         .await

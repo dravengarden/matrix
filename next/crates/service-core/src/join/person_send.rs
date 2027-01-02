@@ -239,7 +239,7 @@ impl Joined {
         let notices = self.notices.clone();
         let window = self.person_window;
         let session = session.to_owned();
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             loop {
                 clock::sleep(Duration::from_secs(1)).await;
                 let Some(runtime) = runtime.upgrade() else {

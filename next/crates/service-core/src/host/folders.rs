@@ -56,12 +56,11 @@ async fn answer(
     if !matches!(caller, Caller::Person { .. }) {
         return refused(StatusCode::FORBIDDEN, "person required");
     }
-    let result: Result<anyhow::Result<Folders>, _> =
-        tokio::task::spawn_blocking(move || match ask {
-            Some(ask) => service.arrange(&caller, &ask),
-            None => service.folders(&caller),
-        })
-        .await;
+    let result: Result<anyhow::Result<Folders>, _> = tasks::blocking(move || match ask {
+        Some(ask) => service.arrange(&caller, &ask),
+        None => service.folders(&caller),
+    })
+    .await;
     match result {
         Ok(Ok(folders)) => ([(header::CACHE_CONTROL, "no-store")], Json(folders)).into_response(),
         Ok(Err(error)) if error.to_string() == "operation conflict" => {

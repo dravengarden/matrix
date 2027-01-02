@@ -291,7 +291,7 @@ async fn command<B: Backend>(
         _ if request.key().is_some() => "write",
         _ => "read",
     };
-    let task = tokio::spawn(timings::carry(REASON.scope(
+    let task = tasks::spawn(timings::carry(REASON.scope(
         std::cell::Cell::new("backend_error"),
         async move {
             let _slot = slot;
@@ -846,7 +846,7 @@ async fn diagnostic_codes_do_not_include_error_text() {
         classify(&anyhow::Error::new(rx.await.unwrap_err()).context("private")),
         "channel_closed"
     );
-    let task = tokio::spawn(std::future::pending::<()>());
+    let task = tasks::spawn(std::future::pending::<()>());
     task.abort();
     assert_eq!(classify(&task.await.unwrap_err().into()), "inner_cancelled");
     assert_eq!(classify(&anyhow::anyhow!("private")), "backend_error");

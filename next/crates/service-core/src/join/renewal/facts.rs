@@ -499,7 +499,7 @@ impl Joined {
         let mut after = String::new();
         while !*stop.borrow() {
             let (service, last) = (self.clone(), after.clone());
-            let next = tokio::task::spawn_blocking(move || -> Result<Option<(String, bool)>> {
+            let next = tasks::blocking(move || -> Result<Option<(String, bool)>> {
                 let next: Option<String> = service.db.read_with(|tx| {
                     Ok(tx
                         .query_row(

@@ -75,7 +75,7 @@ impl Joined {
                     if !matches!(who, Caller::Person { .. }) {
                         return Err(StatusCode::FORBIDDEN.into());
                     }
-                    tokio::task::spawn_blocking(move || service.preference(who, q))
+                    tasks::blocking(move || service.preference(who, q))
                         .await
                         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
                         .map_err(|e| shelved::said(StatusCode::SERVICE_UNAVAILABLE, &e))

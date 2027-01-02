@@ -1,4 +1,5 @@
 //! Exercise the installed command words against a synthetic worker socket.
+#![allow(clippy::disallowed_methods)]
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},

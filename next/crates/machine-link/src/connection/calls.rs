@@ -614,7 +614,7 @@ fn stop_poll_pause_releases_shutdown_but_never_a_write() {
         .unwrap()
         .block_on(async {
             let paused = Arc::new(AtomicBool::new(false));
-            let task = tokio::spawn(crate::WAIT_PAUSED.scope(
+            let task = tasks::spawn(crate::WAIT_PAUSED.scope(
                 paused.clone(),
                 crate::pause_wait_reply(Instant::now() + Duration::from_secs(60)),
             ));

@@ -346,7 +346,7 @@ async fn run(
     {
         return Code::FORBIDDEN.into_response();
     }
-    let result = tokio::task::spawn_blocking(move || -> Result<(Code, Value)> {
+    let result = tasks::blocking(move || -> Result<(Code, Value)> {
         let now = i64::try_from((service.now)())?;
         if matches!(q, Action::Change(_) | Action::Purge(_) | Action::Session(_)) {
             ensure!(!service.db.needs_review(), "review required");

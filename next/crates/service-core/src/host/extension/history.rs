@@ -98,7 +98,7 @@ pub(super) async fn list(
         .map_or(PluginKind::WorkspaceExtension, |r| {
             r.desired.release.plugin_kind.clone()
         });
-    let rows = tokio::task::spawn_blocking(move || read(&m.db, &machine, &plugin, &kind, enabled))
+    let rows = tasks::blocking(move || read(&m.db, &machine, &plugin, &kind, enabled))
         .await
         .map_err(|_| UNKNOWN)??;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(rows)).into_response())
