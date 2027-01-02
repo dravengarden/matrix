@@ -3,7 +3,7 @@
 use super::{super::agent_use, *};
 use crate::host::mcp::sessions::recorded::Recorded;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Start {
     pub image: Option<images::Pin>,
     pub provider: String,
@@ -55,6 +55,8 @@ pub(super) const BUSY: NoSource = NoSource(
     "the child is still ending its last round; nothing was started. Repeat this call with the same operation",
 );
 const KEPT: &str = "\n\nYour worktree is still the copy from the start of this conversation. Later changes of the caller are not in it.";
+
+const MISSING: &str = "\n\nYour worktree is a copy of the caller's. It lacks ignored files, nested Git repositories and the contents of submodules, and Git LFS files are only pointers: do not report these as missing from the change, but name what you could not read.";
 
 /// What the child of a managed call reads. Only this value gives out the
 /// instruction, so its words and the worktree belong together.
@@ -142,6 +144,9 @@ impl Reads {
     fn instruction(&self, start: &Start) -> String {
         match self {
             Self::Kept => format!("{}{KEPT}", start.instruction),
+            Self::Copy(..) if start.purpose != "analysis" => {
+                format!("{}{MISSING}", start.instruction)
+            }
             _ => start.instruction.clone(),
         }
     }
@@ -400,6 +405,11 @@ impl Row {
             value["error"] = json!({"code":code});
             if let Some((_, detail)) = root.db.read_with(|tx| rounds::refusal(tx, &self.id))? {
                 value["error"]["detail"] = json!(detail);
+            }
+            if code == NO_COPY.code
+                && let Some(why) = root.db.read_with(|tx| copy_reason(tx, &self.id))?
+            {
+                value["error"]["detail"] = json!(why);
             }
         }
         rounds::describe(root, self, &mut value)?;
