@@ -25,7 +25,6 @@ struct Rig {
     lag: u64, // ms between a prompt and turn_started
     /// The worker has its prompt and does not begin the turn.
     mute: bool,
-    beat: Option<tokio::time::Instant>,
     starts: Vec<Value>,
     slept: Vec<String>,
     /// The Machine is slow to end a worker.
@@ -94,7 +93,6 @@ impl Rig {
             beat: tokio::time::Instant::now(),
             lag: 0,
             mute: false,
-            beat: None,
             starts: vec![],
             slept: vec![],
             holds: false,
@@ -123,18 +121,9 @@ impl Rig {
     // Handle everything that arrives within ms.
     async fn pump(&mut self, ms: u64) -> Result<()> {
         let end = tokio::time::Instant::now() + Duration::from_millis(ms);
-        if self.beat.elapsed() > Duration::from_secs(5) {
-            self.beat = tokio::time::Instant::now();
-            let beat = json!({"type":"heartbeat","sent_at_ms":Time.now().day_ms});
-            self.ws.send(Message::Text(beat.to_string().into())).await?;
-        }
         loop {
-            // Without it the service takes a long test for a silent line.
-            if self
-                .beat
-                .is_none_or(|t| t.elapsed() > Duration::from_secs(5))
-            {
-                self.beat = Some(tokio::time::Instant::now());
+            if self.beat.elapsed() > Duration::from_secs(5) {
+                self.beat = tokio::time::Instant::now();
                 let beat = json!({"type":"heartbeat","sent_at_ms":Time.now().day_ms});
                 self.ws.send(Message::Text(beat.to_string().into())).await?;
             }
