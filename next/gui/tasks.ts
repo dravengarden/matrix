@@ -61,9 +61,35 @@ export async function tasks(req: Request, call: Call, children: Children, availa
       assignment_generation: row.slot,
       delivery_turn_id: null,
     }));
+    // A finished child keeps its line with the time of its end.
+    const ended = (await children.finished(session, req.signal)).map((child) => ({
+      task_id: identity(session, child.worker, child.sequence, 0),
+      aliases: [child.child],
+      kind: "subagent",
+      entity_type: "subagent",
+      source: "worker",
+      status: child.status,
+      needs_user_action: false,
+      outcome_detail: null,
+      reporting_freshness: "live",
+      title: child.title,
+      command_preview: null,
+      started_at_ms: null,
+      ended_at_ms: child.changed,
+      updated_at_ms: child.changed,
+      stop_capability: "none",
+      output_capability: "none",
+      output_total_bytes: null,
+      child_session_id: null,
+      anchor_seq: null,
+      delivery_worker_epoch: child.worker,
+      turn_seq: child.sequence,
+      assignment_generation: 0,
+      delivery_turn_id: null,
+    }));
     return Response.json({
       session_id: session, controller_boot_epoch: data.worker, controller_watermark_seq: data.position,
-      complete: !data.truncated, active_count: items.length, unobserved_extra_count: data.background ?? 0, items,
+      complete: !data.truncated, active_count: items.length, unobserved_extra_count: data.background ?? 0, items: [...items, ...ended],
     });
   } catch {
     return refused();

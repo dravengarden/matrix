@@ -4,6 +4,7 @@ import {
   decodeWorkRead,
   decodePinRead,
   decodePinMessage,
+  decodePinFile,
   decodePinDetail,
   decodePinList,
   Refusal,
@@ -67,6 +68,18 @@ export function pins(call: Call) {
         result.doc.last !== last
       )
         throw new Error("Unexpected pinned reply");
+      return result;
+    },
+    /** The service reads the file from its Machine. */
+    async file(
+      session: string,
+      path: string,
+      more: { readonly title?: string; readonly revision?: string },
+      signal?: AbortSignal,
+    ): Promise<T_PinDetail> {
+      const result = await detail("/file", decodePinFile({ session, path, ...more }), signal);
+      if (result.doc.session !== session || result.doc.presentation?.path !== path)
+        throw new Error("Unexpected pinned file");
       return result;
     },
     async get(

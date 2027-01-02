@@ -400,6 +400,7 @@ union Response { SessionInfo, DraftPage, Stored, ReplyPage, Accepted, LookupResu
 model Contract { command: Request; state: Response; }
 model PinMessage { session: Id; first: Count; last: Count; }
 model PinRead { id: Id; }
+model PinFile { session: Id; path: FileName; title?: Detail; revision?: Detail; }
 model Presentation { path: FileName; revision: Detail; summary?: Body; agent_title: CallFlag; feedback: CallFlag; }
 model PinMeta { presentation?: Presentation; unpinned?: CallFlag; id: Id; session: Id; first: Count; last: Count; digest: UploadDigest; title: Detail; created: Count; }
 model PinDetail { doc: PinMeta; text: PromptText; }

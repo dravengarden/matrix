@@ -1,6 +1,6 @@
 import { readObject } from "./fixture/inspect.ts";
 import { expect, test } from "bun:test";
-import { documents } from "./documents.ts";
+import { documentRequest, documents } from "./documents.ts";
 
 test("the document list follows decreasing cursors and preserves the original message", async () => {
   const pages: unknown[] = [];
@@ -36,7 +36,7 @@ test("the document list follows decreasing cursors and preserves the original me
   ).toBe(409);
 });
 
-import { ReplyRanges, documentRequest } from "./documents.ts";
+import { ReplyRanges } from "./documents.ts";
 import type { Call } from "./service.ts";
 
 test("old pin requests resolve only observed assistant chunks and send no caller text", async () => {
@@ -116,4 +116,27 @@ test("the reader opens the presented snapshot without reinterpreting it as a rep
     async()=>Response.json({doc,text:"# Source"}),{message_pins:true});
   expect(await result?.json()).toMatchObject({text:"# Source",doc:{source_kind:"workspace_file",workspace_path:"demo/plan.md",
     session_id:"n-source",presented_by:"agent",message_id:null,revision_label:"v1",title_source:"agent",summary:"Read"}});
+});
+
+test("a person pins a workspace file, without a card in the conversation", async () => {
+  const sent: unknown[] = [];
+  const ask = (body: object) => documentRequest(
+    new Request("https://example.invalid/api/sessions/n-one/pinned-docs", { method: "POST", body: JSON.stringify(body) }),
+    async (path, init) => {
+      const q = readObject(init.body);
+      sent.push([path, q]);
+      return Response.json({ text: "# Plan", doc: { id: "n-pin-2", session: "n-one", first: 2 ** 52, last: 2 ** 52, created: 5,
+        digest: "a".repeat(64), title: q["title"] ?? q["path"],
+        presentation: { path: q["path"], revision: "Snapshot", agent_title: false, feedback: false } } });
+    }, { message_pins: true });
+  const file = { source_kind: "workspace_file", path: "docs/plan.md" };
+  expect(await (await ask(file))?.json()).toMatchObject({ text: "# Plan", doc: { source_kind: "workspace_file",
+    workspace_path: "docs/plan.md", presented_by: "human", title_source: "controller", card_id: null, card_event_seq: null } });
+  expect(await (await ask({ ...file, title: "Plan" }))?.json()).toMatchObject({ doc: { title: "Plan", title_source: "human" } });
+  expect(sent).toEqual([
+    ["/v1/pins/file", { session: "n-one", path: "docs/plan.md" }],
+    ["/v1/pins/file", { session: "n-one", path: "docs/plan.md", title: "Plan" }],
+  ]);
+  expect((await ask({ ...file, text: "replacement" }))?.ok).toBe(false);
+  expect(sent).toHaveLength(2);
 });

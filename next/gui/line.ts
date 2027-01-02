@@ -8,6 +8,8 @@ import { pageEdit } from "./pageQueue.ts";
 import { editQueue } from "./queue.ts";
 import { prepare, PromptProblem } from "./uploads.ts";
 import { gone } from "./trash.ts";
+import type { Copied } from "./fork.ts";
+import { sideDraft } from "./promote.ts";
 import type { T_Draft, T_Response } from "../crates/service/contract.generated.ts";
 import { acknowledged, newSession, TRASHED } from "./service.ts";
 import { type Json } from "./wire.ts";
@@ -112,6 +114,21 @@ export class Matrix extends Controls {
   }
   // A new draft with its own operation does not depend on the history
   // read that may still be blocking publication of this fork.
+  /** A copy of the session with its side questions as one draft. Nothing is sent. */
+  async promote(source: string, body: unknown): Promise<Copied & { readonly draft?: string }> {
+    const draft = sideDraft(body);
+    if ("reason" in draft) return { state: "refused", reason: draft.reason };
+    const operation = "btw-" + crypto.randomUUID();
+    const activity = this.actions.row(source)?.activity;
+    const busy = activity === "busy" || activity === "stopping";
+    const copied = await this.fork(source, { operation, ...(busy ? { latest_completed: true } : {}) });
+    if (copied.state !== "done") return copied;
+    // One session takes an operation once, and the copy has used this one.
+    const id = "draft-" + operation;
+    if (!(await this.keepReview(copied.session, id, draft.text)))
+      return { state: "unclear", reason: `Fork ${copied.session} created but the draft could not be saved` };
+    return { state: "done", session: copied.session, draft: id };
+  }
   async keepReview(session: string, operation: string, text: string): Promise<boolean> {
     if (!this.actions.drafts || !newSession(session)) return false;
     if (await this.#putDraft(session, operation, text, []) !== "stored") return false;

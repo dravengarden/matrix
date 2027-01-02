@@ -172,6 +172,8 @@ export async function inspect(req: Request, allowLinks = false, supplied?: strin
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (/^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/duplicate\/options$/.test(path))
       return req.method === "POST" && url.search === "" ? "new" : "refused";
+    if (/^\/api\/sessions\/n-[^/]+\/btw\/promote$/.test(path))
+      return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (kind === "fork" && parts[3]?.startsWith("n-") === true)
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (kind === "inherited")

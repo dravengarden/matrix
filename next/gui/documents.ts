@@ -11,17 +11,22 @@ import {
 } from "../crates/service/contract.generated.ts";
 import type { Call } from "./service.ts";
 
+/** From here on a position is no place in the conversation: a person pinned
+ *  the file, and no card shows it (join/file_pin.rs). */
+const APART = 2 ** 52;
+
 function metadata(m: T_PinMeta, ranges?: ReplyRanges) {
   const file = m.presentation;
+  const card = file != null && m.first < APART;
   return {
     id: m.id,
     session_id: m.session,
     owner_user_id: "",
-    presented_by: file != null ? "agent" : "human",
+    presented_by: card ? "agent" : "human",
     status: m.unpinned === true ? "unpinned" : "active",
     source_kind: file != null ? "workspace_file" : "session_message",
     title: m.title,
-    title_source: file?.agent_title === true ? "agent" : "controller",
+    title_source: file?.agent_title === true ? "agent" : file != null && !card && String(m.title) !== String(file.path) ? "human" : "controller",
     summary: file?.summary ?? null,
     change_id: null,
     workspace_path: file?.path ?? null,
@@ -38,8 +43,8 @@ function metadata(m: T_PinMeta, ranges?: ReplyRanges) {
     promoted_to_sidebar: false,
     sidebar_folder_id: "",
     trashed_at_ms: null,
-    card_id: file != null ? m.id : null,
-    card_event_seq: file != null ? m.first : null,
+    card_id: card ? m.id : null,
+    card_event_seq: card ? m.first : null,
     ...(file != null ? { request_feedback: file.feedback } : {}),
     created_at_ms: m.created,
     updated_at_ms: m.created,
@@ -199,6 +204,16 @@ export async function documentRequest(
         });
       if (!enabled || req.method !== "POST") return unavailable();
       const body: unknown = await req.json();
+      if (record(body) && body["source_kind"] === "workspace_file") {
+        const { path, title, revision_label: revision, source_kind: _, ...rest } = body;
+        if (typeof path !== "string" || Object.keys(rest).length > 0 ||
+            (title !== undefined && typeof title !== "string") ||
+            (revision !== undefined && typeof revision !== "string"))
+          return unavailable();
+        return Response.json(detail(await client.file(session, path, {
+          ...(title === undefined ? {} : { title }), ...(revision === undefined ? {} : { revision }),
+        }, req.signal), ranges));
+      }
       if (
         !record(body) ||
         Object.keys(body).length !== 2 ||

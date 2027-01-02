@@ -33,6 +33,30 @@ test("task list keeps unrelated work and stop binds the displayed assignment to 
   expect(writes).toEqual([{ session: "n-a", worker: "epoch", position: 3, slot: 1, operation: "op-one" }]);
 });
 
+test("a finished child keeps its line with the recorded time of its end", async () => {
+  const looked: unknown[] = [];
+  const update = (child: string, more: object) => ({ sessionUpdate: "cowboy_subagent", sessionId: child, title: "Check part 1", ...more });
+  const done = update("a", { state: "idle", stopReason: "end_turn" });
+  const call: Call = async (path, init) => {
+    if (path === "/v1/activity") return Response.json({ worker: "epoch", position: 9, truncated: false, rows: [] });
+    looked.push(readObject(init.body));
+    return Response.json({ more: false, events: [{ position: 8, worker: "epoch", sequence: 5, changed: 77, data: JSON.stringify(done) }] });
+  };
+  const children = new Children(call);
+  const target = { worker: "epoch", position: 4, sequence: 3 };
+  children.remember("n-a", update("a", { state: "running" }), target);
+  children.remember("n-a", update("b", { state: "running" }), target);
+  children.remember("n-a", update("c", { state: "idle", stopReason: null }), target);
+  const read = async (): Promise<unknown> =>
+    (await tasks(new Request("https://fixture.invalid/api/sessions/n-a/tasks"), call, children, () => true)).json();
+  expect(await read()).toMatchObject({ items: [] });
+  children.remember("n-a", done, { ...target, position: 8, sequence: 5 });
+  const line = { active_count: 0, items: [{ aliases: ["a"], kind: "subagent", status: "done", title: "Check part 1", ended_at_ms: 77, stop_capability: "none" }] };
+  expect(await read()).toMatchObject(line);
+  expect(await read()).toMatchObject(line);
+  expect(looked).toEqual([{ session: "n-a", ids: ["a"] }]);
+});
+
 import { noneYet } from "./none.ts";
 
 test("failure acknowledgement stays device-local without an account writer", async () => {

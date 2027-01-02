@@ -6,7 +6,7 @@ export const numbered:ReadonlySet<string> = new Set([
   "/v1/reviews", "/v1/handoff",
 ]);
 const routes = new Set([
-  "/v1/drafts/order", "/v1/drafts/library/mutations", "/v1/folders", "/v1/pins", "/v1/queue/lease",
+  "/v1/drafts/order", "/v1/drafts/library/mutations", "/v1/folders", "/v1/pins", "/v1/pins/file", "/v1/queue/lease",
   "/v1/settings/agents", "/v1/settings/skills", "/v1/settings/layout",
 ]);
 export type Data = string | Uint8Array<ArrayBuffer>;

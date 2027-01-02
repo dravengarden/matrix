@@ -2,7 +2,9 @@
 //! Every answer comes from the Machine and is kept nowhere.
 use super::machine::{Machines, Refusal};
 use crate::{
-    generated::{Changes, ChangesAsk, DiffAsk, FileAsk, FileDiff, FilePart, Tree, TreeAsk},
+    generated::{
+        Changes, ChangesAsk, DiffAsk, FileAsk, FileDiff, FilePart, PinFile, Tree, TreeAsk,
+    },
     http::Caller,
     join::{Joined, manage::Offers},
 };
@@ -335,6 +337,83 @@ pub(super) fn routes(service: Joined, machines: Arc<Machines>) -> Router {
         .route("/v1/file", route::<FileAsk>(&service, &machines))
         .route("/v1/changes", route::<ChangesAsk>(&service, &machines))
         .route("/v1/diff", route::<DiffAsk>(&service, &machines))
+}
+
+/// A file is pinned with the bytes that the Machine has now.
+pub(super) fn pin_routes(enabled: bool, service: Joined, machines: Arc<Machines>) -> Router {
+    if !enabled {
+        return Router::new();
+    }
+    Router::new().route(
+        "/v1/pins/file",
+        post(
+            move |caller: Option<Extension<Caller>>, Json(q): Json<PinFile>| async move {
+                let text = match whole(&service, &machines, caller.clone(), &q).await {
+                    Ok(text) => text,
+                    Err((status, reason)) => return refused(status, reason),
+                };
+                let Some(Extension(caller)) = caller else {
+                    return StatusCode::FORBIDDEN.into_response();
+                };
+                match tokio::task::spawn_blocking(move || service.pin_file(caller, q, &text)).await
+                {
+                    Ok(Ok(pin)) => Json(pin).into_response(),
+                    Ok(Err(error)) => crate::join::shelved::conflict(error).into_response(),
+                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                }
+            },
+        ),
+    )
+}
+
+/// The same limits as for a file that an agent presents.
+async fn whole(
+    service: &Joined,
+    machines: &Arc<Machines>,
+    caller: Option<Extension<Caller>>,
+    q: &PinFile,
+) -> Result<String, Refused> {
+    const NOT_TEXT: Refused = (
+        StatusCode::CONFLICT,
+        "Only a text file of up to 262144 characters can be pinned",
+    );
+    const CHANGED: Refused = (StatusCode::CONFLICT, "The file changed. Try again.");
+    let mut text = String::new();
+    let mut revision: Option<String> = None;
+    for _ in 0..32 {
+        let mut ask = serde_json::json!({"session":q.session,"path":q.path,"offset":text.len()});
+        if let Some(revision) = &revision {
+            ask["revision"] = revision.as_str().into();
+        }
+        let part = show::<FileAsk>(
+            service.clone(),
+            machines.clone(),
+            caller.clone(),
+            ask.to_string().as_bytes(),
+        )
+        .await?;
+        if part.binary == Some(true)
+            || part.limited == Some(true)
+            || part.media.is_some()
+            || part.text.is_empty()
+            || part.text.contains('\0')
+            || part.size > 1048576
+        {
+            return Err(NOT_TEXT);
+        }
+        if revision.as_ref().is_some_and(|r| *r != part.revision) {
+            return Err(CHANGED);
+        }
+        revision = Some(part.revision);
+        text.push_str(&part.text);
+        let offset = text.len() as u64;
+        match part.next {
+            None if offset == part.size => return Ok(text),
+            Some(next) if next == offset && offset < part.size => {}
+            _ => return Err(CHANGED),
+        }
+    }
+    Err(NOT_TEXT)
 }
 
 fn route<A: Ask>(service: &Joined, machines: &Arc<Machines>) -> axum::routing::MethodRouter {

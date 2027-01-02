@@ -223,6 +223,11 @@ async fn application(
     let routes = peers.clone().routes();
     let files = files::routes(service.clone(), peers.clone())
         .merge(checkout::routes(service.clone(), peers.clone()))
+        .merge(checkout::pin_routes(
+            cfg.message_pins,
+            service.clone(),
+            peers.clone(),
+        ))
         .merge(checks::routes(service.clone(), peers.clone())?);
     let widgets = cfg.agent_widgets && cfg.agent_calls.is_some_and(|p| p.mode != calls::Mode::List);
     let (browser, pictures) = if blocked {

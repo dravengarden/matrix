@@ -415,6 +415,7 @@ mod tests {
             "host/browser.rs",
         ),
         (Adds, "/v1/pins", "join/pins.rs"),
+        (Adds, "/v1/pins/file", "join/file_pin.rs"),
         (Reads, "/v1/pins/list", "join/pins.rs"),
         (Reads, "/v1/pins/read", "join/pins.rs"),
         (Adds, "/v1/pins/unpin", "join/pins.rs"),

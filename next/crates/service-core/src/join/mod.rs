@@ -59,6 +59,7 @@ mod content;
 mod end;
 mod events;
 mod explain;
+mod file_pin;
 mod folder_defaults;
 mod folder_erase;
 mod folder_trash;

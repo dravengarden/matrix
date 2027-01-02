@@ -11,23 +11,56 @@ export function childPath(path: string): "GET" | "POST" | undefined {
 }
 
 type Target = { position: number; worker: string; sequence: number };
+type Outcome = "done" | "failed" | "stopped";
+export type Finished = Target & { child: string; title: string; status: Outcome; changed: number };
+
+/** What the worker reported as the end of a child, in the words of the page.
+ *  An end without an outcome is not one. */
+function outcome(update: Json): Outcome | undefined {
+  const { state, stopReason: reason, error } = update;
+  if (state === "done" || state === "failed") return state;
+  if (state === "killed" || state === "cancelled" || state === "stopped") return "stopped";
+  if (state !== "idle") return undefined;
+  if (reason === "cancelled") return "stopped";
+  if (reason === "end_turn") return typeof error === "string" && error !== "" ? "failed" : "done";
+  return typeof reason === "string" && ["error", "refusal", "max_tokens", "max_turn_requests"].includes(reason) ? "failed" : undefined;
+}
 
 export class Children {
-  readonly #seen = new Map<string, Target & { session: string }>();
+  readonly #seen = new Map<string, Target & { session: string; child: string; title: string; status: Outcome | undefined; changed: number | undefined }>();
   readonly #call: Call;
   constructor(call: Call) {
     this.#call = call;
   }
-  remember(session: string, update: Json, target: Target): void {
+  /** `changed` is the time of the report. A live frame has none. */
+  remember(session: string, update: Json, target: Target & { changed?: number }): void {
     const child = update["sessionId"];
     if (typeof child !== "string" || update["sessionUpdate"] !== "cowboy_subagent") return;
     const key = JSON.stringify([session, child]);
-    if ((this.#seen.get(key)?.position ?? 0) >= target.position) return;
+    const known = this.#seen.get(key);
+    if (known !== undefined && known.position === target.position) known.changed ??= target.changed;
+    if ((known?.position ?? 0) >= target.position) return;
     if (this.#seen.size >= 2048) {
       const oldest = this.#seen.keys().next();
       if (oldest.done !== true) this.#seen.delete(oldest.value);
     }
-    this.#seen.set(key, { session, worker: target.worker, sequence: target.sequence, position: target.position });
+    this.#seen.set(key, { session, worker: target.worker, sequence: target.sequence, position: target.position,
+      child, title: typeof update["title"] === "string" ? update["title"] : "", status: outcome(update), changed: target.changed });
+  }
+  /** The newest children that ended, with the time the service recorded. Each
+   *  end is looked up once. A failed lookup leaves the page as it was. */
+  async finished(session: string, signal: AbortSignal): Promise<Finished[]> {
+    const ended = () => [...this.#seen.values()].filter((one) => one.session === session && one.status !== undefined)
+      .sort((a, b) => b.position - a.position).slice(0, 32);
+    const ids = ended().filter((one) => one.changed === undefined).map((one) => one.child);
+    if (ids.length > 0) await this.#lookup(session, ids, signal).catch(() => undefined);
+    return ended().flatMap(({ status, changed, ...one }) =>
+      status === undefined || changed === undefined ? [] : [{ ...one, status, changed }]);
+  }
+  async #lookup(session: string, ids: readonly string[], signal: AbortSignal): Promise<void> {
+    await this.read(new Request(`https://page.invalid/api/sessions/${encodeURIComponent(session)}/subagents/lookup`, {
+      method: "POST", body: JSON.stringify({ ids }), signal,
+    }));
   }
   // Activity positions are local to a worker. Never merge by title or by
   // transcript position, which can belong to a different worker generation.

@@ -9039,6 +9039,78 @@ impl<'de> serde::Deserialize<'de> for PinDetail {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PinFile {
+    pub session: Id,
+    pub path: FileName,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<Detail>,
+}
+impl<'de> serde::Deserialize<'de> for PinFile {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            path: FileName,
+            #[serde(default, deserialize_with = "present")]
+            title: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            revision: Option<Detail>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "PinFile.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.path.chars().count() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "PinFile.path: expected length <= 1024, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        if wire.path.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "PinFile.path: expected nonblank text, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        for value in wire.title.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "PinFile.title: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.revision.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "PinFile.revision: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        Ok(Self {
+            session: wire.session,
+            path: wire.path,
+            title: wire.title,
+            revision: wire.revision,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PinList {
     pub docs: PinRows,
 }

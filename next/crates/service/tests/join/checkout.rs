@@ -192,6 +192,88 @@ async fn a_checkout_is_shown_to_its_person_only() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "staged session Pack"]
+async fn a_person_pins_a_file_as_it_is_now() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = projects::config(root.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["file_view"] = json!(["fixture"]);
+    data["message_pins"] = json!(true);
+    fs::write(&cfg, data.to_string())?;
+    let mut host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &projects::create("n-a")).await?;
+    let work = projects::request(&mut ws, "n-a").await?;
+    projects::reply(&mut ws, work, "/worktrees/n-a", true).await?;
+    read(&mut ws).await?;
+
+    let question = json!({"session":"n-a","path":"docs/plan.md","title":"Plan"});
+    // Two parts of one revision. The second answer decides.
+    async fn pin(
+        host: &Process,
+        ws: &mut Socket,
+        question: &Value,
+        second: Value,
+    ) -> Result<(u16, Value)> {
+        let (person, text) = (person(), question.to_string());
+        let (reply, sent) =
+            tokio::join!(host.request("/v1/pins/file", Some(&text), &person), async {
+                let ask =
+                    json!({"type":"file","root":"/worktrees/n-a","path":"docs/plan.md","offset":0});
+                let id = asked_for(ws, ask.clone()).await?;
+                let first = json!({"size":6,"revision":"r","text":"# P","next":3});
+                answer(ws, &id, true, first).await?;
+                let mut ask = ask;
+                (ask["offset"], ask["revision"]) = (json!(3), json!("r"));
+                let id = asked_for(ws, ask).await?;
+                answer(ws, &id, true, second).await
+            });
+        sent?;
+        let (status, body) = reply?;
+        Ok((status, serde_json::from_str(&body).unwrap_or_default()))
+    }
+    let end = json!({"size":6,"revision":"r","text":"lan"});
+    let changed = json!({"size":6,"revision":"s","text":"lan"});
+    assert_eq!(pin(&host, &mut ws, &question, changed).await?.0, 409);
+    let (status, done) = pin(&host, &mut ws, &question, end.clone()).await?;
+    assert_eq!(
+        (status, &done["text"], &done["doc"]["title"]),
+        (200, &json!("# Plan"), &json!("Plan"))
+    );
+    assert_eq!(done["doc"]["presentation"]["path"], "docs/plan.md");
+    // A lost answer, also of a service that died, makes no second pin.
+    host.child.kill().await?;
+    let host = Process::start(&cfg).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    assert_eq!(
+        pin(&host, &mut ws, &question, end).await?.1["doc"],
+        done["doc"]
+    );
+    let post = async |path: &str, body: Value| -> Result<(u16, Value)> {
+        let (status, body) = host
+            .request(path, Some(&body.to_string()), &person())
+            .await?;
+        Ok((status, serde_json::from_str(&body).unwrap_or_default()))
+    };
+    let listed = post("/v1/pins/list", json!({"session":"n-a"})).await?;
+    assert_eq!(listed.1, json!({"docs":[done["doc"]]}));
+    let pin = json!({"id":done["doc"]["id"]});
+    assert_eq!(
+        post("/v1/pins/read", pin.clone()).await?.1["text"],
+        "# Plan"
+    );
+    // The conversation has no card of it.
+    let page = post("/v1/transcript", json!({"session":"n-a"})).await?;
+    assert!(!page.1.to_string().contains("n-pin-"), "{page:?}");
+    assert_eq!(post("/v1/pins/remove", pin.clone()).await?.0, 200);
+    assert_eq!(post("/v1/pins/read", pin).await?.0, 409);
+    let other = json!({"session":"n-b","path":"docs/plan.md"});
+    assert_eq!(post("/v1/pins/file", other).await?.0, 403);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
 async fn changes_are_shown_when_offered() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = projects::config(root.path())?;

@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part6.generated.ts";
-import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_FolderChange, decodeFolderChange, array, type T_Folder, decodeFolder, brand, type T_Count, decodeCount, type T_PlacedSessions, decodePlacedSessions, type T_RowKeys, decodeRowKeys, type T_Events, decodeEvents, type T_RecordPage, decodeRecordPage, type T_CallFlag, decodeCallFlag, type T_Detail, decodeDetail, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_DraftMark, decodeDraftMark, type T_PinMeta, decodePinMeta, type T_PinRows, decodePinRows, type T_DeliveryPolicy, decodeDeliveryPolicy } from "./contract.part6.generated.ts";
+import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_FolderChange, decodeFolderChange, array, type T_Folder, decodeFolder, brand, type T_Count, decodeCount, type T_PlacedSessions, decodePlacedSessions, type T_RowKeys, decodeRowKeys, type T_Events, decodeEvents, type T_RecordPage, decodeRecordPage, type T_CallFlag, decodeCallFlag, type T_Detail, decodeDetail, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_DraftMark, decodeDraftMark, type T_PinMeta, decodePinMeta, type T_PinRows, decodePinRows } from "./contract.part6.generated.ts";
 
 
 export type T_FolderAsk = { readonly operation: T_Id; readonly change: T_FolderChange };
@@ -736,6 +736,25 @@ export function decodePinDetail(raw: unknown): T_PinDetail | Refusal {
   return { doc: v_doc, text: v_text };
 }
 
+export type T_PinFile = { readonly session: T_Id; readonly path: T_FileName; readonly title?: T_Detail; readonly revision?: T_Detail };
+
+export function decodePinFile(raw: unknown): T_PinFile | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "path", "title", "revision"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "path")) return new Refusal("path", "required");
+  const v_path = decodeFileName(raw["path"]);
+  if (v_path instanceof Refusal) return v_path.at("path");
+  const v_title = Object.hasOwn(raw, "title") ? decodeDetail(raw["title"]) : undefined;
+  if (v_title instanceof Refusal) return v_title.at("title");
+  const v_revision = Object.hasOwn(raw, "revision") ? decodeDetail(raw["revision"]) : undefined;
+  if (v_revision instanceof Refusal) return v_revision.at("revision");
+  return { session: v_session, path: v_path, ...(v_title === undefined ? {} : { title: v_title }), ...(v_revision === undefined ? {} : { revision: v_revision }) };
+}
+
 export type T_PinList = { readonly docs: T_PinRows };
 
 export function decodePinList(raw: unknown): T_PinList | Refusal {
@@ -764,30 +783,4 @@ export function decodePinMessage(raw: unknown): T_PinMessage | Refusal {
   const v_last = decodeCount(raw["last"]);
   if (v_last instanceof Refusal) return v_last.at("last");
   return { session: v_session, first: v_first, last: v_last };
-}
-
-export type T_PinRead = { readonly id: T_Id };
-
-export function decodePinRead(raw: unknown): T_PinRead | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["id"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
-  const v_id = decodeId(raw["id"]);
-  if (v_id instanceof Refusal) return v_id.at("id");
-  return { id: v_id };
-}
-
-export type T_PolicyRequest = { readonly session: T_Id; readonly policy?: T_DeliveryPolicy };
-
-export function decodePolicyRequest(raw: unknown): T_PolicyRequest | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "policy"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  const v_policy = Object.hasOwn(raw, "policy") ? decodeDeliveryPolicy(raw["policy"]) : undefined;
-  if (v_policy instanceof Refusal) return v_policy.at("policy");
-  return { session: v_session, ...(v_policy === undefined ? {} : { policy: v_policy }) };
 }

@@ -698,6 +698,12 @@ export class PageRoutes {
           const options = isTruthy(source) ? duplicateOptions(this.app.choice, await req.json().catch(() => undefined), source) : undefined;
           return options != null ? Response.json(options) : this.app.no("Check the target agent and project.", 409);
         }
+        if (parts[4] === "btw") {
+          if (!record(this.app.choice) || this.app.choice["fork"] !== true) return this.app.no(LATER, 409);
+          const made = await matrix.promote(session, await req.json().catch(() => undefined));
+          return made.state === "done" ? Response.json({ session_id: made.session, draft_id: made.draft }, { status: 201 })
+            : this.app.no(made.reason, made.state === "refused" ? 409 : 503);
+        }
         if (parts[4] === "fork" || parts[4] === "duplicate") {
           if (!record(this.app.choice) || this.app.choice["fork"] !== true) return this.app.no(LATER, 409);
           const body: unknown = await req.json().catch(() => undefined);
