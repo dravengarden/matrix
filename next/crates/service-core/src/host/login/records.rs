@@ -74,6 +74,9 @@ impl Row {
     pub fn open(&self) -> bool {
         matches!(self.state.as_str(), "sending" | "sent")
     }
+    pub fn expired(&self, time: u64) -> bool {
+        time >= self.created.saturating_add(900_000)
+    }
 }
 #[derive(Debug)]
 pub(super) struct IdentityConflict;
@@ -499,6 +502,17 @@ impl Records {
             tx.execute(
                 "INSERT INTO native_logins VALUES(?,?,?,?,'',?,'failed',NULL)",
                 params![self.scope, key, number, binding, now()],
+            )?;
+            Ok(())
+        })
+    }
+    /// End the open key entry, if there is one. At most one row is open.
+    pub fn end_entry(&self) -> Result<()> {
+        self.db.write_with(|tx| {
+            tx.execute(
+                "UPDATE native_logins SET state='cancelled'
+                 WHERE scope=? AND state IN ('sending','sent')",
+                [&self.scope],
             )?;
             Ok(())
         })
