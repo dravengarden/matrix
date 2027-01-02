@@ -27,6 +27,7 @@ const ORIGIN: &str = "https://service.test";
 const OWNER: &str = "owner-1";
 const CLIENT: &str = "AQEBAQEBAQEBAQEBAQEBAQ";
 const DAY: u64 = 24 * 3600;
+const FROM: header::HeaderName = header::HeaderName::from_static("x-forwarded-for");
 /// After this the service may start sign-ins again.
 const WINDOW: u64 = 320;
 
@@ -386,7 +387,10 @@ impl World {
     }
 
     async fn start(&self) -> Started {
-        self.start_at(Ask::default()).await
+        // Each from a device of its own, which has a limit of its own.
+        static DEVICES: AtomicU64 = AtomicU64::new(1);
+        let device = format!("device-{}", DEVICES.fetch_add(1, Ordering::Relaxed));
+        self.start_at(Ask::default().with(FROM, device)).await
     }
     async fn start_at(&self, ask: Ask) -> Started {
         let response = call(self.signin.routes(), Method::GET, SIGN_IN, ask).await;
@@ -756,21 +760,21 @@ async fn a_flood_of_starts_never_reaches_the_limit_of_the_issuer() {
     for _ in 0..50 {
         assert_eq!(begin().await.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
-    assert_eq!(seen(), 3);
+    assert_eq!(seen(), 2);
     *w.issuer.down.lock().unwrap() = false;
     w.pass(WINDOW - 1);
     assert_eq!(begin().await.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(seen(), 3);
+    assert_eq!(seen(), 2);
     w.pass(1);
 
     let first = w.start().await;
-    for _ in 0..2 {
-        w.start().await;
+    // From then on everybody has another address.
+    for n in 0..50 {
+        let ask = Ask::default().with(FROM, format!("100.64.1.{n}"));
+        let answer = call(w.signin.routes(), Method::GET, SIGN_IN, ask).await;
+        assert_eq!(answer.status() == StatusCode::SEE_OTHER, n < 2, "{n}");
     }
-    for _ in 0..50 {
-        assert_eq!(begin().await.status(), StatusCode::SERVICE_UNAVAILABLE);
-    }
-    assert_eq!(seen(), 6);
+    assert_eq!(seen(), 5);
     // Nobody pushes out a sign-in that is under way.
     let back = w.approve(&first, Token::default());
     let done = w.come_back(&back, &first.cookie).await;
@@ -821,11 +825,17 @@ async fn strangers_have_three_starts_and_leave_one_to_a_signed_in_browser() {
     let w = World::new();
     let token = w.sign_in().await;
     w.pass(WINDOW);
+    let at = |address: &str| Ask::default().with(FROM, address);
     let begin = |ask| call(w.signin.routes(), Method::GET, SIGN_IN, ask);
     let busy = StatusCode::SERVICE_UNAVAILABLE;
-    for _ in 0..3 {
-        w.start().await;
+    // One address cannot take them all, whatever it writes before its own.
+    for ask in [at("100.64.0.7"), at("100.64.0.3, 100.64.0.7")] {
+        w.start_at(ask).await;
     }
+    for _ in 0..5 {
+        assert_eq!(begin(at("100.64.0.7")).await.status(), busy);
+    }
+    w.start_at(at("100.64.0.3")).await;
     // A made-up session does not get the last one either.
     assert_eq!(begin(Ask::default()).await.status(), busy);
     let made_up = Ask::default().session(&"x".repeat(token.len()));
