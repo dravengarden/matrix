@@ -497,14 +497,15 @@ async fn d5_pending_forever_offers_a_safe_end_after_five_minutes() -> Result<()>
     w["last_runtime_seq"] = json!(1);
     w["pending_prompt_count"] = json!(1);
     let snapshot = frame(json!({"type":"snapshot","worker":w}));
-    for n in 1..=5 {
-        tokio::time::advance(std::time::Duration::from_secs(59)).await;
+    // The link follows this clock too, and ends after 30 s without a frame.
+    for n in 1..=10 {
+        tokio::time::advance(std::time::Duration::from_millis(29_500)).await;
         peer.deliver(&link, c, &snapshot, 5 + n).unwrap();
         let h = history(s).await?;
         assert!(h["summary"]["issue"].is_null(), "{h}");
     }
     tokio::time::advance(std::time::Duration::from_secs(6)).await;
-    peer.deliver(&link, c, &snapshot, 11).unwrap();
+    peer.deliver(&link, c, &snapshot, 16).unwrap();
     let h = history(s).await?;
     assert_eq!(
         h["summary"]["issue"]["input_id"],
