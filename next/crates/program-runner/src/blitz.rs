@@ -291,7 +291,7 @@ impl Drop for CancelOnDrop {
 
 fn random_hex(bytes_len: usize) -> String {
     let mut bytes = vec![0u8; bytes_len];
-    getrandom::fill(&mut bytes).expect("system entropy");
+    ids::fill(&mut bytes).expect("system entropy");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
