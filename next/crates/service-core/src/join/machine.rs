@@ -221,6 +221,10 @@ pub(crate) fn storage(error: anyhow::Error) -> Error {
     if error.is::<Changed>() {
         return Error::Busy;
     }
+    // A stop took the prompt back first. That is no fault of the line.
+    if error.is::<ledger::Claimed>() {
+        return Error::Unclaimed;
+    }
     // A row that cannot be read belongs to one session, like a bad stream.
     // The line goes on for all others of its Machine.
     if error.is::<serde_json::Error>() {
