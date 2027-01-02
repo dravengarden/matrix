@@ -33,6 +33,7 @@ import {
   useExploreSessionState,
 } from "../explore/exploreStore";
 import { openMobileProduct } from "../mobile/appPagerMotion";
+import { linkedSession } from "../controlPlane";
 import type { SessionMeta } from "../protocol";
 import { useSessionFocusLifecycle } from "../sessionFocusLifecycle";
 import { PICK_SESSION_EVENT, pickSessionDetail, type PickSessionDetail } from "../sessionPickRequest";
@@ -314,11 +315,13 @@ export function useAppSessionEffects(args: {
   useEffect(() => {
     if (
       pendingCreatedSession &&
-      sessions.some((session) => session.id === pendingCreatedSession.id)
+      (sessions.some((session) => session.id === pendingCreatedSession.id) ||
+        // The live list answered without the linked session.
+        (pendingCreatedSession === linkedSession && sessionsSource === "live"))
     ) {
       setPendingCreatedSession(null);
     }
-  }, [pendingCreatedSession, sessions]);
+  }, [pendingCreatedSession, sessions, sessionsSource]);
   const exploreState = useExploreSessionState(active?.id ?? "__none__");
   const changeTranscriptProjection = useCallback(
     (sessionId: string, projection: "history" | "explore"): void => {

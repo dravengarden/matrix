@@ -290,6 +290,41 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_of_the_session_wins_over_that_of_the_owner() {
+        let all = [None, Some(MEDIUM), Some(LUNA)];
+        for review in [None, Some(MEDIUM)] {
+            let policy = Policy {
+                review,
+                tiers: true,
+                options: true,
+            };
+            for global in all {
+                let settings = crate::preferences::CallDefaults {
+                    codex_preset: global.map(|preset| preset.id.into()),
+                    antigravity_preset: None,
+                    enabled: true,
+                    targets: vec!["codex".into()],
+                    preferred: "auto".into(),
+                    concurrent: 1,
+                    per_turn: 4,
+                };
+                for local in all {
+                    let chosen = local.or(global).unwrap_or(MEDIUM);
+                    let pick = |asked| {
+                        let preset = policy.resolve("codex", local, Some(&settings), asked);
+                        preset.ok().flatten().map(|preset| preset.id)
+                    };
+                    assert_eq!(pick(None), Some(chosen.id));
+                    for asked in [MEDIUM, LUNA] {
+                        let expected = (asked.id == chosen.id).then_some(chosen.id);
+                        assert_eq!(pick(Some(asked.id)), expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn explicit_tasks_recheck_owner_and_session_choices_together() -> Result<()> {
         let mut db = rusqlite::Connection::open_in_memory()?;
         let tx = db.transaction()?;

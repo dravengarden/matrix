@@ -2,6 +2,7 @@
 //! beside the test. Then its clients come through memory, and nothing waits.
 use super::{BIN, Result};
 use axum::serve::Listener;
+use futures_util::FutureExt;
 use service::host::Config;
 use std::{
     path::Path,
@@ -54,17 +55,21 @@ pub fn simulated() -> bool {
     clock::Clock::current().is_simulated()
 }
 
+/// Every other task of the program does so many steps. Time stands still
+/// meanwhile, so a kill in the middle of some work is counted in these.
+pub async fn steps(number: u32) {
+    for _ in 0..number {
+        tokio::task::yield_now().await;
+    }
+}
+
 /// Makes the files of a new service, with the clock of the test.
 pub fn init(binary: &Path, config: &Path) -> Result<()> {
     if simulated() {
         let config = Config::read(config)?;
-        // The test waits for it like for a process.
-        let made = tasks::thread(move || {
-            let mut runtime = tokio::runtime::Builder::new_current_thread();
-            let runtime = runtime.enable_io().build()?;
-            runtime.block_on(service::host::initialize(&config))
-        });
-        return made.join().expect("the first start");
+        // The start that follows checks the Packs.
+        let made = service_core::host::initialize_with(&config, std::future::ready(Ok(())));
+        return made.now_or_never().expect("nothing to wait for");
     }
     let made = std::process::Command::new(binary)
         .arg("--init")
@@ -165,6 +170,13 @@ impl Program {
         match self {
             Self::Process(_) => Address::Socket(addr),
             Self::Task(task) => Address::Memory(task.door.clone()),
+        }
+    }
+    /// It ends where it stands, also while others still talk to it.
+    pub fn cut(&self) {
+        match self {
+            Self::Process(_) => panic!("a process ends by kill()"),
+            Self::Task(task) => task.group.abort(),
         }
     }
     /// Ends at once. What it wrote until then is there.

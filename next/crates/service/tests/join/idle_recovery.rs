@@ -216,9 +216,18 @@ async fn refusal_returns_the_worker_without_repeating_end() -> Result<()> {
     l.host.stop().await
 }
 
+/// The Machine lists the worker after it was asked to end it. It is asked
+/// again, and answers that the worker works.
+async fn still_works(ws: &mut Socket, end: &Value) -> Result<Value> {
+    let again = workers::next(ws, "hibernate_session").await?;
+    assert_eq!(&again, end);
+    send(ws, json!({"type":"command_ack","session_id":"n-a","command_id":end["command_id"],"accepted":false,"reason":"session is busy"})).await?;
+    workers::next(ws, "prompt").await
+}
+
 async fn interrupted(alive: Option<bool>) -> Result<()> {
     let mut l = lab(100).await?;
-    workers::next(&mut l.ws, "hibernate_session").await?;
+    let end = workers::next(&mut l.ws, "hibernate_session").await?;
     l.host.child.kill().await?;
     drop(l.ws);
     let host = Process::start(&l.cfg).await?;
@@ -232,13 +241,24 @@ async fn interrupted(alive: Option<bool>) -> Result<()> {
     };
     let mut ws = line(&host, &l.key, &l.enc, inv).await?;
     let prompt = match alive {
-        Some(true) => workers::next(&mut ws, "prompt").await?,
-        Some(false) => {
+        _ if alive.is_some() => {
+            // The Machine may still be stopping the worker that it lists. Its
+            // exit was no planned one before, and the prompt stayed here.
+            if alive == Some(true) {
+                assert_eq!(workers::next(&mut ws, "hibernate_session").await?, end);
+                event(&mut ws, 5, json!({"event":"status","state":"exited"})).await?;
+                quiet(&mut ws).await?;
+                send(
+                    &mut ws,
+                    json!({"type":"snapshot","worker":slept(&l.start,5)}),
+                )
+                .await?;
+            }
             let start = workers::next(&mut ws, "ensure_session").await?;
             assert_eq!(start["session"]["agent_session_id"], "thread");
             workers::ready(&mut ws, &start, "w2").await?
         }
-        None => {
+        _ => {
             quiet(&mut ws).await?;
             let page = history(&host, "n-a").await?;
             assert!(
@@ -252,7 +272,7 @@ async fn interrupted(alive: Option<bool>) -> Result<()> {
                 json!({"type":"snapshot","worker":worker(&l.start,4)}),
             )
             .await?;
-            workers::next(&mut ws, "prompt").await?
+            still_works(&mut ws, &end).await?
         }
     };
     assert_eq!(prompt["content"][0]["text"], "later");
@@ -443,7 +463,7 @@ async fn line_loss_keeps_edited_queue_until_same_worker_returns() -> Result<()> 
     })
     .await?;
     let mut ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 4)]).await?;
-    let prompt = workers::next(&mut ws, "prompt").await?;
+    let prompt = still_works(&mut ws, &end).await?;
     assert_eq!(prompt["content"][0]["text"], "later");
     assert!(issue(&l.host).await?.is_null());
     quiet(&mut ws).await?;
@@ -467,7 +487,7 @@ async fn late_refusal_after_restart_cannot_repeat_the_prompt() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        workers::next(&mut ws, "prompt").await?["content"][0]["text"],
+        still_works(&mut ws, &end).await?["content"][0]["text"],
         "later"
     );
     send(&mut ws,json!({"type":"command_ack","session_id":"n-a","command_id":end["command_id"],"accepted":false,"reason":"session is busy"})).await?;
@@ -712,6 +732,45 @@ async fn lost_hibernation_report_is_proven_by_the_next_inventory() -> Result<()>
     Ok(())
 }
 
+/// Service or Machine went away during the hibernation, and the worker is in
+/// no inventory. Its own exit may still come. Nobody reports the hibernation,
+/// and the prompt waited until a person did something.
+#[test]
+#[ignore = "staged Pack"]
+fn a_worker_that_stays_away_after_its_hibernation_sleeps() -> Result<()> {
+    for exits in [false, true] {
+        tasks::simulated(async move {
+            let mut l = lab(100).await?;
+            workers::next(&mut l.ws, "hibernate_session").await?;
+            api(&l.host, &more("later")).await?;
+            l.host.child.kill().await?;
+            l.host = Process::start(&l.cfg).await?;
+            l.ws = line(&l.host, &l.key, &l.enc, vec![]).await?;
+            if exits {
+                let mut gone = worker(&l.start, 5);
+                gone["state"] = json!("exited");
+                send(&mut l.ws, json!({"type":"snapshot","worker":gone})).await?;
+                event(&mut l.ws, 5, json!({"event":"status","state":"exited"})).await?;
+            }
+            // A worker that outlived its Machine comes back within a minute.
+            let beat = json!({"type":"heartbeat","sent_at_ms":1}).to_string();
+            for _ in 0..5 {
+                l.ws.send(Message::Text(beat.clone().into())).await?;
+                ensure!(frames(&mut l.ws, 11_000).await?.is_empty(), "{exits}");
+            }
+            clock::sleep(Duration::from_secs(6)).await;
+            l.ws.send(Message::Text(beat.into())).await?;
+            let next = workers::next(&mut l.ws, "ensure_session").await?;
+            assert_eq!(next["session"]["agent_session_id"], "thread");
+            let prompt = workers::ready(&mut l.ws, &next, "w2").await?;
+            assert_eq!(prompt["content"][0]["text"], "later");
+            quiet(&mut l.ws).await?;
+            l.host.stop().await
+        })?;
+    }
+    Ok(())
+}
+
 async fn resume_after_confirmation(mut l: Lab) -> Result<()> {
     workers::next(&mut l.ws, "hibernate_session").await?;
     api(&l.host, &more("later")).await?;
@@ -882,72 +941,6 @@ async fn two_idle_refusals_wake_distinct_prompts_on_one_epoch() -> Result<()> {
         event(&mut l.ws, seq + 1, ended(&prompt["command_id"])).await?;
     }
     l.host.stop().await
-}
-
-#[tasks::test]
-#[ignore = "staged Pack"]
-async fn checkpoint_is_not_downgraded_before_the_worker_offers_it() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let cfg = config(root.path(), Some(600_000), 1)?;
-    let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
-    for flag in ["steer", "delivery_steer", "checkpoint"] {
-        settings[flag] = json!(true);
-    }
-    fs::write(&cfg, settings.to_string())?;
-    let host = Process::start(&cfg).await?;
-    let (key, enc) = enroll(&host, root.path()).await?;
-    let mut ws = online(&host, &key, &enc).await?;
-    api(&host, &create("n-a")).await?;
-    let start = workers::next(&mut ws, "ensure_session").await?;
-    let prompt = workers::ready(&mut ws, &start, "w").await?;
-    let id = &prompt["command_id"];
-    event(
-        &mut ws,
-        2,
-        json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
-    )
-    .await?;
-    event(
-        &mut ws,
-        3,
-        json!({"event":"turn_started","command_id":id,"turn_id":id}),
-    )
-    .await?;
-    let target = json!({"worker_epoch":"w","turn_id":id});
-    let ask = json!({"tag":"steer","operation":"one","session":"n-a","text":"more","prompt":"first","checkpoint":true,"target":target});
-    let wait = async |offered: bool| {
-        awaited(async {
-            loop {
-                let page =
-                    api_reading(&host, &json!({"tag":"history","session":"n-a"}), "delivery")
-                        .await?;
-                let steer = &page["summary"]["steer"];
-                if steer["target"] == target && (steer["checkpoint"] == true) == offered {
-                    break;
-                }
-                clock::sleep(Duration::from_millis(25)).await;
-            }
-            Ok::<_, anyhow::Error>(())
-        })
-        .await?;
-        Ok::<_, anyhow::Error>(())
-    };
-    wait(false).await?;
-    assert!(api(&host, &ask).await.is_err());
-    let mut w = worker(&start, 3);
-    w["current_turn_id"] = id.clone();
-    w["delivery_controls"]["next_checkpoint"] = json!(true);
-    send(&mut ws, json!({"type":"snapshot","worker":w})).await?;
-    wait(true).await?;
-    assert_eq!(api(&host, &ask).await?["tag"], "accepted");
-    let command = workers::next(&mut ws, "steer").await?;
-    assert_eq!(command["turn_id"], *id);
-    assert_eq!(command["next_checkpoint"], true);
-    assert_eq!(api(&host, &ask).await?["tag"], "accepted");
-    let mut changed = ask;
-    changed["checkpoint"] = json!(false);
-    assert!(api(&host, &changed).await.is_err());
-    host.stop().await
 }
 
 #[path = "checkpoint_probes.rs"]

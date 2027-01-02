@@ -482,7 +482,7 @@ async fn an_interrupt_replaces_the_turn_it_names() -> Result<()> {
 }
 
 /// The service dies after it stored the message and before it stored the Stop.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_interrupt_stops_its_turn_after_a_crash() -> Result<()> {
     // No Stop can be stored, as if the service had died before it.

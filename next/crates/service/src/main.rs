@@ -57,7 +57,11 @@ async fn run() -> Result<()> {
             "revoke" => false,
             _ => bail!("expected issue or revoke"),
         };
-        return credential(Config::read(Path::new(file))?.signin, issue, kind, name).await;
+        let signin = Config::read(Path::new(file))?.signin;
+        if let Some(secret) = credential(signin, issue, kind, name).await? {
+            println!("{}", secret.expose());
+        }
+        return Ok(());
     }
     if let [cmd, file, step, plan] = args.as_slice()
         && cmd == "carry"
