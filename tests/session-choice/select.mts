@@ -4768,6 +4768,67 @@ const cases: Readonly<
     await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
     await settle(page, phone, id, title);
   },
+  // Create never leaves a phone with an empty page and a keyboard: not while it
+  // rises, and not after a pull that does not close it.
+  async createInSight(context, url, phone) {
+    if (!phone) return;
+    const page = await opened(context, url, phone);
+    // What an iPhone does and a headless browser does not: a plain focus on a
+    // field below the screen scrolls the page by the height of the keyboard.
+    await page.evaluate(() => {
+      const keyboard = Math.round(innerHeight * 0.6);
+      const focus = HTMLElement.prototype.focus;
+      HTMLElement.prototype.focus = function (options) {
+        focus.call(this, options);
+        if (!this.matches("[role=dialog] input")) return;
+        if (!options?.preventScroll && this.getBoundingClientRect().top >= innerHeight - keyboard)
+          document.body.style.transform = `translateY(-${keyboard}px)`;
+        Object.defineProperty(visualViewport, "height", { configurable: true, value: innerHeight - keyboard });
+        visualViewport?.dispatchEvent(new Event("resize"));
+      };
+    });
+    const form = await creation(page, phone);
+    const title = form.getByRole("textbox", { name: "Title", exact: true });
+    const inSight = (when: string) => until("Create in sight " + when, () => title.evaluate((input) => {
+      const box = input.getBoundingClientRect();
+      const sheet = input.closest<HTMLElement>("[role=dialog]");
+      const rests = sheet?.style.transform === "none" && sheet.getBoundingClientRect().top === 0;
+      return rests && box.top >= 0 && box.bottom <= (visualViewport?.height ?? 0);
+    }));
+    await inSight("once open");
+    assert(await title.evaluate((input) => input === document.activeElement));
+    const pull = async () => {
+      await page.mouse.move(200, 25);
+      await page.mouse.down();
+      // No hand is done within one frame: the sheet follows it, past the middle.
+      await until("the sheet follows", async () => {
+        await page.mouse.move(200, 700);
+        await page.mouse.move(200, 725);
+        return form.evaluate((sheet) => sheet.getBoundingClientRect().top > innerHeight / 2);
+      });
+      await page.mouse.up();
+    };
+    await title.fill("Edited");
+    await pull();
+    await page.getByRole("button", { name: "Keep editing" }).click();
+    await inSight("after Keep editing");
+    assert.equal(await title.inputValue(), "Edited");
+    commands = [];
+    createArrival = Promise.withResolvers<void>();
+    try {
+      await form.getByRole("button", { name: START }).click();
+      await until("create under way", () => commands.some((row) => row["tag"] === "create"));
+      await pull();
+      // The pull has carried it off the screen before it may come back.
+      await until("pulled", () => form.evaluate((sheet) => sheet.getBoundingClientRect().top > innerHeight / 2));
+      await inSight("while the session is being created");
+    } finally {
+      createArrival.resolve();
+      createArrival = undefined;
+    }
+    await form.waitFor({ state: "hidden" });
+    assert.equal(commands.filter((row) => row["tag"] === "create").length, 1);
+  },
   // Opened before the live list: the choices come by themselves once connected.
   async createEarly(context, url, phone) {
     const page = await opened(context, url, phone);
