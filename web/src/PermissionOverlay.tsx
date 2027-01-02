@@ -72,7 +72,7 @@ export function PermissionOverlay({
   const RequestIcon = isQuestion ? HelpOutlineRounded : WarningAmberRounded;
   const accent = isQuestion ? "primary.main" : "warning.main";
   const label = isQuestion ? "Answer needed" : "Permission required";
-  const response = usePermissionResponse(sessionId, item.requestId);
+  const response = usePermissionResponse(sessionId, item.requestId, item.seq);
   const answerKeyboard = useAnswerKeyboardFocus();
   // The pill gives way to the buttons by itself when the reader reaches the end.
   const request = `${item.requestId}:${String(item.seq)}`;

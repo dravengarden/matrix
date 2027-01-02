@@ -72,7 +72,7 @@ model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; 
 alias DraftRows = List<Draft, 32>;
 model DraftPage { tag: DraftsTag; session: Id; items: DraftRows; next?: PageCursor; }
 model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; turn_only?: CallFlag; }
-model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; answer?: AnswerInput; }
+model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; answer?: AnswerInput; position?: Count; }
 model Close { tag: CloseTag; session: Id; operation: Id; }
 model Closed { tag: ClosedTag; session: Id; operation: Id; }
 union CloseResult { Closed, Accepted, Problem }
@@ -300,6 +300,16 @@ enum HandoffAction { read, stage, send, resume }
 model Handoff { session: Id; action: HandoffAction; revision?: Count; operation?: Id; text?: PromptText; target?: ForkTarget; machine?: Id; sources?: LinkedSources; }
 model HandoffView { available: LinkedSources; revision: Count; applied: Count; target?: ForkTarget; machine?: Id; sources: LinkedSources; operation?: Id; destination?: Id; resumed: CallFlag; }
 model WorkRead { session: Id; }
+// What the sessions that this one started or asked are doing, and what they
+// ask the person. "children" are the rows that the page folds below it. An
+// input without a frame is too large to show here: open its session.
+alias AskedSessions = List<Id, 128>;
+model DelegatedAsk { session: Id; children: AskedSessions; }
+model DelegatedWatch { child: Id; prompt: Id; created: CallFlag; running: CallFlag; offline: CallFlag; started: Count; task?: Id; idle_told?: Count; }
+alias DelegatedWatches = List<DelegatedWatch, 256>;
+model DelegatedInput { child: Id; request: Id; position: Count; since: Count; frame?: FrameText; }
+alias DelegatedInputs = List<DelegatedInput, 64>;
+model Delegated { watches: DelegatedWatches; inputs: DelegatedInputs; }
 model SideExchange { question: AnswerInput; answer: PromptText; }
 alias SideHistory = List<SideExchange, 64>;
 model SideAsk { session: Id; operation: Id; worker: Detail; question: AnswerInput; history?: SideHistory; }
