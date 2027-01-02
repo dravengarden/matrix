@@ -215,9 +215,11 @@ P
 before_link() { if [ -n "$1" ] && [ "$1" != none ]; then ln -sfn "$1" $H/.previous.tmp && mv -Tf $H/.previous.tmp $H/previous; else rm -f $H/previous; fi; }
 # An account leaves the configuration only after its sign-out reached the vault
 # and every Machine: no service without the account can remove the key later.
-# The program that runs says so, from the files alone.
-signed_out() { # $1 the configuration that runs, $2 the next one. Prints the reason
-  local scopes scope
+# The program of the first configuration says so, from the files alone. After a
+# cut, `current` can already name a release that has no such command.
+signed_out() { # $1 the configuration that runs, $2 the next one, $3 the release of the first. Prints the reason
+  local scopes scope program
+  program=$(readlink -f "$H/${3:-current}")/service/bin/service
   scopes=$(python3 -I - "$1" "$2" <<'P'
 import json, sys
 now, then = ([c.get("account") or {}, *c.get("accounts", {}).values()] for c in (json.load(open(f)) for f in sys.argv[1:]))
@@ -227,7 +229,7 @@ P
   ) || return 1
   for scope in $scopes; do
     systemd-run --quiet --pipe --wait --collect -p User=matrix-next -p PrivateNetwork=yes -p ProtectSystem=strict -p "LoadCredential=probe:$1" --expand-environment=no \
-      "$(command -v sh)" -ec 'exec "$1" --check-signed-out "$CREDENTIALS_DIRECTORY/probe" "$2"' check "$(readlink -f "$H/current")/service/bin/service" "$scope" 2>&1 || return 1
+      "$(command -v sh)" -ec 'exec "$1" --check-signed-out "$CREDENTIALS_DIRECTORY/probe" "$2"' check "$program" "$scope" 2>&1 || return 1
   done
 }
 can_return() {
@@ -261,7 +263,7 @@ settled_ledger() { # on the stopped ledger: may the version before go on with it
     switch|rolling) current=$to; config=$E/service.to-$to.json ;;
     *) return 1 ;;
   esac
-  signed_out "$config" "$2" || return 1
+  signed_out "$config" "$2" "releases/$current" || return 1
   python3 -I "$HERE/reader.py" "$current" "$config" "$1" "$2"; }
 
 window() {
