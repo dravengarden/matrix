@@ -41,9 +41,10 @@
 (() => {
   const RELOADS = 4;
   const KEY = "matrix:start-guard";
-  const QUIET_MS = 20_000;
+  // A slow line can need this long for one file, of which nothing shows before
+  // it is whole. Files that still move are left alone.
+  const QUIET_MS = 25_000;
   const SAY_MS = 8_000;
-  const OFFER_MS = 30_000;
   const started = Date.now();
   let up = false;
   let begun = false;
@@ -139,10 +140,11 @@
       for (const step of steps) whole ||= !up && (await step().catch(() => false));
       // Files that were only slow start the app by themselves.
       await pause(whole ? 3000 : 5000);
+      while (!up && whole && quiet() < 5000) await pause(1000);
       if (up || !whole) continue;
       const count = Number(sessionStorage.getItem(KEY) ?? 0) + 1;
       // The offer to open again stays on the screen.
-      if (count > RELOADS) return;
+      if (count > RELOADS || globalThis.matrixStartAgain?.() === false) return;
       sessionStorage.setItem(KEY, String(count));
       // Everything is on this device now. A plain address opens from there.
       const target = new URL(location.href);
@@ -274,9 +276,8 @@
     }
     measure();
     const done = total > 0 && loaded === total;
-    const quiet = Date.now() - Math.max(changed, moved) >= SAY_MS;
     const label = note.querySelector("[role=status]");
-    const text = done ? "Starting Matrix" : quiet ? "Waiting for files" : "Loading Matrix";
+    const text = done ? "Starting Matrix" : quiet() >= SAY_MS ? "Waiting for files" : "Loading Matrix";
     if (label.textContent !== text) label.textContent = text;
     const bar = note.querySelector("[role=progressbar]");
     bar.hidden = done;
@@ -290,7 +291,7 @@
         bar.firstChild.style.width = value.textContent;
       }
     } else bar.firstChild.style.width = "0";
-    if (time >= OFFER_MS && !note.querySelector("button")) {
+    if (quiet() >= QUIET_MS && !note.querySelector("button")) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = "Open again";
@@ -300,18 +301,18 @@
       note.querySelector("section").append(button);
     }
   };
-  // A download that still moves is left alone.
   let count = 0;
   let moved = started;
+  /** How long no file and no part of one has come. */
+  const quiet = () => Date.now() - Math.max(changed, moved);
   setInterval(() => {
     try { say(); } catch {
       // Optional timing and worker reports must never interrupt rescue.
     }
-    if (up || busy) return;
+    if (up) return;
     const now = arrived();
     if (now !== count) [count, moved] = [now, Date.now()];
-    // The first small file is alone on the line and is missed sooner.
-    if (Date.now() - moved >= (begun ? QUIET_MS : QUIET_MS / 2)) void rescue().catch(() => undefined);
+    if (!busy && quiet() >= QUIET_MS) void rescue().catch(() => undefined);
   }, 1000);
   document.addEventListener("error", (event) => mine(event) && void rescue().catch(() => undefined), true);
   document.addEventListener(

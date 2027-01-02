@@ -1,7 +1,7 @@
 import { required } from "./fixture/inspect.ts";
 import { expect } from "bun:test";
 import { test } from "./fixture/time.ts";
-import { type Ask, rest, untilOffered } from "./offers.ts";
+import { type Ask, rest, unlessEnded, untilOffered } from "./offers.ts";
 
 const list = { accounts: [] };
 const asking = (more: Partial<Ask> = {}): { ask: Ask; pauses: number[]; end: AbortController } => {
@@ -51,4 +51,31 @@ test("a sign-out and the end of the line stop the asking", async () => {
   setTimeout(() => line.end.abort(), 5);
   expect(await untilOffered(async () => { asked++; return new Response(null, { status: 503 }); }, line.ask)).toBeUndefined();
   expect(asked).toBe(2);
+});
+
+test("a list that keeps coming is not cut, and one that falls silent is asked again", async () => {
+  const text = new TextEncoder().encode(JSON.stringify(list));
+  const trickle = (pause: number, whole: boolean) => new Response(new ReadableStream<Uint8Array>({
+    async start(out) {
+      for (const byte of whole ? text : text.slice(0, 2)) {
+        await new Promise((resolve) => setTimeout(resolve, pause));
+        try { out.enqueue(Uint8Array.of(byte)); } catch { return; }
+      }
+      if (whole) out.close();
+    },
+  }));
+  let told = 0, asked = 0;
+  const { ask } = asking({ limit: 15_000, progress: () => { told++; } });
+  // Four seconds for each byte: longer than any limit for a whole answer.
+  const good = await untilOffered(async () => trickle(4_000, ++asked > 1), ask);
+  expect(good?.list).toEqual(list);
+  expect([asked, told]).toEqual([2, 2 + text.length]);
+});
+
+test("an answer asked for earlier is left alone when its new signal ends", async () => {
+  const end = new AbortController();
+  const waiting = unlessEnded(new Promise(() => undefined), end.signal);
+  end.abort(new Error("silent"));
+  expect(await waiting.catch((error: unknown) => String(error))).toBe("Error: silent");
+  expect(await unlessEnded(Promise.resolve(1), new AbortController().signal)).toBe(1);
 });
