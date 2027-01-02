@@ -199,6 +199,7 @@ impl Joined {
     fn handoff_member(&self, s: &str, t: &ForkTarget, machine: Option<&str>) -> Result<Self> {
         ensure!(
             t.before.is_none()
+                && t.tree.is_none()
                 && t.linked == Some(true)
                 && t.account.is_some()
                 && t.provider.is_some(),
@@ -253,7 +254,10 @@ impl Joined {
             }
             ensure!(q.revision==Some(v.revision) && (v.destination.is_none() || v.resumed),"stale revision");
             let sources=q.sources.clone().context("missing sources")?;
-            ensure!(q.target.is_some() || sources.is_empty(),"cannot drop sources");
+            ensure!(q.target.is_some() || sources.is_empty() || order.is_some(),"cannot drop sources");
+            if q.target.is_none() && order.is_some() {
+                linked::replace(tx,s,owner,&sources)?;
+            }
             if let Some(target) = &q.target {
                 if let Some(agent) = &target.agent {
                     ensure!(self.agent_profiles, "agent unavailable");
@@ -266,11 +270,21 @@ impl Joined {
                 if state["cursor"]["phase"] != "running" {
                     reader.check_rest(tx,s,&state["cursor"])?;
                 }
-                ensure!(state["cursor"]["queue"]==json!([]) && source.project().is_some(),"session busy");
+                // What waits for a session's own choice is settled when that is sent.
+                ensure!((order.is_some() || state["cursor"]["queue"]==json!([])) && source.project().is_some(),"session busy");
                 ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM service_links WHERE session=? AND carrier IS NULL)",[s],|r|r.get::<_,bool>(0))?,"linked context pending");
                 for (i,id) in sources.iter().enumerate(){
                     ensure!(!sources[..i].contains(id) && linked::available(tx,owner,id)?,"source unavailable");
                 }
+            }
+            if q.target.is_none() && !sources.is_empty() {
+                // Links alone: whatever went on elsewhere is as it was.
+                v.revision+=1;
+                v.applied=v.revision;
+                v.target=None;v.machine=None;v.sources.clear();
+                tx.execute("INSERT INTO service_handoffs VALUES(?,0,?,NULL) ON CONFLICT(session) DO UPDATE SET active=0,body=excluded.body",(s,serde_json::to_vec(&v)?))?;
+                control::Order::also(order, tx, self, s)?;
+                return Ok(v);
             }
             if v.resumed {
                 tx.execute("DELETE FROM service_continuations WHERE source=?",[s])?;

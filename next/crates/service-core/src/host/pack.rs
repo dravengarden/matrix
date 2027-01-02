@@ -371,7 +371,7 @@ mod tests {
             CallOrigin { call child }
             CallAsks { items ids revision until_ms }
             CallAsk { id agent purpose summary preset }
-            Summary { call_asks task passive broken updating split_place background watching review_model order automation automation_state
+            Summary { shown call_asks task passive broken updating split_place background watching review_model order automation automation_state
                 trash_root trash_kept trash_kept_reason trash_version trash_content
                 trash_waited_ms policy_revision memory_notice automatic agent update
                 login_scope handoff_version fork_account continued_from handoff_resumed

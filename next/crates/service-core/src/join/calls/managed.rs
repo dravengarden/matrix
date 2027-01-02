@@ -92,7 +92,7 @@ pub(super) enum Reads {
 }
 /// The worktree of a caller, ready on its Machine.
 #[derive(Clone, PartialEq)]
-pub(super) struct Tree {
+pub(in crate::join) struct Tree {
     name: String,
     cwd: String,
 }
@@ -210,7 +210,7 @@ impl Reads {
 }
 
 /// One row by its key. The name of a ready tree never changes.
-fn ready_tree(tx: &Transaction<'_>, session: &str) -> Result<Option<Tree>> {
+pub(in crate::join) fn ready_tree(tx: &Transaction<'_>, session: &str) -> Result<Option<Tree>> {
     Ok(tx
         .query_row(
             "SELECT name,cwd FROM service_projects JOIN service_worktrees USING(session)
