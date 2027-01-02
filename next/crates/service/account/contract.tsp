@@ -63,7 +63,7 @@ model ExtensionRemoval { plan_id: Id; confirm_active_sessions: Flag; }
 enum InstallKind { workspace_extension, machine_browser }
 enum InstallSource { catalog, url, file }
 alias CardName = Text<2048>;
-model InstallCard { session: Id; operation: Id; binding: Id; machine: Id; title: Detail; reason: CardName; source: InstallSource; from: CardName; kind: InstallKind; plugin: Id; version: Detail; publisher: Detail; key: Detail; known: Flag; digest: Id; replaces?: Detail; sessions: Count; asked_ms: Count; until_ms: Count; }
+model InstallCard { session: Id; operation: Id; binding: Id; machine: Id; title: Detail; reason: CardName; source: InstallSource; address: CardName; kind: InstallKind; plugin: Id; version: Detail; publisher: Detail; key: Detail; known: Flag; digest: Id; replaces?: Detail; sessions: Count; asked_ms: Count; until_ms: Count; }
 alias InstallCards = List<InstallCard, 8>;
 model InstallQuestions { cards: InstallCards; }
 model InstallAnswer { session: Id; operation: Id; binding: Id; install: Flag; }

@@ -506,7 +506,7 @@ async fn cards(State(desk): State<Arc<Desk>>, Extension(caller): Extension<Calle
 
 impl Desk {
     fn drawn(&self, asked: &Asked, card: &Card) -> anyhow::Result<InstallCard> {
-        let (source, from) = match &asked.install.source {
+        let (source, address) = match &asked.install.source {
             Source::Catalog { .. } => ("catalog", String::new()),
             Source::Url(url) => ("url", url.clone()),
             Source::File(path) => ("file", plain(path)),
@@ -515,7 +515,7 @@ impl Desk {
         let mut raw = json!({"session":asked.session,"operation":asked.operation,
             "binding":asked.binding()?,"machine":asked.install.machine,
             "title":self.root.install_title(&asked.session)?,"reason":asked.install.reason,
-            "source":source,"from":from,"kind":card.kind,"plugin":card.plugin,
+            "source":source,"address":address,"kind":card.kind,"plugin":card.plugin,
             "version":card.version,"publisher":card.publisher,"key":card.key,
             "known":card.known,"digest":card.artifact,"sessions":card.sessions,
             "asked_ms":asked.created,

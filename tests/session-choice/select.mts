@@ -814,7 +814,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     const digest = "sha256:" + "1".repeat(64);
     if (reply.req.method === "GET") return json({ cards: installAsked() ? [{
       session: "n-second", operation: "ask-1", binding: "sha256:" + "2".repeat(64), machine: "fixture", title: "Second",
-      reason: "I need it to read the open tickets of this project.", source: "url", from: "https://example.com/tickets.json",
+      reason: "I need it to read the open tickets of this project.", source: "url", address: "https://example.com/tickets.json",
       kind: "workspace_extension", plugin: "tickets", version: "1.0.0", publisher: "somebody", key: "SHA256:" + "k".repeat(43),
       known: false, digest, sessions: 0, asked_ms: Date.now() - 1000, until_ms: Date.now() + 3_600_000,
     }] : [] });

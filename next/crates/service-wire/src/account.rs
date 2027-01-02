@@ -901,7 +901,7 @@ pub struct InstallCard {
     pub title: Detail,
     pub reason: CardName,
     pub source: InstallSource,
-    pub from: CardName,
+    pub address: CardName,
     pub kind: InstallKind,
     pub plugin: Id,
     pub version: Detail,
@@ -927,7 +927,7 @@ impl<'de> serde::Deserialize<'de> for InstallCard {
             title: Detail,
             reason: CardName,
             source: InstallSource,
-            from: CardName,
+            address: CardName,
             kind: InstallKind,
             plugin: Id,
             version: Detail,
@@ -1007,10 +1007,10 @@ impl<'de> serde::Deserialize<'de> for InstallCard {
             )));
         }
 
-        if wire.from.chars().count() > 2048 {
+        if wire.address.chars().count() > 2048 {
             return Err(serde::de::Error::custom(format!(
-                "InstallCard.from: expected length <= 2048, got {:?}",
-                wire.from.chars().count()
+                "InstallCard.address: expected length <= 2048, got {:?}",
+                wire.address.chars().count()
             )));
         }
 
@@ -1093,7 +1093,7 @@ impl<'de> serde::Deserialize<'de> for InstallCard {
             title: wire.title,
             reason: wire.reason,
             source: wire.source,
-            from: wire.from,
+            address: wire.address,
             kind: wire.kind,
             plugin: wire.plugin,
             version: wire.version,

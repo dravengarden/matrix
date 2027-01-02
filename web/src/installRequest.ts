@@ -15,7 +15,7 @@ export interface InstallRequest {
   title: string;
   reason: string;
   source: "catalog" | "url" | "file";
-  from: string;
+  address: string;
   kind: "workspace_extension" | "machine_browser";
   plugin: string;
   version: string;
@@ -191,7 +191,7 @@ export function installFacts(card: InstallRequest): InstallFact[] {
       label: "Active sessions",
       text: card.sessions === 0 ? "None use it" : `${card.sessions} use the one it replaces`,
     },
-    { label: SOURCE[card.source], text: card.from },
+    { label: SOURCE[card.source], text: card.address },
     { label: "Digest", text: card.digest.slice(0, 19), whole: card.digest },
     { label: "Asked by", text: card.title },
   ];
