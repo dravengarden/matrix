@@ -6,6 +6,7 @@ use jiff::civil::DateTime;
 use jiff::tz::{Disambiguation, TimeZone};
 use jiff::{Timestamp, ToSpan as _};
 
+pub mod bundle;
 pub mod plan;
 pub mod wait;
 
