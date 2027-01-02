@@ -119,21 +119,36 @@ def ask(way, address, name, context):
         time.sleep(max(0.2, EVERY - (time.monotonic() - began)))
 
 
-def there(address, name):
-    """Does the node answer from its copy? One that the main refused, or that
-    is too old for what the main stores, only leads to the main."""
+def health(address, name):
+    """What the node says about itself, or nothing."""
     if not address:
-        return False
+        return {}
     host, port = address.rsplit(":", 1)
     try:
         line = http.client.HTTPConnection(host, int(port), timeout=1)
         try:
             line.request("GET", "/healthz", headers={"Host": name})
-            return json.loads(line.getresponse().read(4096)).get("copy") is True
+            said = json.loads(line.getresponse().read(4096))
+            return said if isinstance(said, dict) else {}
         finally:
             line.close()
-    except (OSError, http.client.HTTPException, ValueError, AttributeError):
-        return False
+    except (OSError, http.client.HTTPException, ValueError):
+        return {}
+
+
+def there(address, name):
+    """Does the node answer from its copy? One that the main refused, or that
+    is too old for what the main stores, only leads to the main."""
+    return health(address, name).get("copy") is True
+
+
+def node_row(said):
+    """Whether the copy serves, how old it is and how often it said the same as
+    the main. Only numbers."""
+    checked = said.get("checked")
+    numbers = {"age_ms": said.get("age_ms"), **(checked if isinstance(checked, dict) else {})}
+    return {"there": int(bool(said)), "copy": int(said.get("copy") is True),
+            **{key: count for key, count in numbers.items() if isinstance(count, int)}}
 
 
 def end(file, before):
@@ -195,6 +210,8 @@ def main():
             ended = end(os.environ.get("PLACE_PID", ""), ended)
         if at - told >= 60:
             told = at
+            if node:
+                tell(event="gateway.node", **node_row(health(node, name)))
             for key, way in choice.ways.items():
                 seen, way.seen = way.seen, []
                 good = sorted(took for took in seen if took is not None)

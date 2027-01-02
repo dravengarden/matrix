@@ -1,0 +1,16 @@
+[package]
+name = "node-wire"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+zstd = "0.13"
