@@ -60,33 +60,44 @@ impl Rig {
     }
 }
 
+fn set(revision: &Value, changes: Value) -> Value {
+    on(
+        "configuration.service_set",
+        json!({"expected_revision":revision,"changes":changes}),
+    )
+}
+
 #[tokio::test]
 #[ignore = "staged service"]
 async fn the_service_file_changes_only_by_its_revision_and_within_reach() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut r = rig(root.path(), true).await?;
-    let set = |revision: &Value, changes: Value| {
-        on(
-            "configuration.service_set",
-            json!({"expected_revision":revision,"changes":changes}),
-        )
-    };
     let before = r.seen("configuration.service", json!({})).await?;
     let first = before["revision"].clone();
-    let good = set(&first, json!({"accounts.max_sessions_per_account":1}));
+    let good = set(&first, json!({"plugins.auto_update_idle_limit":"3h"}));
     assert_eq!(r.code("s1", good.clone()).await?, "accepted");
     // The same number again changes nothing and tells the same.
     assert_eq!(r.code("s1", good).await?, "accepted");
     let after = r.seen("configuration.service", json!({})).await?;
     assert_eq!(
-        after["values"]["accounts"]["max_sessions_per_account"], 1,
+        after["values"]["plugins"]["auto_update_idle_limit"], "3h",
         "{after}"
     );
     assert_ne!(after["revision"], first);
     let second = after["revision"].clone();
     for (op, revision, changes, code) in [
-        ("s2", &first, json!({"calls.max_per_hour":4}), "rejected"),
-        ("s3", &second, json!({"calls.max_per_hour":"x"}), "rejected"),
+        (
+            "s2",
+            &first,
+            json!({"plugins.auto_update_idle_limit":"4h"}),
+            "rejected",
+        ),
+        (
+            "s3",
+            &second,
+            json!({"plugins.auto_update_idle_limit":"x"}),
+            "rejected",
+        ),
         ("s4", &second, json!({"evals.enabled":true}), "rejected"),
         ("s5", &second, json!({}), "rejected"),
         (
@@ -106,15 +117,90 @@ async fn the_service_file_changes_only_by_its_revision_and_within_reach() -> Res
     }
     let same = r.seen("configuration.service", json!({})).await?;
     assert_eq!(same["revision"], second);
-    let reset = set(&second, json!({"accounts.max_sessions_per_account":null}));
+    let reset = set(&second, json!({"plugins.auto_update_idle_limit":null}));
     assert_eq!(r.code("s8", reset).await?, "accepted");
     r.host.stop().await?;
 
     let root = tempfile::tempdir()?;
     let mut r = rig(root.path(), false).await?;
     let now = r.seen("configuration.service", json!({})).await?;
-    let narrow = set(&now["revision"], json!({"calls.max_per_hour":4}));
+    let narrow = set(
+        &now["revision"],
+        json!({"plugins.auto_update_idle_limit":"4h"}),
+    );
     assert_eq!(r.code("s1", narrow).await?, "machine_scope_denied");
+    r.host.stop().await
+}
+
+/// The owner lowered them in the file. No session raises, lowers or clears
+/// one, also not beside a setting that it may change or under an old number.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_lowered_limit_stays_whatever_a_session_sends() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path(), true).await?;
+    super::super::everyday::everyday(
+        root.path(),
+        "[sessions]\nhibernate_after = \"2h\"\n[accounts]\nmax_sessions_per_account = 2\nmax_turns_per_account = 1\nmax_starts_per_hour_per_account = 3\n\
+         [calls]\nmax_active_per_parent = 1\nmax_children_per_parent = 2\nmax_per_hour_per_parent = 2\nmax_per_hour = 2\n",
+    )?;
+    r.pump(6500).await?;
+    let before = r.seen("configuration.service", json!({})).await?;
+    let text = fs::read_to_string(root.path().join("config/matrix-service.toml"))?;
+    let revision = before["revision"].clone();
+    let keys: Vec<String> = before["fields"]
+        .as_array()
+        .context("no fields")?
+        .iter()
+        .filter_map(|field| field["key"].as_str())
+        .filter(|key| !key.starts_with("plugins."))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(keys.len(), 8, "{before}");
+    for (n, key) in keys.iter().enumerate() {
+        let high = if key.starts_with("sessions.") {
+            json!("168h")
+        } else {
+            json!(1024)
+        };
+        for (m, value) in [Value::Null, high, json!(1)].into_iter().enumerate() {
+            let beside = json!({"plugins.auto_update_idle_limit":"5h",(key):value});
+            for changes in [json!({(key):value}), beside] {
+                let ask = set(&revision, changes);
+                for _ in 0..2 {
+                    let said = r.apply(&format!("low-{n}-{m}"), ask.clone()).await?;
+                    assert_eq!(said["error"]["code"], "owner_only_preference", "{said}");
+                    ensure!(said.to_string().contains("matrix-service.toml"), "{said}");
+                }
+            }
+        }
+    }
+    // A number that was used for something allowed carries nothing else.
+    let fine = set(&revision, json!({"plugins.auto_update_idle_limit":"5h"}));
+    assert_eq!(r.code("used", fine).await?, "accepted");
+    let now = r.seen("configuration.service", json!({})).await?["revision"].clone();
+    let other = set(&now, json!({"calls.max_per_hour":null}));
+    assert_eq!(r.code("used", other).await?, "operation_conflict");
+    r.pump(6500).await?;
+    let after = r.seen("configuration.service", json!({})).await?;
+    let limits = |seen: &Value| -> Vec<Value> {
+        let all = seen["fields"].as_array().into_iter().flatten();
+        all.filter(|field| {
+            !field["key"]
+                .as_str()
+                .is_some_and(|k| k.starts_with("plugins."))
+        })
+        .cloned()
+        .collect()
+    };
+    assert_eq!(limits(&after), limits(&before));
+    let now = fs::read_to_string(root.path().join("config/matrix-service.toml"))?;
+    for line in text
+        .lines()
+        .filter(|line| line.contains("max_") || line.contains("hibernate"))
+    {
+        ensure!(now.contains(line), "{line} is gone\n{now}");
+    }
     r.host.stop().await
 }
 

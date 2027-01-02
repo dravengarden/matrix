@@ -1,9 +1,10 @@
 //! configuration.service_set: the everyday file of the Service, with the
-//! rights of the old Matrix. It can only lower what service.json allows, and
-//! the running Service takes a valid change by itself.
+//! rights of the old Matrix. The limits in it are the brake of the owner: a
+//! session reads them and changes none, in no direction. The running Service
+//! takes a valid change by itself.
 use super::{
     Operation, Part, Write,
-    errors::{argument, only_keys, text},
+    errors::{Error, argument, only_keys, text},
     page,
     sessions::wrong,
     wide::everywhere,
@@ -16,7 +17,7 @@ pub(super) const PART: Part = Part {
     operations: &[Operation {
         name: "configuration.service_set",
         write: true,
-        input: "{expected_revision:string,changes:Record<string,unknown|null>}; owner role; expected_revision from configuration.service; dotted keys from configuration.schema('service'), no others; null restores default; live fields apply within seconds and never exceed the deployed limits. Account admission, native Claude switches and browser gates require a person (owner_only_preference); capability selectors and legacy delegation.* are operator-owned",
+        input: "{expected_revision:string,changes:Record<string,unknown|null>}; owner role; expected_revision from configuration.service; dotted keys from configuration.schema('service'), only plugins.auto_update_idle_*; null restores default; they apply within seconds. The limits (accounts.max_*, calls.max_*) and sessions.hibernate_after can be read, but only a person changes them, in config/matrix-service.toml on the host of the Service (owner_only_preference). Account admission, native Claude switches and browser gates require a person (owner_only_preference); capability selectors and legacy delegation.* are operator-owned",
     }],
     answer: |write| Box::pin(async move { change(&write).await.unwrap_or_else(|refusal| refusal) }),
 };
@@ -38,6 +39,20 @@ fn person_only(key: &str) -> bool {
         )
 }
 
+/// A setting that is read here and that only a person changes. Nothing is
+/// stored under the number of such an attempt.
+fn limited(changes: &Value) -> Option<Error> {
+    let mut keys = changes.as_object()?.keys();
+    let key =
+        keys.find(|key| configuration::reads_setting(key) && !configuration::takes_setting(key))?;
+    Some(Error {
+        code: "owner_only_preference".into(),
+        detail: Some(format!(
+            "{key} is changed by a person only, in config/matrix-service.toml on the host of the Service. Nothing was changed"
+        )),
+    })
+}
+
 /// The refusal of the whole change because of one of its keys.
 fn closed(changes: &Value) -> Option<&'static str> {
     let keys = || changes.as_object().into_iter().flat_map(|all| all.keys());
@@ -53,6 +68,9 @@ async fn change(write: &Write) -> Result<Value, Value> {
     let input = &write.input;
     if let Some(code) = closed(&input["changes"]) {
         return Err(write.refused(code.into()));
+    }
+    if let Some(error) = limited(&input["changes"]) {
+        return Err(write.refused(error));
     }
     everywhere(write)?;
     page::owner(&write.door).map_err(|error| write.refused(error))?;
@@ -138,6 +156,32 @@ mod tests {
         }
         assert_eq!(closed(&json!({"calls.max_per_hour":4})), None);
         assert_eq!(closed(&Value::Null), None);
+    }
+
+    #[test]
+    fn no_limit_of_the_owner_is_changed_here() {
+        let mut open = 0;
+        for field in matrix_config::Scope::Service.fields() {
+            if !configuration::reads_setting(field.key) {
+                continue;
+            }
+            for value in [json!(1), json!(4096), Value::Null] {
+                let changes = json!({"plugins.auto_update_idle_limit":1,(field.key):value});
+                let error = limited(&changes);
+                assert_eq!(
+                    error.is_none(),
+                    field.key.starts_with("plugins."),
+                    "{}",
+                    field.key
+                );
+                if let Some(error) = error {
+                    assert_eq!(error.code, "owner_only_preference");
+                    assert!(error.detail.is_some_and(|d| d.contains(field.key)));
+                }
+            }
+            open += usize::from(configuration::takes_setting(field.key));
+        }
+        assert_eq!(open, 3);
     }
 
     /// No setting of the Service that this operation takes is one of them.

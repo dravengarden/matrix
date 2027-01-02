@@ -59,6 +59,19 @@ pub fn reads_setting(key: &str) -> bool {
     SERVICE.contains(&key)
 }
 
+/// What of it a session may change. The old Matrix had no such limits as the
+/// others; at the nearest thing, the shared rules for calls, it refused every
+/// session.
+pub fn takes_setting(key: &str) -> bool {
+    use matrix_config::schema as keys;
+    [
+        keys::PLUGIN_AUTO_UPDATE_IDLE_SESSIONS.path,
+        keys::PLUGIN_AUTO_UPDATE_IDLE_AFTER.path,
+        keys::PLUGIN_AUTO_UPDATE_IDLE_LIMIT.path,
+    ]
+    .contains(&key)
+}
+
 fn public_fields(mut value: Value, scope: matrix_config::Scope) -> Value {
     use matrix_config::{Scope, schema as keys};
     let allowed: &[&str] = match scope {
