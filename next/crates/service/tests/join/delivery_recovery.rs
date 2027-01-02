@@ -33,7 +33,7 @@ async fn sent() -> Result<Lab> {
     soon(&l.host, &more("second")).await?;
     Ok(l)
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn delivery_healthy() -> Result<()> {
     let mut l = sent().await?;
@@ -46,7 +46,7 @@ async fn delivery_healthy() -> Result<()> {
     begins(&mut l.ws, "w", 5, &p).await?;
     l.host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn delivery_reload() -> Result<()> {
     let mut l = sent().await?;
@@ -98,7 +98,7 @@ async fn prove_exit(mut l: Lab) -> Result<()> {
     quiet(&mut l.ws).await?;
     l.host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn delivery_timer() -> Result<()> {
     let l = lab_with(600_000, false, true).await?;
@@ -146,12 +146,12 @@ async fn movement(first: bool) -> Result<()> {
     assert!(drafts.to_string().contains("parked"));
     l.host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn delivery_move_first() -> Result<()> {
     movement(false).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn delivery_close_first() -> Result<()> {
     movement(true).await
@@ -286,32 +286,32 @@ async fn recover_end(case: &str) -> Result<()> {
     quiet(&mut l.ws).await?;
     prove_exit(l).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn delivery_missing() -> Result<()> {
     recover_end("missing").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn delivery_exited_without_event() -> Result<()> {
     recover_end("exited").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn delivery_refused_end() -> Result<()> {
     recover_end("refused").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn delivery_cut_end() -> Result<()> {
     recover_end("cut").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn delivery_pending_on_return() -> Result<()> {
     before_started(false).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn delivery_current_on_return() -> Result<()> {
     before_started(true).await
@@ -334,7 +334,7 @@ async fn before_started(current: bool) -> Result<()> {
     running(&l, "second").await?;
     l.host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn delivery_slow_on_healthy_line() -> Result<()> {
     let mut l = sent().await?;
@@ -347,7 +347,7 @@ async fn delivery_slow_on_healthy_line() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn delivery_ack_then_cut() -> Result<()> {
     recover_end("ack_cut").await
@@ -418,22 +418,22 @@ async fn lost_on_line(ack: bool, returned: bool) -> Result<()> {
     prove_exit(l).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn d4_lost_on_a_line_that_stays() -> Result<()> {
     lost_on_line(false, false).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn d4_acknowledged_but_lost() -> Result<()> {
     lost_on_line(true, false).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn d4_quiet_then_idle() -> Result<()> {
     lost_on_line(false, true).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn d4_short_cut() -> Result<()> {
     let (mut l, p) = lost().await?;
@@ -446,7 +446,7 @@ async fn d4_short_cut() -> Result<()> {
     running(&l, "second").await?;
     l.host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn d4_lost_end_on_live_line() -> Result<()> {
     let (mut l, p) = lost().await?;
@@ -509,12 +509,12 @@ async fn lost_with_background(cut: bool) -> Result<()> {
     quiet(&mut l.ws).await?;
     prove_exit(l).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn d5_lost_with_background_work() -> Result<()> {
     lost_with_background(false).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn d5_lost_background_on_return() -> Result<()> {
     lost_with_background(true).await

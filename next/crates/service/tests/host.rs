@@ -2,6 +2,7 @@
 #![allow(clippy::disallowed_methods)]
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use clock::timeout;
 use futures_util::{SinkExt, StreamExt};
 use ledger::Journal;
 use pack_host::Directory;
@@ -17,11 +18,7 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::TcpStream,
-    time::timeout,
-};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio_tungstenite::{
     WebSocketStream, client_async,
     tungstenite::{Message, client::IntoClientRequest},
@@ -253,6 +250,7 @@ fn only_listed_and_proven_machines_share_the_google_sign_in() -> Result<()> {
 }
 
 async fn admin(cfg: &Path, action: &str, kind: &str, name: &str) -> Result<String> {
+    let _busy = clock::Clock::current().busy();
     let result = tokio::process::Command::new(BIN)
         .arg("credentials")
         .arg(cfg)
@@ -361,7 +359,10 @@ impl Process {
         Ok((head[9..12].parse()?, body.to_owned()))
     }
     async fn connect(&self) -> Result<Wire> {
-        self.child.connect(self.addr).await
+        self.address().connect().await
+    }
+    fn address(&self) -> stand::Address {
+        self.child.address(self.addr)
     }
     async fn health(&self) -> Result<Value> {
         Ok(serde_json::from_str(&self.http("/healthz", None).await?.1)?)
@@ -699,7 +700,7 @@ async fn enrolled_identity_reconnect_health_and_sigterm() -> Result<()> {
 }
 
 /// A new token for a name that is taken does not replace the Machine behind it.
-#[tokio::test]
+#[tasks::test]
 async fn a_second_machine_cannot_enrol_under_a_taken_name() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
@@ -737,7 +738,7 @@ async fn a_second_machine_cannot_enrol_under_a_taken_name() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn restore_is_visible_and_no_enrolment_is_possible() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let cfg = setup(temp.path())?;
@@ -761,7 +762,7 @@ async fn restore_is_visible_and_no_enrolment_is_possible() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_lost_service_comes_back_from_its_copy_alone() -> Result<()> {
     let run = |mode: &str, cfg: &Path| Command::new(BIN).arg(mode).arg(cfg).output();
     let old = tempfile::tempdir()?;
@@ -848,7 +849,7 @@ async fn a_lost_service_comes_back_from_its_copy_alone() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn missing_registry_never_reopens_enrolment() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let cfg = setup(temp.path())?;
@@ -864,7 +865,7 @@ async fn missing_registry_never_reopens_enrolment() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn backup_after_return_preserves_empty_and_populated_unknown_tables() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = setup(root.path())?;
@@ -1006,7 +1007,7 @@ async fn local_backup_on_start_and_request() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn only_verified_callers_read_data_and_admin_names_are_separate() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let cfg = setup(temp.path())?;
@@ -1053,7 +1054,7 @@ async fn only_verified_callers_read_data_and_admin_names_are_separate() -> Resul
     }
     // A stranger is refused after 64 KiB, long before the announced end.
     for path in ["/v1/drafts/library/mutations", "/v1/folders", "/v1/trash"] {
-        let mut stream = TcpStream::connect(host.addr).await?;
+        let mut stream = host.connect().await?;
         let head = format!(
             "POST {path} HTTP/1.1\r\nHost: {NAME}\r\nContent-Length: 900000\r\nConnection: close\r\n\r\n"
         );
@@ -1085,7 +1086,7 @@ async fn only_verified_callers_read_data_and_admin_names_are_separate() -> Resul
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn even_the_owning_agent_cannot_resume_or_approve() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let cfg = setup(temp.path())?;
@@ -1156,7 +1157,7 @@ async fn fresh(root: &Path) -> Result<Process> {
     Process::start(&cfg).await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn removal_never_reopens_a_spent_token() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
@@ -1171,8 +1172,8 @@ async fn removal_never_reopens_a_spent_token() -> Result<()> {
     next.stop().await
 }
 
-async fn partial(host: &Process) -> Result<TcpStream> {
-    let mut stream = TcpStream::connect(host.addr).await?;
+async fn partial(host: &Process) -> Result<Wire> {
+    let mut stream = host.connect().await?;
     stream.write_all(format!("POST /api/machine/enroll HTTP/1.1\r\nHost: {NAME}\r\nContent-Length: 99\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").as_bytes()).await?;
     let mut response = [0; 25];
     awaited(stream.read_exact(&mut response)).await?;
@@ -1181,12 +1182,12 @@ async fn partial(host: &Process) -> Result<TcpStream> {
     Ok(stream)
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn stop_with_an_incomplete_request() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let host = fresh(temp.path()).await?;
     let _body = partial(&host).await?;
-    let mut head = TcpStream::connect(host.addr).await?;
+    let mut head = host.connect().await?;
     head.write_all(b"GET /healthz HTTP/1.1\r\nHost: ").await?;
     host.stop().await
 }
@@ -1265,7 +1266,7 @@ async fn silent_machine_has_only_seconds_to_prove_identity() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn one_small_hello_frame_before_proof() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let host = fresh(temp.path()).await?;
@@ -1292,7 +1293,7 @@ async fn one_small_hello_frame_before_proof() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn sign_in_requires_registration_counters_and_the_matching_export() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = setup(temp.path())?;
@@ -1376,7 +1377,7 @@ async fn rollback_with_projects() -> Result<()> {
     websocket::accounts::rollback_projects::check(Path::new(&install)).await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn static_directory_switch_uses_one_binary() -> Result<()> {
     use std::os::unix::fs::symlink;
 
@@ -1476,7 +1477,7 @@ fn r10_exact_origins() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn r10_public_names() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let file = setup(temp.path())?;
@@ -1496,7 +1497,7 @@ async fn r10_public_names() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn component_selection_precedes_recovery_and_survives_boot() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
@@ -1549,7 +1550,7 @@ async fn component_selection_precedes_recovery_and_survives_boot() -> Result<()>
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn v1_browser_sign_in_through_service() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let cfg = setup(temp.path())?;

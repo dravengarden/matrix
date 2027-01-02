@@ -83,7 +83,7 @@ async fn asleep(kill: usize) -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn hibernate_survives_a_kill_at_each_step() -> Result<()> {
     for kill in 0..5 {
@@ -92,7 +92,7 @@ async fn hibernate_survives_a_kill_at_each_step() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn hibernate_yields_to_a_newer_prompt() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -129,7 +129,7 @@ async fn hibernate_yields_to_a_newer_prompt() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn reload_resumes_the_same_thread_once_after_proven_exit() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -193,7 +193,7 @@ fn install_next(l: &Lab) -> Result<String> {
     Ok(target)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn provider_update_after_a_turn_is_pinned_and_cancellable() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -248,7 +248,7 @@ async fn provider_update_after_a_turn_is_pinned_and_cancellable() -> Result<()> 
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn automatic_release_survives_restart_and_waits_for_idle() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -283,7 +283,7 @@ async fn automatic_release_survives_restart_and_waits_for_idle() -> Result<()> {
 }
 
 /// The everyday file of the old service moves every quiet session.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn automatic_for_everyone_after_four_quiet_hours() -> Result<()> {
     const MINUTE: u64 = 60_000;
@@ -384,7 +384,7 @@ fn update_request(plan: &Value, op: &str, wait: Option<bool>) -> Value {
 }
 
 /// A question waits, then prompts wait: a scheduled update never interrupts them.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn provider_update_waits_for_question_and_queue() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -450,7 +450,7 @@ async fn provider_update_waits_for_question_and_queue() -> Result<()> {
 }
 
 /// A held account cannot start a replacement worker.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn provider_update_does_not_replace_a_worker_while_held() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -491,7 +491,7 @@ async fn provider_update_does_not_replace_a_worker_while_held() -> Result<()> {
 }
 
 /// Immediate update; the service dies after the worker was told to end.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn provider_update_now_kill_each_step() -> Result<()> {
     for kill in 0..3 {
@@ -550,7 +550,7 @@ async fn enable_automatic(l: &mut Lab) -> Result<String> {
     api(&l.host, &set("on", 0, true)).await?;
     Ok(target)
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn automatic_question_queue_and_leaving() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -600,7 +600,7 @@ async fn automatic_question_queue_and_leaving() -> Result<()> {
     quiet(&mut l.ws).await?;
     l.host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn automatic_hold_and_background() -> Result<()> {
     // The turn ends on a usage limit: the account is held, nothing may move.
@@ -659,7 +659,7 @@ fn kinds_of(f: &[Value]) -> Vec<String> {
         .map(|v| v["command"].as_str().unwrap_or("?").to_owned())
         .collect()
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn automatic_failed_start_does_not_repeat() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -714,7 +714,7 @@ async fn states(l: &Lab) -> Result<Value> {
 }
 
 /// Only a turn without its own end was interrupted. Rest is no fault.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn an_exit_in_a_turn_is_told_from_rest() -> Result<()> {
     for finished in [false, true] {

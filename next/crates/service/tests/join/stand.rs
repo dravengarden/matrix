@@ -3,9 +3,14 @@
 use super::{BIN, Result};
 use axum::serve::Listener;
 use service::host::Config;
-use std::{path::Path, pin::Pin, process::ExitStatus};
+use std::{
+    path::Path,
+    pin::Pin,
+    process::ExitStatus,
+    task::{Context, Poll, ready},
+};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, DuplexStream},
+    io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf},
     net::TcpStream,
     sync::{mpsc, oneshot},
     task::JoinHandle,
@@ -99,16 +104,68 @@ impl Task {
     }
 }
 
-impl Program {
-    pub async fn connect(&self, addr: std::net::SocketAddr) -> Result<Wire> {
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.group.abort();
+    }
+}
+
+/// Where a client connects, also one that outlives a borrow of the service.
+#[derive(Clone)]
+pub enum Address {
+    Socket(std::net::SocketAddr),
+    Memory(mpsc::UnboundedSender<DuplexStream>),
+}
+impl Address {
+    pub async fn connect(&self) -> Result<Wire> {
         Ok(match self {
-            Self::Process(_) => Box::pin(TcpStream::connect(addr).await?),
-            Self::Task(task) => {
+            Self::Socket(addr) => Box::pin(TcpStream::connect(addr).await?),
+            Self::Memory(door) => {
                 let (client, server) = tokio::io::duplex(HELD);
-                task.door.send(server)?;
-                Box::pin(client)
+                door.send(server)?;
+                Box::pin(Client(client))
             }
         })
+    }
+}
+
+/// Like a socket, it takes what the other side does not read any more.
+#[derive(Debug)]
+struct Client(DuplexStream);
+impl AsyncRead for Client {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+impl AsyncWrite for Client {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match ready!(Pin::new(&mut self.0).poll_write(cx, buf)) {
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Poll::Ready(Ok(buf.len())),
+            done => Poll::Ready(done),
+        }
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+impl Program {
+    pub fn address(&self, addr: std::net::SocketAddr) -> Address {
+        match self {
+            Self::Process(_) => Address::Socket(addr),
+            Self::Task(task) => Address::Memory(task.door.clone()),
+        }
     }
     /// Ends at once. What it wrote until then is there.
     pub async fn kill(&mut self) -> Result<()> {

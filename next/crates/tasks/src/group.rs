@@ -34,19 +34,24 @@ impl Group {
         all.push(task.abort_handle());
         task
     }
-    /// Ready when none of them is left. Each one ends where it waits.
-    pub async fn kill(&self) {
-        loop {
-            let all = std::mem::take(&mut *self.0.lock().unwrap());
-            if all.is_empty() {
-                return;
-            }
-            for one in all {
-                one.abort();
-                while !one.is_finished() {
-                    tokio::task::yield_now().await;
-                }
-            }
+    /// Each one ends where it waits.
+    pub fn abort(&self) {
+        for one in &*self.0.lock().unwrap() {
+            one.abort();
         }
+    }
+    /// Ready when none of them is left.
+    pub async fn kill(&self) {
+        // Also what they end in turn, such as the tasks of a `JoinSet`.
+        for _ in 0..8 {
+            self.abort();
+            tokio::task::yield_now().await;
+        }
+        while !self.0.lock().unwrap().iter().all(AbortHandle::is_finished) {
+            self.abort();
+            tokio::task::yield_now().await;
+        }
+        // Time moves on when its threads have ended too.
+        clock::sleep(std::time::Duration::from_nanos(1)).await;
     }
 }

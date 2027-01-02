@@ -1,13 +1,15 @@
 //! Simulated time. Nothing here sleeps, polls or guesses when a program is at
 //! rest. Its runtime has one thread, and says when that has nothing left to
 //! run. Jobs on other threads are counted (`Busy`).
+pub(crate) mod thread;
+
 use std::{
     cell::RefCell,
     collections::BTreeMap,
     future::{Future, poll_fn},
     pin::pin,
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
@@ -47,6 +49,8 @@ struct State {
     next: u64,
     timers: BTreeMap<(Instant, u64), Waker>,
     busy: usize,
+    /// Threads of the program that do not wait.
+    threads: usize,
     /// Counts the jobs that ended. Each may have woken a task just before.
     ended: u64,
     /// `ended` when the runtime last had nothing to run and no job was open.
@@ -70,7 +74,10 @@ pub fn run<F: Future>(test: impl FnOnce(Sim) -> F) -> F::Output {
         sim: Some(sim.clone()),
     };
     let _entered = clock.enter();
-    runtime.enable_io().build().unwrap().block_on(test(sim))
+    thread::is(thread::Who::Runtime);
+    let result = runtime.enable_io().build().unwrap().block_on(test(sim));
+    thread::is(thread::Who::Other);
+    result
 }
 
 impl Sim {
@@ -106,8 +113,11 @@ impl Sim {
         self.state().busy += 1;
     }
     pub(crate) fn end(&self) {
+        self.ended(|state| state.busy -= 1);
+    }
+    fn ended(&self, one: impl FnOnce(&mut State)) {
         let mut state = self.state();
-        state.busy -= 1;
+        one(&mut state);
         state.ended += 1;
         let waits = state.waits.take();
         drop(state);
@@ -123,7 +133,7 @@ impl Sim {
         if state.waits.is_none() {
             return;
         }
-        if state.busy > 0 {
+        if state.busy + state.threads > 0 {
             state.quiet = None;
             return;
         }
@@ -230,41 +240,6 @@ impl Sim {
         due.wake();
         true
     }
-
-    /// The thread of the runtime runs nothing else meanwhile, so only the time
-    /// passes, and what was due fires later. Any other thread must be counted
-    /// (`Busy`). While it waits for the time it is at rest. What wakes it counts
-    /// it as busy again, before it does.
-    pub(crate) fn block(&self, duration: Duration) {
-        if tokio::runtime::Handle::try_current().is_ok() {
-            self.state().since += duration;
-            return;
-        }
-        struct Alarm {
-            sim: Sim,
-            over: Mutex<bool>,
-            rings: Condvar,
-        }
-        impl Wake for Alarm {
-            fn wake(self: Arc<Self>) {
-                self.sim.begin();
-                *self.over.lock().unwrap() = true;
-                self.rings.notify_all();
-            }
-        }
-        let alarm = Arc::new(Alarm {
-            sim: self.clone(),
-            over: Mutex::new(false),
-            rings: Condvar::new(),
-        });
-        let waker = Waker::from(alarm.clone());
-        if Place::new(self.clone()).keep(self.now() + duration, &waker) {
-            return;
-        }
-        self.end();
-        let over = alarm.over.lock().unwrap();
-        drop(alarm.rings.wait_while(over, |over| !*over));
-    }
 }
 
 /// The place of one timer among the others. It is free again when it is dropped.
@@ -295,12 +270,6 @@ impl Place {
         state.timers.insert(key, waker.clone());
         self.key = Some(key);
         Poll::Pending
-    }
-    /// For a thread: its timer stays until it fires. True: it is due already.
-    fn keep(mut self, at: Instant, waker: &Waker) -> bool {
-        let due = self.poll(at, waker).is_ready();
-        self.key = None;
-        due
     }
 }
 impl Drop for Place {

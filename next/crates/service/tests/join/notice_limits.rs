@@ -547,7 +547,7 @@ async fn person_after(mut r: Rig, last: String, retry: bool) -> Result<()> {
     }
     r.host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn person_passes_consecutive_notice_limit() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -569,7 +569,7 @@ mod places;
 mod stuck_places;
 
 // When does the notice of a normally running child leave?
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn running_child_waits_for_real_end() -> Result<()> {
     for lag in [0, 50, 200, 1000] {
@@ -599,7 +599,7 @@ async fn running_child_waits_for_real_end() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn person_passes_spent_notice_points() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -610,7 +610,7 @@ async fn person_passes_spent_notice_points() -> Result<()> {
     person_after(r, last, false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn tool_limit_refuses_new_work_but_preserves_the_original_receipt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -655,7 +655,7 @@ async fn tool_limit_refuses_new_work_but_preserves_the_original_receipt() -> Res
     rig.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn folder_trash_refuses_an_idle_caller_while_its_child_runs() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -734,7 +734,7 @@ async fn folder_trash_refuses_an_idle_caller_while_its_child_runs() -> Result<()
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
     for lag in [0, 1000] {
@@ -826,7 +826,7 @@ mod upgrade;
 #[path = "control.rs"]
 mod control;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn worker_timings_follow_the_bound_prompt_without_text() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -874,7 +874,7 @@ async fn worker_timings_follow_the_bound_prompt_without_text() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn waiting_checkout_reports_one_bind_during_streaming_and_disconnect() -> Result<()> {
     let root = tempfile::tempdir()?;

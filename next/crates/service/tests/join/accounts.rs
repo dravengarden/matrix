@@ -136,7 +136,7 @@ pub(super) async fn adopt(host: &Process, ws: &mut Socket, wrong: bool) -> Resul
     }
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn shared_line_bad_receipt_and_suspension_are_local() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -183,7 +183,7 @@ async fn shared_line_bad_receipt_and_suspension_are_local() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn lost_second_line_does_not_recover_first_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -225,7 +225,7 @@ async fn lost_second_line_does_not_recover_first_account() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn full_queue_does_not_block_another_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -333,7 +333,7 @@ fn rejects_ambiguous_identity_and_bad_service_ids() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn damaged_stored_receipt_closes_only_its_placement() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -367,7 +367,7 @@ async fn damaged_stored_receipt_closes_only_its_placement() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn other_google_account_needs_its_machine_floor() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -433,18 +433,18 @@ async fn single_refusal(ack: bool) -> Result<()> {
     start(&host, &mut ws, "n-b", true, SECOND).await?;
     host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn refused_ack_holds_only_its_account() -> Result<()> {
     single_refusal(true).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn refused_snapshot_holds_only_its_account() -> Result<()> {
     single_refusal(false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn refused_welcome_holds_both_accounts() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -491,7 +491,7 @@ fn registration(root: &Path, session: &str) -> Result<Vec<u8>> {
     })
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn original_registration_stays_byte_identical() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -603,7 +603,7 @@ pub(super) async fn second_again(host: &Process, root: &Path) -> Result<Socket> 
     Ok(second)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn relay_third_machine_keeps_its_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -658,7 +658,7 @@ fn relay_config(root: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn first_start_waits_for_login_and_continues_without_resume() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -711,7 +711,7 @@ fn named(value: &Value, all: &mut std::collections::BTreeSet<String>) {
 }
 
 #[cfg(feature = "test-fixture")]
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn no_recorded_route_holds_a_name_of_the_configuration() -> Result<()> {
     let root = tempfile::tempdir()?;

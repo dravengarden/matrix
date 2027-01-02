@@ -3,11 +3,12 @@
 //! which also writes what others left there. That is not paid in a turn.
 use crate::line::Line;
 use anyhow::Result;
+use clock::Condvar;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tasks::Thread;
 use tempfile::TempPath;
 
 /// The generation before and after the next commit.
@@ -45,7 +46,7 @@ impl Shared {
 
 pub(crate) struct Ahead {
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<Thread<()>>,
 }
 
 /// One name for each, so that a killed service leaves two files at most.
@@ -134,9 +135,7 @@ fn run(witness: &Path, line: &Line, shared: &Shared) {
                     state.ready = None;
                     break wish;
                 }
-                state = (shared.ring)
-                    .wait(state)
-                    .unwrap_or_else(PoisonError::into_inner);
+                state = (shared.ring).wait(state);
             }
         };
         // A writer that waits already would not find it in time.

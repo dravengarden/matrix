@@ -16,7 +16,7 @@ fn sender(db: &Journal, id: &str) -> Result<Value> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn c5_pending_prompt_keeps_its_person_across_restart() -> Result<()> {
     let (root, db, s) = setup().await?;
@@ -77,7 +77,7 @@ async fn c5_pending_prompt_keeps_its_person_across_restart() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn c5_person_reads_and_stops_child() -> Result<()> {
     let (_root, db, s) = setup().await?;
@@ -98,7 +98,7 @@ async fn c5_person_reads_and_stops_child() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn c5_foreign_agent_cannot_write_read_or_stop() -> Result<()> {
     for owner in [
@@ -128,7 +128,7 @@ async fn c5_foreign_agent_cannot_write_read_or_stop() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn c5_immediate_prompt_checks_native_sender_again_at_reservation() -> Result<()> {
     let (_root, db, s) = setup().await?;

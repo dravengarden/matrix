@@ -23,12 +23,12 @@ async fn refused(s: &Joined, by: Caller, q: Value) -> Result<()> {
     assert!(s.execute(by, serde_json::from_value(q)?).await.is_err());
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn end_anyway_requires_each_piece_of_evidence() -> Result<()> {
     evidence(ProviderKind::Codex).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn paid_missing_end() -> Result<()> {
     for kind in [ProviderKind::DeepSeek, ProviderKind::Grok] {
@@ -158,7 +158,7 @@ async fn evidence(kind: ProviderKind) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn end_anyway_after_restart_waits_again_and_closes_a_running_turn() -> Result<()> {
     let (lab, link, peer, c, target) = prompt().await?;
@@ -220,7 +220,7 @@ async fn end_anyway_after_restart_waits_again_and_closes_a_running_turn() -> Res
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn hard_kill_end_cancels_once_then_hibernates_without_deleting() -> Result<()> {
     let (lab, link, peer, c, target) = prompt().await?;
@@ -268,7 +268,7 @@ async fn hard_kill_end_cancels_once_then_hibernates_without_deleting() -> Result
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn end_anyway_requires_exact_missing_reply_even_after_a_minute() -> Result<()> {
     for (accepted, reason) in [
@@ -314,7 +314,7 @@ async fn end_anyway_requires_exact_missing_reply_even_after_a_minute() -> Result
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn end_anyway_renews_for_an_unknown_start_without_an_epoch() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -490,12 +490,12 @@ pub(super) async fn detached(idle: bool, queued: bool, broker: bool) -> Result<(
     assert_eq!(peer.commands().len(), 3);
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn cf_queued_cancel() -> Result<()> {
     detached(false, true, true).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn cf_no_broker_snapshot() -> Result<()> {
     detached(false, true, false).await?;
@@ -503,7 +503,7 @@ async fn cf_no_broker_snapshot() -> Result<()> {
     detached(false, false, false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn cf_healthy_again() -> Result<()> {
     let (lab, link, peer, c, id) = prompt().await?;
@@ -525,7 +525,7 @@ async fn cf_healthy_again() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn cf_uncertain_drain() -> Result<()> {
     let (lab, link, peer, c, id) = prompt().await?;
@@ -652,32 +652,32 @@ async fn ck_pending(case: &str) -> Result<()> {
     assert!(s.reserve(SESSION)?.is_none());
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn ck_cancel_sent() -> Result<()> {
     ck_pending("sent").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn ck_unsent() -> Result<()> {
     ck_pending("unsent").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn ck_changed_sequence() -> Result<()> {
     ck_pending("changed").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn ck_suspended() -> Result<()> {
     ck_pending("suspended").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn ck_dismiss_shown() -> Result<()> {
     ck_pending("dismiss").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn ck_running_uncertain() -> Result<()> {
     let (lab, link, peer, c, id) = prompt().await?;
@@ -701,12 +701,12 @@ async fn ck_running_uncertain() -> Result<()> {
     );
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn ck_local_gap() -> Result<()> {
     gap(false).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn ck_local_gap_late_reply() -> Result<()> {
     gap(true).await
@@ -751,7 +751,7 @@ async fn gap(late: bool) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn lost_start_inventory_checks_provider_and_outcome() -> Result<()> {
     for (provider, refused) in [("antigravity", false), ("fixture", false), ("codex", true)] {

@@ -98,7 +98,7 @@ pub(super) async fn broken(plugins: &Catalog, returned: &str) -> Result<()> {
         .await?;
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn removal_retries_then_holds_result() -> Result<()> {
     let (_dir, db, plugins, s) = fixture().await?;
@@ -130,7 +130,7 @@ async fn removal_retries_then_holds_result() -> Result<()> {
     assert!(history(&good).await?["summary"]["issue"].is_null());
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rejected_end_survives_and_requires_person() -> Result<()> {
     let (dir, db, plugins, s) = fixture().await?;
@@ -182,7 +182,7 @@ async fn rejected_end_survives_and_requires_person() -> Result<()> {
     assert_eq!(db.read(ACTOR, None)?.unwrap().input_id, held.input_id);
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn diagnostic_private_and_bounded() -> Result<()> {
     let (_dir, db, _plugins, s) = fixture().await?;
@@ -219,7 +219,7 @@ async fn diagnostic_private_and_bounded() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn open_input_found_without_link() -> Result<()> {
     let (dir, db, plugins, s) = fixture().await?;
@@ -243,7 +243,7 @@ async fn open_input_found_without_link() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rejected_valid_proposal_does_not_loop() -> Result<()> {
     let (_dir, db, plugins, s) = fixture().await?;
@@ -307,7 +307,7 @@ async fn recovery_check() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn dismissal_keeps_evidence_and_only_skips_the_reviewed_question() -> Result<()> {
     let (dir, db, plugins, s) = fixture().await?;
@@ -396,7 +396,7 @@ async fn dismissal_keeps_evidence_and_only_skips_the_reviewed_question() -> Resu
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn dismissing_an_end_preserves_the_terminal_evidence() -> Result<()> {
     let (_dir, db, plugins, s) = fixture().await?;
@@ -417,7 +417,7 @@ async fn dismissing_an_end_preserves_the_terminal_evidence() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn dismissing_an_idle_exit_never_grants_a_restart() -> Result<()> {
     let (_dir, db, plugins, s) = fixture().await?;
@@ -560,7 +560,7 @@ impl Wire {
         ));
     }
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn exit_then_resume_after_dismissed_end_runs_only_the_later_prompt() -> Result<()> {
     for provider in ["codex", "antigravity"] {

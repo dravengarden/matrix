@@ -66,7 +66,7 @@ pub(crate) async fn browser_command(
         },
     )
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn scoped_create_needs_its_browser() -> Result<()> {
     let l = Lab::new().await?;
@@ -77,7 +77,7 @@ async fn scoped_create_needs_its_browser() -> Result<()> {
     assert_eq!(l.issue().await?["state"], "held");
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn dead_resume_cannot_leave_a_wish() -> Result<()> {
     let l = Lab::new().await?;
@@ -105,7 +105,7 @@ async fn dead_resume_cannot_leave_a_wish() -> Result<()> {
     assert!(answer.is_err());
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn exit_before_claim_never_builds_a_lease_queue() -> Result<()> {
     let l = Lab::new().await?;
@@ -128,7 +128,7 @@ async fn exit_before_claim_never_builds_a_lease_queue() -> Result<()> {
     assert_eq!(l.sent().len(), 2);
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn stored_person_never_authorizes_dispatch() -> Result<()> {
     let l = Lab::new().await?;
@@ -148,7 +148,7 @@ async fn stored_person_never_authorizes_dispatch() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn revocation_after_claim_stops_first_byte() -> Result<()> {
     use machine_link::{Gate, Ledger};
@@ -167,7 +167,7 @@ async fn revocation_after_claim_stops_first_byte() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn stored_resume_and_expired_lease_are_not_a_click() -> Result<()> {
     let l = Lab::new().await?;
@@ -221,7 +221,7 @@ async fn stored_resume_and_expired_lease_are_not_a_click() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn end_needs_a_clean_turn_and_exit_proof() -> Result<()> {
     let l = Lab::new().await?;

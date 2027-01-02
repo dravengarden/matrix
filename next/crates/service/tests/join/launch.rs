@@ -21,7 +21,7 @@ fn failed(n: u64, id: &str) -> String {
         json!({"event":"turn_ended","turn_id":id,"stop_reason":"error: Internal error: {\"codexErrorInfo\":\"usageLimitExceeded\"}"}),
     )
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn foreign_turn_failure_holds_the_account() -> Result<()> {
     for kind in ["foreign", "two-ids", "returned"] {
@@ -49,7 +49,7 @@ async fn foreign_turn_failure_holds_the_account() -> Result<()> {
     }
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn foreign_turn_question_then_exit() -> Result<()> {
     for q in [false, true] {
@@ -85,7 +85,7 @@ async fn foreign_turn_question_then_exit() -> Result<()> {
     }
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn faulted_worker_refusal() -> Result<()> {
     let (lab, link, peer, c, id) = codex_line().await?;
@@ -106,7 +106,7 @@ async fn faulted_worker_refusal() -> Result<()> {
     assert_eq!(lab.state().holds.len(), 1);
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn new_launch_after_refused_start() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -164,7 +164,7 @@ async fn new_launch_after_refused_start() -> Result<()> {
     assert_eq!(link.bind(same), Err(Error::Conflict));
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn altered_launch_provider_holds_without_claiming() -> Result<()> {
     for provider in ["claude-code", "other"] {
@@ -245,7 +245,7 @@ fn journal_refuses_altered_provider_before_claim() {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn startup_exit_waits_for_ensure_reply_and_person() -> Result<()> {
     let root = tempfile::tempdir()?;

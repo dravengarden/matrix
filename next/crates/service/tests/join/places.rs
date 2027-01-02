@@ -25,7 +25,7 @@ async fn eight(root: &Path) -> Result<Rig> {
     Ok(r)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_ninth_session_takes_the_longest_idle_place_and_never_a_working_one() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -55,7 +55,7 @@ async fn a_ninth_session_takes_the_longest_idle_place_and_never_a_working_one() 
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn going_back_to_four_places_keeps_all_work_and_messages() -> Result<()> {
     let root = tempfile::tempdir()?;

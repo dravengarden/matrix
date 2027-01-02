@@ -137,7 +137,7 @@ async fn a_wrong_setting_a_restart_and_a_silent_translator_leave_the_service_alo
         ensure!(code == 200, "{code} {body}");
         assert_eq!(serde_json::from_str::<Value>(&body)?["id"], ID);
         assert_eq!(post(&host, "session:n-unknown").await?.0, 422);
-        let mut stream = TcpStream::connect(host.addr).await?;
+        let mut stream = host.connect().await?;
         let line = format!("GET {DOCUMENTS}/{ID}/events?reader=r HTTP/1.1\r\nHost: {NAME}\r\n");
         (stream.write_all(format!("{line}{}\r\n", signed_in()).as_bytes())).await?;
         let mut text = Vec::new();
@@ -387,6 +387,7 @@ async fn way_back(root: &Path, cfg: &Path, settings: &Value) -> Result<()> {
     fs::copy(root.join("witness"), copy.join("generation"))?;
     fs::copy(root.join("witness.lock"), copy.join("generation.lock"))?;
     fs::copy(&before, copy.join("config"))?;
+    let _busy = clock::Clock::current().busy();
     let read = tokio::process::Command::new(&old)
         .arg("--check-return")
         .arg(&copy)

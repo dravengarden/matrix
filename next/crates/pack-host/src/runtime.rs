@@ -41,7 +41,8 @@ struct Launch {
 fn launcher() -> std::io::Result<mpsc::Sender<Launch>> {
     let (tx, rx) = mpsc::channel::<Launch>();
     tasks::named("pack-launch", move || {
-        for mut job in rx {
+        // Who sends a job waits for its answer.
+        while let Ok(mut job) = clock::at_rest(|| rx.recv()) {
             let _guard = job.handle.enter();
             let _ = job.reply.send(job.command.spawn());
         }
