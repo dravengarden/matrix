@@ -2,6 +2,7 @@
 //! every setting off that it does not know. It must do all of its work there. A
 //! single table without a row already made it refuse every permanent deletion.
 use super::*;
+use std::os::unix::fs::PermissionsExt;
 
 /// What people use, as far as it needs no other program.
 const ON: &[&str] = &[
@@ -213,5 +214,89 @@ async fn the_release_that_runs_does_all_its_work_on_this_ledger() -> Result<()> 
     soon(&l.host, &on_b("trash", "again-b")).await?;
     switch(&mut l, &old, vec![]).await?;
     assert_eq!(erased(&l.host, "n-b").await?["gone"][0]["session"], "n-b");
+    l.host.stop().await
+}
+
+async fn chosen(l: &Lab, ask: &Value) -> Result<Value> {
+    let (code, text) = l
+        .host
+        .request("/v1/maintenance", Some(&ask.to_string()), &person())
+        .await?;
+    ensure!(code == 200, "{code} {text}");
+    Ok(serde_json::from_str::<Value>(&text)?["machines"][0].clone())
+}
+
+/// Every switch was used and a notice of a used-up limit still waits. The
+/// release that runs now takes the ledger, goes on with its own notices and
+/// deletes for good. After going forward again the choices are still there.
+#[tokio::test]
+#[ignore = "requires ROLLBACK_SERVICE and the staged Pack"]
+async fn the_release_that_runs_ignores_used_switches() -> Result<()> {
+    let old = PathBuf::from(std::env::var_os("ROLLBACK_SERVICE").context("no rollback binary")?);
+    let mut l = lab_with(600_000, false, true).await?;
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    let key = l.root().join("push-key");
+    fs::write(&key, [9; 32])?;
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    cfg["push"] = json!({"private_key_file":key,"subject":"mailto:test@example.invalid","origins":["https://push.invalid"]});
+    let before = cfg.to_string();
+    cfg["maintenance"] = json!(true);
+    cfg["supervisor"] = json!(true);
+    fs::write(&l.cfg, cfg.to_string())?;
+    let alive = vec![worker(&l.start, 4)];
+    switch(&mut l, Path::new(BIN), alive).await?;
+    let (_, body) = l.host.request("/v1/push", None, &person()).await?;
+    let public = serde_json::from_str::<Value>(&body)?["public_key"].clone();
+    let device = json!({"tag":"subscribe","operation":"sub","endpoint":"https://push.invalid/device","keys":{"p256dh":public,"auth":"AAAAAAAAAAAAAAAAAAAAAA"}});
+    let watch = json!({"session":"n-a","enabled":true});
+    for (path, body) in [("/v1/push", device), ("/v1/supervisor", watch)] {
+        let (code, text) = l
+            .host
+            .request(path, Some(&body.to_string()), &person())
+            .await?;
+        ensure!(code == 200, "{path} {code} {text}");
+    }
+    let machine = chosen(&l, &json!({})).await?["machine"].clone();
+    let wish = json!({"machine":machine,"memory_reclaim":true,"reclaim_on_capacity":false});
+    let set = chosen(&l, &wish).await?;
+    assert_eq!(set["memory_reclaim"], true);
+    l.host.child.kill().await?;
+
+    let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    db.execute_batch(
+        r#"INSERT INTO service_about_layout SELECT 'push-limit:ab:'||generation,0,generation,'{"session":"n-a","kind":"limit"}' FROM push_devices;
+        INSERT INTO push_queue(generation,body) SELECT generation,CAST('{"session":"n-a","kind":"failed"}' AS BLOB) FROM push_devices;"#,
+    )?;
+    fs::write(&l.cfg, &before)?;
+    accepts(&l, &old)?;
+    let alive = vec![worker(&l.start, 4)];
+    switch(&mut l, &old, alive).await?;
+    timeout(Duration::from_secs(8), async {
+        while db.query_row("SELECT EXISTS(SELECT 1 FROM push_queue)", [], |r| {
+            r.get::<_, bool>(0)
+        })? {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("its own notice is held up")??;
+    soon(&l.host, &change("trash", "away")).await?;
+    workers::next(&mut l.ws, "hibernate_session").await?;
+    send(
+        &mut l.ws,
+        json!({"type":"snapshot","worker":slept(&l.start, 4)}),
+    )
+    .await?;
+    let gone = erased(&l.host, "n-a").await?;
+    assert_eq!(gone["gone"][0]["session"], "n-a");
+    l.host.child.kill().await?;
+
+    fs::write(&l.cfg, cfg.to_string())?;
+    l.host = Process::start(&l.cfg).await?;
+    assert_eq!(chosen(&l, &json!({})).await?, set);
     l.host.stop().await
 }

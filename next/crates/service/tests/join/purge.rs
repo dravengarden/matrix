@@ -57,7 +57,7 @@ async fn version(host: &Process, s: &str) -> Result<Value> {
     Ok(json!({"version":row["trash_version"],"content":row["trash_content"]}))
 }
 /// Gone as soon as its worker has ended.
-pub(super) async fn erased(host: &Process, s: &str) -> Result<Value> {
+async fn erased(host: &Process, s: &str) -> Result<Value> {
     timeout(Duration::from_secs(5), async {
         loop {
             let at = version(host, s).await?;

@@ -278,6 +278,7 @@ def live(label, minutes, hidden=None, values=None, unit=None, rolling=False, ove
 
 
 # Once on, the ledger gets rows that a program without the code refuses to go back to.
+# `maintenance` and `supervisor` are not here: an older program leaves their rows alone.
 NO_RETURN = {"cache_renewal"}
 
 

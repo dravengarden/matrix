@@ -355,8 +355,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let db = Journal::create(&dir.path().join("db"), &dir.path().join("stamp"))?;
         Joined::install_events(&db)?;
-        let mut service =
-            Joined::new(db, Arc::default(), "scope".into()).with_clock(move || now);
+        let mut service = Joined::new(db, Arc::default(), "scope".into()).with_clock(move || now);
         service.machine = Some("m".into());
         Ok((dir, service))
     }

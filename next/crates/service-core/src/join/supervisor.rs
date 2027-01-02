@@ -236,9 +236,7 @@ impl Joined {
         now: u64,
     ) -> Result<Vec<SupervisorChild>> {
         let rows = self.db.read_with(|tx| {
-            let mut stmt = tx.prepare_cached(
-                WAITING,
-            )?;
+            let mut stmt = tx.prepare_cached(WAITING)?;
             let rows = stmt
                 .query_map((session, now.saturating_sub(CHILD_MS)), |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
@@ -499,7 +497,11 @@ fn told_key(account: &str) -> String {
 
 fn last(tx: &Transaction<'_>, hold: &SupervisorHold) -> Result<Option<u64>> {
     let of = |quota: &str| {
-        quota.is_empty() || hold.group.as_deref().is_none_or(|g| g.is_empty() || g == quota)
+        quota.is_empty()
+            || hold
+                .group
+                .as_deref()
+                .is_none_or(|g| g.is_empty() || g == quota)
     };
     Ok(told_of(tx, &hold.account)?
         .into_iter()
@@ -576,7 +578,9 @@ mod tests {
         let (_dir, db) = ledger()?;
         let steps = |ended: u64| {
             db.write_with(|tx| {
-                tx.execute_batch("PRAGMA defer_foreign_keys=ON")?;
+                tx.execute_batch(
+                    "INSERT OR IGNORE INTO service_sessions VALUES('n-a',x''),('n-b',x'')",
+                )?;
                 let mut add = tx.prepare(
                     "INSERT INTO agent_watches(call,caller,child,prompt,created_ms,state,notice) VALUES(?,'n-a','n-b','p',1,?,?)",
                 )?;

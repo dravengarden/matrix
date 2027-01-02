@@ -135,6 +135,7 @@ mod tests {
             ("log", "actor") | ("deliveries", "recipient") => "'steer:a'",
             ("effects", "receipt") | ("interruptions", "held_input") => "1",
             ("service_invalid_events", "issue") => "1",
+            ("service_about_layout", "owner") => "'supervised:a'",
             ("push_queue", "body") => "CAST('{\"session\":\"a\"}' AS BLOB)",
             ("link_private", "raw") => "'{\"frame\":{\"session_id\":\"a\"}}'",
             ("hidden_calls" | "agent_image_rounds", "call") => "'call'",

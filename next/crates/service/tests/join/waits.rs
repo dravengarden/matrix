@@ -272,6 +272,8 @@ mod fork;
 mod hibernate;
 #[path = "idle_recovery.rs"]
 pub(super) mod idle_recovery;
+#[path = "maintenance.rs"]
+mod maintenance;
 #[path = "mute.rs"]
 mod mute;
 #[path = "pausing.rs"]
@@ -282,8 +284,6 @@ mod purge;
 mod renewal;
 #[path = "restored.rs"]
 mod restored;
-#[path = "maintenance.rs"]
-mod maintenance;
 #[path = "supervisor.rs"]
 mod supervisor;
 #[path = "trash.rs"]

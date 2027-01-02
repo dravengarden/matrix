@@ -107,13 +107,13 @@ pub(crate) use dispatch::chunk;
 mod growing;
 #[cfg(test)]
 mod gui_read;
+pub(crate) mod maintenance;
 mod options;
 mod person_send;
 mod reads;
 mod search;
 mod steer;
 mod summary;
-pub(crate) mod maintenance;
 mod supervisor;
 mod transfer;
 pub(crate) mod uploads;

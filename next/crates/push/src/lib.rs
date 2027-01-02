@@ -196,7 +196,7 @@ impl Push {
                 session: session.into(),
                 kind,
             })?;
-            let from = format!(
+            let devices = format!(
                 "FROM push_devices LEFT JOIN push_choices USING(endpoint) WHERE coalesce({choice},1)"
             );
             if limit {
@@ -204,13 +204,15 @@ impl Push {
                 tx.execute(
                     &format!(
                         "INSERT INTO service_about_layout(owner,revision,request,body)
-                         SELECT 'push-limit:'||?||':'||generation,0,generation,CAST(? AS TEXT) {from}"
+                         SELECT 'push-limit:'||?||':'||generation,0,generation,CAST(? AS TEXT) {devices}"
                     ),
                     (key, body),
                 )?;
             } else {
                 tx.execute(
-                    &format!("INSERT INTO push_queue(generation,body) SELECT generation,? {from}"),
+                    &format!(
+                        "INSERT INTO push_queue(generation,body) SELECT generation,? {devices}"
+                    ),
                     [body],
                 )?;
             }
@@ -320,7 +322,8 @@ impl Push {
 const LIMITS: &str = "owner>='push-limit:' AND owner<'push-limit;'";
 
 /// Nothing waits for a device any more.
-pub const CLEAR: &str = "DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;
+pub const CLEAR: &str =
+    "DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;
     DELETE FROM service_about_layout WHERE owner>='push-limit:' AND owner<'push-limit;';";
 
 /// The first one whose session is open on no screen.

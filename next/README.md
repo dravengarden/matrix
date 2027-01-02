@@ -121,6 +121,20 @@ cannot read these records and can close the Machine's line for all its
 sessions. The check then always refuses and names the sessions. The only way
 is forward to a corrected new version.
 
+### Returning to a service without the Machine switches and the supervisor
+
+Nothing has to be undone by hand. The choices lie in `service_about_layout`
+under keys of their own, which an older service ignores. `service.py back`
+takes `maintenance` and `supervisor` out of the settings when they were put
+there by `service.py on`. In a manual return remove both keys, also when they
+are `false`. What remains until the newer service runs again:
+
+- The choices are kept and have no effect. A Machine whose "Free idle workers"
+  was off gives places again.
+- A waiting notice of a used-up limit stays where it is. It holds up no other.
+- A session that the older service deletes for good leaves
+  `supervised:SESSION`, its reserved ID and nothing of its content.
+
 ## Development measurements
 
 Run `nix develop -c just --justfile next/justfile dev-speed` from the

@@ -291,9 +291,9 @@ fn a_used_up_limit_waits_outside_the_queue() -> Result<()> {
     limit("a")?;
     limit("a")?;
     record(&p, "b", None)?;
-    let queued: u64 = p.db.read_with(|tx| {
-        Ok(tx.query_row("SELECT count(*) FROM push_queue", [], |r| r.get(0))?)
-    })?;
+    let queued: u64 = p
+        .db
+        .read_with(|tx| Ok(tx.query_row("SELECT count(*) FROM push_queue", [], |r| r.get(0))?))?;
     assert_eq!(queued, 1);
     // Not while its session is open on a screen.
     p.presence("phone".into(), Some("n-test".into()))?;
