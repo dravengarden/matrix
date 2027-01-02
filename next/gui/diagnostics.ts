@@ -69,16 +69,15 @@ export function diagnostics(url: URL, rows: readonly Located[], now: number, log
     : timings === "unread" ? "The service did not say whether timings arrive."
     : live ? "Timings of the page, the service and the Machines arrive in Vela on the service host. Read them there."
     : "Timings are on, but none arrived in the last three minutes.";
-  // The page refuses the whole overview if a store is called available without
-  // its size, age and limits, and nobody tells these here. The counters stay.
-  const store = { available: false, health: { accepted: known?.batches ?? 0, accepted_events: known?.arrived ?? 0,
+  // Nobody tells the size, age and limits of a store here. The page says so.
+  const store = { available: live, health: { accepted: known?.batches ?? 0, accepted_events: known?.arrived ?? 0,
     refused: 0, dropped: known?.lost ?? 0, errors: 0 } };
   const unavailable = { available: false, health: { accepted: 0, refused: 0, dropped: 0, errors: 0 } };
   const active = all.filter(row => row.occurred_at_ms >= range.from_ms && row.occurred_at_ms <= now);
   return Response.json({
     schema: "cowboy.observability.overview/v1", ...range,
     pilot: { enabled: live, scope: live ? "timings in Vela" : "session summaries" },
-    storage: { frontend_performance: known === undefined ? unavailable : store, ui_logs: { available: false, health },
+    storage: { frontend_performance: known === undefined ? unavailable : store, ui_logs: { available: true, health },
       controller_logs: known === undefined ? unavailable : store,
       runtime: { db_bytes: null, daemon_rss_bytes: null, daemon_rss_peak_bytes: null,
         cgroup_memory_bytes: null, cgroup_memory_peak_bytes: null } },

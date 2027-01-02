@@ -9,7 +9,7 @@
   "next/gui/fixture/serve.ts": 5,
   "tests/session-choice/answers.mts": 4,
   "tests/session-choice/gap.mts": 9,
-  "tests/session-choice/select.mts": 214,
+  "tests/session-choice/select.mts": 212,
   "tests/session-choice/translator.mts": 3,
   "tests/slow-line/measure.mts": 28,
   "tests/visual/app.ts": 2,

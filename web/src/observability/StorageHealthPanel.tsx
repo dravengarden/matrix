@@ -31,6 +31,12 @@ function StoreMeasurements({ store }: { store: StoreHealth }) {
         Store unavailable; capacity and rotation measurements are not reported.
       </Notice>
     );
+  if (store.policy === undefined)
+    return (
+      <Notice tone="neutral" compact>
+        Size, age and limits are not reported.
+      </Notice>
+    );
   return (
     <>
       <CapacityMeter
@@ -76,13 +82,14 @@ function StoreMeasurements({ store }: { store: StoreHealth }) {
 
 function StoreCard({ title, store }: { title: string; store: StoreHealth }) {
   const health = store.health;
+  const kept = store.policy === undefined ? "Available" : "Retained";
   return (
     <EvidenceCard>
       <Stack direction="row" align="center" justify="space-between" wrap>
         <Text role="body" weight={UI_WEIGHT.strong}>
           {title}
         </Text>
-        <StatusBadge label={store.available ? "Retained" : "Unavailable"} tone="neutral" />
+        <StatusBadge label={store.available ? kept : "Unavailable"} tone="neutral" />
       </Stack>
       <StoreMeasurements store={store} />
       <Text role="overline" tone="secondary">
