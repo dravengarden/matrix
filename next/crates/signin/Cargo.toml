@@ -16,6 +16,7 @@ simulated = []
 aside = { path = "../aside" }
 tasks = { path = "../tasks" }
 clock = { path = "../clock" }
+net = { path = "../net" }
 serde.workspace = true
 serde_json.workspace = true
 axum = { version = "0.8", default-features = false, features = ["query", "json"] }
@@ -33,6 +34,7 @@ url = "2"
 zeroize = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
+net = { path = "../net", features = ["simulated"] }
 tasks = { path = "../tasks", features = ["simulated"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "io-util", "rt-multi-thread"] }

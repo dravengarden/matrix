@@ -11,8 +11,7 @@ use cardea_core::kernel_v4::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    fs,
-    io::{self, Read, Write},
+    fs, io,
     os::unix::fs::PermissionsExt,
     sync::{
         Mutex,
@@ -1142,18 +1141,18 @@ fn a_doubtful_configuration_does_not_start() {
     assert!(serde_json::from_str::<Config>(&text.replace("\"owner\":\"e\",", "")).is_err());
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn the_way_out_takes_no_redirect_no_large_answer_and_no_plain_text() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = net::sim::world().unwrap();
     let hits = Arc::new(AtomicU64::new(0));
     let count = hits.clone();
-    tasks::thread(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
+    tasks::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
             count.fetch_add(1, Ordering::SeqCst);
             let mut buffer = [0; 2048];
-            let n = stream.read(&mut buffer).unwrap();
+            let n = stream.read(&mut buffer).await.unwrap();
             let head = String::from_utf8_lossy(&buffer[..n]).into_owned();
             let size = if head.starts_with("GET /large") {
                 64 * 1024 + 1
@@ -1165,16 +1164,16 @@ async fn the_way_out_takes_no_redirect_no_large_answer_and_no_plain_text() {
             } else {
                 "200 OK"
             };
-            let _ = write!(
-                stream,
+            let reply = format!(
                 "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {size}\r\n\r\n{}",
                 "a".repeat(size)
             );
+            let _ = stream.write_all(reply.as_bytes()).await;
         }
     });
     let get = |path: &str| {
         axum::http::Request::builder()
-            .uri(format!("{base}{path}"))
+            .uri(format!("http://issuer.test{path}"))
             .body(Vec::new())
             .unwrap()
     };

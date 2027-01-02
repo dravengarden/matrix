@@ -96,7 +96,7 @@ async fn exchange(path: &Path, action: &str, arguments: Value, operation: Option
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    #[tokio::test]
+    #[tasks::test]
     async fn private_gateway_receives_one_frame_and_no_retry_after_lost_reply() {
         let dir = std::env::temp_dir().join(format!("matrix-cli-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
