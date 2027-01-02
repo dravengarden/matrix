@@ -32,6 +32,7 @@ pub fn erase_with<T>( &self, actors: &[String], apply: impl FnOnce(&Transaction<
 pub fn follow(&self) -> Result<Follow>
 pub fn highest(&self) -> Result<u64>
 pub fn holds(&self, actor: &str) -> Result<bool>
+pub fn is_copy(&self) -> bool
 pub fn item(&self, actor: &str, input_id: &str) -> Result<Option<Item>>
 pub fn items(&self, actor: &str, after: i64, limit: u32) -> Result<Vec<Entry>>
 pub fn last_backup_ms(&self) -> Result<Option<u64>>
@@ -65,6 +66,7 @@ pub fn unresolved(&self, after: i64, limit: u32) -> Result<Vec<Unresolved>>
 pub fn watch(&self, watch: Watch, marks: Option<&'static str>) -> Result<()>
 pub fn with_snapshot( mut self, hook: impl Fn(&rusqlite::Transaction, &str, &State) -> Result<()> + Send + Sync + 'static, ) -> Self
 pub fn write_with<T>(&self, write: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T>
+pub mod copy;
 pub mod steps;
 pub struct Claimed {}
 pub struct Entry { pub cursor: i64, pub input_id: String, pub item: Item, pub tries: u32, pub blocks: bool, pub reason: Option<String>, pub raw: Option<Vec<u8>>, }

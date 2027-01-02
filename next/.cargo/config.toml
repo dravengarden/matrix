@@ -1,0 +1,4 @@
+# The virtual table `sqlite_dbpage`, by which a copy of the ledger reads and
+# writes whole pages (crates/ledger/src/copy). `sqlite3_rsync` works the same way.
+[env]
+LIBSQLITE3_FLAGS = "-DSQLITE_ENABLE_DBPAGE_VTAB"

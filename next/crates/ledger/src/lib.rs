@@ -4,6 +4,7 @@ mod ahead;
 mod attached;
 mod attempts;
 mod backup;
+pub mod copy;
 
 /// Minimum application support for the contents of a checked image.
 pub enum BackupReader {
@@ -47,7 +48,8 @@ pub struct Journal(Arc<Shared>, snapshots::Owners, u32);
 /// Ends in this order: no more work on the log file, no reader, then the
 /// writer, which leaves one plain file as every earlier release had it.
 struct Shared {
-    upkeep: upkeep::Upkeep,
+    /// None in a copy, which others write.
+    upkeep: Option<upkeep::Upkeep>,
     readers: Arc<readers::Readers>,
     marks: Arc<RwLock<watch::Marks>>,
     strain: Arc<spent::Record>,
@@ -56,7 +58,9 @@ struct Shared {
     review: Arc<AtomicBool>,
     /// One backup at a time.
     copying: Mutex<()>,
-    db: Mutex<Database>,
+    commits: Arc<copy::trail::Commits>,
+    /// The one writer. None in a copy: nothing there can decide anything.
+    db: Option<Mutex<Database>>,
 }
 
 const MAX: u64 = 9_007_199_254_740_991;

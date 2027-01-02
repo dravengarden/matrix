@@ -69,7 +69,7 @@ impl Journal {
         result
 });
         if result.is_ok() {
-            self.0.upkeep.cut(GONE);
+            self.cut(GONE);
         }
         result
     }
