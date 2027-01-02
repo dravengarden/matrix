@@ -109,12 +109,12 @@ export function remains(name: string, value: unknown, out = false): unknown {
   if (kind === "document" && out) return record(value) && array(value["pending"]) && value["pending"].length === 0 ? undefined : value;
   if (kind === "service") {
     if (out && id === "sessions") return undefined;
-    if (id !== "sessions") return ["title", "order", "folders", "workspace-order", "machines", "drafts"].includes(id) ? undefined : value;
+    if (id !== "sessions") return ["title", "order", "folders", "workspace-order", "machines", "drafts", "tails"].includes(id) ? undefined : value;
     return record(value) && array(value["sessions"])
       ? { ...value, known: undefined, sessions: value["sessions"].filter(row => record(row) && !newSession(String(row["id"]))) } : undefined;
   }
   if (kind !== "session" || (!out && !newSession(id))) return value;
-  if (state === "tail") return undefined;
+  if (state === "tail" || state === "older") return undefined;
   if (state !== "queue" && state !== "mobile-review") return value;
   // Texts that have not arrived stay, each with the ledger of its press.
   if (!record(value) || !array(value["pending"]) || value["pending"].length === 0) return undefined;
