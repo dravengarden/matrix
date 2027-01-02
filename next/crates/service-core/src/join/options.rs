@@ -60,14 +60,24 @@ pub(super) fn valid(value: &Value) -> bool {
 // Both tables have the same columns.
 const ALL: &str = "(SELECT * FROM service_modes UNION ALL SELECT * FROM service_options)";
 
+/// Another option that a worker offers, such as `fast`. Release 44 only reads
+/// them, so that the release before the first one that writes them can open
+/// what it finds. What decides on access has its own table and its own rule.
+fn other(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        && (!name.ends_with(modes::OPTION) || name == "fast_mode")
+}
+
 pub(super) fn stored(name: &str, text: &str) -> Result<Value> {
     let value: Value = serde_json::from_str(text)?;
 
     ensure!(
-        matches!(
+        (matches!(
             name,
             modes::OPTION | "model" | "reasoning_effort" | "thought_level"
-        ) && valid(&value),
+        ) || other(name))
+            && valid(&value),
         "invalid stored option"
     );
     Ok(value)
