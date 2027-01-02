@@ -214,7 +214,7 @@ async fn a_call_stopped_in_its_turn_can_be_continued() -> Result<()> {
         }
         let mut more = first.clone();
         more["text"] = json!("more");
-        let next = r.ask("n-a", "more", "calls.continue", more).await?;
+        let next = r.ask_again("n-a", "more", "calls.continue", more).await?;
         ensure!(next["state"] == "ok", "{next}");
         if r.holds {
             // The Machine ends the worker only now, after the new prompt.
@@ -318,7 +318,7 @@ async fn a_call_behind_a_stop_says_that_it_waits_for_a_person() -> Result<()> {
         let root = tempfile::tempdir()?;
         let (mut r, child, mut more) = held(root.path(), how).await?;
         more["text"] = json!("more");
-        let next = r.ask("n-a", "more", "calls.continue", more).await?;
+        let next = r.ask_again("n-a", "more", "calls.continue", more).await?;
         ensure!(next["state"] == "ok", "{how:?} {next}");
         r.until("the caller was not told", |r| r.texts("n-a").len() == 3)
             .await?;
@@ -426,7 +426,7 @@ async fn a_persons_stop_holds_beside_the_stop_of_the_caller() -> Result<()> {
         ensure!(r.slept.contains(&child) == sleeps, "{:?}", r.slept);
         let mut more = call;
         more["text"] = json!("more");
-        let next = r.ask("n-a", "more", "calls.continue", more).await?;
+        let next = r.ask_again("n-a", "more", "calls.continue", more).await?;
         ensure!(next["state"] == "ok", "{next}");
         r.pump(4000).await?;
         ensure!(
@@ -470,7 +470,7 @@ async fn a_call_that_waits_for_a_person_can_be_stopped() -> Result<()> {
         r.pump(1500).await?;
         let mut more = first;
         more["text"] = json!("more");
-        let next = r.ask("n-a", "more", "calls.continue", more).await?;
+        let next = r.ask_again("n-a", "more", "calls.continue", more).await?;
         let call = json!({"call":next["value"]["call"]});
         let id = next["value"]["call"].as_str().context("call")?.to_owned();
         r.pump(1500).await?;
@@ -532,7 +532,7 @@ async fn a_call_behind_the_callers_own_old_stop_goes_on() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (mut r, child, mut more) = held(root.path(), Held::Caller).await?;
     more["text"] = json!("more");
-    let next = r.ask("n-a", "more", "calls.continue", more).await?;
+    let next = r.ask_again("n-a", "more", "calls.continue", more).await?;
     ensure!(next["state"] == "ok", "{next}");
     r.until("the child did not go on", |r| r.texts(&child).len() > 1)
         .await?;
