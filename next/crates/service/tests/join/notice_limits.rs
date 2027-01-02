@@ -377,6 +377,21 @@ impl Rig {
         }
         self.raw(g, a).await
     }
+    /// A call beside the end of another, as an agent makes it. The service does
+    /// not try again by itself: it says that nothing was started, and the same
+    /// operation is accepted soon.
+    async fn ask_again(&mut self, s: &str, op: &str, name: &str, args: Value) -> Result<Value> {
+        let mut answer = self.ask(s, op, name, args.clone()).await?;
+        for _ in 0..40 {
+            if answer["error"]["code"] != "account_changed" {
+                break;
+            }
+            ensure!(answer["error"]["admission"] == "not_submitted", "{answer}");
+            self.pump(50).await?;
+            answer = self.ask(s, op, name, args.clone()).await?;
+        }
+        Ok(answer)
+    }
     async fn hist(&mut self, s: &str) -> Result<Value> {
         self.person(json!({"tag":"history","session":s})).await
     }
@@ -427,7 +442,7 @@ async fn blocked_by_notice(
         r.finish("n-a", "EndTurn").await?;
         r.idle("n-a").await?;
         let a = r
-            .ask(
+            .ask_again(
                 "n-a",
                 &format!("op{n}"),
                 "calls.start",
@@ -716,7 +731,7 @@ async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
         r.finish("n-a", "EndTurn").await?;
         r.idle("n-a").await?;
         let b = r
-            .ask(
+            .ask_again(
                 "n-a",
                 "two",
                 "calls.continue",
