@@ -9,6 +9,10 @@ pub(super) fn unconfirmed(tx: &Transaction<'_>, s: &str) -> Result<Option<String
         SELECT 1 FROM service_hibernated h WHERE h.session=e.session AND h.worker=e.worker AND h.effect=e.effect))",
         [s],|r|r.get(0)).optional()?)
 }
+/// A worker may take 3 s to stop by itself, its unit 30 s, and the rest of its
+/// processes 20 s (`machine_broker/hibernation.rs`). Longer is not normal.
+const SLEEP_LIMIT_MS: u64 = 60_000;
+
 /// The Machine reports a hibernation once, perhaps while the line is down.
 /// The worker's own exit and a later inventory without it prove the same.
 pub(super) fn absent(
@@ -48,6 +52,64 @@ pub(super) fn pending(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
 }
 
 impl Joined {
+    /// Every hibernation is unconfirmed until the Machine reports it. That is a
+    /// step, and a warning only when it lasts or nobody can report it now.
+    /// The line and the runtime have locks of their own, so neither is asked
+    /// while the ledger is read.
+    pub(super) fn sleep_issue(&self, s: &str) -> Result<Option<InputIssue>> {
+        let Some((id, at, missing)) = self.db.read_with(|tx| {
+            let Some(id) = unconfirmed(tx, s)? else {
+                return Ok(None);
+            };
+            let at = tx
+                .query_row(
+                    "SELECT at_ms FROM service_idle_ends WHERE session=? AND effect=?",
+                    (s, &id),
+                    |r| r.get::<_, u64>(0),
+                )
+                .optional()?;
+            // It came back without this worker, whose end nobody has proved.
+            let missing = machine::view(tx, s)?.is_some_and(|v| v.unreachable && !v.exited);
+            Ok(Some((id, at, missing)))
+        })?
+        else {
+            return Ok(None);
+        };
+        // Decided before that table was there: nobody knows how long ago.
+        let left = at.map_or(0, |at| {
+            SLEEP_LIMIT_MS.saturating_sub((self.now)().saturating_sub(at))
+        });
+        let late = (left > 0)
+            .then(|| tokio::time::Instant::now() + std::time::Duration::from_millis(left));
+        self.runtime.lock().unwrap().asleep.insert(s.into(), late);
+        let (state, reason) = if self.offline() {
+            (
+                IssueState::Held,
+                "The Machine is disconnected, so it cannot confirm yet that this session went to sleep. Reconnect the Machine if it does not come back by itself.",
+            )
+        } else if missing {
+            (
+                IssueState::Held,
+                "The Machine does not know this session's worker any more and has not confirmed its hibernation. Wait for that first. If this stays, reconnect the Machine.",
+            )
+        } else if left == 0 {
+            (
+                IssueState::Held,
+                "Going to sleep takes longer than usual: the Machine has not confirmed it for over a minute. You need to do nothing now. If this stays, reconnect the Machine.",
+            )
+        } else {
+            (
+                IssueState::Waiting,
+                "The session is going to sleep. A message sent now is kept and wakes it again.",
+            )
+        };
+        Ok(Some(InputIssue {
+            input_id: id,
+            state,
+            reason: reason.into(),
+        }))
+    }
+
     /// While its account or usage group is on hold, a prompt stays in the
     /// queue. Handed to the worker's writer, it would keep the worker, and
     /// with it the place another group could use. A provider that only a person

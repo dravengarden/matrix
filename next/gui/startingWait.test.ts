@@ -63,3 +63,21 @@ test("failure, manual recovery and mixed holds keep the warning and details", as
     expect(row).not.toHaveProperty("resource_wait_kind");
   }
 });
+
+// Every normal sleep is unconfirmed for a moment. That was an orange notice
+// with an account action over an idle session.
+test("a session going to sleep is a step for a waiting prompt and a notice of its own only when it lasts", async () => {
+  const issue = { input_id: "end:idle:n-a:3", state: "waiting", reason: "The session is going to sleep. A message sent now is kept and wakes it again." };
+  const idle = await session({ tag: "ready" }, { queued: 0, issue });
+  expect(idle).not.toHaveProperty("resource_wait");
+  expect(idle).not.toHaveProperty("next_wait_step");
+  expect(await session({ tag: "ready" }, { issue })).toMatchObject({
+    next_wait_step: "Going to sleep, then sending your message", resource_wait_kind: "transient",
+  });
+  const late = { ...issue, state: "held", reason: "The Machine is disconnected." };
+  expect(await session({ tag: "ready" }, { queued: 0, issue: late }))
+    .toMatchObject({ resource_wait: late.reason, resource_wait_scope: "session" });
+  expect(await session({ tag: "ready" }, { issue: late })).toMatchObject({
+    resource_wait: late.reason + " Your message is kept and sent after that.", resource_wait_scope: "session",
+  });
+});

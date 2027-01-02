@@ -59,6 +59,12 @@ impl Joined {
                     self.changed(session);
                 }
             }
+            for (session, late) in &mut runtime.asleep {
+                if late.is_some_and(|at| now >= at) {
+                    *late = None;
+                    self.changed(session);
+                }
+            }
             runtime.gates.retain(|s, _| pending.contains(s));
             runtime
                 .retry_idle

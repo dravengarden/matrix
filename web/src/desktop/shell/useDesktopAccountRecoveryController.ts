@@ -22,7 +22,7 @@ export function useDesktopAccountRecoveryController(
   switchAccount: () => void,
 ): Pick<DesktopShellResilienceHostProps, "account" | "uncertain"> {
   const { snapshot, sessions, session } = useProviderQuotaSlice(sessionId, provider);
-  const { parked, title, refresh } = useSessionAccountControl(session);
+  const { parked, title, own, refresh } = useSessionAccountControl(session);
   const { data: accounts } = useSubscriptionAccounts();
   const native = useNativeAccountUsage(accounts?.registry.revision);
   const quota = useMemo(
@@ -96,7 +96,7 @@ export function useDesktopAccountRecoveryController(
           kind: current ? ("uncertain" as const) : ("parked" as const),
           account: title,
           detail: parked.text,
-          manage,
+          ...(own ? {} : { manage }),
           ...(current
             ? {
                 acknowledge: () => {
