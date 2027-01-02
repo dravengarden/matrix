@@ -285,6 +285,7 @@ impl Principal {
 
 const BUSY: &str = "not accepted: session busy, retry with the same operation ID";
 const CHANGED: &str = "not accepted: session changed, retry with the same operation ID";
+const PENDING: &str = "not accepted: previous input still pending, command not sent";
 
 fn key(session: &str) -> String {
     format!("session:{session}")
@@ -551,9 +552,7 @@ impl Joined {
         };
         clock::timeout(std::time::Duration::from_secs(1), drain)
             .await
-            .map_err(|_| {
-                anyhow::anyhow!("not accepted: previous input still pending, command not sent")
-            })??;
+            .map_err(|_| anyhow::anyhow!(PENDING))??;
         Ok(())
     }
     /// Opt in on a member before assembling the directory. Closing intake

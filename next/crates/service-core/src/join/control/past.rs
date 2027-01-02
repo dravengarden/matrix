@@ -225,10 +225,12 @@ impl Joined {
 
     /// Whether nothing is left to do. Then the receipt forgets it.
     async fn pushed(&self, caller: &str, operation: &str, past: &Past) -> bool {
-        if let Err(error) = self.push_once(past).await
-            && again(&error.to_string())
-        {
-            return false;
+        if let Err(error) = self.push_once(past).await {
+            // One that only waited too long was not refused.
+            let said = error.to_string();
+            if again(&said) || said == PENDING {
+                return false;
+            }
         }
         self.db
             .write_with(|tx| {
