@@ -306,11 +306,21 @@ impl Joined {
         if !self.agent_profiles {
             return Ok(Vec::new());
         }
-        self.db
-            .read_with(|tx| profiles::list(tx, &owner))?
+        let (agents, choices) = self
+            .db
+            .read_with(|tx| Ok((profiles::list(tx, &owner)?, agent_use::read(tx, &owner)?)))?;
+        agents
             .iter()
             .filter(|agent| !agent.archived())
-            .map(|agent| Ok(serde_json::to_value(agent)?))
+            .map(|agent| {
+                let mut row = serde_json::to_value(agent)?;
+                let account = agent.runs().1;
+                if choices.denies(&self.db.account(&account)) {
+                    row["usable"] = json!(false);
+                    row["unusable_reason"] = json!(agent_use::DENIED);
+                }
+                Ok(row)
+            })
             .collect()
     }
 
@@ -378,9 +388,11 @@ impl Joined {
         w: &Wanted,
         matches_project: &impl Fn(&project::Project) -> bool,
     ) -> Result<Choice> {
+        let choices = self.db.read_with(|tx| agent_use::read(tx, owner))?;
         let eligible = |provider: &str, account: &str| {
             let runs = |service: &Joined| {
                 service.scope == account
+                    && !choices.denies(&service.account_scope())
                     && service
                         .projects
                         .as_ref()
@@ -507,6 +519,7 @@ impl Joined {
                 "this account does not run the project on this Machine",
             );
         };
+        service.may_start(&Principal::Agent(caller.to_owned()))?;
         let title = w.title.as_deref().map(str::trim);
         if title == Some("") {
             return no("invalid_argument", "title must not be empty");

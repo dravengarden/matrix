@@ -557,7 +557,7 @@ fn remove(tx: &Transaction<'_>, tables: &[ledger::Table], session: &str) -> Resu
 }
 
 /// The person of a session, or of the one that started it.
-fn person_of(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+pub(super) fn person_of(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
     let mut found = vec![session.to_owned()];
     let mut next = 0;
     while let Some(one) = found.get(next).cloned() {

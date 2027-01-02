@@ -3,6 +3,7 @@
 mod account;
 mod activity;
 pub(crate) mod agent_defaults;
+pub mod agent_use;
 mod automations;
 mod call_presets;
 mod call_visibility;
@@ -648,6 +649,11 @@ impl Joined {
                 caller.signed_in() || !self.person_only(&c.provider, None),
                 "person required"
             );
+            match &control {
+                Some(order) => self.may_start(&Principal::Agent(order.caller.clone()))?,
+                None if !caller.signed_in() => self.may_start(&caller)?,
+                None => {}
+            }
             if !(self.gateway_account && c.provider == "claude-deepseek") {
                 Self::check_name(&c.provider)?;
             }

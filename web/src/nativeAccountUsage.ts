@@ -27,6 +27,8 @@ export interface NativeAccountUsage {
   /** The Service can spend this account's banked resets now (native
    * Claude, portable Codex with a verified identity). */
   resets_supported?: boolean;
+  /** False where a reset is only used at once. Absent means it may be scheduled. */
+  reset_scheduling?: false;
   /** Why it cannot, with a fixed message (only while it cannot). */
   reset_unavailable_reason?: string;
   reset_unavailable_message?: string;

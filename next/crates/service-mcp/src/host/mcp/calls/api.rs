@@ -231,6 +231,7 @@ pub(super) fn finish(door: &Door, result: anyhow::Result<Value>) -> Value {
         {
             no("preset_refused")
         }
+        Err(e) if e.is::<No>() => no(agent_use::DENIED),
         Err(_) => uncertain(),
     }
 }
