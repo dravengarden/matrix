@@ -302,6 +302,7 @@ mod tests {
                 let settings = crate::preferences::CallDefaults {
                     codex_preset: global.map(|preset| preset.id.into()),
                     antigravity_preset: None,
+                    claude_preset: None,
                     enabled: true,
                     targets: vec!["codex".into()],
                     preferred: "auto".into(),
