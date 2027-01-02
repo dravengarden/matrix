@@ -161,18 +161,6 @@ async fn state(host: &Process) -> Result<String> {
     let page = ask(host, &json!({"tag":"history","session":"n-a"})).await?;
     Ok(page["items"][0]["state"]["tag"].as_str().unwrap().into())
 }
-/// The pages do not wait until a large frame is ready.
-async fn sending(host: &Process) -> Result<()> {
-    timeout(Duration::from_secs(10), async {
-        while state(host).await? == "waiting" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        Ok::<_, anyhow::Error>(())
-    })
-    .await??;
-    assert_eq!(state(host).await?, "sending");
-    Ok(())
-}
 
 /// Sockets that never send a request, more than there are places.
 #[tokio::test]
