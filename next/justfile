@@ -26,14 +26,14 @@ isolation:
     python3 -B tools/ledger_calls_test.py
 
 build:
-    bash tools/with-c-cache cargo build --locked --workspace
+    cargo build --locked --workspace
 
 test:
     bash tools/with-c-cache python3 -B tools/measure test
 
 lint:
     cargo fmt --all --check
-    bash tools/with-c-cache cargo clippy --locked --workspace --all-targets -- -D warnings
+    cargo clippy --locked --workspace --all-targets -- -D warnings
 
 typescript: setup
     tools/check-ts

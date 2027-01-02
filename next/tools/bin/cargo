@@ -1,0 +1,3 @@
+#!/bin/sh
+# cargo of the development shell. It gives each worktree a warm build: see tools/warm.py.
+exec python3 -B "$(dirname "$0")/../warm.py" cargo "$@"

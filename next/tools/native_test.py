@@ -5,6 +5,7 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ from unittest.mock import patch
 
 import build_log
 import native
+import warm
 
 
 def package(name, *dependencies):
@@ -25,31 +27,6 @@ def package(name, *dependencies):
 class Native(unittest.TestCase):
     packages = [package("bottom"), package("service", "bottom", "matrix-config"),
                 package("cli", "service"), package("other")]
-
-    def test_share_only_fresh_related(self):
-        with patch.object(native, "THREADS", "24"), patch.object(native, "CODEGEN", "cranelift"), \
-                patch.object(native.shutil, "which", return_value="bwrap"), \
-                patch.dict(os.environ, CARGO_TARGET_DIR=""), patch.object(Path, "is_dir", return_value=False) as warm:
-            self.assertTrue(native.use_shared("related"))
-            for mode in ("desk", "staged", "full"):
-                self.assertFalse(native.use_shared(mode))
-            warm.return_value = True
-            self.assertFalse(native.use_shared("related"))
-            warm.return_value = False
-            os.environ["CARGO_TARGET_DIR"] = "custom"
-            self.assertFalse(native.use_shared("related"))
-
-    def test_kept_builds_use_one_registry(self):
-        with patch.dict(os.environ, CARGO_HOME="/private"), patch.object(native.os, "access", return_value=True):
-            native.one_registry(Path("/srv/storage/fast0/worktrees/own/next"))
-            self.assertEqual(os.environ["CARGO_HOME"], "/private")
-            kept = []
-            for home in ["/private", "/other"]:
-                os.environ["CARGO_HOME"] = home
-                native.one_registry(native.KEPT / "land/new/next")
-                kept.append(os.environ["CARGO_HOME"])
-            self.assertEqual(len(set(kept)), 1)
-            self.assertNotIn(kept[0], ["/private", "/other"])
 
     @contextmanager
     def ram(self, free=2**40, **change):
@@ -100,67 +77,39 @@ class Native(unittest.TestCase):
             self.assertTrue((own / "ledger").exists())
             self.assertEqual(list(root.iterdir()), [own])
 
-    def test_mirror_ignores_checkout_times_but_never_changed_bytes(self):
+    def test_warm_build_is_copied_once_and_never_taken_from_a_user(self):
         with tempfile.TemporaryDirectory() as tmp:
-            source, dest = Path(tmp) / "source", Path(tmp) / "copy"
-            source.mkdir()
-            path = source / "lib.rs"
-            path.write_bytes(b"pass")
-            self.assertTrue(native.mirror(source, dest, 0))
-            copy = dest / path.name
-            os.utime(copy, (1, 1))
-            self.assertFalse(native.mirror(source, dest, 0))
-            self.assertEqual(copy.stat().st_mtime, 1)
-            path.write_bytes(b"fail")
-            os.utime(path, (1, 1))
-            with self.assertRaises(SystemExit):
-                native.mirror(source, dest, 10**9, verify=True)
-            self.assertFalse(native.mirror(source, dest, 10**9))
-            self.assertEqual(copy.read_bytes(), b"fail")
-            self.assertGreater(copy.stat().st_mtime, 1)
-            path.write_bytes(b"late")
-            self.assertTrue(native.mirror(source, dest, 2**63))
-            path.unlink()
-            self.assertTrue(native.mirror(source, dest, 0))
-            self.assertFalse(copy.exists())
-            path.symlink_to(source)
-            with self.assertRaises(OSError):
-                native.mirror(source, dest, 0)
+            home, top = Path(tmp) / "home", Path(tmp) / "tree"
+            for name in ("golden", "trees", "mount"):
+                (home / name).mkdir(parents=True)
+            (top / "next").mkdir(parents=True)
+            subprocess.run("git init -q . && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m t",
+                           shell=True, cwd=top, check=True)
 
-    def test_slot_busy_interrupted_and_over_budget(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(native, "mirror", return_value=False), \
-                patch.object(native.subprocess, "call", return_value=1) as child:
-            root = Path(tmp)
-            (root / "inputs/next").mkdir(parents=True)
-            target = root / "target"
-            target.mkdir()
-            (target / "stale").touch()
-            with self.assertRaises(SystemExit) as result:
-                native.shared("HEAD", root)
-            self.assertEqual(result.exception.code, 1)
-            self.assertFalse((target / "stale").exists())
-            self.assertFalse((root / "complete").exists())
-            child.return_value = 0
-            with self.assertRaises(SystemExit) as result:
-                native.shared("HEAD", root)
-            self.assertEqual(result.exception.code, 0)
-            self.assertTrue((root / "complete").exists())
-            if home := native.account_registry():
-                args = child.call_args.args[0]
-                self.assertEqual(args[args.index("CARGO_HOME") - 1:][:3], ["--setenv", "CARGO_HOME", home])
-            import fcntl
-            with (root / "lock").open("a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                # The caller goes on in its own target, so with its own registry.
-                with patch.dict(os.environ, CARGO_HOME="/private"), \
-                        patch.object(native.os, "access", return_value=True):
-                    with self.assertRaises(BlockingIOError):
-                        native.shared("HEAD", root)
-                    self.assertEqual(os.environ["CARGO_HOME"], "/private")
-            self.assertTrue((root / "complete").exists())
-            (target / "artifact").write_bytes(b"over budget")
-            native.trim(target, 0)
-            self.assertFalse(target.exists())
+            def golden(time):
+                made = home / "golden" / f"{time}-{warm.git(top, 'rev-parse', 'HEAD')}"
+                made.mkdir()
+                (made / "warm.json").write_text("{}")
+                (made / "unit").write_text(time)
+            golden("1")
+            unit = warm.build(top) / "unit"
+            try:
+                used = warm.prepare(home, top)
+                if not unit.exists():
+                    self.skipTest("no reflink here")
+                unit.write_text("own")
+                with patch.object(warm, "OWN", -1):
+                    warm.sweep(home)
+                    golden("2")
+                    os.close(warm.prepare(home, top))
+                    self.assertEqual(unit.read_text(), "own")
+                    os.close(used)
+                    os.close(warm.prepare(home, top))
+                    self.assertEqual(unit.read_text(), "2")
+                    warm.sweep(home)
+                self.assertFalse(unit.exists())
+            finally:
+                shutil.rmtree(top)
 
     def test_reach(self):
         def pick(path, desk=False):

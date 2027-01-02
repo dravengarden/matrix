@@ -1813,6 +1813,9 @@
             *" curve25519_dalek_backend="*) ;;
             *) export RUSTFLAGS="''${RUSTFLAGS:+''$RUSTFLAGS }"${pkgs.lib.escapeShellArg matrix-rustflags} ;;
           esac
+          # cargo of the new system starts from the build of main. See next/tools/warm.py.
+          warm=$(git rev-parse --show-toplevel 2>/dev/null)/next/tools/bin
+          if [ -x "$warm/cargo" ]; then export PATH="$warm:$PATH"; fi
           echo "matrix dev shell — rust + optional sccache + bun + sandbox runtime"
           sccache --version >/dev/null 2>&1 && echo "sccache: $(sccache --version)"
           echo "bun $(bun --version 2>/dev/null)"
