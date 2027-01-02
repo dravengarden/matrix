@@ -17,6 +17,7 @@ import {
 } from "../ui";
 import { UI_ICON, UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 import { tokenVar } from "../ui/themes/variables";
+import { useSyncLive } from "../store/replica";
 import type { SessionChildSummary } from "./SessionListChildRows";
 
 export function ChildFoldTooltip({
@@ -50,6 +51,7 @@ export function ChildFoldTooltip({
 }
 
 function ChildFoldBadges({ summary }: { summary: SessionChildSummary }) {
+  const live = useSyncLive(summary.active > 0);
   return (
     <Box
       component="span"
@@ -77,7 +79,7 @@ function ChildFoldBadges({ summary }: { summary: SessionChildSummary }) {
               data-session-child-fold-spinner="true"
               sx={{ display: "inline-flex" }}
             >
-              <LoadingMark size={10.5} decorative />
+              <LoadingMark size={10.5} decorative still={!live} />
             </Box>
           }
           tooltip={false}

@@ -49,6 +49,7 @@ import type { SubscriptionSnapshot } from "./subscriptionAccounts";
 import { readLiveSessionById, useSessionModelOption, useSessionStatus } from "./useSessionMetaStore";
 import type { useSortable } from "./useSortable";
 import { useLiveAwaiting } from "./usePeerWatches";
+import { useSyncLive } from "./store/replica";
 import type { ProviderUpdate, SessionAwaiting, SessionMeta } from "./protocol";
 import type { ResourceWaitAction, ResourceWaitKind } from "./resourceWait";
 import { STARTUP_FAILURE_LABEL, StatusDot, statusLabel } from "./SessionStatusDot";
@@ -124,9 +125,11 @@ export function SessionRowTitle({
   active: boolean;
 }): React.JSX.Element {
   const awaiting = useLiveAwaiting(s.awaiting);
+  const live = useSyncLive();
   return (
     <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
       <StatusDot
+        lastKnown={!live}
         status={s.status}
         startupFailed={s.startup_failed}
         awaiting={awaiting}
@@ -155,8 +158,10 @@ export function SessionRowTitle({
 
 export function SessionRailStatus({ session }: { session: SessionMeta }): React.JSX.Element {
   const awaiting = useLiveAwaiting(session.awaiting);
+  const live = useSyncLive();
   return (
     <StatusDot
+      lastKnown={!live}
       status={session.status}
       startupFailed={session.startup_failed}
       awaiting={awaiting}
@@ -311,8 +316,10 @@ function DesktopRowStatusGlyph({
   resourceWaitAction?: ResourceWaitAction | undefined;
 }): React.JSX.Element {
   const status = useSessionStatus(sessionId, fallbackStatus);
+  const live = useSyncLive();
   return (
     <StatusDot
+      lastKnown={!live}
       desktop
       status={status}
       startupFailed={startupFailed}
