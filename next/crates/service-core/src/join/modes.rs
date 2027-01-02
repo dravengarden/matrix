@@ -206,6 +206,16 @@ impl Joined {
         Ok(most)
     }
 
+    /// Whether nothing of what this session does is asked about.
+    pub(super) fn acts_freely(
+        &self,
+        tx: &Transaction<'_>,
+        s: &str,
+        reg: &Registration,
+    ) -> Result<bool> {
+        Ok(self.allowed_mode(tx, s, reg)? == FULL)
+    }
+
     /// A session must not have a wider one do what it may not do itself.
     pub(super) fn wider_mode(
         &self,

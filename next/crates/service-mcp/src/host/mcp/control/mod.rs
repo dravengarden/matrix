@@ -4,6 +4,7 @@ mod create;
 mod delegate;
 mod errors;
 mod inline;
+mod installs;
 mod queue;
 mod reads;
 mod select;
@@ -39,7 +40,13 @@ struct Part {
     answer: fn(Write) -> Reply,
 }
 
-const PARTS: &[Part] = &[queue::PART, sessions::PART, create::PART, delegate::PART];
+const PARTS: &[Part] = &[
+    queue::PART,
+    sessions::PART,
+    create::PART,
+    delegate::PART,
+    installs::PART,
+];
 
 pub(super) const FAMILY: Family = Family {
     operations: &[

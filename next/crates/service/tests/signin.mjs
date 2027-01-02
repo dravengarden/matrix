@@ -9,7 +9,8 @@ import { createServer as tlsServer } from "node:https";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 
-const [, , binary, config] = process.argv;
+// With a third argument it only is the issuer, for a service that a test starts.
+const [, , binary, config, serve] = process.argv;
 const settings = JSON.parse(readFileSync(config));
 const issuer = "https://cardea.stormbird.xyz/oidc/v1";
 const client = randomBytes(16).toString("base64url");
@@ -161,6 +162,23 @@ async function batch(cases) {
         child.kill();
         await exit;
     }
+}
+if (serve) {
+    writeFileSync("issuer.json", JSON.stringify({ proxy: address, cert: resolve("cert") }));
+    console.log("ready");
+    // Each line is the address of the service where the person signs in.
+    for await (const listen of createInterface({ input: process.stdin })) {
+        const ask = async (path, cookie = "") => {
+            const headers = { host: settings.public_name, cookie };
+            const [res] = await once(get("http://" + listen + path, { headers }), "response");
+            res.resume();
+            return res.headers["set-cookie"][0].split(";")[0];
+        };
+        const pending = await ask("/auth/sign-in");
+        const params = new URLSearchParams({ state: pushed.state, code: "local", iss: issuer });
+        console.log(await ask("/auth/callback?" + params, pending));
+    }
+    process.exit();
 }
 try {
     // One of the four starts is reserved for an already signed-in browser.

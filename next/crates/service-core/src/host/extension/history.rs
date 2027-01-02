@@ -5,6 +5,18 @@ pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS service_extension_op
     version TEXT NOT NULL, digest TEXT NOT NULL, started INTEGER NOT NULL,
     completed INTEGER, receipt TEXT) STRICT";
 pub(super) fn claim(db: &Journal, cmd: &Cmd) -> Result<String> {
+    if db.write_with(|tx| claim_in(tx, cmd)).map_err(|_| UNKNOWN)? {
+        Ok(match cmd {
+            Cmd::InstallPluginStep { step, .. } => step.operation_id.clone(),
+            Cmd::UninstallPluginStep { step, .. } => step.operation_id.clone(),
+            _ => return Err(STALE),
+        })
+    } else {
+        Err(STALE)
+    }
+}
+/// False if this operation was sent before.
+pub(super) fn claim_in(tx: &rusqlite::Transaction<'_>, cmd: &Cmd) -> anyhow::Result<bool> {
     let (kind, id, machine, plugin, version, generation) = match cmd {
         Cmd::InstallPluginStep { step: s, .. } => (
             "install",
@@ -22,17 +34,14 @@ pub(super) fn claim(db: &Journal, cmd: &Cmd) -> Result<String> {
             &s.plugin_version,
             &s.generation_digest,
         ),
-        _ => return Err(STALE),
+        _ => return Ok(false),
     };
-    let count=db.write_with(|tx|{
-        Ok(tx.execute("INSERT INTO service_extension_operations(id,machine,plugin,kind,version,digest,started)
-            VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",rusqlite::params![id,machine,plugin,kind,version,generation,now()])?)
-    }).map_err(|_|UNKNOWN)?;
-    if count == 1 {
-        Ok(id.clone())
-    } else {
-        Err(STALE)
-    }
+    let count = tx.execute(
+        "INSERT INTO service_extension_operations(id,machine,plugin,kind,version,digest,started)
+            VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+        rusqlite::params![id, machine, plugin, kind, version, generation, now()],
+    )?;
+    Ok(count == 1)
 }
 pub(super) fn complete(db: &Journal, id: &str, receipt: Value) -> Result<()> {
     db.write_with(|tx|{

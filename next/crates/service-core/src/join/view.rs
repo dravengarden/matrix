@@ -92,6 +92,7 @@ fn blank(session: &str, provider: &str, start: Start) -> Summary {
         changes: None,
         pulls: None,
         extensions: None,
+        installs: None,
         repository: None,
         worktree: None,
         calls: None,

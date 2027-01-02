@@ -7,6 +7,8 @@ mod apart;
 mod created;
 #[path = "control_delegated.rs"]
 mod delegated;
+#[path = "control_installs.rs"]
+pub mod installs;
 #[path = "control_more.rs"]
 mod more;
 #[path = "control_reset.rs"]

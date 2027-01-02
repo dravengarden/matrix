@@ -555,6 +555,8 @@ impl<'de> serde::Deserialize<'de> for CapacityRow {
 
 pub type CapacityRows = Vec<CapacityRow>;
 
+pub type CardName = String;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String")]
 pub enum CodeTag {
@@ -823,6 +825,354 @@ pub type Holders = Vec<Id>;
 pub type Holds = Vec<AccountHold>;
 
 pub type Id = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct InstallAnswer {
+    pub session: Id,
+    pub operation: Id,
+    pub binding: Id,
+    pub install: Flag,
+}
+impl<'de> serde::Deserialize<'de> for InstallAnswer {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            operation: Id,
+            binding: Id,
+            install: Flag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "InstallAnswer.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "InstallAnswer.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.binding.len() > 128
+            || !wire.binding.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.binding.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "InstallAnswer.binding: expected Id token up to 128, got {:?}",
+                wire.binding
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            operation: wire.operation,
+            binding: wire.binding,
+            install: wire.install,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct InstallCard {
+    pub session: Id,
+    pub operation: Id,
+    pub binding: Id,
+    pub machine: Id,
+    pub title: Detail,
+    pub reason: CardName,
+    pub source: InstallSource,
+    pub from: CardName,
+    pub kind: InstallKind,
+    pub plugin: Id,
+    pub version: Detail,
+    pub publisher: Detail,
+    pub key: Detail,
+    pub known: Flag,
+    pub digest: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<Detail>,
+    pub sessions: Count,
+    pub asked_ms: Count,
+    pub until_ms: Count,
+}
+impl<'de> serde::Deserialize<'de> for InstallCard {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            operation: Id,
+            binding: Id,
+            machine: Id,
+            title: Detail,
+            reason: CardName,
+            source: InstallSource,
+            from: CardName,
+            kind: InstallKind,
+            plugin: Id,
+            version: Detail,
+            publisher: Detail,
+            key: Detail,
+            known: Flag,
+            digest: Id,
+            #[serde(default, deserialize_with = "present")]
+            replaces: Option<Detail>,
+            sessions: Count,
+            asked_ms: Count,
+            until_ms: Count,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "InstallCard.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "InstallCard.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.binding.len() > 128
+            || !wire.binding.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.binding.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "InstallCard.binding: expected Id token up to 128, got {:?}",
+                wire.binding
+            )));
+        }
+        if wire.machine.len() > 128
+            || !wire.machine.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.machine.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "InstallCard.machine: expected Id token up to 128, got {:?}",
+                wire.machine
+            )));
+        }
+        if wire.title.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "InstallCard.title: expected length <= 512, got {:?}",
+                wire.title.chars().count()
+            )));
+        }
+        if wire.reason.chars().count() > 2048 {
+            return Err(serde::de::Error::custom(format!(
+                "InstallCard.reason: expected length <= 2048, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+
+        if wire.from.chars().count() > 2048 {
+            return Err(serde::de::Error::custom(format!(
+                "InstallCard.from: expected length <= 2048, got {:?}",
+                wire.from.chars().count()
+            )));
+        }
+
+        if wire.plugin.len() > 128
+            || !wire.plugin.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.plugin.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "InstallCard.plugin: expected Id token up to 128, got {:?}",
+                wire.plugin
+            )));
+        }
+        if wire.version.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "InstallCard.version: expected length <= 512, got {:?}",
+                wire.version.chars().count()
+            )));
+        }
+        if wire.publisher.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "InstallCard.publisher: expected length <= 512, got {:?}",
+                wire.publisher.chars().count()
+            )));
+        }
+        if wire.key.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "InstallCard.key: expected length <= 512, got {:?}",
+                wire.key.chars().count()
+            )));
+        }
+
+        if wire.digest.len() > 128
+            || !wire.digest.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.digest.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "InstallCard.digest: expected Id token up to 128, got {:?}",
+                wire.digest
+            )));
+        }
+        for value in wire.replaces.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "InstallCard.replaces: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        if !(0..=9007199254740991).contains(&wire.sessions) {
+            return Err(serde::de::Error::custom(format!(
+                "InstallCard.sessions: expected 0..=9007199254740991, got {:?}",
+                wire.sessions
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.asked_ms) {
+            return Err(serde::de::Error::custom(format!(
+                "InstallCard.asked_ms: expected 0..=9007199254740991, got {:?}",
+                wire.asked_ms
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.until_ms) {
+            return Err(serde::de::Error::custom(format!(
+                "InstallCard.until_ms: expected 0..=9007199254740991, got {:?}",
+                wire.until_ms
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            operation: wire.operation,
+            binding: wire.binding,
+            machine: wire.machine,
+            title: wire.title,
+            reason: wire.reason,
+            source: wire.source,
+            from: wire.from,
+            kind: wire.kind,
+            plugin: wire.plugin,
+            version: wire.version,
+            publisher: wire.publisher,
+            key: wire.key,
+            known: wire.known,
+            digest: wire.digest,
+            replaces: wire.replaces,
+            sessions: wire.sessions,
+            asked_ms: wire.asked_ms,
+            until_ms: wire.until_ms,
+        })
+    }
+}
+
+pub type InstallCards = Vec<InstallCard>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum InstallKind {
+    #[serde(rename = "workspace_extension")]
+    WorkspaceExtension,
+    #[serde(rename = "machine_browser")]
+    MachineBrowser,
+}
+impl TryFrom<String> for InstallKind {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "workspace_extension" => Ok(Self::WorkspaceExtension),
+            "machine_browser" => Ok(Self::MachineBrowser),
+            _ => Err(format!("expected InstallKind, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct InstallQuestions {
+    pub cards: InstallCards,
+}
+impl<'de> serde::Deserialize<'de> for InstallQuestions {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            cards: InstallCards,
+        }
+        let wire: Wire = object(d)?;
+        if wire.cards.len() > 8 {
+            return Err(serde::de::Error::custom(format!(
+                "InstallQuestions.cards: expected length <= 8, got {:?}",
+                wire.cards.len()
+            )));
+        }
+        Ok(Self { cards: wire.cards })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum InstallSource {
+    #[serde(rename = "catalog")]
+    Catalog,
+    #[serde(rename = "url")]
+    Url,
+    #[serde(rename = "file")]
+    File,
+}
+impl TryFrom<String> for InstallSource {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "catalog" => Ok(Self::Catalog),
+            "url" => Ok(Self::Url),
+            "file" => Ok(Self::File),
+            _ => Err(format!("expected InstallSource, got {:?}", value)),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Limit {

@@ -13573,6 +13573,8 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extensions: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub installs: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pulls: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree: Option<FileName>,
@@ -13701,6 +13703,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             repository: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             extensions: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            installs: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             pulls: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
@@ -14009,6 +14013,15 @@ impl<'de> serde::Deserialize<'de> for Summary {
             }
         }
 
+        for value in wire.installs.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.installs: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+
         for value in wire.worktree.as_slice() {
             if value.chars().count() > 1024 {
                 return Err(serde::de::Error::custom(format!(
@@ -14186,6 +14199,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             changes: wire.changes,
             repository: wire.repository,
             extensions: wire.extensions,
+            installs: wire.installs,
             pulls: wire.pulls,
             worktree: wire.worktree,
             calls: wire.calls,

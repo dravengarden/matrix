@@ -296,6 +296,9 @@ pub struct Config {
     /// Machines with the signed workspace extension adapter.
     #[serde(default)]
     pub(super) extension_view: BTreeSet<String>,
+    /// Machines for which an agent may ask a person for an extension.
+    #[serde(default)]
+    pub(super) extension_requests: BTreeSet<String>,
     /// Pull discovery and revision-bound review reads.
     #[serde(default)]
     pub(super) pull_view: BTreeSet<String>,
@@ -490,6 +493,7 @@ impl Config {
             agent_create: self.agent_create,
             pulls: self.pull_view.clone(),
             extensions: self.extension_view.clone(),
+            installs: !self.extension_requests.is_empty(),
             project_checks: self.project_checks.clone(),
             repository: self.repository_view.clone(),
             worktrees: self.worktree_view.clone(),
@@ -637,6 +641,7 @@ impl Config {
                 .chain(&cfg.project_checks)
                 .chain(&cfg.repository_view)
                 .chain(&cfg.extension_view)
+                .chain(&cfg.extension_requests)
                 .chain(&cfg.agent_programs)
                 .all(|id| cfg.machines.contains_key(id)),
             "unknown Machine for file search or browser"

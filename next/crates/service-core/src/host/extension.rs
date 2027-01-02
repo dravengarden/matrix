@@ -1,7 +1,9 @@
 //! Workspace extension management. Only the host selects publishers and release bytes.
 //! Mutation requests name a displayed target. The Machine journals that exact operation.
 mod catalog;
+mod fetch;
 mod history;
+pub mod request;
 use super::{
     Config,
     machine::{Machines, extensions::visible},
@@ -119,8 +121,11 @@ pub(super) fn routes(
     auth: SignIn,
     db: Journal,
     catalog: Catalog,
+    root: crate::join::Joined,
+    stop: tokio::sync::watch::Receiver<bool>,
 ) -> anyhow::Result<Router> {
-    if !catalog.available() || db.needs_review() {
+    let offered = catalog.available();
+    if !offered && cfg.extension_requests.is_empty() || db.needs_review() {
         return Ok(Router::new());
     }
     let releases = catalog.releases;
@@ -136,6 +141,10 @@ pub(super) fn routes(
         releases,
         plans: Mutex::default(),
     });
+    let questions = request::routes(cfg, state.clone(), root, stop)?;
+    if !offered {
+        return Ok(questions);
+    }
     Ok(Router::new()
         .route("/v1/extension-management", get(list))
         .route(
@@ -146,7 +155,8 @@ pub(super) fn routes(
             "/v1/extension-management/{machine}/{plugin}/{action}",
             post(change),
         )
-        .with_state(state))
+        .with_state(state)
+        .merge(questions))
 }
 fn person(caller: Caller) -> Result<()> {
     if matches!(caller, Caller::Person { .. }) {

@@ -11,6 +11,7 @@ pub mod create;
 pub(super) mod delegated;
 mod goal;
 pub mod inline;
+pub mod installs;
 pub(crate) mod routes;
 mod wave;
 pub(super) use goal::Progress;
@@ -67,7 +68,7 @@ pub(super) fn park(tx: &Transaction<'_>, _: u64) -> Result<()> {
         "UPDATE agent_operations SET receipt=json_remove(receipt,'$.past') WHERE json_extract(receipt,'$.past') IS NOT NULL",
         [],
     )?;
-    Ok(())
+    installs::park(tx)
 }
 
 /// The number under which the target knows this operation of the caller.
@@ -534,17 +535,20 @@ impl Joined {
             return Ok(None);
         }
         let mut known = self.db.read_with(|tx| {
-            let found: Option<(String, String)> = tx
+            let found: Option<(String, String, u64)> = tx
                 .query_row(
-                    "SELECT digest,receipt FROM agent_operations WHERE caller=? AND operation=?",
+                    "SELECT digest,receipt,created_ms FROM agent_operations WHERE caller=? AND operation=?",
                     (caller, op),
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            let Some((digest, raw)) = found else {
+            let Some((digest, raw, created)) = found else {
                 return Ok(None);
             };
             let mut receipt: Value = serde_json::from_str(&raw)?;
+            if installs::shown(&mut receipt, created, (self.now)()) {
+                return Ok(Some((digest, receipt)));
+            }
             if let Some(receipt) = receipt.as_object_mut() {
                 receipt.remove("past");
             }

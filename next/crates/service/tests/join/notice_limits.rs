@@ -33,6 +33,7 @@ struct Rig {
     lost: Option<&'static str>,
     cfg: PathBuf,
     line: (PathBuf, String),
+    extensions: control::installs::Extensions,
 }
 fn worker_of(start: &Value, seq: u64) -> Value {
     let mut launch = start.clone();
@@ -96,6 +97,7 @@ impl Rig {
             lost: None,
             cfg,
             line: (key, enc),
+            extensions: Default::default(),
         })
     }
     fn ep(&self, s: &str) -> String {
@@ -129,6 +131,15 @@ impl Rig {
                 serde_json::from_str::<Value>(m.to_text()?)?
             };
             let c = &v["command"];
+            if let Some(event) = self.extensions.answer(c)? {
+                if !event.is_null() {
+                    let event = json!({"type":"event","event":event});
+                    self.ws
+                        .send(Message::Text(event.to_string().into()))
+                        .await?;
+                }
+                continue;
+            }
             match c["command"].as_str() {
                 Some("adapter_request") => {
                     let s = c["payload"]["session_id"].as_str().unwrap().to_owned();
