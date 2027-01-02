@@ -746,6 +746,31 @@ async fn enrolled_identity_reconnect_health_and_sigterm() -> Result<()> {
     Ok(())
 }
 
+/// A stop waits for what somebody asked for, never for what only watches.
+#[tasks::test]
+async fn the_timings_hold_up_no_stop() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let cfg = setup(root)?;
+    ensure!(
+        Command::new(BIN)
+            .arg("--init")
+            .arg(&cfg)
+            .status()?
+            .success()
+    );
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["timings"] = json!(root.join("nobody.sock"));
+    fs::write(&cfg, data.to_string())?;
+    let host = Process::start(&cfg).await?;
+    assert_eq!(host.health().await?["blocked"], false);
+    clock::sleep(Duration::from_secs(90)).await;
+    let asked = clock::Instant::now();
+    host.stop().await?;
+    assert!(asked.elapsed() < Duration::from_secs(1));
+    Ok(())
+}
+
 /// A new token for a name that is taken does not replace the Machine behind it.
 #[tasks::test]
 async fn a_second_machine_cannot_enrol_under_a_taken_name() -> Result<()> {
