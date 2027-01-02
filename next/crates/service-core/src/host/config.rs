@@ -13,6 +13,9 @@ use std::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// Absent, this is the one service, as it always was.
+    #[serde(default)]
+    pub(super) role: super::node::Role,
     pub(super) link: Option<crate::generated::LinkBounds>,
     /// Answers of the two large reads go out packed. Needs `link`.
     #[serde(default)]

@@ -1,0 +1,361 @@
+//! What a node answers. To its page it is the service: the same routes, bodies
+//! and sign-in. It answers from its copy what the copy can tell, by the code of
+//! the main, and passes on everything else. What it cannot answer itself is
+//! never an error here: the main knows.
+use super::{
+    super::{Config, access, limits, now, page, requests, transfers},
+    Main,
+    follow::{self, Followed},
+    passing::Way,
+};
+use crate::{
+    http,
+    join::{Joined, facts::Store},
+};
+use anyhow::Result;
+use axum::{
+    Router,
+    body::{Body, Bytes},
+    extract::Request,
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header, request::Parts},
+    response::{IntoResponse, Response},
+};
+use hyper::service::Service;
+use signin::SignIn;
+use std::{
+    os::unix::fs::DirBuilderExt,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::watch;
+
+/// How old a state is, in milliseconds. Without it, it is the state of now.
+const AGE: &str = "matrix-age";
+/// So long the main may think before an earlier answer of it is shown.
+const THINKS: Duration = Duration::from_millis(1500);
+const SILENT_MS: u64 = 12_000;
+const KEPT: usize = 2 << 20;
+
+struct Node {
+    way: Way,
+    auth: SignIn,
+    store: Arc<Store>,
+    /// Empty until the first copy is whole.
+    here: OnceLock<Here>,
+    /// When a change last went to the main from here.
+    changed: AtomicU64,
+}
+
+struct Here {
+    followed: Arc<Followed>,
+    reads: Router,
+}
+
+pub(in crate::host) async fn application(
+    cfg: &Config,
+    main: &Main,
+    stop: watch::Receiver<bool>,
+) -> Result<Router> {
+    let auth = SignIn::open(cfg.signin.clone())?.with_origins(cfg.additional_origins.clone())?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&cfg.ledger)?;
+    let store = Arc::new(Store::open(&cfg.ledger.join("node.sqlite"))?);
+    let catalog = Arc::new(cfg.catalog().await?);
+    let node = Arc::new(Node {
+        way: Way::new(main, &cfg.public_name)?,
+        auth: auth.clone(),
+        store: store.clone(),
+        here: OnceLock::new(),
+        changed: AtomicU64::new(0),
+    });
+    let reads = {
+        let (scope, uploads, link) = (cfg.scope.clone(), cfg.uploads, cfg.link.is_some());
+        let (owner, offers) = (cfg.signin.owner.clone(), cfg.offers());
+        let kinds: Vec<_> = cfg.provider_kinds().collect();
+        let (options, modes, profiles) =
+            (cfg.session_options, cfg.access_modes, cfg.agent_profiles);
+        let (auth, stop, facts) = (auth.clone(), stop.clone(), store.clone());
+        move |journal: ledger::Journal| -> Result<(Router, Joined)> {
+            let mut service = Joined::new(journal, catalog, scope)
+                .with_provider_kinds(kinds)
+                .with_clock(now)
+                .with_options(options)
+                .with_modes(modes)
+                .with_profiles(profiles)
+                .with_offers(offers)
+                .from_copy(facts);
+            if uploads {
+                service = service.with_uploads();
+            }
+            if link {
+                service = service.with_link(&owner)?;
+            }
+            let mark = service.restore_mark()?;
+            let reads = http::commands(service.clone())
+                .merge(service.upload_routes())
+                .merge(service.clone().read_routes().layer(axum::Extension(stop)));
+            let reads = http::seen(http::marked(reads, mark), service.notices.clone());
+            let reads = access::protect(auth, reads, || {});
+            Ok((reads, service))
+        }
+    };
+    let (own, directory) = (node.clone(), cfg.ledger.clone());
+    let mut ends = stop.clone();
+    let work = async move {
+        let started = async {
+            let copy = follow::first(&own.way, directory.clone()).await?;
+            let journal = copy.journal();
+            let (reads, service) = tokio::task::spawn_blocking(move || reads(journal)).await??;
+            let followed = Arc::new(Followed::new(
+                copy,
+                own.store.clone(),
+                service.notices.clone(),
+                own.auth.clone(),
+                directory,
+            ));
+            let look = followed.clone();
+            tokio::task::spawn_blocking(move || look.look()).await??;
+            let _ = own.here.set(Here {
+                followed: followed.clone(),
+                reads,
+            });
+            anyhow::Ok(followed)
+        };
+        match started.await {
+            Ok(followed) => followed.run(own.way.clone(), stop).await,
+            // Reads and changes go on, only over the slow line.
+            Err(e) => eprintln!("no copy of the ledger: {e}"),
+        }
+    };
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = ends.changed() => {}
+            () = work => {}
+        }
+    });
+    let room = limits::Room::new(&cfg.ledger);
+    let own = node.clone();
+    let router = Router::new()
+        .route(
+            "/healthz",
+            axum::routing::get(async move || own.health(room.low())),
+        )
+        .fallback(async move |request: Request| node.answer(request).await);
+    let (hosts, known) = (auth.clone(), auth.clone());
+    let app = requests(
+        || false,
+        page::mount(router, cfg)?,
+        cfg.uploads,
+        move |headers| hosts.accepts_host(headers),
+        move |req| known.identify(req.method(), req.headers()).map(drop),
+    );
+    let identify = move |req: &Request| auth.identify(req.method(), req.headers()).ok();
+    let app = match cfg.link {
+        Some(_) => transfers::limit(app, cfg.pack_reads, identify.clone()),
+        None => app,
+    };
+    Ok(limits::Places::new().guard(app, move |req| identify(req).is_some()))
+}
+
+/// The reads that the code of this service answers from a ledger alone.
+fn local(parts: &Parts, body: &[u8]) -> bool {
+    match (&parts.method, parts.uri.path()) {
+        (&Method::GET, path) => path == "/v1/me" || path.starts_with("/v1/uploads/"),
+        (&Method::POST, crate::PATH) => {
+            #[derive(serde::Deserialize)]
+            struct Tagged {
+                tag: String,
+            }
+            serde_json::from_slice(body).is_ok_and(|Tagged { tag }| {
+                matches!(
+                    &tag[..],
+                    "list" | "history" | "reasons" | "drafts" | "read_reply"
+                )
+            })
+        }
+        (&Method::POST, path) => {
+            matches!(
+                path,
+                "/v1/transcript" | "/v1/transcript/search" | "/v1/transcript/follow" | "/v1/watch"
+            )
+        }
+        _ => false,
+    }
+}
+
+fn aged(mut answer: Response, age_ms: u64) -> Response {
+    answer.headers_mut().insert(AGE, age_ms.into());
+    answer
+}
+
+impl Node {
+    fn health(&self, low: bool) -> Response {
+        let here = self.here.get();
+        let mut body = serde_json::json!({
+            "node": true,
+            "copy": here.is_some_and(|h| h.followed.serves()),
+            "age_ms": here.map(|h| h.followed.age_ms()),
+        });
+        if low {
+            body["storage_low"] = true.into();
+        }
+        axum::Json(body).into_response()
+    }
+
+    async fn answer(self: Arc<Self>, request: Request) -> Response {
+        let (parts, body) = request.into_parts();
+        // The layer before has read it whole.
+        let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let person = (self.auth.identify(&parts.method, &parts.headers)).is_ok();
+        let here = self.here().filter(|_| person && local(&parts, &body));
+        let Some(here) = here else {
+            return self.pass(parts, body, person).await;
+        };
+        let (reads, followed) = (here.reads.clone(), here.followed.clone());
+        let seen = (parts.headers.get(http::SEEN))
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+            .unwrap_or(0);
+        if followed.notices.next() < seen {
+            // The page saw more than is here. Whoever is first with it.
+            let main = self.clone().pass(parts.clone(), body.clone(), false);
+            tokio::select! {
+                () = followed.notices.at_least(seen) => {}
+                answer = main => return answer,
+            }
+        }
+        let age = followed.age_ms();
+        let request = Request::from_parts(parts.clone(), Body::from(body.clone()));
+        let reads = hyper_util::service::TowerToHyperService::new(reads);
+        let Ok(answer) = reads.call(request).await;
+        if answer.status().is_success() {
+            return aged(answer, age);
+        }
+        self.pass(parts, body, person).await
+    }
+
+    /// The main answers. Only what it said about a read before can take its
+    /// place, and says how old it is.
+    async fn pass(self: Arc<Self>, parts: Parts, body: Bytes, person: bool) -> Response {
+        let key = (person && parts.headers.get(header::UPGRADE).is_none())
+            .then(|| key(&parts, &body))
+            .flatten();
+        let before = match &key {
+            Some(key) => self.before(key).await,
+            None => None,
+        };
+        let asked = self.clone().ask(parts, body, key);
+        let Some((at, before)) = before else {
+            return asked.await;
+        };
+        let silent = (self.here()).is_some_and(|h| h.followed.age_ms() > SILENT_MS);
+        // After a change of a person an earlier answer may be wrong.
+        let changed = at <= self.changed.load(Ordering::SeqCst);
+        let patience = match (silent, changed) {
+            (true, _) => Duration::ZERO,
+            (_, true) => Duration::from_secs(10),
+            _ => THINKS,
+        };
+        // It goes on behind, and the next question gets its answer.
+        let asked = tokio::spawn(asked);
+        match tokio::time::timeout(patience, asked).await {
+            Ok(Ok(answer)) if answer.status() != StatusCode::BAD_GATEWAY => answer,
+            _ => aged(before, now().saturating_sub(at)),
+        }
+    }
+
+    async fn ask(self: Arc<Self>, parts: Parts, body: Bytes, key: Option<String>) -> Response {
+        let here = self.here().map(|h| h.followed.clone());
+        let has = here.as_ref().map(|f| f.has());
+        let answered = match self.way.pass(parts, body, has.as_ref()).await {
+            Ok(answered) => answered,
+            Err(status) => return status.into_response(),
+        };
+        if !answered.read {
+            self.changed.store(now(), Ordering::SeqCst);
+        }
+        if let (Some(news), Some(here)) = (answered.news, here) {
+            here.with_answer(news).await;
+        }
+        match key {
+            Some(key) if answered.read => self.keep(key, answered.answer).await,
+            _ => answered.answer,
+        }
+    }
+
+    fn here(&self) -> Option<&Here> {
+        self.here.get().filter(|h| h.followed.serves())
+    }
+
+    async fn before(&self, key: &str) -> Option<(u64, Response)> {
+        let (store, key) = (self.store.clone(), key.to_owned());
+        let kept = tokio::task::spawn_blocking(move || store.answer(&key)).await;
+        let (at, kept) = kept.ok()?.ok()??;
+        let (kind, body) = kept.split_at_checked(*kept.first()? as usize + 1)?;
+        let mut answer = Body::from(body.to_vec()).into_response();
+        let kind = HeaderValue::from_bytes(&kind[1..]).ok()?;
+        answer.headers_mut().insert(header::CONTENT_TYPE, kind);
+        let private = HeaderValue::from_static("no-store");
+        answer.headers_mut().insert(header::CACHE_CONTROL, private);
+        Some((at, answer))
+    }
+
+    async fn keep(&self, key: String, answer: Response) -> Response {
+        let Some(kind) = can_keep(&answer) else {
+            return answer;
+        };
+        let (parts, body) = answer.into_parts();
+        let Ok(body) = axum::body::to_bytes(body, KEPT).await else {
+            return StatusCode::BAD_GATEWAY.into_response();
+        };
+        let mut kept = vec![kind.len() as u8];
+        kept.extend(kind.as_bytes());
+        kept.extend(&body);
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || store.keep(&key, now(), &kept));
+        Response::from_parts(parts, body.into())
+    }
+}
+
+/// The type of an answer that may be shown again.
+fn can_keep(answer: &Response) -> Option<HeaderValue> {
+    let of = |name| answer.headers().get(name);
+    let size = of(header::CONTENT_LENGTH)?.to_str().ok()?;
+    let may = answer.status() == StatusCode::OK
+        && size.parse::<usize>().is_ok_and(|size| size <= KEPT)
+        && of(header::SET_COOKIE).is_none()
+        && of(header::CONTENT_ENCODING).is_none();
+    of(header::CONTENT_TYPE)
+        .filter(|kind| may && kind.len() < 200)
+        .cloned()
+}
+
+/// The same question of the same person from a page that reads the same. None
+/// for what nobody may be told a second time.
+fn key(parts: &Parts, body: &[u8]) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let path = parts.uri.path_and_query()?.as_str();
+    if !path.starts_with("/v1/")
+        || parts.headers.contains_key(header::RANGE)
+        || !super::super::leaving::ends_with_client(&parts.method, parts.uri.path())
+    {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    let mut part = |bytes: &[u8]| {
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    };
+    part(parts.method.as_str().as_bytes());
+    part(path.as_bytes());
+    part(body);
+    let reads = |headers: &HeaderMap| headers.get("matrix-reads").cloned();
+    part(reads(&parts.headers).as_ref().map_or(b"", |v| v.as_bytes()));
+    Some(format!("{:x}", hash.finalize()))
+}

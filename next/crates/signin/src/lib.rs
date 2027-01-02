@@ -328,6 +328,16 @@ impl SignIn {
         }
     }
 
+    /// The signed-in browsers, for a host that answers reads from a copy.
+    pub fn grants(&self) -> std::io::Result<Vec<(String, String)>> {
+        self.0.persons.grants()
+    }
+
+    /// On such a host: what the service that decides has.
+    pub fn copy_grant(&self, name: &str, text: Option<&str>) -> std::io::Result<()> {
+        self.0.persons.copy(name, text)
+    }
+
     /// Issue and revoke credentials of agents and the CLI.
     pub fn credentials(&self) -> &Credentials {
         &self.0.credentials

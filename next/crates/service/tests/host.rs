@@ -264,6 +264,7 @@ async fn admin(cfg: &Path, action: &str, kind: &str, name: &str) -> Result<Strin
 
 struct Process {
     clock: Option<Clock>,
+    node: Option<node::Node>,
     ledger: PathBuf,
     child: tokio::process::Child,
     addr: SocketAddr,
@@ -276,13 +277,23 @@ impl Process {
         Self::launch(config, tokio::process::Command::new(binary)).await
     }
     async fn launch(config: &Path, mut program: tokio::process::Command) -> Result<Self> {
+        if node::everywhere() {
+            node::allow(config)?;
+        }
         let child = program
             .arg("--config")
             .arg(config)
             .kill_on_drop(true)
             .stdout(Stdio::piped())
             .spawn()?;
-        Self::listener(config, child, false).await
+        let mut process = Self::listener(config, child, false).await?;
+        if node::everywhere() {
+            // Every test then talks to a node, and the main behind it decides.
+            let node = node::Node::start(config, process.addr, "node").await?;
+            process.addr = node.addr;
+            process.node = Some(node);
+        }
+        Ok(process)
     }
     async fn listener(
         config: &Path,
@@ -306,6 +317,7 @@ impl Process {
         Ok(Self {
             child,
             clock: None,
+            node: None,
             addr,
             ledger,
         })
@@ -1322,6 +1334,8 @@ fn asking() -> impl Iterator<Item = ()> {
 mod extension_start;
 #[path = "join/floor.rs"]
 mod floor;
+#[path = "join/node.rs"]
+mod node;
 #[path = "join/websocket.rs"]
 mod websocket;
 

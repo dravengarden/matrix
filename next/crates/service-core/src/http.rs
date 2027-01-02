@@ -215,6 +215,20 @@ pub(crate) fn marked(routes: Router, mark: String) -> Router {
     }))
 }
 
+/// The number of the newest change that a page has seen. It sends the highest
+/// one that any answer told, so that no host shows it an older state.
+pub(crate) const SEEN: &str = "matrix-seen";
+
+pub(crate) fn seen(routes: Router, notices: crate::join::order::Notices) -> Router {
+    routes.layer(axum::middleware::map_response(
+        move |mut answer: axum::response::Response| {
+            // After the state was read: it has no change that is newer.
+            answer.headers_mut().insert(SEEN, notices.last().into());
+            std::future::ready(answer)
+        },
+    ))
+}
+
 async fn command<B: Backend>(
     State(backend): State<Arc<B>>,
     identity: Option<Extension<Caller>>,

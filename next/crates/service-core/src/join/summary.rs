@@ -104,6 +104,50 @@ fn latest_after(
         .map(|mut v| v["frame"]["event"].take()))
 }
 
+/// What changes with each word of an answer. All of it is in the ledger, so a
+/// copy reads it there and the main sends a row only when more has changed.
+pub(super) fn moving(tx: &Transaction<'_>, row: &mut Summary) -> Result<()> {
+    let session = &row.session.clone();
+    let activity = tx
+        .query_row(
+            "SELECT created,changed,title FROM service_activity WHERE session=?",
+            [session],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)),
+        )
+        .optional()?;
+    if let Some((created, changed, title)) = activity {
+        row.created_ms = created;
+        row.changed_ms = changed;
+        if !title.is_empty() {
+            row.title = title;
+        }
+    }
+    let tail = tx.query_row(
+        "SELECT position,changed FROM service_frames WHERE session=? ORDER BY position DESC LIMIT 1",
+        [session], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional()?;
+    if let Some((last, changed)) = tail {
+        row.last = last;
+        row.changed_ms = row.changed_ms.max(changed);
+    }
+    if let Some(v) = latest_after(
+        tx,
+        session,
+        "context_usage",
+        renewal::context_start(tx, session)?,
+    )? {
+        let mut data = json!({"used":v["used"],"size":v["size"]});
+        if let Some(at) = v["observed_at_ms"]
+            .as_u64()
+            .filter(|t| *t > 0 && *t < (1 << 53))
+        {
+            data["observed_at_ms"] = json!(at);
+        }
+        row.context = serde_json::from_value(data).ok();
+    }
+    Ok(())
+}
+
 impl Joined {
     // Same presentation rule as session-rules/attention. Look up only the
     // numbered event of an open decision. This never changes its reply path.
@@ -251,44 +295,37 @@ impl Joined {
         })?;
         row.task = self.task_name(row, reg)?;
         row.watching = self.sidebar_watches(&row.session, reg)?;
-        let session = &row.session;
+        let session = &row.session.clone();
         let active = self.db.read_with(|tx| {
-            let activity = tx.query_row(
-                "SELECT created,changed,title FROM service_activity WHERE session=?",
-                [session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            ).optional()?;
-            if let Some((created, changed, title)) = activity {
-                row.created_ms = created;
-                row.changed_ms = changed;
-                row.title = title;
-            }
-            let tail = tx.query_row(
-                "SELECT position,changed FROM service_frames WHERE session=? ORDER BY position DESC LIMIT 1",
-                [session], |r| Ok((r.get(0)?, r.get(1)?)),
-            ).optional()?;
-            if let Some((last, changed)) = tail {
-                row.last = last;
-                row.changed_ms = row.changed_ms.max(changed);
-            }
-            if let Some(v) = latest_after(tx, session, "context_usage", renewal::context_start(tx, session)?)? {
-                let mut data=json!({"used":v["used"],"size":v["size"]});
-                if let Some(at) = v["observed_at_ms"].as_u64().filter(|t| *t > 0 && *t < (1<<53)) {data["observed_at_ms"]=json!(at);}
-                row.context=serde_json::from_value(data).ok();
-            }
+            moving(tx, row)?;
             if let Some(mut v) = latest(tx, session, "config_options")? {
                 let mut options = v["options"].take();
-                if reg.provider=="grok" && let Some(items)=options.as_array_mut() {
-                    items.retain(|o|o["id"]!="mode");
-                    for item in items { if item["id"]=="permission_mode"{item["id"]=json!("mode");} }
+                if reg.provider == "grok"
+                    && let Some(items) = options.as_array_mut()
+                {
+                    items.retain(|o| o["id"] != "mode");
+                    for item in items {
+                        if item["id"] == "permission_mode" {
+                            item["id"] = json!("mode");
+                        }
+                    }
                 }
                 self.describe_choices(tx, session, &mut options)?;
-                if !options.is_null() && crate::generated::valid_json(&options, 0)
-                    && serde_json::to_vec(&options)?.len() <= 8192 {
+                if !options.is_null()
+                    && crate::generated::valid_json(&options, 0)
+                    && serde_json::to_vec(&options)?.len() <= 8192
+                {
                     row.options = Some(options);
                 }
             }
-            Ok(tx.query_row("SELECT active FROM service_cursor WHERE session=?", [session],
-                |r| r.get::<_, Option<String>>(0)).optional()?.flatten())
+            Ok(tx
+                .query_row(
+                    "SELECT active FROM service_cursor WHERE session=?",
+                    [session],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten())
         })?;
         if row.title.is_empty() {
             // Old journals have no wall clock. Retain zero rather than invent a time.

@@ -285,7 +285,8 @@ model DraftGone { id: Id; revision: Count; }
 alias DraftsGone = List<DraftGone, 500>;
 model Retention { revision: Count; days: Count; }
 model TrashState { done?: CallFlag; gone: GoneItems; drafts?: DraftsGone; kept: KeptItems; retention?: Retention; }
-model Notice { session?: Id; library?: CallFlag; beat?: CallFlag; order?: Count; }
+// `age_ms` comes with a beat when the state shown is not the one of now.
+model Notice { session?: Id; library?: CallFlag; beat?: CallFlag; order?: Count; age_ms?: Count; }
 enum Activity { idle, busy, starting, stopping }
 model UsageContext { used: Count; size: Count; observed_at_ms?: Count; }
 alias SessionOptions = Json<8192>;

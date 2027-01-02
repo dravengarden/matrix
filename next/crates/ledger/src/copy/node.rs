@@ -12,12 +12,15 @@ use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const IMAGES: usize = 8 << 20;
 
 pub struct Copy {
     journal: Journal,
+    /// `State::at`, for whoever must not wait for an increment.
+    at: AtomicU64,
     state: Mutex<State>,
 }
 
@@ -87,12 +90,14 @@ impl Copy {
             .ok()
             .and_then(|text| serde_json::from_slice::<Stands>(&text).ok());
         let at = stands.filter(|s| s.sum == format!("{sum:032x}"));
+        let at = at.map_or(0, |s| s.at);
         Ok(Some(Self {
             journal: Journal::copied(file)?,
+            at: AtomicU64::new(at),
             state: Mutex::new(State {
                 db,
                 side,
-                at: at.map_or(0, |s| s.at),
+                at,
                 sums,
                 sum,
                 images: Images::new(IMAGES),
@@ -110,7 +115,7 @@ impl Copy {
     }
 
     pub fn at(&self) -> u64 {
-        self.state().at
+        self.at.load(Ordering::SeqCst)
     }
 
     /// The sums of each 64 pages, for `Feed::compare`.
@@ -142,6 +147,7 @@ impl Copy {
             return Ok(Applied::Gap);
         };
         state.write(increment, pages.into_iter().map(Ok))?;
+        self.at.store(state.at, Ordering::SeqCst);
         Ok(Applied::Now)
     }
 
@@ -163,6 +169,7 @@ impl Copy {
             .iter()
             .map(|(number, page)| Ok((*number, page.clone())));
         state.write(last, fetched.chain(newer))?;
+        self.at.store(state.at, Ordering::SeqCst);
         drop(state);
         stage.remove()
     }

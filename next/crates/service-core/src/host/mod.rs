@@ -16,6 +16,7 @@ mod folders;
 mod leaving;
 mod limits;
 mod link;
+mod node;
 mod reviews;
 mod side;
 mod skills;
@@ -331,7 +332,12 @@ async fn application(
                 .tools_routes(cfg.tools_enabled(), cfg.session_memory)
                 .layer(axum::Extension(auth.clone())),
         )
-        .merge(service.read_routes().layer(axum::Extension(stop.clone())))
+        .merge(
+            service
+                .clone()
+                .read_routes()
+                .layer(axum::Extension(stop.clone())),
+        )
         .merge(files)
         .merge(browser)
         .merge(activity)
@@ -342,7 +348,8 @@ async fn application(
         .merge(notifications)
         .merge(timings.as_ref().map(reports).unwrap_or_default())
         .fallback(|| async { StatusCode::NOT_FOUND });
-    let doors = access::protect(auth.clone(), http::marked(api, mark), left);
+    let api = http::seen(http::marked(api, mark), service.notices.clone());
+    let doors = access::protect(auth.clone(), api, left);
     let doors = match device {
         Some(push) => push::forget_on_sign_out(push, auth.clone(), doors),
         None => doors,
@@ -352,6 +359,16 @@ async fn application(
         .merge(routes)
         .merge(pictures)
         .merge(health);
+    let feed = match cfg.role {
+        node::Role::Main { nodes: true } if !blocked => Some(node::feed::Feed::start(
+            &db,
+            service.clone(),
+            auth.clone(),
+            cfg.signin.owner.clone(),
+            stop.clone(),
+        )?),
+        _ => None,
+    };
     let guard = auth.clone();
     let admission = machines.clone();
     let app = requests(
@@ -369,9 +386,13 @@ async fn application(
         app
     };
     let app = limits::Places::new().guard(app, move |req| identify(req).is_some());
+    let app = match timings {
+        Some(timings) => timings.watch(app),
+        None => app,
+    };
     Ok((
-        match timings {
-            Some(timings) => timings.watch(app),
+        match feed {
+            Some(feed) => feed.around(app),
             None => app,
         },
         machines,
@@ -501,6 +522,16 @@ const HEADERS: Duration = Duration::from_secs(75);
 
 pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     let began = std::time::Instant::now();
+    if let node::Role::Node(main) = &cfg.role {
+        let (shutdown, stop) = watch::channel(false);
+        let app = node::serve::application(&cfg, main, stop).await?;
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        let mut listener = tokio::net::TcpListener::bind(cfg.listen).await?;
+        println!("{}", listener.local_addr()?);
+        accept(&mut listener, &mut term, app, &shutdown).await;
+        drain(shutdown).await;
+        return Ok(());
+    }
     ensure!(cfg.witness.is_file(), "missing witness");
     everyday::report();
     cfg.everyday = everyday::Everyday::read(&cfg.ledger)?;
@@ -604,20 +635,11 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
         }
     });
     println!("{}", listener.local_addr()?);
-    let mut newest = limits::Newest::default();
-    loop {
-        let (tcp, _) = tokio::select! {
-            biased;
-            _=term.recv()=>break,
-            accepted=axum::serve::Listener::accept(&mut listener)=>accepted,
-        };
-        tokio::spawn(newest.serve(connection(tcp, app.clone(), shutdown.subscribe())));
-    }
+    accept(&mut listener, &mut term, app, &shutdown).await;
     machines.close_admission();
     drop(listener);
     machines.drain_gateway().await;
     drop(machines);
-    drop(app);
     drain(shutdown).await;
     // Work that did not end in time still holds the ledger.
     let close = tokio::task::spawn_blocking(move || ledger.close());
@@ -628,6 +650,23 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
         eprintln!("the ledger keeps its log file");
     }
     Ok(())
+}
+
+async fn accept(
+    listener: &mut tokio::net::TcpListener,
+    term: &mut tokio::signal::unix::Signal,
+    app: Router,
+    shutdown: &watch::Sender<bool>,
+) {
+    let mut newest = limits::Newest::default();
+    loop {
+        let (tcp, _) = tokio::select! {
+            biased;
+            _ = term.recv() => break,
+            accepted = axum::serve::Listener::accept(listener) => accepted,
+        };
+        tokio::spawn(newest.serve(connection(tcp, app.clone(), shutdown.subscribe())));
+    }
 }
 
 // Hyper can discard its response future on a peer reset. Keep the one HTTP/1
@@ -649,6 +688,11 @@ tokio::task_local! {
 /// For a handler that learns only from the body that it changes nothing.
 pub(crate) fn only_reads() {
     let _ = HTTP.try_with(|h| h.write.set(false));
+}
+
+/// Whether the request of this connection is one that may have changed something.
+pub(crate) fn changes() -> bool {
+    HTTP.try_with(|h| h.write.get()).unwrap_or(false)
 }
 
 async fn connection(

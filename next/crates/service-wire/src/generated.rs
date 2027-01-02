@@ -8958,6 +8958,8 @@ pub struct Notice {
     pub beat: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub age_ms: Option<Count>,
 }
 impl<'de> serde::Deserialize<'de> for Notice {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -8972,6 +8974,8 @@ impl<'de> serde::Deserialize<'de> for Notice {
             beat: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             order: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            age_ms: Option<Count>,
         }
         let wire: Wire = object(d)?;
         for value in wire.session.as_slice() {
@@ -8998,11 +9002,20 @@ impl<'de> serde::Deserialize<'de> for Notice {
                 )));
             }
         }
+        for value in wire.age_ms.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Notice.age_ms: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             session: wire.session,
             library: wire.library,
             beat: wire.beat,
             order: wire.order,
+            age_ms: wire.age_ms,
         })
     }
 }

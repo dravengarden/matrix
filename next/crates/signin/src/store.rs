@@ -88,7 +88,7 @@ impl Credentials {
             .map_err(|e| Error::new("credential", e))
     }
 
-    pub(crate) fn check(&self, token: &str) -> Result<String, Refusal> {
+    pub fn check(&self, token: &str) -> Result<String, Refusal> {
         let session = token
             .rsplit_once('.')
             .map(|(session, _)| session)
@@ -391,4 +391,41 @@ impl Persons {
         sessions.sort_by_key(|s| (!s.current, s.expires_ms));
         Ok(BrowserInventory { sessions })
     }
+}
+
+/// Browser sessions of a service that decides, on a host that only reads. The
+/// names are digests of cookies, so neither side ever holds a cookie.
+impl Persons {
+    pub(crate) fn grants(&self) -> io::Result<Vec<(String, String)>> {
+        let mut all = Vec::new();
+        for entry in fs::read_dir(&self.0.0)? {
+            let entry = entry?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !grant(&name) {
+                continue;
+            }
+            match fs::read_to_string(entry.path()) {
+                // It ended meanwhile.
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                text => all.push((name, text?)),
+            }
+        }
+        Ok(all)
+    }
+
+    pub(crate) fn copy(&self, name: &str, text: Option<&str>) -> io::Result<()> {
+        if !grant(name) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        match text {
+            Some(text) => self.0.write(name, text),
+            None => self.0.remove(name).map(drop),
+        }
+    }
+}
+
+fn grant(name: &str) -> bool {
+    !name.is_empty() && (name.bytes()).all(|b| b.is_ascii_hexdigit() || b == b'-')
 }

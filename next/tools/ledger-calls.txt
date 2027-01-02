@@ -15,6 +15,7 @@ lock crates/service-core/src/join/memory.rs memory_notice  a value in memory, he
 lock crates/service-core/src/join/summary.rs describe  a value in memory, held for a few statements without I/O
 lock crates/service-core/src/join/wait.rs defer_end  a value in memory, held for a few statements without I/O
 open crates/ledger/src/backup.rs publish_copy  the ledger itself: its own connection, a copy or a closed file
+open crates/ledger/src/copy/node.rs open  the copy of a node, which nobody else writes and no person waits for
 open crates/ledger/src/database.rs check_image  the ledger itself: its own connection, a copy or a closed file
 open crates/ledger/src/database.rs connect  the ledger itself: its own connection, a copy or a closed file
 open crates/ledger/src/growth.rs record  the ledger itself: its own connection, a copy or a closed file
@@ -25,6 +26,7 @@ open crates/ledger/src/upkeep.rs start  the ledger itself: its own connection, a
 open crates/service-core/src/host/limits.rs used  three header pragmas, read-only, only when the file is over its limit
 open crates/service-core/src/host/machine/floor.rs open  another database: the Machine's floor
 open crates/service-core/src/host/storage/ui_history.rs open  another database: the history of the page's storage
+open crates/service-core/src/join/facts.rs open  another database: the rows beside the copy of a node
 open crates/service-core/src/join/return_check/mod.rs check  a copy, in the check before a return
 open crates/service-core/src/join/return_check/mod.rs reference  a copy, in the check before a return
 open crates/service/src/main.rs check_call_rollback  the stopped service's ledger, in a command of its own
@@ -40,6 +42,10 @@ whole-table crates/service-core/src/host/translation/settings.rs view  one row
 whole-table crates/service-core/src/join/again.rs start_again  starts that wait, at most one for each session
 whole-table crates/service-core/src/join/calls_notice.rs -  a view; each use names a caller or child
 whole-table crates/service-core/src/join/control/acts.rs gone  sessions in Trash
+whole-table crates/service-core/src/join/facts.rs all  not the ledger: one row for each session of a node's own file
+whole-table crates/service-core/src/join/facts.rs keep  not the ledger: the answers kept on a node, at most 64 MiB
+whole-table crates/service-core/src/join/facts.rs sessions  the names alone, one for each session, once a minute
+whole-table crates/service-core/src/join/facts.rs stands  not the ledger: one row
 whole-table crates/service-core/src/join/folders.rs apply  one row for each folder and placed session
 whole-table crates/service-core/src/join/folders.rs read  one row for each folder and placed session
 whole-table crates/service-core/src/join/options.rs valid  each use names the session

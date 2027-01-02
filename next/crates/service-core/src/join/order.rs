@@ -6,7 +6,7 @@
 //! goes on over a restart.
 use aside::Mutex;
 use std::{
-    collections::hash_map::DefaultHasher,
+    collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     sync::{
         Arc, MutexGuard,
@@ -17,6 +17,15 @@ use tokio::sync::broadcast;
 
 struct Shared {
     count: AtomicU64,
+    /// Only the service that decides counts. A copy has its numbers.
+    copied: bool,
+    /// The number of the last change that was told.
+    last: AtomicU64,
+    /// When a copy last heard what the state is, in milliseconds.
+    heard: AtomicU64,
+    /// The last notice of each session, for copies. None while there is none.
+    told: Mutex<Option<HashMap<String, u64>>>,
+    wake: tokio::sync::Notify,
     /// A state is gathered in several reads of the ledger. Two of one session
     /// one after the other, or the later number could have the older half.
     rows: [Mutex<()>; 64],
@@ -25,38 +34,143 @@ struct Shared {
 /// The notices of all accounts of a service, and their count.
 #[derive(Clone)]
 pub(crate) struct Notices {
-    tell: broadcast::Sender<(String, u64)>,
+    tell: Arc<Mutex<broadcast::Sender<(String, u64)>>>,
     shared: Arc<Shared>,
+}
+
+/// What a stream can miss before it has to begin anew.
+const KEPT: usize = 256;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Notices {
     pub(crate) fn new() -> Self {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
+        // Room for a thousand changes in each millisecond, and far
+        // below the largest number a page can hold.
+        Self::from(now_ms() * 1024, false)
+    }
+    /// For a copy whose state has this number.
+    pub(crate) fn copied(at: u64) -> Self {
+        Self::from(at, true)
+    }
+    fn from(count: u64, copied: bool) -> Self {
         Self {
-            tell: broadcast::channel(256).0,
+            tell: Arc::new(Mutex::new(broadcast::channel(KEPT).0)),
             shared: Arc::new(Shared {
-                // Room for a thousand changes in each millisecond, and far
-                // below the largest number a page can hold.
-                count: AtomicU64::new(now * 1024),
+                count: AtomicU64::new(count),
+                copied,
+                last: AtomicU64::new(if copied { count } else { 0 }),
+                heard: AtomicU64::new(0),
+                told: Mutex::default(),
+                wake: tokio::sync::Notify::new(),
                 rows: std::array::from_fn(|_| Mutex::new(())),
             }),
         }
     }
     pub(crate) fn next(&self) -> u64 {
+        if self.shared.copied {
+            return self.shared.count.load(Ordering::SeqCst);
+        }
         self.shared.count.fetch_add(1, Ordering::SeqCst) + 1
     }
     /// After the change is in the ledger.
     pub(crate) fn send(&self, session: String) {
-        let order = self.next();
-        let _ = self.tell.send((session, order));
+        let order = {
+            // `changed` must not take a later number without this session.
+            let mut told = held(&self.shared.told);
+            let order = self.next();
+            if let Some(told) = &mut *told {
+                told.insert(session.clone(), order);
+                self.shared.wake.notify_waiters();
+            }
+            self.shared.last.fetch_max(order, Ordering::SeqCst);
+            order
+        };
+        let _ = held(&self.tell).send((session, order));
+    }
+    /// A state with at least this number has every change that was told here.
+    /// It grows only with a change, so a copy that is up to date has it too.
+    pub(crate) fn last(&self) -> u64 {
+        self.shared.last.load(Ordering::SeqCst)
     }
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<(String, u64)> {
-        self.tell.subscribe()
+        held(&self.tell).subscribe()
     }
     pub(crate) fn receiver_count(&self) -> usize {
-        self.tell.receiver_count()
+        held(&self.tell).receiver_count()
+    }
+    /// From now on `changed` knows what was told.
+    pub(crate) fn remember(&self) {
+        held(&self.shared.told).get_or_insert_default();
+    }
+    /// A number, and everything told after `since` and before it.
+    pub(crate) fn changed(&self, since: u64) -> (u64, Vec<(String, u64)>) {
+        let told = held(&self.shared.told);
+        let order = self.next();
+        let changed = told.iter().flatten().filter(|(_, at)| **at > since);
+        (order, changed.map(|(s, at)| (s.clone(), *at)).collect())
+    }
+    /// Until something is told after `since`.
+    pub(crate) async fn told(&self, since: u64) {
+        let any = || {
+            held(&self.shared.told)
+                .iter()
+                .flatten()
+                .any(|(_, at)| *at > since)
+        };
+        self.until(any).await;
+    }
+    async fn until(&self, done: impl Fn() -> bool) {
+        loop {
+            let wake = self.shared.wake.notified();
+            tokio::pin!(wake);
+            wake.as_mut().enable();
+            if done() {
+                return;
+            }
+            wake.await;
+        }
+    }
+    pub(crate) fn heard(&self, at_ms: u64) {
+        self.shared.heard.fetch_max(at_ms, Ordering::SeqCst);
+    }
+    /// How old the state is that is here. None where it is always the one of now.
+    pub(crate) fn age_ms(&self) -> Option<u64> {
+        let heard = self.shared.heard.load(Ordering::SeqCst);
+        (self.shared.copied).then(|| now_ms().saturating_sub(heard))
+    }
+    /// The copy now has the state of this number. `None` when nobody knows
+    /// what changed: then every stream ends, and the page reads anew.
+    pub(crate) fn reached(&self, order: u64, changed: Option<Vec<(String, u64)>>) {
+        self.shared.count.fetch_max(order, Ordering::SeqCst);
+        let last = match &changed {
+            Some(changed) => changed.iter().map(|(_, at)| *at).max().unwrap_or(0),
+            None => order,
+        };
+        self.shared.last.fetch_max(last, Ordering::SeqCst);
+        let mut tell = held(&self.tell);
+        match changed {
+            Some(changed) if changed.len() < KEPT / 2 => {
+                for one in changed {
+                    let _ = tell.send(one);
+                }
+            }
+            _ => *tell = broadcast::channel(KEPT).0,
+        }
+        drop(tell);
+        self.shared.wake.notify_waiters();
+    }
+    /// Until the copy has at least this state.
+    pub(crate) async fn at_least(&self, order: u64) {
+        self.until(|| self.next() >= order).await;
     }
     /// The number of a state that is gathered while the guard lives.
     pub(crate) fn state(&self, session: &str) -> (MutexGuard<'_, ()>, u64) {

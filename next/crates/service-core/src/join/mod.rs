@@ -61,6 +61,7 @@ mod content;
 mod end;
 mod events;
 mod explain;
+pub(crate) mod facts;
 mod folder_defaults;
 mod folder_erase;
 mod folder_trash;
@@ -211,6 +212,8 @@ pub struct Joined {
     paid_ready: Arc<aside::Mutex<Option<machine_link::CheckReady>>>,
     absence: Arc<aside::Mutex<Option<machine_link::CheckGone>>>,
     pub(crate) notices: order::Notices,
+    /// Set on a copy: what the ledger does not tell about a session.
+    pub(crate) copied: Option<Arc<facts::Store>>,
     dispatch: Arc<tokio::sync::Notify>,
     chunks: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
@@ -369,6 +372,7 @@ impl Joined {
             paid_ready: Default::default(),
             absence: Default::default(),
             notices: order::Notices::new(),
+            copied: None,
             faults: Default::default(),
             dispatch: Arc::default(),
             chunks: Arc::default(),
