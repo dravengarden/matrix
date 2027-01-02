@@ -208,6 +208,37 @@ test("activity requires a project even with an available worker and respects a r
   expect(line.hasWorker(session)).toBe(true);
 });
 
+test("a conversation without a worker is not read for tasks again and again, until a worker comes", async () => {
+  const row = { ...summary, project: "demo" };
+  let worker: Json | undefined;
+  const line = new Matrix(new Service(async (_, init) => Response.json(
+    parse(init.body)["tag"] === "list" ? { ...listing, sessions: [row] }
+      : { ...history, summary: { ...row, worker }, queue: { prompts: [] } },
+  )));
+  let asked = 0;
+  await line.connect((message) => {
+    if (message["type"] !== "session_tasks_updated") return;
+    asked++;
+    // What the page does with it: it reads the list, and that read ends here.
+    line.expireTasks(session);
+  });
+  await line.changed(session);
+  line.expireTasks(session);
+  await sleep(60_000);
+  expect(asked).toBe(0);
+  worker = { state: "available", attempt_id: "first" };
+  await line.changed(session);
+  await sleep(4001);
+  expect(asked).toBe(1);
+  await sleep(4001);
+  expect(asked).toBe(2);
+  worker = undefined;
+  await line.changed(session);
+  await sleep(60_000);
+  expect(asked).toBeLessThanOrEqual(3);
+  line.close();
+});
+
 for (const status of [403, 503, 200]) {
   test("a list without worker detail preserves activity pauses and idle Machines after " + status, async () => {
     const row = { ...summary, project: "demo" };

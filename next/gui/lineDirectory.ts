@@ -319,6 +319,7 @@ export abstract class Directory extends LineState {
       this.activity.delete(item.session);
       clearTimeout(this.taskTimers.get(item.session));
       this.taskTimers.delete(item.session);
+      this.#workerless.delete(item.session);
       this.deleted.set(item.session, item);
       this.actions.forget(item.session);
       this.trash.forget(item.session);
@@ -429,8 +430,10 @@ export abstract class Directory extends LineState {
     };
   }
   hasWorker(session: string): boolean {
-    const row = this.actions.row(session);
-    const poll = this.activity.get(session);
+    return this.#live(this.actions.row(session));
+  }
+  #live(row: T_Summary | undefined): boolean {
+    const poll = row === undefined ? undefined : this.activity.get(row.session);
     return row?.project !== undefined && row.start.tag === "ready" &&
       (row.worker?.state === "available" || (row.worker?.state === "ending" && queuedEnd(row))) &&
       !(poll?.attempt === row.worker.attempt_id && poll.until === Infinity);
@@ -479,7 +482,20 @@ export abstract class Directory extends LineState {
     return this.actions.told();
   }
   // One invalidation per read. Only a mounted task reader requests another list.
+  // Without a worker there is none to read: the next worker asks for it.
   expireTasks(session: string): void {
+    if (this.hasWorker(session)) return this.#expireTasks(session);
+    clearTimeout(this.taskTimers.get(session));
+    this.taskTimers.delete(session);
+    this.#workerless.add(session);
+  }
+  readonly #workerless = new Set<string>();
+  protected wakeTasks(row: T_Summary, replaced: boolean): void {
+    if (!replaced && !(this.#workerless.has(row.session) && this.#live(row))) return;
+    this.#workerless.delete(row.session);
+    this.#expireTasks(row.session);
+  }
+  #expireTasks(session: string): void {
     clearTimeout(this.taskTimers.get(session));
     this.taskTimers.delete(session);
     const poll = this.activity.get(session);
