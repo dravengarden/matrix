@@ -99,19 +99,14 @@ impl Joined {
             {
                 return Ok(Some(issue));
             }
-            use crate::execution::Stopped;
             let detail = match reason {
-                _ if let Some(stopped) =
-                    self.execution.as_ref().and_then(|r| r.stopped(session)) =>
+                Reason::WorkerOffline
+                    if self
+                        .db
+                        .read_with(|tx| crate::execution::stopping(tx, session))?
+                        == Some(crate::execution::Stopped::Ended) =>
                 {
-                    match stopped {
-                        Stopped::Ended => {
-                            "Worker Machine offline. Its commands were stopped on the Machine with the files. The turn ends when the worker Machine is back."
-                        }
-                        Stopped::Asked => {
-                            "Worker Machine offline. Its commands are being stopped on the Machine with the files. The turn ends when the worker Machine is back."
-                        }
-                    }
+                    "Worker Machine offline. Its commands were stopped on the Machine with the files. The turn ends when the worker Machine is back."
                 }
                 Reason::Lost => "Code Machine lost the workspace process.",
                 Reason::Capacity => {
@@ -348,6 +343,7 @@ impl Joined {
         let principal = serde_json::to_vec(owner)?;
         let receipt = Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
+            stopping: None,
             operation: q.operation.clone(),
             session: session.clone(),
             start: None,

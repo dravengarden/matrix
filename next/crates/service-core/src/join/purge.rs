@@ -1331,13 +1331,12 @@ impl Joined {
                         &Swept::default(),
                     )
                 };
-                let end = std::time::Instant::now() + CLOSE_WAIT;
                 let mut done = erase()?;
-                while let Err(kept) = &done
-                    && self.close_kept(kept)?
-                    && std::time::Instant::now() < end
+                // The whole deletion takes the turn to write. It is asked once
+                // more when the workspaces are closed, not while they close.
+                if let Err(kept) = &done
+                    && self.close_kept(kept, CLOSE_WAIT)?
                 {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
                     done = erase()?;
                 }
                 match done {
@@ -1511,19 +1510,28 @@ impl Joined {
     }
 
     /// Closes the workspaces on other Machines once nothing else keeps any of
-    /// these sessions. Says whether their Machines can answer soon.
-    fn close_kept(&self, kept: &[KeptItem]) -> Result<bool> {
+    /// these sessions. Says whether all are closed within this time.
+    fn close_kept(&self, kept: &[KeptItem], wait: std::time::Duration) -> Result<bool> {
+        use crate::execution::Closing;
         let Some(router) = self.closer() else {
             return Ok(false);
         };
         if kept.is_empty() || kept.iter().any(|k| k.reason != CLOSES) {
             return Ok(false);
         }
-        let mut soon = true;
-        for item in kept {
-            soon &= router.close(&item.session)? != crate::execution::Closing::Offline;
+        let end = std::time::Instant::now() + wait;
+        loop {
+            let (mut closed, mut offline) = (true, false);
+            for item in kept {
+                let now = router.close(&item.session)?;
+                closed &= now == Closing::Done;
+                offline |= now == Closing::Offline;
+            }
+            if closed || offline || std::time::Instant::now() >= end {
+                return Ok(closed);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
         }
-        Ok(soon)
     }
 
     /// A refusal is asked again at the next look, as it is then.
@@ -1531,7 +1539,9 @@ impl Joined {
         match self.erase_all(None, plan, &[], None, swept) {
             Ok(Ok(outcome)) => Ok(outcome.gone),
             // The next look finds them closed.
-            Ok(Err(kept)) => self.close_kept(&kept).map(|_| vec![]),
+            Ok(Err(kept)) => self
+                .close_kept(&kept, std::time::Duration::ZERO)
+                .map(|_| vec![]),
             Err(error) if error.to_string().starts_with("not accepted: ") => Ok(vec![]),
             Err(error) => Err(error),
         }

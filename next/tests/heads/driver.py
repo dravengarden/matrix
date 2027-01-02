@@ -10,7 +10,9 @@ import json
 import os
 from pathlib import Path
 import queue
+import random
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -414,6 +416,122 @@ def away(w):
     done("Stop ends the command on the Machine with the files while the worker Machine is away")
 
 
+def alive(name):
+    return subprocess.run(["pgrep", "-f", f"echo t >>{name}"], capture_output=True).returncode == 0
+
+
+def ticking(w, session, name):
+    """A new session whose command does not end by itself."""
+    w.begin(session, "beta", "tick " + name)
+    until(lambda: marks(TWO, name), 60, lambda: w.raw(session)[-2000:])
+    row, = w.items(session)
+    return row["prompt"]
+
+
+def wanted(w, how, session, prompt):
+    """A person presses Stop or End until it is accepted. The answer may not
+    let them think that the command has ended."""
+    def press():
+        if how == "stop":
+            return w.ask("/v1/commands", w.command("stop", session, prompt=prompt), reads="stopping")
+        worker = w.page(session)["summary"].get("worker") or {}
+        return w.ask("/v1/commands", w.command("end_worker", session, attempt_id=worker.get("attempt_id", "a" * 64)), reads="stopping")
+    answers = []
+    until(lambda: answers.append(press()) or answers[-1][0] == 200, 30, lambda: (answers[-1], w.view(session)))
+    return json.loads(answers[-1][1]).get("stopping")
+
+
+def gone(w, session, name, seconds):
+    """Until the command is gone the page says that it may run."""
+    begin = time.monotonic()
+    while alive(name):
+        said = w.issue(session).get("reason") or ""
+        assert "has not confirmed" in said or not alive(name), ("the page is silent", said)
+        assert time.monotonic() < begin + seconds, ("the command goes on", marks(TWO, name), w.view(session))
+        time.sleep(.2)
+    took = round(time.monotonic() - begin, 1)
+    until(lambda: "has not confirmed" not in (w.issue(session).get("reason") or ""), 15, lambda: w.view(session))
+    assert marks(TWO, name)[0].count("b") == 1, ("started twice", marks(TWO, name))
+    return took
+
+
+def cuts(w, count):
+    """Something breaks near a Stop or an End. The accepted wish still arrives."""
+    random.seed(11)
+    parts = ("hands program", "hands line", "both lines", "head line", "service")
+    for turn in range(2 * count):
+        how, part = ("stop", "end")[turn % 2], parts[turn // 2 % len(parts)]
+        session, name = f"n-cut-{turn}", f"cut-{turn}"
+        prompt = ticking(w, session, name)
+        time.sleep(random.choice([0, .5, 1, 3, 7]))
+        if part == "hands program":
+            w.kill_machine(TWO)
+        elif part == "service":
+            w.restart(hard=True)
+        else:
+            for line in dict([("hands line", [TWO]), ("both lines", [HEAD, TWO]), ("head line", [HEAD])])[part]:
+                w.lines[line].cut()
+        time.sleep(random.choice([0, .05, .3, 2, 6]))
+        running = alive(name)
+        answer = wanted(w, how, session, prompt)
+        # An answer without the word is right only if the end is confirmed.
+        assert answer and "has not confirmed" in answer or not alive(name), answer
+        if part == "hands program":
+            time.sleep(random.choice([0, 2, 8, 20]))
+            assert alive(name) and "has not confirmed" in w.issue(session)["reason"], w.view(session)
+            w.machine(TWO)
+        w.connected()
+        print("CUT", turn, how, part, "| ran before", running, "| gone", gone(w, session, name, 20), "s after all was back",
+              "| issue", w.issue(session).get("reason"), flush=True)
+        settle(w, session)
+        leave(w, session)
+    done(f"{count} times Stop and {count} times End near a cut: each accepted one ended the command on the Machine with the files")
+
+
+def headless(w):
+    """The head is gone and the service began anew. It still ends the command."""
+    for turn, (how, hands) in enumerate([("stop", True), ("end", True), ("stop", False), ("end", False)]):
+        session, name = f"n-less-{turn}", f"less-{turn}"
+        prompt = ticking(w, session, name)
+        w.kill_machine(HEAD)
+        if not hands:
+            w.kill_machine(TWO)
+        time.sleep(1)
+        w.restart(hard=True)
+        if hands:
+            w.connected(ONE, TWO)
+        answer = wanted(w, how, session, prompt)
+        assert answer and "has not confirmed" in answer, answer
+        if not hands:
+            time.sleep(3)
+            assert alive(name) and "has not confirmed" in w.issue(session)["reason"], w.view(session)
+            w.machine(TWO)
+            w.connected(ONE, TWO)
+        print("WITHOUT THE HEAD", how, "| files there", hands, "| gone", gone(w, session, name, 20), "s |", w.issue(session), flush=True)
+        w.machine(HEAD)
+        w.connected()
+        w.answer(session, "tick " + name, 60)
+        settle(w, session)
+        leave(w, session)
+    done("without the head and after a restart of the service Stop and End reach the command")
+
+
+def unworked(w):
+    """Only the worker on the head dies. Its command obeys End, also after a restart."""
+    for turn, again in enumerate([False, True]):
+        session, name = f"n-dead-{turn}", f"dead-{turn}"
+        prompt = ticking(w, session, name)
+        assert subprocess.run(["pkill", "-KILL", "-f", "session-id " + session]).returncode == 0
+        if again:
+            w.restart(hard=True)
+            w.connected()
+        until(lambda: w.issue(session), 30, lambda: w.view(session))
+        assert alive(name)
+        wanted(w, "end", session, prompt)
+        print("WITHOUT THE WORKER | restarted", again, "| gone", gone(w, session, name, 20), "s |", w.issue(session), flush=True)
+    done("without its worker End reaches the command")
+
+
 def settle(w, session):
     """A person looks at each command whose end nobody knows."""
     for _ in range(4):
@@ -486,6 +604,9 @@ def erased(w):
 
 def back(w):
     """The release before this one never runs such a session somewhere else."""
+    prompt = ticking(w, "n-open", "open")
+    w.kill_machine(TWO)
+    wanted(w, "stop", "n-open", prompt)
     w.stop()
     settings = json.loads(json.dumps(w.config))
     for head in w.config.pop("heads"):
@@ -493,6 +614,7 @@ def back(w):
             w.config["accounts"].pop(scope)
     w.save()
     w.start(Path(paths["previous"]) / "bin/service")
+    w.machine(TWO)
     w.connected()
     assert "proof-a=x" in w.raw("n-alpha")
     status, data = w.ask("/v1/commands", w.command("prompt", "n-alpha", text="append proof-old"))
@@ -504,8 +626,12 @@ def back(w):
     w.stop()
     w.config = settings
     w.save()
+    assert alive("open"), "the previous release ends nothing"
     w.start()
     w.connected()
+    print("forward again: gone", gone(w, "n-open", "open", 20), "s", flush=True)
+    settle(w, "n-open")
+    leave(w, "n-open")
     w.ask("/v1/commands", w.command("resume", "n-beta"))
     still_works(w, "n-beta", "proof-forward", TWO)
     done("the previous release opens the ledger, keeps such sessions readable and runs nothing for them")
@@ -580,6 +706,13 @@ def main():
             both(w)
         away(w)
         unheard(w)
+        leave(w, "n-beta")
+        leave(w, "n-alpha")
+        cuts(w, int(paths["cuts"]))
+        headless(w)
+        unworked(w)
+        for session in ("n-alpha", "n-beta"):
+            w.do("resume", session)
         removed(w)
         erased(w)
         measure(w)

@@ -1,8 +1,9 @@
 # From the repository root in the pinned shell. $1 is a private file with the
 # built release inputs (pkgs, previous, machine, worker, workerd, executor). The service is built
 # from this checkout, `previous` is the release before it. Nothing runs on this host.
+# $3 is how often Stop and End meet a cut.
 set -euo pipefail
-export INPUTS=$(realpath "$1") PROVIDER=${2:-codex}
+export INPUTS=$(realpath "$1") PROVIDER=${2:-codex} CUTS=${3:-3}
 here=next/tests/heads
 work=$(mktemp -d -p "$(bash tools/gate-tmpdir.sh)")
 trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
@@ -27,4 +28,5 @@ nix build --impure --no-link --print-out-paths -L --expr '
     session = file "session-pack" "SESSION";
     service = file "service" "SERVICE";
     provider = env "PROVIDER";
+    cuts = env "CUTS";
   })'

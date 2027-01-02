@@ -72,7 +72,7 @@ impl Network {
                         code: None,
                         worker: Some((line, epoch)),
                         pending: HashMap::new(),
-                        started: Vec::new(),
+                        ended: Vec::new(),
                         again: None,
                     },
                 )))
@@ -204,9 +204,6 @@ impl Network {
                 return self.capacity(s);
             }
             r.state = State::Held(Reason::WorkerOffline);
-            if let Some(left) = t.left.remove(s) {
-                r.started = left.started;
-            }
             t.sessions.insert(s.clone(), Entry::Active(Box::new(r)));
         }
         let Some(Entry::Active(r)) = t.sessions.get_mut(s) else {

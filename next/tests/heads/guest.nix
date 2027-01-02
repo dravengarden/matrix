@@ -1,6 +1,6 @@
 # One disposable VM without a network card. It holds the service, a worker
 # Machine without files and two Machines with files, each enrolled by itself.
-{ pkgs, service, previous, machine, worker, workerd, executor, content, session, provider }:
+{ pkgs, service, previous, machine, worker, workerd, executor, content, session, provider, cuts ? "3" }:
 let
   python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
   program = pkgs.runCommand "guest-service" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
@@ -44,7 +44,7 @@ in pkgs.testers.runNixOSTest {
         worker = "${worker}/bin/matrix-acp-worker";
         content = "${content}";
         session = "${session}";
-        inherit provider;
+        inherit provider cuts;
         previous = "${previous}";
       };
     };
@@ -55,7 +55,7 @@ in pkgs.testers.runNixOSTest {
     guest.succeed("touch /run/real-program-guest", "test \"$(ls /sys/class/net)\" = lo",
                   "test -z \"$(ip -4 route show)\"", "test -z \"$(ip -6 route show default)\"")
     guest.succeed("VENDORS='anthropic google' bash /etc/floor.sh")
-    status, output = guest.execute("${python}/bin/python3 -u /etc/heads.py 2>&1", timeout=1500)
+    status, output = guest.execute("${python}/bin/python3 -u /etc/heads.py 2>&1", timeout=4800)
     print(output)
     assert status == 0
   '';

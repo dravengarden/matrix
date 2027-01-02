@@ -1464,6 +1464,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         &v.binding,
                     )?;
                     if matches!(request.action, Action::Start | Action::Prompt(_)) {
+                        crate::execution::go_on(tx, &a.session)?;
                         tx.execute(
                             "INSERT INTO agent_call_wait SELECT ?,? WHERE EXISTS(
                             SELECT 1 FROM agent_calls WHERE child=? AND state='open')",

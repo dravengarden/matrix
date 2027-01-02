@@ -1112,6 +1112,7 @@ impl Joined {
         }
         Ok(Some(Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
+            stopping: None,
             session: s.clone(),
             operation: q.operation.clone(),
             start: None,

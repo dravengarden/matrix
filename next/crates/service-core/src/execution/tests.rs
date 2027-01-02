@@ -1679,54 +1679,176 @@ fn a_full_queue_leaves_no_command_in_doubt() {
     }
 }
 
+/// What the Machine `code` was asked, in the words of its process protocol.
+fn asked_of(action: &Action) -> (&str, &str) {
+    match action {
+        Action::Call {
+            command: Command::Invoke { invocation, .. },
+            ..
+        } => (
+            invocation.method.as_str(),
+            invocation.params["processId"].as_str().unwrap(),
+        ),
+        Action::Call {
+            command: Command::Observe { operation_id, .. },
+            ..
+        } => ("observe", operation_id),
+        _ => panic!("no command"),
+    }
+}
+fn said(reply: serde_json::Value) -> Response {
+    result(p::Outcome::Completed { reply })
+}
+fn now_stopping(db: &Journal) -> Option<Stopped> {
+    db.read_with(|tx| stopping(tx, "n-one")).unwrap()
+}
+fn begun(n: &Network, db: &Journal, process: &str) -> machine_link::View {
+    let v = start_on(n, db, "n-one", "code");
+    let start = |id: &str| json!({"processId": id});
+    ask_on(n, "n-one", "code", "a", "process/start", start(process));
+    reply_to(n, "code", said(json!({"result":{}})));
+    let server = start("cowboy-worker-mcp-1");
+    ask_on(n, "n-one", "code", "b", "process/start", server);
+    reply_to(n, "code", said(json!({"result":{}})));
+    v
+}
+
 #[test]
-fn stop_reaches_the_files_while_the_worker_machine_is_away() {
+fn a_stop_is_carried_out_whatever_became_of_the_worker() {
+    for how in ["connected", "held", "away", "restart", "exited", "hands"] {
+        let root = tempfile::tempdir().unwrap();
+        let db = database(&root);
+        let mut n = all_up(&db);
+        let mut v = begun(&n, &db, "long");
+        n.end_commands().unwrap();
+        assert!(asked(&n, "code").is_empty(), "nobody wants its end");
+        match how {
+            "away" | "restart" => n.offline(&line("worker")),
+            "exited" => {
+                v.exited = true;
+                n.worker(&line("worker"), &v).unwrap();
+            }
+            "held" => {
+                ask_on(&n, "n-one", "code", "c", "x", json!({}));
+                reply_to(&n, "code", result(p::Outcome::Unknown));
+                assert_eq!(
+                    n.state("n-one").unwrap(),
+                    Some(State::Held(Reason::UnknownCall))
+                );
+            }
+            "hands" => n.offline(&line("code")),
+            _ => {}
+        }
+        db.write_with(|tx| wish(tx, "n-one")).unwrap();
+        let waits = Some(Stopped::Asked("code".into()));
+        assert_eq!(now_stopping(&db), waits, "{how}");
+        let mut generation = 1;
+        if how == "restart" {
+            drop(n);
+            n = two_hands(db.clone(), 'a');
+            up(&n, "code", 1);
+        } else if how == "hands" {
+            n.end_commands().unwrap();
+            generation = 2;
+            up(&n, "code", 2);
+        }
+        n.end_commands().unwrap();
+        assert_eq!(n.stop_news(|_| true), ["n-one"]);
+        let code = Line {
+            machine: "code".into(),
+            generation,
+        };
+        let ask = |response: Response| {
+            let frames = flushed(&n, "code", generation);
+            let asks = frames.into_iter().filter_map(|f| match f {
+                Frame::Command {
+                    command:
+                        Control::Execution {
+                            request_id,
+                            request,
+                        },
+                } => Some((request_id, request.action)),
+                _ => None,
+            });
+            // The relay checks its own workspace on the same line.
+            let mine: Vec<_> = asks.filter(|(id, _)| id.starts_with("stop-")).collect();
+            let [(id, action)] = &mine[..] else {
+                panic!("{how}: {}", mine.len())
+            };
+            let event = event(id, response);
+            n.accept(&code, Frame::Event { event }).unwrap();
+            let (method, process) = asked_of(action);
+            (method.to_owned(), process.to_owned())
+        };
+        let want = |method: &str| (method.to_owned(), "long".to_owned());
+        assert_eq!(
+            ask(said(json!({"result":{"running":true}}))),
+            want("process/terminate")
+        );
+        assert_eq!(now_stopping(&db), waits, "an answer is no proof");
+        assert_eq!(
+            ask(said(json!({"result":{"closed":true}}))),
+            want("process/read")
+        );
+        n.end_commands().unwrap();
+        assert_eq!(now_stopping(&db), Some(Stopped::Ended), "{how}");
+        assert_eq!(n.stop_news(|_| true), ["n-one"]);
+        n.end_commands().unwrap();
+        let left = flushed(&n, "code", generation);
+        assert!(
+            left.is_empty() || how != "connected",
+            "the tool server goes on"
+        );
+        assert!(n.stop_news(|_| true).is_empty());
+    }
+}
+
+#[test]
+fn a_command_nobody_knows_is_over_only_if_its_start_arrived() {
     let root = tempfile::tempdir().unwrap();
     let db = database(&root);
     let n = all_up(&db);
-    let v = start_on(&n, &db, "n-one", "code");
-    let start = |id: &str| json!({"processId": id});
-    ask_on(&n, "n-one", "code", "a", "process/start", start("long"));
-    ask_on(
-        &n,
-        "n-one",
-        "code",
-        "b",
-        "process/start",
-        start("cowboy-worker-mcp-1"),
-    );
-    assert_eq!(asked(&n, "code").len(), 2);
-    assert_eq!(n.stop("n-one").unwrap(), None, "its worker hears it");
-    n.offline(&line("worker"));
-    assert_eq!(n.stopped("n-one"), None);
-    assert!(n.unstopped() == ["n-one"] && !n.stop_news("n-one"));
-    assert_eq!(n.stop("n-one").unwrap(), Some(Stopped::Asked));
-    assert_eq!(n.stop("n-one").unwrap(), Some(Stopped::Asked));
-    let done = result(p::Outcome::Completed {
-        reply: json!({"result":{"running":true}}),
-    });
-    let Action::Call {
-        binding,
-        command: Command::Invoke { invocation, .. },
-        ..
-    } = reply_to(&n, "code", done)
-    else {
-        panic!()
+    begun(&n, &db, "lost");
+    db.write_with(|tx| wish(tx, "n-one")).unwrap();
+    n.end_commands().unwrap();
+    let unknown = || said(json!({"error":{"code":-32600,"message":"unknown process id lost"}}));
+    reply_to(&n, "code", unknown());
+    reply_to(&n, "code", unknown());
+    let ask = reply_to(&n, "code", result(p::Outcome::Missing));
+    assert_eq!(asked_of(&ask), ("observe", "op-a"));
+    n.end_commands().unwrap();
+    // Its start can still be on the way.
+    assert_eq!(now_stopping(&db), Some(Stopped::Asked("code".into())));
+    n.stops_due();
+    n.end_commands().unwrap();
+    reply_to(&n, "code", unknown());
+    reply_to(&n, "code", unknown());
+    reply_to(&n, "code", said(json!({"result":{}})));
+    // It had begun after the look, so it is ended and looked at again.
+    reply_to(&n, "code", said(json!({"result":{"running":true}})));
+    reply_to(&n, "code", unknown());
+    n.end_commands().unwrap();
+    assert_eq!(now_stopping(&db), Some(Stopped::Ended));
+}
+
+#[test]
+fn a_stop_holds_for_its_turn_and_not_for_the_next() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = all_up(&db);
+    start_on(&n, &db, "n-one", "code");
+    let start = |id: &str| {
+        let params = json!({"processId": id});
+        ask_on(&n, "n-one", "code", id, "process/start", params);
+        reply_to(&n, "code", said(json!({"result":{}})));
+        n.end_commands().unwrap();
+        asked(&n, "code").len()
     };
-    assert!(*binding == on("code", "n-one"));
-    assert_eq!(invocation.method, "process/terminate");
-    assert_eq!(invocation.params, start("long"));
-    assert_eq!(n.stopped("n-one"), Some(Stopped::Ended));
-    assert!(n.stop_news("n-one") && !n.stop_news("n-one"));
-    assert!(n.unstopped().is_empty());
-    assert!(asked(&n, "code").is_empty(), "the tool server goes on");
-    up(&n, "worker", 2);
-    let line = Line {
-        machine: "worker".into(),
-        generation: 2,
-    };
-    n.worker(&line, &v).unwrap();
-    assert_eq!(n.stopped("n-one"), None);
+    db.write_with(|tx| wish(tx, "n-one")).unwrap();
+    assert_eq!(start("late"), 1, "asked for after the Stop");
+    db.write_with(|tx| go_on(tx, "n-one")).unwrap();
+    assert_eq!(start("next"), 0);
+    assert!(matches!(now_stopping(&db), Some(Stopped::Asked(_))));
 }
 
 #[test]

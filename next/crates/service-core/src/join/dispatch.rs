@@ -839,24 +839,13 @@ impl Joined {
         self.dispatch.notify_one();
     }
 
-    /// A stop can be on its way just when the worker Machine goes. Nobody knows
-    /// then whether it arrived, and it is not sent again.
-    fn stop_left(&self) {
-        let Some(router) = &self.execution else {
-            return;
-        };
-        for s in router.unstopped() {
-            if self.mine(&s, "stop") {
-                let done = self.latest(&s).and_then(|(_, state)| {
-                    if state["cursor"]["stop_id"].is_string() {
-                        router.stop(&s)?;
-                    }
-                    Ok(())
-                });
-                self.apart(&s, "stop", done);
-                if router.stop_news(&s) {
-                    self.changed(&s);
-                }
+    /// Commands on other Machines that a person wants ended, whatever became of
+    /// their worker. Each account does this for all of them.
+    fn end_commands(&self) {
+        if let Some(router) = &self.execution {
+            self.whole("stop", &router.end_commands());
+            for s in router.stop_news(|s| self.mine(s, "stop")) {
+                self.changed(&s);
             }
         }
     }
@@ -939,21 +928,20 @@ impl Joined {
             }
         }
         let result = result?;
-        let mut gap = match &result {
-            Outcome::NotWritten(n) if waiting(&result) => Some(n.proof.as_str()),
-            _ => None,
-        };
-        if gap.is_some()
-            && matches!(action, Action::Cancel)
-            && let Some(router) = &self.execution
-        {
-            gap = match router.stop(session)? {
-                Some(crate::execution::Stopped::Ended) => Some("stop-ended"),
-                Some(crate::execution::Stopped::Asked) => Some("stop-asked"),
-                None => gap,
-            };
+        // The other sessions say why they wait in their start and their issue.
+        if self.head.is_some() {
+            self.note_gap(
+                session,
+                match &result {
+                    Outcome::NotWritten(n)
+                        if waiting(&result) && !matches!(action, Action::Cancel) =>
+                    {
+                        Some(n.proof.as_str())
+                    }
+                    _ => None,
+                },
+            );
         }
-        self.note_gap(session, gap);
         if !waiting(&result) {
             self.person_send_used(session, &action, &result);
         }
@@ -1043,7 +1031,7 @@ impl Joined {
                         waiting.push(session);
                     }
                 }
-                self.stop_left();
+                self.end_commands();
                 self.sleep_workers(link, &waiting);
                 self.end_pass();
             }

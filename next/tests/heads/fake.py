@@ -143,6 +143,10 @@ def work(text):
         # A repeat would leave more than one begin.
         code = place.run(f"echo begin >>{name}; sleep 8; echo end >>{name}", 90)
         return f"exit {code}: {place.read(name).split()}" if code == 0 else "cancelled"
+    if verb == "tick":
+        # Longer than any bound of a worker. Only an end from outside stops it.
+        code = place.run(f"echo b >>{name}; i=0; while [ $i -lt 400 ]; do echo t >>{name}; sleep 1; i=$((i+1)); done", 600)
+        return "cancelled" if code else "exit 0"
     assert verb == "bench"
     place.run("printf x >sample")
     result = dict(command=timed(lambda: place.run("true"), 30), read=timed(lambda: place.read("sample"), 30))

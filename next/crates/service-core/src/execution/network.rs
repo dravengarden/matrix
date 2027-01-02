@@ -15,7 +15,7 @@ use std::{
         mpsc::SyncSender,
     },
 };
-pub(crate) use stop::{Closing, Stopped};
+pub(crate) use stop::Closing;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -115,8 +115,12 @@ struct Table {
     sessions: HashMap<String, Entry>,
     /// When a preparation that was refused for now is asked again.
     again: HashMap<String, Instant>,
-    /// Sessions whose worker is away while their files are not.
-    left: HashMap<String, stop::Left>,
+    /// Commands that a person wants ended, by session and start.
+    stops: HashMap<(String, String), stop::Ending>,
+    /// What ended since the last look and still has its note in the ledger.
+    ended: Vec<(String, Ended)>,
+    /// Sessions whose page does not know yet how far a Stop is.
+    news: std::collections::BTreeSet<String>,
 }
 pub(crate) struct Network {
     pub(super) db: Journal,
@@ -293,6 +297,12 @@ impl Network {
     #[cfg(test)]
     pub(super) fn waited(&self) {
         self.table.lock().unwrap().again.clear();
+    }
+    #[cfg(test)]
+    pub(super) fn stops_due(&self) {
+        self.table.lock().unwrap().stops.values_mut().for_each(|e| {
+            e.due();
+        });
     }
     fn lock(&self) -> Checked<std::sync::MutexGuard<'_, Table>> {
         self.table.lock().map_err(|_| Error::Closed)
@@ -602,7 +612,15 @@ impl Network {
                         .map_err(|_| Error::Storage)?
                     {
                         owner = Some(s.clone());
-                        if r.binding.is_none() && matches!(r.state, State::Held(_)) {
+                        table
+                            .ended
+                            .extend(r.ended.drain(..).map(|what| (s.clone(), what)));
+                        // A note too many costs one question at the next Stop.
+                        let over = table.ended.len().saturating_sub(4096);
+                        table.ended.drain(..over);
+                        if r.binding.is_none() && matches!(r.state, State::Held(_))
+                            || r.state == State::Held(Reason::UnconfirmedClose)
+                        {
                             table.again.insert(s.clone(), Instant::now() + AGAIN);
                         }
                     }
@@ -662,7 +680,6 @@ impl Execution for Network {
         {
             self.changes.fetch_add(1, Ordering::SeqCst);
             t.lines.0.remove(&line.machine);
-            self.leave(&mut t, line);
             let _ = self.tick(&mut t);
             // Sessions of other worker Machines go on.
             t.sessions.retain(|_, entry| match entry {
@@ -767,10 +784,7 @@ impl Execution for Network {
             if let Frame::Command {
                 command: Control::Execution { request_id, .. },
             } = &frame
-                && !table
-                    .left
-                    .values()
-                    .any(|l| l.asked.contains_key(request_id))
+                && !table.stops.values().any(|e| e.asked(request_id))
                 && !table.sessions.values().any(|e| match e {
                     Entry::Runtime { id, .. } => id == request_id,
                     Entry::Active(r) => r.pending.contains_key(request_id),

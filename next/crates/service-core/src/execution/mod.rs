@@ -14,14 +14,14 @@ use std::{
 };
 
 mod storage;
-pub(crate) use storage::{SCHEMA, closed, review};
+pub(crate) use storage::{SCHEMA, Stopped, closed, go_on, review, stopping, wish};
 #[cfg(test)]
 mod tests;
 
 mod network;
 pub use machine_link::Line;
 pub use network::Target;
-pub(crate) use network::{Closing, Network, Stopped};
+pub(crate) use network::{Closing, Network};
 
 /// Serialize generation changes with dispatch. A send is a bounded, immediate
 /// admission to this exact line. Never move queued bytes to a successor.
@@ -62,8 +62,6 @@ pub enum Reason {
 
 /// Commands of one session that wait for an answer.
 const LIMIT: usize = 24;
-/// Commands of one session that can be ended without its worker.
-const STARTED: usize = 64;
 /// A refusal that passes is not asked again before this.
 const AGAIN: Duration = Duration::from_secs(5);
 const DEADLINE: Duration = Duration::from_secs(60);
@@ -71,6 +69,13 @@ const DEADLINE: Duration = Duration::from_secs(60);
 const REPEAT: Duration = Duration::from_millis(p::MAX_WAIT_MS + 5_000);
 // Workspace adapter budget plus 30 seconds for the response.
 const PREPARE_DEADLINE: Duration = Duration::from_secs(360);
+
+/// What a command that is over is known by.
+enum Ended {
+    Process(String),
+    /// The operation that started it, or was to.
+    Start(String),
+}
 
 struct Pending {
     since: Instant,
@@ -101,8 +106,8 @@ pub struct Relay {
     binding: Option<BindingV1>,
     state: State,
     pending: HashMap<String, Pending>,
-    /// Commands that no answer or event has ended yet, newest last.
-    started: Vec<String>,
+    /// Commands that an answer or an event ended since the last look.
+    ended: Vec<Ended>,
     again: Option<Instant>,
 }
 
@@ -139,7 +144,7 @@ impl Relay {
             binding: None,
             state: State::Preparing,
             pending: HashMap::new(),
-            started: Vec::new(),
+            ended: Vec::new(),
             again: None,
         };
         relay.reserve()?;
@@ -327,7 +332,6 @@ impl Relay {
         } else {
             match self.admit(command) {
                 Ok(Some((command, expected))) => {
-                    self.note_start(&command);
                     let action = Action::Call {
                         session_id: self.session.clone(),
                         binding: Box::new(binding),
@@ -445,6 +449,17 @@ impl Relay {
                     )
                 {
                     self.completed(&op)?;
+                    if let Response::Call {
+                        response:
+                            p::Response::Operation {
+                                outcome: p::Outcome::Completed { reply },
+                            },
+                    } = &response
+                        && reply.get("error").is_some()
+                    {
+                        // A start that was refused left nothing behind.
+                        self.ended.push(Ended::Start(op));
+                    }
                 }
                 reply.response = if valid { response } else { unknown(expected) };
                 if let Some((line, _)) = &self.worker {
@@ -482,20 +497,6 @@ impl Relay {
         self.dispatch(lines, action, Kind::Close)
     }
 
-    /// What Stop has to end if the worker is away. A tool server serves later
-    /// turns too, and the worker never ends it with a turn.
-    fn note_start(&mut self, command: &Command) {
-        if let Command::Invoke { invocation, .. } = command
-            && invocation.method == "process/start"
-            && let Some(id) = invocation.params["processId"].as_str()
-            && !id.starts_with("cowboy-worker-mcp-")
-        {
-            self.started.push(id.into());
-            if self.started.len() > STARTED {
-                self.started.remove(0);
-            }
-        }
-    }
     fn note_ends(&mut self, response: &Response) {
         let Response::Call {
             response: p::Response::Events { events, .. },
@@ -504,12 +505,11 @@ impl Relay {
             return;
         };
         for event in events {
-            if matches!(
-                event.message["method"].as_str(),
-                Some("process/exited" | "process/closed")
-            ) && let Some(id) = event.message["params"]["processId"].as_str()
+            // Only closed: what an exited shell left behind still runs.
+            if event.message["method"] == "process/closed"
+                && let Some(id) = event.message["params"]["processId"].as_str()
             {
-                self.started.retain(|p| p != id);
+                self.ended.push(Ended::Process(id.into()));
             }
         }
     }

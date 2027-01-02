@@ -68,14 +68,11 @@ fn gap_text(proof: &str) -> &'static str {
         "waiting-worker" => "its worker is not ready",
         "waiting-binding" => "its worker is not confirmed",
         "waiting-worker-limit" => "its Machine runs as many workers as it may",
-        "waiting-admission" => "its account does not allow it now",
         "waiting-floor" => "the network rule of its Machine is not confirmed",
         "waiting-options" => "the worker has not confirmed its options",
         "waiting-attempt" => "the outcome of an earlier message is open",
         "waiting-storage" => "the service cannot record it now",
         "waiting-write" => "the line to its Machine is busy",
-        "stop-asked" => "Stop waits for a Machine that is not connected",
-        "stop-ended" => "its commands were stopped, its worker Machine is not connected",
         _ => "it cannot be sent yet",
     }
 }
@@ -119,6 +116,8 @@ pub(super) struct Runtime {
 impl Joined {
     /// `None` once nothing is in the way any more.
     pub(super) fn note_gap(&self, s: &str, proof: Option<&str>) {
+        // A place, the pacing or the account. The start says which.
+        let proof = proof.filter(|p| *p != "waiting-admission");
         let mut rt = self.runtime.lock().unwrap();
         let changed = match proof {
             None => rt.gaps.remove(s).is_some_and(|g| g.shown),

@@ -1,40 +1,167 @@
-//! What a person can end while a part is away: the commands of a session
-//! whose worker Machine is gone, and the workspace of a deleted session.
+//! What a person can end while a part is away: the commands of a session, and
+//! the workspace of a deleted session.
+//!
+//! A Stop or an End is a wish in the ledger. This is the only place that
+//! carries it out, and it goes on until the Machine with the files confirms
+//! that the command is gone. It never starts anything.
 use super::*;
+use std::hash::{BuildHasher, RandomState};
 
-/// What a session whose worker Machine went away still has on the other one.
-pub(super) struct Left {
-    line: Line,
+/// A start that is found nowhere for this long never arrived.
+const ABSENT: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Terminate,
+    /// Only this proves the end. An answer to the one above does not.
+    Read,
+    /// The process is unknown. Did its start arrive at all?
+    Started,
+}
+
+/// One command on its way to its end. The wish itself is in the ledger.
+pub(super) struct Ending {
+    process: String,
     service: String,
     binding: BindingV1,
-    pub(super) started: Vec<String>,
-    /// Set once a person wanted it to stop.
-    at: Option<Instant>,
-    pub(super) asked: HashMap<String, String>,
-    /// What the page was told last.
-    shown: Option<Stopped>,
+    line: Option<Line>,
+    step: Step,
+    asked: Option<(String, Instant)>,
+    next: Instant,
+    rounds: u32,
+    started: bool,
+    absent: Option<Instant>,
 }
 
-impl Left {
-    fn news(&self) -> Option<Stopped> {
-        self.at
-            .map(|_| self.told())
-            .filter(|told| self.shown != Some(*told))
+impl Ending {
+    pub(super) fn asked(&self, id: &str) -> bool {
+        self.asked.as_ref().is_some_and(|(own, _)| own == id)
     }
-    fn told(&self) -> Stopped {
-        if self.started.is_empty() {
-            Stopped::Ended
-        } else {
-            Stopped::Asked
+
+    fn send(&mut self, lines: &mut Ports, s: &str, start: &str) {
+        let now = Instant::now();
+        let Some(line) = lines.current(&self.binding.environment.machine_id) else {
+            self.line = None;
+            return;
+        };
+        if self.line.as_ref() != Some(&line) {
+            (self.line, self.asked, self.absent) = (Some(line.clone()), None, None);
+            (self.step, self.next, self.rounds) = (Step::Terminate, now, 0);
         }
+        if (self.asked.as_ref()).is_some_and(|(_, at)| now.duration_since(*at) < REPEAT)
+            || now < self.next
+            || !lines.room(&line)
+        {
+            return;
+        }
+        let random = || RandomState::new().hash_one(now);
+        let id = format!("stop-{:016x}{:016x}", random(), random());
+        let invoke = |method: &str, params| Command::Invoke {
+            invocation: p::Invocation {
+                operation_id: id.clone(),
+                method: method.into(),
+                params,
+            },
+            wait_ms: p::MAX_WAIT_MS,
+        };
+        let process = &self.process;
+        let command = match self.step {
+            Step::Terminate => invoke(
+                "process/terminate",
+                serde_json::json!({"processId": process}),
+            ),
+            Step::Read => invoke(
+                "process/read",
+                serde_json::json!({"processId": process, "afterSeq": null, "maxBytes": 1, "waitMs": 0}),
+            ),
+            Step::Started => Command::Observe {
+                operation_id: start.into(),
+                wait_ms: 0,
+            },
+        };
+        let request = Box::new(Request {
+            service_id: self.service.clone(),
+            machine_id: line.machine.clone(),
+            action: Action::Call {
+                session_id: s.into(),
+                binding: Box::new(self.binding.clone()),
+                command,
+            },
+        });
+        let command = Control::Execution {
+            request_id: id.clone(),
+            request,
+        };
+        self.asked = lines
+            .send(&line, Frame::Command { command })
+            .then_some((id, now));
     }
-}
 
-/// Stop, as far as the Machine with the files has confirmed it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Stopped {
-    Asked,
-    Ended,
+    #[cfg(test)]
+    pub(super) fn due(&mut self) {
+        self.next = Instant::now();
+    }
+
+    fn later(&mut self) {
+        self.step = Step::Terminate;
+        self.next = Instant::now() + Duration::from_secs((1 << self.rounds.min(5)).min(30));
+        self.rounds += 1;
+    }
+
+    /// Whether the command is gone.
+    fn heard(&mut self, response: &Response) -> bool {
+        self.asked = None;
+        let outcome = match response {
+            // What kept the workspace is gone, and its commands with it.
+            Response::Refused {
+                reason: Refusal::EnvironmentLost,
+            }
+            | Response::Call {
+                response:
+                    p::Response::Refused {
+                        reason: p::Refusal::EnvironmentLost,
+                    },
+            } => return true,
+            Response::Call {
+                response: p::Response::Operation { outcome },
+            } => outcome,
+            _ => {
+                self.later();
+                return false;
+            }
+        };
+        match (self.step, outcome) {
+            (Step::Terminate, _) => self.step = Step::Read,
+            (Step::Read, p::Outcome::Completed { reply }) => {
+                if reply.pointer("/result/closed") == Some(&true.into()) {
+                    return true;
+                }
+                // As the executor says it, and only for this process.
+                let unknown = reply.pointer("/error/message").and_then(|m| m.as_str())
+                    == Some(&format!("unknown process id {}", self.process));
+                if !unknown {
+                    self.later();
+                } else if self.started {
+                    return true;
+                } else {
+                    self.step = Step::Started;
+                }
+            }
+            // It may have begun just after the look. Look again.
+            (Step::Started, p::Outcome::Completed { .. }) => {
+                self.started = true;
+                self.step = Step::Terminate;
+            }
+            (Step::Started, p::Outcome::Missing) => {
+                if self.absent.get_or_insert_with(Instant::now).elapsed() >= ABSENT {
+                    return true;
+                }
+                self.later();
+            }
+            _ => self.later(),
+        }
+        false
+    }
 }
 
 /// Where the workspace of a session to be deleted is now.
@@ -46,114 +173,71 @@ pub(crate) enum Closing {
 }
 
 impl Network {
-    /// The worker Machine of these sessions is gone. Their commands go on.
-    pub(super) fn leave(&self, t: &mut Table, line: &Line) {
-        let Table { sessions, left, .. } = t;
-        for (s, entry) in sessions {
-            let Entry::Active(r) = entry else { continue };
-            if r.intent.runtime.machine_id == line.machine
-                && let (Some(code), Some(binding)) = (&r.code, &r.binding)
-            {
-                left.insert(
-                    s.clone(),
-                    Left {
-                        line: code.clone(),
-                        service: r.service.clone(),
-                        binding: binding.clone(),
-                        started: std::mem::take(&mut r.started),
-                        at: None,
-                        asked: HashMap::new(),
-                        shown: None,
-                    },
-                );
-            }
-        }
-    }
-
-    /// Sessions whose worker Machine is away while commands of theirs may run,
-    /// and those whose page does not know yet that they ended.
-    pub(crate) fn unstopped(&self) -> Vec<String> {
-        self.table.lock().map_or(vec![], |t| {
-            let open = t
-                .left
-                .iter()
-                .filter(|(_, l)| !l.started.is_empty() || l.news().is_some());
-            open.map(|(s, _)| s.clone()).collect()
-        })
-    }
-
-    /// Whether the page has to be told. Says so once.
-    pub(crate) fn stop_news(&self, s: &str) -> bool {
-        self.table.lock().is_ok_and(|mut t| {
-            t.left.get_mut(s).is_some_and(|l| {
-                let news = l.news();
-                l.shown = news.or(l.shown);
-                news.is_some()
-            })
-        })
-    }
-
-    /// A person stopped the turn and its worker cannot hear it. Its commands
-    /// end on the Machine with the files. Ending one twice changes nothing, so
-    /// this is asked again until it is confirmed.
-    pub(crate) fn stop(&self, s: &str) -> Result<Option<Stopped>> {
-        let mut t = self
-            .table
-            .lock()
-            .map_err(|_| anyhow::anyhow!("execution unavailable"))?;
-        let Table { lines, left, .. } = &mut *t;
-        let Some(l) = left.get_mut(s) else {
-            return Ok(None);
-        };
-        let now = Instant::now();
-        if l.at
-            .is_some_and(|at| l.started.is_empty() || now < at + 2 * AGAIN)
+    /// Carry out what the ledger wants ended. Called from the dispatcher, never
+    /// from a line. The ledger is asked before the table is taken.
+    pub(crate) fn end_commands(&self) -> Result<()> {
+        let gone = || anyhow::anyhow!("execution unavailable");
+        let ended = std::mem::take(&mut self.table.lock().map_err(|_| gone())?.ended);
+        if !ended.is_empty()
+            && let Err(error) = storage::over(&self.db, &ended)
         {
-            return Ok(Some(l.told()));
+            self.table.lock().map_err(|_| gone())?.ended.extend(ended);
+            return Err(error);
         }
-        l.at = Some(now);
-        l.asked.clear();
-        if let Some(line) = lines.current(&l.line.machine) {
-            l.line = line.clone();
-            for process in &l.started {
-                let id: String = self.db.read_with(|tx| {
-                    Ok(
-                        tx.query_row("SELECT 'stop-'||lower(hex(randomblob(16)))", [], |r| {
-                            r.get(0)
-                        })?,
-                    )
-                })?;
-                let action = Action::Call {
-                    session_id: s.into(),
-                    binding: Box::new(l.binding.clone()),
-                    command: Command::Invoke {
-                        invocation: p::Invocation {
-                            operation_id: id.clone(),
-                            method: "process/terminate".into(),
-                            params: serde_json::json!({"processId": process}),
-                        },
-                        wait_ms: p::MAX_WAIT_MS,
-                    },
-                };
-                let request = Box::new(Request {
-                    service_id: l.service.clone(),
-                    machine_id: line.machine.clone(),
-                    action,
-                });
-                let command = Control::Execution {
-                    request_id: id.clone(),
-                    request,
-                };
-                if !lines.room(&line) || !lines.send(&line, Frame::Command { command }) {
-                    break;
+        let wanted = storage::wanted(&self.db)?;
+        let mut t = self.table.lock().map_err(|_| gone())?;
+        let t = &mut *t;
+        // Only now the page would read that it is over.
+        t.news.extend(
+            ended
+                .into_iter()
+                .filter_map(|(s, what)| matches!(what, Ended::Start(_)).then_some(s)),
+        );
+        let mut old = std::mem::take(&mut t.stops);
+        for w in wanted {
+            let key = (w.session, w.start);
+            let Some(binding) = w.binding.filter(|_| w.state != State::Closed) else {
+                // It has no workspace, so nothing of it runs.
+                t.ended.push((key.0, Ended::Start(key.1)));
+                continue;
+            };
+            let mut e = old.remove(&key).unwrap_or_else(|| {
+                t.news.insert(key.0.clone());
+                Ending {
+                    process: w.process,
+                    service: w.service,
+                    binding: binding.clone(),
+                    line: None,
+                    step: Step::Terminate,
+                    asked: None,
+                    next: Instant::now(),
+                    rounds: 0,
+                    started: false,
+                    absent: None,
                 }
-                l.asked.insert(id, process.clone());
+            });
+            // A lost workspace is replaced by another one.
+            e.binding = binding;
+            if w.state != State::Closing {
+                e.send(&mut t.lines, &key.0, &key.1);
             }
+            t.stops.insert(key, e);
         }
-        Ok(Some(l.told()))
+        t.news.extend(old.into_keys().map(|(s, _)| s));
+        Ok(())
     }
 
-    /// Whether this answer was to a stop of above.
+    /// The sessions of one account whose page has to be told.
+    pub(crate) fn stop_news(&self, mine: impl Fn(&str) -> bool) -> Vec<String> {
+        let all = (self.table.lock()).map_or_else(|_| Default::default(), |t| t.news.clone());
+        let all: Vec<_> = all.into_iter().filter(|s| mine(s)).collect();
+        if let Ok(mut t) = self.table.lock() {
+            t.news.retain(|s| !all.contains(s));
+        }
+        all
+    }
+
+    /// Whether this answer was to a question of above.
     pub(super) fn stopped_one(
         &self,
         t: &mut Table,
@@ -161,37 +245,29 @@ impl Network {
         id: &str,
         response: &Response,
     ) -> bool {
-        let Some((s, l)) = (t.left.iter_mut()).find(|(_, l)| l.asked.contains_key(id)) else {
+        let Table {
+            stops,
+            lines,
+            ended,
+            ..
+        } = t;
+        let Some((key, e)) = stops.iter_mut().find(|(_, e)| e.asked(id)) else {
             return false;
         };
-        if l.line != *line {
+        if e.line.as_ref() != Some(line) {
             return true;
         }
-        let process = l.asked.remove(id);
-        let ended = matches!(
-            response,
-            Response::Call {
-                response: p::Response::Operation {
-                    outcome: p::Outcome::Completed { .. }
-                } | p::Response::Refused {
-                    reason: p::Refusal::EnvironmentLost
-                }
-            } | Response::Refused {
-                reason: Refusal::EnvironmentLost
-            }
-        );
-        if ended {
-            l.started.retain(|p| Some(p) != process.as_ref());
+        if !e.heard(response) {
+            e.send(lines, &key.0, &key.1);
+            return true;
         }
-        let s = s.clone();
-        self.wake(t, &s);
+        let key = key.clone();
+        stops.remove(&key);
+        ended.push((key.0, Ended::Start(key.1)));
+        for dispatch in t.dispatch.values() {
+            dispatch.notify_one();
+        }
         true
-    }
-
-    pub(crate) fn stopped(&self, s: &str) -> Option<Stopped> {
-        let t = self.table.lock().ok()?;
-        let l = t.left.get(s)?;
-        l.at.map(|_| l.told())
     }
 
     /// The first step of a deletion for good. The caller knows that no worker
@@ -208,7 +284,7 @@ impl Network {
             _ => {}
         }
         t.sessions.remove(s);
-        t.left.remove(s);
+        t.stops.retain(|(of, _), _| of != s);
         let Some((target, mut relay)) = self
             .stored(s)
             .map_err(|_| anyhow::anyhow!("execution unavailable"))?
@@ -217,6 +293,12 @@ impl Network {
         };
         if relay.state == State::Closed {
             return Ok(Closing::Done);
+        }
+        if relay.state == State::Held(Reason::UnconfirmedClose)
+            && t.again.get(s).is_some_and(|at| Instant::now() < *at)
+        {
+            // Refused just now. It is not written and sent again at once.
+            return Ok(Closing::Asked);
         }
         let Some(line) = t.lines.current(&target.code) else {
             return Ok(Closing::Offline);

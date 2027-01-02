@@ -803,6 +803,7 @@ impl Joined {
         {
             return Ok(Response::Accepted(Accepted {
                 tag: AcceptedTag::Accepted,
+                stopping: None,
                 session: session.into(),
                 operation: op.into(),
                 start: None,
@@ -1191,6 +1192,11 @@ impl Joined {
         }
         Ok(Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
+            stopping: if matches!(request, Request::Stop(_)) {
+                self.told_stopping(session)
+            } else {
+                None
+            },
             session: session.into(),
             operation: op.into(),
             start: if create {

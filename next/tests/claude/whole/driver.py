@@ -319,9 +319,11 @@ class World:
         until(lambda: all(away()[n] is None for n in names or self.machines), 60, away)
 
     # HTTP as the browser of the signed-in person, or as a program.
-    def ask(self, path, body=None, token=None):
+    def ask(self, path, body=None, token=None, reads=None):
         client = http.client.HTTPConnection("127.0.0.1", 8081, timeout=15)
         who = {"Authorization": "Bearer " + token} if token else {"Cookie": "__Host-session=synthetic"}
+        if reads:
+            who["matrix-reads"] = reads
         try:
             client.request("POST" if body else "GET", path, json.dumps(body) if body else None, {
                 "Host": NAME, "Content-Type": "application/json", "Origin": "https://" + NAME, **who})
