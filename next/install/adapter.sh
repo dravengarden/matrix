@@ -34,7 +34,7 @@ if [[ -f "$1/../install/prompt-guard.ts" ]]; then
 fi
 cp "$next"/contract/{*generated,strict-json}.ts "$stage/contract/"
 cp "$next"/crates/service/*generated.ts "$stage/crates/service/"
-cp "$next"/crates/service/account/*generated.ts "$stage/crates/service/account/"
+cp "$next"/crates/service/account/{*generated.ts,sign-in.json} "$stage/crates/service/account/"
 mkdir -p "$stage/crates/service/preferences"
 cp "$next"/crates/service/preferences/*generated.ts "$stage/crates/service/preferences/"
 cp "$next"/crates/push/*generated.ts "$stage/crates/push/"
