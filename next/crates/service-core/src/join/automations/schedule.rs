@@ -1,18 +1,6 @@
 use super::super::events::Ending;
+use super::timing::Due;
 use super::*;
-
-// Consume the whole backlog, retaining at most its newest slot. The old
-// scheduler treats a dispatch up to a minute late as on time even for skip.
-fn advance(due: u64, every: u64, window: u64, now: u64) -> Option<(u64, Option<u64>)> {
-    if due > now || every == 0 {
-        return None;
-    }
-    let latest = now - (now - due) % every;
-    Some((
-        latest.checked_add(every)?,
-        (now - latest <= window.max(60_000)).then_some(latest),
-    ))
-}
 
 pub(super) fn enqueue(
     tx: &Transaction<'_>,
@@ -21,7 +9,8 @@ pub(super) fn enqueue(
     now: u64,
     due: Option<u64>,
 ) -> Result<bool> {
-    // One outstanding start, at most 24 attempts in a rolling day. A clock
+    // One outstanding start, and at most 24 attempts of an interval in a
+    // rolling day. A cron plan runs as often as its approval said. A clock
     // step backwards cannot clear the budget or reuse a consumed due time.
     let session = format!("n-auto-{}", random()?);
     Ok(tx.execute("INSERT INTO automation_runs(owner,id,session,title,account,revision,created,due,state,plan,binding)
@@ -31,8 +20,8 @@ pub(super) fn enqueue(
         AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM automation_runs WHERE owner=?1 AND id=?2 AND due IS NOT NULL AND created>?4-60000))
         AND NOT EXISTS(SELECT 1 FROM automation_spent WHERE owner=?1 AND id=?2 AND due=?5)
         AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM automation_spent WHERE owner=?1 AND id=?2 AND due IS NOT NULL AND created>?4-60000))
-        AND (SELECT count(*) FROM automation_runs WHERE owner=?1 AND id=?2 AND created>?4-86400000)
-          + (SELECT count(*) FROM automation_spent WHERE owner=?1 AND id=?2 AND created>?4-86400000)<24
+        AND (instr(binding,' {\"cron\"')>0 OR (SELECT count(*) FROM automation_runs WHERE owner=?1 AND id=?2 AND created>?4-86400000)
+          + (SELECT count(*) FROM automation_spent WHERE owner=?1 AND id=?2 AND created>?4-86400000)<24)
         ON CONFLICT(owner,id,due) DO NOTHING",(owner,id,session,now,due))?==1)
 }
 
@@ -97,33 +86,23 @@ fn stop_failing(tx: &Transaction<'_>, session: &str) -> Result<()> {
 }
 
 /// One whose row makes no sense is left as it is, and the others go on. The
-/// answer names those.
-pub(super) fn tick(tx: &Transaction<'_>, account: &str, now: u64) -> Result<Vec<String>> {
+/// answer names those. What follows each was calculated before the write.
+pub(super) fn tick(
+    tx: &Transaction<'_>,
+    due: &[(Due, Option<cron::Step>)],
+    now: u64,
+) -> Result<Vec<String>> {
     let mut odd = Vec::new();
-    let mut stmt=tx.prepare("SELECT owner,id,due,every_ms,window_ms FROM automations WHERE account=? AND state='active' AND due<=? ORDER BY due LIMIT 32")?;
-    let due = stmt
-        .query_map((account, now), |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (owner, id, at, every, window) in due {
-        let Some((next, slot)) = advance(at, every, window, now) else {
-            odd.push(id);
+    for (row, step) in due {
+        let Some(step) = step else {
+            odd.push(row.id.clone());
             continue;
         };
-        if let Some(slot) = slot {
-            enqueue(tx, &owner, &id, now, Some(slot))?;
+        if row.moved(tx, step.next)?
+            && let Some(slot) = step.run
+        {
+            enqueue(tx, &row.owner, &row.id, now, Some(slot))?;
         }
-        tx.execute(
-            "UPDATE automations SET due=? WHERE owner=? AND id=?",
-            (next, owner, id),
-        )?;
     }
     Ok(odd)
 }
@@ -159,7 +138,7 @@ impl Joined {
             )
             .optional()?
             .context(machine::Changed("automation no longer active"))?;
-        let plan: AutomationPlan = serde_json::from_slice(&bytes)?;
+        let plan = timing::plan(&bytes, &pin)?;
         let now = (self.now)();
         let refusal = if !current {
             Some("cancelled")
@@ -232,7 +211,15 @@ impl Joined {
             });
             self.apart(&session, "automations", done);
         }
-        for id in self.db.write_with(|tx| tick(tx, &self.scope, now))? {
+        let due = self.db.read_with(|tx| timing::due(tx, &self.scope, now))?;
+        let due: Vec<_> = due
+            .into_iter()
+            .map(|row| {
+                let step = row.step(now);
+                (row, step)
+            })
+            .collect();
+        for id in self.db.write_with(|tx| tick(tx, &due, now))? {
             let odd = Err(anyhow::anyhow!("impossible interval"));
             self.apart::<()>(&format!("{}{id}", apart::SCHEDULE), "automations", odd);
         }

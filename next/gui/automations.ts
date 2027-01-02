@@ -66,7 +66,7 @@ export function staged(
     a["provider"] !== "codex" ||
     a["execution_profile"] !== "read_only_offline" ||
     !record(t) ||
-    !only(t, "kind every misfire") ||
+    !only(t, "kind every expr timezone misfire") ||
     !record(target) ||
     !only(target, "machine workspace") ||
     !record(prompt) ||
@@ -86,8 +86,13 @@ export function staged(
     Object.keys(files).length !== 2
   )
     return undefined;
+  const cron = t["kind"] === "cron";
+  if (cron
+    ? t["every"] !== undefined || typeof t["expr"] !== "string" || typeof t["timezone"] !== "string"
+    : t["expr"] !== undefined || t["timezone"] !== undefined)
+    return undefined;
   const every =
-    t["kind"] === "manual" && t["every"] === undefined
+    cron || (t["kind"] === "manual" && t["every"] === undefined)
       ? 0
       : t["kind"] === "interval"
         ? duration(t["every"])
@@ -113,6 +118,7 @@ export function staged(
       text: files[name],
       every_ms: every,
       window_ms: window,
+      ...(cron ? { cron: t["expr"], timezone: t["timezone"] } : {}),
     },
   };
 }
@@ -203,6 +209,7 @@ function intent(data: T_AutomationResult, row: T_AutomationInfo, key: string) {
   const plan = replacement ? data.proposed_plan : data.plan;
   const digest = replacement ? data.proposed_digest : data.digest;
   const revision = replacement ? row.proposal : row.revision;
+  const often = replacement || row.proposal === undefined ? data.runs_a_day : undefined;
   if (
     plan === undefined || revision === undefined ||
     !((decision && (replacement || row.state === "pending")) ||
@@ -231,7 +238,13 @@ function intent(data: T_AutomationResult, row: T_AutomationInfo, key: string) {
       workspace_canonical_path: plan.project,
       definition_digest: digest,
       prompt_text: plan.text,
-      context_files_json: JSON.stringify({ "Proposed plan": JSON.stringify(plan, null, 2) }),
+      context_files_json: JSON.stringify({
+        ...(often === undefined ? {} : {
+          "How often": "On a day it runs, it starts by itself at most " +
+            (often === 1 ? "once." : String(often) + " times."),
+        }),
+        "Proposed plan": JSON.stringify(plan, null, 2),
+      }),
     },
     active_revision: null,
     step_up_fresh: data.fresh,
@@ -388,7 +401,7 @@ async function automationAction(
         (account, machine) => placeOf(raw, account, machine));
       if (plan == null)
         return fail(
-          "Choose a manual or fixed interval read-only automation with one prompt and an isolated project.",
+          "Choose a manual, fixed interval or cron read-only automation with one prompt and an isolated project.",
         );
       const result = await send(plan);
       return Response.json({
