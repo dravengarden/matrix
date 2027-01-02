@@ -363,6 +363,167 @@ async fn a_call_behind_a_stop_says_that_it_waits_for_a_person() -> Result<()> {
     Ok(())
 }
 
+/// The Machine took the last stop.
+async fn took_stop(r: &mut Rig, child: &str) -> Result<()> {
+    let (_, stop) = r
+        .other
+        .last()
+        .context("no stop")?
+        .split_once(' ')
+        .context("no command")?;
+    let id = serde_json::from_str::<Value>(stop)?["command_id"].clone();
+    send(
+        &mut r.ws,
+        json!({"type":"command_ack","command_id":id,"session_id":child,"accepted":true}),
+    )
+    .await?;
+    r.pump(300).await
+}
+
+/// A person and the caller stop the same turn. Whoever was first, and also
+/// after the child slept, only a person lets the session go on.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_persons_stop_holds_beside_the_stop_of_the_caller() -> Result<()> {
+    for (person_first, sleeps) in [(true, true), (false, true), (true, false), (false, false)] {
+        let root = tempfile::tempdir()?;
+        let mut r = ready(root.path(), |v| {
+            v["account"]["policy"]["limits"]["sessions_at_once"] = json!(2);
+            v["idle_hibernate_ms"] = json!(3_600_000);
+        })
+        .await?;
+        let a = r.ask("n-a", "one", "calls.start", job("look")).await?;
+        let child = a["value"]["child"].as_str().context("child")?.to_owned();
+        let call = json!({"call":a["value"]["call"]});
+        r.until("the child did not start", |r| r.texts(&child) == ["look"])
+            .await?;
+        r.pump(300).await?;
+        for person in [person_first, !person_first] {
+            if person {
+                let halt =
+                    json!({"tag":"stop","session":child,"operation":"halt","prompt":call["call"]});
+                r.person(halt).await?;
+            } else {
+                let stop = r.ask("n-a", "stop", "calls.cancel", call.clone()).await?;
+                ensure!(stop["state"] == "ok", "{stop}");
+            }
+            let n = usize::from(person != person_first) + 1;
+            r.until("a stop did not arrive", |r| r.other.len() == n)
+                .await?;
+            took_stop(&mut r, &child).await?;
+        }
+        r.finish(&child, "Cancelled").await?;
+        r.pump(1500).await?;
+        if sleeps {
+            r.person(create("n-else")).await?;
+            r.until("the child kept its place", |r| {
+                r.texts("n-else") == ["keep"]
+            })
+            .await?;
+            r.finish("n-else", "EndTurn").await?;
+            r.idle("n-else").await?;
+        }
+        ensure!(r.slept.contains(&child) == sleeps, "{:?}", r.slept);
+        let mut more = call;
+        more["text"] = json!("more");
+        let next = r.ask("n-a", "more", "calls.continue", more).await?;
+        ensure!(next["state"] == "ok", "{next}");
+        r.pump(4000).await?;
+        ensure!(
+            r.texts(&child) == ["look"],
+            "person first {person_first}, slept {sleeps}: {:?}",
+            r.prompts
+        );
+        r.person(json!({"tag":"resume","session":child,"operation":"on"}))
+            .await?;
+        r.until("the child did not go on", |r| r.texts(&child).len() > 1)
+            .await?;
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
+/// The caller gives up a call that waits for a person: its place is free at
+/// once, it ends as stopped with one notice, and its prompt is never sent.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_call_that_waits_for_a_person_can_be_stopped() -> Result<()> {
+    let old = std::env::var_os("RETURN_SERVICE").map(PathBuf::from);
+    // The caller works all the time, or it has heard that a person must look.
+    for told in [false, true] {
+        let root = tempfile::tempdir()?;
+        let mut r = ready(root.path(), |v| {
+            v["account"]["policy"]["limits"]["sessions_at_once"] = json!(2);
+            v["idle_hibernate_ms"] = json!(3_600_000);
+        })
+        .await?;
+        let a = r.ask("n-a", "one", "calls.start", job("look")).await?;
+        let child = a["value"]["child"].as_str().context("child")?.to_owned();
+        let first = json!({"call":a["value"]["call"]});
+        r.until("the child did not start", |r| r.texts(&child) == ["look"])
+            .await?;
+        r.pump(300).await?;
+        r.person(json!({"tag":"stop","session":child,"operation":"halt","prompt":first["call"]}))
+            .await?;
+        r.pump(300).await?;
+        r.finish(&child, "Cancelled").await?;
+        r.pump(1500).await?;
+        let mut more = first;
+        more["text"] = json!("more");
+        let next = r.ask("n-a", "more", "calls.continue", more).await?;
+        let call = json!({"call":next["value"]["call"]});
+        let id = next["value"]["call"].as_str().context("call")?.to_owned();
+        r.pump(1500).await?;
+        let state = r.ask("n-a", "read", "calls.get", call.clone()).await?;
+        ensure!(state["value"]["state"] == "needs_person", "{state}");
+        if told {
+            for _ in 0..2 {
+                let n = r.texts("n-a").len();
+                r.finish("n-a", "EndTurn").await?;
+                r.until("the caller was not told", |r| r.texts("n-a").len() > n)
+                    .await?;
+                r.pump(300).await?;
+            }
+        }
+        let stop = r.ask("n-a", "stop", "calls.cancel", call.clone()).await?;
+        ensure!(stop["state"] == "ok", "{stop}");
+        r.until("the child kept its place", |r| r.slept == [child.clone()])
+            .await?;
+        r.pump(1500).await?;
+        // Also in the service before this one, and after the way forth again.
+        for binary in [old.as_deref().unwrap_or(Path::new(BIN)), Path::new(BIN)] {
+            again(&mut r, binary, &["n-a"]).await?;
+            r.pump(2500).await?;
+            let page = r.hist(&child).await?;
+            ensure!(page["summary"]["call"]["state"] == "stopped", "{page}");
+        }
+        for _ in 0..3 {
+            r.finish("n-a", "EndTurn").await?;
+            r.pump(1500).await?;
+        }
+        let notices = r.texts("n-a");
+        let notices: Vec<_> = notices.iter().filter(|t| t.contains(&id)).collect();
+        let want = if told {
+            "a person must look"
+        } else {
+            "ended: stopped"
+        };
+        ensure!(
+            notices.len() == 1 && notices[0].contains(want),
+            "{notices:?}"
+        );
+        r.say(&child, "by-hand").await?;
+        r.until("the child did not go on", |r| r.texts(&child).len() > 1)
+            .await?;
+        r.pump(300).await?;
+        r.finish(&child, "EndTurn").await?;
+        r.pump(1500).await?;
+        ensure!(r.texts(&child) == ["look", "by-hand"], "{:?}", r.prompts);
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
 /// Its own full stop, with a known end and nothing after it, is the caller's
 /// to lift. Only the new prompt is sent.
 #[tokio::test]

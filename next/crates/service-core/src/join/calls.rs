@@ -200,7 +200,7 @@ impl Record {
                 tx.execute(
                     "UPDATE agent_calls SET cancel_operation=?,cancel_digest=?
                  WHERE caller=? AND call=? AND child=? AND cancel_operation IS NULL
-                 AND (state='open' OR (? AND state IN ('needs_person','unclear')))",
+                 AND (state IN ('open','needs_person') OR (? AND state='unclear'))",
                     (
                         &self.operation,
                         &self.input_digest,
@@ -880,44 +880,49 @@ pub(super) fn asked(
         .exists((caller, child, prompt))?)
 }
 
-/// Whether this agent alone ended the last turn of the child, by the stop of
-/// its own call, and nobody sent the child a command after it. The call is
-/// `stopped` only once its turn has a known end.
+/// Whether this agent alone ended the last turn of the child: the stop of its
+/// own call is the only command after the prompt. A Stop that a person sent for
+/// the same turn stays, whichever came first. The call is `stopped` only once
+/// its turn has a known end.
 pub(super) fn stopped_by(tx: &Transaction<'_>, by: &Principal, child: &str) -> Result<bool> {
     let Principal::Agent(caller) = by else {
         return Ok(false);
     };
     let last = tx
         .query_row(
-            "SELECT caller,state,cancel_operation FROM agent_calls WHERE child=? ORDER BY rowid DESC LIMIT 1",
+            "SELECT caller,state,cancel_operation,prompt FROM agent_calls WHERE child=? ORDER BY rowid DESC LIMIT 1",
             [child],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
                 ))
             },
         )
         .optional()?;
-    let Some((parent, state, Some(stop))) = last else {
+    let Some((parent, state, Some(stop), prompt)) = last else {
         return Ok(false);
     };
     if parent != *caller || state != "stopped" {
         return Ok(false);
     }
-    let sent = tx
-        .query_row(
-            "SELECT id,principal FROM service_ops WHERE session=? AND id GLOB 'command:*'
-             ORDER BY rowid DESC LIMIT 1",
-            [child],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
-        )
-        .optional()?;
-    Ok(sent.is_some_and(|(id, principal)| {
-        call_id(caller, &stop).is_ok_and(|stop| id == command(&stop))
-            && apart::read_principal(&principal).is_ok_and(|p| p == *by)
-    }))
+    let after = tx
+        .prepare(
+            "SELECT id,principal FROM service_ops WHERE session=?1 AND id GLOB 'command:*'
+             AND rowid>(SELECT rowid FROM service_ops WHERE session=?1 AND id=?2)
+             ORDER BY rowid LIMIT 2",
+        )?
+        .query_map((child, command(&prompt)), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let [(id, principal)] = after.as_slice() else {
+        return Ok(false);
+    };
+    Ok(*id == command(&call_id(caller, &stop)?)
+        && apart::read_principal(principal).is_ok_and(|p| p == *by))
 }
 
 /// How far the prompt of a call is.

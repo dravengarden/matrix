@@ -61,12 +61,19 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
         WHERE call=? AND state='open'",
         (state, now, notice("call_id"), notice("call"), id),
     )?;
-    if changed == 0 && matches!(state, "finished" | "failed" | "stopped") {
-        tx.execute(
-            "UPDATE agent_calls SET state=? WHERE call=? AND state IN ('unclear','needs_person')",
-            (state, id),
-        )?;
-    }
+    let ends = matches!(state, "finished" | "failed" | "stopped");
+    // The call owes one notice. While nothing of it was handed over, it tells
+    // the end. Afterwards its operation has the earlier words and keeps them.
+    let later = changed == 0
+        && ends
+        && tx.execute(
+            "UPDATE agent_calls SET state=?1,notice_text=CASE
+             WHEN notice<>'owed' OR EXISTS(SELECT 1 FROM service_ops
+                WHERE session=caller AND id='command:notice:'||call) THEN notice_text
+             WHEN input_digest GLOB 'notify:image_*:*' THEN ?2 ELSE ?3 END
+             WHERE call=?4 AND state IN ('unclear','needs_person')",
+            (state, notice("call_id"), notice("call"), id),
+        )? == 1;
     // Its result is stored, so the worker of the child gives its place back at
     // once. The dispatcher ends it once it is idle, also one whose start left
     // while the prompt was taken back. A newer prompt takes this back, and after one that came before the end the usual idle time counts.
@@ -76,7 +83,7 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
             [Clock::row(id)],
         )?;
     }
-    if changed == 1 && matches!(state, "finished" | "failed" | "stopped") {
+    if later || (changed == 1 && ends) {
         // The stop of this call is a newer command of the child too.
         let stop = tx
             .query_row(
@@ -979,6 +986,7 @@ impl Joined {
                 }
             }
         }
+        self.settle_stopped(now)?;
         self.stop_wished().await?;
         let before = {
             let mut rt = self.runtime.lock().unwrap();
@@ -1009,6 +1017,37 @@ impl Joined {
         }
         for table in OWERS {
             self.queue_owed(table, &before).await?;
+        }
+        Ok(())
+    }
+
+    /// A stopped call that waited for a person ends as soon as its prompt
+    /// cannot be sent any more. At most 32 in one look.
+    fn settle_stopped(&self, now: u64) -> Result<()> {
+        let rows = self.db.read_with(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT call,child,prompt FROM agent_calls c
+                 WHERE account=? AND cancel_operation IS NOT NULL
+                 AND state IN ('open','unclear','needs_person') AND state='needs_person'
+                 AND (EXISTS(SELECT 1 FROM service_dropped
+                    WHERE session=c.child AND id='command:'||c.prompt)
+                  OR EXISTS(SELECT 1 FROM service_ops o JOIN service_retired r ON r.effect=o.attempt
+                    WHERE o.session=c.child AND o.id='command:'||c.prompt AND r.reason=?))
+                 LIMIT 32",
+            )?;
+            Ok(stmt
+                .query_map((&self.scope, calls::TAKEN_BACK), |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<rusqlite::Result<Vec<(String, String, String)>>>()?)
+        })?;
+        for (id, child, prompt) in rows {
+            if let Ok(Some("stopped")) = self.resting(&id, &child, &prompt, now) {
+                let done = self.db.write_with(|tx| rest(tx, &id, "stopped", now));
+                if self.apart(&child, "notices", done).is_some() {
+                    self.changed(&child);
+                }
+            }
         }
         Ok(())
     }
