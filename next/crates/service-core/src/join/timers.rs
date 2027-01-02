@@ -114,7 +114,7 @@ impl Joined {
                     1
                 };
                 let mut bytes = [0; 16];
-                getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("timer unavailable"))?;
+                ids::fill(&mut bytes).map_err(|_| anyhow::anyhow!("timer unavailable"))?;
                 // A late arrival can have a deadline after this boot. Keep that
                 // distinction in the private timer number, also across a move.
                 let prefix = if plan.fire_at_ms <= (self.now)() {

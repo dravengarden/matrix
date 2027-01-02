@@ -177,7 +177,7 @@ impl Joined {
                 |r| r.get(0),
             )?;
             let mut bytes = [0; 16];
-            getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("pin unavailable"))?;
+            ids::fill(&mut bytes).map_err(|_| anyhow::anyhow!("pin unavailable"))?;
             let id = format!("n-pin-{:032x}", u128::from_le_bytes(bytes));
             let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
             let title = c

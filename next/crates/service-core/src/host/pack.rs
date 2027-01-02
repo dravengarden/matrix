@@ -121,7 +121,7 @@ fn squeeze(plain: &[u8], version: Option<&HeaderValue>) -> Option<Vec<u8>> {
     static KEY: OnceLock<[u8; 32]> = OnceLock::new();
     if KEY.get().is_none() {
         let mut key = [0; 32];
-        getrandom::fill(&mut key).ok()?;
+        ids::fill(&mut key).ok()?;
         let _ = KEY.set(key);
     }
     let digest = Sha256::new()

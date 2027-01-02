@@ -93,7 +93,7 @@ impl Machines {
             return false;
         }
         let mut bytes = [0; 16];
-        if state.preparing.len() >= 16 || getrandom::fill(&mut bytes).is_err() {
+        if state.preparing.len() >= 16 || ids::fill(&mut bytes).is_err() {
             return false;
         }
         let Ok(base) = attest

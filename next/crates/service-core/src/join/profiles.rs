@@ -80,7 +80,7 @@ fn slug(name: &str) -> String {
 }
 fn new(tx: &Transaction<'_>, owner: &str, draft: Draft) -> Result<Profile> {
     let mut random = [0u8; 10];
-    getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("no random source"))?;
+    ids::fill(&mut random).map_err(|_| anyhow::anyhow!("no random source"))?;
     let suffix: String = random
         .iter()
         .map(|b| b"0123456789abcdefghjkmnpqrstvwxyz"[(b & 31) as usize] as char)
