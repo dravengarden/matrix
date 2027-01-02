@@ -12,6 +12,7 @@ fn fixture(
         )?;
         super::super::install(tx)?;
         crate::join::calls::install(tx)?;
+        crate::join::control::install(tx)?;
         tx.execute_batch(
             "INSERT INTO service_projects VALUES('n-one','worker','/source','/trees/n-one',NULL);
           INSERT INTO service_worktrees VALUES('n-one','n-one',NULL,'ticket');",

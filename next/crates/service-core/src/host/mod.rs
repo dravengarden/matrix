@@ -2,6 +2,7 @@
 mod access;
 mod activity;
 mod browser;
+mod call_asks;
 mod call_stop;
 pub mod mcp;
 use mcp::calls;
@@ -343,6 +344,7 @@ async fn application(
         .merge(service.upload_routes())
         .merge(service.explain_routes(cfg.review_explain && cfg.fork))
         .merge(reviews::routes(cfg, service.clone()))
+        .merge(call_asks::routes(cfg, service.clone(), stop.clone()))
         .merge(call_stop::routes(cfg, service.clone()))
         .merge(service.visibility_routes(cfg.call_clear && cfg.call_view))
         .merge(service.linked_routes(cfg.create_context))

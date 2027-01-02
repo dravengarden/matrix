@@ -127,6 +127,16 @@ pub(crate) fn change(
     Ok(Ok(choices))
 }
 
+/// What is settled before a session begins.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Answered {
+    Nothing,
+    /// A call asks for the tick itself, together with its limits.
+    Tick,
+    /// The owner also allowed the preset of this one call. The write that
+    /// accepts the call spends that answer, or nothing begins.
+    Preset,
+}
 fn refused(refusal: Option<Refusal>) -> Result<()> {
     match refusal {
         Some((code, reason)) => Err(control::create::No(code, Some(reason)).into()),
@@ -160,7 +170,7 @@ impl Joined {
         starter: &Principal,
         c: &crate::generated::Create,
         fork: Option<&crate::generated::Fork>,
-        call: bool,
+        call: Answered,
     ) -> Result<()> {
         let beginning = Beginning::New(c, fork);
         refused(
@@ -186,7 +196,7 @@ impl Joined {
         starter: &Principal,
         provider: &str,
         beginning: &Beginning<'_>,
-        call: bool,
+        call: Answered,
     ) -> Result<Option<Refusal>> {
         if let Some(refusal) = self.refuses(tx, starter)? {
             return Ok(Some(refusal));
@@ -194,8 +204,11 @@ impl Joined {
         let Principal::Agent(caller) = starter else {
             return Ok(None);
         };
-        if !call && !Self::begins(tx, caller)?.with(provider) {
+        if call == Answered::Nothing && !Self::begins(tx, caller)?.with(provider) {
             return Ok(Some((UNTICKED, unticked(provider))));
+        }
+        if call == Answered::Preset {
+            return Ok(None);
         }
         let owner = super::purge::person_of(tx, caller)?;
         let code = beginning.for_a_person(tx, owner.as_deref(), provider)?;
@@ -259,7 +272,7 @@ impl Joined {
             return Ok(None);
         }
         let waiting = Beginning::Stored(session);
-        self.refuses_session(tx, &starter, &reg.provider, &waiting, false)
+        self.refuses_session(tx, &starter, &reg.provider, &waiting, Answered::Nothing)
     }
 }
 

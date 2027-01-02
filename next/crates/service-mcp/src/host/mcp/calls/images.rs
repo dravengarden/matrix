@@ -177,7 +177,7 @@ async fn prepare(d: &Door, target: &Target, ask: images::Ask<'_>) -> Result<ex::
     let until = clock::Instant::now() + REST;
     loop {
         match images::prepare(&d.root, &d.binding, &d.machine, target, &ask) {
-            Ok(Preparation::Round(round)) => return Ok(round),
+            Ok(Preparation::Round(round)) => return Ok(*round),
             Ok(Preparation::Closed) => {
                 return Err(refused(
                     "image_child_unavailable",

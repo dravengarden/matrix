@@ -289,6 +289,7 @@ impl Joined {
                     Self::place_in(tx, &row.session, &self.offers.extensions)?.map(|_| true);
                 row.calls = self.offers.calls.then_some(true);
             }
+            row.call_asks = calls::asks::describe(tx, &row.session, (self.now)())?;
             row.repository =
                 Self::place_in(tx, &row.session, &self.offers.repository)?.map(|_| true);
             row.worktree =

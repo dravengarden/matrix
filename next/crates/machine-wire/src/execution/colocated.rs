@@ -110,8 +110,7 @@ pub struct ImageChild {
 pub enum ImageProfile {
     #[serde(rename = "image_v1")]
     ImageV1,
-    /// Only read here: a later release starts such a child, and after a return
-    /// the report of its Machine still names it.
+    /// A copy of the caller's tree, or the documents of a context ask.
     #[serde(rename = "read_only_v1")]
     ReadOnlyV1,
 }

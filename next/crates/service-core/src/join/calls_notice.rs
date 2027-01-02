@@ -3,20 +3,44 @@
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 
-/// The two tables whose rows can owe a session a notice, with the same columns.
-const OWERS: [&str; 2] = ["agent_calls", "agent_watches"];
+/// The asks among the receipts of their caller, who is in the place of a child.
+macro_rules! asks {
+    () => {
+        "SELECT json_extract(receipt,'$.call') call,caller,caller child,
+           json_extract(receipt,'$.notice') notice,
+           json_extract(receipt,'$.notice_text') notice_text,created_ms"
+    };
+}
+macro_rules! of_asks {
+    () => {
+        " FROM agent_operations WHERE operation GLOB 'ask/*'"
+    };
+}
+/// Whose rows can owe a session a notice, with the same columns.
+const OWERS: [&str; 3] = [
+    "agent_calls",
+    "agent_watches",
+    concat!("(", asks!(), ",rowid", of_asks!(), ")"),
+];
 /// Their rows as one table.
-pub(super) const OWING: &str =
+pub(super) const OWING: &str = concat!(
     "(SELECT call,caller,child,notice,notice_text,created_ms FROM agent_calls
- UNION ALL SELECT call,caller,child,notice,notice_text,created_ms FROM agent_watches)";
+ UNION ALL SELECT call,caller,child,notice,notice_text,created_ms FROM agent_watches
+ UNION ALL ",
+    asks!(),
+    of_asks!(),
+    ")"
+);
 
 /// Moves the debt of one notice on. An ID is in one of the tables only.
 fn mark(tx: &Transaction<'_>, id: &str, parent: &str, from: &str, to: &str) -> Result<bool> {
-    for table in OWERS {
-        if tx.execute(
-            &format!("UPDATE {table} SET notice=? WHERE call=? AND caller=? AND notice=?"),
-            (to, id, parent, from),
-        )? == 1
+    for update in [
+        "UPDATE agent_calls SET notice=? WHERE call=? AND caller=? AND notice=?",
+        "UPDATE agent_watches SET notice=? WHERE call=? AND caller=? AND notice=?",
+        "UPDATE agent_operations SET receipt=json_set(receipt,'$.notice',?) WHERE operation='ask/'||?
+         AND caller=? AND json_extract(receipt,'$.notice')=?",
+    ] {
+        if tx.execute(update, (to, id, parent, from))? == 1
         {
             return Ok(true);
         }
@@ -26,7 +50,14 @@ fn mark(tx: &Transaction<'_>, id: &str, parent: &str, from: &str, to: &str) -> R
 
 fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
     let cause = calls::unstarted(tx, id)?.filter(|_| state == "stopped");
-    let state = if cause.is_some() { "failed" } else { state };
+    // The result of an earlier call is as good as its own.
+    let reused = cause.is_some() && calls::rounds::reused_whole(tx, id)?;
+    let cause = cause.filter(|_| !reused);
+    let state = match cause {
+        Some(_) => "failed",
+        None if reused => "finished",
+        None => state,
+    };
     let result = match (state, cause) {
         (_, Some(why)) => {
             let said = if why.code == calls::NO_COPY.code {
@@ -57,9 +88,17 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
         .map_or_else(String::new, |t| {
             format!(" ({})", t.replace(['\n', '\r'], " "))
         });
+    let hint = match cause {
+        Some(_) => calls::rounds::refusal(tx, id)?
+            .and_then(|(_, code)| calls::rounds::input_hint(&code))
+            .map_or_else(String::new, |hint| {
+                format!(" No agent ran: {hint}, then start a new call.")
+            }),
+        None => String::new(),
+    };
     let notice = |key: &str| {
         format!(
-            "Call {id}{title} ended: {result}. Read it with matrix_execute, action calls.result and arguments {{\"{key}\":\"{id}\"}}."
+            "Call {id}{title} ended: {result}. Read it with matrix_execute, action calls.result and arguments {{\"{key}\":\"{id}\"}}.{hint}"
         )
     };
     // The native result reader is also responsible for delivery of an image.
@@ -399,7 +438,11 @@ fn available(tx: &Transaction<'_>, parent: &str) -> Result<bool> {
 /// What a notice is about, of a call or of a watched message. It is read from
 /// the stored operation, which stays when the call or the other session goes.
 pub(super) fn origin(tx: &Transaction<'_>, parent: &str, op: &str) -> Result<Option<CallOrigin>> {
-    let Some(id) = op.strip_prefix("notice:") else {
+    // No call was started for the answer to an ask.
+    let Some(id) = op
+        .strip_prefix("notice:")
+        .filter(|id| !id.starts_with("apr-"))
+    else {
         return Ok(None);
     };
     let by: Option<Vec<u8>> = tx
@@ -899,11 +942,15 @@ impl Joined {
     }
 
     /// The Machine refused to copy the caller's tree for this managed child.
-    fn copy_failed(&self, child: &str) -> Result<bool> {
+    fn copy_failed(&self, call: &str, child: &str) -> Result<Option<&'static calls::Unstarted>> {
         self.db.read_with(|tx| {
+            if let Some((cause, _)) = calls::rounds::refusal(tx, call)? {
+                return Ok(Some(cause));
+            }
             Ok(
-                matches!(Self::checkout_in(tx, child)?, project::Checkout::Failed(_))
-                    && calls::managed::copied_tree(tx, child)?.is_some(),
+                (matches!(Self::checkout_in(tx, child)?, project::Checkout::Failed(_))
+                    && calls::managed::copied_tree(tx, child)?.is_some())
+                .then_some(&calls::NO_COPY),
             )
         })
     }
@@ -948,8 +995,13 @@ impl Joined {
         };
         let cause = if signed_out {
             &calls::SIGNED_OUT
-        } else if self.copy_failed(child)? {
-            &calls::NO_COPY
+        } else if let Some(cause) = self.copy_failed(call, child)? {
+            cause
+        } else if let project::Checkout::Reused(from) = self.checkout(child)? {
+            if self.source_open(&from)? {
+                return Ok(None);
+            }
+            &calls::REUSED
         } else {
             let free = matches!(
                 gate,
