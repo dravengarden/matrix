@@ -1,4 +1,8 @@
-"""Offline preparation for sharing one existing Google account. No host or login calls."""
+"""Offline preparation for sharing one existing Google account. No host or login calls.
+
+`switch` shares it between the first two Machines, `add` gives it to one more at any
+time later, without a new sign-in, and `remove` takes that one away again.
+"""
 import base64
 import copy
 import hashlib
@@ -92,6 +96,9 @@ def native(before, scope, machine):
     return c
 
 
+PAIR = 8  # The places of the first two Machines together.
+
+
 def switch(cfg, scope, alias, machines, target, digest, floor):
     """Pure settings transformation. Caller must still run kit/check_places.py
     against the independent operator approval, worker guard and --check-config.
@@ -103,7 +110,7 @@ def switch(cfg, scope, alias, machines, target, digest, floor):
     need(near != far and {near, far} <= c['machines'].keys()
          and a['provider'] == 'antigravity' and a['place']['machine'] == near
          and near in c['floors'] and far not in c['floors']
-         and not c.get('shared_provider_machines') and not a.get('one_sign_in')
+         and not a.get('one_sign_in')
          and first['provider'] == 'codex' and first['place'] == a['place']
          and first['one_sign_in'] == c['scope'] and c['account_vault'], 'unexpected placements')
     need(scope < alias and alias not in c['accounts'] and alias != c['scope'], 'secondary scope')
@@ -116,7 +123,9 @@ def switch(cfg, scope, alias, machines, target, digest, floor):
     need(plugin['effects'] == {'start_worker': 'lookup', 'login': 'never_repeat'}
          and c['provider_kinds'].get(digest, 'antigravity') == 'antigravity'
          and digest != plugin['digest'], 'unexpected Google pack')
-    c['shared_provider_machines'] = [near, far]
+    # Other providers may be shared already, on the same Machines or others.
+    listed = c.get('shared_provider_machines', [])
+    c['shared_provider_machines'] = listed + [m for m in (near, far) if m not in listed]
     c['provider_kinds'][digest] = 'antigravity'  # Keep the old digest for existing threads.
     plugin.update(directory=str(target / 'pack'), digest=digest)
     plugin['effects']['service_login'] = 'never_repeat'
@@ -126,10 +135,79 @@ def switch(cfg, scope, alias, machines, target, digest, floor):
     # One account across both places. Service also checks the local
     # authenticated announcement before each start.
     for layer in ('policy', 'plugin'):
-        a[layer]['limits'].update(sessions_at_once=8, turns_at_once=8)
+        a[layer]['limits'].update(sessions_at_once=PAIR, turns_at_once=PAIR)
     a['policy']['places'] = [a['place'], other['place']]
     c['accounts'][alias] = {**copy.deepcopy(a), 'place': other['place'], 'cwd': other['cwd']}
     c['floors'][far] = {'path': str(floor), 'digest': hashlib.sha256(floor.read_bytes()).hexdigest()}
+    return c
+
+
+def seats_changed(rows, scope, by):
+    """One number for the whole account. Each Machine also keeps its own, which it announces."""
+    for layer in ('policy', 'plugin'):
+        limits = rows[scope][layer]['limits']
+        new = {name: limits[name] + by for name in ('sessions_at_once', 'turns_at_once')}
+        need(min(new.values()) > 0, 'seats of the Machine')
+        for row in rows.values():
+            row[layer]['limits'] = {**limits, **new}
+
+
+def shared_rows(c, scope):
+    rows = {k: a for k, a in c['accounts'].items() if a.get('one_sign_in') == scope}
+    need(scope in rows and all(a['provider'] == 'antigravity' and a['policy'] == rows[scope]['policy']
+                               and a['plugin'] == rows[scope]['plugin'] for a in rows.values()),
+         'no shared Google account')
+    return rows
+
+
+def add(cfg, scope, alias, place, cwd, generation, floor, seats):
+    """Pure. One more Machine for the account that is already shared. The service sends it
+    the stored sign-in once its exit is proven. `seats` is what this Machine announces.
+    The operator lists the Machine in approved-provider-machines.json before.
+    """
+    c = copy.deepcopy(cfg)
+    rows, machine = shared_rows(c, scope), place['machine']
+    need(scope < alias and alias not in c['accounts'] and alias != c['scope'], 'secondary scope')
+    need(machine in c['machines'] and place['network'] and place['exit']
+         and machine not in [a['place']['machine'] for a in rows.values()], 'unexpected placement')
+    need(isinstance(seats, int) and 1 <= seats <= 10, 'seats of the Machine')
+    entry = {'path': str(floor), 'digest': hashlib.sha256(floor.read_bytes()).hexdigest()}
+    there = c['floors'].setdefault(machine, entry)
+    need({k: there[k] for k in entry} == entry, 'the Machine has another floor')
+    c['accounts'][alias] = {**copy.deepcopy(rows[scope]), 'place': copy.deepcopy(place),
+                            'cwd': cwd, 'generation': generation}
+    rows = shared_rows(c, scope)
+    for row in rows.values():
+        row['policy']['places'].append(copy.deepcopy(place))
+    seats_changed(rows, scope, seats)
+    if machine not in c['shared_provider_machines']:
+        c['shared_provider_machines'].append(machine)
+    return c
+
+
+def remove(cfg, scope, alias, seats):
+    """Pure. Takes one added Machine away again, the others notice nothing. The service then
+    clears its copy. Keep the Machine enrolled until the account no longer waits for it.
+    `seats` is what each added Machine announces, by alias, so that a wrong number shows.
+    """
+    c = copy.deepcopy(cfg)
+    rows = shared_rows(c, scope)
+    need(alias in rows, 'not a Machine of this account')
+    first = rows[scope]['policy']['places'][:2]
+    need(rows[alias]['place'] not in first, 'the way back needs the first two Machines')
+    added = {k for k, a in rows.items() if a['place'] not in first}
+    need(seats.keys() == added and PAIR + sum(seats.values()) == rows[scope]['policy']['limits']['sessions_at_once'],
+         'seats of the added Machines')
+    place = c['accounts'].pop(alias)['place']
+    rows = shared_rows(c, scope)
+    for row in rows.values():
+        row['policy']['places'].remove(place)
+    seats_changed(rows, scope, -seats[alias])
+    left = [a for a in [c['account'], *c['accounts'].values()] if a['place']['machine'] == place['machine']]
+    if not any(a.get('one_sign_in') and a['provider'] != 'codex' for a in left):
+        c['shared_provider_machines'].remove(place['machine'])
+    if not left:
+        del c['floors'][place['machine']]
     return c
 
 
@@ -139,6 +217,7 @@ def back(actual, before, scope, alias, machines, target, digest, floor):
     Waking a native session under the shared manifest updates its registration.
     Retain the kind only, never the grant, paths, active pack or extra places.
     Refuse drift instead of overwriting unrelated settings with an old snapshot.
+    Take away every Machine that was added later first.
     """
     expected = switch(before, scope, alias, machines, target, digest, floor)
     need(actual == expected, 'service settings changed since Google activation')

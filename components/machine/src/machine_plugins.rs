@@ -2724,6 +2724,20 @@ impl MachinePluginStore {
             .all(|directory| matches!(root.join(directory).try_exists(), Ok(false)))
     }
 
+    /// Remove what came back after the last wipe. The private homes of native
+    /// usage stay: a native sign-in of the same account uses them.
+    fn finish_wipe(&self, provider_id: &str) -> Result<()> {
+        if self
+            .latest_auth_envelope(provider_id)?
+            .is_some_and(|envelope| envelope.action == ProviderAuthAction::Wipe)
+        {
+            for directory in ["materialized", "runtime"] {
+                remove_projection::remove(&self.auth_provider_root(provider_id).join(directory))?;
+            }
+        }
+        Ok(())
+    }
+
     fn materialization_is_current(
         &self,
         package: &ProviderPackage,
@@ -3194,6 +3208,13 @@ impl MachinePluginStore {
             }
             let provider_id = root.provider;
             let mut failed = BTreeSet::new();
+            // A program that still ran can write its credential again after
+            // the receipt, and nobody hears of a named account any more.
+            if !self.account_id.is_default()
+                && let Err(error) = self.finish_wipe(&provider_id)
+            {
+                tracing::warn!(provider = %provider_id, %error, "wiped credential is back");
+            }
             // An interrupted wipe is reported every scan until it is
             // complete, so the Controller sends it again.
             if self
@@ -8581,6 +8602,50 @@ exit 0\n";
         remove_projection::remove(&store.auth_provider_root("codex").join("runtime")).unwrap();
         assert!(store.wipe_complete("codex"));
         assert!(!failed(&store));
+    }
+
+    #[test]
+    fn a_named_credential_written_after_its_wipe_goes_at_the_next_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let machine =
+            MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".to_owned()).unwrap();
+        let account: crate::provider_account::ProviderAccountId =
+            uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let store = machine.for_account(&account).unwrap();
+        let provider = store.auth_provider_root("antigravity");
+        let back = provider.join("runtime/generations/3/home/token");
+        let native = provider.join("native/home/token");
+        for (action, left) in [
+            (ProviderAuthAction::Apply, true),
+            (ProviderAuthAction::Wipe, false),
+        ] {
+            for file in [&back, &native] {
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, b"again").unwrap();
+            }
+            let envelope = SealedProviderAuth {
+                envelope_schema: 2,
+                account_id: account.clone(),
+                provider_id: "antigravity".to_owned(),
+                auth_generation: 4,
+                auth_contract_fingerprint: format!("sha256:{}", "ab".repeat(32)),
+                projection_schema: "fixture".to_owned(),
+                action,
+                ephemeral_public_key: String::new(),
+                nonce: String::new(),
+                ciphertext: String::new(),
+                service_public_key: String::new(),
+                signature: String::new(),
+            };
+            fs::write(
+                provider.join("replica-current.json"),
+                serde_json::to_vec(&envelope).unwrap(),
+            )
+            .unwrap();
+            let _ = machine.auth_refresh_observations();
+            assert_eq!(back.exists(), left);
+            assert!(native.exists());
+        }
     }
 
     #[test]

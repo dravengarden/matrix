@@ -6,6 +6,7 @@ use account_authority::{Authority, Kind, Reason, Sent, Stream};
 use actor_contract::{Attempt, Outcome};
 use std::{
     io,
+    sync::atomic::{AtomicBool, Ordering},
     task::{Context, Poll},
     time::Duration,
 };
@@ -21,7 +22,15 @@ struct Write<L: Ledger> {
     admission: account_authority::Attempt,
     timeout: Duration,
     frame: String,
+    first: First,
     conn: Connection,
+}
+
+/// What a prompt was prepared with. Each later look compares with it.
+struct First {
+    worker: Option<u64>,
+    options: Option<serde_json::Value>,
+    found: wire::Found,
 }
 
 struct Writer<'a, L: Ledger> {
@@ -31,6 +40,10 @@ struct Writer<'a, L: Ledger> {
     execution: Option<std::sync::Arc<dyn crate::Execution>>,
     floor: Option<crate::Vendor>,
     started: bool,
+    /// The last look got the link. Without it the first byte waits.
+    looked: &'a AtomicBool,
+    /// The socket took nothing at the last try.
+    blocked: bool,
     request: &'a Request,
 }
 
@@ -59,7 +72,8 @@ impl<L: Ledger> Stream for Writer<'_, L> {
         if !self.started && !disconnected && i.floor(self.floor).is_err() {
             i.changed = true;
         }
-        if !self.started && (disconnected || i.changed) {
+        let looked = self.looked.swap(false, Ordering::SeqCst);
+        if !self.started && (disconnected || i.changed || i.moved || !looked) {
             drop(waiter);
             cx.waker().wake_by_ref();
             return Poll::Pending;
@@ -96,7 +110,8 @@ impl<L: Ledger> Stream for Writer<'_, L> {
                 .ok_or(io::ErrorKind::NotConnected)?
                 .poll_write(cx, bytes)
         };
-        if result.is_pending() {
+        self.blocked = result.is_pending();
+        if self.blocked {
             // A disconnect must wake us even if the socket never wakes again.
             *waiter = Some(cx.waker().clone());
         }
@@ -157,12 +172,14 @@ impl<L: Ledger> Link<L> {
             admission,
             timeout,
             frame,
+            first,
             conn,
         } = match pending {
             Ok(Ok(write)) => *write,
             Ok(Err(done)) => return done,
             Err(_) => return unknown(),
         };
+        let looked = AtomicBool::new(false);
         let mut writer = Writer {
             execution,
             link: self,
@@ -170,6 +187,8 @@ impl<L: Ledger> Link<L> {
             finished: false,
             floor,
             started: false,
+            looked: &looked,
+            blocked: false,
             request: &req,
         };
         // A busy account keeps this one claim. Sleep outside the link
@@ -185,10 +204,12 @@ impl<L: Ledger> Link<L> {
                 Err(why) => break Sent::NotWritten(why),
                 Ok(lease) => {
                     // Timeout drops the send even when the stream never wakes.
-                    break tokio::time::timeout(
+                    let sent = tokio::time::timeout(
                         timeout,
                         lease.send(&mut writer, frame.as_bytes(), || {
-                            if self.0.inner.try_lock().is_ok_and(|i| {
+                            if self.0.inner.try_lock().is_ok_and(|mut i| {
+                                looked.store(true, Ordering::SeqCst);
+                                i.look_again(&req, &frame, &first);
                                 i.connection != conn
                                     || i.pending.is_none()
                                     || i.phase != Phase::Online
@@ -201,11 +222,21 @@ impl<L: Ledger> Link<L> {
                             guard.valid().then_some(())
                         }),
                     )
-                    .await
-                    .unwrap_or_else(|_| Sent::Unknown("write deadline".into()));
+                    .await;
+                    break match sent {
+                        Ok(sent) => sent,
+                        // The stream reports a frame as soon as one byte of it
+                        // is out. Without one the worker never got this prompt.
+                        Err(_) if !writer.started && matches!(req.action, Action::Prompt(_)) => {
+                            Sent::NotWritten(Reason::Expired.into())
+                        }
+                        Err(_) => Sent::Unknown("write deadline".into()),
+                    };
                 }
             }
         };
+        // A socket that took nothing until the deadline is as good as gone.
+        let silent = writer.blocked && !writer.started;
         drop(guard);
         if self
             .with(|i| Ok(i.ledger.pending_report()?.is_some()))
@@ -226,7 +257,13 @@ impl<L: Ledger> Link<L> {
             i.retry_reports()?;
             let outcome = match sent {
                 Sent::Written => Ok(unknown()),
-                Sent::NotWritten(why) => i.refused(attempt, &why),
+                Sent::NotWritten(why) => {
+                    let outcome = i.refused(attempt, &why)?;
+                    if silent && why.why == Reason::Expired {
+                        i.close()?;
+                    }
+                    Ok(outcome)
+                }
                 Sent::Unknown(_) => {
                     i.close()?;
                     Ok(unknown())
@@ -269,6 +306,37 @@ impl<L: Ledger> Inner<L> {
         self.controls.push_back(control);
         Ok(())
     }
+    /// A frame of the worker came between the claim of a prompt and its first
+    /// byte. It refuses the prompt only if the prompt would not be claimed and
+    /// prepared as the same frame now. An attempt is admitted once, so a
+    /// refusal hands the text back to a person. None runs after the write limit.
+    fn look_again(&mut self, req: &Request, frame: &str, first: &First) {
+        let moved = std::mem::take(&mut self.moved);
+        // An End or a pause can be accepted without any frame of the worker,
+        // so a prompt asks at each look: one read of a few rows by their key.
+        let goes = match req.action {
+            Action::Prompt(_) => self.same(req, frame, first).unwrap_or(false),
+            _ => !moved,
+        };
+        if !goes {
+            self.changed = true;
+        }
+    }
+    fn same(&self, req: &Request, frame: &str, first: &First) -> Result<bool, Error> {
+        let session = &req.attempt.session;
+        let Some(v) = self.ledger.unsent(req)? else {
+            return Ok(false);
+        };
+        let worker = self.workers.get(session);
+        Ok(self.pending.as_ref() == Some(session)
+            && v.binding.epoch == req.attempt.epoch
+            && !v.held
+            && !v.worker_fault
+            && !v.unreachable
+            && v.ready == first.worker
+            && worker.and_then(|w| w.config_options.as_ref()) == first.options.as_ref()
+            && wire::command(&self.ledger, req, &v, worker, &first.found).as_deref() == Ok(frame))
+    }
     fn refused(&mut self, a: &Attempt, why: &account_authority::Refusal) -> Result<Outcome, Error> {
         let outcome = not_written(&a.attempt_id);
         self.ledger.settle(
@@ -292,6 +360,7 @@ impl<L: Ledger> Inner<L> {
                             &req,
                             &v,
                             self.workers.get(&req.attempt.session),
+                            &wire::Found::default(),
                         )
                         .as_ref()
                             == Ok(&expected)
@@ -400,8 +469,12 @@ impl<L: Ledger> Inner<L> {
         } else {
             &stream
         };
-        let Ok(frame) = wire::command(&self.ledger, req, wire_view, self.workers.get(session))
-        else {
+        let worker = self.workers.get(session);
+        let mut found = wire::Found::default();
+        if kind == Some(Kind::Turn) {
+            found.trace = self.ledger.prompt_trace(&stream.binding, id);
+        }
+        let Ok(frame) = wire::command(&self.ledger, req, wire_view, worker, &found) else {
             return Ok(Err(not_written("waiting-worker")));
         };
         if self.pending.is_some() {
@@ -505,8 +578,16 @@ impl<L: Ledger> Inner<L> {
             }
             return Ok(Err(unknown()));
         };
+        let worker = self.workers.get(session);
+        found.ended = worker.map(|w| w.pending_permissions.clone());
+        let first = First {
+            worker: attempt.worker,
+            options: worker.and_then(|w| w.config_options.clone()),
+            found,
+        };
         self.pending = Some(session.clone());
         self.changed = false;
+        self.moved = false;
         Ok(Ok(Box::new(Write {
             execution,
             floor,
@@ -516,6 +597,7 @@ impl<L: Ledger> Inner<L> {
             admission: attempt,
             timeout: Duration::from_millis(write_ms),
             frame,
+            first,
             conn: self.connection,
         })))
     }

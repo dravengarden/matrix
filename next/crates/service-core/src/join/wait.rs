@@ -18,6 +18,8 @@ pub(super) struct Flight {
     until: DeliveryInstant,
     working: bool,
     notified: bool,
+    /// For the looks at a prompt before its first byte.
+    pub claimed: Option<std::sync::Arc<super::machine::Claimed>>,
 }
 
 impl Flight {
@@ -29,6 +31,7 @@ impl Flight {
             until: sent + DELIVERY_STALL,
             working: false,
             notified: false,
+            claimed: None,
         }
     }
     pub fn quiet(&self, id: &str) -> bool {

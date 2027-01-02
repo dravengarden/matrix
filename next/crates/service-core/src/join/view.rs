@@ -412,7 +412,7 @@ impl Joined {
                     )?)
                 })?;
                 if ended {
-                    match replies.get(&id, || self.answer(session, &id, 0)) {
+                    match replies.get(&id, || self.shown_answer(session, &id)) {
                         Ok(Some(reply)) => {
                             return Ok(Visible::Delivered(Delivered {
                                 tag: DeliveredTag::Delivered,
@@ -425,7 +425,15 @@ impl Joined {
                     }
                     return Ok(Visible::Ended(Ended {
                         tag: EndedTag::Ended,
-                        reason: "sent, turn ended without a reply".into(),
+                        reason: if self
+                            .stop_reason(session, &id)?
+                            .is_some_and(|r| events::Ending::of(&r) == events::Ending::Failed)
+                        {
+                            "sent, turn ended with an error and without a reply"
+                        } else {
+                            "sent, turn ended without a reply"
+                        }
+                        .into(),
                     }));
                 }
                 // A question the worker closed itself must not hide a later one.

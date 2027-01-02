@@ -1781,6 +1781,125 @@ async fn shared_google_on_two_authorized_machines() -> Result<()> {
     Ok(())
 }
 
+/// Google at each place that `proven` names. The others have no proof.
+fn google(root: &Path, machines: &[&str], proven: &[&str]) -> Result<World> {
+    let w = World::placed(root, "antigravity", machines)?;
+    for route in &w.routes {
+        let ok = proven.contains(&route.machine.as_str());
+        let check: machine_link::FloorCheck = Arc::new(move |v| {
+            if ok && v == machine_link::Vendor::Google {
+                Ok(())
+            } else {
+                Err("no proof".into())
+            }
+        });
+        assert!(route.service.floor.set(check).is_ok());
+    }
+    Ok(w)
+}
+
+fn google_offer(w: &World, event: &str, method: &str, token: &str) -> Value {
+    let mut offer = w.candidate("first", "unused", UUID);
+    offer["event"] = json!(event);
+    offer["provider_id"] = json!("antigravity");
+    offer["auth_method"] = json!(method);
+    offer["portable_schema"] = json!("antigravity-auth-v1");
+    offer["native_identity"] = json!({"authority":"google","subject":UUID,"tenant":null});
+    offer["bundle"] = json!({"oauth_token":STANDARD.encode(token)});
+    offer
+}
+
+fn google_renewal(w: &World, from: u64, token: &str) -> Value {
+    let mut offer = google_offer(
+        w,
+        "provider_auth_refresh_candidate",
+        "google-account",
+        token,
+    );
+    offer["expected_generation"] = json!(from);
+    offer
+}
+
+fn google_sign_in(w: &World) -> Result<u64> {
+    w.op(begin())?;
+    w.receive(NEAR, challenge(GOOGLE, now() + 60000))?;
+    w.op(code())?;
+    let offer = google_offer(w, "service_auth_candidate", "google-subscription", "one");
+    w.receive(NEAR, offer)?;
+    let finish = w.sent[NEAR].borrow().last().unwrap().clone();
+    let done = json!({"event":"command_result","accepted":true,"request_id":finish["request_id"]});
+    w.receive(NEAR, done)?;
+    Ok(w.generation())
+}
+
+#[test]
+fn google_reaches_a_machine_added_later_without_another_sign_in() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let w = google(root.path(), &TWO, &TWO)?;
+    let first = google_sign_in(&w)?;
+    for at in [NEAR, FAR] {
+        assert_eq!(w.settle(at)?, Some(first));
+    }
+    drop(w);
+
+    // Listed, and its exit is not proven yet.
+    let all = ["node", "far", "third"];
+    let w = google(root.path(), &all, &TWO)?;
+    assert!(w.deliver(THIRD)?.is_none(), "sealed without Google proof");
+    assert_eq!(w.login(THIRD).current(), None);
+    // One that is on no list gets nothing, signed in or not.
+    assert_eq!(wipe(&w, "other", None)?, None);
+    drop(w);
+
+    let w = google(root.path(), &all, &all)?;
+    assert_eq!(w.state(), "completed");
+    assert_eq!(w.settle(THIRD)?, Some(first));
+    for at in [NEAR, FAR, THIRD] {
+        assert_eq!(w.settle(at)?, None);
+        assert_eq!(w.login(at).current(), Some(first));
+        for frame in w.sent[at].borrow().iter() {
+            assert_ne!(frame["command"], "begin_login");
+        }
+    }
+
+    // All three renew from the same credential. One wins, no one loses it.
+    w.receive(THIRD, google_renewal(&w, first, "two"))?;
+    let second = w.generation();
+    assert!(second > first);
+    for at in [NEAR, FAR] {
+        w.receive(at, google_renewal(&w, first, "late"))?;
+        assert_eq!(w.generation(), second);
+    }
+    // FAR is away from here on.
+    for at in [NEAR, THIRD] {
+        assert_eq!(w.settle(at)?, Some(second));
+    }
+    assert_eq!(w.holds(), 0);
+
+    w.sign_out("person:owner", first)?;
+    for at in [NEAR, THIRD] {
+        let frame = w.deliver(at)?.unwrap();
+        assert_eq!(frame["envelope"]["action"], "wipe");
+        w.answer(at, &frame, "not_installed")?;
+    }
+    assert_eq!(w.waiting().unwrap(), ["far"]);
+    drop(w);
+
+    // It comes back after a restart, and its exit is not proven any more.
+    let w = google(root.path(), &all, &["node", "third"])?;
+    assert_eq!(w.waiting().unwrap(), ["far"]);
+    let frame = w.deliver(FAR)?.unwrap();
+    assert_eq!(frame["envelope"]["action"], "wipe");
+    w.answer(FAR, &frame, "not_installed")?;
+    assert!(w.waiting().unwrap().is_empty());
+    for at in [NEAR, FAR, THIRD] {
+        assert!(w.login(at).current().is_none());
+        assert!(w.deliver(at)?.is_none());
+    }
+    assert_eq!(wipe(&w, "other", None)?, None);
+    Ok(())
+}
+
 #[test]
 fn a_replacement_key_requires_confirmation_on_each_machine() -> Result<()> {
     let changed = format!("sha256:{}", "b".repeat(64));

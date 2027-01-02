@@ -92,25 +92,32 @@ python3() {
                 with self.subTest(path=path, mode=mode):
                     self.run_kit(path,mode)
 
-    def leaving(self, call, left, signed_out):
+    def leaving(self, call, left, signed_out, change=None, runs="new", **more):
         """A kit function with an account that is, or is not, in the next configuration."""
         def config(*names):
             return json.dumps(dict(account=dict(provider_account_id="main", one_sign_in="main"), accounts={
                 name + end: dict(provider_account_id=name, one_sign_in=name) for name in names for end in ("", "-far")}))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root/"releases/new").mkdir(parents=True)
-            (root/"current").symlink_to("releases/new")
+            for name in ("new", "old"):
+                (root/"releases"/name).mkdir(parents=True)
+            (root/"current").symlink_to("releases/" + runs)
             (root/"step").write_text("back new old none\n")
             for name in ("service", "service.of-new"):
                 (root/(name+".json")).write_text(config("kept", "extra"))
-            (root/"service.of-old.json").write_text(config("kept") if left else config("kept", "extra"))
+            then = json.loads(config("kept") if left else config("kept", "extra"))
+            if change:
+                now = dict(then, machines=dict(near="key", far="key"))
+                (root/"service.json").write_text(json.dumps(now))
+                then = json.loads(json.dumps(now))
+                change(then)
+            (root/"service.of-old.json").write_text(json.dumps(then))
             return subprocess.run(["bash", "-c", r"""
                 . "$KIT/common.sh"; E=$ROOT H=$ROOT MARK=$ROOT/step
                 python3() { case "$*" in *reader.py*) echo "reader $*";; *) command python3 "$@";; esac; }
                 check_workers() { :; }; check_places() { :; }; cmp() { :; }; check_config() { echo "checked $*"; }
                 systemd-run() { echo "asked ${*: -3}"; [ "$GONE" = 1 ] || { echo "still signed in" >&2; return 1; }; }
-                """ + call], text=True, capture_output=True, env=dict(os.environ, ROOT=tmp, KIT=str(KIT), GONE=str(int(signed_out))))
+                """ + call], text=True, capture_output=True, env=dict(os.environ, ROOT=tmp, KIT=str(KIT), GONE=str(int(signed_out)), **more))
 
     def test_an_account_leaves_only_after_its_sign_out(self):
         for call, then in (("can_return old", "reader"), ('settled_ledger old "$E/service.of-old.json"', "reader"),
@@ -125,6 +132,31 @@ python3() {
                 self.assertEqual([allowed.stdout.count(text) for text in ("asked", then + " ")], [1, 1])
                 kept = self.leaving(call, False, False)
                 self.assertEqual((kept.returncode, "asked" in kept.stdout), (0, False), kept)
+
+    def test_a_cut_way_back_asks_the_release_that_knows_the_account(self):
+        # Killed after `current` names the release before, which has no such command.
+        result = self.leaving('settled_ledger old "$E/service.of-old.json"', True, True, runs="old")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIn("/releases/new/service/bin/service extra", result.stdout)
+
+    def test_a_copy_is_gone_before_nobody_can_wipe_it(self):
+        def native(then):
+            del then["accounts"]["extra-far"], then["accounts"]["extra"]["one_sign_in"]
+        def enrolment(then):
+            del then["machines"]["far"]
+        for change, asked in ((native, ["service extra\n"]), (enrolment, ["extra far\n", "kept far\n", "main far\n"])):
+            with self.subTest(change=change.__name__):
+                refused = self.leaving("can_return old", False, False, change)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertNotIn("reader", refused.stdout)
+                allowed = self.leaving("can_return old", False, True, change)
+                self.assertEqual(allowed.returncode, 0, allowed)
+                self.assertEqual(allowed.stdout.count("asked"), len(asked))
+                for line in asked:
+                    self.assertIn(line, allowed.stdout)
+        forced = self.leaving("can_return old", False, False, native, WITH_COPIES="1")
+        self.assertEqual((forced.returncode, "asked" in forced.stdout), (0, False), forced)
+        self.assertIn("WARNING: the copies of extra stay", forced.stderr)
 
 
 if __name__ == "__main__":

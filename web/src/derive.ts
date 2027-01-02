@@ -7,7 +7,7 @@ import { CALL_ANCHOR_UPDATE } from "./streamFold";
 import { assistantMessage, deriveStreaming, rememberStreamEnd, type StreamCursor, visibleRow } from "./deriveStreaming";
 import { docCardOfNotice } from "./pinnedDocs/docCard";
 import { placeNotice, widgetOfNotice } from "./widgets/widgetRows";
-import { crashDetailsMatch, prettifyCrashDetail, rpcErrorKind } from "./crashDetail";
+import { crashDetailsMatch, LENGTH_LIMIT_COPY, prettifyCrashDetail, rpcErrorKind } from "./crashDetail";
 import { isRecoverableLiveTurnFailure } from "./turnRecovery";
 import type { Envelope } from "./protocol";
 import { shouldPaintTranscriptLifecycle } from "./transcriptLoadingPresentation";
@@ -529,7 +529,11 @@ function foldTurnEndEnvelope(
   items: RenderItem[],
 ): void {
   const error = /^error(?::\s*(.*))?$/is.exec(env.stop_reason);
-  const failure = error ? error[1]?.trim() || null : undefined;
+  const failure = error
+    ? error[1]?.trim() || null
+    : /^max_?tokens$/i.test(env.stop_reason)
+    ? LENGTH_LIMIT_COPY
+    : undefined;
   const interrupted =
     failure !== undefined ||
     /^refusal$/i.test(env.stop_reason) ||
