@@ -99,9 +99,17 @@ struct Shared<L> {
 }
 
 impl<L: Ledger> Shared<L> {
+    #[track_caller]
     fn with<T>(&self, f: impl FnOnce(&mut Inner<L>) -> Result<T, Error>) -> Result<T, Error> {
         let mut inner = self.inner.lock().map_err(|_| Error::Closed)?;
         let result = inner.expire().and_then(|()| f(&mut inner));
+        if let Err(why) = &result {
+            crate::black::note(format!(
+                "with {} {} {why:?}",
+                inner.machine,
+                std::panic::Location::caller()
+            ));
+        }
         drop(inner);
         let wake = self.waiter.lock().map_err(|_| Error::Closed)?.take();
         if let Some(w) = wake {
@@ -154,6 +162,7 @@ impl<L: Ledger> Link<L> {
             waiter: Mutex::new(None),
         }))
     }
+    #[track_caller]
     pub(super) fn with<T>(
         &self,
         f: impl FnOnce(&mut Inner<L>) -> Result<T, Error>,
@@ -254,6 +263,12 @@ impl<L: Ledger> Link<L> {
                 return Ok(());
             }
             let result = i.receive(text);
+            if let Err(why) = &result {
+                crate::black::note(format!(
+                    "receive {why:?} {}",
+                    text.chars().take(300).collect::<String>()
+                ));
+            }
             if result.is_err() {
                 i.close()?;
             }
@@ -293,7 +308,14 @@ impl<L: Ledger> Inner<L> {
         result
     }
 
+    #[track_caller]
     fn close(&mut self) -> Result<(), Error> {
+        crate::black::note(format!(
+            "close {} {} pending {:?}",
+            self.machine,
+            std::panic::Location::caller(),
+            self.pending
+        ));
         let authenticated = matches!(self.phase, Phase::Online | Phase::Inventory);
         self.pending = None;
         self.controls.clear();

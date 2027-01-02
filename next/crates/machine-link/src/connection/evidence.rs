@@ -119,7 +119,13 @@ impl<L: Ledger> Inner<L> {
                 Err(Failed::Refused(r)) if r.why == Reason::Leaving && self.pending.is_some() => {
                     break;
                 }
-                Err(_) => return Err(Error::Account),
+                Err(why) => {
+                    crate::black::note(format!(
+                        "report {why:?} of {:?} pending {:?}",
+                        pending, self.pending
+                    ));
+                    return Err(Error::Account);
+                }
             }
         }
         Ok(())

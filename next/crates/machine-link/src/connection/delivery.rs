@@ -142,6 +142,7 @@ impl<L: Ledger> Stream for Writer<'_, L> {
 impl<L: Ledger> Drop for Writer<'_, L> {
     fn drop(&mut self) {
         if !self.finished {
+            crate::black::note(format!("writer dropped, started {}", self.started));
             let _ = self.link.with(|i| {
                 if i.connection != self.conn {
                     return Ok(());
@@ -242,6 +243,15 @@ impl<L: Ledger> Link<L> {
         // A socket that took nothing until the deadline is as good as gone.
         let silent = writer.blocked && !writer.started;
         drop(guard);
+        crate::black::note(format!(
+            "sent {} {:?}",
+            attempt.session,
+            match &sent {
+                Sent::Written => "written".to_owned(),
+                Sent::NotWritten(why) => format!("not written {:?}", why.why),
+                Sent::Unknown(why) => format!("unknown {why}"),
+            }
+        ));
         if self
             .with(|i| Ok(i.ledger.pending_report()?.is_some()))
             .unwrap_or(false)

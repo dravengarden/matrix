@@ -341,7 +341,10 @@ pub(crate) fn storage(error: anyhow::Error) -> Error {
     }
     // A conflicting replay or a full transcript belongs to one stream.
     match error.downcast_ref::<transcript::Error>() {
-        Some(transcript::Error::Storage) | None => Error::Storage,
+        Some(transcript::Error::Storage) | None => {
+            machine_link::black::note(format!("storage {error:?}"));
+            Error::Storage
+        }
         Some(_) => Error::Conflict,
     }
 }
