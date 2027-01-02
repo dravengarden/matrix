@@ -404,6 +404,7 @@ impl Joined {
             self.db
                 .read_with(|tx| linked::attach(tx, session, &mut text))?;
         }
+        self.open_renewed(session, &mut text)?;
         let blocks =
             if matches!(sender, Principal::Agent(_)) && more.is_some_and(|m| m.content.is_none()) {
                 // Validated long call text has no attachment to resolve. Do not

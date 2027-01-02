@@ -33,7 +33,7 @@ pub(super) fn gated_start(gate: StartGate) -> Option<Start> {
             tag: HeldTag::Held,
             reason: "Crash brake needs a person to review it.".into(),
         }),
-        StartGate::LoginPending => Start::Held(Held {
+        StartGate::LoginPending | StartGate::LoginLost => Start::Held(Held {
             tag: HeldTag::Held,
             reason: "Waiting for login confirmation before starting.".into(),
         }),
@@ -75,6 +75,10 @@ fn blank(session: &str, provider: &str, start: Start) -> Summary {
         call: None,
         calls_open: None,
         background: None,
+        passive: None,
+        task: None,
+        broken: None,
+        updating: None,
         watching: None,
         split_place: None,
         steer: None,
@@ -246,6 +250,10 @@ impl Joined {
                     Some((_, _, Some(Outcome::Unknown(_)))) => {
                         Start::Unknown(unknown(session, &e.effect_id))
                     }
+                    None if self.call_withdrawn(session)? => Start::Held(Held {
+                        tag: HeldTag::Held,
+                        reason: "Nothing was sent. A new message starts it.".into(),
+                    }),
                     None if floor.is_some() => Start::Held(Held {
                         tag: HeldTag::Held,
                         reason: floor.clone().unwrap_or_default(),

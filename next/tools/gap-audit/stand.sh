@@ -14,6 +14,6 @@ bash "$here/isolated.sh" bash -euc '
   mount --bind "$STATE/hosts" "$(realpath /etc/hosts)"
   for d in /run/nscd /var/run/nscd; do if test -d "$d"; then mount -t tmpfs none "$d"; fi; done
   bash "$HERE/new-stack.sh" "${OFFERS:-$HERE/../../../tests/slow-line/offers.json}" "$STATE/kinds" "$PAGE" "$STATE/run" >"$OUT/stack.log" 2>&1 & stack=$!
-  for _ in $(seq 900); do test -e "$STATE/run/up" && break; kill -0 $stack || { tail -20 "$OUT/stack.log" "$STATE"/run/*.log; exit 1; }; sleep 0.1; done
+  for _ in $(seq 900); do test -e "$STATE/run/up" && break; kill -0 $stack || { tail -n 20 "$OUT/stack.log" "$STATE"/run/*.log; exit 1; }; sleep 0.1; done
   code=0; node "$@" || code=$?
   cp "$STATE"/run/*.log "$OUT"; touch "$STATE/run/stop"; wait $stack || true; exit $code' stand "$@"

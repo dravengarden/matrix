@@ -80,6 +80,19 @@ To switch a finished function on, delete its line or name the offer the
 service makes for it. In the joined page the same list holds only what belongs
 to a new session.
 
+## What the legacy page can ask
+
+`next/tools/gap-audit/answers.json` holds one answer for every request, message,
+session field and kind of update of the legacy page: real, refused by a named
+decision, or a gap with what a person lacks. A test of `gui/` reports
+what the legacy page gained since, and the run below fails until it has an answer. `CADDY=/path/to/caddy nix develop -c just -f next/justfile legacy-answers
+/fresh/directory` asks the page of the real service, with the functions that are
+live switched on. It fails for a refusal that nobody decided, for an empty list
+the page made up without asking the service, and for a gap that has closed. Run
+it for every release. When a function goes live, add it to
+`next/tools/gap-audit/offers.json`. It proves that an answer comes, not that the
+picture is right.
+
 ## Selection check
 
 `PAGE=/path/to/assembled-page nix develop -c bash tests/session-choice/select.sh`

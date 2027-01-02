@@ -1201,7 +1201,8 @@ async fn calls_snapshot_change() -> Result<()> {
     let first = ask(&s, "n-a", "calls.start", task("a"), "one", all).await?;
     let args = json!({"call":first["call"]});
     for (op, action, next, expected, attempts) in [
-        ("read", "calls.get", StartGate::Open, None, 2),
+        // The third look tells why the child has not started.
+        ("read", "calls.get", StartGate::Open, None, 3),
         (
             "write",
             "calls.cancel",
@@ -1251,4 +1252,161 @@ async fn calls_snapshot_change() -> Result<()> {
         assert_eq!(checks.load(Ordering::SeqCst), attempts);
     }
     Ok(())
+}
+
+/// A call whose start has not left, under a gate and a line that the test moves.
+struct Waiting {
+    db: Journal,
+    s: Joined,
+    gate: Arc<std::sync::Mutex<service::join::StartGate>>,
+    line: Arc<std::sync::atomic::AtomicBool>,
+    call: Value,
+    _root: tempfile::TempDir,
+}
+impl Waiting {
+    /// Created at 0, in a service that has looked at its calls since then.
+    async fn new(online: bool) -> Result<Self> {
+        use service::join::StartGate;
+        let root = tempfile::tempdir()?;
+        let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
+        Joined::install_events(&db)?;
+        let gate = Arc::new(std::sync::Mutex::new(StartGate::Open));
+        let line = Arc::new(std::sync::atomic::AtomicBool::new(online));
+        let (g, l) = (gate.clone(), line.clone());
+        let s = fixture_service(db.clone(), catalog_for("codex").await?, "fixture".into())
+            .with_admission(move |s| {
+                // The caller runs. Only its child waits.
+                if s == "n-a" {
+                    StartGate::Open
+                } else {
+                    *g.lock().unwrap()
+                }
+            })
+            .with_line(move || l.load(std::sync::atomic::Ordering::SeqCst));
+        parent(&s, "n-a").await?;
+        s.recover(1).await?;
+        let call = ask(
+            &s,
+            "n-a",
+            "calls.start",
+            task("wait"),
+            "one",
+            Limits::default(),
+        )
+        .await?;
+        Ok(Self {
+            db,
+            s,
+            gate,
+            line,
+            call,
+            _root: root,
+        })
+    }
+    fn gate(&self, gate: service::join::StartGate) {
+        *self.gate.lock().unwrap() = gate;
+    }
+    /// The state of the call after a look at this time.
+    async fn at(&self, now: u64) -> Result<Value> {
+        self.s.recover(now).await?;
+        ask(
+            &self.s,
+            "n-a",
+            "calls.get",
+            json!({"call":self.call["call"]}),
+            "read",
+            Limits::default(),
+        )
+        .await
+    }
+    async fn failed(&self, now: u64, code: &str) -> Result<()> {
+        let row = self.at(now).await?;
+        assert_eq!(
+            (&row["state"], &row["error"]),
+            (&json!("failed"), &json!(code))
+        );
+        let text: String = self.db.read_with(|tx| {
+            Ok(tx.query_row("SELECT notice_text FROM agent_calls", [], |r| r.get(0))?)
+        })?;
+        assert!(text.contains(&format!("failed, error {code}: ")), "{text}");
+        assert!(
+            self.s
+                .reserve(self.call["child"].as_str().unwrap())?
+                .is_none()
+        );
+        Ok(())
+    }
+}
+const MINUTE: u64 = 60_000;
+
+/// As `launch_time` of the old system: a wait with its own end does not count.
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_launch_limit_counts_from_the_end_of_a_hold_or_brake() -> Result<()> {
+    use service::join::StartGate;
+    for (gate, timed) in [
+        (StartGate::CrashUntil(40 * MINUTE), false),
+        (StartGate::Brake, false),
+        (StartGate::AccountHold, true),
+    ] {
+        let w = Waiting::new(true).await?;
+        if timed {
+            // An account without a hold that needs a person.
+            drop(account::adapter(
+                w.db.clone(),
+                w.s.clone(),
+                Store::default(),
+            ));
+        }
+        w.gate(gate);
+        assert_eq!(w.at(9 * MINUTE).await?["state"], "open");
+        assert_eq!(w.at(40 * MINUTE).await?["state"], "open");
+        // What it waits for now does count, but only from here.
+        w.gate(StartGate::LoginPending);
+        assert_eq!(w.at(40 * MINUTE + 1000).await?["state"], "open");
+        assert_eq!(w.at(50 * MINUTE).await?["state"], "open");
+        w.failed(50 * MINUTE + 2000, "launch_timeout").await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_fail_at_once_after_a_lost_sign_in() -> Result<()> {
+    use service::join::StartGate;
+    let w = Waiting::new(true).await?;
+    // Between a sign-in and its confirmation it only waits.
+    w.gate(StartGate::LoginPending);
+    assert_eq!(w.at(1000).await?["state"], "open");
+    w.gate(StartGate::LoginLost);
+    w.failed(2000, "authentication_required").await
+}
+
+/// A Machine that is away when the call is made fails it at once. One that
+/// leaves later has ten minutes, and a restart takes nothing of them.
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_wait_ten_minutes_for_a_machine_that_left() -> Result<()> {
+    use std::sync::atomic::Ordering;
+    let w = Waiting::new(false).await?;
+    w.failed(1000, "machine_unavailable").await?;
+
+    let w = Waiting::new(true).await?;
+    w.line.store(false, Ordering::SeqCst);
+    let row = w.at(9 * MINUTE).await?;
+    assert_eq!(row["reason"], "Machine disconnected", "{row}");
+    w.failed(10 * MINUTE + 1000, "launch_timeout").await?;
+
+    // After a restart nobody knows that the call waited for a place before, and
+    // the Machine needs a moment to come back.
+    let w = Waiting::new(true).await?;
+    let line = w.line.clone();
+    line.store(false, Ordering::SeqCst);
+    let s = fixture_service(w.db.clone(), catalog_for("codex").await?, "fixture".into())
+        .with_line(move || line.load(Ordering::SeqCst));
+    let w = Waiting { s, ..w };
+    assert_eq!(w.at(30 * MINUTE).await?["state"], "open");
+    w.line.store(true, Ordering::SeqCst);
+    assert_eq!(w.at(30 * MINUTE + 5000).await?["state"], "open");
+    w.failed(40 * MINUTE + 2000, "launch_timeout").await
 }

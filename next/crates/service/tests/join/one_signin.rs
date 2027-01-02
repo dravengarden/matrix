@@ -446,6 +446,36 @@ fn gone_everywhere(path: &Path) -> Result<std::result::Result<(), String>> {
 
 /// The person ends the sign-in while a Machine is away, and that Machine loses
 /// its place in the settings. It is named until it comes back and confirms.
+/// A call of an account that is signed out fails at once and says why.
+async fn unstarted_call(host: &Process, root: &Path) -> Result<()> {
+    let body = json!({"tag":"create","session":"n-call","provider":"codex","operation":"create"});
+    placed(host, "fixture", body).await?;
+    api(
+        host,
+        &json!({"tag":"prompt","session":"n-call","operation":"look","text":"look"}),
+    )
+    .await?;
+    let ledger = rusqlite::Connection::open(root.join("ledger/ledger.sqlite"))?;
+    ledger.busy_timeout(Duration::from_secs(5))?;
+    // The session of a person, turned into the child of a call.
+    ledger.execute(
+        "INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms)
+         VALUES('c-look','n-near','look','digest','task','fixture','n-call','look','text',?)",
+        [u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis())?],
+    )?;
+    let mut page = json!(null);
+    for _ in 0..80 {
+        page = api(host, &json!({"tag":"history","session":"n-call"})).await?;
+        let call = &page["summary"]["call"];
+        if call["state"] == "failed" {
+            assert_eq!(call["error"], "authentication_required", "{page}");
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    anyhow::bail!("the call still waits: {page}")
+}
+
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
@@ -482,6 +512,7 @@ async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
     waits(&host, json!(["fixture", "second"])).await?;
     let frame = asked(&mut near, "apply_provider_auth").await?;
     assert_eq!(frame["envelope"]["action"], "wipe");
+    unstarted_call(&host, root.path()).await?;
     let gone = |frame: &Value| {
         json!({"event":"provider_auth_receipt","request_id":frame["request_id"],
         "provider_id":"codex","account_id":UUID,"auth_generation":frame["envelope"]["auth_generation"],
