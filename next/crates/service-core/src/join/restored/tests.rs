@@ -16,10 +16,12 @@ impl Lost {
         let db = Journal::create(&dir.path().join("ledger"), &dir.path().join("witness"))?;
         Joined::install_events(&db)?;
         db.write_with(super::super::transfer::install)?;
+        db.write_with(super::super::renewal::install)?;
         db.write_with(crate::host::install_reader_schema)?;
         db.write_with(|tx| {
             for schema in [
                 include_str!("../../host/login/schema.sql"),
+                include_str!("../../host/login/resets.sql"),
                 session_push::SCHEMA,
                 crate::execution::SCHEMA,
                 crate::host::ROUTES_SCHEMA,
