@@ -6,10 +6,42 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use machine_wire::execution::{ImageArtifact, ImageChild, ImageDelivery, ImageProfile, ImageRound};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Kept", into = "Kept")]
 pub struct Pin {
     pub binding: ImageChild,
     pub generation: String,
     pub account: String,
+}
+/// As the ledger has it. The release before knows only the profile of a picture,
+/// and must still be able to clear the folder. A child that reads has no
+/// generation: nothing starts it there.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    binding: ImageChild,
+    generation: String,
+    account: String,
+}
+impl From<Kept> for Pin {
+    fn from(mut kept: Kept) -> Self {
+        if kept.generation.is_empty() {
+            kept.binding.profile = ImageProfile::ReadOnlyV1;
+        }
+        Self {
+            binding: kept.binding,
+            generation: kept.generation,
+            account: kept.account,
+        }
+    }
+}
+impl From<Pin> for Kept {
+    fn from(mut pin: Pin) -> Self {
+        pin.binding.profile = ImageProfile::ImageV1;
+        Self {
+            binding: pin.binding,
+            generation: pin.generation,
+            account: pin.account,
+        }
+    }
 }
 impl Pin {
     /// Only a picture stays with its release. A reading child resumes with
