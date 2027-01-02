@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 mod json_reads;
 mod protocol;
+pub mod recorded;
 mod storage;
 pub(super) use storage::caller;
 #[cfg(any(test, feature = "mcp-fixture"))]

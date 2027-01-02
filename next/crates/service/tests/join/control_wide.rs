@@ -270,6 +270,12 @@ async fn the_cache_of_a_session_is_read_and_its_renewal_chosen() -> Result<()> {
     let seen = r.seen("diagnostics.logs", filtered).await?;
     assert_eq!(seen["items"], json!([]), "{seen}");
     let b = json!({"session_id":TARGET});
+    let args = json!({"scope":"context_rollover"});
+    let owners = r.ask("n-a", "", "preferences.get", args).await?;
+    assert_eq!(
+        owners["value"]["preferences"]["values"]["enabled"], true,
+        "{owners}"
+    );
     let usual = r.seen("sessions.context_rollover", b.clone()).await?;
     ensure!(usual["policy"]["session_override"].is_null(), "{usual}");
     let choose = |enabled: Value| {

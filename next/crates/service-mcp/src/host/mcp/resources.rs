@@ -3,6 +3,7 @@ use super::{Ask, reads};
 #[cfg(test)]
 use serde_json::{Value, json};
 pub(super) use service_core::host::mcp::resources::*;
+#[cfg(test)]
 #[tasks::test]
 async fn automation_mutations_enforce_placement_replay_and_no_approval() -> anyhow::Result<()> {
     use super::{dispatch, sessions::tests::fixture_of};

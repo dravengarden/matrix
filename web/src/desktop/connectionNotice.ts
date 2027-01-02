@@ -26,13 +26,14 @@ const NOTICE_PHASES: ReadonlySet<SyncPhase> = new Set([
   "waiting",
 ]);
 
-function hintFor(phase: SyncPhase): string | null {
+function hintFor({ phase, behind }: SyncStatus): string | null {
   switch (phase) {
     case "offline":
       return "This device has no network. Check Wi-Fi or Ethernet.";
     case "unreachable":
       return "The network is up but the server is not answering. Check the VPN or the server.";
     case "degraded":
+      if (behind === true) return "The way to Matrix is slow or cut. Newer changes follow by themselves.";
       return "Matrix stopped answering; waiting for a heartbeat.";
     case "waiting":
       return "Another client holds this account's active seat.";
@@ -95,7 +96,7 @@ export function connectionNotice(
   return {
     tone: "warning",
     title,
-    hint: hintFor(status.phase),
+    hint: hintFor(status),
     meta: connectionDiagnosticMeta(status, now),
     countdown: connectionRetryCountdown(status, now),
     canRetry: true,

@@ -14,6 +14,9 @@ struct Rig {
     /// The tree with which each checkout begins, and the reason to refuse them.
     bases: BTreeMap<String, Value>,
     no_checkout: Option<&'static str>,
+    /// The copies that the children wanted, and the refusal of a preflight.
+    rounds: Vec<Value>,
+    preflight: Option<&'static str>,
     /// The requests that `defer_checkout` left without an answer.
     unanswered: Vec<(String, Value)>,
     host: Process,
@@ -90,6 +93,8 @@ impl Rig {
             defer_checkout: false,
             bases: Default::default(),
             no_checkout: None,
+            rounds: vec![],
+            preflight: None,
             unanswered: vec![],
             defer_start: false,
             late: vec![],
@@ -199,10 +204,34 @@ impl Rig {
                     .await?;
                 }
                 Some("execution") => {
-                    let g = c["request"]["action"]["grant"].clone();
-                    self.grants
-                        .insert(g["parent_session_id"].as_str().unwrap().into(), g);
-                    let ack = json!({"type":"event","event":{"event":"execution_response","request_id":c["request_id"],"response":{"kind":"call_gateway"}}});
+                    let action = &c["request"]["action"];
+                    let response = match action["kind"].as_str() {
+                        Some("prepare_managed_round") => {
+                            let round = &action["round"];
+                            let child = round["child_session_id"].as_str().unwrap();
+                            self.rounds.push(round.clone());
+                            if self.defer_checkout {
+                                continue;
+                            }
+                            match self.no_checkout {
+                                Some(code) => json!({"kind":"managed_round_refused","code":code}),
+                                None => {
+                                    json!({"kind":"managed_round","prepared":{"cwd":format!("/state/managed/{child}/workspace"),
+                                    "input_revision":format!("r{}", self.rounds.len()),"head":"","index_tree":"","worktree_tree":"","files":[]}})
+                                }
+                            }
+                        }
+                        Some("preflight_managed_round") => {
+                            json!({"kind":"managed_round_preflight","refused":self.preflight})
+                        }
+                        _ => {
+                            let g = action["grant"].clone();
+                            self.grants
+                                .insert(g["parent_session_id"].as_str().unwrap().into(), g);
+                            json!({"kind":"call_gateway"})
+                        }
+                    };
+                    let ack = json!({"type":"event","event":{"event":"execution_response","request_id":c["request_id"],"response":response}});
                     self.ws.send(Message::Text(ack.to_string().into())).await?;
                 }
                 Some(

@@ -52,7 +52,38 @@ pub struct Session {
     pub account: String,
     pub epoch: u64,
     pub worker: Option<String>,
+    #[serde(with = "kept")]
     pub launch: StartSession,
+}
+
+/// The release before does not know a reading child, and one row that it cannot
+/// read stops it. So the ledger names it a picture child of schema 2. There it
+/// takes no start and no prompt, because its round names no release.
+mod kept {
+    use super::{Deserialize, Serialize, StartSession};
+    use machine_wire::execution::{ImageProfile, LaunchBinding};
+    use serde::{Deserializer, Serializer};
+    const READS: u16 = 2;
+    pub fn serialize<S: Serializer>(launch: &StartSession, to: S) -> Result<S::Ok, S::Error> {
+        let mut launch = std::borrow::Cow::Borrowed(launch);
+        if let Some(LaunchBinding::Image(child)) = launch.execution_binding.as_deref()
+            && child.profile == ImageProfile::ReadOnlyV1
+        {
+            let mut child = child.clone();
+            (child.schema, child.profile) = (READS, ImageProfile::ImageV1);
+            launch.to_mut().execution_binding = Some(Box::new(LaunchBinding::Image(child)));
+        }
+        launch.serialize(to)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<StartSession, D::Error> {
+        let mut launch = StartSession::deserialize(from)?;
+        if let Some(LaunchBinding::Image(child)) = launch.execution_binding.as_deref_mut()
+            && child.schema == READS
+        {
+            (child.schema, child.profile) = (1, ImageProfile::ReadOnlyV1);
+        }
+        Ok(launch)
+    }
 }
 
 #[derive(Clone)]
@@ -421,6 +452,38 @@ impl Prompt {
 #[cfg(test)]
 mod tests {
     use super::Prompt;
+    /// Release 42 reads only these words, and the same launch comes back.
+    #[test]
+    fn a_reading_child_is_kept_in_words_of_the_release_before() {
+        use machine_wire::execution::{ImageChild, ImageProfile, LaunchBinding};
+        for (profile, schema) in [(ImageProfile::ReadOnlyV1, 2), (ImageProfile::ImageV1, 1)] {
+            let child = ImageChild {
+                schema: 1,
+                phase: "managed_child".into(),
+                session_id: "n-c-a".into(),
+                parent_session_id: "n-a".into(),
+                machine_id: "one".into(),
+                workspace_id: "w".into(),
+                cwd: "/managed/n-c-a/workspace".into(),
+                profile,
+            };
+            let session = super::Session {
+                account: "one".into(),
+                epoch: 1,
+                worker: None,
+                launch: machine_wire::StartSession {
+                    execution_binding: Some(Box::new(LaunchBinding::Image(child))),
+                    ..Default::default()
+                },
+            };
+            let kept = serde_json::to_value(&session).unwrap();
+            let words = &kept["launch"]["execution_binding"];
+            assert_eq!(words["schema"], schema);
+            assert_eq!(words["profile"], "image_v1");
+            assert!(serde_json::from_value::<super::Session>(kept).unwrap() == session);
+        }
+    }
+
     #[test]
     fn inline_order() {
         use serde_json::json;
