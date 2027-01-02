@@ -538,7 +538,7 @@ export function KeyValues({ data }: { data: Record<string, unknown> }): React.JS
           <Box key={k} sx={multiline ? { minWidth: 0 } : { display: "flex", flexWrap: "wrap", gap: 1, alignItems: "baseline", minWidth: 0 }}>
             <Typography
               variant="caption"
-              sx={{ color: "text.secondary", fontWeight: 600, fontFamily: "ui-monospace, monospace", overflowWrap: "anywhere", minWidth: 0 }}
+              sx={{ color: "text.secondary", fontWeight: 600, fontFamily: "ui-monospace, SFMono-Regular, monospace", overflowWrap: "anywhere", minWidth: 0 }}
             >
               {k}
             </Typography>
@@ -549,7 +549,7 @@ export function KeyValues({ data }: { data: Record<string, unknown> }): React.JS
               : (
                 <Typography
                   variant="caption"
-                  sx={{ fontFamily: "ui-monospace, monospace", wordBreak: "break-word", color: "text.primary" }}
+                  sx={{ fontFamily: "ui-monospace, SFMono-Regular, monospace", wordBreak: "break-word", color: "text.primary" }}
                 >
                   {str}
                 </Typography>
