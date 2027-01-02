@@ -193,19 +193,22 @@ impl Joined {
         let s = &q.session;
         let reg = self.registration(s)?;
         let principal = receipt::Control::EndWorker.encode(owner)?;
-        let receipt = Response::Accepted(Accepted {
-            tag: AcceptedTag::Accepted,
-            session: s.clone(),
-            operation: q.operation.clone(),
-            start: None,
-        });
+        let receipt = || {
+            Response::Accepted(Accepted {
+                tag: AcceptedTag::Accepted,
+                stopping: self.told_stopping(s),
+                session: s.clone(),
+                operation: q.operation.clone(),
+                start: None,
+            })
+        };
         if let Some((id, by)) = self.db.read_with(|tx| {
             Ok(tx.query_row(
             "SELECT input_id,principal FROM service_reviews WHERE session=? AND operation=?",
             (s,&q.operation),|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).optional()?)
         })? {
             ensure!(id == q.attempt_id && by == principal, "operation conflict");
-            return Ok(receipt);
+            return Ok(receipt());
         }
         ensure!(!self.db.needs_review(), "review required");
         let current = self.db.read(&key(s), None)?.context("unknown session")?;
@@ -231,7 +234,7 @@ impl Joined {
                 "INSERT INTO service_reviews VALUES(?,?,?,?)",
                 (s, &q.operation, &q.attempt_id, principal),
             )?;
-            Ok(())
+            crate::execution::wish(tx, s)
         };
         // A new personal decision may acknowledge an existing control, including
         // one created by account protection. Never authorize a different sequence
@@ -257,6 +260,7 @@ impl Joined {
                     "End changed"
                 );
                 record(tx)?;
+                crate::execution::review(tx, s, &v.end_epoch(), n)?;
                 let mut granted = v.clone();
                 granted.drain_ack = Some((id, n));
                 machine::save(tx, Some(&v), &granted)
@@ -265,7 +269,7 @@ impl Joined {
         } else {
             self.enqueue_end(q, &v, command(&q.operation), record)?;
         }
-        Ok(receipt)
+        Ok(receipt())
     }
 
     pub(super) fn enqueue_end(
@@ -335,6 +339,7 @@ impl Joined {
                     (s, v.binding.epoch, worker, &q.attempt_id, &id, v.exited),
                 )?==1, "worker not resolved");
                 if personal && let Some(n)=v.uncertain_sequence {
+                    crate::execution::review(tx, s, &v.end_epoch(), n)?;
                     let mut granted=v.clone();
                     granted.drain_ack=Some((id.clone(),n));
                     machine::save(tx,Some(v),&granted)?;

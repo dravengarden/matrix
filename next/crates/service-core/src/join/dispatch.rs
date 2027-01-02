@@ -851,6 +851,17 @@ impl Joined {
         self.dispatch.notify_one();
     }
 
+    /// Commands on other Machines that a person wants ended, whatever became of
+    /// their worker. Each account does this for all of them.
+    fn end_commands(&self) {
+        if let Some(router) = &self.execution {
+            self.whole("stop", &router.end_commands());
+            for s in router.stop_news(|s| self.mine(s, "stop")) {
+                self.changed(&s);
+            }
+        }
+    }
+
     async fn next_wake(&self) {
         tokio::select! {
             _ = self.dispatch.notified() => {},
@@ -869,6 +880,7 @@ impl Joined {
         bind: &impl Fn(&machine_link::Request) -> bool,
     ) -> Result<()> {
         let Some(candidate) = self.reserve(session)? else {
+            self.note_gap(session, None);
             return Ok(());
         };
         if held && !matches!(candidate.request.action, Action::Cancel | Action::Hibernate) {
@@ -928,6 +940,20 @@ impl Joined {
             }
         }
         let result = result?;
+        // The other sessions say why they wait in their start and their issue.
+        if self.head.is_some() {
+            self.note_gap(
+                session,
+                match &result {
+                    Outcome::NotWritten(n)
+                        if waiting(&result) && !matches!(action, Action::Cancel) =>
+                    {
+                        Some(n.proof.as_str())
+                    }
+                    _ => None,
+                },
+            );
+        }
         if !waiting(&result) {
             self.person_send_used(session, &action, &result);
         }
@@ -1018,6 +1044,7 @@ impl Joined {
                     }
                 }
                 self.whole("heal", &self.heal_dispatch(&pending));
+                self.end_commands();
                 self.sleep_workers(link, &waiting);
                 self.end_pass();
             }

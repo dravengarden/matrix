@@ -479,6 +479,9 @@ impl<L: Ledger> Inner<L> {
         if kind == Some(Kind::Turn) {
             found.trace = self.ledger.prompt_trace(&stream.binding, id);
         }
+        if let Some(worker) = worker {
+            found.reviewed = Some(wire::reviewed(&self.ledger, session, &worker.worker_epoch));
+        }
         let Ok(frame) = wire::command(&self.ledger, req, wire_view, worker, &found) else {
             return Ok(Err(not_written("waiting-worker")));
         };

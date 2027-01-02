@@ -219,6 +219,10 @@ pub struct Joined {
     erased: purge::Fresh,
     observed: purge::Observed,
     pub(crate) execution: Option<Arc<crate::execution::Network>>,
+    /// The same for the service as a whole, which deletes for every account.
+    relay: Option<Arc<crate::execution::Network>>,
+    /// The Machine of the workers, where the files are on another one.
+    head: Option<Arc<str>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -383,6 +387,8 @@ impl Joined {
             erased: Default::default(),
             observed: Default::default(),
             execution: None,
+            relay: None,
+            head: None,
             db,
             catalog,
             original: scope.clone(),
@@ -438,6 +444,45 @@ impl Joined {
         network.register(&self.scope, self.dispatch.clone())?;
         self.execution = Some(Arc::new(network));
         Ok(self)
+    }
+    pub(crate) fn with_relay(mut self, network: &Arc<crate::execution::Network>) -> Self {
+        self.relay = Some(network.clone());
+        self
+    }
+    /// What closes the workspace of any session on another Machine.
+    fn closer(&self) -> Option<&Arc<crate::execution::Network>> {
+        self.relay.as_ref().or(self.execution.as_ref())
+    }
+    /// Workers of this account run on `machine`, their files and commands are
+    /// where the project is. Before the projects are given.
+    pub(crate) fn with_head(
+        mut self,
+        network: &Arc<crate::execution::Network>,
+        machine: &str,
+    ) -> Result<Self> {
+        ensure!(self.execution.is_none(), "execution already configured");
+        network.register(&self.scope, self.dispatch.clone())?;
+        self.execution = Some(network.clone());
+        self.head = Some(machine.into());
+        Ok(self)
+    }
+    /// The accounts that take new work when nobody names one. The program runs
+    /// beside the files if it can: only an account that is not signed in or not
+    /// admitted there gives way to one on a worker Machine without files.
+    fn nearest(all: Vec<&Self>) -> Vec<&Self> {
+        let ready = |s: &&&Self| !matches!((s.gate)(""), StartGate::Held | StartGate::LoginPending);
+        let (beside, away): (Vec<_>, Vec<_>) = all.into_iter().partition(|s| s.head.is_none());
+        if beside.is_empty()
+            || (!beside.iter().any(|s| ready(&s)) && away.iter().any(|s| ready(&s)))
+        {
+            away
+        } else {
+            beside
+        }
+    }
+    /// A code Machine of its own, which runs no worker and shows no project.
+    pub(super) fn dedicated_relay(&self) -> bool {
+        self.execution.as_ref().is_some_and(|n| n.dedicated())
     }
     pub(crate) fn attach_execution(
         mut self,
@@ -767,6 +812,7 @@ impl Joined {
         {
             return Ok(Response::Accepted(Accepted {
                 tag: AcceptedTag::Accepted,
+                stopping: None,
                 session: session.into(),
                 operation: op.into(),
                 start: None,
@@ -1164,6 +1210,11 @@ impl Joined {
         }
         Ok(Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
+            stopping: if matches!(request, Request::Stop(_)) {
+                self.told_stopping(session)
+            } else {
+                None
+            },
             session: session.into(),
             operation: op.into(),
             start: if create {

@@ -422,6 +422,11 @@ async fn a_call_waits_for_a_place_without_a_limit() -> Result<()> {
                 == "Waiting for a free start place. Occupied by n-a",
         "{page}"
     );
+    // The start says why. The message must not blame the account for it.
+    ensure!(
+        page["items"][0]["state"]["reason"]["tag"] == "queued",
+        "{page}"
+    );
     r.finish("n-a", "EndTurn").await?;
     r.until("the call did not start", |r| r.texts(&child) == ["look"])
         .await?;

@@ -622,7 +622,7 @@ pub async fn serve(mut cfg: Config, enter: mcp::Enter) -> Result<()> {
     // Work that did not end in time still holds the ledger.
     let close = tokio::task::spawn_blocking(move || ledger.close());
     if !matches!(
-        tokio::time::timeout(Duration::from_secs(1), close).await,
+        clock::timeout(Duration::from_secs(1), close).await,
         Ok(Ok(Ok(())))
     ) {
         eprintln!("the ledger keeps its log file");

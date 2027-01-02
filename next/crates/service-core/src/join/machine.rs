@@ -299,6 +299,10 @@ impl<R: MachineRoute> MachineJournal<R> {
             }
             match Joined::checkout_in(tx, session)? {
                 super::project::Checkout::Legacy => {}
+                super::project::Checkout::Remote(Some(path))
+                    if launch.split_binding().is_some_and(|b| {
+                        b.workspace.cwd == path && b.workspace.worktree_id == *session
+                    }) => {}
                 super::project::Checkout::Ready(path)
                     if path == launch.cwd
                         && super::project::colocated::selection(
@@ -800,6 +804,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     .map_err(|_| Error::Untrusted)?;
             }
             super::project::Checkout::Legacy => {}
+            super::project::Checkout::Remote(_) if self.service.execution.is_some() => {}
             _ => return Err(Error::Untrusted),
         }
         let Some(router) = &self.service.execution else {
@@ -815,7 +820,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .ok_or(Error::Untrusted)?;
         if !self.service.permits_session_launch(&reg, &launch.provider)
             || !match self.service.provider_kinds.get(&reg.digest) {
-                Some(super::ProviderKind::Codex) => true,
+                Some(super::ProviderKind::Codex | super::ProviderKind::Antigravity) => true,
                 Some(super::ProviderKind::DeepSeek) => self.service.gateway_key(&reg),
                 Some(super::ProviderKind::Claude) => launch.provider == "claude-code",
                 _ => false,
@@ -1468,6 +1473,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         &v.binding,
                     )?;
                     if matches!(request.action, Action::Start | Action::Prompt(_)) {
+                        crate::execution::go_on(tx, &a.session)?;
                         tx.execute(
                             "INSERT INTO agent_call_wait SELECT ?,? WHERE EXISTS(
                             SELECT 1 FROM agent_calls WHERE child=? AND state='open')",

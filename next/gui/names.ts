@@ -26,9 +26,9 @@ export function accountOf(raw: unknown, scope: string): string {
 
 /** The scope of an account on one Machine. The service checks what is sent. */
 export function placeOf(raw: unknown, account: string, machine: unknown): string {
-  const place = rows(raw).find(
-    (a) => a["machine"] === machine && (a["account"] ?? a["scope"]) === account,
-  )?.["scope"];
+  const own = rows(raw).filter((a) => (a["account"] ?? a["scope"]) === account);
+  const place = (own.find((a) => a["machine"] === machine) ??
+    own.find((a) => array(a["hands"]) && a["hands"].includes(machine)))?.["scope"];
   return typeof place === "string" ? place : account;
 }
 
