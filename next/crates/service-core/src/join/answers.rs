@@ -194,7 +194,8 @@ impl Asked {
             let seq = row.get(0)?;
             count += 1;
             bytes += row.get::<_, usize>(1)?;
-            if let Some(request) = row.get::<_, Option<String>>(2)? {
+            // A frame that was kept only as evidence can name anything here.
+            if let Ok(request) = row.get::<_, String>(2) {
                 self.questions.entry(request).or_default().push(seq);
             }
             if newer {
@@ -300,7 +301,7 @@ impl Joined {
             }
             // The ledger's lock is not fair: without a pause this thread has
             // it again before a waiting one wakes.
-            std::thread::sleep(std::time::Duration::from_micros(100));
+            clock::block(std::time::Duration::from_micros(100));
         };
         let mut rt = self.runtime.lock().unwrap();
         rt.questions.insert(session.clone(), asked);
