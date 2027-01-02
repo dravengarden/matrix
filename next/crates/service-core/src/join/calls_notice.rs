@@ -753,6 +753,9 @@ impl Joined {
         })? {
             return Ok(Some("stopped"));
         }
+        if self.interrupted(child, prompt)? {
+            return Ok(Some("needs_person"));
+        }
         let reg = self.registration(child)?;
         let summary = self.summary(child, &reg)?;
         if let Start::Unknown(ref u) = summary.start {
@@ -793,6 +796,39 @@ impl Joined {
                     && i.input_id != "floor"
             }))
         .then_some("needs_person"))
+    }
+
+    /// The prompt waits behind a full stop of the turn before it, or behind a
+    /// worker that ended in that turn. Only a person ends this. A pause, an
+    /// edit of the queue and every step that still goes on are not meant, and
+    /// neither is the first prompt of a child: its start has its own limit.
+    pub(super) fn interrupted(&self, child: &str, prompt: &str) -> Result<bool> {
+        let (_, state) = self.latest(child)?;
+        let cursor = &state["cursor"];
+        let cold = cursor["phase"] == "cold";
+        if !pausing::stands(&state)
+            || !cursor["current"].is_null()
+            || !(cold || (cursor["phase"] == "ready" && state["paused_by_stop"] == true))
+            || !pausing::queue(&state).iter().any(|id| id == prompt)
+        {
+            return Ok(false);
+        }
+        let now = (self.now)();
+        let rests = self.db.read_with(|tx| {
+            Ok(!again::wished(tx, child)?
+                && pausing::mark(tx, child)?.is_none()
+                && queue_lease::current(tx, child, now)?.is_none()
+                && !clearing::waits(tx, child)?
+                && (!cold || machine::view(tx, child)?.is_some_and(|v| v.exited))
+                && tx.query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM service_reloads WHERE session=?1)
+                     AND EXISTS(SELECT 1 FROM agent_calls WHERE child=?1 AND prompt<>?2
+                     AND state NOT IN ('open','needs_person'))",
+                    (child, prompt),
+                    |r| r.get::<_, bool>(0),
+                )?)
+        })?;
+        Ok(rests && !self.finishing_end(child)?)
     }
 
     /// The only prompt of this child was taken back before its worker started.

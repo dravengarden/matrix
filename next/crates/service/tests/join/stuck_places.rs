@@ -240,6 +240,151 @@ async fn a_call_stopped_in_its_turn_can_be_continued() -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Held {
+    /// The caller stopped it fully, as services before this one did.
+    Caller,
+    /// A person stopped it.
+    Person,
+    /// Its worker ended during the stop of the caller.
+    Died,
+}
+
+/// A child whose turn is over and whose queue a stop holds, with the first call.
+async fn held(root: &Path, how: Held) -> Result<(Rig, String, Value)> {
+    let mut r = ready(root, |v| {
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(3);
+        v["idle_hibernate_ms"] = json!(3_600_000);
+    })
+    .await?;
+    let a = r.ask("n-a", "one", "calls.start", job("look")).await?;
+    let child = a["value"]["child"].as_str().context("child")?.to_owned();
+    let call = json!({"call":a["value"]["call"]});
+    r.until("the child did not start", |r| r.texts(&child) == ["look"])
+        .await?;
+    r.pump(300).await?;
+    if how == Held::Died {
+        let stop = r.ask("n-a", "stop", "calls.cancel", call.clone()).await?;
+        ensure!(stop["state"] == "ok", "{stop}");
+        r.pump(300).await?;
+        r.ev(&child, json!({"event":"status","state":"exited"}))
+            .await?;
+    } else {
+        use sha2::{Digest, Sha256};
+        // The id that the service gives the stop of this call.
+        let id = Sha256::digest(serde_json::to_vec(&("n-a", "stop"))?);
+        let id = format!("c-{id:x}");
+        r.person(json!({"tag":"stop","session":child,"operation":id,"prompt":a["value"]["call"]}))
+            .await?;
+        if how == Held::Caller {
+            let ledger = rusqlite::Connection::open(root.join("ledger/ledger.sqlite"))?;
+            ledger.busy_timeout(Duration::from_secs(5))?;
+            let changed = ledger.execute(
+                "UPDATE service_ops SET principal=(SELECT o.principal FROM service_ops o
+                 JOIN agent_calls ON child=session AND o.id='command:'||prompt WHERE session=?1)
+                 WHERE session=?1 AND id='command:'||?2",
+                (&child, &id),
+            )? + ledger.execute(
+                "UPDATE agent_calls SET cancel_operation='stop',cancel_digest='x' WHERE child=?",
+                [&child],
+            )?;
+            ensure!(changed == 2, "{changed}");
+        }
+        r.pump(300).await?;
+        r.finish(&child, "Cancelled").await?;
+    }
+    r.pump(1500).await?;
+    let end = r.ask("n-a", "read", "calls.get", call.clone()).await?;
+    let want = if how == Held::Died {
+        "failed"
+    } else {
+        "stopped"
+    };
+    ensure!(end["value"]["state"] == want, "{how:?} {end}");
+    // The caller hears of that end first.
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the caller was not told", |r| r.texts("n-a").len() == 2)
+        .await?;
+    r.finish("n-a", "EndTurn").await?;
+    Ok((r, child, call))
+}
+
+/// A stop that a person has to lift keeps the next call. The caller is told
+/// once and reads why and what ends it. Nothing is sent until then.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_call_behind_a_stop_says_that_it_waits_for_a_person() -> Result<()> {
+    for how in [Held::Person, Held::Died] {
+        let root = tempfile::tempdir()?;
+        let (mut r, child, mut more) = held(root.path(), how).await?;
+        more["text"] = json!("more");
+        let next = r.ask("n-a", "more", "calls.continue", more).await?;
+        ensure!(next["state"] == "ok", "{how:?} {next}");
+        r.until("the caller was not told", |r| r.texts("n-a").len() == 3)
+            .await?;
+        r.finish("n-a", "EndTurn").await?;
+        r.pump(1500).await?;
+        let told = r.texts("n-a");
+        ensure!(
+            told.len() == 3 && told[2].contains("a person must look"),
+            "{how:?} {told:?}"
+        );
+        let get = json!({"call":next["value"]["call"]});
+        let one = r.ask("n-a", "read", "calls.get", get.clone()).await?;
+        let all = r.ask("n-a", "read", "calls.list", json!({})).await?;
+        for row in [&one["value"], &all["value"]["calls"][1]] {
+            ensure!(
+                row["state"] == "needs_person"
+                    && row["reason"]
+                        == "this session was interrupted; send the queued message to go on",
+                "{how:?} {row}"
+            );
+        }
+        ensure!(r.texts(&child) == ["look"], "{how:?} {:?}", r.prompts);
+        r.person(json!({"tag":"resume","session":child,"operation":"on"}))
+            .await?;
+        r.until("the child did not go on", |r| r.texts(&child).len() > 1)
+            .await?;
+        r.pump(300).await?;
+        r.finish(&child, "EndTurn").await?;
+        r.pump(1500).await?;
+        let end = r.ask("n-a", "read", "calls.get", get).await?;
+        ensure!(
+            end["value"]["state"] == "finished" && end["value"]["reason"].is_null(),
+            "{how:?} {end}"
+        );
+        ensure!(
+            r.texts(&child) == ["look", "more"] && r.texts("n-a").len() == 3,
+            "{how:?} {:?}",
+            r.prompts
+        );
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
+/// Its own full stop, with a known end and nothing after it, is the caller's
+/// to lift. Only the new prompt is sent.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_call_behind_the_callers_own_old_stop_goes_on() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut r, child, mut more) = held(root.path(), Held::Caller).await?;
+    more["text"] = json!("more");
+    let next = r.ask("n-a", "more", "calls.continue", more).await?;
+    ensure!(next["state"] == "ok", "{next}");
+    r.until("the child did not go on", |r| r.texts(&child).len() > 1)
+        .await?;
+    r.pump(300).await?;
+    r.finish(&child, "EndTurn").await?;
+    r.pump(1500).await?;
+    let get = json!({"call":next["value"]["call"]});
+    let end = r.ask("n-a", "read", "calls.get", get).await?;
+    ensure!(end["value"]["state"] == "finished", "{end}");
+    ensure!(r.texts(&child) == ["look", "more"], "{:?}", r.prompts);
+    r.host.stop().await
+}
+
 /// The caller reads that its call only waits, for whom and since when.
 #[tokio::test]
 #[ignore = "staged service"]

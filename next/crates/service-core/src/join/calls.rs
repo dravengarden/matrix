@@ -36,6 +36,9 @@ impl std::error::Error for Moved {}
 /// account let it leave.
 pub(super) const TAKEN_BACK: &str = "call-taken-back";
 
+/// Why a prompt waits behind a stop, and what ends it. The old system's words.
+const INTERRUPTED: &str = "this session was interrupted; send the queued message to go on";
+
 /// Only a policy refusal inside the admission transaction produces this
 /// error. The caller rechecks the receipt before propagating it.
 #[derive(Debug)]
@@ -397,6 +400,12 @@ impl Row {
                     }
                 }
             }
+        }
+        if waits.is_none()
+            && matches!(self.state.as_str(), "open" | "needs_person")
+            && service.interrupted(&self.child, &self.prompt)?
+        {
+            waits = Some(INTERRUPTED.into());
         }
         let mut value = json!({"call":self.id,"child":self.child,"purpose":self.purpose,"state":self.state,"approval_waiting":approval});
         if let Some(reason) = waits {
@@ -869,6 +878,46 @@ pub(super) fn asked(
     Ok(tx
         .prepare_cached("SELECT 1 FROM agent_calls WHERE caller=? AND child=? AND prompt=?")?
         .exists((caller, child, prompt))?)
+}
+
+/// Whether this agent alone ended the last turn of the child, by the stop of
+/// its own call, and nobody sent the child a command after it. The call is
+/// `stopped` only once its turn has a known end.
+pub(super) fn stopped_by(tx: &Transaction<'_>, by: &Principal, child: &str) -> Result<bool> {
+    let Principal::Agent(caller) = by else {
+        return Ok(false);
+    };
+    let last = tx
+        .query_row(
+            "SELECT caller,state,cancel_operation FROM agent_calls WHERE child=? ORDER BY rowid DESC LIMIT 1",
+            [child],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((parent, state, Some(stop))) = last else {
+        return Ok(false);
+    };
+    if parent != *caller || state != "stopped" {
+        return Ok(false);
+    }
+    let sent = tx
+        .query_row(
+            "SELECT id,principal FROM service_ops WHERE session=? AND id GLOB 'command:*'
+             ORDER BY rowid DESC LIMIT 1",
+            [child],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
+        )
+        .optional()?;
+    Ok(sent.is_some_and(|(id, principal)| {
+        call_id(caller, &stop).is_ok_and(|stop| id == command(&stop))
+            && apart::read_principal(&principal).is_ok_and(|p| p == *by)
+    }))
 }
 
 /// How far the prompt of a call is.
