@@ -91,6 +91,8 @@ const copies = new Map<string, { readonly session: string; readonly before: numb
 let loseFork = false;
 const forkReceipts = new Map<string, string>();
 let arranged = new Arrangement();
+/** Every change of it that was asked for, also a repeated one. */
+let arranges = 0;
 const chosenModes = new Map<string, string>();
 /** Sessions whose program runs on another Machine than their files. */
 const distant = new Set<string>();
@@ -1320,6 +1322,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     if (body === "") return json(arranged.read());
     const { operation, change } = asked;
     assert(record(change));
+    arranges++;
     if (arranged.refuse) {
       arranged.refuse = false;
       return json({ reason: "this folder no longer exists" }, 409);
@@ -6328,6 +6331,47 @@ const cases: Readonly<
     assert.equal(await page.getByText(/History of|private text/).filter({visible:true}).count(), 0);
     assert.deepEqual(prompts(), []);
   },
+  // Changes of the list made without a line wait through the daily sign-in.
+  async signInWaiting(context, url, phone) {
+    const page = await waitingChanges(context, url, phone);
+    const wanted = phone ? ["file"] : ["file", "sort_rows", "sort_sessions"];
+    const arrived = () => [...arranged.seen.values()].map((change) => String(change["tag"])).sort();
+    const renames = () => commands.filter((row) => row["tag"] === "rename").map((row) => row["title"]);
+    issuer = "approve";
+    await page.locator("a[href='/auth/sign-in']").filter({ visible: true }).last().click();
+    await page.getByRole("link", { name: "Continue" }).click();
+    await until("the changes", () => renames().length > 0 && arrived().length >= wanted.length);
+    // Until the answer is written down, a reload asks again under the same ID.
+    await until("nothing that waits", async () => !(await stored(page, "service:", '"client"')));
+    await page.reload();
+    await editorOf(page, phone).waitFor();
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    // A later change arrives after everything that still waited.
+    await clickRename((await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Rename/ }));
+    await renamed(page, "Away title", "Later title");
+    assert.deepEqual(renames(), ["Away title", "Later title"]);
+    assert.deepEqual(arrived(), wanted);
+    assert.equal(arranged.places.get("n-second"), "work");
+    assert.equal(arranges, wanted.length, "sent more than once");
+    assert.deepEqual(prompts(), []);
+  },
+  // Somebody else signs in instead. Then they go nowhere, not even for the first.
+  async signInWaitingOther(context, url, phone) {
+    const page = await waitingChanges(context, url, phone);
+    offers.add("otherIdentity");
+    signedIn = true;
+    await page.goto(url);
+    await page.locator("a[href='/auth/sign-in']").filter({ visible: true }).last().waitFor({ timeout: 9000 });
+    await until("nothing that waits", async () => !(await stored(page, "service:title", "Away title").catch(() => true))); // WebKit can refuse a read during a reload.
+    offers.delete("otherIdentity");
+    await page.goto(url + "?session=n-second");
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    await clickRename((await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Rename/ }));
+    await renamed(page, "Title n-second", "Later title");
+    assert.deepEqual(commands.filter((row) => row["tag"] === "rename").map((row) => row["title"]), ["Later title"]);
+    assert.equal(arranges, 0);
+  },
   async startOtherTab(context, url, phone) {
     const page = await opened(context, url, phone, ["holdMarks"]);
     const other = await context.newPage();
@@ -9275,6 +9319,48 @@ function storedRow(page: Page, id: string, status: string): Promise<boolean> {
       };
     };
   }), [id, status] as const);
+}
+/** Renames and files a session without a line, on a desktop sorts it too. Then
+ *  the sign-in has ended, and the page shows its way in again. */
+async function waitingChanges(context: BrowserContext, url: string, phone: boolean): Promise<Page> {
+  const page = await opened(context, url, phone, ["rename", "folders"]);
+  arranged.change("made", { tag: "create", id: "work", name: "Work" });
+  arranged.seen.clear();
+  await page.goto(url + "?session=n-second");
+  await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+  await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+  await until("the folder", () => stored(page, "service:folders", "Work"));
+  commands = [];
+  arranges = 0;
+  unreachable = true;
+  for (const line of lines) line.destroy();
+  await clickRename((await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Rename/ }));
+  const field = page.locator("[data-rename-input], input[aria-label*=ename]").filter({ visible: true }).first();
+  await field.fill("Away title");
+  await field.press("Enter");
+  await until("the title that waits", () => stored(page, "service:title", "Away title"));
+  if (!phone) {
+    const from = await rowOf(page, "n-second").boundingBox();
+    const to = await rowOf(page, "n-first").boundingBox();
+    assert(from !== null && to !== null);
+    const down = to.y > from.y;
+    await page.mouse.move(from.x + 40, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 40, to.y + (down ? to.height : 0), { steps: 12 });
+    await page.mouse.up();
+    await until("the order that waits", () => stored(page, "service:order", "reorder"));
+  }
+  if (phone) {
+    await (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Move to folder/ }).click();
+    await page.locator('[data-folder-pick="work"]').click();
+  } else await fileInFirstFolder(page);
+  await until("the folder that waits", () => stored(page, "service:folders", "place"));
+  signedIn = false;
+  unreachable = false;
+  await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
+  await page.locator("a[href='/auth/sign-in']").filter({ visible: true }).last().waitFor();
+  assert.equal(arranges, 0);
+  return page;
 }
 /** Where this device still holds a title or a text that the service gave it. */
 function heldContent(page: Page): Promise<string[]> {

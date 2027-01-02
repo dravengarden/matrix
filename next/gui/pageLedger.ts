@@ -11,8 +11,14 @@ import type { Json } from "./wire.ts";
 const LEDGER = "ledger";
 /** The copies in the page's own database are still of the ledger before. */
 const DROP = "ledger-drop";
-/** Its value after a sign-out. Any other value is a restored ledger. */
-const OUT = "out";
+/** Its values after a sign-out and when somebody else signed in. Any other
+ *  value is a restored ledger. */
+type End = "out" | "other";
+const ended = (mark: string | null): End | undefined => mark === "out" || mark === "other" ? mark : undefined;
+/** Changes of the list that wait for the service, each over an empty list. */
+const WAITING: Readonly<Record<string, unknown>> = {
+  title: {}, order: [], "workspace-order": [], folders: { folders: [], placement: {} },
+};
 /** What the service said, in the shelf of one person. */
 const COPIES = ["new", "old", "list-copies", "offers", "recent-list-pages"];
 const PERSON = /^(matrix\.joined\.".*"\.)person$/u;
@@ -103,12 +109,16 @@ export class PageLedger {
 }
 
 /** What stays of one record in the page's database, or nothing. After a
- *  sign-out nothing of the service stays, whichever session it is of. */
-export function remains(name: string, value: unknown, out = false): unknown {
+ *  sign-out nothing of the service stays, whichever session it is of. What the
+ *  same person changed and did not send yet goes out after the next sign-in. */
+export function remains(name: string, value: unknown, end?: End): unknown {
+  const out = end !== undefined;
   const [kind, id = "", state] = name.split(":");
   if (kind === "document" && out) return record(value) && array(value["pending"]) && value["pending"].length === 0 ? undefined : value;
   if (kind === "service") {
     if (out && id === "sessions") return undefined;
+    if (end === "out" && id in WAITING && record(value) && array(value["pending"]) && value["pending"].length > 0)
+      return { ...value, base: { version: 0, value: WAITING[id] } };
     if (id !== "sessions") return ["title", "order", "folders", "workspace-order", "machines", "drafts", "tails"].includes(id) ? undefined : value;
     return record(value) && array(value["sessions"])
       ? { ...value, known: undefined, sessions: value["sessions"].filter(row => record(row) && !newSession(String(row["id"]))) } : undefined;
@@ -121,7 +131,7 @@ export function remains(name: string, value: unknown, out = false): unknown {
   return state === "queue" ? { ...value, base: { version: 0, value: { queue: [], drafts: [], inFlight: [] } } } : value;
 }
 
-function dropIn(database: IDBDatabase, dataset: string, out: boolean): Promise<void> {
+function dropIn(database: IDBDatabase, dataset: string, end: End | undefined): Promise<void> {
   return new Promise((resolve, reject) => {
     const prefix = "cowboy:dataset:" + dataset + ":";
     const transaction = database.transaction("clients", "readwrite");
@@ -132,7 +142,7 @@ function dropIn(database: IDBDatabase, dataset: string, out: boolean): Promise<v
       const row = rows.result;
       if (row == null) return;
       if(typeof row.key !== "string"){ row.continue(); return; }
-      const left = remains(row.key.slice(prefix.length), row.value, out);
+      const left = remains(row.key.slice(prefix.length), row.value, end);
       if (left === undefined) row.delete();
       else if (left !== row.value) row.update(left);
       row.continue();
@@ -141,15 +151,17 @@ function dropIn(database: IDBDatabase, dataset: string, out: boolean): Promise<v
 }
 
 /** The sign-in ended. Everything the service gave this device goes now, and
- *  once more before the next page reads it: this one may still be writing. */
-export function endCopies(storage: Storage = localStorage): void {
+ *  once more before the next page reads it: this one may still be writing.
+ *  `person` is who signed in instead, when that is known. */
+export function endCopies(person?: string, storage: Storage = localStorage): void {
   dropScreen();
   for (const key of Object.keys(storage)) {
-    const person = PERSON.exec(key)?.[1];
-    if (person === undefined) continue;
+    const shelf = PERSON.exec(key)?.[1];
+    if (shelf === undefined) continue;
     // First, so that a full device has room for the mark.
-    for (const copy of COPIES) storage.removeItem(person + copy);
-    try { storage.setItem(person + DROP, OUT); } catch { /* No storage. */ }
+    for (const copy of COPIES) storage.removeItem(shelf + copy);
+    const other = (person !== undefined && storage.getItem(key) !== person) || storage.getItem(shelf + DROP) === "other";
+    try { storage.setItem(shelf + DROP, other ? "other" : "out"); } catch { /* No storage. */ }
   }
   dropCopies(storage, true)?.catch(() => undefined); // The next page drops what is left.
 }
@@ -159,14 +171,14 @@ export function dropCopies(storage: Storage = localStorage, again = false): Prom
   const due = Object.keys(storage).flatMap(key => {
     try {
       const identity: unknown = JSON.parse(String(JSON.parse(JOINED.exec(key)?.[1] ?? "null")));
-      return array(identity) && typeof identity[1] === "string" ? [{ key, dataset: identity[1], out: storage.getItem(key) === OUT }] : [];
+      return array(identity) && typeof identity[1] === "string" ? [{ key, dataset: identity[1], end: ended(storage.getItem(key)) }] : [];
     } catch { return []; }
   });
   if (due.length === 0) return;
-  const ended = due.filter(({ out }) => out);
-  for (const { key } of ended)
+  const left = due.filter(({ end }) => end !== undefined);
+  for (const { key } of left)
     for (const copy of COPIES) storage.removeItem(key.slice(0, -DROP.length) + copy);
-  if (ended.length > 0) dropScreen();
+  if (left.length > 0) dropScreen();
   return new Promise<void>((resolve, reject) => {
     const request = indexedDB.open("shared-utils-sync");
     request.onupgradeneeded = () => request.transaction?.abort();
@@ -178,8 +190,8 @@ export function dropCopies(storage: Storage = localStorage, again = false): Prom
     request.onsuccess = () => {
       const database = request.result;
       void (async () => {
-        for (const { key, dataset, out } of due) {
-          await dropIn(database, dataset, out);
+        for (const { key, dataset, end } of due) {
+          await dropIn(database, dataset, end);
           if (!again) storage.removeItem(key);
         }
       })().then(resolve, reject).finally(() => database.close());

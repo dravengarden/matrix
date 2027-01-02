@@ -234,7 +234,7 @@ function signedOut(): void {
 }
 /** Invalidate outstanding reads before another tab or a late reply can
  * reopen this screen. A successful explicit logout reloads in the page. */
-function forgetPage(): void {
+function forgetPage(instead?: string): void {
   forgetTail();
   signOutGeneration++;
   priority.cancel();
@@ -245,7 +245,7 @@ function forgetPage(): void {
   preparedProjects = undefined;
   clearTimeout(timer);
   localStorage.removeItem(IDENTITY);
-  endCopies();
+  endCopies(instead);
   if (returning || started) {
     targetScreen?.reset(true);
     globalThis.dispatchEvent(new Event("matrix-device-closed"));
@@ -255,11 +255,11 @@ function forgetPage(): void {
   returning = false;
 }
 
-function publish(next: Access, finishReply = false): void {
+function publish(next: Access, finishReply = false, instead?: string): void {
   if (next === "signed-out") {
     trashClock.clear();
     timings.clear();
-    if (!migrating) forgetPage();
+    if (!migrating) forgetPage(instead);
   }
   if (next === state) return;
   state = next;
@@ -389,13 +389,13 @@ async function check(signal: AbortSignal): Promise<boolean> {
       return false;
     }
     if (!sameOwner(localStorage, raw["person"]) || Number(raw["expires_ms"]) <= Date.now()) {
-      publish("signed-out");
+      publish("signed-out", false, raw["person"]);
       return false;
     }
     const dataset = await deviceDataset(localStorage, raw["person"]);
     if (generation !== signOutGeneration) return false;
     if (returning && identity !== JSON.stringify([dataset["user_id"], dataset["dataset_id"]])) {
-      publish("signed-out");
+      publish("signed-out", false, raw["person"]);
       return false;
     }
     await library.bind(raw["person"], dataset["dataset_id"]);
@@ -405,7 +405,7 @@ async function check(signal: AbortSignal): Promise<boolean> {
   }
   const bound = !migrating && record(raw) ? saved().load("person") : null;
   if (bound !== null && record(raw) && bound !== raw["person"]) {
-    publish("signed-out");
+    publish("signed-out", false, String(raw["person"]));
     return false;
   }
   const next = access(saved(), raw, Date.now());
