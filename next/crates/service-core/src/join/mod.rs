@@ -871,7 +871,10 @@ impl Joined {
                             })?
                         {
                             None
-                        } else if caller.signed_in() && notice.is_none() && self.rested(session)? {
+                        } else if notice.is_none()
+                            && self.rested(session)?
+                            && (caller.signed_in() || self.may_go_on(&caller, session)?)
+                        {
                             restart = self.resume_start(session, reg)?.map(|r| r.after(&body));
                             restart.as_ref().map(|r| r.gate().clone())
                         } else if let Some(epoch) =
@@ -950,7 +953,13 @@ impl Joined {
             Request::Stop(c) => {
                 let mut body = json!({"tag":"stop","prompt":c.prompt});
                 if c.turn_only == Some(true) {
-                    ensure!(caller.signed_in(), "person required");
+                    ensure!(
+                        caller.signed_in()
+                            || self
+                                .db
+                                .read_with(|tx| calls::asked(tx, &caller, session, &c.prompt))?,
+                        "person required"
+                    );
                     body["turn_only"] = json!(true);
                 }
                 body
