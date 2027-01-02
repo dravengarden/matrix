@@ -36,6 +36,7 @@ import { recordTurnEndSeq } from "../turnEndWatermark";
 import { fireAlert, vibrateAlertOn } from "../turnNotify";
 import { type UsageSnapshot } from "../usageLimits";
 import { isTurnActivityUpdate } from "../turnWaiting.ts";
+import { observeCommandTime } from "../openCommand";
 import { type ErrorNotice, INACTIVE_HISTORY_HIGH_WATER, INACTIVE_HISTORY_TAIL, type QueuedMessage } from "./types";
 import { acknowledgeActionProbe, clearBoundaries, completeQuestionPages, configOptionsRevisions, dropTranscriptSession, echoedOptimisticCmids, ensurePeeked, markSessionTurnActivity, peekedSessions, qClients, qFailure, qStatus, replica, replicaTails, retainTranscriptSessions, rt, SEEDED_LINEAGE_TTL_MS, seededCreatedLineage, sessionHydrationRetryTimers, sessionHydrations, setState, suppressedInFlight, syncClients, telemetryOperations, touchTranscriptSession, transcriptEpoch, transcriptIsCached, unlistedCreatedSessions } from "./state";
 import { discardReplicaTimeline, dropReplicaSession, markTranscriptLive, persistHeld, prefetch, retainReplicaSessions, schedulePrefetch, schedulePrefetchAfterActive, scheduleReplicaTail, withoutReplicaSyncedAt } from "./replica";
@@ -379,6 +380,7 @@ function handleEventMessage(msg: Extract<Outbound, { type: "event" }>): void {
       if (!containsSeq(rt.state.timelines.get(env.session_id) ?? [], env.seq)) {
         observeRecoveredSend(env);
         observePromptSuggestion(env);
+        observeCommandTime(env);
       }
       if (env.kind === "update") {
         if (env.update.sessionUpdate === "user_message_chunk") telemetryOperations.userEcho(env.session_id, env.cmid);
