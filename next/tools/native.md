@@ -89,7 +89,8 @@ Select both libraries together even when only the gateway changes.
 
 ## Every worktree starts warm
 
-The pinned shell puts `tools/bin/cargo` before Cargo. In next/ it gives the
+In the pinned shell, from next/, tools/native.py and `tools/bin/cargo test -p X`
+(instead of `cargo`; also clippy, build, nextest) start warm. They give the
 worktree a reflink copy of the build of main (`next/target/warm`, one second,
 no space until something changes) and runs Cargo with the worktree mounted at
 one fixed path. So an unchanged crate is never built again. After a landing

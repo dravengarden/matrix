@@ -6,7 +6,7 @@ warm.py show: golden builds, worktrees and their own space.
 
 Every landing leaves one golden build of main. A worktree begins with a reflink
 copy of it in next/target/warm: the same blocks on the disk, until something changes
-them. tools/bin/cargo calls this, so a plain cargo command is enough.
+them. tools/native.py and tools/bin/cargo call this. Plain cargo starts from nothing.
 
 Nothing is rebuilt after the copy, because nothing that Cargo compares changed:
 - each worktree is mounted at the same path before Cargo starts,
