@@ -16,7 +16,7 @@ pub(super) const PART: Part = Part {
     operations: &[Operation {
         name: "sync.apply",
         write: true,
-        input: "{state:string,name:string,args:unknown}. title: rename {session_id,title}. order: reorder {order:string[]} of sessions. workspace-order: reorder {order:string[]} of session:<id> | draft:<id>; a reorder moves the named ones among themselves and adds new ones at the end. folders: create {id,name,parent?,project?,defaults?}; rename {id,name}; move {id,parent:string|null}; reorder {parent?,order}; bind {id,project:string|null}; place {session_ids,folder:string|null}; remove {id}, what was directly inside goes one level up; defaults {id,values,inherit?}. At most 256 sessions at once",
+        input: "{state:string,name:string,args:unknown}. title: rename {session_id,title}. order: reorder {order:string[]} of sessions; the named ones change places among themselves, new ones go to the end. workspace-order: reorder {order:string[]} of session:<id> | draft:<id> | pinned_doc:<id>; the named rows go first. folders: create {id,name,parent?,project?,defaults?}; rename {id,name}; move {id,parent:string|null}; reorder {parent?,order}; bind {id,project:string|null}; place {session_ids,folder:string|null}; remove {id}, what was directly inside goes one level up; defaults {id,values,inherit?}. At most 256 sessions at once",
     }],
     answer: |write| Box::pin(answer(write)),
 };
@@ -125,7 +125,7 @@ async fn arrange(write: &Write, state: &str, name: &str) -> Result<Value, Value>
     }
     let change = match state {
         "folders" => folder(name, args).map_err(wrong)?,
-        _ if name == "reorder" => order(write, state, args).await?,
+        _ if name == "reorder" => order(state, args).map_err(wrong)?,
         _ => {
             return Err(wrong(argument(
                 "title takes rename, the two orders take reorder",
@@ -135,46 +135,35 @@ async fn arrange(write: &Write, state: &str, name: &str) -> Result<Value, Value>
     wide::arranged(write, change).await
 }
 
-/// The stored order with the named ones moved among themselves, as before.
-async fn order(write: &Write, state: &str, args: &Value) -> Result<Value, Value> {
-    let wrong = |error| sessions::wrong(write, error);
-    only_keys(args, &["order"]).map_err(wrong)?;
+/// Only some are named. The service puts them into what is stored, in one write.
+fn order(state: &str, args: &Value) -> Result<Value, Error> {
+    only_keys(args, &["order"])?;
     let keys = args["order"].as_array().and_then(|keys| {
-        let keys = keys.iter().map(|key| key.as_str().map(str::to_owned));
+        let keys = keys.iter().map(Value::as_str);
         keys.collect::<Option<Vec<_>>>()
     });
-    let keys = keys.ok_or_else(|| wrong(argument("order must be an array of strings")))?;
-    let (list, tag) = match state {
-        "order" => ("sessions", "sort_sessions"),
-        _ => ("rows", "sort_rows"),
-    };
-    let now = page::get(&write.door, "/v1/folders").await;
-    let now = now.map_err(|error| write.refused(error))?;
-    let now: Vec<String> = now[list]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|key| key.as_str().map(str::to_owned))
-        .collect();
-    Ok(json!({"tag":tag,"order":merged(now, keys)}))
+    let keys = keys.ok_or_else(|| argument("order must be an array of strings"))?;
+    if state == "order" {
+        return Ok(json!({"tag":"sort_sessions","order":keys,"named":true}));
+    }
+    if !keys.iter().all(|key| row(key)) {
+        return Err(argument("invalid workspace item"));
+    }
+    Ok(json!({"tag":"sort_rows","order":keys,"named":true}))
 }
 
-fn merged(mut now: Vec<String>, named: Vec<String>) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    let named: Vec<_> = named
-        .into_iter()
-        .filter(|key| seen.insert(key.clone()))
-        .collect();
-    let known: std::collections::HashSet<_> = now.iter().cloned().collect();
-    let (old, new): (Vec<_>, Vec<_>) = named.into_iter().partition(|key| known.contains(key));
-    let mut old = old.into_iter();
-    for key in now.iter_mut().filter(|key| seen.contains(*key)) {
-        if let Some(next) = old.next() {
-            *key = next;
-        }
-    }
-    now.extend(new);
-    now
+/// A row of the list, as the old Matrix named them.
+fn row(key: &str) -> bool {
+    let id = ["draft:", "session:", "pinned_doc:"]
+        .iter()
+        .find_map(|kind| key.strip_prefix(kind));
+    id.is_some_and(|id| {
+        !id.is_empty()
+            && id.len() <= 160
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })
 }
 
 fn folder(name: &str, args: &Value) -> Result<Value, Error> {
@@ -228,11 +217,4 @@ fn folder(name: &str, args: &Value) -> Result<Value, Error> {
         _ => {}
     }
     Ok(change)
-}
-
-#[cfg(test)]
-#[test]
-fn a_reorder_moves_only_what_it_names() {
-    let all = |text: &str| text.split(' ').map(str::to_owned).collect::<Vec<_>>();
-    assert_eq!(merged(all("a b c d"), all("d x b d")), all("a d c b x"));
 }

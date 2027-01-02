@@ -290,10 +290,55 @@ fn apply(tx: &Transaction<'_>, ask: &FolderAsk, service: &Joined, caller: &Calle
             )?;
             tx.execute("DELETE FROM service_folders WHERE id=?", [&q.id])?;
         }
+        FolderChange::SortSessions(q) if q.named == Some(true) => {
+            let now = order(tx, "sessions")?;
+            sort(tx, "sessions", &exchanged(now, &q.order))?;
+        }
         FolderChange::SortSessions(q) => sort(tx, "sessions", &q.order)?,
+        FolderChange::SortRows(q) if q.named == Some(true) => {
+            let now = order(tx, "rows")?;
+            sort(tx, "rows", &first(now, &q.order))?;
+        }
         FolderChange::SortRows(q) => sort(tx, "rows", &q.order)?,
     }
     Ok(())
+}
+
+/// The most keys that one order holds, as in the contract.
+const KEYS: usize = 4096;
+
+/// The named ones change places among themselves, new ones go to the end.
+fn exchanged(mut now: Vec<String>, named: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let named = named.iter().filter(|key| seen.insert((*key).clone()));
+    let known: HashSet<_> = now.iter().cloned().collect();
+    let (old, new): (Vec<_>, Vec<_>) = named.cloned().partition(|key| known.contains(key));
+    let mut old = old.into_iter();
+    for key in now.iter_mut().filter(|key| seen.contains(*key)) {
+        if let Some(next) = old.next() {
+            *key = next;
+        }
+    }
+    now.extend(new);
+    now.truncate(KEYS);
+    now
+}
+
+/// The named ones go first, the others keep their order behind them.
+fn first(now: Vec<String>, named: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let all = named.iter().cloned().chain(now);
+    all.filter(|key| seen.insert(key.clone()))
+        .take(KEYS)
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn an_order_of_some_keeps_the_rest() {
+    let all = |text: &str| text.split(' ').map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(exchanged(all("a b c d"), &all("d x b d")), all("a d c b x"));
+    assert_eq!(first(all("a b c d"), &all("d x b d")), all("d x b a c"));
 }
 
 fn sort(tx: &Transaction<'_>, name: &str, keys: &[String]) -> Result<()> {

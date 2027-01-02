@@ -138,7 +138,17 @@ pub(super) const NOTHING_BACK: &str = "not accepted: nothing to go back to: a me
 
 /// The model and the effort that the worker reports, where another one waits
 /// for the next message. What went to the worker already is not among them.
+/// While a message is prepared its settings go one after another, so then
+/// nothing goes back: the message would leave with a pair that nobody chose.
 fn replaced(tx: &Transaction<'_>, s: &str) -> Result<Vec<(String, Value)>> {
+    let preparing: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM service_options o JOIN service_runs r ON r.session=o.session AND r.worker=o.sent
+         WHERE o.session=? AND NOT EXISTS(SELECT 1 FROM service_begin b
+           WHERE b.session=o.session AND b.worker=o.sent AND b.position>o.after_seq))",
+        [s],
+        |r| r.get(0),
+    )?;
+    ensure!(!preparing, NOTHING_BACK);
     let reported = summary::latest(tx, s, "config_options")?.unwrap_or_default();
     let mut stmt = tx.prepare(
         "SELECT name,desired FROM service_options
