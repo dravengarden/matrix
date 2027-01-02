@@ -13,8 +13,9 @@ enum Sight {
     Live,
     /// No worker yet: the Machine still works on its launch.
     Launching,
-    /// No worker, since this moment.
-    Gone(Instant),
+    /// No worker, since this moment. `seen`: this line showed one before, so a
+    /// person ends the run only after a fresh list.
+    Gone { since: Instant, seen: bool },
 }
 
 #[derive(Default)]
@@ -42,7 +43,10 @@ impl Evidence {
     pub(super) fn placeholder(&mut self, w: &WorkerSnapshot, now: Instant) {
         use machine_wire::WorkerState::{Crashed, Exited};
         let sight = if matches!(w.state, Crashed | Exited) {
-            Sight::Gone(now)
+            Sight::Gone {
+                since: now,
+                seen: self.seen_here(&w.session_id),
+            }
         } else {
             Sight::Launching
         };
@@ -51,7 +55,9 @@ impl Evidence {
     /// It refused a start. That says nothing about a worker that it listed.
     pub(super) fn answered(&mut self, id: &str, now: Instant) {
         if !self.live(id) {
-            self.sights.insert(id.to_owned(), Sight::Gone(now));
+            let seen = self.seen_here(id);
+            let gone = Sight::Gone { since: now, seen };
+            self.sights.insert(id.to_owned(), gone);
         }
     }
     /// This line listed every worker, and for the whole time since then, and
@@ -59,13 +65,19 @@ impl Evidence {
     fn absent(&self, id: &str, now: Instant) -> bool {
         let since = match (self.welcome, self.sights.get(id)) {
             (Some(listed), None) => listed,
-            (Some(listed), Some(Sight::Gone(at))) => listed.max(*at),
+            (Some(listed), Some(Sight::Gone { since, .. })) => listed.max(*since),
             _ => return false,
         };
         now.saturating_duration_since(since) >= SETTLE
     }
     fn live(&self, id: &str) -> bool {
         matches!(self.sights.get(id), Some(Sight::Live))
+    }
+    fn seen_here(&self, id: &str) -> bool {
+        matches!(
+            self.sights.get(id),
+            Some(Sight::Live | Sight::Gone { seen: true, .. })
+        )
     }
     pub(super) fn snapshot(&mut self, w: &WorkerSnapshot) {
         if wire::live(w) {
@@ -78,7 +90,11 @@ impl Evidence {
         }
     }
     pub(super) fn detached(&mut self, id: &str, command: &str, line: Connection, now: Instant) {
-        self.sights.insert(id.to_owned(), Sight::Gone(now));
+        let gone = Sight::Gone {
+            since: now,
+            seen: false,
+        };
+        self.sights.insert(id.to_owned(), gone);
         self.detached
             .insert(id.to_owned(), (command.to_owned(), line));
     }
@@ -234,7 +250,7 @@ impl<L: Ledger + 'static> Link<L> {
                             }
                             return Ok(Finished);
                         }
-                        if !inner.evidence.live(session) && decide(true) {
+                        if !inner.evidence.seen_here(session) && decide(true) {
                             inner.retry_reports()?;
                         }
                         Ok(Finished)

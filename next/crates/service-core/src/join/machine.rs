@@ -880,6 +880,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     fn late(&self, session: &str, worker: &str, raw: &str) -> Result<bool, Error> {
         self.service.late(session, worker, raw).map_err(storage)
     }
+    fn closed(&self, session: &str, worker: &str) -> Result<bool, Error> {
+        self.db()
+            .read_with(|tx| super::anyway::closed(tx, session, worker))
+            .map_err(storage)
+    }
     fn idle_returned(&self, v: &View, refused: Option<&str>) -> Result<(), Error> {
         let s = &v.binding.launch.session_id;
         if v.binding.account != self.service.scope || v.exited || v.worker_fault || v.crashed {

@@ -145,6 +145,9 @@ impl Ledger for Placed {
             None => Joined::is_deleted(&self.db, s).map_err(|_| Error::Storage),
         }
     }
+    fn closed(&self, s: &str, w: &str) -> Result<bool, Error> {
+        self.lookup(s)?.map_or(Ok(false), |l| l.closed(s, w))
+    }
     fn idle_returned(&self, v: &View, refused: Option<&str>) -> Result<(), Error> {
         self.target(&v.binding)?.idle_returned(v, refused)
     }

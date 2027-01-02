@@ -595,8 +595,9 @@ async fn a_fault_of_the_renewal_never_fails_the_prompt() -> Result<()> {
     Ok(())
 }
 
-/// The worker is gone without being asked, and the person presses Resume
-/// after a long rest. Only a clean end is followed by a fresh conversation.
+/// The worker is gone without being asked, and the person goes on after a long
+/// rest. Only a clean end is followed by a fresh conversation. After a crash
+/// the message alone starts the session, as in the old Matrix.
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn resuming_after_the_end_of_the_worker() -> Result<()> {
@@ -614,10 +615,11 @@ async fn resuming_after_the_end_of_the_worker() -> Result<()> {
         .await?;
         later(&mut l, 9 * HOUR, vec![gone.clone()]).await?;
         soon(&l.host, &more("second")).await?;
-        quiet(&mut l.ws).await?;
-        let resume = json!({"tag":"resume","session":"n-a","operation":"again"});
-        soon(&l.host, &resume).await.context(state)?;
-        if !renewed {
+        if renewed {
+            quiet(&mut l.ws).await?;
+            let resume = json!({"tag":"resume","session":"n-a","operation":"again"});
+            soon(&l.host, &resume).await.context(state)?;
+        } else {
             workers::next(&mut l.ws, "drain_crashed_worker").await?;
             let drained = slept(&l.start, 7);
             send(&mut l.ws, json!({"type":"snapshot","worker":drained})).await?;

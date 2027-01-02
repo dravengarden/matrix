@@ -522,10 +522,14 @@ impl<L: Ledger> Inner<L> {
             }
             return Ok(());
         };
-        if old.previous_worker.as_ref() == Some(&worker.worker_epoch) {
+        let closed = wire::live(&worker) && self.ledger.closed(&id, &worker.worker_epoch)?;
+        if old.previous_worker.as_ref() == Some(&worker.worker_epoch)
+            && !closed
+            && !self.rolls.is(&id, &worker.worker_epoch)
+        {
             return Ok(());
         }
-        if self.rolled(&old, &worker)? {
+        if self.rolled(&old, &worker, closed)? {
             return Ok(());
         }
         // A worker can attach after the inventory that missed it.
@@ -746,7 +750,12 @@ impl<L: Ledger> Inner<L> {
         {
             self.evidence.seen(session_id);
             match self.ledger.late(session_id, worker_epoch, text) {
-                Ok(true) => return Ok(()),
+                Ok(true) => {
+                    if let Ok(MachineFrame::Runtime { frame }) = &frame {
+                        self.observe_roll(frame);
+                    }
+                    return Ok(());
+                }
                 Ok(false) => {}
                 Err(Error::Conflict) => return self.isolate(session_id),
                 Err(error) => return Err(error),
@@ -1023,16 +1032,7 @@ impl<L: Ledger> Inner<L> {
     ) -> Result<(), Error> {
         use machine_wire::RuntimeEvent as E;
         if self.rolls.is(&session_id, &worker_epoch) {
-            // This replacement has no Service start. Its events can change
-            // eligibility for sleep, never the bound worker's transcript.
-            if let Some(w) = self.workers.get_mut(&session_id)
-                && w.worker_epoch == worker_epoch
-                && w.agent_no == agent_no
-                && runtime_seq > w.last_runtime_seq
-            {
-                snapshot::observe(w, event);
-                w.last_runtime_seq = runtime_seq;
-            }
+            self.roll_event(&session_id, &worker_epoch, agent_no, runtime_seq, event);
             return Ok(());
         }
         let options = match event {

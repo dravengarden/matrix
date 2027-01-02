@@ -530,7 +530,10 @@ impl Joined {
             )?;
             return Ok(true);
         }
-        if self.finishing_end(s)? || !matches!(gate, StartGate::Open) {
+        // In a crash loop the account decides about this start as about every
+        // Resume: a person may start each session once, and else it says until
+        // when it waits.
+        if self.finishing_end(s)? || !matches!(gate, StartGate::Open | StartGate::CrashUntil(_)) {
             return Ok(true);
         }
         let request = if let Some(sent) = op.strip_prefix(SEND) {

@@ -185,6 +185,10 @@ pub trait Ledger: Send {
     fn late(&self, _session: &str, _epoch: &str, _text: &str) -> Result<bool, Error> {
         Ok(false)
     }
+    /// The run of this worker was closed while nobody could reach it.
+    fn closed(&self, _session: &str, _epoch: &str) -> Result<bool, Error> {
+        Ok(false)
+    }
     /// A fresh live snapshot on reconnect or a pre-stop refusal of an idle End.
     fn idle_returned(&self, _view: &View, _refused: Option<&str>) -> Result<(), Error> {
         Ok(())

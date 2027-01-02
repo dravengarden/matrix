@@ -351,6 +351,9 @@ fn unbound_waits_without_writes_and_only_success_restores_release() -> Result<()
     let mut conn = rusqlite::Connection::open_in_memory()?;
     let tx = conn.transaction()?;
     manage::install(&tx)?;
+    tx.execute_batch(
+        "CREATE TABLE attempts(attempt_id TEXT PRIMARY KEY,destination TEXT,epoch INTEGER,number INTEGER,outcome BLOB);",
+    )?;
     machine::install(&tx)?;
     tx.execute_batch(
         "CREATE TABLE service_reviews(session TEXT,operation TEXT,input_id TEXT,principal BLOB);",

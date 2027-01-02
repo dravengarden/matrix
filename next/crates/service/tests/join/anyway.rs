@@ -19,7 +19,8 @@ fn confirm(end: &str) -> Value {
     json!({"tag":"end_anyway","session":SESSION,"operation":"review","end_id":end})
 }
 async fn refused(s: &Joined, by: Caller, q: Value) -> Result<()> {
-    assert!(s.execute(by, serde_json::from_value(q)?).await.is_err());
+    let answer = s.execute(by, serde_json::from_value(q.clone())?).await;
+    anyhow::ensure!(answer.is_err(), "accepted: {q}");
     Ok(())
 }
 #[tokio::test]

@@ -594,3 +594,30 @@ async fn nothing_leaves_after_an_accepted_end() -> Result<()> {
     ends(true).await.context("after a crash")?;
     ends(false).await.context("after a Machine restart")
 }
+
+/// The old worker slept through its minute and wakes in the turn that was cut.
+/// It ends before the next one starts, so there are never two.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn an_old_worker_that_wakes_ends_before_the_next_starts() -> Result<()> {
+    let mut r = Run::new(lab_with(600_000, false, true).await?).await;
+    r.machine(vec![]).await?;
+    r.beat(60).await?;
+    r.until(|s| s["cut"] == "interrupted").await?;
+    let mut old = worker(&r.l.start, 3);
+    old["state"] = json!("busy");
+    old["current_turn_id"] = r.l.start["turn"].clone();
+    send(&mut r.l.ws, json!({"type":"snapshot","worker":old})).await?;
+    let stop = r.told("cancel_turn").await?;
+    assert_eq!(stop["target"]["worker_epoch"], "w");
+    r.send("second").await?;
+    r.silent().await?;
+    let rests = worker(&r.l.start, 4);
+    send(&mut r.l.ws, json!({"type":"snapshot","worker":rests})).await?;
+    let end = r.told("hibernate_session").await?;
+    assert_eq!(end["expected_worker_epoch"], "w");
+    r.silent().await?;
+    r.exit("w", 4).await?;
+    r.starts("w2", "second").await?;
+    r.done(&["hello", "second"]).await
+}

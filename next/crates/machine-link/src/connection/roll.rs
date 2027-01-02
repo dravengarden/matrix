@@ -2,19 +2,30 @@
 //! workers by itself, once each, and says so before the old one ends. To the
 //! service that is a planned end: the next prompt starts the session again.
 //! The replacement has no start of the service. It is put to sleep first.
+//! So is a worker that reports again after its run was closed, because nobody
+//! could reach it for a minute or a person ended it. It gets no message, and
+//! the next start waits until it is gone: never two agents for a session.
 use super::*;
 
 const PREFIX: &str = "roll:";
 
 #[derive(Default)]
-pub(super) struct Rolls(BTreeMap<String, (String, bool)>);
+pub(super) struct Rolls(BTreeMap<String, Roll>);
+
+struct Roll {
+    epoch: String,
+    /// The Machine was told to put it to sleep.
+    asked: bool,
+    /// Its run is over, and so is the turn it may still be in.
+    closed: bool,
+}
 
 impl Rolls {
     pub(super) fn clear(&mut self) {
         self.0.clear();
     }
     pub(super) fn is(&self, session: &str, epoch: &str) -> bool {
-        self.0.get(session).is_some_and(|(of, _)| of == epoch)
+        self.0.get(session).is_some_and(|r| r.epoch == epoch)
     }
 }
 
@@ -73,8 +84,13 @@ impl<L: Ledger> Inner<L> {
     }
 
     /// Whether `w` is such a replacement. Then it is dealt with.
-    pub(super) fn rolled(&mut self, v: &crate::View, w: &WorkerSnapshot) -> Result<bool, Error> {
-        if !self.replaces(v, w)? {
+    pub(super) fn rolled(
+        &mut self,
+        v: &crate::View,
+        w: &WorkerSnapshot,
+        closed: bool,
+    ) -> Result<bool, Error> {
+        if !closed && !self.replaces(v, w)? {
             return Ok(false);
         }
         let id = w.session_id.clone();
@@ -96,27 +112,42 @@ impl<L: Ledger> Inner<L> {
         self.invalidate(&id);
         self.workers.insert(id.clone(), w.clone());
         if !self.rolls.is(&id, &w.worker_epoch) {
-            self.rolls
-                .0
-                .insert(id.clone(), (w.worker_epoch.clone(), false));
+            let roll = Roll {
+                epoch: w.worker_epoch.clone(),
+                asked: false,
+                closed,
+            };
+            self.rolls.0.insert(id.clone(), roll);
         }
         self.sleep_replacement(&id)?;
         Ok(true)
     }
 
     fn sleep_replacement(&mut self, id: &str) -> Result<(), Error> {
-        let Some((epoch, asked)) = self.rolls.0.get_mut(id) else {
+        let Some(roll) = self.rolls.0.get_mut(id).filter(|r| !r.asked) else {
             return Ok(());
         };
-        if *asked
-            || !self
-                .workers
-                .get(id)
-                .is_some_and(|w| w.worker_epoch == *epoch && idle(w))
-        {
+        let epoch = &roll.epoch;
+        let Some(w) = self.workers.get(id).filter(|w| w.worker_epoch == *epoch) else {
+            return Ok(());
+        };
+        if let Some(turn) = w.current_turn_id.as_ref().filter(|_| roll.closed) {
+            // It names this turn of this worker, so a repeat meets nothing else.
+            let command = machine_wire::CoreCommand::CancelTurn {
+                session_id: id.to_owned(),
+                command_id: format!("{PREFIX}{epoch}"),
+                cmid: turn.clone(),
+                target: machine_wire::DeliveryTarget {
+                    worker_epoch: epoch.clone(),
+                    turn_id: turn.clone(),
+                },
+            };
+            return self.send(wire::runtime(Frame::CoreCommand { command }));
+        }
+        if !idle(w) {
             return Ok(());
         }
-        *asked = true;
+        roll.asked = true;
         let command = machine_wire::CoreCommand::HibernateSession {
             ended_questions: None,
             session_id: id.to_owned(),
@@ -134,7 +165,7 @@ impl<L: Ledger> Inner<L> {
             .rolls
             .0
             .iter()
-            .filter(|(_, (_, asked))| !asked)
+            .filter(|(_, r)| !r.asked)
             .map(|(id, _)| id.clone())
             .collect();
         for id in waiting {
@@ -147,9 +178,44 @@ impl<L: Ledger> Inner<L> {
         let Some(epoch) = command.strip_prefix(PREFIX) else {
             return false;
         };
-        if !accepted && let Some((of, asked)) = self.rolls.0.get_mut(session) {
-            *asked = *asked && of != epoch;
+        if !accepted && let Some(roll) = self.rolls.0.get_mut(session) {
+            roll.asked &= roll.epoch != epoch;
         }
         true
+    }
+
+    /// Events of such a worker can change whether it may sleep now, never the
+    /// transcript.
+    pub(super) fn roll_event(
+        &mut self,
+        session: &str,
+        epoch: &str,
+        agent_no: Option<u32>,
+        seq: u64,
+        event: &machine_wire::RuntimeEvent,
+    ) {
+        if self.rolls.is(session, epoch)
+            && let Some(w) = self.workers.get_mut(session)
+            && w.worker_epoch == epoch
+            && w.agent_no == agent_no
+            && seq > w.last_runtime_seq
+        {
+            snapshot::observe(w, event);
+            w.last_runtime_seq = seq;
+        }
+    }
+
+    pub(super) fn observe_roll(&mut self, frame: &Frame) {
+        if let Frame::WorkerEvent {
+            session_id,
+            worker_epoch,
+            agent_no,
+            runtime_seq,
+            event,
+            ..
+        } = frame
+        {
+            self.roll_event(session_id, worker_epoch, *agent_no, *runtime_seq, event);
+        }
     }
 }
