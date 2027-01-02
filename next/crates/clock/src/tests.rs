@@ -188,3 +188,27 @@ fn threads_wait_for_a_notice_or_the_time() {
         assert_eq!(took, Duration::from_millis(70));
     }
 }
+
+/// What goes over a socket of the test takes no time, however often.
+#[test]
+fn a_socket_comes_before_the_next_timer() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    sim::run(|sim| async move {
+        let begun = Instant::now();
+        let (mut near, mut far) = tokio::net::UnixStream::pair().unwrap();
+        tokio::spawn(async move {
+            while let Ok(byte) = far.read_u8().await {
+                far.write_u8(byte + 1).await.unwrap();
+            }
+        });
+        let asked = async {
+            for byte in 0..50 {
+                near.write_u8(byte).await.unwrap();
+                assert_eq!(near.read_u8().await.unwrap(), byte + 1);
+            }
+        };
+        let limit = Duration::from_millis(1);
+        sim.drive(timeout(limit, asked)).await.expect("time passed");
+        assert_eq!(begun.elapsed(), Duration::ZERO);
+    });
+}

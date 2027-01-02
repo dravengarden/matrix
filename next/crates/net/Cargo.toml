@@ -1,0 +1,24 @@
+[package]
+name = "net"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+clock = { path = "../clock" }
+reqwest = { version = "0.12", default-features = false }
+tempfile = { version = "3", optional = true }
+tokio = { version = "1", default-features = false, features = ["net"], optional = true }
+
+[features]
+# A program of a test reaches what the test puts there and nothing else. Only
+# dev-dependencies name it.
+simulated = ["clock/simulated", "dep:tempfile", "dep:tokio"]
+
+[dev-dependencies]
+net = { path = ".", features = ["simulated"] }
+tasks = { path = "../tasks", features = ["simulated"] }
+tokio = { version = "1", features = ["io-util"] }
