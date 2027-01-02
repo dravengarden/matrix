@@ -3,7 +3,7 @@ family!(
     "preferences",
     ["preferences.schema", "preferences.get"],
     |d: &Door| d.sources.about || d.sources.code || d.root.settings_integration,
-    r#"export interface Cowboy{preferences: {schema():Promise<unknown>;get(s:"code"|"about"|"skills"):Promise<unknown>}}//help("preferences")
+    r#"export interface Cowboy{preferences: {schema():Promise<unknown>;get(s:"code"|"about"|"skills"|"context_rollover"):Promise<unknown>}}//help("preferences")
 "#
 );
 fn read(r: &Reader, op: &str, args: &Value) -> Read {
@@ -28,6 +28,10 @@ fn read(r: &Reader, op: &str, args: &Value) -> Read {
         }
         if d.sources.code {
             scopes["code"] = json!({"meaning":"Review directory defaults: the code context Review opens for a session","storage":"database via existing folder/mobile-review sync","ownership":"calling session or its owner's folder","read":"cowboy.preferences.get('code')"});
+        }
+        if d.root.renews_contexts() {
+            scopes["context_rollover"] = json!({"storage":"database","ownership":"current_user","write":"person_only",
+                "meaning":"Whether a long rest renews the context of a session, from which size, and after how many idle minutes per provider. sessions.context_rollover is what holds for one session"});
         }
         if d.sources.code && (super::super::resources::layout::FAMILY.open)(d) {
             scopes["code"]["write"] = json!("preferences.update with folder_id");
@@ -55,7 +59,12 @@ fn read(r: &Reader, op: &str, args: &Value) -> Read {
             Ok(v)
         }
         "code" if d.sources.code => code(r),
-        "skills" | "about" | "code" | "superagent" => Err("capability_disabled".into()),
+        "context_rollover" if d.root.renews_contexts() => {
+            crate::join::renewal::settings::read(r.tx, r.owner).map_err(|_| "unavailable".into())
+        }
+        "skills" | "about" | "code" | "superagent" | "context_rollover" => {
+            Err("capability_disabled".into())
+        }
         _ => Err("unknown_scope".into()),
     }
 }

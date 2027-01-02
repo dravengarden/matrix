@@ -174,7 +174,9 @@ async fn named(door: &Door, input: &Value) -> Result<(Value, Vec<Value>), Error>
 async fn reload_plan(door: &Door, input: &Value) -> Result<Value, Error> {
     only_keys(input, &["session_id"])?;
     let (row, _) = named(door, input).await?;
-    Ok(json!({"session_id":row["session"],"update":row["update"],
+    let update = &row["update"];
+    Ok(json!({"session_id":row["session"],"update":update,
+        "upgrade_available":!update.is_null(),"target_version":update["version"],"target_digest":update["target"],
         "automatic":row["automatic"],"activity":row["activity"],"start":row["start"]}))
 }
 
@@ -298,7 +300,7 @@ async fn questions(door: &Door, input: &Value) -> Result<Value, Error> {
             json!({"page":n.to_string(),"prompt":entry.prompt,"state":state["tag"],"text":text})
         })
         .collect();
-    Ok(json!({"pages":pages,"next":next}))
+    Ok(json!({"pages":pages,"next":next,"next_before_seq":next}))
 }
 
 async fn question(door: &Door, input: &Value) -> Result<Value, Error> {
