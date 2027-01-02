@@ -1,4 +1,5 @@
 import { isNotice } from "./notices.ts";
+import { CallAsks } from "./callAsks.ts";
 import type { UploadProgress } from "./uploadProgress.ts";
 import { validMark } from "./holds.ts";
 import { isTruthy, nonEmpty } from "./truth.ts";
@@ -74,6 +75,7 @@ export function sidebarFacts(summary: T_Summary, parent: T_Summary | undefined):
 export abstract class LineState {
   protected abstract placed(summary: T_Summary): Placed;
   abstract expireTasks(session: string): void;
+  protected abstract wakeTasks(row: T_Summary, replaced: boolean): void;
   abstract files(session: string, query: string): Promise<Found>;
   abstract changed(session: string): Promise<void>;
   protected readonly receipts: Receipts | undefined;
@@ -118,9 +120,13 @@ export abstract class LineState {
   // once, never replay an empty workspace on reconnect or refresh.
   protected readonly reviewReady: Set<string> = new Set<string>();
   protected seedReview(row: T_Summary, send: Send): void {
-    if (this.reviewReady.has(row.session)) return;
+    if (this.reviewReady.has(row.session)) {
+      const patch = this.review.asked(row.session, row.shown);
+      if (patch !== undefined) send(patch);
+      return;
+    }
     this.reviewReady.add(row.session);
-    send(this.review.seed(row.session, isTruthy(row.tree) && row.changes !== true));
+    send(this.review.seed(row.session, isTruthy(row.tree) && row.changes !== true, row.shown));
   }
   protected readonly list: SessionList = new SessionList();
   protected generation = 0;
@@ -129,6 +135,7 @@ export abstract class LineState {
   protected machineRows: unknown;
   protected machineOffer: Json | undefined;
   refreshMachines: (() => void) | undefined;
+  protected readonly callAsks: CallAsks = new CallAsks();
   protected readonly titles: Map<string,string> = new Map<string,string>();
   protected readonly locations: Map<string, Json> = new Map<string, Json>();
   protected places: ReadonlyMap<string, string> = new Map();
@@ -421,12 +428,12 @@ export abstract class LineState {
   }
   protected meta(summary: T_Summary, listing?: ReadonlyMap<string, T_Summary>): Json {
     const prior = this.actions.row(summary.session)?.worker;
+    let replaced = false;
     if (prior?.state !== summary.worker?.state || prior?.attempt_id !== summary.worker?.attempt_id) {
       this.refreshMachines?.();
-      if (prior?.attempt_id !== summary.worker?.attempt_id && this.activity.delete(summary.session)) {
-        if (this.send != null) this.expireTasks(summary.session);
-      }
+      if (prior?.attempt_id !== summary.worker?.attempt_id) replaced = this.activity.delete(summary.session);
     }
+    if (this.send != null) this.wakeTasks(summary, replaced);
     if (this.send != null) this.seedReview(summary, this.send);
     this.titles.set(summary.session, summary.title);
     const { questions, context, start, installs = 0 } = summary;

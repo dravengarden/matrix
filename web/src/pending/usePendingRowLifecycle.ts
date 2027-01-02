@@ -1,9 +1,8 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { type Attachment, imageTokensInText } from "../attachments";
 import {
-  dismissMobileSoftwareKeyboard,
+  endMobileWriting,
   mobilePendingKeyboardCloseSettleMs,
-  releaseMobileComposerFocus,
 } from "../composer/mobileComposerFocus";
 import type { ComposerEditorHandle } from "../composer/PlatformComposerEditor";
 import { setPendingEdit, subscribePendingEditRestore } from "../pendingEditStore";
@@ -165,8 +164,7 @@ export function usePendingRowLifecycleEffects({
       .then(() => {
         setOverlayOpen(false);
         onEditDone();
-        dismissMobileSoftwareKeyboard();
-        releaseMobileComposerFocus();
+        endMobileWriting();
       })
       .catch(() => undefined);
   };

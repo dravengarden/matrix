@@ -31,3 +31,15 @@ export function claimKeyboard(): void {
   }
   kbClaimEl.focus();
 }
+
+// Attach a cover's first field and take the claimed keyboard over at once. The
+// cover mounts below the screen: a plain focus there (autoFocus) makes iOS
+// scroll the whole page by the keyboard's height, which can leave it empty.
+export function receiveKeyboard(
+  field: { current: HTMLInputElement | null },
+  input: HTMLInputElement | null,
+  touch: boolean,
+): void {
+  field.current = input;
+  if (touch) input?.focus({ preventScroll: true });
+}

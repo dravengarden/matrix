@@ -8,6 +8,7 @@ import type React from "react";
 import { waitingBackgroundTasks } from "../backgroundActivity";
 import type { SessionMeta } from "../protocol";
 import { StartupFailureGlyph, StatusDot } from "../SessionStatusDot";
+import { useSyncLive } from "../store/replica";
 import type { SessionChildRow } from "../sessionTree";
 import { LoadingMark } from "../ui/primitives/StatusBadge";
 import { tokenVar } from "../ui/themes/variables";
@@ -25,6 +26,7 @@ function childGlyphActive(s: SessionMeta): boolean {
 export function DesktopChildLeadingGlyph({ row }: { row: SessionChildRow }) {
   const s = row.session;
   const active = childGlyphActive(s);
+  const live = useSyncLive(active);
   return (
     <Box
       component="span"
@@ -63,7 +65,8 @@ export function DesktopChildLeadingGlyph({ row }: { row: SessionChildRow }) {
           <LoadingMark
             tone="accent"
             size="sm"
-            label="Running worker"
+            label={live ? "Running worker" : "Running worker at the last contact"}
+            still={!live}
           />
         </Box>
       ) : (
@@ -83,6 +86,8 @@ export function DesktopChildLeadingGlyph({ row }: { row: SessionChildRow }) {
 
 export function ChildLeadingGlyph({ row }: { row: SessionChildRow }): React.JSX.Element {
   const s = row.session;
+  const active = childGlyphActive(s);
+  const live = useSyncLive(active);
   if (s.startup_failed) return <StartupFailureGlyph />;
   if (row.needsAttention) {
     return (
@@ -92,10 +97,10 @@ export function ChildLeadingGlyph({ row }: { row: SessionChildRow }): React.JSX.
       />
     );
   }
-  const active = childGlyphActive(s);
   if (active) {
     return (
       <StatusDot
+        lastKnown={!live}
         status={s.status}
         awaiting={s.awaiting}
         backgroundTasks={s.background_tasks}

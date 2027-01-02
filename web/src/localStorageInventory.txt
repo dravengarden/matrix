@@ -90,6 +90,7 @@ durable-local web/src/admin/main.tsx | useThemeMode
 device-cache web/src/app/AppWorkspacePrimitives.tsx | access globalThis.localStorage
 device-cache web/src/app/AppWorkspacePrimitives.tsx | localStorage
 device-cache web/src/app/useAppWorkspaceState.ts | key "cowboy:transcript-save-viewport"
+device-cache web/src/app/useAppWorkspaceState.ts | key "matrix-chosen"
 device-cache web/src/attachments.ts | key "cowboy-att:"
 device-cache web/src/attachments.ts | key "matrix-att:"
 device-cache web/src/auth/authStatus.ts | access globalThis.localStorage

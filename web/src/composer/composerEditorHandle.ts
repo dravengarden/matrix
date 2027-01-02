@@ -40,6 +40,7 @@ import {
   linePrefixCommand,
   type MarkdownEditCommand,
 } from "./markdownEditingCommands";
+import { writingHoldsFocus } from "./mobileComposerFocus";
 import { noteCursorTransition } from "./cursorMissingTelemetry";
 import { reportRichTextPaste, reportRichTextRemoteSync } from "./richtextTelemetry";
 
@@ -103,7 +104,7 @@ function buildCmImageAndClearMethods(
           scrollIntoView: true,
           userEvent: "input.paste",
         });
-        focusComposerView(view);
+        if (!writingHoldsFocus()) focusComposerView(view);
       });
     },
     getInlineAttachment: (id): Attachment | undefined => {

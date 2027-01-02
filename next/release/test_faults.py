@@ -65,6 +65,8 @@ class Faults(unittest.TestCase):
             return Mock(returncode=0, stdout=answer if isinstance(answer, bytes) else json.dumps(answer).encode(), stderr=b"200")
 
         def run(cmd, **_):
+            if cmd is page.HEALTH:
+                return look("/healthz")
             return look(cmd[-1].removeprefix(page.SITE)) if cmd[0] == "curl" else Mock(returncode=opens)
         counts = lambda: {k: v and dict(v) for k, v in rows.items()}
         out = io.StringIO()

@@ -195,7 +195,7 @@ export type ProductCacheScope =
       readonly kind: "service";
       // `editor-plugins` is device-local installed editor plugins (code,
       // settings, data). It shares the dataset fence but survives sign-out.
-      readonly state: "sessions" | "machines" | "drafts" | "editor-plugins" | "signal-spool";
+      readonly state: "sessions" | "machines" | "drafts" | "tails" | "editor-plugins" | "signal-spool";
     }
   | {
       readonly kind: "session";
@@ -204,10 +204,16 @@ export type ProductCacheScope =
       // the localStorage text mirror); it is device-local, never server-derived,
       // but shares the dataset fence and the sign-out discard. `edits` holds the
       // attachments of the session's in-progress Queue/Draft row edits likewise.
-      readonly state: "tail" | "delivery" | "draft" | "edits";
+      readonly state: "tail" | "older" | "delivery" | "draft" | "edits";
     };
 
-const CACHE_SESSION_STATES = ["tail", "delivery", "draft", "edits"] as const;
+const CACHE_SESSION_STATES = ["tail", "older", "delivery", "draft", "edits"] as const;
+
+/** The name of `older` begins and ends like a tail, because a page from before
+ * it knows only tails: its sign-out erases what ends in `:tail`, and after a
+ * restore it drops what begins with `tail`. Its lists of tails skip the name. */
+const cacheName = (state: (typeof CACHE_SESSION_STATES)[number]): string =>
+  state === "older" ? "tail:older:tail" : state;
 
 function cacheSuffix(scope: ProductCacheScope): string {
   if (scope.kind === "service") {
@@ -215,6 +221,7 @@ function cacheSuffix(scope: ProductCacheScope): string {
       scope.state !== "sessions" &&
       scope.state !== "machines" &&
       scope.state !== "drafts" &&
+      scope.state !== "tails" &&
       scope.state !== "editor-plugins" &&
       scope.state !== "signal-spool"
     )
@@ -228,7 +235,7 @@ function cacheSuffix(scope: ProductCacheScope): string {
     !CACHE_SESSION_STATES.includes(scope.state)
   )
     invalid();
-  return `session:${scope.session}:${scope.state}`;
+  return `session:${scope.session}:${cacheName(scope.state)}`;
 }
 
 export interface ProductCache<T> {
@@ -387,8 +394,8 @@ async function discardDocumentOutbox<T>(
 
 function ownedPaintCache(key:string,start:string):boolean {
   return key.startsWith(start) && (
-    ["sessions","machines","drafts"].some(state=>key===`${start}service:${state}`) ||
-    CACHE_SESSION_STATES.some(state=>key.startsWith(`${start}session:`) && key.endsWith(`:${state}`))
+    ["sessions","machines","drafts","tails"].some(state=>key===`${start}service:${state}`) ||
+    CACHE_SESSION_STATES.some(state=>key.startsWith(`${start}session:`) && key.endsWith(`:${cacheName(state)}`))
   );
 }
 
@@ -682,7 +689,7 @@ export function createProductSyncDatabase(
     },
     /** Session ids that own a cache of `state` in this dataset. */
     cacheSessions: (state: (typeof CACHE_SESSION_STATES)[number]): Promise<string[]> =>
-      listScopedIds(owner, async () => prefix(dataset ?? (await ready())), assertCurrent, "session", `:${state}`),
+      listScopedIds(owner, async () => prefix(dataset ?? (await ready())), assertCurrent, "session", `:${cacheName(state)}`),
     /** Delete every paint cache of this dataset. Outboxes are untouched: a
      * sign-out ends what this device shows, not what it still owes. */
     discardCaches: () => discardOwnedPaintCaches(owner, async () => prefix(dataset ?? (await ready())), assertCurrent),

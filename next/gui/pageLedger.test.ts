@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { PageLedger, remains } from "./pageLedger.ts";
+import { endCopies, PageLedger, remains } from "./pageLedger.ts";
 import { Saved } from "./shelf.ts";
 import type { Json } from "./wire.ts";
 
@@ -76,7 +76,7 @@ test("copies without a mark are shown, but belong to no known ledger", () => {
 test("only what the person wrote stays of the page's database", () => {
   const text = { id: "t", client: "c", name: "submitPrompt", args: { row: { text: "mine" } } };
   const queue = (pending: unknown[]) => ({ base: { version: 9, value: { queue: [1], drafts: [2], inFlight: [3] } }, pending });
-  expect(remains("session:n-a:tail", {})).toBeUndefined();
+  for (const gone of ["tail", "tail:older:tail"]) expect(remains("session:n-a:" + gone, {})).toBeUndefined();
   expect(remains("session:n-a:queue", queue([]))).toBeUndefined();
   expect(remains("session:n-a:queue", queue([text]))).toEqual({
     base: { version: 0, value: { queue: [], drafts: [], inFlight: [] } }, pending: [text] });
@@ -84,4 +84,46 @@ test("only what the person wrote stays of the page's database", () => {
     "document:d:entry", "service:editor-plugins"]) expect(remains(kept, "kept")).toBe("kept");
   for (const gone of ["title", "order", "folders", "workspace-order", "machines", "drafts"]) expect(remains("service:" + gone, {})).toBeUndefined();
   expect(remains("service:sessions", { receivedAt: 1, sessions: [row("n-a"), row("old")] })).toEqual({ receivedAt: 1, sessions: [row("old")] });
+});
+
+test("after a sign-out nothing of the service stays, and the unsent texts do", () => {
+  const queue = { base: { version: 9, value: { queue: [1], drafts: [], inFlight: [] } }, pending: [{ id: "t" }] };
+  for (const gone of ["service:sessions", "service:title", "service:tails", "session:n-a:tail", "session:n-a:older", "session:n-a:tail:older:tail", "session:old:tail", "session:old:tail:older:tail"]) expect(remains(gone, {}, "out")).toBeUndefined();
+  expect(remains("document:d:entry", { base: {}, pending: [] }, "out")).toBeUndefined();
+  expect(remains("session:old:queue", queue, "out")).toMatchObject({ base: { version: 0 }, pending: [{ id: "t" }] });
+  // `delivery` names the texts that must not go out by themselves.
+  for (const kept of ["session:n-a:draft", "session:n-a:delivery"]) expect(remains(kept, "kept", "out")).toBe("kept");
+});
+
+test("a change of the list waits for the same person, and goes when somebody else signs in", () => {
+  const pending = [{ id: "c", client: "d", name: "reorder", args: {} }];
+  for (const [id, empty] of [["title", {}], ["order", []], ["workspace-order", []], ["folders", { folders: [], placement: {} }]] as const) {
+    const changed = { base: { version: 9, value: { told: 1 } }, pending };
+    expect(remains("service:" + id, changed, "out")).toEqual({ base: { version: 0, value: empty }, pending });
+    expect(remains("service:" + id, { ...changed, pending: [] }, "out")).toBeUndefined();
+    expect(remains("service:" + id, changed, "other")).toBeUndefined();
+  }
+});
+
+test("who signed in instead decides, and a later sign-out does not change it back", () => {
+  const kept = new Map<string, string>();
+  const store = (name: string) => `matrix.joined."[\\"u\\",\\"${name}\\"]".`;
+  const storage: Storage = new Proxy({
+    length: 0, key: () => null, clear: () => undefined,
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => { kept.set(key, value); },
+    removeItem: (key: string) => { kept.delete(key); },
+  }, { ownKeys: () => [...kept.keys()], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }) });
+  const mark = () => kept.get(store("a") + "ledger-drop");
+  const open = globalThis.indexedDB;
+  Object.assign(globalThis, { indexedDB: { open: () => ({}) } });
+  try {
+    kept.set(store("a") + "person", "first");
+    endCopies("first", storage);
+    expect(mark()).toBe("out");
+    endCopies("second", storage);
+    expect(mark()).toBe("other");
+    endCopies(undefined, storage);
+    expect(mark()).toBe("other");
+  } finally { Object.assign(globalThis, { indexedDB: open }); }
 });

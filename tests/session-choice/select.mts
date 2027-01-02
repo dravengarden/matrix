@@ -1,14 +1,13 @@
 // Which conversation is open and which one a prompt reaches. The page is the
 // assembled old-off build, the service is a small stand-in with a list that can
 // be held back. Only commands that arrive at the stand-in count as sent.
-import { assertPrivate, bundle, edgeRequests, fault, fonts, missing, remote, scenario, scenarios, secondServer } from "./bundle.mts";
 import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createSecureServer } from "node:http2";
-import type { OutgoingHttpHeaders, ServerResponse } from "node:http";
+import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { text as readText } from "node:stream/consumers";
@@ -32,11 +31,17 @@ assert(newest !== "", "PAGE is the assembled page directory");
 /** An earlier assembled page. The cases with an update need it. */
 let before = process.env["PAGE_BEFORE"];
 const transition = process.env["BUNDLE_TRANSITION"];
+/** The page checks its files (next/install/bundle). */
+const bundle = process.env["BUNDLE_TEST"] === "1";
+const scenarios = ["unlisted", "stored", "damaged"];
+let fault = "";
 let dist = newest;
 const results = process.env["RESULTS"];
 const rounds = Number(process.env["ROUNDS"] ?? "2");
 
 const sessions = new Map<string, Prompt[]>();
+/** What an agent said, one message each, beside the prompts. */
+const replies = new Map<string, readonly string[]>();
 let asks = new Questions();
 let commands: Json[] = [];
 const checks: Json[] = [];
@@ -86,6 +91,8 @@ const copies = new Map<string, { readonly session: string; readonly before: numb
 let loseFork = false;
 const forkReceipts = new Map<string, string>();
 let arranged = new Arrangement();
+/** Every change of it that was asked for, also a repeated one. */
+let arranges = 0;
 const chosenModes = new Map<string, string>();
 /** Sessions whose program runs on another Machine than their files. */
 const distant = new Set<string>();
@@ -192,6 +199,8 @@ let searches: Json[] = [];
 /** Every look at a checkout: [address, path]. */
 let looks: (readonly [string, string])[] = [];
 let machine: "here" | "away" | "silent" = "here";
+/** The file that the agent of n-second asked last to show. */
+let agentShows: Json | undefined;
 const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const checkout: Readonly<Record<string, Json>> = {
   "README.md": { text: "# Read this\n\nSee [the code](src/main.rs).\n\n<script>document.title='ran'</script>\n" },
@@ -279,11 +288,12 @@ function summary(id: string): Json {
     } : recovering === "ended" ? { again: "offered", worker: {state:"ended",attempt_id:lostAttempt} } : {}),
     ...(offers.has("confirmModel") ? { issue:{input_id:"options",state:"waiting",reason:"Waiting for the worker to confirm model and effort before the next prompt."} } : {}),
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
-    last: id === failedStart?.id || copies.has(id) || offers.has("emptied:" + id) ? 3 * prompts.length : 1 + (offers.has("presented") && id === presentation.session ? 1 : 0) + (offers.has("addresses") ? 6 : 0) + (offers.has("links") ? 1 : 0) + (offers.has("callRows") && id === "n-first" ? startedCall().length : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
+    last: id === failedStart?.id || copies.has(id) || offers.has("emptied:" + id) ? 3 * prompts.length : 1 + (offers.has("presented") && id === presentation.session ? 1 : 0) + (offers.has("addresses") ? 6 : 0) + (offers.has("links") ? 1 : 0) + (offers.has("callRows") && id === "n-first" ? startedCall().length : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length + (replies.get(id)?.length ?? 0),
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
     ...(offers.has("drafts") || drafted.has(id) ? { drafts: draftTexts(id).length } : {}),
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("tree") ? { tree: true } : {}),
+    ...(id === "n-second" && agentShows !== undefined ? { shown: agentShows } : {}),
     ...(offers.has("pulls") ? { pulls: true, extensions: true } : {}),
     ...(offers.has("repository") ? { repository: true, worktree: "/trees/" + id } : {}),
     ...(offers.has("changes") ? { changes: true } : {}),
@@ -423,8 +433,11 @@ function transcript(id: string, after = 0, limit = 128, before = Infinity): Json
       ...(offers.has("pi") ? { usage: { input_tokens: 12, output_tokens: 2, total_tokens: 14, cached_input_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0 } } : {}),
     });
   }
+  for (const [n, text] of (replies.get(id) ?? []).entries())
+    put({ event: "update", update: { sessionUpdate: "agent_message_chunk", messageId: `said-${String(n)}`, content: { type: "text", text } } });
+  const end = Math.min(events.length, before - 1);
   return {
-    events: events.slice(after, Math.min(after + limit, before - 1)),
+    events: after > 0 ? events.slice(after, Math.min(after + limit, end)) : events.slice(Math.max(0, end - limit), end),
     first: Math.min(1, events.length),
     last: events.length,
   };
@@ -741,7 +754,9 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
   }
 }
 const types: Readonly<Record<string, string>> = {
-  ...fonts,
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
   ".html": "text/html",
   ".js": "text/javascript",
   ".css": "text/css",
@@ -1307,6 +1322,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     if (body === "") return json(arranged.read());
     const { operation, change } = asked;
     assert(record(change));
+    arranges++;
     if (arranged.refuse) {
       arranged.refuse = false;
       return json({ reason: "this folder no longer exists" }, 409);
@@ -1519,12 +1535,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         if (e.data === "reset-installed-bundle") { ${init} e.ports[0].postMessage(true); }
       });`);
   }
-  if (bundle && file === "/sw.js" && dist === newest) {
-    const host = fault === "dns" ? missing : remote;
-    reply.setHeader("Content-Security-Policy", "connect-src 'self' " + host);
-    if (fault === "dns")
-      return void reply.writeHead(200, { "content-type": "text/javascript" }).end(bytes.toString().replaceAll(remote, missing));
-  }
+  if (bundle && file === "/sw.js" && dist === newest) reply.setHeader("Content-Security-Policy", "connect-src 'self'");
+  if (fault === "damaged" && file.endsWith(".ttf") && !(reply.req.url ?? "").includes("?from=service"))
+    return void reply.writeHead(200, { "content-type": "font/ttf" }).end("globalThis.corrupt = true;");
   if (rate !== undefined) return thin(file, bytes, reply);
   reply
     .writeHead(200, {
@@ -1553,7 +1566,7 @@ function cutsAssetRequest(path: string): boolean {
 /** As the service that brings the newest page. */
 const keep = (file: string): string =>
   dist === newest && file.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";
-/** What both hosts send: a file as the release packed it, else gzip. */
+/** What the service sends: a file as the release packed it, else gzip. */
 async function wire(file: string, bytes: Buffer, reply: ServerResponse): Promise<[Buffer, string]> {
   if (file.startsWith("/assets/") && /\bbr\b/.test(String(reply.req.headers["accept-encoding"])))
     for (const root of new Set([dist, newest])) {
@@ -1564,7 +1577,7 @@ async function wire(file: string, bytes: Buffer, reply: ServerResponse): Promise
   return [gzipSync(bytes), "gzip"];
 }
 /** One line for all files at once, 200 ms long. */
-async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?: OutgoingHttpHeaders): Promise<void> {
+async function thin(file: string, bytes: Buffer, reply: ServerResponse): Promise<void> {
   // The HTTP/2 compatibility response has no destroyed flag. A cut
   // must release the line for the next connection, including during RTT.
   let closed = false;
@@ -1573,7 +1586,7 @@ async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?
   if (closed || reply.destroyed) return;
   const [packed, coding] = await wire(file, bytes, reply);
   lineBytes.set(file, [lineBytes.get(file)?.[0] ?? 0, (lineBytes.get(file)?.[1] ?? 0) + 1]);
-  reply.writeHead(200, headers ? { ...headers, "content-encoding": coding } : {
+  reply.writeHead(200, {
     "content-type": types[extname(file)] ?? "application/octet-stream",
     "content-encoding": coding,
     "cache-control": keep(file),
@@ -2172,9 +2185,14 @@ async function lateOffline(context: BrowserContext, url: string, phone: boolean,
   await until("the stored shell", () => page.evaluate(async () => (await caches.match("/")) !== undefined));
   // The Review dialog reads its accounts and confirms the sign-in. A line that
   // fails soon after that still lists the saved rows before it ends.
-  if (how !== "reload") assert(await page.evaluate(async () => {
+  // The stored shell can show before the line is up, and then it has no accounts yet.
+  if (how !== "reload") await until("the accounts of a review", () => page.evaluate(async () => {
     const reviews: unknown = Reflect.get(globalThis, "matrixReviews");
-    return Array.isArray(await (reviews as { accounts(directory: string): Promise<unknown> }).accounts("demo"));
+    try {
+      return Array.isArray(await (reviews as { accounts(directory: string): Promise<unknown> }).accounts("demo"));
+    } catch {
+      return false;
+    }
   }));
   unreachable = true;
   for (const line of lines) line.destroy();
@@ -3923,50 +3941,16 @@ const cases: Readonly<
     await reading();
     assert.deepEqual(prompts().map(q => [q["session"], q["text"]]), [["n-first", prompt]]);
   },
+  // Every file is checked against the digests of the page, wherever it comes from.
   ...Object.fromEntries((bundle ? scenarios : []).map((name) => ["bundle-" + name,
     async (context: BrowserContext, url: string, phone: boolean) => {
       start([]);
-      scenario(name);
-      if (name === "live") {
-        assert(before);
-        dist = before;
-      }
-      if (name === "fast" || name === "live") {
-        rate = 100_000;
-        slow = () => 300;
-        free = 0;
-      }
-      await context.addCookies([{ name: "probe", value: "private", url, secure: true }]);
+      fault = name;
       const page = context.pages()[0] ?? await context.newPage();
-      if (results) {
-        page.on("response", (response) => {
-          if (response.status() >= 400) console.log(response.status(), new URL(response.url()).pathname);
-        });
-      }
-      page.on("pageerror", (error) => console.error(error.message.slice(0, 180)));
       await page.goto(url + "?session=n-second", { waitUntil: "commit" });
-      await editorOf(page, phone).waitFor({ timeout: name === "live" ? 90_000 : 25_000 });
+      await editorOf(page, phone).waitFor({ timeout: 25_000 });
       await page.getByText(history("n-second")).first().waitFor({ timeout: 20_000 });
-      console.log(name, await page.evaluate(() => ({
-        paint: performance.getEntriesByType("paint").map((t) => [t.name, Math.round(t.startTime)]),
-        usable: Math.round(performance.now()),
-      })), "edge", edgeRequests.length, "local", requests.filter((p) => p.startsWith("/assets/")).length);
-      if (results && ["live", "fast"].includes(name))
-        await page.screenshot({ path: join(results, name + (phone ? "-phone.png" : "-desktop.png")) });
-      if (name === "live") return;
       assert.match(await page.locator('script[type="module"][src*="/assets/main-"]').last().getAttribute("integrity") ?? "", /^sha256-/);
-      if (name !== "dns") assert(edgeRequests.some((p) => p.startsWith("/assets/adapter-")));
-      if (["normal", "fast", "lazy", "privacy", "unlisted"].includes(name)) {
-        assert(edgeRequests.some((p) => p.startsWith("/assets/main-")));
-        assert(!requests.some((p) => p.startsWith("/assets/main-")));
-      } else {
-        assert(requests.some((p) => p.startsWith("/assets/adapter-")));
-      }
-      if (name === "fast") {
-        assert(edgeRequests.some(p => /^\/assets\/app-.*\.js$/.test(p)));
-        assert.deepEqual(requests.filter(p => p.startsWith("/assets/")), [], "unexpected service fallback");
-      }
-      if (name === "content") assert.equal(await page.evaluate(() => "corrupt" in globalThis), false);
       if (name === "unlisted") {
         const path = "/assets/unlisted-12345678.js";
         const refused = await page.evaluate(async (path) => {
@@ -3979,45 +3963,23 @@ const cases: Readonly<
           document.head.append(script);
           return (await failed) && !("unlisted" in globalThis) && !(await caches.match(path));
         }, path);
-        assert(refused && !edgeRequests.includes(path) && !requests.includes(path));
+        assert(refused && !requests.includes(path));
+        return;
       }
-      if (name === "privacy") {
-        const path = await page.evaluate(async () => {
-          const hashes = JSON.parse(document.getElementById("bundle-hashes")?.textContent ?? "{}");
-          const path = Object.keys(hashes).find((p) => p.endsWith(".ttf"));
-          if (!path) throw new Error("Expected a lazy font");
-          const response = await fetch(path + "?session=n-second&token=fixture", {
-            credentials: "include", headers: { Authorization: "Bearer fixture", "X-Session-Token": "fixture" },
-          });
-          await response.arrayBuffer();
-          return path;
-        });
-        assert(edgeRequests.includes(path));
-      }
-      if (name === "normal" || name === "lazy") {
-        // Cover corrupted stored bytes and an independently corrupted lazy response.
-        const lazy = await page.evaluate(async (corruptCache) => {
-          const hashes = JSON.parse(document.getElementById("bundle-hashes")?.textContent ?? "{}");
-          const path = Object.keys(hashes).find((p) => p.endsWith(".ttf"));
-          if (!path) throw new Error("Expected a lazy font");
-          const version = document.querySelector<HTMLMetaElement>('meta[name="cowboy-web-build"]')?.content;
-          const cache = await caches.open(version + "-assets");
-          if (corruptCache) await cache.put(path, new Response("bad", { headers: { "Content-Type": "font/ttf" } }));
-          const bytes = await (await fetch(path)).arrayBuffer();
-          const digest = await crypto.subtle.digest("SHA-256", bytes);
-          return { path, valid: btoa(String.fromCharCode(...new Uint8Array(digest))) === hashes[path] };
-        }, name === "normal");
-        assert(lazy.valid && edgeRequests.includes(lazy.path));
-        if (name === "lazy") assert(requests.includes(lazy.path));
-      }
-      await until("verified adapter in cache", () => page.evaluate(async () => {
-        const path = document.querySelector<HTMLScriptElement>("script[data-old]")?.src;
-        if (!path) return false;
-        const stored = await caches.match(path);
-        if (!stored) return false;
-        const digest = await crypto.subtle.digest("SHA-256", await stored.arrayBuffer());
-        return path.includes(Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, "0")).join(""));
-      }));
+      // A font the start does not need. Once the copy in the store is damaged, once what
+      // the place near the person hands out: then the service itself is asked.
+      const lazy = await page.evaluate(async (stored) => {
+        const all = await (await fetch("/bundle-hashes.json")).json() as Record<string, string>;
+        const path = Object.keys(all).find((p) => p.endsWith(".ttf"));
+        if (!path) throw new Error("Expected a lazy font");
+        const version = document.querySelector<HTMLMetaElement>('meta[name="cowboy-web-build"]')?.content;
+        const cache = await caches.open(version + "-assets");
+        if (stored) await cache.put(path, new Response("bad", { headers: { "Content-Type": "font/ttf" } }));
+        const bytes = await (await fetch(path)).arrayBuffer();
+        const digest = await crypto.subtle.digest("SHA-256", bytes);
+        return { path, valid: btoa(String.fromCharCode(...new Uint8Array(digest))) === all[path] };
+      }, name === "stored");
+      assert(lazy.valid && requests.includes(lazy.path));
     },
   ])),
   async workerCheck(context,url) {
@@ -4764,6 +4726,67 @@ const cases: Readonly<
     // The page stays loaded, and the first text goes to the new conversation.
     await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
     await settle(page, phone, id, title);
+  },
+  // Create never leaves a phone with an empty page and a keyboard: not while it
+  // rises, and not after a pull that does not close it.
+  async createInSight(context, url, phone) {
+    if (!phone) return;
+    const page = await opened(context, url, phone);
+    // What an iPhone does and a headless browser does not: a plain focus on a
+    // field below the screen scrolls the page by the height of the keyboard.
+    await page.evaluate(() => {
+      const keyboard = Math.round(innerHeight * 0.6);
+      const focus = HTMLElement.prototype.focus;
+      HTMLElement.prototype.focus = function (options) {
+        focus.call(this, options);
+        if (!this.matches("[role=dialog] input")) return;
+        if (!options?.preventScroll && this.getBoundingClientRect().top >= innerHeight - keyboard)
+          document.body.style.transform = `translateY(-${keyboard}px)`;
+        Object.defineProperty(visualViewport, "height", { configurable: true, value: innerHeight - keyboard });
+        visualViewport?.dispatchEvent(new Event("resize"));
+      };
+    });
+    const form = await creation(page, phone);
+    const title = form.getByRole("textbox", { name: "Title", exact: true });
+    const inSight = (when: string) => until("Create in sight " + when, () => title.evaluate((input) => {
+      const box = input.getBoundingClientRect();
+      const sheet = input.closest<HTMLElement>("[role=dialog]");
+      const rests = sheet?.style.transform === "none" && sheet.getBoundingClientRect().top === 0;
+      return rests && box.top >= 0 && box.bottom <= (visualViewport?.height ?? 0);
+    }));
+    await inSight("once open");
+    assert(await title.evaluate((input) => input === document.activeElement));
+    const pull = async () => {
+      await page.mouse.move(200, 25);
+      await page.mouse.down();
+      // No hand is done within one frame: the sheet follows it, past the middle.
+      await until("the sheet follows", async () => {
+        await page.mouse.move(200, 700);
+        await page.mouse.move(200, 725);
+        return form.evaluate((sheet) => sheet.getBoundingClientRect().top > innerHeight / 2);
+      });
+      await page.mouse.up();
+    };
+    await title.fill("Edited");
+    await pull();
+    await page.getByRole("button", { name: "Keep editing" }).click();
+    await inSight("after Keep editing");
+    assert.equal(await title.inputValue(), "Edited");
+    commands = [];
+    createArrival = Promise.withResolvers<void>();
+    try {
+      await form.getByRole("button", { name: START }).click();
+      await until("create under way", () => commands.some((row) => row["tag"] === "create"));
+      await pull();
+      // The pull has carried it off the screen before it may come back.
+      await until("pulled", () => form.evaluate((sheet) => sheet.getBoundingClientRect().top > innerHeight / 2));
+      await inSight("while the session is being created");
+    } finally {
+      createArrival.resolve();
+      createArrival = undefined;
+    }
+    await form.waitFor({ state: "hidden" });
+    assert.equal(commands.filter((row) => row["tag"] === "create").length, 1);
   },
   // Opened before the live list: the choices come by themselves once connected.
   async createEarly(context, url, phone) {
@@ -5876,9 +5899,12 @@ const cases: Readonly<
   },
   async offline(context, url, phone) {
     const page = await opened(context, url, phone);
+    running = "n-second";
     await page.goto(url + "?session=n-second");
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     await type(page, phone, "half a thought");
+    await page.getByLabel("Running…").filter({ visible: true }).first().waitFor();
+    await until("the row stored as running", () => storedRow(page, "n-second", "busy"));
     await until("the stored shell", () => page.evaluate(async () => (await caches.match("/")) !== undefined));
     unreachable = true;
     for (const line of lines) line.destroy();
@@ -5887,6 +5913,10 @@ const cases: Readonly<
     await page.getByText(/Can't reach Matrix|Connecting|Offline/i).filter({ visible: true }).first().waitFor();
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     assert.equal(await read(page, phone), "half a thought");
+    // What ran is told as of the last contact, and its mark stands still.
+    const mark = page.getByLabel("Running at the last contact").filter({ visible: true }).first();
+    await mark.waitFor();
+    assert.equal(await mark.evaluate((ring) => ring.getAnimations({ subtree: true }).length), 0);
     commands = [];
     unreachable = false;
     sessions.set("n-meanwhile", []);
@@ -5897,6 +5927,60 @@ const cases: Readonly<
     await page.getByText("Title n-meanwhile").filter({ visible: true }).first().waitFor();
     assert.equal(await read(page, phone), "half a thought");
     assert.deepEqual(prompts(), [], "sent by itself");
+  },
+  // What was read before the newest part stays readable without a line, and a
+  // conversation that changed while the app was closed is kept without being opened.
+  async offlineRead(context, url, phone) {
+    const page = await opened(context, url, phone);
+    await until("the copy of a session nobody opened", () => stored(page, "n-third", history("n-third")));
+    replies.set("n-second", Array.from({ length: 300 }, (_, n) => `Line ${String(n)}.`));
+    await page.goto(url + "?session=n-second");
+    await page.getByText("Line 299.").filter({ visible: true }).first().waitFor();
+    await back(page, "Line 5.");
+    await until("the part that was read", () => stored(page, "n-second", "Line 5."));
+    await page.goto("about:blank");
+    replies.set("n-third", ["Told while away"]);
+    await page.goto(url + "?session=n-first");
+    await until("the new part of the other session", () => stored(page, "n-third", "Told while away"));
+    await page.goto("about:blank");
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    await page.getByText("Line 299.").filter({ visible: true }).first().waitFor();
+    await back(page, "Line 5.");
+    await page.goto(url + "?session=n-third", { waitUntil: "commit" });
+    await page.getByText("Told while away").filter({ visible: true }).first().waitFor();
+    // The line returns and breaks off three times while the rest arrives.
+    replies.set("n-third", ["Told while away", ...Array.from({ length: 300 }, (_, n) => `Line ${String(n)}.`)]);
+    unreachable = false;
+    await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
+    for (let cut = 0; cut < 3; cut++) {
+      const asked = requests.length;
+      await until("a request of the catch-up", () => requests.slice(asked).some((path) => path.startsWith("/v1/")), 60_000);
+      for (const line of lines) line.destroy();
+    }
+    await page.getByText("Line 299.").filter({ visible: true }).first().waitFor({ timeout: 60_000 });
+    // WebKit can keep a cut line for a while before it opens a new one.
+    await back(page, "Line 150.", 90_000);
+    const shown = (await page.getByText(/^Line \d+\.$/).allInnerTexts()).map((text) => Number(/\d+/.exec(text)?.[0])).sort((a, b) => a - b);
+    assert.deepEqual(shown, shown.map((_, at) => (shown[0] ?? 0) + at), "a hole or a repeat");
+  },
+  // A device without room gives up old copies. What is open and typed stays.
+  async offlineFull(context, url, phone) {
+    const page = await opened(context, url, phone);
+    for (const id of ["n-fourth", "n-fifth", "n-sixth"]) sessions.set(id, []);
+    await page.reload();
+    await until("the copies", async () => (await heldTails(page)).length === 6);
+    await type(page, phone, "still here");
+    await page.addInitScript(() => {
+      // As on a full device: nothing more is written, and deleting still works.
+      IDBObjectStore.prototype.put = () => { throw new DOMException("full", "QuotaExceededError"); };
+    });
+    replies.set("n-first", Array.from({ length: 120 }, (_, n) => `Line ${String(n)}. ` + "long ".repeat(200)));
+    await page.reload();
+    await page.getByText("Line 119.").filter({ visible: true }).first().waitFor();
+    await until("room", async () => (await heldTails(page)).length <= 3);
+    assert.equal(await read(page, phone), "still here");
   },
   // The local 24-hour cache deadline can pass while the service sign-in
   // is still valid. The saved conversation must open before either GET wins.
@@ -6244,12 +6328,54 @@ const cases: Readonly<
     await page.locator("a[href='/auth/sign-in']").filter({ visible: true }).last().waitFor({timeout:8000});
     assert.equal(await page.evaluate(() => localStorage.getItem("cowboy:auth-status-cache")), null);
     assert.equal(await page.getByText(/History of|private text/).filter({visible:true}).count(), 0);
+    await until("nothing of the service on the device", async () => (await heldContent(page)).length === 0);
     unreachable = true;
     for (const line of lines) line.destroy();
     await page.reload({waitUntil:"commit"});
     await page.getByText(/Can't reach Matrix/).waitFor({timeout:9000});
     assert.equal(await page.getByText(/History of|private text/).filter({visible:true}).count(), 0);
     assert.deepEqual(prompts(), []);
+  },
+  // Changes of the list made without a line wait through the daily sign-in.
+  async signInWaiting(context, url, phone) {
+    const page = await waitingChanges(context, url, phone);
+    const wanted = phone ? ["file"] : ["file", "sort_rows", "sort_sessions"];
+    const arrived = () => [...arranged.seen.values()].map((change) => String(change["tag"])).sort();
+    const renames = () => commands.filter((row) => row["tag"] === "rename").map((row) => row["title"]);
+    issuer = "approve";
+    await page.locator("a[href='/auth/sign-in']").filter({ visible: true }).last().click();
+    await page.getByRole("link", { name: "Continue" }).click();
+    await until("the changes", () => renames().length > 0 && arrived().length >= wanted.length);
+    // Until the answer is written down, a reload asks again under the same ID.
+    await until("nothing that waits", async () => !(await stored(page, "service:", '"client"')));
+    await page.reload();
+    await editorOf(page, phone).waitFor();
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    // A later change arrives after everything that still waited.
+    await clickRename((await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Rename/ }));
+    await renamed(page, "Away title", "Later title");
+    assert.deepEqual(renames(), ["Away title", "Later title"]);
+    assert.deepEqual(arrived(), wanted);
+    assert.equal(arranged.places.get("n-second"), "work");
+    assert.equal(arranges, wanted.length, "sent more than once");
+    assert.deepEqual(prompts(), []);
+  },
+  // Somebody else signs in instead. Then they go nowhere, not even for the first.
+  async signInWaitingOther(context, url, phone) {
+    const page = await waitingChanges(context, url, phone);
+    offers.add("otherIdentity");
+    signedIn = true;
+    await page.goto(url);
+    await page.locator("a[href='/auth/sign-in']").filter({ visible: true }).last().waitFor({ timeout: 9000 });
+    await until("nothing that waits", async () => !(await stored(page, "service:title", "Away title").catch(() => true))); // WebKit can refuse a read during a reload.
+    offers.delete("otherIdentity");
+    await page.goto(url + "?session=n-second");
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    await clickRename((await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Rename/ }));
+    await renamed(page, "Title n-second", "Later title");
+    assert.deepEqual(commands.filter((row) => row["tag"] === "rename").map((row) => row["title"]), ["Later title"]);
+    assert.equal(arranges, 0);
   },
   async startOtherTab(context, url, phone) {
     const page = await opened(context, url, phone, ["holdMarks"]);
@@ -6619,6 +6745,70 @@ const cases: Readonly<
     } finally {
       lost = false;
     }
+  },
+  // The same tap before the first of the two: the field is empty already, and
+  // the send still waits for its shortest time.
+  async tapAfterSend(context, url, phone) {
+    if (!phone) return;
+    const page = await opened(context, url, phone);
+    const editor = editorOf(page, phone);
+    await type(page, phone, "first text");
+    await editor.evaluate((input) => {
+      const later = window.setTimeout;
+      const waiting: { run: () => void; delay: number }[] = [];
+      // A loss then names its writer.
+      const wrote: string[] = [];
+      Reflect.set(window, "wrote", wrote);
+      for (const name of ["focusin", "focusout", "input", "pointerdown"])
+        document.addEventListener(name, () => wrote.push(name + " " + (input as HTMLTextAreaElement).value), true);
+      const blur = input.blur;
+      input.blur = function () { wrote.push("blur by " + String(new Error().stack)); blur.call(this); };
+      window.addEventListener("click", () => {
+        Reflect.set(window, "setTimeout", (run: () => void, delay = 0) => { waiting.push({ run, delay }); return 0; });
+      }, { once: true, capture: true });
+      input.addEventListener("pointerup", () => {
+        window.setTimeout = later;
+        // A send lasts 90 ms at least. Its progress mark comes after 180 ms.
+        for (const { run, delay } of waiting) if (delay <= 100) run(); else later(run, delay);
+      }, { once: true });
+    });
+    await send(page, phone, 5000);
+    await until("the field is empty", async () => await read(page, phone) === "");
+    const box = await editor.boundingBox();
+    assert(box);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    // The end of the send needs some paints, as does a person before the first key.
+    await page.evaluate(async () => {
+      for (let paint = 0; paint < 30; paint++) await new Promise(requestAnimationFrame);
+    });
+    await page.keyboard.insertText("second text");
+    assert.equal(await read(page, phone), "second text", String(await page.evaluate(() => JSON.stringify(Reflect.get(window, "wrote")))));
+    assert.deepEqual(prompts().map(row => row["text"]), ["first text"]);
+  },
+  // A file is read while the person has gone on to another text field.
+  async typeWhileFileReads(context, url, phone) {
+    const page = await opened(context, url, phone);
+    await page.evaluate(() => {
+      const other = document.body.appendChild(document.createElement("input"));
+      other.setAttribute("data-other-field", "");
+      other.style.cssText = "position:fixed;top:40%;left:40%;z-index:99999";
+      const read = FileReader.prototype.readAsDataURL;
+      FileReader.prototype.readAsDataURL = function (file) {
+        document.addEventListener("read-file", () => read.call(this, file), { once: true });
+        document.body.setAttribute("data-reading", "");
+      };
+    });
+    await page.locator("input[type=file]").first().setInputFiles({ name: "notes.bin", mimeType: "application/octet-stream", buffer: Buffer.from([1, 2, 3]) });
+    await page.locator("body[data-reading]").waitFor();
+    await page.locator("[data-other-field]").click();
+    await page.keyboard.insertText("one ");
+    await page.evaluate(() => document.dispatchEvent(new Event("read-file")));
+    await page.getByText("notes.bin").filter({ visible: true }).first().waitFor();
+    await page.evaluate(async () => {
+      for (let paint = 0; paint < 5; paint++) await new Promise(requestAnimationFrame);
+    });
+    await page.keyboard.insertText("two");
+    assert.equal(await page.locator("[data-other-field]").inputValue(), "one two");
   },
   earlyStay: (...it) => early(...it, "stay", false),
   earlyReload: (...it) => early(...it, "reload", false),
@@ -7376,6 +7566,41 @@ const cases: Readonly<
     await fresh(page, phone, "still here");
     await said(page, phone, "still here");
     assert.deepEqual(prompts().slice(before).map(p => p["session"]), ["n-second"]);
+  },
+  // A file that an agent shows opens once. One that the person closed stays
+  // closed, and nobody is taken away from a sentence that is being written.
+  async agentShows(context, url, phone) {
+    const page = await openWorkSession(context, url, ["tree"]);
+    await editorOf(page, phone).waitFor();
+    await until("saved list", async () => await saved(page));
+    const show = (path: string, revision: number): void => {
+      agentShows = { path, revision };
+      for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
+    };
+    const text = (words: string) => page.getByText(words, { exact: false }).filter({ visible: true }).first();
+    const close = page.getByRole("button", { name: "Close README.md" }).filter({ visible: true });
+    show("README.md", 1);
+    await text("Read this").waitFor();
+    await close.first().click();
+    // A phone asks first.
+    if (phone) await page.getByRole("button", { name: "Close tab" }).click();
+    await text("Read this").waitFor({ state: "hidden" });
+    await page.reload();
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    looks = [];
+    if (phone) await page.getByRole("button", { name: "Open Agent" }).click();
+    await type(page, phone, "half a sentence");
+    show("src/main.rs", 2);
+    await text("The agent wants to show src/main.rs").waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `agent-shows-${phone ? "phone" : "desktop"}.png`) });
+    assert(await editorOf(page, phone).isVisible(), "taken away while typing");
+    assert(!(await text("fn main() {}").isVisible()), "opened while typing");
+    assert.equal(await read(page, phone), "half a sentence");
+    await page.getByRole("button", { name: "Open", exact: true }).filter({ visible: true }).first().click();
+    await text("fn main() {}").waitFor();
+    assert.equal(await close.count(), 0, "opened again by a reload");
+    assert(!looks.some(([, path]) => path === "README.md"), "read again by a reload");
+    assert.deepEqual(prompts(), []);
   },
   // Files an answer names open beside it, others are only told about.
   async links(context, url, phone) {
@@ -8523,7 +8748,6 @@ const cases: Readonly<
     const page = await old(context, url, phone);
     await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
     requests = [];
-    edgeRequests.length = 0;
     renew();
     await until("the replacement shell", () => runs(page, newest));
     await editorOf(page, phone).waitFor();
@@ -8534,7 +8758,6 @@ const cases: Readonly<
     if (transition === "off") {
       const adapter = (await readFile(join(newest, "index.html"), "utf8")).match(/src="(\/assets\/adapter-[^"]+)"/)?.[1];
       assert(adapter && requests.includes(adapter));
-      assert.deepEqual(edgeRequests, []);
       return;
     }
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
@@ -8829,6 +9052,31 @@ const cases: Readonly<
     assert.deepEqual(loaded, { ok: true, missing: 404 });
     console.log("new list read:", requests.filter((path) => path === "/bundle-hashes.json").length);
   },
+  // A release goes live and is taken back. The open page follows both ways, and a
+  // file that the device holds under its digest never comes a second time.
+  async updateBack(context, url, phone) {
+    const page = await old(context, url, phone);
+    const earlier = dist;
+    for (const next of [newest, earlier]) {
+      const held = await page.evaluate(async () => {
+        const paths: string[] = [];
+        for (const name of await caches.keys())
+          for (const { url } of await (await caches.open(name)).keys()) paths.push(new URL(url).pathname);
+        return paths.filter((path) => path.startsWith("/assets/"));
+      });
+      requests = [];
+      renew();
+      dist = next;
+      await until("the other page", () => runs(page, next), 60_000);
+      await editorOf(page, phone).waitFor();
+      await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+      const wanted = build(await readFile(join(next, "index.html"), "utf8"));
+      await until("the stored page", () => page.evaluate(async (wanted) =>
+        (await (await caches.match("/"))?.text() ?? "").includes(wanted), wanted));
+      assert.deepEqual(requests.filter((path) => held.includes(path)), [], "a stored file came again");
+      console.log("held", held.length, "came", requests.filter((path) => path.startsWith("/assets/")).length);
+    }
+  },
   async update(context, url, phone) {
     const page = await old(context, url, phone);
     let loads = 0;
@@ -9034,6 +9282,117 @@ const runs = async (page: Page, dist: string): Promise<boolean> => {
   return (await page.content().then(build, () => "")) === wanted;
 };
 /** The earlier page, stored as after some days of use. */
+/** The sessions whose newest part is on this device. */
+function heldTails(page: Page): Promise<string[]> {
+  return page.evaluate(() => new Promise<string[]>((resolve) => {
+    const request = indexedDB.open("shared-utils-sync");
+    request.onsuccess = () => {
+      const keys = request.result.transaction("clients").objectStore("clients").getAllKeys();
+      keys.onsuccess = () => { request.result.close(); resolve(keys.result.map(String).filter((key) => key.endsWith(":tail"))); };
+    };
+  }));
+}
+/** Scrolls up until this text is on the screen. */
+async function back(page: Page, text: string, within = 30_000): Promise<void> {
+  const goal = page.getByText(text, { exact: true }).filter({ visible: true }).first();
+  await until("earlier text " + text, async () => {
+    if (await goal.count() > 0) return true;
+    await page.getByText(/^Line \d+\.$/).filter({ visible: true }).first().evaluate((row) => {
+      let at: Element | null = row;
+      while (at !== null && (at.scrollHeight <= at.clientHeight + 1 || getComputedStyle(at).overflowY === "visible")) at = at.parentElement;
+      if (at === null) return;
+      // The page follows the newest text until a hand moves it.
+      row.dispatchEvent(new WheelEvent("wheel", { deltaY: -at.clientHeight, bubbles: true, cancelable: true }));
+      at.scrollBy(0, -at.clientHeight);
+    }).catch(() => undefined);
+    return false;
+  }, within);
+}
+/** Whether the saved list has this session in this state. */
+function storedRow(page: Page, id: string, status: string): Promise<boolean> {
+  return page.evaluate(([id, status]) => new Promise<boolean>((resolve) => {
+    const request = indexedDB.open("shared-utils-sync");
+    request.onsuccess = () => {
+      const rows = request.result.transaction("clients").objectStore("clients").openCursor();
+      rows.onsuccess = () => {
+        const at = rows.result;
+        if (at === null) { request.result.close(); return resolve(false); }
+        if (!String(at.key).endsWith(":service:sessions")) return at.continue();
+        const { sessions } = at.value as { sessions: { id: string; status: string }[] };
+        request.result.close();
+        resolve(sessions.some((row) => row.id === id && row.status === status));
+      };
+    };
+  }), [id, status] as const);
+}
+/** Renames and files a session without a line, on a desktop sorts it too. Then
+ *  the sign-in has ended, and the page shows its way in again. */
+async function waitingChanges(context: BrowserContext, url: string, phone: boolean): Promise<Page> {
+  const page = await opened(context, url, phone, ["rename", "folders"]);
+  arranged.change("made", { tag: "create", id: "work", name: "Work" });
+  arranged.seen.clear();
+  await page.goto(url + "?session=n-second");
+  await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+  await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+  await until("the folder", () => stored(page, "service:folders", "Work"));
+  commands = [];
+  arranges = 0;
+  unreachable = true;
+  for (const line of lines) line.destroy();
+  await clickRename((await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Rename/ }));
+  const field = page.locator("[data-rename-input], input[aria-label*=ename]").filter({ visible: true }).first();
+  await field.fill("Away title");
+  await field.press("Enter");
+  await until("the title that waits", () => stored(page, "service:title", "Away title"));
+  if (!phone) {
+    const from = await rowOf(page, "n-second").boundingBox();
+    const to = await rowOf(page, "n-first").boundingBox();
+    assert(from !== null && to !== null);
+    const down = to.y > from.y;
+    await page.mouse.move(from.x + 40, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 40, to.y + (down ? to.height : 0), { steps: 12 });
+    await page.mouse.up();
+    await until("the order that waits", () => stored(page, "service:order", "reorder"));
+  }
+  if (phone) {
+    await (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Move to folder/ }).click();
+    await page.locator('[data-folder-pick="work"]').click();
+  } else await fileInFirstFolder(page);
+  await until("the folder that waits", () => stored(page, "service:folders", "place"));
+  signedIn = false;
+  unreachable = false;
+  await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
+  await page.locator("a[href='/auth/sign-in']").filter({ visible: true }).last().waitFor();
+  assert.equal(arranges, 0);
+  return page;
+}
+/** Where this device still holds a title or a text that the service gave it. */
+function heldContent(page: Page): Promise<string[]> {
+  return page.evaluate(async () => {
+    const told = (value: unknown) => /History of|Title n-/.test(String(JSON.stringify(value)));
+    const asked = <T,>(ask: IDBRequest<T>) => new Promise<T>((done, fail) => {
+      ask.onsuccess = () => done(ask.result);
+      ask.onerror = () => fail(new Error(ask.error?.message));
+    });
+    const held = [localStorage, sessionStorage].flatMap((store) => Object.keys(store).filter((key) => told(store.getItem(key))));
+    for (const { name } of await indexedDB.databases()) {
+      const database = await asked(indexedDB.open(name ?? ""));
+      for (const store of database.objectStoreNames) {
+        const rows = database.transaction(store).objectStore(store);
+        const [keys, values] = await Promise.all([asked(rows.getAllKeys()), asked(rows.getAll())]);
+        held.push(...keys.map(String).filter((_, at) => told(values[at])));
+      }
+      database.close();
+    }
+    for (const name of await caches.keys()) {
+      if (name.endsWith("-assets")) continue;
+      const cache = await caches.open(name);
+      for (const key of await cache.keys()) if (told(await (await cache.match(key))?.text())) held.push(name);
+    }
+    return held;
+  });
+}
 async function fullDevice(context: BrowserContext, url: string, phone: boolean, free: number): Promise<void> {
   const page = await old(context, url, phone);
   const typed = "earlier " + "o".repeat(32_768);
@@ -9603,6 +9962,7 @@ async function stored(page: Page, id: string, text: string): Promise<boolean> {
 /** What the service holds when a case begins. */
 function start(offered: readonly string[]): void {
   layoutRevision = 0;
+  replies.clear();
   layoutValues = {};
   renews = { revision: 0, values: { ...renewalValues }, choice: null };
   uploadRefusal = undefined;
@@ -9650,6 +10010,7 @@ function start(offered: readonly string[]): void {
   searches = [];
   looks = [];
   machine = "here";
+  agentShows = undefined;
   running = undefined;
   failedStart = undefined;
   signedIn = true;
@@ -9820,21 +10181,8 @@ await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
 const address = server.address();
 assert(record(address));
 const url = `https://localhost:${String(address["port"])}/`;
-const edge = bundle ? await secondServer(await readFile(key), await readFile(cert), new URL(url).origin, newest, types, () => unreachable, (path, bytes, reply, headers) => {
-  if (cutsAssetRequest(path)) return;
-  if (gap !== undefined && gap.times > 0 && gap.file.test(path)) {
-    if (gap.how === "refused") reply.writeHead(503).end();
-    return;
-  }
-  // The speed comparison models the slow route to the service and
-  // a fast static host (next/install/bundle/README.md). Outage and
-  // shared phone-line cases still cut and throttle both origins.
-  if (rate !== undefined && fault !== "fast")
-    return void thin(path, bytes, reply, headers).catch(() => reply.destroy());
-  reply.writeHead(200, headers).end(bytes);
-}) : undefined;
-edge?.on("connection", reachable);
-edge?.on("secureConnection", counted);
+/** An earlier page can name a second host for its files. Here it must do without. */
+const elsewhere = before && /<meta name="matrix-bundle" content="([^"]+)"/.exec(await readFile(join(before, "index.html"), "utf8").catch(() => ""))?.[1];
 const chosen = process.argv.slice(2);
 const exact = chosen[0] === "--exact";
 if (exact) chosen.shift();
@@ -9855,7 +10203,7 @@ try {
         if (name.startsWith("gap-") && !chosen.some(part => part.includes("gap-"))) continue;
         if (exact ? !chosen.includes(label) : chosen.length > 0 && !chosen.some((part) => label.includes(part))) continue;
         for (let round = 1; round <= rounds; round++) {
-          scenario("");
+          fault = "";
           const context = await browser.launchPersistentContext(join(dir, label + String(round)), {
             args: engine === "chromium" ? ["--ignore-certificate-errors-spki-list=" + spki] : [],
             ignoreHTTPSErrors: true,
@@ -9879,18 +10227,17 @@ try {
           context.on("request", (asked) => {
             const { protocol, host, pathname } = new URL(asked.url());
             if (name.startsWith("loginChoices") && asked.isNavigationRequest() && [signInAddress,deviceAddress].includes(asked.url())) return;
-            if (bundle && [remote, missing].includes(new URL(asked.url()).origin)) return;
+            if (new URL(asked.url()).origin === elsewhere) return;
             if (/^https?:$/.test(protocol) && host !== new URL(url).host && pathname !== "/issuer" && !(name === "linkKinds" && host.endsWith(".example.invalid"))) foreign.push(asked.url());
           });
           try {
             await run(context, url, phone);
-            assertPrivate();
             assert.deepEqual([broken, foreign], [[], []], "policy or foreign requests");
             assert.deepEqual(requests.filter((path) => /^\/(api|ws|v1\/archive)/.test(path)), []);
             console.log("ok", label, round);
           } catch (error) {
             failed++;
-            if (bundle) console.error("edge", edgeRequests.slice(0, 3), "local", requests.slice(0, 6), "policy", broken.slice(0, 2));
+            if (bundle) console.error("requests", requests.slice(0, 6), "policy", broken.slice(0, 2));
             const sent = prompts().map((row) => row["session"]);
             console.log("FAILED", label, round, String(error).slice(0, 400), "prompts to:", sent);
             if (results !== undefined)
@@ -9899,20 +10246,12 @@ try {
             listGate?.resolve();
             listGate = undefined;
             await context.close();
-            // Include late requests and drain evidence even if the case itself failed.
-            try {
-              assertPrivate();
-            } catch (error) {
-              failed++;
-              console.error("Asset privacy failure", label, round, String(error));
-            }
           }
         }
       }
 } finally {
   clearInterval(beats);
   for (const line of lines) line.destroy();
-  edge?.close();
   server.close();
   await rm(dir, { recursive: true, force: true });
 }

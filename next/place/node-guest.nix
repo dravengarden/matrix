@@ -100,6 +100,7 @@ pkgs.testers.runNixOSTest {
     systemd.services.main.serviceConfig = { ExecStart = "${binary}/bin/service --config /var/lib/main/settings.json"; UMask = "0077"; };
   };
   testScript = ''
+    import hashlib
     import json
 
     start_all()
@@ -145,7 +146,14 @@ pkgs.testers.runNixOSTest {
 
     def told(at="https://${name}"):
         """What a page gets, and whether a node said it."""
-        text = main.succeed(f"curl -sS -m 20 -i {head} -H 'Host: ${name}' -d '{body}' {at}/v1/commands")
+        main.succeed(f"curl -sS -m 20 -i {head} -H 'Host: ${name}' -d '{body}' {at}/v1/commands > /run/told")
+        # The console of the test now and then changes a byte on its way here.
+        for _ in range(5):
+            text = main.succeed("cat /run/told")
+            if hashlib.sha256(text.encode()).hexdigest() == main.succeed("sha256sum /run/told").split()[0]:
+                break
+        else:
+            raise AssertionError("the answer does not come out of the guest")
         front, _, rest = text.replace("\r", "").partition("\n\n")
         assert " 200" in front.splitlines()[0], text[:400]
         answer = json.loads(rest)
@@ -159,7 +167,11 @@ pkgs.testers.runNixOSTest {
 
     def same(by_node):
         here, node_said = told()
-        assert here == told("http://127.0.0.1:8081")[0], "another answer than the main's"
+        there = told("http://127.0.0.1:8081")[0]
+        if here != there:
+            one, two = json.dumps(here), json.dumps(there)
+            at = next((n for n, (a, b) in enumerate(zip(one, two)) if a != b), min(len(one), len(two)))
+            raise AssertionError(f"another answer than the main's at {at}: {one[at - 80:at + 80]!r}, {two[at - 80:at + 80]!r}")
         assert node_said == by_node, f"from a node: {node_said}"
 
 
@@ -271,9 +283,10 @@ pkgs.testers.runNixOSTest {
         assert "still names the node" in place.fail("bash ${place}/remove node 2>&1")
         same(True)
         place.succeed("sed -i 's/^PLACE_ANSWERS/#&/; s/^PLACE_NODE/#&/' /etc/matrix-place/gateway.env",
-                      "systemctl restart matrix-place-prefer matrix-place-gateway", "bash ${place}/remove node 2>&1")
+                      "systemctl restart matrix-place-prefer matrix-place-gateway", "bash ${place}/remove node > /run/removed 2>&1")
+        place.succeed("grep -q 'credentials FILE revoke node [a-z]' /run/removed")
         place.succeed("test ! -e /var/lib/matrix-place-node -a ! -e /opt/matrix-place/app -a ! -e /nix/var/nix/gcroots/matrix-place-node",
-                      "test ! -e /etc/matrix-place/node.json -a -s /etc/matrix-place/node.key")
+                      "cd /etc/matrix-place && test ! -e node.json -a ! -e node.key -a ! -e main.json -a ! -e signin-key.json -a -s link.key -a -s tls/key.pem")
         place.fail(f"systemctl cat {node}")
         main.wait_until_succeeds("curl -sf -m 5 https://${name}/ >/dev/null", timeout=60)
         same(False)

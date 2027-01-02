@@ -480,6 +480,8 @@ export function acknowledgeActionProbe(nonce: number): boolean {
 export const closingDeletes = new Set<string>();
 
 export const snapshotGapFills = new Map<string, number>();
+/** The last fill that ended. Until then the timeline can have a hole. */
+export const closedGaps = new Map<string, number>();
 
 export const inFlightLoadOlder = new Map<string, { epoch: number; controller: AbortController; promise: Promise<boolean> }>();
 
@@ -492,10 +494,10 @@ export const transcriptEpoch = new Map<string, number>();
  * messages use. `severity` defaults to "error"; pass "warning" for recoverable
  * conditions (e.g. a persisted focus session that no longer exists on reload).
  */
-export function notify(message: string, severity: "error" | "warning" | "info" = "error", sessionId?: string): void {
+export function notify(message: string, severity: "error" | "warning" | "info" = "error", sessionId?: string, action?: { readonly label: string; readonly run: () => void }): void {
   rt.errorSeq += 1;
   console.warn("cowboy notice:", message);
-  setState({ ...rt.state, lastError: { seq: rt.errorSeq, message, severity, ...(sessionId !== undefined ? { sessionId } : {}) } });
+  setState({ ...rt.state, lastError: { seq: rt.errorSeq, message, severity, ...(sessionId !== undefined ? { sessionId } : {}), ...(action !== undefined ? { action } : {}) } });
 }
 
 /** A Machine wait is transient, not an agent failure. Remove only this
@@ -530,6 +532,10 @@ export function adoptSocket(ws: WebSocket): void {
 
 export const replica = createReplica(syncDatabase, {
   onError: (error) => console.warn("replica persistence failed", error),
+  onRoom: (gone) => {
+    rt.cachedTailSessions = new Set([...rt.cachedTailSessions].filter((id) => !gone.includes(id)));
+    for (const listener of cachedTailListeners) listener();
+  },
 });
 onKnownRowsChanged(() => replica.recordKnownRows());
 

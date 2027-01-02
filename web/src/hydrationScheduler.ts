@@ -58,6 +58,8 @@ export interface PrefetchCandidateInput {
    * sessions without one are read last: on a slow line their first open would
    * otherwise wait for the whole tail. A stored one already opens at once. */
   readonly stored?: ReadonlySet<string>;
+  /** When a session last changed. Without it the newest ones count. */
+  readonly changed?: (id: string) => number | undefined;
   /** Also warm already-stored tails from the device, without a network read. */
   readonly restoreStored?: boolean;
 }
@@ -91,8 +93,9 @@ export function prefetchCandidates(input: PrefetchCandidateInput): string[] {
   if (input.stored !== undefined) {
     // The transport can list by id. Take a fixed window before removing
     // stored tails, or each restart would copy another dozen sessions.
+    const at = (row: PrefetchSession): number => input.changed?.(row.id) ?? row.created_at_ms ?? 0;
     const newest = available.filter(row => row.parent_session_id === undefined)
-      .sort((a, b) => (b.created_at_ms ?? 0) - (a.created_at_ms ?? 0))
+      .sort((a, b) => at(b) - at(a))
       .slice(0, UNREAD_AHEAD);
     for (const row of newest) {
       if (cached.size + out.length >= UNREAD_AHEAD) break;

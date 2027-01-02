@@ -434,6 +434,37 @@ test("an update request cannot acknowledge a refresh started before the deploy",
   await offline.settled();
 });
 
+test("a page that opened a newer build is not taken back to the one still being stored", async () => {
+  const worker = startWorker();
+  const first = shellHtml("/assets/first.js", []);
+  const newer = shellHtml("/assets/newer.js", []);
+  let deployed = first;
+  let started!: () => void;
+  let finish!: (response: Response) => void;
+  const assetStarted = new Promise<void>((resolve) => { started = resolve; });
+  const slow = new Promise<Response>((resolve) => { finish = resolve; });
+  worker.network = (url) => {
+    if (url === "/") {
+      const page = basic(deployed);
+      page.headers.set("etag", deployed === first ? '"first"' : '"newer"');
+      return Promise.resolve(page);
+    }
+    if (url === "/assets/first.js") { started(); return slow; }
+    return Promise.resolve(script("new asset"));
+  };
+  const opening = worker.navigate("/");
+  assertEquals(await (await opening.response).text(), first);
+  await assetStarted;
+  deployed = newer;
+  const reload = worker.navigate("/");
+  assertEquals(await (await reload.response).text(), newer);
+  finish(script("first asset"));
+  await opening.settled();
+  assert(await cachedText(worker.caches, SHELL, "/") !== first);
+  await reload.settled();
+  assertEquals(await cachedText(worker.caches, SHELL, "/"), newer);
+});
+
 test("an unflagged refresh still gets exactly one reply", async () => {
   // The client on the other end of this port is the PREVIOUS build, the one
   // asking to be replaced, and it resolves on the first message it receives:

@@ -17,7 +17,7 @@ Every cargo command in next/ compiles with Cranelift and links with Wild, from
   about a caught panic are named in .config/nextest.toml. Only the release
   gate runs them.
 - The two kinds share no build: profile and flags are part of every name that
-  Cargo and sccache use, and the shared target of related takes Cranelift only.
+  Cargo and sccache use, and the warm build holds Cranelift only.
 
 A one-line edit of service-core spends 0.2 s of 5 s on code generation. The
 rest is expansion (1 s), loading and saving the incremental state, and linking
@@ -31,7 +31,7 @@ name: `python3 -B tools/native.py desk HEAD calls`.
 | Change | Tests |
 | --- | --- |
 | Files of areas, desk | quick tests of their modules, tests through the service of the areas named |
-| Files of areas, landing | all quick tests, the fixed set |
+| Files of areas, landing | all quick tests, the fixed set, and the recorded answers if skills or control changed |
 | A file without an area, a crate below the service | all quick tests it reaches, the fixed set |
 | Release candidate | everything, by release/tests.sh alone |
 
@@ -87,14 +87,31 @@ service library tests retain their Rust names in service-core (including
 transaction owners and source readers) or service-mcp (the gateway).
 Select both libraries together even when only the gateway changes.
 
-On Hawk, fresh worktrees share one private incremental target for related.
-A checkout with local Cargo timings keeps its own warm build. Explicit
-target overrides also keep their local behavior.
-A nonblocking lock gives concurrent callers their normal local build instead.
-A mount namespace gives Cargo a fixed workspace path. Read-only copies of
-next and the shared config crate retain times only for identical files.
-The slot excludes target and node_modules, binding the caller's installed
-modules separately. File additions, removals, manifest changes, backwards
-timestamps on new writes and unfinished checks discard the build before
-reuse. Inputs are checked again on completion. A target over 12 GiB is
-removed after the run. Desk, staged and full keep their local paths.
+## Every worktree starts warm
+
+In the pinned shell, from next/, tools/native.py and `tools/bin/cargo test -p X`
+(instead of `cargo`; also clippy, build, nextest) start warm. They give the
+worktree a reflink copy of the build of main (`next/target/warm`, one second,
+no space until something changes) and runs Cargo with the worktree mounted at
+one fixed path. So an unchanged crate is never built again. After a landing
+`tools/warm.py keep` makes the next build of main, in the background. Without
+one, or with a broken one, Cargo builds as usual. After a merge of
+main the next command takes the newer one. tools/warm.py says why it works.
+
+- The build goes with its worktree. A worktree that wrote more than 15 GB, or
+  the oldest ones while all together wrote more than 60 GB, start again from
+  the build of main. Nobody has to clean. `python3 -B tools/warm.py show` tells
+  the sizes.
+- Paths in messages begin with the mount path. A finished program stands in
+  next/target/debug as before. A test program runs only through cargo, because
+  it knows its helpers by the mount path.
+- In the mount files of root belong to nobody: an ordinary user can map only
+  itself. The service trusts a Machine floor only from a file of root, so the
+  tests with a floor run outside, one by one, by `tools/outside`. Nextest calls
+  it for the tests named in .config/nextest.toml. A new one that is missing
+  there fails with a sentence that says so. `cargo test` has no such way.
+- CARGO_TARGET_DIR, --target-dir, --manifest-path and tools/with-llvm go past
+  all this.
+- .cargo/config.toml gives a dependency the features of the whole workspace,
+  whatever packages are named. A crate that forgets to ask for a feature is
+  therefore noticed by the release build, not here. It names that crate.

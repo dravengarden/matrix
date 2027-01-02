@@ -1,4 +1,5 @@
 access
+agentShows
 answers
 apiKey
 arrivalReleased
@@ -7,19 +8,8 @@ automaticUpdates
 automations
 bareStart
 bilingual
-bundle-404
-bundle-content
-bundle-cors
-bundle-dns
-bundle-fast
-bundle-hang
-bundle-header
-bundle-lazy
-bundle-live
-bundle-normal
-bundle-old
-bundle-privacy
-bundle-swapped
+bundle-damaged
+bundle-stored
 bundle-unlisted
 callRows
 callRowsAnchor
@@ -41,6 +31,7 @@ create
 createAlreadyOpen
 createEarly
 createImmediate
+createInSight
 createLateAlone
 createLateAloneMarked
 createLateReload
@@ -202,6 +193,7 @@ observeSessions
 offersLate
 offline
 offlineForms
+offlineFull
 offlineLate
 offlineLateEmptyReload
 offlineLateReload
@@ -213,6 +205,7 @@ offlineLateStopReload
 offlineLateTurn
 offlineLateUnmarked
 offlineOrder
+offlineRead
 offlineRefusal
 offlineRemoved
 offlineSteerKey
@@ -293,6 +286,8 @@ sideQuestion
 signInDevice
 signInSlowPress
 signInSteps
+signInWaiting
+signInWaitingOther
 silent
 silentSteer
 slash
@@ -331,7 +326,9 @@ trash
 trashAllKept
 trashWrite
 trashedTarget
+tapAfterSend
 typeAfterSend
+typeWhileFileReads
 unanswered
 unchangedShell
 undo
@@ -343,6 +340,7 @@ uneven
 unseenResume
 unseenStop
 update
+updateBack
 updateFull
 updateInstalled
 updateLoads

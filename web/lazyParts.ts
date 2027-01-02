@@ -13,6 +13,9 @@ export type Preload = (load: Load, paths?: readonly string[], importer?: string)
 const TRIES = 4;
 const PATIENCE_MS = 30_000;
 const LONGEST_PAUSE_MS = 8000;
+/** A phone that changes its network, or WebKit that starts its network process
+ *  again, says for some seconds that it is offline. Only a longer time counts. */
+const HANDOFF_MS = 5000;
 const IMPORTS = 3;
 const MISSING = /importing a module script failed|dynamically imported module|unable to preload css/i;
 const QUIET_MS = 45_000;
@@ -112,13 +115,15 @@ export function lazyParts(preload: Preload, {
   const here = new Map<string, Promise<void>>();
   const whole = async (path: string, later: boolean): Promise<void> => {
     const began = now();
+    let gone: number | undefined;
     for (let attempt = 1; ; attempt++) {
       try {
         return await (read ?? (later ? readLater : readWhole))(path);
       } catch {
+        gone = offline() ? gone ?? now() : undefined;
         // The words of the browsers, which the app takes for a missing part.
-        if ((attempt >= TRIES && now() - began >= PATIENCE_MS) || offline()) throw new Error(`Failed to fetch dynamically imported module: ${path}`);
-        await pause(Math.min(1000 * 2 ** (attempt - 1), LONGEST_PAUSE_MS));
+        if ((attempt >= TRIES && now() - began >= PATIENCE_MS) || (gone !== undefined && now() - gone >= HANDOFF_MS)) throw new Error(`Failed to fetch dynamically imported module: ${path}`);
+        await pause(gone !== undefined ? 1000 : Math.min(1000 * 2 ** (attempt - 1), LONGEST_PAUSE_MS));
       }
     }
   };
@@ -143,7 +148,7 @@ export function lazyParts(preload: Preload, {
       try {
         return await preload(load, paths, importer);
       } catch (error) {
-        if (attempt === IMPORTS || !MISSING.test(String(error)) || offline()) throw error;
+        if (attempt === IMPORTS || !MISSING.test(String(error))) throw error;
         await pause(1000 * attempt);
         for (const path of files) here.delete(path);
       }

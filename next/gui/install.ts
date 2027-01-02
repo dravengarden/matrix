@@ -38,7 +38,7 @@ import { watchSessionMenus } from "../install/session-menu-guard.ts";
 import { screen } from "../install/prompt-guard.ts";
 import { openingSession, PromptTarget } from "./promptTarget.ts";
 import { Presses, withoutHolds } from "./pressed.ts";
-import { dropCopies, dropScreen, PageLedger } from "./pageLedger.ts";
+import { dropCopies, dropScreen, endCopies, PageLedger } from "./pageLedger.ts";
 import { Waiting } from "./waiting.ts";
 import { EarlierText } from "./earlierText.ts";
 import { NO_REMOVAL } from "./accountRights.ts";
@@ -47,7 +47,7 @@ import type { Edit, Edited } from "./queue.ts";
 import { type Change, type Changed } from "./manage.ts";
 import { signedTransport } from "./proof.ts";
 import { browsersOffered, browserStream } from "./machineBrowser.ts";
-import { deviceDataset, localTransport, openMain, validDataset } from "./off.ts";
+import { deviceDataset, keepStorage, localTransport, openMain, validDataset } from "./off.ts";
 import { movedAccounts } from "../install/claude-guard.ts";
 import type { PageContext } from "./pageContext.ts";
 import { Line } from "./pageSocket.ts";
@@ -79,7 +79,6 @@ const Native = globalThis.WebSocket;
 /** The conversation of the address. The page takes it out before its line starts. */
 const asked = !migrating && (main != null && main !== "") && isTruthy(globalThis.location) ? openingSession(new URL(location.href)) :
   globalThis.location?.search !== "" ? new URLSearchParams(location.search).get("session") ?? undefined : undefined;
-
 // Plain text, like the refusals of the old server. The page shows it as it is.
 const no = (error: string, status = 503): Response => new Response(error, { status });
 let active: Line | undefined;
@@ -202,7 +201,7 @@ Object.assign(globalThis, {
       : matrix.steer(session, prompt, text, operation);
   },
 });
-/** A closed line carries no notice. Then the page shows the same words itself. */
+/** A closed line carries no notice. */
 function say(message: string): void {
   if (active?.readyState === Native.OPEN) return active.tell(message);
   globalThis.dispatchEvent(new CustomEvent("matrix-notice", { detail: message }));
@@ -235,7 +234,7 @@ function signedOut(): void {
 }
 /** Invalidate outstanding reads before another tab or a late reply can
  * reopen this screen. A successful explicit logout reloads in the page. */
-function forgetPage(): void {
+function forgetPage(instead?: string): void {
   forgetTail();
   signOutGeneration++;
   priority.cancel();
@@ -246,7 +245,7 @@ function forgetPage(): void {
   preparedProjects = undefined;
   clearTimeout(timer);
   localStorage.removeItem(IDENTITY);
-  localStorage.removeItem("cowboy:boot-snapshot");
+  endCopies(instead);
   if (returning || started) {
     targetScreen?.reset(true);
     globalThis.dispatchEvent(new Event("matrix-device-closed"));
@@ -256,11 +255,11 @@ function forgetPage(): void {
   returning = false;
 }
 
-function publish(next: Access, finishReply = false): void {
+function publish(next: Access, finishReply = false, instead?: string): void {
   if (next === "signed-out") {
     trashClock.clear();
     timings.clear();
-    if (!migrating) forgetPage();
+    if (!migrating) forgetPage(instead);
   }
   if (next === state) return;
   state = next;
@@ -276,7 +275,7 @@ function publish(next: Access, finishReply = false): void {
     outgoing = undefined;
     present();
     showSlow();
-    reviewState = new ReviewState();
+    reviewState = new ReviewState(localStorage);
     extensionManager.clear();
     confirmed = 0;
   }
@@ -302,7 +301,7 @@ function tailScope(): string | undefined {
   try {
     const user = principal();
     return !migrating && (user != null && user !== "") && !page.left ? JSON.stringify([user, page.mark]) : undefined;
-  } catch { return undefined; }
+  } catch { return; }
 }
 function principal(): string | undefined {
   const raw: unknown = JSON.parse(localStorage.getItem(IDENTITY) ?? "null");
@@ -350,8 +349,7 @@ function saved(): Saved {
   return new Saved(localStorage, identity);
 }
 
-/** What a new session can be made of, as last read. The page's own list of
- *  projects follows every reading. */
+/** What a new session can be made of, as last read. The page's projects follow it. */
 let choice: unknown;
 let chosenAt = 0;
 /** Who waits for it. The line reads it before the long list of sessions. */
@@ -373,6 +371,7 @@ const priority = new OpenFirst();
 if (!migrating) Object.assign(globalThis, {
   matrixUploadProgress: (session: string, operation: string) => active?.reading()?.uploadProgress(session, operation),
   matrixWeakLine: () => active?.reading()?.weak === true,
+  matrixStanding: (session: string) => active?.reading()?.standing(session),
 });
 const READABLE = "matrix-readable";
 let layouts: BroadcastChannel | undefined;
@@ -390,13 +389,13 @@ async function check(signal: AbortSignal): Promise<boolean> {
       return false;
     }
     if (!sameOwner(localStorage, raw["person"]) || Number(raw["expires_ms"]) <= Date.now()) {
-      publish("signed-out");
+      publish("signed-out", false, raw["person"]);
       return false;
     }
     const dataset = await deviceDataset(localStorage, raw["person"]);
     if (generation !== signOutGeneration) return false;
     if (returning && identity !== JSON.stringify([dataset["user_id"], dataset["dataset_id"]])) {
-      publish("signed-out");
+      publish("signed-out", false, raw["person"]);
       return false;
     }
     await library.bind(raw["person"], dataset["dataset_id"]);
@@ -406,7 +405,7 @@ async function check(signal: AbortSignal): Promise<boolean> {
   }
   const bound = !migrating && record(raw) ? saved().load("person") : null;
   if (bound !== null && record(raw) && bound !== raw["person"]) {
-    publish("signed-out");
+    publish("signed-out", false, String(raw["person"]));
     return false;
   }
   const next = access(saved(), raw, Date.now());
@@ -415,7 +414,7 @@ async function check(signal: AbortSignal): Promise<boolean> {
     expires = raw["expires_ms"];
     const expire = (): void => {
       const left = expires - Date.now();
-      if (left <= 0) publish("signed-out");
+      if (left <= 0) publish(migrating ? "signed-out" : "away"); // Only the service ends it, and then the copies go.
       else timer = setTimeout(expire, Math.min(2147483647, left));
     };
     timer = setTimeout(expire, Math.min(2147483647, expires - Date.now()));
@@ -426,6 +425,7 @@ async function check(signal: AbortSignal): Promise<boolean> {
     if ((identity != null && identity !== "")) offerApproval(identity);
     routes.recallCreation();
     started = true;
+    keepStorage();
     void routes.settleCreation().catch(error => globalThis.reportError(error));
   }
   return next === "ready";
@@ -637,7 +637,7 @@ const BEAT_MS = 15_000;
 /** What waited for the page while it slept arrives within this time. */
 const WAKE_MS = 3000;
 
-let reviewState = new ReviewState();
+let reviewState = new ReviewState(localStorage);
 
 Object.assign(globalThis, {
   WebSocket: new Proxy(Native, {

@@ -4,7 +4,8 @@ set -euo pipefail
 root=$(mktemp -d)
 trap 'chmod -R u+w "$root"; rm -rf "$root"' EXIT
 export BUNDLE_TEST=1 ROUNDS=1 PAGE_BEFORE="$root/installed"
-origin=https://localhost:34871
+# Only the policy of the worker names it.
+origin=https://localhost
 generation=$(date +%s)
 cat next/gui/{push,off}-worker.js >"$root/guard"
 bash next/install/adapter.sh next/gui "$root/adapter"

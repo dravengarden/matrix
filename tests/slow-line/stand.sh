@@ -4,6 +4,8 @@
 # CADDY an edge. Everything runs in network namespaces of its own without root.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# The guest is a test. Here it runs the real program on the real clock.
+export TESTS_IN_REAL_TIME=1
 export LEDGER=$(realpath "$1") PAGE=$(realpath "$2") OUT=$3
 shift 3
 mkdir -p "$OUT"; OUT=$(realpath "$OUT")
@@ -14,7 +16,7 @@ mkdir -p "$here/node_modules"
 ln -sfn "$MATRIX_VISUAL_PLAYWRIGHT/playwright" "$here/node_modules/playwright"
 export FONTCONFIG_FILE=${MATRIX_VISUAL_FONTS:-${FONTCONFIG_FILE:-}}
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=slow \
-  -addext 'subjectAltName=DNS:service.invalid,DNS:files.slow.test' \
+  -addext 'subjectAltName=DNS:service.invalid' \
   -keyout "$STAND/key.pem" -out "$STAND/cert.pem" 2>/dev/null
 # The service checks the made-up Cardea by this one.
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=cardea -addext 'subjectAltName=DNS:cardea.stormbird.xyz' \
@@ -26,13 +28,16 @@ export SPKI
 cp -r --reflink=auto "$LEDGER" "$STAND/root"
 sed -i "s#$(cat "$LEDGER/made-at" 2>/dev/null || echo "$LEDGER")#$STAND/root#g" "$STAND/root/settings.json" "$STAND/root/machine"
 # With the gateway a phone finds the same name there first, as its own rule says.
-printf '%s10.9.1.1 service.invalid\n10.9.2.1 files.slow.test\n10.9.2.3 cardea.stormbird.xyz\n127.0.0.1 localhost\n' \
+printf '%s10.9.1.1 service.invalid\n10.9.2.3 cardea.stormbird.xyz\n127.0.0.1 localhost\n' \
   "${PLACE:+10.9.3.1 service.invalid$'\n'}" >"$STAND/hosts"
+mkdir "$STAND/updates"
+SLOW_CONFIG=$(jq -c --arg updates "$STAND/updates" '. + {component_updates: $updates}' <<<"${SLOW_CONFIG:-{\}}")
+export SLOW_CONFIG
 if test -n "${PLACE:-}"; then
   : "${SSH:?}" "${SSHD:?}" "${SSH_KEYGEN:?}" "${NC:?}"
   export PYTHON=${PYTHON:-python3} PERSON PERSON_ID
   PERSON=$(id -un) PERSON_ID=$(id -u)
-  mkdir "$STAND/updates" "$STAND/place-page"
+  mkdir "$STAND/place-page"
   cp -r "$PAGE/assets" "$STAND/place-page/"
   # As `install page` puts them: packed forms beside the plain ones.
   if test -d "$PAGE/packed"; then cp "$PAGE"/packed/*.br "$STAND/place-page/assets/"; fi
@@ -92,9 +97,9 @@ unshare -Urnm --kill-child bash -c '
     echo bbr >/proc/sys/net/ipv4/tcp_congestion_control
     at sh -c "echo ${PLACE_CC:-cubic} >/proc/sys/net/ipv4/tcp_congestion_control"
     export GATE=$gate
-    # The phone reaches the place and the sign-in, neither the service nor the other host of the page.
+    # The phone reaches the place and the sign-in, not the service.
     ip addr add 10.9.2.3/24 dev s2
-    for n in 1 2; do there ip route add prohibit 10.9.$n.1/32; done
+    there ip route add prohibit 10.9.1.1/32
   fi
   export EDGE_BIND=$lines
   # How long the edge waits at most before it sends a lost segment again.

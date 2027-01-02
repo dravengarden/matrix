@@ -774,7 +774,7 @@ test("clearing session context always ends the mobile input interaction", () => 
   assertEquals(composerSource.includes("timelineState.contextClearedSeq <= previous.seq"), true);
   assertEquals(composerSource.includes('if (touchInput && action.kind === "reset")'), true);
   assertEquals(
-    composerSource.includes("requestAnimationFrame(() => releaseMobileComposerFocus())"),
+    composerSource.includes("requestAnimationFrame(endMobileWriting)"),
     true,
   );
   assertEquals(composerSource.includes("setMobileInputResetBlocked(true)"), true);

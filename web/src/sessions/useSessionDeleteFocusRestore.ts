@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type React from "react";
+import { writingHoldsFocus } from "../composer/mobileComposerFocus";
 import type { SessionTree } from "../sessionTree";
 
 /**
@@ -97,7 +98,7 @@ export function useSessionDeleteFocusRestore(
 
     const region = list.closest<HTMLElement>("[data-desktop-region='sessions.list']");
     const shouldRestoreFocus = (): boolean => {
-      if (hasOpenModal()) return false;
+      if (hasOpenModal() || writingHoldsFocus()) return false;
       const active = document.activeElement;
       const focusLost = !active || active === document.body || active === document.documentElement;
       const insideSessions = Boolean(

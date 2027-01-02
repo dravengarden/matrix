@@ -167,7 +167,13 @@ def pack(out, rev, base, thin=False, upload=None, plain=False, session=None):
     run("scp", "-q", HERE / "package.nix", "falcon:/tmp/matrix-next-package.nix")
     nix = "nix build --impure --no-link --print-out-paths --argstr rev " + rev
     program = nix + " --max-jobs 1 --cores 8" + (" --arg plain true" if plain else "")
-    package = run("ssh", "falcon", f"cd columbus/matrix && flock .git/release-fetch git fetch -q origin && {program} -f /tmp/matrix-next-package.nix package")
+    made = subprocess.run(["ssh", "falcon", f"cd columbus/matrix && flock .git/release-fetch git fetch -q origin && {program} -f /tmp/matrix-next-package.nix package"],
+                          text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    sys.stderr.write(made.stderr)
+    if made.returncode:
+        crates = sorted(set(re.findall("could not compile `([^`]+)`", made.stderr)))
+        no("the program does not build" + "".join(f"\nCRATE {c} does not compile in the release build. If development is green, it uses a feature it does not ask for." for c in crates))
+    package = made.stdout.strip()
     run("nix-store", "-r", package, "--add-root", out / "package")
     step("program " + package)
     old = current()

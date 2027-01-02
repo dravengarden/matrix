@@ -97,7 +97,8 @@ enrollment state requires operator recovery. Every connection
 to `/api/machine/connect` must prove its own fresh challenge. The same
 Machine may replace its connection without waiting for a dead socket.
 
-`GET /healthz` reports the ledger review block, last completed local
+Through the edge `GET /healthz` answers only `{"blocked":false}` and its status.
+On the loopback address of the service it reports the ledger review block, last completed local
 backup in Unix milliseconds (null before the first) and the time each
 Machine was first observed away since startup (null while online).
 A blocked ledger returns 503. Request bodies have 30 seconds to arrive.
