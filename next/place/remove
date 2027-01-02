@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# remove gateway | host: takes away what `install` brought. The files under
+# /etc/matrix-place stay, they hold the keys.
+set -euo pipefail
+case ${1:-} in
+  gateway)
+    units=(matrix-place-{gateway,watch,prefer}.service matrix-place-link@{a,b}-{calls,long}.service)
+    systemctl disable --now "${units[@]}" || true
+    rm -f /etc/systemd/system/matrix-place-{gateway,watch,prefer}.service /etc/systemd/system/matrix-place-link@.service /nix/var/nix/gcroots/matrix-place
+    rm -rf /opt/matrix-place
+    systemctl daemon-reload ;;
+  host)
+    rm -f /etc/ssh/sshd_config.d/30-matrix-place.conf
+    sshd -t
+    systemctl reload ssh
+    # Lines that are open know the old rules until they end.
+    pkill -u matrix-place-link sshd || true ;;
+  *) sed -n 2,3p "$0" >&2; exit 2 ;;
+esac

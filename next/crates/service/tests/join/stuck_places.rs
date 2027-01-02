@@ -261,6 +261,142 @@ async fn a_call_that_cannot_start_fails_after_ten_minutes() -> Result<()> {
     r.host.stop().await
 }
 
+/// As in the old system a child reads the work of its caller: its own worktree
+/// begins with the commits and the uncommitted files of the caller's tree. If
+/// that cannot be, the call fails with the reason.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_managed_child_reads_the_work_of_its_caller() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = ready(root.path(), |v| {
+        v["agent_calls"]["mode"] = json!("reviews");
+        v["reviews"] = json!(true);
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(5);
+        v["account"]["policy"]["limits"]["starts_per_hour"] = json!(30);
+    })
+    .await?;
+    let mode = json!({"event":"config_options","options":[{"id":"mode","currentValue":"read-only","options":[{"value":"read-only","name":"read-only"}]}]});
+    let mut done = vec![];
+    for (op, action, args) in [
+        (
+            "one",
+            "review.start",
+            json!({"provider":"codex","focus":"x"}),
+        ),
+        (
+            "two",
+            "calls.start",
+            json!({"provider":"codex","instruction":"look"}),
+        ),
+    ] {
+        let a = r.ask("n-a", op, action, args).await?;
+        let child = a["value"]["child_session_id"].as_str();
+        let child = child.with_context(|| a.to_string())?.to_owned();
+        r.until("no launch", |r| r.launched().contains(&child.as_str()))
+            .await?;
+        r.ev(&child, mode.clone()).await?;
+        r.until("the child did not start", |r| r.texts(&child).len() == 1)
+            .await?;
+        ensure!(r.bases[&child] == "n-a", "{:?}", r.bases);
+        r.finish(&child, "EndTurn").await?;
+        let id = json!({"call_id":a["value"]["call_id"],"timeout_ms":5000});
+        let end = r.ask("n-a", "", "calls.wait", id).await?;
+        ensure!(end["value"]["state"] == "completed", "{end}");
+        done.push(child);
+    }
+    // The copy is as old as its child. A second look at the caller's fixes
+    // must not silently read the old files.
+    let again = |purpose: &str, child: &str| json!({"provider":"codex","purpose":purpose,"child_session_id":child,"instruction":"more"});
+    let no = r
+        .ask("n-a", "three", "calls.start", again("review", &done[0]))
+        .await?;
+    ensure!(
+        no["error"]["code"] == "source_unavailable" && no["error"]["admission"] == "not_submitted",
+        "{no}"
+    );
+    let more = r
+        .ask("n-a", "four", "calls.start", again("analysis", &done[1]))
+        .await?;
+    ensure!(more["state"] == "ok", "{more}");
+    let starts = |r: &Rig| r.launched().iter().filter(|s| **s == done[1]).count();
+    r.until("no second launch", |r| starts(r) == 2).await?;
+    r.ev(&done[1], mode).await?;
+    r.until("no second round", |r| r.texts(&done[1]).len() == 2)
+        .await?;
+    ensure!(r.texts(&done[1])[1].starts_with("more\n\nYour worktree is still the copy"));
+    // The caller changed its files while the Machine copied them.
+    r.no_checkout = Some("session checkout changed while it was copied");
+    let a = r
+        .ask(
+            "n-a",
+            "five",
+            "review.start",
+            json!({"provider":"codex","focus":"y"}),
+        )
+        .await?;
+    let id = json!({"call_id":a["value"]["call_id"],"timeout_ms":5000});
+    let end = r.ask("n-a", "", "calls.wait", id).await?;
+    ensure!(
+        end["value"]["state"] == "failed" && end["value"]["error"]["code"] == "preparation_failed",
+        "{end}"
+    );
+    r.host.stop().await
+}
+
+/// The Machine cannot copy one tree twice at the same time: the second copy
+/// would be refused. So it leaves only after the first has an answer, also a bad one.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn two_reviews_copy_the_tree_of_their_caller_one_after_the_other() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = ready(root.path(), |v| {
+        v["agent_calls"]["mode"] = json!("reviews");
+        v["reviews"] = json!(true);
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(5);
+        v["account"]["policy"]["limits"]["starts_per_hour"] = json!(30);
+    })
+    .await?;
+    r.defer_checkout = true;
+    let mut calls = BTreeMap::new();
+    for op in ["one", "two"] {
+        let a = r
+            .ask(
+                "n-a",
+                op,
+                "review.start",
+                json!({"provider":"codex","focus":op}),
+            )
+            .await?;
+        let child = a["value"]["child_session_id"].as_str();
+        let child = child.with_context(|| a.to_string())?.to_owned();
+        calls.insert(child, a["value"]["call_id"].clone());
+    }
+    r.until("no copy", |r| !r.unanswered.is_empty()).await?;
+    r.pump(2500).await?;
+    ensure!(r.unanswered.len() == 1, "{:?}", r.unanswered);
+    let (first, request) = r.unanswered.remove(0);
+    let why = "Unable to create '/home/me/my trees/n-a/.git/index.lock': File exists, see src/a.rs";
+    let no = json!({"type":"event","event":{"event":"adapter_response","request_id":request,"accepted":false,"detail":why}});
+    r.ws.send(Message::Text(no.to_string().into())).await?;
+    r.until("the second copy did not leave", |r| {
+        !r.unanswered.is_empty()
+    })
+    .await?;
+    let id = json!({"call_id":calls.remove(&first),"timeout_ms":5000});
+    let end = r.ask("n-a", "", "calls.wait", id).await?;
+    ensure!(
+        end["value"]["error"]
+            == json!({"code":"preparation_failed","detail":"Unable to create [path hidden] File exists, see src/a.rs"}),
+        "{end}"
+    );
+    let (second, request) = r.unanswered.remove(0);
+    ensure!(calls.contains_key(&second) && r.bases[&second] == "n-a");
+    reply(&mut r.ws, request, &format!("/worktrees/{second}"), true).await?;
+    r.until("no launch", |r| r.launched().contains(&second.as_str()))
+        .await?;
+    r.host.stop().await
+}
+
 /// A place comes some day, so waiting for one never fails a call, also not
 /// over a restart of the service.
 #[tokio::test]

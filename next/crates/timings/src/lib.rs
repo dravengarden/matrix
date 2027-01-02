@@ -152,6 +152,12 @@ fn parent(headers: &HeaderMap) -> (Option<String>, Option<String>) {
     found.map_or((None, None), |(trace, span)| (Some(trace), Some(span)))
 }
 
+/// By which place near the person a request came. Absent for one that came
+/// straight. Anybody can send the header; it only sorts records.
+fn way(headers: &HeaderMap) -> Option<&'static str> {
+    (headers.get("matrix-place")?.as_bytes() == b"gz").then_some("gz")
+}
+
 /// How the route of a request is named in a record. Accounts are mounted under
 /// their own names, and the files of the page are routes too. Any other route
 /// is a template already. A test of the service goes through all of them.
@@ -218,13 +224,13 @@ impl Timings {
     pub fn report(&self, arrived: Option<Arrived>, headers: &HeaderMap, body: &[u8]) -> StatusCode {
         let now = arrived.map_or_else(now_ms, |Arrived(at)| at);
         match headers.get(header::CONTENT_ENCODING).map(|v| v.as_bytes()) {
-            None => page::take(&self.out, now, body),
+            None => page::take(&self.out, now, way(headers), body),
             Some(b"gzip") => {
                 // No further than one byte past the limit, whatever it claims.
                 let mut whole = Vec::new();
                 let mut plain = flate2::read::GzDecoder::new(body).take(LIMIT as u64 + 1);
                 match plain.read_to_end(&mut whole) {
-                    Ok(_) => page::take(&self.out, now, &whole),
+                    Ok(_) => page::take(&self.out, now, way(headers), &whole),
                     Err(_) => StatusCode::BAD_REQUEST,
                 }
             }
@@ -251,10 +257,12 @@ impl Timings {
                     let work = Arc::new(work::Work::default());
                     let (trace, span) = parent(request.headers());
                     let head = request.method() == Method::HEAD;
+                    let way = way(request.headers());
                     let mut open = Open {
                         out: timings.out.clone(),
                         route,
                         method: method(request.method()),
+                        way,
                         trace,
                         span,
                         at_ms: now_ms(),
@@ -306,6 +314,7 @@ struct Open {
     out: ship::Sender,
     route: String,
     method: &'static str,
+    way: Option<&'static str>,
     trace: Option<String>,
     span: Option<String>,
     at_ms: u64,
@@ -332,6 +341,9 @@ impl Drop for Open {
         attributes.insert("http.route".into(), json!(self.route));
         attributes.insert("http.request.method".into(), json!(self.method));
         attributes.insert("outcome".into(), json!(self.outcome));
+        if let Some(way) = self.way {
+            attributes.insert("way".into(), json!(way));
+        }
         attributes.insert("duration_ms".into(), ms(self.since.elapsed()));
         attributes.insert("bytes".into(), json!(self.bytes));
         attributes.insert("thread_wait_ms".into(), ms(self.thread_wait));
