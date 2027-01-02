@@ -123,7 +123,8 @@
       }
       /* Chrome on macOS draws the system font in the real weight and then adds
          synthetic bold on top for weights 501-599, so medium labels looked like
-         another typeface. Every bundled font has its own bold. */
+         another typeface. Every bundled font has its own bold. Chinese text
+         needs more: see src/macFonts.ts. */
       html {
         font-synthesis-weight: none;
       }
