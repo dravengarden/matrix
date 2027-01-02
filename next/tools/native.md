@@ -105,6 +105,11 @@ main the next command takes the newer one. tools/warm.py says why it works.
 - Paths in messages begin with the mount path. A finished program stands in
   next/target/debug as before. A test program runs only through cargo, because
   it knows its helpers by the mount path.
+- In the mount files of root belong to nobody: an ordinary user can map only
+  itself. The service trusts a Machine floor only from a file of root, so the
+  tests with a floor run outside, one by one, by `tools/outside`. Nextest calls
+  it for the tests named in .config/nextest.toml. A new one that is missing
+  there fails with a sentence that says so. `cargo test` has no such way.
 - CARGO_TARGET_DIR, --target-dir, --manifest-path and tools/with-llvm go past
   all this.
 - .cargo/config.toml gives a dependency the features of the whole workspace,

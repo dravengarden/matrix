@@ -75,8 +75,14 @@ impl Floor {
             "{}",
             String::from_utf8_lossy(&added.stderr)
         );
+        let path = String::from_utf8(added.stdout)?.trim().to_owned();
+        // The service trusts only files of root.
+        ensure!(
+            std::os::unix::fs::MetadataExt::uid(&fs::metadata(&path)?) == 0,
+            "in the mount of tools/warm.py root owns nothing: add this test to .config/nextest.toml"
+        );
         Ok((
-            String::from_utf8(added.stdout)?.trim().into(),
+            path,
             format!("{:x}", Sha256::digest(&text)),
         ))
     }

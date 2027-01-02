@@ -1,3 +1,5 @@
+experimental = ["wrapper-scripts"]
+
 # The Cranelift of the toolchain does not unwind: after a panic no destructor
 # runs and nothing catches it. These tests are about a caught panic, so only the
 # release gate, built by LLVM, runs them (profile llvm, from tools/with-llvm).
@@ -13,3 +15,21 @@ default-filter = '''not (
 
 [profile.llvm]
 default-filter = "all()"
+
+# In the mount of tools/warm.py files of root belong to nobody, and the service
+# reads a Machine floor only from a file of root. These tests run outside of it.
+# A new one fails with a sentence that names this place.
+[scripts.wrapper.outside]
+command = { command-line = "tools/outside", relative-to = "workspace-root" }
+
+[[profile.default.scripts]]
+platform = { host = "cfg(unix)" }
+filter = '''binary(=host) & (
+  test(=websocket::projects::gateway::images::an_antigravity_session_draws_once_with_the_codex_account)
+  | test(=websocket::projects::gateway::images::a_signed_out_codex_account_is_never_replaced_by_another)
+  | test(=websocket::waits::renewal::an_expired_cache_starts_a_fresh_conversation)
+  | test(=websocket::waits::renewal::a_held_start_resumes_in_the_fresh_conversation)
+  | test(=websocket::waits::renewal::a_renewal_survives_a_kill_at_each_step)
+  | test(=websocket::waits::renewal::a_program_away_from_its_files_starts_fresh_beside_the_same_worktree)
+)'''
+run-wrapper = "outside"
