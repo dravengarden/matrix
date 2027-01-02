@@ -239,7 +239,8 @@ export class PageRoutes {
         ? { ...data, entries: entries.map(row => this.app.trashClock.display(row)) }
         : this.app.trashClock.display(data), {status:reply.status});
     }
-    if (path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
+    if (path === "/api/browsers" || path === "/api/browser-index" ||
+        path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
       if (this.app.choice === undefined) await this.readChoice(req.signal).catch(() => false);
       const browser = isTruthy(this.app.descriptor) ? await browserRequest(req, path, this.app.choice, this.app.descriptor, this.app.call) : undefined;
       if (browser != null) return browser;
