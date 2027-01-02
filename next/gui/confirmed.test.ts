@@ -1,4 +1,5 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, spyOn } from "bun:test";
+import { test } from "./fixture/time.ts";
 import { record } from "../crates/service/contract.generated.ts";
 import { Delivery } from "./dispatch.ts";
 
@@ -32,7 +33,8 @@ test("the sender takes up what waits on every line, whichever of sign-in and off
   const globals = {
     fetch: network,
     WebSocket: class {},
-    location: new URL("https://fixture.invalid"),
+    // Pages of earlier visits live on here, and a refused one opens itself again.
+    location: Object.assign(new URL("https://fixture.invalid"), { reload: () => undefined }),
     document: {
       currentScript: { dataset: { old: "off" } }, readyState: "loading", hidden: true,
       addEventListener: (type: string, run: () => void) => { if (type === "DOMContentLoaded") start = run; },

@@ -2,7 +2,8 @@ import { matcher, fieldAt, readObject, textBody, invokeHook } from "./fixture/in
 // Ways there and back that a person waits for. A slow line makes each of them
 // half a second or more, so none may come back unnoticed. The same cases in
 // seconds: tests/slow-line.
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { rest, sleep, test } from "./fixture/time.ts";
 import { record } from "../crates/service/contract.generated.ts";
 import { bring, searchAll, wanted } from "../install/find-guard.ts";
 import { Following } from "./following.ts";
@@ -58,16 +59,15 @@ class Far {
     let done = false;
     let failed: unknown;
     run.then(() => { done = true; }, (error: unknown) => { done = true; failed = error; });
-    const deadline = performance.now() + 4000;
     for (let count = 0; ; ) {
       this.#way = count;
-      for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+      await rest();
       if (failed !== undefined) throw failed;
       if (done) return count;
-      if (count > 200 || performance.now() >= deadline) throw new Error("no end");
+      if (count > 200) throw new Error("no end");
       // Idle ticks are timer waits, not network trips.
       if (this.#open.length === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 1));
+        await sleep(1);
         continue;
       }
       count++;
@@ -76,11 +76,11 @@ class Far {
   }
   /** Lets the page go on until this is so, or for as long as nothing comes. */
   async until(ready: () => boolean): Promise<void> {
-    for (let i = 0; i < 300 && !ready(); i++) await this.trips(new Promise((resolve) => setTimeout(resolve, 5)));
+    for (let i = 0; i < 300 && !ready(); i++) await this.trips(sleep(5));
   }
   /** Lets what is under way end, so that it does not count for the next. */
   async rest(): Promise<void> {
-    await this.trips(new Promise((resolve) => setTimeout(resolve, 20)));
+    await this.trips(sleep(20));
     this.asked = [];
   }
   grow(line: Json): void {
@@ -291,7 +291,7 @@ test("Stop is one way while the stream shows what came of it", async () => {
   await far.rest();
   far.stopped = 13;
   const silent = line.receive({ type: "cancel", session_id: session });
-  for (let i = 0; i < 30; i++) await far.trips(new Promise((resolve) => setTimeout(resolve, 20)));
+  for (let i = 0; i < 30; i++) await far.trips(sleep(20));
   await silent;
   expect(kinds(far)).toContain("commands history");
   line.close();
@@ -438,12 +438,12 @@ test("any number of notices during a read ask for one more", async () => {
   following.take("n-2");
   expect(reads).toEqual(["n-1", "n-2"]);
   open.get("n-1")?.();
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await sleep(0);
   expect(reads).toEqual(["n-1", "n-2", "n-1"]);
   for (const id of ["n-3", "n-4", "n-5", "n-seen"]) following.take(id);
   expect(reads).toHaveLength(5);
   open.get("n-2")?.();
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await sleep(0);
   // Whoever looks at it waits for it.
   expect(reads.at(-1)).toBe("n-seen");
   following.end();
