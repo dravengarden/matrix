@@ -1,9 +1,9 @@
-/** The page step of a Service sign-in: where its verification link may
- * open. See `serviceSignInBrowser` for the rule: a retired card's page opens
- * only in its Machine browser (or not at all); other Providers keep the
- * device page. */
+import { useState } from "react";
+import { loginLink } from "./subscriptionLoginController";
+import { copyText } from "./clipboard";
+import { openAuthenticationUrl } from "./openExternal";
 import { Alert, Button, Typography, Stack } from "@mui/material";
-import type { useReliableTouchTap } from "./useReliableTouchTap";
+import { useReliableTouchTap } from "./useReliableTouchTap";
 import { LinkBrowserEntry } from "./machineBrowser/LinkBrowserEntry";
 import { ProviderAccountSwitch } from "./ProviderAccountSwitch";
 import type { ProviderAuthenticationFlow, ProviderLoginEvent } from "./providerAuthenticationOwner";
@@ -18,12 +18,62 @@ export function useServiceSignInBrowser(provider: string | undefined): ServiceSi
   return provider === undefined ? undefined : serviceSignInBrowser(data, productSyncPrincipal(), provider);
 }
 
+export function SignInChoices({ url, until, disabled, machine, browser, label, zh = false, pageTap, onCopyLink, manualCopy = false }: {
+  url: string;
+  until: number;
+  disabled: boolean;
+  machine?: string | undefined;
+  browser?: { owner: string; dataset: string; account: string } | undefined;
+  label: string;
+  zh?: boolean;
+  pageTap?: ReturnType<typeof useReliableTouchTap<HTMLButtonElement>>;
+  onCopyLink?: () => void;
+  manualCopy?: boolean | undefined;
+}) {
+  const link = loginLink(url);
+  const [copied, setCopied] = useState<boolean>();
+  const tap = useReliableTouchTap<HTMLButtonElement>(() => {
+    if (!disabled && link && Date.now() < until) openAuthenticationUrl(link);
+  });
+  const copy = useReliableTouchTap<HTMLButtonElement>(() => {
+    if (disabled || !link || Date.now() >= until) return;
+    if (onCopyLink) onCopyLink();
+    else void copyText(link).then(setCopied);
+  });
+  if (!link || Date.now() >= until) return null;
+  const device = (primary: boolean) => (
+    <Stack spacing={0.75}>
+      <Button variant={primary ? "contained" : "outlined"} disabled={disabled} {...(pageTap ?? tap)}>
+        {zh ? "在此设备上打开登录页面" : "Open sign-in on this device"}
+      </Button>
+      <Typography variant="caption" color="text.secondary">
+        {zh ? "在此设备上打开会使用此设备的网络。登录后请返回 Matrix。" :
+          "Opening here uses this device’s network. Return to Matrix after signing in."}
+      </Typography>
+      {!manualCopy && <Button disabled={disabled} {...copy}>{zh ? "复制链接" : "Copy link"}</Button>}
+      {copied !== undefined && <Typography variant="caption" role="status">
+        {copied ? zh ? "链接已复制。" : "Link copied." : zh ? "无法复制链接。" : "Could not copy the link."}
+      </Typography>}
+    </Stack>
+  );
+  return browser && machine ? (
+    <LinkBrowserEntry owner={browser.owner} dataset={browser.dataset} account={browser.account}
+      label={label} machine={machine} url={link} disabled={disabled} device={device} zh={zh} />
+  ) : (
+    <>
+      <Typography variant="caption" color="text.secondary">
+        {zh ? "Machine 浏览器暂不可用。" : "The Machine browser is unavailable."}
+      </Typography>
+      {device(true)}
+    </>
+  );
+}
+
 export function ServiceSignInPage({
   browser,
   flow,
   challenge,
   busy,
-  externalAction,
   pageTap,
   onCopyLink,
   onOpen,
@@ -39,87 +89,23 @@ export function ServiceSignInPage({
   onOpen: () => void;
   notice: string;
 }): React.JSX.Element {
+  if (!loginLink(challenge.verification_url) || Date.now() >= challenge.expires_at_ms) return <Alert severity="info">Request a new sign-in link.</Alert>;
   return (
-    <>
-      {browser?.kind === "machine"
-        ? (
-          <Stack spacing={1} data-service-sign-in-browser>
-            <Typography variant="caption" color="text.secondary">
-              The sign-in page opens only in this account’s
-              Machine browser, so the Provider sees that
-              Machine’s network and browser, never this device.
-              Copy anything the page shows with the browser’s
-              clipboard, then return here.
-            </Typography>
-            {flow.requestId && flow.machineId
-              ? (
-                <LinkBrowserEntry
-                  owner={browser.owner}
-                  dataset={browser.dataset}
-                  account={browser.account}
-                  label={flow.credentialTitle}
-                  machine={flow.machineId}
-                  url={challenge.verification_url}
-                  disabled={busy}
-                />
-              )
-              : (
-                <Alert severity="warning">
-                  This sign-in did not report its Machine. Close
-                  it and start again.
-                </Alert>
-              )}
-          </Stack>
-        )
-        : browser?.kind === "device"
-        ? (
-          <>
-            <Typography variant="caption" color="text.secondary">
-              The sign-in page opens on this device and uses its network
-              connection. Choosing a remote Agent does not route browser
-              traffic through that Machine.
-            </Typography>
-            <Button
-              variant="contained"
-              disabled={busy}
-              {...pageTap}
-            >
-              {challenge.user_code
-                ? "Copy code & open sign-in"
-                : externalAction}
-            </Button>
-            <Typography variant="caption" color="text.secondary">
-              {challenge.user_code
-                ? "Matrix copies the device code before opening the Provider page. Paste it only if the page does not fill it automatically. Close the browser to return here; Matrix will keep waiting securely."
-                : "After completing the Provider page, return to Matrix. This dialog will keep waiting securely."}
-            </Typography>
-            {resolveProviderAuthenticationPresentation(
-                  flow.provider.manifest.authentication,
-                ) === "account" && (
-              <ProviderAccountSwitch
-                key={flow.requestId}
-                disabled={busy}
-                requiresCode={Boolean(challenge.input_required)}
-                onCopy={onCopyLink}
-                onOpen={onOpen}
-                notice={notice}
-              />
-            )}
-          </>
-        )
-        : browser?.kind === "refused"
-        ? (
-          <Alert severity="info" data-service-sign-in-refused>
-            This legacy default account is retired, and its
-            sign-in page never opens on this device. Add a named
-            account in Settings → Subscriptions instead.
-          </Alert>
-        )
-        : (
-          <Typography variant="caption" color="text.secondary">
-            Checking where this sign-in page may open…
-          </Typography>
-        )}
+    <Stack spacing={1} data-service-sign-in-browser>
+      <SignInChoices key={challenge.request_id} browser={browser?.kind === "machine" ? browser : undefined}
+        machine={flow.machineId} label={flow.credentialTitle} url={challenge.verification_url}
+        until={challenge.expires_at_ms} disabled={busy} pageTap={pageTap} onCopyLink={onCopyLink} />
+      {challenge.user_code && <Typography variant="caption">Enter the device code on the sign-in page.</Typography>}
+      {resolveProviderAuthenticationPresentation(flow.provider.manifest.authentication) === "account" && (
+        <ProviderAccountSwitch
+          key={flow.requestId}
+          disabled={busy}
+          requiresCode={Boolean(challenge.input_required)}
+          onCopy={onCopyLink}
+          onOpen={onOpen}
+          notice={notice}
+        />
+      )}
       {notice
         ? (
           <Alert
@@ -133,6 +119,6 @@ export function ServiceSignInPage({
           </Alert>
         )
         : null}
-    </>
+    </Stack>
   );
 }
