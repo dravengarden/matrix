@@ -197,6 +197,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_forced_ends", SESSION),
     ("service_forks", SESSION),
     ("service_hibernated", SESSION),
+    ("service_idle_ends", SESSION),
     ("service_idle_queue", SESSION),
     ("service_late_events", SESSION),
     ("service_link_uploads", SESSION),

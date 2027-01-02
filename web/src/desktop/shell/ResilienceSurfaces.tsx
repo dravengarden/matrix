@@ -58,7 +58,8 @@ export interface AccountRecovery {
   account: string;
   detail: string;
   mark?: React.ReactNode;
-  manage: () => void;
+  /** Absent where the account cannot help. */
+  manage?: () => void;
   refresh?: () => void;
   acknowledge?: () => void;
 }
@@ -75,7 +76,7 @@ export function DesktopAccountRecoveryStrip({ recovery }: { recovery: AccountRec
       onClick: recovery.acknowledge,
     });
   }
-  actions.push({
+  if (recovery.manage) actions.push({
     label: exhausted ? "Switch account" : "Manage",
     kind: uncertain ? "secondary" : "primary",
     icon: <LockOutlined />,
