@@ -1,6 +1,6 @@
 use super::*;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_checkpoint_target() -> Result<()> {
     let root = tempfile::tempdir()?;

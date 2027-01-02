@@ -26,7 +26,7 @@ async fn setup() -> Result<(tempfile::TempDir, Joined, Journal)> {
     .await?;
     Ok((root, s, db))
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn dp_accepted_then_refused() -> Result<()> {
     let (root, s, db) = setup().await?;
@@ -83,7 +83,7 @@ async fn seal(s: &Joined, q: Value) -> Result<Value> {
 fn close(op: &str) -> Value {
     json!({"tag":"close","operation":op,"session":"n-a"})
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn dp_late_first() -> Result<()> {
     let (_root, s, db) = setup().await?;
@@ -125,7 +125,7 @@ async fn dp_late_first() -> Result<()> {
     );
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn dp_repeat_storm() -> Result<()> {
     let (_root, s, _db) = setup().await?;
@@ -175,7 +175,7 @@ async fn marked(s: &Joined, body: Value, mark: Option<&str>) -> Result<(u16, Str
     let bytes = axum::body::to_bytes(resp.into_body(), service::MAX_RESPONSE).await?;
     Ok((status.as_u16(), mark, serde_json::from_slice(&bytes)?))
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn dp_restore() -> Result<()> {
     let (root, s, db) = setup().await?;
@@ -213,14 +213,14 @@ async fn dp_restore() -> Result<()> {
     }
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn dp_lost_frame() -> Result<()> {
     lost_frame(false, false).await?;
     lost_frame(true, false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn claude_safety_tests_no_end_anyway_even_after_cutover() -> Result<()> {
     let (_root, s, _) = setup().await?;
@@ -248,7 +248,7 @@ async fn claude_safety_tests_no_end_anyway_even_after_cutover() -> Result<()> {
 // The standard fixture admits the first copy under its fake provider, then
 // classifies its exact digest as Claude behind the cutover gate. Also run
 // with a Claude-classified fixture from creation in a disposable gate build.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn claude_safety_tests_page_copies_stop_at_the_receipt() -> Result<()> {
     lost_frame(false, true).await?;
@@ -395,11 +395,12 @@ async fn lost_frame(end: bool, copies: bool) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn dp_reordered_copies_cuts_and_restarts() -> Result<()> {
+    use clock::sleep;
     use std::collections::BTreeSet;
-    use tokio::time::{Duration, sleep};
+    use std::time::Duration;
     let (root, mut s, db) = setup().await?;
     drop(db);
     let mut seed = 0x574b_ac92_u64;
@@ -514,7 +515,7 @@ async fn dp_page_model() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn delivery_prior_survives_an_unchecked_downgrade() -> Result<()> {
     let (_root, s, db) = setup().await?;
@@ -529,7 +530,7 @@ async fn delivery_prior_survives_an_unchecked_downgrade() -> Result<()> {
     assert_eq!(history(&s).await?["items"].as_array().unwrap().len(), 1);
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn delivery_private_notice_number_cannot_be_closed() -> Result<()> {
     let (_root, s, _db) = setup().await?;
@@ -539,7 +540,7 @@ async fn delivery_private_notice_number_cannot_be_closed() -> Result<()> {
 
 // Public session operations whose effects are outside the session Pack.
 // Exercise the SQLite writer, including the loser already past admission.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn delivery_other_receipts_share_the_close_fence() -> Result<()> {
     let (_root, s, db) = setup().await?;

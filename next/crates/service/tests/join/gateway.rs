@@ -88,7 +88,7 @@ async fn setup_with(root: &Path, mode: &str, stopping: bool, fork: bool) -> Resu
     let prompt = workers::ready(&mut ws, &start, "w").await?;
     Ok((host, ws, g, cfg, key, enc, start, prompt))
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn agent_list_does_not_admit_tasks() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -107,7 +107,7 @@ async fn agent_list_does_not_admit_tasks() -> Result<()> {
     host.stop().await
 }
 /// The Machine forwards what the agent wrote. The line serves all its workers.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn arguments_beyond_the_tree_limits_refuse_only_their_request() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -149,7 +149,7 @@ async fn arguments_beyond_the_tree_limits_refuse_only_their_request() -> Result<
     assert!(page["summary"]["issue"].is_object(), "{page}");
     host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn closed_actions_have_no_receipt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -412,7 +412,7 @@ async fn closed_actions_have_no_receipt() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn task_receipt_and_legacy_reads_share_the_parent() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -447,7 +447,7 @@ pub(in super::super) async fn grant(ws: &mut Socket) -> Result<Value> {
     Ok(g)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn missing_policy_installs_no_gateway() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -466,7 +466,7 @@ async fn missing_policy_installs_no_gateway() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn person_can_prompt_a_task_child() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -477,13 +477,13 @@ async fn person_can_prompt_a_task_child() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn review_continuation_after_mode_change() -> Result<()> {
     continuation("review").await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn task_continuation_after_mode_change() -> Result<()> {
     continuation("task").await
@@ -659,7 +659,7 @@ async fn anchors_survive_return(root: &Path, cfg: &Path, older: &Path) -> Result
 #[path = "notice_limits.rs"]
 mod notice_limits;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn person_review_uses_one_gateway_receipt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -721,7 +721,7 @@ async fn person_review_uses_one_gateway_receipt() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_started_call_stands_once_in_the_callers_transcript() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -773,13 +773,13 @@ async fn a_started_call_stands_once_in_the_callers_transcript() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn person_stop_names_the_original_call() -> Result<()> {
     stop_child(Parent::Running).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn person_stop_ignores_start_restrictions() -> Result<()> {
     for scenario in [
@@ -795,13 +795,13 @@ async fn person_stop_ignores_start_restrictions() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn person_stop_after_parent_exit() -> Result<()> {
     stop_child(Parent::Exited).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn person_stop_after_parent_sleep() -> Result<()> {
     stop_child(Parent::Asleep).await
@@ -1106,7 +1106,7 @@ async fn stop_child(parent: Parent) -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn person_clear_only_settled_calls_and_restore_once() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1177,7 +1177,7 @@ async fn person_clear_only_settled_calls_and_restore_once() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1427,7 +1427,7 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn editor_off_preserves_saved_refusal_across_restart() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1463,7 +1463,7 @@ async fn editor_off_preserves_saved_refusal_across_restart() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn disabled_session_tiers_refuse_an_inherited_task_before_submission() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1497,7 +1497,7 @@ async fn disabled_session_tiers_refuse_an_inherited_task_before_submission() -> 
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn session_tier_is_owner_selected_and_saved_with_child() -> Result<()> {
     tier(false, "astra-6-3-medium", "gpt-6.3-astra", "medium").await?;
@@ -1643,7 +1643,7 @@ fn tool_refusal(answer: &Value) {
     );
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn session_tool_limits_refuse_at_the_gateway_even_after_editor_shutdown() -> Result<()> {
     for rules in [
@@ -1731,7 +1731,7 @@ async fn session_tool_limits_refuse_at_the_gateway_even_after_editor_shutdown() 
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn agent_defaults_route_requires_proof_for_wider_limits() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1771,7 +1771,7 @@ pub(super) async fn start_memory_child(ws: &mut Socket, g: &Value) -> Result<Str
     let child = a["value"]["child"].as_str().context("child")?.to_owned();
     Ok(child)
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn preset_withdrawn_offer_and_agent() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1878,7 +1878,7 @@ async fn preset_withdrawn_offer_and_agent() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn call_model_agrees_on_receipt_and_worker_start() -> Result<()> {
     let medium = "astra-6-3-medium";
@@ -2045,7 +2045,7 @@ async fn call_model_case(
     })
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn docs_present_uses_only_the_granted_checkout_and_one_durable_card() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2213,7 +2213,7 @@ mod call_placement;
 #[path = "images.rs"]
 mod images;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn managed_calls_use_the_grant_and_one_receipt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2288,7 +2288,7 @@ async fn managed_calls_use_the_grant_and_one_receipt() -> Result<()> {
     })
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn docs_present_vasco_by_id_and_path() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2474,7 +2474,7 @@ async fn observation(ws: &mut Socket, g: &Value, action: &str, arguments: Value)
     .await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn background_commands_require_split_antigravity() -> Result<()> {
     // The old fallback exists only for split Antigravity. The relay rejects
@@ -2526,7 +2526,7 @@ async fn background_commands_require_split_antigravity() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn g3_machines() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2568,7 +2568,7 @@ async fn g3_machines() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn g3_accounts() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2600,7 +2600,7 @@ async fn g3_accounts() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn g3_models() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2624,7 +2624,7 @@ async fn g3_models() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn g3_configuration() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2663,7 +2663,7 @@ async fn g3_configuration() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn widget_decision_and_receipt_survive_return() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2736,7 +2736,7 @@ async fn widget_decision_and_receipt_survive_return() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn widget_image_from_a_file_of_the_worktree() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2807,7 +2807,7 @@ async fn widget_image_from_a_file_of_the_worktree() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn widget_image_from_message_and_later_tool_result() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2901,7 +2901,7 @@ async fn widget_image_from_message_and_later_tool_result() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn managed_call_cannot_be_forked() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -2921,13 +2921,13 @@ async fn managed_call_cannot_be_forked() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn long_gateway_wait_returns_the_running_child_instead_of_unknown() -> Result<()> {
     wait_for_running_child(false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn shutdown_answers_a_pending_wait_before_closing_the_line() -> Result<()> {
     wait_for_running_child(true).await
@@ -2978,7 +2978,7 @@ async fn wait_for_running_child(stopping: bool) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn release_socket_is_private_and_the_caller_holds_the_gate() -> Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -3030,13 +3030,13 @@ async fn restart_reply(ws: &mut Socket) -> Result<Value> {
     .await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn restart_read_waits_for_the_new_grant() -> Result<()> {
     restart_poll(0).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn restart_read_charges_authorization_to_the_original_wait() -> Result<()> {
     restart_poll(50000).await
@@ -3091,7 +3091,7 @@ async fn restart_poll(ms: u64) -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn restart_read_cannot_outlive_or_override_the_grant() -> Result<()> {
     let root = tempfile::tempdir()?;

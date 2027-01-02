@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { noneYet, Nowhere } from "./none.ts";
+import { noBrowsers, noneYet, Nowhere } from "./none.ts";
 
 // 730 of the last 1025 faults of the page were such reads. A busy session asked
 // for its watches every few seconds, as the page does after any error.
@@ -11,9 +11,10 @@ test("what this service has none of is no fault, a refused change stays one", as
     expect(noneYet("PUT", session + what)).toBeUndefined();
   }
   expect(noneYet("GET", session + "unknown")).toBeUndefined();
-  const nowhere = new Nowhere();
-  expect(await nowhere.answer("GET", "/api/browsers")?.json()).toBeNull();
-  expect(nowhere.answer("POST", "/api/browsers")).toBeUndefined();
+  expect(await noBrowsers("GET", "/api/browsers")?.json()).toBeNull();
+  expect(noBrowsers("POST", "/api/browsers")).toBeUndefined();
+  // The accounts may have some, so this answer must not come first.
+  expect(new Nowhere().answer("GET", "/api/browser-index")).toBeUndefined();
 });
 
 test("reports that nobody collects are told as lost once in a page", () => {

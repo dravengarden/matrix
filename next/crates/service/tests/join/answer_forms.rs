@@ -38,7 +38,7 @@ async fn refusal(s: &Joined, body: Value) -> Result<String> {
     Ok(serde_json::to_string(&reply)?)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn every_form_arrives_once_with_its_content() -> Result<()> {
     let long = format!(r#"{{"q1":"{}"}}"#, "界".repeat(8192 - 9));
@@ -77,7 +77,7 @@ async fn every_form_arrives_once_with_its_content() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_kill_neither_loses_nor_repeats_an_answer() -> Result<()> {
     let content = r#"{"q1":"SQLite"}"#;
@@ -125,7 +125,7 @@ async fn a_kill_neither_loses_nor_repeats_an_answer() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn an_answer_needs_a_person_and_an_open_form() -> Result<()> {
     use service::http::Backend;
@@ -197,7 +197,7 @@ async fn an_answer_needs_a_person_and_an_open_form() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn real_approval_options_arrive_unchanged() -> Result<()> {
     // codex-acp 2.16.1 src/permissions/option-ids.ts
@@ -231,7 +231,7 @@ async fn real_approval_options_arrive_unchanged() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn sidebar_tells_questions_from_approvals() -> Result<()> {
     for (tool, question) in [

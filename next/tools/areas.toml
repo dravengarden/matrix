@@ -254,64 +254,25 @@ erase-pieces = 1230
 # the real clock, and the places that read or wait past the one clock. The
 # numbers only become smaller, and end at zero.
 [time]
-tests = 1055
+tests = 287
 places = 196
 
 # They wait 12 s and longer for real limits of the service. Until those limits
 # are short in the tests, only a release runs them, or somebody by name.
 [late]
 host = [
-  "automations::capacity::consecutive_expired_slots_end_before_an_ordinary_start",
-  "automations::capacity::same_due_time_survives_start_spacing",
   "one_signin::newer_credential_requires_proof_for_this_account_and_attempt",
   "projects::gateway::call_model_agrees_on_receipt_and_worker_start",
-  "projects::gateway::notice_limits::control::an_answer_can_wait_for_the_result",
   "projects::gateway::notice_limits::control::an_interrupt_stops_its_turn_after_a_crash",
-  "projects::gateway::notice_limits::control::apart::a_running_session_that_cannot_be_read_is_shown",
-  "projects::gateway::notice_limits::control::apart::a_session_at_rest_that_cannot_be_read_is_shown",
   "projects::gateway::notice_limits::control::apart::one_broken_session_holds_up_no_other_one",
-  "projects::gateway::notice_limits::control::a_watched_message_that_a_person_adds_to_a_turn_ends_with_it",
-  "projects::gateway::notice_limits::control::only_open_sessions_of_the_same_person_take_messages",
-  "projects::gateway::notice_limits::delivery_call_behind_a_starting_prompt",
-  "projects::gateway::notice_limits::everyday::the_idle_time_changes_while_running_and_a_bad_edit_changes_nothing",
-  "projects::gateway::notice_limits::running_child_waits_for_real_end",
-  "projects::gateway::notice_limits::waiting_checkout_reports_one_bind_during_streaming_and_disconnect",
-  "projects::gateway::notice_limits::wakes::a_held_caller_is_not_started_again",
-  "projects::gateway::notice_limits::wakes::a_held_caller_is_not_tried_again",
-  "projects::gateway::notice_limits::wakes::a_notice_that_surely_was_not_sent_is_sent_again",
-  "projects::gateway::notice_limits::wakes::a_notice_waits_for_who_is_at_work_also_across_a_restart",
-  "projects::gateway::notice_limits::wakes::a_refused_person_wake_does_not_spend_the_rest_of_the_reserve",
-  "projects::gateway::notice_limits::wakes::a_refused_person_wake_retries_with_spacing_when_there_is_room",
-  "projects::gateway::notice_limits::wakes::a_start_that_surely_did_not_happen_is_tried_again",
-  "projects::gateway::notice_limits::wakes::a_start_tried_again_leaves_the_last_five_for_people",
-  "projects::gateway::notice_limits::worker_timings_follow_the_bound_prompt_without_text",
-  "slow::slow_machine_does_not_hold_up_another",
-  "waits::delivery_recovery::d4_acknowledged_but_lost",
-  "waits::delivery_recovery::d4_lost_end_on_live_line",
-  "waits::delivery_recovery::d4_lost_on_a_line_that_stays",
-  "waits::delivery_recovery::d4_quiet_then_idle",
-  "waits::delivery_recovery::d5_lost_background_on_return",
-  "waits::delivery_recovery::d5_lost_with_background_work",
-  "waits::delivery_recovery::delivery_slow_on_healthy_line",
-  "waits::drafting::overdue_drafts_keep_the_account_gap_across_restart",
   "waits::fork::copy_probes::rv_handoff_race_and_kill",
-  "waits::hibernate::automatic_hold_and_background",
   "waits::hibernate::refusals::page_refusals_do_not_stall_the_session",
   "waits::hibernate::reload_probes::rv_reload_then_trash_and_kill_between",
-  "waits::idle_recovery::brake_covers_a_prompt_queued_during_hibernation",
-  "waits::idle_recovery::brake_expires_without_restart",
-  "waits::idle_recovery::brake_expiry_cannot_release_an_account_hold",
-  "waits::idle_recovery::brake_watch_without_a_machine",
   "waits::pausing::pausing_survives_a_kill_at_each_step",
   "waits::pausing::the_order_of_presses_holds_for_every_text",
-  "waits::purge::a_copy_keeps_its_beginning_and_a_checkout_its_work",
-  "waits::purge::a_copy_keeps_its_beginning_with_links_on",
   "waits::purge::a_kill_during_the_deletion_leaves_all_or_nothing",
-  "waits::renewal::a_held_start_resumes_in_the_fresh_conversation",
   "waits::renewal::a_long_conversation_holds_up_no_write",
   "waits::renewal::a_renewal_survives_a_kill_at_each_step",
-  "waits::restored::a_release_of_the_ledger_alone_would_send_again",
-  "waits::restored::a_restored_queue_and_timer_wait_for_a_person",
   "waits::trash::trash_survives_a_kill_at_each_step",
 ]
 joined = [

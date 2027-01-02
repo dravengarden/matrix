@@ -35,7 +35,7 @@ async fn post(host: &Process, path: &str, q: Value) -> Result<(u16, String)> {
     .await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -94,13 +94,13 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn side_question_only_on_advertised_worker() -> Result<()> {
     question(false, false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn side_question_disconnect_is_unknown_after_restart() -> Result<()> {
     question(true, false).await
@@ -115,7 +115,7 @@ async fn no_second_question(ws: &mut Socket) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn side_question_followup_and_cancel_are_bound_to_the_worker() -> Result<()> {
     question(false, true).await
@@ -244,7 +244,7 @@ async fn question(disconnect: bool, follow: bool) -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pin_completed_reply_once() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -332,7 +332,7 @@ async fn pin_completed_reply_once() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -396,7 +396,7 @@ async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn observing_children_alone_never_authorizes_terminal_control() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -439,7 +439,7 @@ async fn observing_children_alone_never_authorizes_terminal_control() -> Result<
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn linked_creation_uses_one_frozen_reply() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -535,7 +535,7 @@ async fn place_linked(ws: &mut Socket, session: &str) -> Result<()> {
 }
 
 /// Source trashed between Create and delivery; agents and other people as source or caller.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn linked_rights_and_trash() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -660,7 +660,7 @@ async fn linked_rights_and_trash() -> Result<()> {
 }
 
 /// The first prompt alone carries the excerpt, including after a lost answer.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn linked_once() -> Result<()> {
     for case in ["next", "uncertain", "big"] {
@@ -749,7 +749,7 @@ async fn linked_once() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn only_an_authorized_background_read_can_accept_an_absent_report() -> Result<()> {
     let root = tempfile::tempdir()?;

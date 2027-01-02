@@ -54,23 +54,23 @@ async fn first_prompt(queued: bool) -> Result<(Lab, Line, Machine, Connection, S
     Ok((lab, link, peer, c, id))
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn hard_kill_running() -> Result<()> {
     anyway::detached(false, false, true).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn hard_kill_idle() -> Result<()> {
     anyway::detached(true, false, true).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn exited_snapshot_keeps_late_evidence() -> Result<()> {
     killed("idle").await?;
     killed("running").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn hard_kill_unknown() -> Result<()> {
     killed("unknown").await
@@ -220,7 +220,7 @@ fn returned(id: &str) -> Value {
     json!({"event":"undelivered_prompt","command_id":id,"cmid":null,"content":[],"error":"e"})
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn undelivered_is_kept_even_after_reopen() -> Result<()> {
     let (lab, link, peer, c, id) = prompt().await?;
@@ -272,23 +272,23 @@ async fn with_end(body: Value) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn wakeup_does_not_start_work() -> Result<()> {
     with_end(json!({"event":"schedule_wakeup","delay_seconds":1,"prompt":"p"})).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rejection_does_not_hide_the_end() -> Result<()> {
     with_end(json!({"event":"command_rejected","command_id":"known","message":"m"})).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn diagnostic_does_not_hide_the_end() -> Result<()> {
     with_end(json!({"event":"error","message":"m"})).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn unknown_commands_hold_only_their_session() -> Result<()> {
     for body in [
@@ -330,7 +330,7 @@ async fn unknown_commands_hold_only_their_session() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn error_holds_account_before_another_claim() -> Result<()> {
     let (lab, link, peer, _, _) = prompt().await?;
@@ -353,7 +353,7 @@ async fn error_holds_account_before_another_claim() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn foreign_command_cannot_hide_the_current_turn_end() -> Result<()> {
     for body in [
@@ -395,7 +395,7 @@ async fn foreign_command_cannot_hide_the_current_turn_end() -> Result<()> {
 #[path = "launch.rs"]
 mod launch;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn bm_suspension_cancels_then_hibernates_once() -> Result<()> {
     use anyhow::Context as _;
@@ -444,7 +444,7 @@ async fn bm_suspension_cancels_then_hibernates_once() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn bm_person_end_pins_the_latest_target_running_and_idle() -> Result<()> {
     for running in [true, false] {
@@ -480,7 +480,7 @@ async fn bm_person_end_pins_the_latest_target_running_and_idle() -> Result<()> {
     }
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn bm_resume_after_reopen_sends_materialized_thread() -> Result<()> {
     let (lab, link, peer, c, id) = prompt().await?;
@@ -522,7 +522,7 @@ async fn bm_resume_after_reopen_sends_materialized_thread() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn bm_cannot_resume_an_unmaterialized_replacement_thread() -> Result<()> {
     use service::http::Backend;
@@ -577,7 +577,7 @@ mod suspension;
 #[path = "worker_review.rs"]
 mod worker_review;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn invalid_worker_bodies_are_durable_session_issues() -> Result<()> {
     for body in [
@@ -618,7 +618,7 @@ async fn invalid_worker_bodies_are_durable_session_issues() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn recorded_question_answers_the_exact_worker_request() -> Result<()> {
     let (lab, link, peer, c, id) = prompt().await?;
@@ -645,7 +645,7 @@ async fn recorded_question_answers_the_exact_worker_request() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn cb_crash_is_live_until_drain_proof() -> Result<()> {
     use service::http::Backend;
@@ -757,7 +757,7 @@ mod answer_forms;
 #[path = "approval_cut.rs"]
 mod approval_cut;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn resume_at_drain_boundary() -> Result<()> {
     drain_boundary(true).await
@@ -895,7 +895,7 @@ async fn race_resume(s: &Joined, resume: &Value) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn r8_only_committed_questions_and_turn_ends() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -955,7 +955,7 @@ async fn r8_only_committed_questions_and_turn_ends() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn lost_machine_answer_preserves_receipt() -> Result<()> {
     let (lab, _link, _peer, _c, id) = prompt().await?;
@@ -980,7 +980,7 @@ async fn lost_machine_answer_preserves_receipt() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn prompt_ack_returns_text_without_replaying_after_restart() -> Result<()> {
     let (lab, link, peer, c, id) = prompt().await?;

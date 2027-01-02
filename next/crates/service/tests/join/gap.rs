@@ -162,7 +162,7 @@ fn twice<T: Clone, const N: usize>(cases: [T; N]) -> impl Iterator<Item = (T, bo
         .flat_map(|case| [(case.clone(), true), (case, false)])
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn requests_before_the_first_byte() -> Result<()> {
     let prompt = json!({"prompt":"prompt"});
@@ -210,7 +210,7 @@ async fn requests_before_the_first_byte() -> Result<()> {
 }
 
 /// The account leaves, is held or gets another sign-in.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn account_changes_before_the_first_byte() -> Result<()> {
     for (name, reports) in twice(["given back", "signed out", "signed in again", "held"]) {
@@ -246,7 +246,7 @@ async fn account_changes_before_the_first_byte() -> Result<()> {
 
 /// What the claim would refuse. No request can write the first two while a
 /// prompt is on its way, but the last look does not count on that.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn the_last_look_asks_what_the_claim_asks() -> Result<()> {
     for ((name, sql), reports) in twice([
@@ -284,7 +284,7 @@ async fn the_last_look_asks_what_the_claim_asks() -> Result<()> {
 
 /// Nearly every session has saved options. A report that is not applied yet
 /// must not look like an option that the worker did not confirm.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn saved_options_before_the_first_byte() -> Result<()> {
     for (changed, reports) in twice([false, true]) {

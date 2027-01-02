@@ -4,13 +4,21 @@
 //! Product code starts work nowhere else, see `next/clippy.toml`.
 #![allow(clippy::disallowed_methods)]
 
+// `#[tasks::test]` names it, here as well.
+#[cfg(test)]
+extern crate self as tasks;
+
 #[cfg(feature = "simulated")]
 mod group;
 mod watch;
 #[cfg(feature = "simulated")]
 pub use group::Group;
+#[cfg(feature = "simulated")]
+pub use tasks_test::test;
 pub use watch::{Ended, Next, Signal, watch};
 
+#[cfg(feature = "simulated")]
+use std::sync::Arc;
 use std::{future::Future, io, thread};
 use tokio::{runtime::Handle, task::JoinHandle};
 
@@ -62,31 +70,80 @@ impl Runtime {
 pub fn blocking<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
     if clock::Clock::current().is_simulated() {
         // No task runs beside it, as if each job were done at once.
-        return spawn(async move { job() });
+        // On a thread of its own it would have no budget either.
+        return spawn(tokio::task::coop::unconstrained(async move { job() }));
     }
     tokio::task::spawn_blocking(job)
 }
 
 /// A thread of its own, with the clock and the IDs of the program.
-pub fn thread<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
-) -> thread::JoinHandle<T> {
-    thread::spawn(inherit(work))
+pub fn thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Thread<T> {
+    start(thread::Builder::new(), work).expect("failed to spawn thread")
 }
 pub fn named<T: Send + 'static>(
     name: &str,
     work: impl FnOnce() -> T + Send + 'static,
-) -> io::Result<thread::JoinHandle<T>> {
-    thread::Builder::new()
-        .name(name.into())
-        .spawn(inherit(work))
+) -> io::Result<Thread<T>> {
+    start(thread::Builder::new().name(name.into()), work)
 }
 
-fn inherit<T>(work: impl FnOnce() -> T + Send) -> impl FnOnce() -> T + Send {
-    let (clock, ids) = (clock::Clock::current(), ids::Ids::current());
-    move || {
-        let _entered = (clock.enter(), ids.enter());
+/// Goes on alone when this is dropped.
+#[derive(Debug)]
+pub struct Thread<T> {
+    real: thread::JoinHandle<T>,
+    #[cfg(feature = "simulated")]
+    over: Arc<Over>,
+}
+impl<T> Thread<T> {
+    pub fn join(self) -> thread::Result<T> {
+        #[cfg(feature = "simulated")]
+        self.over.wait();
+        self.real.join()
+    }
+}
+
+fn start<T: Send + 'static>(
+    builder: thread::Builder,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> io::Result<Thread<T>> {
+    let (worker, ids) = (clock::Clock::current().worker(), ids::Ids::current());
+    #[cfg(feature = "simulated")]
+    let over = Arc::new(Over::default());
+    #[cfg(feature = "simulated")]
+    let ends = End(over.clone());
+    let real = builder.spawn(move || {
+        let _entered = (worker.enter(), ids.enter());
+        #[cfg(feature = "simulated")]
+        let _ends = ends;
         work()
+    })?;
+    Ok(Thread {
+        real,
+        #[cfg(feature = "simulated")]
+        over,
+    })
+}
+
+/// Who waits for the end of a thread lets the time pass for it.
+#[cfg(feature = "simulated")]
+#[derive(Debug, Default)]
+struct Over(std::sync::Mutex<bool>, clock::Condvar);
+#[cfg(feature = "simulated")]
+impl Over {
+    fn wait(&self) {
+        let mut over = self.0.lock().unwrap();
+        while !*over {
+            over = self.1.wait(over);
+        }
+    }
+}
+#[cfg(feature = "simulated")]
+struct End(Arc<Over>);
+#[cfg(feature = "simulated")]
+impl Drop for End {
+    fn drop(&mut self) {
+        *self.0.0.lock().unwrap() = true;
+        self.0.1.notify_all();
     }
 }
 

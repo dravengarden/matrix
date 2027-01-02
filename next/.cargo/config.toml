@@ -20,3 +20,7 @@ codegen-backend = "llvm"
 # times as long and the service tests 10.8 s instead of 7.3 s.
 [profile.dev.package.sha2]
 codegen-backend = "llvm"
+
+# A test of the whole service polls it on its own thread, in a debug build.
+[env]
+RUST_MIN_STACK = "16777216"
