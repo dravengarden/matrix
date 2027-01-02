@@ -11,9 +11,9 @@ from pathlib import Path
 
 sys.path.insert(0, "/etc")
 from heads import (FAR, HEAD, ONE, TWO, NAME, Heads, cut, done, install, leave, marks, paths, root, settle,  # noqa: E402
-                   stop, still_works, until, user)
+                   stop, still_works, tree, until, user)
 
-from driver import directory, tree, write  # noqa: E402
+from driver import directory, write  # noqa: E402
 
 # The Machine puts a sign-in into a group of processes of its own, which needs
 # the place that a real Machine has below the manager of its user.
