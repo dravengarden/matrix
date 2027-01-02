@@ -299,9 +299,6 @@ impl Joined {
             if let Some(answer) = step {
                 break answer;
             }
-            // The ledger's lock is not fair: without a pause this thread has
-            // it again before a waiting one wakes.
-            clock::block(std::time::Duration::from_micros(100));
         };
         let mut rt = self.runtime.lock().unwrap();
         rt.questions.insert(session.clone(), asked);
