@@ -48,8 +48,6 @@ struct Node {
     store: Arc<Store>,
     /// Empty until the first copy is whole.
     here: OnceLock<Here>,
-    /// When a change last went to the main from here.
-    changed: AtomicU64,
     /// When the pages were last told to read such answers again.
     told: AtomicU64,
     /// One waits for the line and tells them then.
@@ -86,21 +84,22 @@ pub(in crate::host) async fn application(
     let store = Arc::new(store);
     let catalog = Arc::new(cfg.catalog().await?);
     let node = Arc::new(Node {
-        way: Way::new(main, &cfg.public_name)?,
+        way: Way::new(main, &cfg.public_name, &cfg.ledger)?,
         auth: auth.clone(),
         store: store.clone(),
         here: OnceLock::new(),
-        changed: AtomicU64::new(0),
         told: AtomicU64::new(0),
         waits: AtomicBool::new(false),
     });
+    // For every stream that is open here.
+    let shut = Arc::new(watch::Sender::new(false));
     let reads = {
         let (scope, uploads, link) = (cfg.scope.clone(), cfg.uploads, cfg.link.is_some());
         let (owner, offers) = (cfg.signin.owner.clone(), cfg.offers());
         let kinds: Vec<_> = cfg.provider_kinds().collect();
         let (options, modes, profiles) =
             (cfg.session_options, cfg.access_modes, cfg.agent_profiles);
-        let (auth, stop, facts) = (auth.clone(), stop.clone(), store.clone());
+        let (auth, shut, facts) = (auth.clone(), shut.subscribe(), store.clone());
         move |journal: ledger::Journal| -> Result<(Router, Joined, String)> {
             let mut service = Joined::new(journal, catalog, scope)
                 .with_provider_kinds(kinds)
@@ -119,7 +118,7 @@ pub(in crate::host) async fn application(
             let mark = service.restore_mark()?;
             let reads = http::commands(service.clone())
                 .merge(service.upload_routes())
-                .merge(service.clone().read_routes().layer(axum::Extension(stop)));
+                .merge(service.clone().read_routes().layer(axum::Extension(shut)));
             let reads = http::seen(http::marked(reads, mark.clone()), service.notices.clone());
             let reads = access::protect(auth, reads, || {});
             Ok((reads, service, mark))
@@ -127,6 +126,7 @@ pub(in crate::host) async fn application(
     };
     let (own, directory) = (node.clone(), cfg.ledger.clone());
     let mut ends = stop.clone();
+    let last = shut.clone();
     let work = async move {
         let copy = follow::first(&own.way, directory.clone()).await;
         let started = async {
@@ -140,6 +140,7 @@ pub(in crate::host) async fn application(
                 own.auth.clone(),
                 directory,
                 (service, mark),
+                shut,
             )?);
             let look = followed.clone();
             tasks::blocking(move || look.look()).await??;
@@ -167,6 +168,7 @@ pub(in crate::host) async fn application(
             _ = ends.changed() => {}
             () = work => {}
         }
+        last.send_replace(true);
     });
     let room = limits::Room::new(&cfg.ledger);
     let own = node.clone();
@@ -218,6 +220,13 @@ fn local(parts: &Parts, body: &[u8]) -> bool {
     }
 }
 
+/// The highest number of a change that the page saw.
+fn seen(parts: &Parts) -> u64 {
+    (parts.headers.get(http::SEEN))
+        .and_then(|v| v.to_str().ok()?.parse().ok())
+        .unwrap_or(0)
+}
+
 fn aged(mut answer: Response, age_ms: u64) -> Response {
     answer.headers_mut().insert(AGE, age_ms.into());
     answer
@@ -249,9 +258,7 @@ impl Node {
             return self.pass(parts, body, person).await;
         };
         let (reads, followed) = (here.reads.clone(), here.followed.clone());
-        let seen = (parts.headers.get(http::SEEN))
-            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-            .unwrap_or(0);
+        let seen = seen(&parts);
         if followed.notices.next() < seen {
             // The page saw more than is here. Whoever is first with it.
             let main = self.clone().pass(parts.clone(), body.clone(), false);
@@ -273,27 +280,28 @@ impl Node {
     /// The main answers. Only what it said about a read before can take its
     /// place, and says how old it is.
     async fn pass(self: Arc<Self>, parts: Parts, body: Bytes, person: bool) -> Response {
-        let key = (person && self.here().is_some())
-            .then(|| key(&parts, &body))
-            .flatten();
-        let before = match &key {
-            Some(key) => self.before(key).await,
-            None => None,
+        let followed = self.here().filter(|_| person).map(|h| h.followed.clone());
+        let (Some(followed), Some(key)) = (followed, key(&parts, &body)) else {
+            return self.ask(parts, body, None).await;
         };
-        let asked = self.clone().ask(parts, body, key);
-        let Some((at, before)) = before else {
-            return asked.await;
-        };
-        let silent = (self.here()).is_some_and(|h| h.followed.age_ms() > SILENT_MS);
-        // After a change of a person an earlier answer may be wrong.
-        let changed = at <= self.changed.load(Ordering::SeqCst);
-        let patience = match (silent, changed) {
-            (true, _) => Duration::ZERO,
-            (_, true) => Duration::from_secs(3),
-            _ => THINKS,
-        };
+        let (seen, ended) = (seen(&parts), StatusCode::BAD_GATEWAY);
         // It goes on behind, and the next question gets its answer.
-        let mut asked = tasks::spawn(asked);
+        let mut asked = tasks::spawn(self.clone().ask(parts, body, Some(key.clone())));
+        if followed.notices.next() < seen {
+            // Such as an own change that the main took. Only a copy that has it
+            // knows which earlier answers are without it.
+            tokio::select! {
+                () = followed.notices.at_least(seen) => {}
+                answer = &mut asked => return answer.unwrap_or_else(|_| ended.into_response()),
+            }
+        }
+        let Some((at, before)) = self.before(&key).await else {
+            return asked.await.unwrap_or_else(|_| ended.into_response());
+        };
+        let patience = match followed.age_ms() > SILENT_MS {
+            true => Duration::ZERO,
+            false => THINKS,
+        };
         let in_time = clock::timeout(patience, &mut asked).await;
         match in_time {
             Ok(Ok(answer)) if answer.status() != StatusCode::BAD_GATEWAY => return answer,
@@ -343,13 +351,21 @@ impl Node {
     async fn ask(self: Arc<Self>, parts: Parts, body: Bytes, key: Option<String>) -> Response {
         let here = self.here().map(|h| h.followed.clone());
         let has = here.as_ref().map(|f| f.has());
-        let answered = match self.way.pass(parts, body, has.as_ref()).await {
+        let asked = (now(), has.as_ref().map_or(0, |has| has.order));
+        let changes = !parts.method.is_safe()
+            && ["/v1/folders", "/v1/projects", "/v1/settings/"]
+                .iter()
+                .any(|path| parts.uri.path().starts_with(path));
+        let answered = self.way.pass(parts, body, has.as_ref()).await;
+        if changes {
+            // Also when nobody knows what became of it.
+            let store = self.store.clone();
+            let _ = tasks::blocking(move || store.changed(now())).await;
+        }
+        let answered = match answered {
             Ok(answered) => answered,
             Err(status) => return status.into_response(),
         };
-        if !answered.read {
-            self.changed.store(now(), Ordering::SeqCst);
-        }
         if let (Some(news), Some(here)) = (answered.news, here) {
             here.with_answer(news).await;
         }
@@ -365,7 +381,7 @@ impl Node {
                 }
                 answer
             }
-            Some(key) if answered.read => self.keep(key, answered.answer).await,
+            Some(key) if answered.read => self.keep(key, asked, answered.answer).await,
             _ => answered.answer,
         }
     }
@@ -387,7 +403,7 @@ impl Node {
         Some((at, answer))
     }
 
-    async fn keep(&self, key: String, answer: Response) -> Response {
+    async fn keep(&self, key: String, asked: (u64, u64), answer: Response) -> Response {
         let Some(kind) = can_keep(&answer) else {
             return answer;
         };
@@ -401,7 +417,7 @@ impl Node {
         let store = self.store.clone();
         let other = tasks::blocking(move || {
             let before = store.answer(&key, now()).ok().flatten();
-            let _ = store.keep(&key, now(), &kept);
+            let _ = store.keep(&key, asked.0, asked.1, &kept);
             before.is_none_or(|(_, before)| before != kept)
         });
         let mut answer = Response::from_parts(parts, body.into());

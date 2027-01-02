@@ -401,11 +401,11 @@ test("without the node beside it the service answers, and nothing is sent twice"
   const took: string[] = [];
   // It takes every question and breaks off before an answer.
   const node = createHttp((request, response) => {
-    if (request.url === "/healthz") { response.end("{}"); return; }
+    if (request.url === "/healthz") { response.end(request.headers.host === NAME ? health : ""); return; }
     took.push(`${request.method ?? ""} ${request.url ?? ""}`);
     request.resume().on("end", () => { if (broken) request.socket.destroy(); else response.end("node"); });
   });
-  let broken = false;
+  let broken = false, health = `{"node":true,"copy":false}`;
   try {
     await good();
     const one = phone();
@@ -414,6 +414,14 @@ test("without the node beside it the service answers, and nothing is sent twice"
     assert.equal(count("no-node"), 1);
     await new Promise<void>((done) => node.listen(port, "127.0.0.1", done));
     await until("the node answers", async () => (await one.ask("/v1/me")).body.toString() === "node");
+    // Without a way the gateway stays open only beside a node with its copy.
+    const asks = (): Promise<string> => new Promise((done) => {
+      const program = spawn("python3", ["-Bc", "import sys; sys.path.insert(0, sys.argv[1]); import prefer; print(prefer.there(sys.argv[2], sys.argv[3]))", here, `127.0.0.1:${port}`, NAME]);
+      let said = ""; program.stdout.on("data", (part: Buffer) => { said += part.toString(); }); program.on("close", () => done(said.trim()));
+    });
+    assert.equal(await asks(), "False");
+    health = `{"node":true,"copy":true}`;
+    assert.equal(await asks(), "True");
     broken = true;
     const before = took.length;
     assert.ok(ours(await one.ask("/v1/commands", {}, write("half"))));

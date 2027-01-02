@@ -10,7 +10,8 @@ While neither way leads to the service the file `no-way` exists and the gateway
 is ended. Its unit does not start it again before a way is back. So a phone is
 refused here at once, and its browser takes the next address of the name, which
 is the service itself. While a node of the service on this host (PLACE_NODE)
-answers, the gateway stays: there is something to read here without any way."""
+answers from its copy, the gateway stays: there is something to read here
+without any way."""
 import http.client
 import json
 import os
@@ -118,15 +119,20 @@ def ask(way, address, name, context):
         time.sleep(max(0.2, EVERY - (time.monotonic() - began)))
 
 
-def there(address):
-    """Does the node take a connection?"""
+def there(address, name):
+    """Does the node answer from its copy? One that the main refused, or that
+    is too old for what the main stores, only leads to the main."""
     if not address:
         return False
     host, port = address.rsplit(":", 1)
     try:
-        socket.create_connection((host, int(port)), timeout=1).close()
-        return True
-    except OSError:
+        line = http.client.HTTPConnection(host, int(port), timeout=1)
+        try:
+            line.request("GET", "/healthz", headers={"Host": name})
+            return json.loads(line.getresponse().read(4096)).get("copy") is True
+        finally:
+            line.close()
+    except (OSError, http.client.HTTPException, ValueError, AttributeError):
         return False
 
 
@@ -174,7 +180,7 @@ def main():
             print(f"way {choice.now}: the other one is {why}", flush=True)
             tell(event="gateway.change", way=choice.now, reason=why)
         leads = choice.open(at)
-        if node and (leads or there(node)):
+        if node and (leads or there(node, name)):
             node_seen = at
         # A restart of the node is no reason to close.
         if (leads or at - node_seen < LOST) == shut.exists():

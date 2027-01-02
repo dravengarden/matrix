@@ -10,6 +10,7 @@ use axum::{
 };
 use futures_util::{Stream, StreamExt, stream};
 use std::{
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -28,6 +29,8 @@ pub(super) struct Way {
     name: HeaderValue,
     /// The main does not take this host for a node.
     refused: Arc<AtomicBool>,
+    /// The same on the disk, so that a start without the main knows it.
+    mark: PathBuf,
     /// So many questions of a comparison are on the way at once.
     at_once: Arc<AtomicUsize>,
 }
@@ -75,7 +78,8 @@ pub(super) struct Answered {
 }
 
 impl Way {
-    pub(super) fn new(to: &Main, name: &str) -> Result<Self> {
+    pub(super) fn new(to: &Main, name: &str, directory: &Path) -> Result<Self> {
+        let mark = directory.join("refused");
         let main: reqwest::Url = to.main.parse()?;
         ensure!(
             main.scheme() == "http" && main.path() == "/",
@@ -95,7 +99,8 @@ impl Way {
             main,
             token,
             name: HeaderValue::from_str(name)?,
-            refused: Arc::default(),
+            refused: Arc::new(mark.try_exists()?.into()),
+            mark,
             at_once: Arc::new(AtomicUsize::new(AT_ONCE)),
         })
     }
@@ -107,6 +112,25 @@ impl Way {
 
     pub(super) fn refused(&self) -> bool {
         self.refused.load(Ordering::SeqCst)
+    }
+
+    /// The main took this host for a node, and its state is of the same ledger.
+    pub(super) async fn accepted(&self) {
+        if self.refused() && self.marked(|mark| std::fs::remove_file(mark)).await {
+            self.refused.store(false, Ordering::SeqCst);
+        }
+    }
+
+    async fn marked(&self, change: fn(&Path) -> std::io::Result<()>) -> bool {
+        let mark = self.mark.clone();
+        let done = tasks::blocking(move || match change(&mark) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("the refusal of this node on the disk: {e}");
+                false
+            }
+            _ => true,
+        });
+        done.await.unwrap_or(false)
     }
 
     pub(super) fn at_once(&self) -> usize {
@@ -135,8 +159,9 @@ impl Way {
             answer.status(),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
         );
-        if answer.status().is_success() || refused {
-            self.refused.store(refused, Ordering::SeqCst);
+        if refused && !self.refused.swap(true, Ordering::SeqCst) {
+            self.marked(|mark| std::fs::File::create(mark)?.sync_all())
+                .await;
         }
         ensure!(
             !refused,

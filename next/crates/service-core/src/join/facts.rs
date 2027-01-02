@@ -79,6 +79,8 @@ pub(crate) struct News {
     pub(crate) at_ms: u64,
     /// The position of the ledger that it belongs to.
     pub(crate) ledger: u64,
+    /// The last change that is told without a session, such as one of a folder.
+    pub(crate) general: u64,
     pub(crate) facts: Vec<(String, Option<Vec<u8>>)>,
 }
 
@@ -92,9 +94,9 @@ impl Store {
         db.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-1024; PRAGMA secure_delete=ON;
              CREATE TABLE IF NOT EXISTS facts(key TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
-             CREATE TABLE IF NOT EXISTS answers(key TEXT PRIMARY KEY, at_ms INTEGER NOT NULL, value BLOB NOT NULL) STRICT;
-             CREATE TABLE IF NOT EXISTS stands(one INTEGER PRIMARY KEY CHECK(one=1), at_ms INTEGER NOT NULL, state INTEGER NOT NULL, ledger INTEGER NOT NULL) STRICT;
-             INSERT OR IGNORE INTO stands VALUES(1,0,0,0);",
+             CREATE TABLE IF NOT EXISTS answers(key TEXT PRIMARY KEY, at_ms INTEGER NOT NULL, state INTEGER NOT NULL, value BLOB NOT NULL) STRICT;
+             CREATE TABLE IF NOT EXISTS stands(one INTEGER PRIMARY KEY CHECK(one=1), at_ms INTEGER NOT NULL, state INTEGER NOT NULL, ledger INTEGER NOT NULL, general INTEGER NOT NULL, changed_ms INTEGER NOT NULL) STRICT;
+             INSERT OR IGNORE INTO stands VALUES(1,0,0,0,0,0);",
         )?;
         Ok(Self(Mutex::new(db)))
     }
@@ -167,21 +169,29 @@ impl Store {
             };
         }
         tx.execute(
-            "UPDATE stands SET at_ms=?, state=max(state,?), ledger=max(ledger,?)",
-            (news.at_ms, news.order, news.ledger),
+            "UPDATE stands SET at_ms=?, state=max(state,?), ledger=max(ledger,?), general=max(general,?)",
+            (news.at_ms, news.order, news.ledger, news.general),
         )?;
         Ok(tx.commit()?)
     }
 
+    /// Only an answer that has every change which is known here.
     pub(crate) fn answer(&self, key: &str, now_ms: u64) -> Result<Option<(u64, Vec<u8>)>> {
         let db = self.db();
         let mut one =
-            db.prepare_cached("SELECT at_ms,value FROM answers WHERE key=? AND at_ms>?")?;
+            db.prepare_cached("SELECT a.at_ms,a.value FROM answers a,stands s WHERE a.key=? AND a.at_ms>? AND a.state>=s.general AND a.at_ms>s.changed_ms")?;
         Ok(one
             .query_row((key, now_ms.saturating_sub(ANSWER_MS)), |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .optional()?)
+    }
+
+    /// A person changed something from here that no notice tells of.
+    pub(crate) fn changed(&self, at_ms: u64) -> Result<()> {
+        let db = self.db();
+        db.execute("UPDATE stands SET changed_ms=max(changed_ms,?)", [at_ms])?;
+        Ok(())
     }
 
     /// The main says now that there is no such answer. Whether there was one.
@@ -202,11 +212,13 @@ impl Store {
         Ok(db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
     }
 
-    pub(crate) fn keep(&self, key: &str, at_ms: u64, value: &[u8]) -> Result<()> {
+    /// `at_ms` and `state` are those of this host when it asked. What came later
+    /// may be missing in the answer.
+    pub(crate) fn keep(&self, key: &str, at_ms: u64, state: u64, value: &[u8]) -> Result<()> {
         let db = self.db();
         db.execute(
-            "INSERT INTO answers VALUES(?1,?2,?3) ON CONFLICT(key) DO UPDATE SET at_ms=?2,value=?3",
-            (key, at_ms, value),
+            "INSERT INTO answers VALUES(?1,?2,?3,?4) ON CONFLICT(key) DO UPDATE SET at_ms=?2,state=?3,value=?4 WHERE at_ms<=?2",
+            (key, at_ms, state, value),
         )?;
         let size: u64 = db.query_row(
             "SELECT coalesce(sum(length(value)),0) FROM answers",
@@ -237,15 +249,16 @@ mod tests {
             order,
             at_ms: 0,
             ledger: order,
+            general: 0,
             facts: vec![("s/n-a".into(), value.map(<[u8]>::to_vec))],
         };
         store.put(&news(1, Some(text)))?;
-        store.keep("list", day, text)?;
+        store.keep("list", day, 1, text)?;
         assert!(store.answer("list", 3 * day)?.is_some());
         assert!(store.answer("list", 5 * day)?.is_none(), "too old");
         assert!(store.forget("list")? && !store.forget("list")?);
 
-        store.keep("list", day, text)?;
+        store.keep("list", day, 1, text)?;
         store.put(&news(2, None))?;
         assert!(store.answer("list", day)?.is_none());
         store.fold(day)?;
@@ -254,6 +267,22 @@ mod tests {
             assert!(!bytes.windows(text.len()).any(|w| w == text), "{part}");
         }
         assert_eq!(store.ledger()?, 2);
+
+        // A folder changed while an answer was under way, or a setting did.
+        let usable = || Ok::<_, anyhow::Error>(store.answer("list", day)?.is_some());
+        store.keep("list", day, 2, text)?;
+        assert!(usable()?);
+        store.put(&News {
+            general: 3,
+            ..news(3, None)
+        })?;
+        assert!(!usable()?);
+        store.keep("list", day + 1, 2, text)?;
+        assert!(!usable()?);
+        store.keep("list", day + 2, 3, text)?;
+        assert!(usable()?);
+        store.changed(day + 3)?;
+        assert!(!usable()?);
         Ok(())
     }
 }

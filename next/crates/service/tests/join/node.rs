@@ -42,7 +42,7 @@ impl Node {
         Ok(node)
     }
 
-    async fn begin(config: &Path, main: SocketAddr, name: &str) -> Result<Self> {
+    pub(super) async fn begin(config: &Path, main: SocketAddr, name: &str) -> Result<Self> {
         let root = config.parent().context("directory")?.join(name);
         fs::create_dir_all(&root)?;
         let credential = root.join("credential");

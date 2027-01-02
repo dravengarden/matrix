@@ -59,6 +59,8 @@ pub(super) struct Followed {
     /// read from it any more, and this process ends.
     left: AtomicBool,
     leaves: Notify,
+    /// No stream goes on from here: nothing is read from the copy now.
+    shut: Arc<watch::Sender<bool>>,
 }
 
 /// Beside a copy that must not be read again.
@@ -195,11 +197,13 @@ impl Followed {
         auth: SignIn,
         directory: PathBuf,
         marked: (Joined, String),
+        shut: Arc<watch::Sender<bool>>,
     ) -> Result<Self> {
         Ok(Self {
             needs: store.ledger()?,
             left: AtomicBool::new(false),
             leaves: Notify::new(),
+            shut,
             store,
             notices,
             copy,
@@ -307,17 +311,25 @@ impl Followed {
                 self.auth.copy_grant(name, text)?;
             }
         }
+        // After a comparison nobody knows what was told meanwhile.
+        let changed = sent.is_none().then_some(message.head.changed);
+        let changed = changed.map(|all| -> Vec<_> {
+            let new = all.into_iter().filter(|(_, at)| *at > had);
+            new.collect()
+        });
+        let general = changed.as_ref().map_or(order, |all| {
+            let general = all.iter().filter(|(session, _)| session.is_empty());
+            general.map(|(_, at)| *at).max().unwrap_or(0)
+        });
         let at_ms = now();
         self.store.put(&News {
             order,
             at_ms,
             ledger: self.copy.at(),
+            general,
             facts,
         })?;
         self.notices.heard(at_ms);
-        // After a comparison nobody knows what was told meanwhile.
-        let changed = sent.is_none().then_some(message.head.changed);
-        let changed = changed.map(|all| all.into_iter().filter(|(_, at)| *at > had).collect());
         self.notices.reached(order, changed);
         Ok(Next::Ask)
     }
@@ -356,7 +368,10 @@ impl Followed {
             .ask(wire::NEXT, serde_json::to_vec(&has)?, PATIENCE)
             .await?;
         let own = self.clone();
-        blocking(move || own.take(&bytes, names.as_deref())).await
+        let next = blocking(move || own.take(&bytes, names.as_deref())).await?;
+        // Only after that: a message of another ledger ends this copy.
+        way.accepted().await;
+        Ok(next)
     }
 
     /// As long as the process lives. The main may be away for any time.
@@ -374,6 +389,10 @@ impl Followed {
                 }
                 step = self.step(&way, next) => step,
             };
+            // A page whose stream ends asks again, and then the main answers it.
+            let shut = way.refused() || !self.serves();
+            self.shut
+                .send_if_modified(|was| std::mem::replace(was, shut) != shut);
             let pause = match step {
                 Ok(then) => {
                     if failed > 0 {

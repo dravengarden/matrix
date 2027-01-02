@@ -83,7 +83,12 @@ with open(os.open(sys.argv[2] + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0
     json.dump(settings, out, indent=1)
 os.replace(sys.argv[2] + ".new", sys.argv[2])
 MAKE
-    chmod 600 /etc/matrix-place/{main.json,node.key}
+    # The last two only where the service signs in by itself.
+    for file in main.json node.key signin-key.json signin-v1-seed; do
+      if test -e "/etc/matrix-place/$file"; then
+        chown root:root "/etc/matrix-place/$file"; chmod 600 "/etc/matrix-place/$file"
+      fi
+    done
     install -d -m 700 -o matrix-place-node -g matrix-place-node /var/lib/matrix-place-node{,/backup,/witness}
     "$service/bin/service" --check-config /etc/matrix-place/node.json
     ln -sfn "$service" /opt/matrix-place/node

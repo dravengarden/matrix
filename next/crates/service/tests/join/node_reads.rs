@@ -17,10 +17,13 @@ impl Reply {
 
 /// As the page of a person asks, with the highest number that it saw.
 async fn ask(at: SocketAddr, path: &str, body: &Value, seen: u64) -> Result<Reply> {
-    let body = body.to_string();
+    let (method, body) = match body {
+        Value::Null => ("GET", String::new()),
+        body => ("POST", body.to_string()),
+    };
     let mut stream = tokio::net::TcpStream::connect(at).await?;
     let text = format!(
-        "POST {path} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nmatrix-seen: {seen}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nmatrix-seen: {seen}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(text.as_bytes()).await?;
@@ -32,6 +35,16 @@ async fn ask(at: SocketAddr, path: &str, body: &Value, seen: u64) -> Result<Repl
         head: head.to_lowercase(),
         body: serde_json::from_str(body).unwrap_or(Value::Null),
     })
+}
+
+fn signal(main: &Process, name: &str) -> Result<()> {
+    let super::stand::Program::Process(child) = &main.child else {
+        anyhow::bail!("no process")
+    };
+    let id = child.id().context("ended")?.to_string();
+    let sent = Command::new("kill").args([name, &id]).status()?;
+    ensure!(sent.success(), "{name}");
+    Ok(())
 }
 
 /// Only the number of the state differs, which is taken at each reading.
@@ -56,9 +69,11 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = prepare(root.path())?;
     node::allow(&cfg)?;
+    let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    settings["folders"] = json!(true);
+    fs::write(&cfg, settings.to_string())?;
     let main = Process::start(&cfg).await?;
     // The nodes find it there again after a restart.
-    let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     settings["listen"] = json!(main.addr);
     settings["link"] = json!({});
     fs::write(&cfg, settings.to_string())?;
@@ -143,6 +158,23 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
         }
     }
 
+    // A folder is made at the main itself, and then the main is slow. The list
+    // from before is without it and must not be shown.
+    let folders = "/v1/folders";
+    let first = ask(one.addr, folders, &Value::Null, seen).await?;
+    assert_eq!(first.status, 200, "{}", first.body);
+    let made = json!({"operation":"f-a","change":{"tag":"create","id":"f-a","name":"own folder"}});
+    let made = ask(main.addr, folders, &made, seen).await?;
+    assert_eq!(made.status, 200, "{}", made.body);
+    seen = seen.max(made.number("matrix-seen").context("no number")?);
+    signal(&main, "-STOP")?;
+    let (slow, goes_on) = tokio::join!(ask(one.addr, folders, &Value::Null, seen), async {
+        clock::sleep(Duration::from_millis(1500)).await;
+        signal(&main, "-CONT")
+    });
+    goes_on?;
+    assert!(slow?.body.to_string().contains("own folder"));
+
     // Without the main everything that was here can be read, and nothing is accepted.
     awaited(async {
         while ask(one.addr, service::PATH, &history, 0)
@@ -183,7 +215,17 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
 
     // A node that the main refuses reads nothing from its copy any more. Its
     // pages go on over the main and are not signed out by that.
+    let mut watch = tokio::net::TcpStream::connect(one.addr).await?;
+    let text = format!(
+        "POST /v1/watch HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+    );
+    watch.write_all(text.as_bytes()).await?;
+    let mut text = [0; 12];
+    awaited(watch.read_exact(&mut text)).await?;
+    assert_eq!(&text, b"HTTP/1.1 200");
     admin(&cfg, "revoke", "node", "one").await?;
+    // Its stream ends, so that the page opens one at the main.
+    awaited(watch.read_to_end(&mut Vec::new())).await?;
     awaited(async {
         loop {
             let page = ask(one.addr, service::PATH, &history, seen).await?;
@@ -201,7 +243,21 @@ async fn pages_read_from_nodes_as_from_the_main() -> Result<()> {
             .number("matrix-age")
             .is_some()
     );
-    main.stop().await
+    // It does not forget that when it starts without the main.
+    let main_at = main.addr;
+    main.stop().await?;
+    drop(one);
+    let one = node::Node::begin(&cfg, main_at, "one").await?;
+    awaited(async {
+        while one.health().await?["age_ms"].is_null() {
+            clock::sleep(Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await?;
+    assert_eq!(one.health().await?["copy"], false);
+    assert_eq!(ask(one.addr, service::PATH, &history, 0).await?.status, 502);
+    Ok(())
 }
 
 /// Answers for nodes that nobody takes off the line: the main has made them,
