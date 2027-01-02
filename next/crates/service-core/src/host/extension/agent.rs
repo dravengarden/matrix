@@ -41,6 +41,24 @@ fn why(code: Code) -> Refusal {
     }
 }
 
+/// The answer after something failed. Only the receipt opens together with the
+/// claim, so only its absence proves that nothing was sent.
+fn failed(root: &Joined, order: &Order, code: Code) -> std::result::Result<(), Refusal> {
+    match root.operation(&order.caller, &order.operation) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(why(code)),
+        Err(_) => Err(unclear(())),
+    }
+}
+
+fn unclear<E>(_: E) -> Refusal {
+    (
+        "unavailable",
+        "it is unclear whether the Machine got it. Read plugins.history before you ask again"
+            .into(),
+    )
+}
+
 impl Machines {
     pub(super) fn manages_extensions(&self, manager: &Arc<Manager>) {
         let _ = self.extensions.set(Arc::downgrade(manager));
@@ -76,6 +94,7 @@ impl Machines {
                     "this session may not change extensions now".to_owned(),
                 )
             })?;
+        let (service, asked) = (root.clone(), order.clone());
         let work = tokio::spawn(m.change_for(
             root.clone(),
             order,
@@ -84,7 +103,10 @@ impl Machines {
             right,
         ));
         match tokio::time::timeout(ANSWER, work).await {
-            Ok(done) => done.map_err(|_| why(UNKNOWN))?,
+            Ok(Ok(done)) => done,
+            Ok(Err(_)) => tokio::task::spawn_blocking(move || failed(&service, &asked, UNKNOWN))
+                .await
+                .map_err(unclear)?,
             Err(_) => Ok(()),
         }
     }
@@ -172,7 +194,11 @@ impl Manager {
                 root.keep(&order).map_err(|_| why(UNKNOWN))
             }
             Ok(None) => {
-                let receipt = history::outcome(&db, &id).map_err(|_| why(UNKNOWN))?;
+                // The Machine did it. A result that cannot be read now leaves
+                // the receipt open, and the history has the result.
+                let Ok(receipt) = history::outcome(&db, &id) else {
+                    return Ok(());
+                };
                 order.receipt["result"] = json!({"operation_id":id,"phase":"completed",
                     "provider_id":plugin,"machine_id":machine,"deleted_session_ids":[],
                     "purge_after_ms":0,"machine_receipt":receipt});
@@ -182,13 +208,9 @@ impl Manager {
                 let _ = root.plugin_done(&order);
                 Ok(())
             }
-            // Claimed means that the Machine may have it: the receipt is open.
-            Err(code) => match root.operation(&order.caller, &order.operation) {
-                Ok(None) => Err(why(code)),
-                _ => Ok(()),
-            },
+            Err(code) => failed(&root, &order, code),
         })
         .await
-        .map_err(|_| why(UNKNOWN))?
+        .map_err(unclear)?
     }
 }
