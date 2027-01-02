@@ -9,14 +9,18 @@ use serde::{Deserialize, Serialize};
 /// Questions that wait for a person in the whole service.
 const OPEN: usize = 5;
 const PER_HOUR: usize = 3;
+/// Of all sessions of a person, which an agent can make more of.
+const PER_PERSON: usize = 6;
 const HOUR_MS: u64 = 60 * 60 * 1000;
 /// A person may be asleep. File, digest and target are checked at the click.
 pub(crate) const LIFE_MS: u64 = 24 * HOUR_MS;
-/// The newest questions of a session that are searched for an earlier refusal.
-const REMEMBERED: u32 = 64;
+/// A refusal holds this long for the other sessions of the person, and always
+/// for the one that asked.
+const REMEMBERED_MS: u64 = 7 * LIFE_MS;
 /// More than `OPEN`, because an ended one stays until its session is told.
 const SWEPT: u32 = 64;
-const MAX_RECEIPT: usize = 8 * 1024;
+/// It may hold two addresses.
+const MAX_RECEIPT: usize = 12 * 1024;
 
 pub(crate) const VOID: &str = "the question is closed or changed";
 
@@ -26,6 +30,11 @@ pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE INDEX IF NOT EXISTS agent_install_open ON agent_operations(created_ms)
           WHERE json_extract(receipt,'$.install.open')=1;
+         CREATE INDEX IF NOT EXISTS agent_installs_by_time ON agent_operations(created_ms)
+          WHERE json_extract(receipt,'$.install') IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS agent_install_artifact
+          ON agent_operations(json_extract(receipt,'$.install.card.artifact'))
+          WHERE json_extract(receipt,'$.install.card.artifact') IS NOT NULL;
          CREATE INDEX IF NOT EXISTS agent_installs ON agent_operations(caller,created_ms)
           WHERE json_extract(receipt,'$.install') IS NOT NULL;",
     )?;
@@ -67,6 +76,17 @@ pub enum Source {
     File(String),
 }
 
+/// Who published what is replaced.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Before {
+    /// Nothing is replaced.
+    Nobody,
+    Same,
+    Other(String),
+    Unknown,
+}
+
 /// What the person sees. Every part of it is checked again at the click.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +103,9 @@ pub(crate) struct Card {
     pub bytes: String,
     pub target: InstallTarget,
     pub replaces: Option<String>,
+    pub before: Before,
+    /// The address that gave the file, if it is not the one that was asked.
+    pub from: Option<String>,
     pub sessions: u32,
 }
 
@@ -272,6 +295,40 @@ fn store(tx: &Transaction<'_>, asked: &Asked, mut receipt: Value) -> Result<()> 
     Ok(())
 }
 
+/// Whether the two sessions act for the same person. Of a session that is gone
+/// nobody knows it, and then it counts.
+fn together(tx: &Transaction<'_>, other: &str, own: &Registration) -> Result<bool> {
+    Ok(Joined::registration_in(tx, other)?.is_none_or(|r| r.owner == own.owner))
+}
+
+/// Who asked since then, once for each question.
+fn askers(tx: &Transaction<'_>, since: u64) -> Result<Vec<String>> {
+    Ok(tx
+        .prepare_cached(
+            "SELECT caller FROM agent_operations WHERE created_ms>?
+             AND json_extract(receipt,'$.install') IS NOT NULL",
+        )?
+        .query_map([since], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The questions that showed a card of exactly this artifact.
+fn about(tx: &Transaction<'_>, artifact: &str) -> Result<Vec<(Asked, String)>> {
+    let rows = tx
+        .prepare_cached(&format!(
+            "{ROW} WHERE json_extract(receipt,'$.install.card.artifact')=? ORDER BY created_ms DESC"
+        ))?
+        .query_map([artifact], row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|found| {
+            let receipt: Value = serde_json::from_str(&found.3)?;
+            let status = receipt["status"].as_str().unwrap_or_default().to_owned();
+            Ok((asked(found)?, status))
+        })
+        .collect()
+}
+
 /// How many questions of this session wait for its row in the list.
 pub(in crate::join) fn waiting(tx: &Transaction<'_>, session: &str) -> Result<u64> {
     Ok(tx
@@ -321,13 +378,12 @@ impl Joined {
             if all.iter().filter(undecided).count() >= OPEN || all.len() >= SWEPT as usize {
                 return Ok(Err("capacity"));
             }
-            let recent: usize = tx.query_row(
-                "SELECT count(*) FROM agent_operations WHERE caller=? AND created_ms>?
-                 AND json_extract(receipt,'$.install') IS NOT NULL",
-                (&order.caller, now.saturating_sub(HOUR_MS)),
-                |r| r.get(0),
-            )?;
-            if recent >= PER_HOUR {
+            let (mut own, mut all) = (0, 0);
+            for caller in askers(tx, now.saturating_sub(HOUR_MS))? {
+                own += usize::from(caller == order.caller);
+                all += usize::from(together(tx, &caller, &sender)?);
+            }
+            if own >= PER_HOUR || all >= PER_PERSON {
                 return Ok(Err("too_many"));
             }
             meanwhile(&mut order.receipt, Stage::Preparing);
@@ -370,6 +426,7 @@ impl Joined {
         asked: &Asked,
         card: Card,
     ) -> Result<Result<(), &'static str>> {
+        let at = (self.now)();
         let shown = self.db.write_with(|tx| {
             let (mut now, mut receipt) = one(tx, &asked.session, &asked.operation)?;
             let first = now.install.stage == Stage::Preparing;
@@ -379,18 +436,15 @@ impl Joined {
                 VOID
             );
             ensure!(same(tx, &now)?, VOID);
-            let before: bool = tx.query_row(
-                &format!(
-                    "SELECT EXISTS(SELECT 1 FROM (SELECT receipt FROM agent_operations
-                     WHERE caller=? AND json_extract(receipt,'$.install') IS NOT NULL
-                     ORDER BY created_ms DESC LIMIT {REMEMBERED})
-                     WHERE json_extract(receipt,'$.install.refused')=?)"
-                ),
-                (&now.session, &card.artifact),
-                |r| r.get(0),
-            )?;
-            if before {
-                return Ok(Err("refused_before"));
+            let own = Self::registration_in(tx, &now.session)?.context(VOID)?;
+            let since = at.saturating_sub(REMEMBERED_MS);
+            for (old, _) in about(tx, &card.artifact)? {
+                if old.install.refused.is_some()
+                    && (old.session == now.session
+                        || old.created > since && together(tx, &old.session, &own)?)
+                {
+                    return Ok(Err("refused_before"));
+                }
             }
             now.install.card = Some(card);
             now.install.stage = Stage::Waiting;
@@ -521,6 +575,17 @@ impl Joined {
             now.install.stage = Stage::Told;
             now.install.open = false;
             store(tx, &now, receipt)
+        })
+    }
+
+    /// Publisher and key of an artifact that a person had installed this way.
+    pub(crate) fn installed_by(&self, artifact: &str) -> Result<Option<(String, String)>> {
+        self.db.read_with(|tx| {
+            let mut all = about(tx, artifact)?.into_iter();
+            let done = all.find(|(_, status)| status == "accepted");
+            Ok(done
+                .and_then(|(asked, _)| asked.install.card)
+                .map(|card| (card.publisher, card.key)))
         })
     }
 

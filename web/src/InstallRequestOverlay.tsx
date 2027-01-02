@@ -23,19 +23,17 @@ export function InstallRequestFacts({
   return (
     <Box data-install-facts sx={{ fontSize: "0.8125rem", overflowWrap: "anywhere" }}>
       <Box component="dl" sx={{ m: 0 }}>
-        {installFacts(card).map(({ label, text, whole }) => (
+        {installFacts(card).map(({ label, text, warn }) => (
           <Box key={label} sx={{ display: "flex", gap: 1, py: 0.25 }}>
             <Box component="dt" sx={{ color: "text.secondary", flex: "0 0 7rem" }}>
               {label}
             </Box>
             <Box
               component="dd"
-              title={whole}
               sx={{
                 m: 0,
                 minWidth: 0,
-                ...(label === "Publisher" &&
-                  !card.known && { color: "warning.main", fontWeight: 600 }),
+                ...(warn && { color: "warning.main", fontWeight: 600 }),
               }}
             >
               {text}

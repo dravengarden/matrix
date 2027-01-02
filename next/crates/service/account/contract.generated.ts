@@ -52,11 +52,11 @@ export function decodeInstallKind(raw: unknown): T_InstallKind | Refusal {
   return raw === "workspace_extension" || raw === "machine_browser" ? raw : new Refusal("", "workspace_extension | machine_browser", raw);
 }
 
-export type T_InstallCard = { readonly session: T_Id; readonly operation: T_Id; readonly binding: T_Id; readonly machine: T_Id; readonly title: T_Detail; readonly reason: T_CardName; readonly source: T_InstallSource; readonly address: T_CardName; readonly kind: T_InstallKind; readonly plugin: T_Id; readonly version: T_Detail; readonly publisher: T_Detail; readonly key: T_Detail; readonly known: T_Flag; readonly digest: T_Id; readonly replaces?: T_Detail; readonly sessions: T_Count; readonly asked_ms: T_Count; readonly until_ms: T_Count };
+export type T_InstallCard = { readonly session: T_Id; readonly operation: T_Id; readonly binding: T_Id; readonly machine: T_Id; readonly title: T_Detail; readonly reason: T_CardName; readonly source: T_InstallSource; readonly address: T_CardName; readonly kind: T_InstallKind; readonly plugin: T_Id; readonly version: T_Detail; readonly publisher: T_Detail; readonly key: T_Detail; readonly known: T_Flag; readonly digest: T_Id; readonly replaces?: T_Detail; readonly replaces_publisher?: T_Detail; readonly replaces_unknown?: T_Flag; readonly fetched?: T_CardName; readonly sessions: T_Count; readonly asked_ms: T_Count; readonly until_ms: T_Count };
 
 export function decodeInstallCard(raw: unknown): T_InstallCard | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "operation", "binding", "machine", "title", "reason", "source", "address", "kind", "plugin", "version", "publisher", "key", "known", "digest", "replaces", "sessions", "asked_ms", "until_ms"];
+  const keys: readonly string[] = ["session", "operation", "binding", "machine", "title", "reason", "source", "address", "kind", "plugin", "version", "publisher", "key", "known", "digest", "replaces", "replaces_publisher", "replaces_unknown", "fetched", "sessions", "asked_ms", "until_ms"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
   const v_session = decodeId(raw["session"]);
@@ -105,6 +105,12 @@ export function decodeInstallCard(raw: unknown): T_InstallCard | Refusal {
   if (v_digest instanceof Refusal) return v_digest.at("digest");
   const v_replaces = Object.hasOwn(raw, "replaces") ? decodeDetail(raw["replaces"]) : undefined;
   if (v_replaces instanceof Refusal) return v_replaces.at("replaces");
+  const v_replaces_publisher = Object.hasOwn(raw, "replaces_publisher") ? decodeDetail(raw["replaces_publisher"]) : undefined;
+  if (v_replaces_publisher instanceof Refusal) return v_replaces_publisher.at("replaces_publisher");
+  const v_replaces_unknown = Object.hasOwn(raw, "replaces_unknown") ? decodeFlag(raw["replaces_unknown"]) : undefined;
+  if (v_replaces_unknown instanceof Refusal) return v_replaces_unknown.at("replaces_unknown");
+  const v_fetched = Object.hasOwn(raw, "fetched") ? decodeCardName(raw["fetched"]) : undefined;
+  if (v_fetched instanceof Refusal) return v_fetched.at("fetched");
   if (!Object.hasOwn(raw, "sessions")) return new Refusal("sessions", "required");
   const v_sessions = decodeCount(raw["sessions"]);
   if (v_sessions instanceof Refusal) return v_sessions.at("sessions");
@@ -114,7 +120,7 @@ export function decodeInstallCard(raw: unknown): T_InstallCard | Refusal {
   if (!Object.hasOwn(raw, "until_ms")) return new Refusal("until_ms", "required");
   const v_until_ms = decodeCount(raw["until_ms"]);
   if (v_until_ms instanceof Refusal) return v_until_ms.at("until_ms");
-  return { session: v_session, operation: v_operation, binding: v_binding, machine: v_machine, title: v_title, reason: v_reason, source: v_source, address: v_address, kind: v_kind, plugin: v_plugin, version: v_version, publisher: v_publisher, key: v_key, known: v_known, digest: v_digest, ...(v_replaces === undefined ? {} : { replaces: v_replaces }), sessions: v_sessions, asked_ms: v_asked_ms, until_ms: v_until_ms };
+  return { session: v_session, operation: v_operation, binding: v_binding, machine: v_machine, title: v_title, reason: v_reason, source: v_source, address: v_address, kind: v_kind, plugin: v_plugin, version: v_version, publisher: v_publisher, key: v_key, known: v_known, digest: v_digest, ...(v_replaces === undefined ? {} : { replaces: v_replaces }), ...(v_replaces_publisher === undefined ? {} : { replaces_publisher: v_replaces_publisher }), ...(v_replaces_unknown === undefined ? {} : { replaces_unknown: v_replaces_unknown }), ...(v_fetched === undefined ? {} : { fetched: v_fetched }), sessions: v_sessions, asked_ms: v_asked_ms, until_ms: v_until_ms };
 }
 
 export type T_InstallCards = readonly T_InstallCard[];

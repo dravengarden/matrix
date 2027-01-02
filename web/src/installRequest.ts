@@ -24,6 +24,12 @@ export interface InstallRequest {
   known: boolean;
   digest: string;
   replaces?: string;
+  /** Another publisher, whose extension this one takes the place of. */
+  replaces_publisher?: string;
+  /** What it replaces was not installed in a way that names its publisher here. */
+  replaces_unknown?: boolean;
+  /** The address that gave the file, if the first one led to another. */
+  fetched?: string;
   sessions: number;
   asked_ms: number;
   until_ms: number;
@@ -169,7 +175,21 @@ const SOURCE = { catalog: "Catalog", url: "Address", file: "File of the session"
 export interface InstallFact {
   label: string;
   text: string;
-  whole?: string;
+  warn?: boolean;
+}
+
+function replaced(card: InstallRequest): { text: string; warn: boolean } {
+  const { replaces, replaces_publisher: other } = card;
+  if (replaces === undefined) return { text: "Nothing", warn: false };
+  if (other !== undefined) {
+    return {
+      text: `${replaces} of ${other}. The publisher changes from ${other} to ${card.publisher}.`,
+      warn: true,
+    };
+  }
+  return card.replaces_unknown
+    ? { text: `${replaces}. Its publisher is not known here and may be another one.`, warn: true }
+    : { text: `${replaces} of the same publisher`, warn: false };
 }
 
 /** What the person decides on, in the order of its weight. */
@@ -184,15 +204,18 @@ export function installFacts(card: InstallRequest): InstallFact[] {
       text: card.known
         ? `${card.publisher} (known)`
         : `${card.publisher}: unknown publisher. This name is not checked. Installing trusts its key ${card.key} from now on.`,
+      warn: !card.known,
     },
+    { label: "Machine", text: card.machine },
     { label: "It can", text: does },
-    { label: "Replaces", text: card.replaces ?? "Nothing" },
+    { label: "Replaces", ...replaced(card) },
     {
       label: "Active sessions",
       text: card.sessions === 0 ? "None use it" : `${card.sessions} use the one it replaces`,
     },
     { label: SOURCE[card.source], text: card.address },
-    { label: "Digest", text: card.digest.slice(0, 19), whole: card.digest },
+    ...(card.fetched === undefined ? [] : [{ label: "Fetched from", text: card.fetched }]),
+    { label: "Digest", text: card.digest },
     { label: "Asked by", text: card.title },
   ];
 }

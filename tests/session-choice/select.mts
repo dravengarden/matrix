@@ -815,6 +815,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     if (reply.req.method === "GET") return json({ cards: installAsked() ? [{
       session: "n-second", operation: "ask-1", binding: "sha256:" + "2".repeat(64), machine: "fixture", title: "Second",
       reason: "I need it to read the open tickets of this project.", source: "url", address: "https://example.com/tickets.json",
+      fetched: "https://xn--gthub-n2e.com/tickets.json", replaces: "0.9.0", replaces_publisher: "fixture",
       kind: "workspace_extension", plugin: "tickets", version: "1.0.0", publisher: "somebody", key: "SHA256:" + "k".repeat(43),
       known: false, digest, sessions: 0, asked_ms: Date.now() - 1000, until_ms: Date.now() + 3_600_000,
     }] : [] });
@@ -3375,6 +3376,8 @@ const cases: Readonly<
     };
     await card().getByText("Install tickets 1.0.0 on ").first().waitFor();
     await card().getByText(/unknown publisher/).waitFor();
+    for (const text of ["The publisher changes from fixture to somebody.", "https://xn--gthub-n2e.com/tickets.json", "sha256:" + "1".repeat(64)])
+      await card().getByText(text).waitFor();
     await card().getByText("Reason given by the agent, not checked:").waitFor();
     assert.equal(await card().getByRole("button", { name: /always/i }).count(), 0);
     await pictures(page, phone, "extension-request");

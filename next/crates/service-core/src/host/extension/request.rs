@@ -8,7 +8,7 @@ use crate::join::{
     Joined,
     control::{
         Order, domain_operation,
-        installs::{Asked, Card, End, Source, Stage, VOID, expired},
+        installs::{Asked, Before, Card, End, Source, Stage, VOID, expired},
     },
 };
 use machine_wire::{CheckoutView, DesiredPlugin};
@@ -139,17 +139,46 @@ fn plain(text: &str) -> String {
         .filter(|c| {
             !c.is_control()
                 && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-                    | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{061c}' | '\u{e0000}'..='\u{e007f}')
+                    | '\u{2060}'..='\u{206f}' | '\u{ad}' | '\u{feff}' | '\u{061c}' | '\u{e0000}'..='\u{e007f}')
         })
         .collect()
 }
 
-/// Names of a package come from its publisher, whoever that is.
-fn name(text: &str, most: usize) -> bool {
-    !text.is_empty()
-        && text.len() <= most
-        && text.trim() == text
-        && text.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+/// The Machine names a file after a publisher, and has the same rule.
+fn publisher(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let gap = |b: &u8| b" .".contains(b);
+    name.len() <= 64
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b" .-_".contains(b))
+        && !bytes.windows(2).any(|two| two.iter().all(gap))
+}
+
+/// A name without what a reader easily overlooks.
+fn folded(name: &str) -> String {
+    name.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Nobody else may use these in a name, also where a Machine or the catalog
+/// does not have the first publisher yet.
+const OURS: [&str; 5] = [
+    "cowboy",
+    "matrix",
+    "stormbird",
+    "dravengarden",
+    "firstparty",
+];
+
+/// What the Machine accepts as a version: three numbers and nothing else.
+fn version(text: &str) -> bool {
+    text.len() <= 64
+        && semver::Version::parse(text).is_ok_and(|v| v.pre.is_empty() && v.build.is_empty())
 }
 
 impl Machines {
@@ -178,7 +207,7 @@ impl Desk {
         self: Arc<Self>,
         order: Order,
         machine: &str,
-        source: Source,
+        mut source: Source,
         reason: &str,
     ) -> Held<()> {
         if !self.machines.contains(machine) {
@@ -187,8 +216,11 @@ impl Desk {
                 "extensions cannot be asked for on this Machine",
             );
         }
-        if let Source::Url(url) = &source {
-            fetch::address(url).map_err(|(code, why)| (code, why.to_owned()))?;
+        if let Source::Url(url) = &mut source {
+            // From here on only the form that is really asked: an ASCII host,
+            // and everything unusual in the path as a percent code.
+            let asked = fetch::address(url).map_err(|(code, why)| (code, why.to_owned()))?;
+            *url = asked.into();
         }
         let reason = plain(reason);
         if reason.trim().is_empty() || reason.chars().count() > 500 {
@@ -213,7 +245,9 @@ impl Desk {
                         "only a session with Full access may name a url; give a file of your workspace or an extension of the catalog"
                     }
                     "one_at_a_time" => "an earlier question of this session is still open",
-                    "too_many" => "a session may ask three times in an hour",
+                    "too_many" => {
+                        "a session may ask three times in an hour, and all sessions of a person six times"
+                    }
                     "capacity" => "too many questions wait for the person",
                     _ => "this session may not change extensions",
                 },
@@ -251,7 +285,7 @@ impl Desk {
 
     /// Everything up to the card. Nothing of the file is run or unpacked.
     async fn show(self: Arc<Self>, asked: &Asked) -> Held<()> {
-        let bytes = self.bytes(asked).await?;
+        let (bytes, from) = self.bytes(asked).await?;
         let (desk, row) = (self.clone(), asked.clone());
         let (release, known, digest) = spawn_blocking(move || {
             let digest = hash(&bytes);
@@ -262,7 +296,7 @@ impl Desk {
         .await
         .map_err(broken)??;
         let card = self
-            .card(&asked.install.machine, &release, known, digest)
+            .card(&asked.install.machine, &release, known, digest, from)
             .await?;
         if card.target_has(&release) {
             return no(
@@ -273,12 +307,13 @@ impl Desk {
         let (root, row) = (self.root.clone(), asked.clone());
         match off(move || root.show_install(&row, card)).await {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(code)) => no(code, "a person refused exactly this to your session before"),
+            Ok(Err(code)) => no(code, "a person refused exactly this before"),
             Err(_) => no("session_changed", "the session changed meanwhile"),
         }
     }
 
-    async fn bytes(&self, asked: &Asked) -> Held<Vec<u8>> {
+    /// The file, and the last address if the first one sent us on.
+    async fn bytes(&self, asked: &Asked) -> Held<(Vec<u8>, Option<String>)> {
         match &asked.install.source {
             Source::Catalog {
                 plugin,
@@ -294,15 +329,17 @@ impl Desk {
                 let Some(release) = release else {
                     return no("not_found", "the catalog has no such extension");
                 };
-                serde_json::to_vec(release).map_err(broken)
+                Ok((serde_json::to_vec(release).map_err(broken)?, None))
             }
             Source::Url(url) => {
                 let _place = self.downloads.acquire().await.map_err(broken)?;
-                fetch::file(&fetch::Web, url)
+                let (bytes, last) = fetch::file(&fetch::Web, url)
                     .await
-                    .map_err(|(code, why)| (code, why.to_owned()))
+                    .map_err(|(code, why)| (code, why.to_owned()))?;
+                let last = String::from(last);
+                Ok((bytes, (last != *url).then_some(last)))
             }
-            Source::File(path) => self.workspace(&asked.session, path).await,
+            Source::File(path) => Ok((self.workspace(&asked.session, path).await?, None)),
         }
     }
 
@@ -357,7 +394,7 @@ impl Desk {
     }
 
     /// The same checks as for the catalog, and whether the catalog names the
-    /// key. It runs when the file arrives and again at the click.
+    /// publisher with this key. It runs when the file arrives and again at the click.
     fn check(&self, bytes: &[u8]) -> Held<(Release, bool)> {
         let Ok(desired) = serde_json::from_slice::<DesiredPlugin>(bytes) else {
             return no("invalid_extension", "the file is not a signed extension");
@@ -367,30 +404,41 @@ impl Desk {
             return no("kind_not_supported", KINDS);
         }
         let (pins, key) = (&self.manager.releases, &desired.publisher_public_key);
-        let known = pins.iter().any(|p| p.desired.publisher_public_key == *key);
-        if !known {
-            if release.plugin_kind != PluginKind::WorkspaceExtension {
-                return no("kind_not_supported", KINDS);
-            }
-            let known = |p: &Release| {
-                let p = &p.desired.release.publisher;
-                p.trim().eq_ignore_ascii_case(release.publisher.trim())
-            };
-            if pins.iter().any(known) {
-                return no(
-                    "publisher_mismatch",
-                    "it names a known publisher, but another key signed it",
-                );
-            }
-        }
-        if !name(&release.plugin_version, 64)
-            || !name(&release.publisher, 128)
+        if !publisher(&release.publisher)
+            || !version(&release.plugin_version)
             || crate::id("plugin", &release.plugin_id).is_err()
+            // The Machine keeps the keys of publishers in this folder.
+            || release.plugin_id == "trust"
         {
             return no(
                 "invalid_extension",
                 "it has an invalid name, version or publisher",
             );
+        }
+        let known = pins
+            .iter()
+            .map(|p| &p.desired)
+            .any(|p| p.publisher_public_key == *key && p.release.publisher == release.publisher);
+        if !known {
+            if release.plugin_kind != PluginKind::WorkspaceExtension {
+                return no("kind_not_supported", KINDS);
+            }
+            let name = folded(&release.publisher);
+            let mut pins = pins.iter().map(|p| &p.desired.release);
+            if OURS.iter().any(|ours| name.contains(ours))
+                || pins.clone().any(|p| folded(&p.publisher) == name)
+            {
+                return no(
+                    "publisher_mismatch",
+                    "it uses the name of a known publisher, whose key did not sign it",
+                );
+            }
+            if pins.any(|p| p.plugin_id == release.plugin_id) {
+                return no(
+                    "publisher_mismatch",
+                    "an extension of the catalog has this name, and its publisher did not sign this one",
+                );
+            }
         }
         match catalog::inspect(desired) {
             Ok(release) => Ok((release, known)),
@@ -408,6 +456,7 @@ impl Desk {
         release: &Release,
         known: bool,
         bytes: String,
+        from: Option<String>,
     ) -> Held<Card> {
         let r = &release.desired.release;
         let away = || {
@@ -439,7 +488,22 @@ impl Desk {
                 ),
                 _ => away(),
             })?;
+        let signer = (
+            r.publisher.clone(),
+            release.desired.publisher_public_key.clone(),
+        );
+        let before = match &row {
+            Some(row) => Some(self.installed_by(&row.generation_digest).await?),
+            None => None,
+        };
         Ok(Card {
+            from,
+            before: match before {
+                Some(Some(before)) if before == signer => Before::Same,
+                Some(Some((name, _))) => Before::Other(name),
+                Some(None) => Before::Unknown,
+                None => Before::Nobody,
+            },
             plugin: r.plugin_id.clone(),
             version: r.plugin_version.clone(),
             kind: r.plugin_kind.clone(),
@@ -452,6 +516,20 @@ impl Desk {
             replaces: row.as_ref().map(|p| p.plugin_version.clone()),
             sessions: row.map_or(0, |p| p.active_session_leases as u32),
         })
+    }
+
+    /// Publisher and key of what is installed. The Machine does not say it, so
+    /// only what came from the catalog or from such a question is known.
+    async fn installed_by(&self, artifact: &str) -> Held<Option<(String, String)>> {
+        let mut pins = self.manager.releases.iter().map(|p| &p.desired);
+        if let Some(pin) = pins.find(|p| p.release.artifact_digest == artifact) {
+            let key = pin.publisher_public_key.clone();
+            return Ok(Some((pin.release.publisher.clone(), key)));
+        }
+        let (root, artifact) = (self.root.clone(), artifact.to_owned());
+        off(move || root.installed_by(&artifact))
+            .await
+            .map_err(broken)
     }
 
     fn keep(&self, asked: &Asked, bytes: &[u8]) -> anyhow::Result<()> {
@@ -514,7 +592,7 @@ impl Desk {
         // The type of the contract has private rules, so it is made by them.
         let mut raw = json!({"session":asked.session,"operation":asked.operation,
             "binding":asked.binding()?,"machine":asked.install.machine,
-            "title":self.root.install_title(&asked.session)?,"reason":asked.install.reason,
+            "title":plain(&self.root.install_title(&asked.session)?),"reason":asked.install.reason,
             "source":source,"address":address,"kind":card.kind,"plugin":card.plugin,
             "version":card.version,"publisher":card.publisher,"key":card.key,
             "known":card.known,"digest":card.artifact,"sessions":card.sessions,
@@ -522,6 +600,14 @@ impl Desk {
             "until_ms":asked.created + crate::join::control::installs::LIFE_MS});
         if let Some(version) = &card.replaces {
             raw["replaces"] = json!(version);
+        }
+        if let Some(from) = &card.from {
+            raw["fetched"] = json!(from);
+        }
+        match &card.before {
+            Before::Nobody | Before::Same => {}
+            Before::Other(name) => raw["replaces_publisher"] = json!(name),
+            Before::Unknown => raw["replaces_unknown"] = json!(true),
         }
         Ok(serde_json::from_value(raw)?)
     }
@@ -538,7 +624,7 @@ const AWAY: (Code, &str) = (
 );
 const UNCLEAR: (Code, &str) = (
     STALE,
-    "An earlier change of this extension has no known end yet. Nothing was installed. Try again later.",
+    "An earlier change of this extension has no known end yet. Nothing was installed. Choose Install again in a few minutes. Then it goes on, also if that end stays unknown.",
 );
 const OPEN_END: (Code, &str) = (
     Code::GATEWAY_TIMEOUT,
@@ -624,7 +710,13 @@ impl Desk {
         };
         let machine = asked.install.machine.clone();
         let fresh = match self
-            .card(&machine, &release, known, card.bytes.clone())
+            .card(
+                &machine,
+                &release,
+                known,
+                card.bytes.clone(),
+                card.from.clone(),
+            )
             .await
         {
             Ok(fresh) => fresh,
@@ -704,7 +796,7 @@ impl Desk {
             .ok_or(AWAY)?;
         let (db, at) = (self.manager.db.clone(), step.clone());
         let blocked =
-            off(move || db.read_with(|tx| history::unclear(tx, &at.machine_id, &at.plugin_id)));
+            off(move || db.read_with(|tx| history::held(tx, &at.machine_id, &at.plugin_id, true)));
         if blocked.await.map_err(|_| AWAY)? {
             return Err(UNCLEAR);
         }
@@ -890,5 +982,44 @@ impl Desk {
             )
             .await;
         }
+    }
+}
+
+#[test]
+fn a_publisher_has_one_plain_name_and_a_version_is_three_numbers() {
+    for name in ["ours", "Some One", "a", "a.b-c_d", "cowboy-first-party"] {
+        assert!(publisher(name), "{name}");
+    }
+    let long = "a".repeat(65);
+    for name in [
+        "",
+        ".a",
+        "a.",
+        " a",
+        "a  b",
+        "a..b",
+        "a. b",
+        "/etc/x",
+        "../up",
+        "./ours",
+        "a/b",
+        "a\\b",
+        "a\nb",
+        "g\u{456}thub",
+        &long,
+    ] {
+        assert!(!publisher(name), "{name}");
+    }
+    assert_eq!(folded("Cowboy First_Party"), folded("cowboy-first-party"));
+    assert!(version("1.20.3"));
+    for text in [
+        "1",
+        "1.0",
+        "1.0.0-a",
+        "1.0.0+a",
+        "01.0.0",
+        "1.0.0 on falcon? Checked",
+    ] {
+        assert!(!version(text), "{text}");
     }
 }

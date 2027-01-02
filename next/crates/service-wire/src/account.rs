@@ -911,6 +911,12 @@ pub struct InstallCard {
     pub digest: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaces: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaces_publisher: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaces_unknown: Option<Flag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fetched: Option<CardName>,
     pub sessions: Count,
     pub asked_ms: Count,
     pub until_ms: Count,
@@ -937,6 +943,12 @@ impl<'de> serde::Deserialize<'de> for InstallCard {
             digest: Id,
             #[serde(default, deserialize_with = "present")]
             replaces: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            replaces_publisher: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            replaces_unknown: Option<Flag>,
+            #[serde(default, deserialize_with = "present")]
+            fetched: Option<CardName>,
             sessions: Count,
             asked_ms: Count,
             until_ms: Count,
@@ -1067,6 +1079,23 @@ impl<'de> serde::Deserialize<'de> for InstallCard {
                 )));
             }
         }
+        for value in wire.replaces_publisher.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "InstallCard.replaces_publisher: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+
+        for value in wire.fetched.as_slice() {
+            if value.chars().count() > 2048 {
+                return Err(serde::de::Error::custom(format!(
+                    "InstallCard.fetched: expected length <= 2048, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
         if !(0..=9007199254740991).contains(&wire.sessions) {
             return Err(serde::de::Error::custom(format!(
                 "InstallCard.sessions: expected 0..=9007199254740991, got {:?}",
@@ -1102,6 +1131,9 @@ impl<'de> serde::Deserialize<'de> for InstallCard {
             known: wire.known,
             digest: wire.digest,
             replaces: wire.replaces,
+            replaces_publisher: wire.replaces_publisher,
+            replaces_unknown: wire.replaces_unknown,
+            fetched: wire.fetched,
             sessions: wire.sessions,
             asked_ms: wire.asked_ms,
             until_ms: wire.until_ms,

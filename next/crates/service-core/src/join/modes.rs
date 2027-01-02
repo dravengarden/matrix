@@ -206,14 +206,16 @@ impl Joined {
         Ok(most)
     }
 
-    /// Whether nothing of what this session does is asked about.
+    /// Whether nothing of what this session does is asked about. Nobody knows it
+    /// of a session without a chosen or reported mode, and then it is not so.
     pub(super) fn acts_freely(
         &self,
         tx: &Transaction<'_>,
         s: &str,
         reg: &Registration,
     ) -> Result<bool> {
-        Ok(self.allowed_mode(tx, s, reg)? == FULL)
+        let known = chosen(tx, s)?.is_some() || self.has_modes(reg) && reported(tx, s)?.is_some();
+        Ok(known && self.allowed_mode(tx, s, reg).is_ok_and(|most| most == FULL))
     }
 
     /// A session must not have a wider one do what it may not do itself.

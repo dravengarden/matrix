@@ -89,13 +89,14 @@ pub(super) fn address(text: &str) -> Result<reqwest::Url, Refused> {
     plain.then_some(url).ok_or(ADDRESS)
 }
 
-pub(super) async fn file(net: &impl Net, text: &str) -> Result<Vec<u8>, Refused> {
+/// The file, and the address that gave it after every redirect.
+pub(super) async fn file(net: &impl Net, text: &str) -> Result<(Vec<u8>, reqwest::Url), Refused> {
     tokio::time::timeout(WHOLE, follow(net, address(text)?))
         .await
         .map_err(|_| SLOW)?
 }
 
-async fn follow(net: &impl Net, mut url: reqwest::Url) -> Result<Vec<u8>, Refused> {
+async fn follow(net: &impl Net, mut url: reqwest::Url) -> Result<(Vec<u8>, reqwest::Url), Refused> {
     for _ in 0..=REDIRECTS {
         let host = url.host_str().ok_or(ADDRESS)?;
         let literal = host.trim_start_matches('[').trim_end_matches(']');
@@ -114,7 +115,7 @@ async fn follow(net: &impl Net, mut url: reqwest::Url) -> Result<Vec<u8>, Refuse
             .map(|ip| SocketAddr::new(ip, PORT))
             .collect();
         match net.get(&url, &to).await? {
-            Reply::File(bytes) => return Ok(bytes),
+            Reply::File(bytes) => return Ok((bytes, url)),
             Reply::Moved(next) => {
                 url = address(url.join(&next).map_err(|_| ADDRESS)?.as_str())?;
             }
@@ -213,7 +214,7 @@ mod tests {
         url: &str,
         names: &[(&'static str, &'static [&'static str])],
         moved: &[&str],
-    ) -> (Result<Vec<u8>, Refused>, Vec<(String, Vec<SocketAddr>)>) {
+    ) -> (Result<String, Refused>, Vec<(String, Vec<SocketAddr>)>) {
         let mut replies: VecDeque<_> = moved.iter().map(|to| Reply::Moved((*to).into())).collect();
         replies.push_back(Reply::File(b"it".to_vec()));
         let net = Fake {
@@ -221,7 +222,10 @@ mod tests {
             replies: Mutex::new(replies),
             asked: Mutex::default(),
         };
-        let done = file(&net, url).await;
+        let done = file(&net, url).await.map(|(bytes, from)| {
+            assert_eq!(bytes, b"it");
+            from.into()
+        });
         (done, net.asked.into_inner().unwrap())
     }
 
@@ -229,7 +233,7 @@ mod tests {
     async fn only_checked_public_addresses_are_asked() {
         const OUT: &[&str] = &["93.184.216.34"];
         let (done, asked) = run("https://a.test/x", &[("a.test", OUT)], &[]).await;
-        assert_eq!(done.unwrap(), b"it");
+        assert_eq!(done.unwrap(), "https://a.test/x");
         assert_eq!(asked[0].1, ["93.184.216.34:443".parse().unwrap()]);
         // One internal address among public ones is enough.
         const MIXED: &[&str] = &["93.184.216.34", "100.100.1.2"];
@@ -252,6 +256,11 @@ mod tests {
             let (done, _) = run("https://a.test/x", &[("a.test", OUT)], &[next]).await;
             assert_eq!(done, Err(ADDRESS), "{next}");
         }
+        // The card names the address that gave the file.
+        let two = [("a.test", OUT), ("xn--gthub-n2e.com", OUT)];
+        let (done, asked) = run("https://a.test/x", &two, &["//g\u{456}thub.com/\u{202e}y"]).await;
+        assert_eq!(done.unwrap(), asked[1].0);
+        assert_eq!(asked[1].0, "https://xn--gthub-n2e.com/%E2%80%AEy");
         // The same name answers differently the second time.
         let changed: &[(_, &[&str])] = &[("a.test", OUT), ("a.test", &["127.0.0.1"])];
         let (done, asked) = run("https://a.test/x", changed, &["/y"]).await;
@@ -259,6 +268,23 @@ mod tests {
         let again = [("a.test", OUT); 5];
         let (done, asked) = run("https://a.test/x", &again, &["/1", "/2", "/3", "/4"]).await;
         assert_eq!((done, asked.len()), (Err(ROUND), 4));
+    }
+
+    #[test]
+    fn an_address_has_one_plain_form() {
+        for (written, asked) in [
+            ("https://g\u{456}thub.com/t", "https://xn--gthub-n2e.com/t"),
+            (
+                "https://a.test/\u{202e}nosj",
+                "https://a.test/%E2%80%AEnosj",
+            ),
+            (
+                "https://a\n.te\u{ad}s\tt/\u{200b}",
+                "https://a.test/%E2%80%8B",
+            ),
+        ] {
+            assert_eq!(address(written).unwrap().as_str(), asked);
+        }
     }
 
     #[test]

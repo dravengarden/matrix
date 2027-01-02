@@ -18,6 +18,8 @@ pub struct Extensions {
     files: BTreeMap<String, String>,
     /// Something else was installed in this place meanwhile.
     changed: bool,
+    /// An extension that is there already, and its artifact.
+    has: Option<(String, String)>,
     /// The Machine installs and its answer is lost.
     silent: bool,
     installed: Vec<String>,
@@ -43,7 +45,10 @@ impl Extensions {
             }
             "observe_plugin_installation" => {
                 let query: InstallTargetQuery = serde_json::from_value(c["query"].clone())?;
-                let target = if self.changed {
+                let has = self.has.as_ref().filter(|(id, _)| *id == query.plugin_id);
+                let target = if let Some((_, artifact)) = has {
+                    json!({"state":"installed","revision":revision,"generation_digest":artifact})
+                } else if self.changed {
                     json!({"state":"removed","revision":revision})
                 } else {
                     json!({"state":"vacant"})
@@ -214,7 +219,12 @@ async fn desk(root: &Path, service: &Path) -> Result<(Rig, Issuer)> {
     let cfg = config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     fs::create_dir(root.join("known"))?;
-    let pin = crate::extension_start::signed(&root.join("known"), false, false, "known", "ours")?;
+    let pin = crate::extension_start::signed(
+        &root.join("known"),
+        false,
+        false,
+        ["known", "1.0.0", "ours"],
+    )?;
     for (key, value) in [
         ("agent_calls", json!({"mode":"tasks"})),
         ("agent_messages", json!(true)),
@@ -240,7 +250,7 @@ async fn desk(root: &Path, service: &Path) -> Result<(Rig, Issuer)> {
     for id in ["one", "two", "three"] {
         let dir = root.join(id);
         fs::create_dir(&dir)?;
-        crate::extension_start::signed(&dir, false, false, id, "someone")?;
+        crate::extension_start::signed(&dir, false, false, [id, "1.0.0", "someone"])?;
         let text = fs::read_to_string(dir.join("pin"))?;
         r.extensions.files.insert(format!("{id}.json"), text);
     }
@@ -327,17 +337,76 @@ async fn an_extension_is_installed_once_and_only_by_a_person_who_signed_in_just_
     let many = r.wants("n-a", "four", json!({"file":"three.json"})).await?;
     assert_eq!(many["error"]["code"], "too_many", "{many}");
 
-    // A refused one is not asked for again by the same session.
-    let catalog = json!({"plugin":"known","version":"1","digest":
-        serde_json::from_slice::<Value>(&fs::read(root.path().join("known/pin"))?)?["release"]["artifact_digest"]});
-    r.wants(TARGET, "known", catalog.clone()).await?;
+    ensure!(r.cards().await?.is_empty());
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_requested_extension_cannot_pass_for_another_and_a_refusal_holds_for_every_session()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut r, _issuer) = desk(root.path(), Path::new(BIN)).await?;
+    for (file, parts) in [
+        ("path", ["path", "1.0.0", "../../up"]),
+        ("ours", ["new", "1.0.0", "O-urs"]),
+        ("taken", ["known", "1.1.0", "someone"]),
+    ] {
+        let dir = root.path().join(file);
+        fs::create_dir(&dir)?;
+        crate::extension_start::signed(&dir, false, false, parts)?;
+        let text = fs::read_to_string(dir.join("pin"))?;
+        r.extensions.files.insert(format!("{file}.json"), text);
+    }
+    // Nobody knows the access mode of this session.
+    let url = json!({"url":"https://files.invalid/tickets.json"});
+    let url = r.wants("n-a", "url", url).await?;
+    assert_eq!(url["error"]["code"], "needs_full_access", "{url}");
+
+    let pin: Value = serde_json::from_slice(&fs::read(root.path().join("known/pin"))?)?;
+    let artifact = pin["release"]["artifact_digest"].clone();
+    let catalog = json!({"plugin":"known","version":"1.0.0","digest":artifact});
+    r.wants("n-a", "known", catalog.clone()).await?;
     let card = r.cards().await?[0].clone();
     assert_eq!(card["known"], true);
     let (status, _) = r.decides(&card, false, "__Host-session=synthetic").await?;
     assert_eq!(status, 204);
     let again = r.wants(TARGET, "again", catalog).await?;
     assert_eq!(again["value"]["error"], "refused_before", "{again}");
-    ensure!(r.cards().await?.is_empty());
+
+    for (session, file, why) in [
+        ("n-a", "path", "invalid_extension"),
+        ("n-a", "ours", "publisher_mismatch"),
+        (TARGET, "taken", "publisher_mismatch"),
+    ] {
+        let source = json!({"file":format!("{file}.json")});
+        let end = r.wants(session, file, source).await?;
+        assert_eq!(end["value"]["error"], why, "{file} {end}");
+    }
+
+    // The card says whose extension it replaces.
+    let text = artifact.as_str().context("digest")?.to_owned();
+    r.extensions.has = Some(("one".into(), text));
+    let event = json!({"type":"event","event":{"event":"plugin_inventory","observed_at_ms":1,"plugins":[{
+        "plugin_id":"one","plugin_version":"0.1.0","plugin_kind":"workspace_extension","generation_digest":artifact,
+        "installation_revision":format!("installation-{}", "a".repeat(64)),"contract_fingerprint":artifact,
+        "state":"active","active_session_leases":0,"replica_state":"absent","materialization_state":"not_installed"}]}});
+    r.ws.send(Message::Text(event.to_string().into())).await?;
+    r.pump(300).await?;
+    r.wants(TARGET, "one", json!({"file":"one.json"})).await?;
+    let card = r.cards().await?[0].clone();
+    assert_eq!(card["replaces"], "0.1.0", "{card}");
+    assert_eq!(card["replaces_publisher"], "ours", "{card}");
+
+    // One more session is not one more set of questions for the person.
+    r.person(create("n-third")).await?;
+    r.until("no session", |r| r.launched().len() == 3).await?;
+    r.managed(&["n-a", TARGET, "n-third"]).await?;
+    r.granted().await?;
+    let many = r
+        .wants("n-third", "more", json!({"file":"two.json"}))
+        .await?;
+    assert_eq!(many["error"]["code"], "too_many", "{many}");
     r.host.stop().await
 }
 
