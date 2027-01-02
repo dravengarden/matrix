@@ -84,6 +84,8 @@ let loseFork = false;
 const forkReceipts = new Map<string, string>();
 let arranged = new Arrangement();
 const chosenModes = new Map<string, string>();
+/** Sessions whose program runs on another Machine than their files. */
+const distant = new Set<string>();
 const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
 /** Texts kept with a session for every device. */
@@ -250,7 +252,8 @@ function summary(id: string): Json {
     ...(offers.has("quota") ? { login_scope:"fixture", context:{used:29621,size:258400,observed_at_ms:at} } : {}),
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
-    provider: unsent.has(id) ? "claude-code" : offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : offers.has("apiKey") ? "matrix-pi-deepseek" : gapProvider(),
+    ...(distant.has(id) ? { split_place: { runtime: "far", files: "fixture" } } : {}),
+    provider: distant.has(id) ? "antigravity" : unsent.has(id) ? "claude-code" : offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : offers.has("apiKey") ? "matrix-pi-deepseek" : gapProvider(),
     ...(offers.has("unplaced") ? {} : { project: "demo" }),
     created_ms: at + (offers.has("replaced:" + id) ? 1000 : 0) + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
@@ -532,6 +535,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
     if (typeof asked["title"] === "string") titles.set(id, asked["title"]);
     await createAnswer?.promise;
     if (typeof asked["mode"] === "string") chosenModes.set(id, asked["mode"]);
+    if (asked["provider"] === "antigravity" && offers.has("head")) distant.add(id);
   }
   if (asked["tag"] === "fork") {
     if (!copies.has(id)) {
@@ -1053,6 +1057,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           ...(offers.has("mode") ? { access_modes: modes } : {}),
           ...later(),
         },
+        // Its program runs beside no project. Its files are on the other Machine.
+        ...(offers.has("head") ? [{machine:"far",provider:"antigravity",scope:"distant",hands:["fixture"]}] : []),
         ...(offers.has("picker") ? [{machine:"remote",provider:signIn.provider,account:"fixture",scope:"second",version:"1",digest:"release"}] : []),
         ...(moved.size > 0 || unsent.size > 0 ? [{ machine: "fixture", provider: "claude-code", scope: "moved" }] : []),
       ],
@@ -1068,6 +1074,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("create_context") ? { create_context:true } : {}),
       ...(offers.has("cache") ? { cache_renewal:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("head") ? { display_names: { machines: { fixture: "hawk", far: "ovh-us" } } } : {}),
       ...(offers.has("namedMachine") ? { display_names: { machines: { fixture: "Studio" } } } : {}),
       ...(offers.has("noHolds") ? {} : { prompt_holds: true }),
       ...(offers.has("translation") ? { settings_translation: true } : {}),
@@ -2393,6 +2400,32 @@ async function lateCreate(context: BrowserContext, url: string, phone: boolean, 
     createAnswer.resolve();
     createAnswer = undefined;
   }
+}
+
+/** A person chooses a project and an agent. Where the program runs is said. */
+async function headCreate(context: BrowserContext, url: string, phone: boolean) {
+  const page = await opened(context, url, phone, ["head", "rename"]);
+  const form = await creation(page, phone);
+  // The Machine without files is no place for a project.
+  assert(!(await form.innerText()).includes("ovh-us"));
+  await form.getByText("Colocated · Workspace hawk · Runtime hawk").waitFor();
+  await form.getByRole("combobox", { name: "Agent" }).click();
+  await page.getByRole("option", { name: /Antigravity/ }).click();
+  await form.getByText("Split · Workspace hawk · Runtime ovh-us").waitFor();
+  await pictures(page, phone, "head-create");
+  await form.getByRole("textbox", { name: "Title", exact: true }).fill("Far program");
+  await form.getByRole("button", { name: START }).click();
+  const creates = () => commands.filter(row => row["tag"] === "create");
+  await until("one creation", () => creates().length === 1 && sessions.has(String(creates()[0]?.["session"])));
+  assert.equal(creates()[0]?.["provider"], "antigravity");
+  assert.equal(creates()[0]?.["project"], "demo");
+  assert(requests.includes("/accounts/distant/v1/commands"), "another account was asked");
+  const id = String(creates()[0]?.["session"]);
+  await destination(page, phone, id, "Far program");
+  await settle(page, phone, id, "Far program");
+  if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+  await page.getByText(/ovh-us → hawk/).filter({ visible: true }).first().waitFor();
+  await pictures(page, phone, "head-session");
 }
 
 async function reloadCreate(context: BrowserContext, url: string, phone: boolean, immediate: boolean) {
@@ -4598,6 +4631,7 @@ const cases: Readonly<
   createLateReloadMarked: (context, url, phone) => lateCreate(context, url, phone, "reload", true),
   createLateTabMarked: (context, url, phone) => lateCreate(context, url, phone, "tab", true),
   createLateAloneMarked: (context, url, phone) => lateCreate(context, url, phone, "alone", true),
+  headCreate,
   createImmediate: (context, url, phone) => reloadCreate(context, url, phone, true),
   createReload: (context, url, phone) => reloadCreate(context, url, phone, false),
   async create(context, url, phone) {
@@ -9429,6 +9463,7 @@ function start(offered: readonly string[]): void {
   installedExtension = false;
   Object.assign(signIn, { provider: offers.has("google") ? "antigravity" : offers.has("apiKey") ? "matrix-pi-deepseek" : "codex", id: "", state: "", code: "", until: 0, slow: 0, polls: 0, verdict: "" });
   chosenModes.clear();
+  distant.clear();
   titles.clear();
   trashed.clear();
   contents.clear();

@@ -73,6 +73,9 @@ impl Account {
     pub(super) fn uses_relay(&self, target: &crate::execution::Target) -> bool {
         target.routes(&self.place.machine, &self.provider)
     }
+    pub(super) fn place(&self) -> &ac::Place {
+        &self.place
+    }
     /// This scope is a further place of the account that another one names.
     pub(super) fn another_place(&self, scope: &str) -> bool {
         self.one_sign_in
@@ -193,7 +196,8 @@ impl Account {
             );
             protected::policy(&self.policy)?;
             ensure!(
-                cfg.execution.as_ref().is_some_and(|t| self.uses_relay(t)),
+                cfg.is_head(&self.place.machine)
+                    || cfg.execution.as_ref().is_some_and(|t| self.uses_relay(t)),
                 "Execution route required"
             );
         }
@@ -619,6 +623,10 @@ fn choices(
         .filter_map(|r| {
             let a = r.account.as_ref()?;
             let mut row = json!({"scope":r.scope,"provider":a.provider,"machine":r.machine});
+            // Its projects are on these Machines, never on its own.
+            if let Some(head) = cfg.heads.get(&r.machine) {
+                row["hands"] = json!(head.hands.keys().collect::<Vec<_>>());
+            }
             if a.another_place(&r.scope) {
                 row["account"] = json!(a.one_sign_in);
                 further.extend(a.native.clone().map(|login| (r.scope.clone(), login)));
@@ -1154,6 +1162,14 @@ pub(super) fn connect(
     // Worker and code connections must share one router, including on a
     // Machine with no local account routes.
     let mut execution = None;
+    let heads = if cfg.heads.is_empty() || db.needs_review() {
+        None
+    } else {
+        let network =
+            crate::execution::Network::heads(db.clone(), cfg.head_targets(), cfg.scope.clone())?;
+        execution = Some(Arc::new(network));
+        execution.clone()
+    };
     let limits = cfg.everyday.account().limits;
     for (scope, a) in configured {
         let provider = a.provider.clone();
@@ -1200,7 +1216,11 @@ pub(super) fn connect(
         };
         let places = preview.clone();
         let clock = time.clone();
-        let service = Joined::new(db.clone(), catalog, scope.clone())
+        let mut service = Joined::new(db.clone(), catalog, scope.clone());
+        if let Some(network) = heads.as_ref().filter(|_| cfg.is_head(&machine)) {
+            service = service.with_head(network, &machine)?;
+        }
+        let service = service
             .with_traces(traces.clone())
             .with_profiles(cfg.agent_profiles)
             .with_steer(cfg.steer)
@@ -1380,6 +1400,9 @@ pub(super) fn connect(
         .with_modes(cfg.access_modes)
         .with_offers(cfg.offers())
         .directory(members);
+    if let Some(network) = &execution {
+        service = service.with_relay(network);
+    }
     service.memory_defaults = memory_defaults;
     if !db.needs_review()
         && !db.read_with(|tx| {

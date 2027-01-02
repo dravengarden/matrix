@@ -61,6 +61,11 @@ pub enum Action {
         session_id: String,
         binding: Box<BindingV1>,
     },
+    /// Of a workspace whose binding never arrived.
+    AbandonPreparation {
+        session_id: String,
+        preparation: Box<PreparationV1>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
