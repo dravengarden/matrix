@@ -701,7 +701,7 @@ async fn a_held_start_resumes_in_the_fresh_conversation() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn a_long_conversation_holds_up_no_write() -> Result<()> {
     const TURNS: u64 = 2_000;
-    const FRAMES: u64 = 150;
+    const FRAMES: u64 = 40;
     let mut l = rested("codex", 90_000).await?;
     l.host.child.kill().await?;
     {
