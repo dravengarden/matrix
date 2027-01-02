@@ -260,24 +260,30 @@ fn apply(tx: &Transaction<'_>, ask: &FolderAsk, service: &Joined, caller: &Calle
                 "not accepted: there are too many sessions in folders"
             );
         }
-        // What was directly inside goes to the top, nothing else is removed.
+        // What was directly inside goes one level up, behind what is there and
+        // in its order, as in the old Matrix. Nothing else is removed.
         FolderChange::FolderRemove(q) => {
             exists(tx, Some(&q.id))?;
+            let parent: Option<Id> = tx.query_row(
+                "SELECT parent FROM service_folders WHERE id=?",
+                [&q.id],
+                |r| r.get(0),
+            )?;
             let inside: Vec<Id> = tx
                 .prepare("SELECT id FROM service_folders WHERE parent=? ORDER BY position,id")?
                 .query_map([&q.id], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             for id in inside {
                 tx.execute(
-                    "UPDATE service_folders SET parent=NULL,position=? WHERE id=?",
-                    (next(tx, None)?, id),
+                    "UPDATE service_folders SET parent=?,position=? WHERE id=?",
+                    (&parent, next(tx, parent.as_ref())?, id),
                 )?;
             }
             tx.execute(
                 "UPDATE service_places SET folder=? WHERE folder=?",
-                (TOP, &q.id),
+                (parent.as_deref().unwrap_or(TOP), &q.id),
             )?;
-            library::unfile(tx, &q.id)?;
+            library::unfile(tx, &q.id, parent.as_ref())?;
             tx.execute(
                 "DELETE FROM service_folder_defaults WHERE folder=?",
                 [&q.id],
