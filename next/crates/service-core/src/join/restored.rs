@@ -346,6 +346,12 @@ fn inventory(db: &Connection) -> Result<(Vec<String>, Option<String>)> {
     Ok((found, None))
 }
 
+/// Whether this release knows all that is stored. A deletion that is half done is
+/// no matter here: what is left of it belongs to no session any more.
+pub(crate) fn readable(db: &Connection) -> Result<bool> {
+    Ok(inventory(db)?.1.is_none())
+}
+
 /// A release before this one would leave the rest of a half-done deletion.
 pub(crate) fn backup_reader(db: &Connection) -> Result<ledger::BackupReader> {
     let half = || -> Result<bool> {
@@ -356,7 +362,7 @@ pub(crate) fn backup_reader(db: &Connection) -> Result<ledger::BackupReader> {
                 |r| r.get(0),
             )?)
     };
-    Ok(if inventory(db)?.1.is_some() || half()? {
+    Ok(if !readable(db)? || half()? {
         ledger::BackupReader::NewerRelease
     } else {
         ledger::BackupReader::Current

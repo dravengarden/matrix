@@ -2,50 +2,72 @@
 //! number to a later one. It names its stores, each with its kind and its own
 //! position, so that only the store itself knows what a position means. Today
 //! there is one: the ledger, of the kind `sqlite`.
+pub mod passing;
+
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
-pub(super) const FORMAT: u32 = 1;
-pub(super) const LEDGER: &str = "ledger";
-pub(super) const SQLITE: &str = "sqlite";
+pub const FORMAT: u32 = 1;
+pub const LEDGER: &str = "ledger";
+pub const SQLITE: &str = "sqlite";
 
 /// Proves which node asks. Never a part of an answer.
-pub(super) const TOKEN: &str = "matrix-node";
+pub const TOKEN: &str = "matrix-node";
 /// The state a node has, on a request that it passes on.
-pub(super) const STATE: &str = "matrix-state";
+pub const STATE: &str = "matrix-state";
 /// On the answer to it: how many bytes are the answer. A message follows.
-pub(super) const ANSWER: &str = "matrix-answer";
+pub const ANSWER: &str = "matrix-answer";
 /// On the answer to it: the request changed nothing.
-pub(super) const READ: &str = "matrix-read";
+pub const READ: &str = "matrix-read";
 
-pub(super) const NEXT: &str = "/v1/node/next";
-pub(super) const COMPARE: &str = "/v1/node/compare";
-pub(super) const PARTS: &str = "/v1/node/parts";
+/// The device that asked the node, by its address on the overlay.
+pub const DEVICE: &str = "matrix-device";
+
+/// A read that both sides answer, see `check`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Question {
+    pub path: String,
+    pub body: serde_json::Value,
+}
+
+/// What the main answers to it, and of which state.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Told {
+    pub at: u64,
+    pub order: u64,
+    pub status: u16,
+    pub digest: String,
+}
 
 /// What a node has.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub(super) struct Has {
-    pub(super) format: u32,
-    pub(super) order: u64,
-    pub(super) stores: Vec<Position>,
+pub struct Has {
+    pub format: u32,
+    pub order: u64,
+    pub stores: Vec<Position>,
     /// The checksums of its rows, after the main said that it began anew.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) rows: Option<String>,
+    pub rows: Option<String>,
+    /// Sessions that a person ended at the node while the main was away. Each
+    /// has one name for ever, so to say it twice ends nothing else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(super) struct Position {
-    pub(super) id: String,
-    pub(super) kind: String,
-    pub(super) at: u64,
+pub struct Position {
+    pub id: String,
+    pub kind: String,
+    pub at: u64,
     /// The copy is not at `at` yet: it has pages of several states.
     #[serde(default)]
-    pub(super) plain: bool,
+    pub plain: bool,
 }
 
 impl Has {
-    pub(super) fn new(order: u64, at: u64) -> Self {
+    pub fn new(order: u64, at: u64) -> Self {
         Self {
             format: FORMAT,
             order,
@@ -56,32 +78,33 @@ impl Has {
                 plain: false,
             }],
             rows: None,
+            left: Vec::new(),
         }
     }
-    pub(super) fn ledger(&self) -> Option<&Position> {
+    pub fn ledger(&self) -> Option<&Position> {
         let one = self.stores.iter().find(|s| s.id == LEDGER)?;
         (self.format == FORMAT && one.kind == SQLITE).then_some(one)
     }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Head {
-    pub(super) format: u32,
+pub struct Head {
+    pub format: u32,
     /// Which ledger it is. Another one begins when a restored one is released.
-    pub(super) mark: String,
+    pub mark: String,
     /// The state that a node has after this message.
-    pub(super) order: u64,
+    pub order: u64,
     /// It brings the rows that are new after this one.
-    pub(super) since: u64,
-    pub(super) rows: Rows,
+    pub since: u64,
+    pub rows: Rows,
     /// The sessions whose change this message brings, each with its number.
-    pub(super) changed: Vec<(String, u64)>,
-    pub(super) stores: Vec<Part>,
+    pub changed: Vec<(String, u64)>,
+    pub stores: Vec<Part>,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Rows {
+pub enum Rows {
     /// So many bytes of them follow, packed.
     Here(u32),
     /// The main began anew. Say which ones are here.
@@ -91,15 +114,15 @@ pub(super) enum Rows {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Part {
-    pub(super) id: String,
-    pub(super) kind: String,
-    pub(super) what: What,
+pub struct Part {
+    pub id: String,
+    pub kind: String,
+    pub what: What,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum What {
+pub enum What {
     Nothing,
     /// An increment of so many bytes.
     Here(u32),
@@ -107,20 +130,20 @@ pub(super) enum What {
     Compare,
 }
 
-pub(super) struct Message {
-    pub(super) head: Head,
-    pub(super) rows: Vec<u8>,
-    pub(super) ledger: Vec<u8>,
+pub struct Message {
+    pub head: Head,
+    pub rows: Vec<u8>,
+    pub ledger: Vec<u8>,
 }
 
 impl Message {
-    pub(super) fn ledger(&self) -> Result<&What> {
+    pub fn ledger(&self) -> Result<&What> {
         let one = self.head.stores.iter().find(|s| s.id == LEDGER);
         let one = one.filter(|s| s.kind == SQLITE).context("no ledger")?;
         Ok(&one.what)
     }
 
-    pub(super) fn bytes(&self) -> Result<Vec<u8>> {
+    pub fn bytes(&self) -> Result<Vec<u8>> {
         let head = serde_json::to_vec(&self.head)?;
         let mut out = u32::try_from(head.len())?.to_le_bytes().to_vec();
         out.extend(head);
@@ -129,7 +152,7 @@ impl Message {
         Ok(out)
     }
 
-    pub(super) fn parse(bytes: &[u8]) -> Result<Self> {
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
         let (length, rest) = bytes.split_first_chunk().context("cut message")?;
         let (head, rest) = rest
             .split_at_checked(u32::from_le_bytes(*length) as usize)
@@ -166,7 +189,7 @@ impl Message {
 }
 
 /// A row by its name and bytes.
-pub(super) fn sum(key: &str, value: &[u8]) -> u64 {
+pub fn sum(key: &str, value: &[u8]) -> u64 {
     use sha2::{Digest, Sha256};
     let hash = Sha256::new()
         .chain_update(key.as_bytes())
@@ -176,33 +199,33 @@ pub(super) fn sum(key: &str, value: &[u8]) -> u64 {
     u64::from_le_bytes(hash[..8].try_into().expect("8 bytes"))
 }
 
-pub(super) type Row = (String, Option<String>);
+pub type Row = (String, Option<String>);
 
 /// With the places, in the list that a node sent, of rows that are gone.
 #[derive(Default, Serialize, Deserialize)]
-pub(super) struct Packed {
-    pub(super) rows: Vec<Row>,
+pub struct Packed {
+    pub rows: Vec<Row>,
     #[serde(default)]
-    pub(super) gone: Vec<u32>,
+    pub gone: Vec<u32>,
 }
 
 const MOST: u64 = 64 << 20;
 
-pub(super) fn pack(value: &impl Serialize) -> Result<Vec<u8>> {
+pub fn pack(value: &impl Serialize) -> Result<Vec<u8>> {
     Ok(zstd::bulk::compress(&serde_json::to_vec(value)?, 6)?)
 }
 
-pub(super) fn open<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+pub fn open<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     let text = zstd::stream::read::Decoder::new(bytes)?.take(MOST);
     Ok(serde_json::from_reader(std::io::BufReader::new(text))?)
 }
 
-pub(super) fn sums(all: impl Iterator<Item = u64>) -> String {
+pub fn sums(all: impl Iterator<Item = u64>) -> String {
     use base64::{Engine, engine::general_purpose::STANDARD};
     STANDARD.encode(all.flat_map(u64::to_le_bytes).collect::<Vec<_>>())
 }
 
-pub(super) fn unsums(text: &str) -> Result<Vec<u64>> {
+pub fn unsums(text: &str) -> Result<Vec<u64>> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let bytes = STANDARD.decode(text)?;
     let (all, rest) = bytes.as_chunks();

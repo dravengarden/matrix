@@ -1,7 +1,7 @@
 //! The one way from a node to the main. Every request that the node does not
 //! answer goes here as it came, whatever it is, and is sent once. Only the page
 //! repeats, by its operation.
-use super::{Main, wire};
+use crate as wire;
 use anyhow::{Context, Result, ensure};
 use axum::{
     body::{Body, Bytes},
@@ -22,7 +22,7 @@ use std::{
 const MOST: usize = 64 << 20;
 
 #[derive(Clone)]
-pub(super) struct Way {
+pub struct Way {
     client: reqwest::Client,
     main: reqwest::Url,
     token: HeaderValue,
@@ -69,23 +69,24 @@ fn of_connection(name: &HeaderName) -> bool {
         || name == "keep-alive"
 }
 
-pub(super) struct Answered {
-    pub(super) answer: Response,
+pub struct Answered {
+    pub answer: Response,
     /// The main says that it changed nothing.
-    pub(super) read: bool,
+    pub read: bool,
     /// What the copy lacks of the state after it.
-    pub(super) news: Option<Bytes>,
+    pub news: Option<Bytes>,
 }
 
 impl Way {
-    pub(super) fn new(to: &Main, name: &str, directory: &Path) -> Result<Self> {
+    /// `credential` is the file of the node's key, and `directory` its own.
+    pub fn new(main: &str, credential: &Path, name: &str, directory: &Path) -> Result<Self> {
         let mark = directory.join("refused");
-        let main: reqwest::Url = to.main.parse()?;
+        let main: reqwest::Url = main.parse()?;
         ensure!(
             main.scheme() == "http" && main.path() == "/",
             "the way to the main is plain HTTP to this host"
         );
-        let token = std::fs::read_to_string(&to.credential).context("credential of the node")?;
+        let token = std::fs::read_to_string(credential).context("credential of the node")?;
         let mut token = HeaderValue::from_str(token.trim())?;
         token.set_sensitive(true);
         Ok(Self {
@@ -108,12 +109,12 @@ impl Way {
         Ok(format!("{}{path}", self.main.as_str().trim_end_matches('/')).parse()?)
     }
 
-    pub(super) fn refused(&self) -> bool {
+    pub fn refused(&self) -> bool {
         self.refused.load(Ordering::SeqCst)
     }
 
     /// The main took this host for a node, and its state is of the same ledger.
-    pub(super) async fn accepted(&self) {
+    pub async fn accepted(&self) {
         if self.refused() && self.marked(|mark| std::fs::remove_file(mark)).await {
             self.refused.store(false, Ordering::SeqCst);
         }
@@ -131,19 +132,35 @@ impl Way {
         done.await.unwrap_or(false)
     }
 
-    pub(super) fn at_once(&self) -> usize {
+    pub fn at_once(&self) -> usize {
         self.at_once.load(Ordering::SeqCst)
     }
 
     /// Fewer after a failure, so that on a bad line at least one comes through.
-    pub(super) fn went(&self, well: bool) {
+    pub fn went(&self, well: bool) {
         let now = self.at_once();
         let then = if well { now * 2 } else { now / 2 };
         self.at_once.store(then.clamp(1, AT_ONCE), Ordering::SeqCst);
     }
 
     /// A question of the node itself. The answer begins within `begins`.
-    pub(super) async fn ask(&self, path: &str, body: Vec<u8>, begins: Duration) -> Result<Bytes> {
+    pub async fn ask(&self, path: &str, body: Vec<u8>, begins: Duration) -> Result<Bytes> {
+        self.asked(path, body, begins, true).await
+    }
+
+    /// The same without which the copy is still good. An older main does not
+    /// know the question, and that says nothing about this node.
+    pub async fn asks(&self, path: &str, body: Vec<u8>, begins: Duration) -> Result<Bytes> {
+        self.asked(path, body, begins, false).await
+    }
+
+    async fn asked(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        begins: Duration,
+        counts: bool,
+    ) -> Result<Bytes> {
         let answer = self
             .client
             .post(self.to(path)?)
@@ -157,7 +174,7 @@ impl Way {
             answer.status(),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
         );
-        if refused && !self.refused.swap(true, Ordering::SeqCst) {
+        if refused && counts && !self.refused.swap(true, Ordering::SeqCst) {
             self.marked(|mark| std::fs::File::create(mark)?.sync_all())
                 .await;
         }
@@ -177,7 +194,7 @@ impl Way {
     }
 
     /// `has` is the state of the copy, for the answer of a change.
-    pub(super) async fn pass(
+    pub async fn pass(
         &self,
         mut parts: Parts,
         body: Bytes,

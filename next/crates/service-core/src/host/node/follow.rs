@@ -2,7 +2,6 @@
 //! brings it: the line that always asks for more, or the answer to a change.
 use super::{
     super::now,
-    passing::Way,
     wire::{self, Has, Message, Packed, Rows, What},
 };
 use crate::join::{
@@ -16,6 +15,7 @@ use aside::Mutex;
 use axum::body::Bytes;
 use futures_util::StreamExt;
 use ledger::copy::{Another, Applied, Compared, Copy, Increment, Parts, Stage, lost};
+use node_wire::passing::Way;
 use signin::SignIn;
 use std::{
     path::{Path, PathBuf},
@@ -35,6 +35,10 @@ const LIST: Duration = Duration::from_secs(600);
 const PAGES: usize = 64;
 /// Text that was erased leaves the log of the copy within this time.
 const FOLD: Duration = Duration::from_secs(600);
+
+/// Who signed out is refused here within two seconds, as long as the main can
+/// say so. Without a word from it for so long nobody reads from this copy.
+const UNHEARD_MS: u64 = 60 * 60_000;
 
 /// The rows and earlier answers, beside the copy.
 pub(super) const STORE: &str = "node.sqlite";
@@ -59,6 +63,10 @@ pub(super) struct Followed {
     /// read from it any more, and this process ends.
     left: AtomicBool,
     leaves: Notify,
+    /// An answer from here was another one than that of the main.
+    differs: AtomicBool,
+    /// The main found that it told something wrong. Until the next comparison.
+    compares: AtomicBool,
     /// No stream goes on from here: nothing is read from the copy now.
     shut: Arc<watch::Sender<bool>>,
 }
@@ -136,7 +144,7 @@ async fn fetched(
 ) -> Result<(Stage, Increment)> {
     let groups = followed.map(|f| f.copy.groups()).unwrap_or_default();
     let groups = groups.into_iter().flat_map(u64::to_le_bytes).collect();
-    let all = way.ask(wire::COMPARE, groups, LIST).await?;
+    let all = way.ask(super::COMPARE, groups, LIST).await?;
     let all: Compared = wire::open(&all)?;
     let (own, at) = (followed.cloned(), all.at);
     let directory = directory.to_owned();
@@ -150,7 +158,7 @@ async fn fetched(
         .map(serde_json::to_vec)
         .collect::<serde_json::Result<Vec<_>>>()?;
     let parts = futures_util::stream::iter(questions)
-        .map(|numbers| way.ask(wire::PARTS, numbers, PATIENCE))
+        .map(|numbers| way.ask(super::PARTS, numbers, PATIENCE))
         .buffer_unordered(way.at_once());
     let mut parts = std::pin::pin!(parts);
     while let Some(part) = parts.next().await {
@@ -169,7 +177,7 @@ async fn fetched(
     let mut has = Has::new(0, at);
     has.stores[0].plain = true;
     let message = way
-        .ask(wire::NEXT, serde_json::to_vec(&has)?, PATIENCE)
+        .ask(super::NEXT, serde_json::to_vec(&has)?, PATIENCE)
         .await?;
     let message = Message::parse(&message)?;
     ensure!(
@@ -203,6 +211,8 @@ impl Followed {
             needs: store.ledger()?,
             left: AtomicBool::new(false),
             leaves: Notify::new(),
+            differs: AtomicBool::new(false),
+            compares: AtomicBool::new(false),
             shut,
             store,
             notices,
@@ -231,11 +241,7 @@ impl Followed {
         if self.marked.0.restore_mark()? != self.marked.1 {
             return Err(Another.into());
         }
-        let known = self
-            .copy
-            .journal()
-            .read_with(|tx| restored::backup_reader(tx))?;
-        let known = matches!(known, ledger::BackupReader::Current);
+        let known = self.copy.journal().read_with(|tx| restored::readable(tx))?;
         if !known {
             eprintln!("The copy needs a newer release. Reads go to the main.");
         }
@@ -248,9 +254,42 @@ impl Followed {
     pub(super) fn serves(&self) -> bool {
         let at = self.copy.at();
         !self.left.load(Ordering::SeqCst)
+            && !self.differs()
+            && !self.compares.load(Ordering::SeqCst)
             && self.known.load(Ordering::SeqCst)
             && (at > 0 && at >= self.needs)
             && self.notices.next() > 0
+            && self.age_ms() <= UNHEARD_MS
+    }
+
+    pub(super) fn at(&self) -> u64 {
+        self.copy.at()
+    }
+
+    pub(super) fn sessions(&self) -> Result<Vec<String>> {
+        self.marked.0.sessions()
+    }
+
+    pub(super) fn differs(&self) -> bool {
+        self.differs.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn says_the_same(&self, same: bool) {
+        self.differs.store(!same, Ordering::SeqCst);
+    }
+
+    pub(super) fn compares(&self) {
+        self.compares.store(true, Ordering::SeqCst);
+    }
+
+    /// Reads some pages of the file again. One that became another one ends this
+    /// copy, as any damage does.
+    pub(super) fn pages(&self, from: u32) -> Result<(bool, Option<u32>)> {
+        let found = self.copy.check(from);
+        if !matches!(found, Ok((true, _))) {
+            self.leave(&anyhow::anyhow!("a page of it changed by itself"));
+        }
+        found
     }
 
     /// How old the state is that is here.
@@ -352,11 +391,16 @@ impl Followed {
                 own.known.store(false, Ordering::SeqCst);
                 let done = own.copy.finish(stage, &last);
                 own.look()?;
+                if done.is_ok() {
+                    own.compares.store(false, Ordering::SeqCst);
+                }
                 done
             })
             .await?;
         }
         let mut has = self.has();
+        let auth = self.auth.clone();
+        has.left = blocking(move || Ok(auth.left()?)).await?;
         let mut names = None;
         if next == Next::Rows {
             let own = self.clone();
@@ -365,7 +409,7 @@ impl Followed {
             names = Some(all.into_iter().map(|(name, _)| name).collect::<Vec<_>>());
         }
         let bytes = way
-            .ask(wire::NEXT, serde_json::to_vec(&has)?, PATIENCE)
+            .ask(super::NEXT, serde_json::to_vec(&has)?, PATIENCE)
             .await?;
         let own = self.clone();
         let next = blocking(move || own.take(&bytes, names.as_deref())).await?;
@@ -423,8 +467,11 @@ impl Followed {
             };
             if folded.elapsed() > FOLD {
                 folded = clock::Instant::now();
-                let own = self.clone();
+                let (own, asks) = (self.clone(), next == Next::Ask);
                 let _ = blocking(move || {
+                    if asks {
+                        Copy::sweep(&own.directory)?;
+                    }
                     own.store.fold(now())?;
                     own.copy.fold()
                 })
@@ -438,7 +485,7 @@ impl Followed {
     }
 }
 
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
     tasks::blocking(work).await?

@@ -94,6 +94,10 @@ impl Inner {
         })
     }
 
+    pub fn now(&self) -> u64 {
+        (self.clock)()
+    }
+
     fn scope<'a>(&self, origin: &'a str) -> &'a str {
         if origin == self.config.public_origin {
             ""
@@ -366,11 +370,46 @@ async fn end(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Respons
     .map_err(io::Error::other)
     .flatten()
     .map_err(|_| Refusal::Unavailable("session store"))?;
+    signed_out()
+}
+
+/// The browser forgets its cookie.
+fn signed_out() -> Result<Response, Refusal> {
     let mut response = StatusCode::NO_CONTENT.into_response();
     response
         .headers_mut()
         .append(header::SET_COOKIE, set_cookie(SESSION_COOKIE, "", 0)?);
     Ok(response)
+}
+
+/// A sign-out on a host that answers from a copy. It holds there at once and
+/// over a restart, whether the service that decides can be reached or not.
+impl SignIn {
+    /// Ends the session of this browser here. None if there is none here, so
+    /// that only the other service knows. Blocks until it is on disk.
+    pub fn leave(&self, headers: &HeaderMap) -> Result<Option<Response>, Refusal> {
+        if !self.origin(headers)? {
+            return Err(Refusal::WrongOrigin);
+        }
+        let mut here = false;
+        for name in self.names(headers)? {
+            here |=
+                (self.0.persons.leave(&name)).map_err(|_| Refusal::Unavailable("session store"))?;
+        }
+        here.then(signed_out).transpose()
+    }
+
+    /// Whether the session of this request ended here.
+    pub fn has_left(&self, headers: &HeaderMap) -> bool {
+        let names = self.names(headers).unwrap_or_default();
+        names.iter().any(|name| self.0.persons.has_left(name))
+    }
+
+    fn names(&self, headers: &HeaderMap) -> Result<Vec<String>, Refusal> {
+        let scope = self.0.scope(self.address(headers)?);
+        let tokens = cookies(headers, SESSION_COOKIE)?;
+        Ok(tokens.iter().map(|t| browser_key(scope, t)).collect())
+    }
 }
 
 fn redirect<const N: usize>(to: &str, cookies: [HeaderValue; N]) -> Result<Response, Refusal> {
