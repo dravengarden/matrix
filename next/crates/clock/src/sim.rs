@@ -5,8 +5,12 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     future::{Future, poll_fn},
-    sync::{Arc, Condvar, Mutex, MutexGuard},
-    task::{Poll, Wake, Waker},
+    pin::pin,
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll, Wake, Waker},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -169,6 +173,48 @@ impl Sim {
         fired
     }
 
+    /// Runs a test that only waits for what the program does. Whenever all is
+    /// at rest, the test too, the time moves to the next timer.
+    pub async fn drive<F: Future>(&self, test: F) -> F::Output {
+        struct Progress {
+            made: AtomicBool,
+            root: Waker,
+        }
+        impl Wake for Progress {
+            fn wake(self: Arc<Self>) {
+                self.made.store(true, Ordering::Release);
+                self.root.wake_by_ref();
+            }
+        }
+        let root = poll_fn(|cx| Poll::Ready(cx.waker().clone())).await;
+        let made = AtomicBool::new(true);
+        let progress = Arc::new(Progress { made, root });
+        let waker = Waker::from(progress.clone());
+        let mut test = pin!(test);
+        poll_fn(|cx| {
+            loop {
+                // What the test does now can give the program more to do.
+                if progress.made.swap(false, Ordering::AcqRel) {
+                    let result = test.as_mut().poll(&mut Context::from_waker(&waker));
+                    if result.is_ready() {
+                        return result;
+                    }
+                    let mut state = self.state();
+                    (state.rest, state.quiet) = (false, None);
+                }
+                let mut state = self.state();
+                if !std::mem::take(&mut state.rest) {
+                    state.waits = Some(cx.waker().clone());
+                    return Poll::Pending;
+                }
+                drop(state);
+                assert!(self.fire(None), "all is at rest, and nothing is due");
+                self.state().quiet = None;
+            }
+        })
+        .await
+    }
+
     fn fire(&self, until: Option<Instant>) -> bool {
         let mut state = self.state();
         let Some(first) = state.timers.first_entry() else {
@@ -185,10 +231,15 @@ impl Sim {
         true
     }
 
-    /// Only for a counted thread (`Busy`). While it waits for the time it is at
-    /// rest. What wakes it counts it as
-    /// busy again, before it does.
+    /// The thread of the runtime runs nothing else meanwhile, so only the time
+    /// passes, and what was due fires later. Any other thread must be counted
+    /// (`Busy`). While it waits for the time it is at rest. What wakes it counts
+    /// it as busy again, before it does.
     pub(crate) fn block(&self, duration: Duration) {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            self.state().since += duration;
+            return;
+        }
         struct Alarm {
             sim: Sim,
             over: Mutex<bool>,

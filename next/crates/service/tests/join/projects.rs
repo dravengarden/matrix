@@ -156,7 +156,7 @@ async fn refused_or_shared_checkout_never_launches() -> Result<()> {
                     assert_eq!(state["tag"], "held");
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                clock::sleep(Duration::from_millis(10)).await;
             }
             Ok::<_, anyhow::Error>(())
         })
@@ -308,7 +308,7 @@ async fn recover_worktree_before_launch_and_keep_it_across_end() -> Result<()> {
     let history = json!({"tag":"history","session":"n-a"});
     awaited(async {
         while api(&host, &history).await?["items"][0]["state"]["tag"] != "ended" {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -327,7 +327,7 @@ async fn recover_worktree_before_launch_and_keep_it_across_end() -> Result<()> {
     send(&mut ws, json!({"type":"snapshot","worker":ended})).await?;
     awaited(async {
         while api(&host, &history).await?["summary"]["worker"]["state"] != "ended" {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -408,7 +408,7 @@ async fn ticket(host: &Process) -> Result<String> {
             {
                 return Ok(id.to_owned());
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await

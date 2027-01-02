@@ -217,7 +217,7 @@ async fn a_message_arrives_once_when_its_answer_is_lost() -> Result<()> {
     // Nobody reads the answer. The service stores the message and dies.
     awaited(async {
         while r.hist(TARGET).await?["items"].as_array().map(Vec::len) != Some(2) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         anyhow::Ok(())
     })

@@ -462,7 +462,7 @@ async fn review_burst(checks: bool) -> Result<()> {
             tokio::select! {
                 result = &mut request => anyhow::bail!("early {path} response {:?}",result?),
                 id = asked_for(&mut ws,ask.clone()) => anyhow::bail!("exceeded session limit: {:?}",id?),
-                () = tokio::time::sleep(Duration::from_millis(250)) => {},
+                () = clock::sleep(Duration::from_millis(250)) => {},
             }
             let listed = json!({"entries":[],"truncated":false});
             answer(&mut ws, &a, true, listed.clone()).await?;

@@ -43,7 +43,7 @@ async fn until(l: &Lab, sql: &str) -> Result<()> {
     let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
     timeout(Duration::from_secs(8), async {
         while !db.query_row(sql, [], |r| r.get::<_, bool>(0))? {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         anyhow::Ok(())
     })
@@ -775,7 +775,7 @@ async fn a_long_conversation_holds_up_no_write() -> Result<()> {
     // without a pause. Until it is read in, each look takes in a part.
     let write = async |n: u64| {
         let edit = json!({"operation":format!("e{n}"),"expected_revision":n,"changes":{"enabled":n % 2 == 1}});
-        let at = std::time::Instant::now();
+        let at = clock::Instant::now();
         let (status, saved) = put(&l, "/v1/settings/cache", edit).await?;
         ensure!(status == 200, "{status} {saved}");
         anyhow::Ok(at.elapsed().as_millis())
@@ -785,7 +785,7 @@ async fn a_long_conversation_holds_up_no_write() -> Result<()> {
     let look = async || {
         let mut shown = Vec::new();
         while !done.get() {
-            let at = std::time::Instant::now();
+            let at = clock::Instant::now();
             let seen = cache(&l).await?;
             shown.push(at.elapsed().as_millis());
             if seen["metrics"]["coverage"]["backfill_complete"] == true {
@@ -798,7 +798,7 @@ async fn a_long_conversation_holds_up_no_write() -> Result<()> {
         let mut beside = Vec::new();
         while !complete.get() || beside.len() < 100 {
             beside.push(write(beside.len() as u64).await?);
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            clock::sleep(Duration::from_millis(5)).await;
             ensure!(beside.len() < 5_000, "never read in");
         }
         done.set(true);

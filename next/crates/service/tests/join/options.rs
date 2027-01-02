@@ -128,7 +128,7 @@ async fn options_and_turn(steer: bool) -> Result<()> {
                 assert_eq!(page["summary"]["activity"], "busy");
                 return Ok::<_, anyhow::Error>(page);
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await?;

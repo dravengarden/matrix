@@ -41,7 +41,7 @@ async fn rv_checkpoint_target() -> Result<()> {
                 if steer["target"] == target && (steer["checkpoint"] == true) == offered {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(25)).await;
+                clock::sleep(Duration::from_millis(25)).await;
             }
             Ok::<_, anyhow::Error>(())
         })

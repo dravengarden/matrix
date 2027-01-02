@@ -29,7 +29,7 @@ pub(super) fn signed_in(root: &std::path::Path, s: &Joined) -> Result<Router> {
         "key_generation":3,"capability_generation":2,"client_secret_file":client,
         "public_origin":ORIGIN,"session_seconds":600,"state_dir":root.join("auth")
     }))?)?;
-    let expires = std::time::SystemTime::now()
+    let expires = clock::wall()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs()
         + 600;

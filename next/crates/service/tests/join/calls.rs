@@ -1356,7 +1356,7 @@ async fn no_calls_start_after_an_accepted_stop_of_the_caller() -> Result<()> {
         s.follow("n-a", "w", 4).await?;
         m.moves(usize::MAX);
         let stop = async {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            clock::sleep(std::time::Duration::from_millis(200)).await;
             let halt = json!({"tag":"stop","session":"n-a","operation":"halt","prompt":"work"});
             call(s, halt).await?;
             if handed {

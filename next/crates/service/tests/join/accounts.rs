@@ -70,7 +70,7 @@ pub(super) async fn scoped(host: &Process, uuid: &str, command: &Value) -> Resul
             && problem.rule == "not accepted: session busy, retry with the same operation ID"
             && asked.next().is_some()
         {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            clock::sleep(Duration::from_millis(50)).await;
             continue;
         }
         ensure!(status == 200, "{status} {body}");
@@ -109,7 +109,7 @@ pub(super) async fn adopt(host: &Process, ws: &mut Socket, wrong: bool) -> Resul
     let cmd = json!({"tag":"adopt","account_id":SECOND,"generation":7,"request_id":"login"});
     awaited(async {
         while other(host, cmd.clone()).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(20)).await
+            clock::sleep(Duration::from_millis(20)).await
         }
     })
     .await;
@@ -124,12 +124,12 @@ pub(super) async fn adopt(host: &Process, ws: &mut Socket, wrong: bool) -> Resul
         "auth_contract_fingerprint":"native","identity":{"authority":"example","subject":"synthetic"}}}});
     ws.send(Message::Text(reply.to_string().into())).await?;
     if wrong {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        clock::sleep(Duration::from_millis(100)).await;
         assert_eq!(other(host, status).await?["login_confirmed"], false);
     } else {
         awaited(async {
             while other(host, status.clone()).await.unwrap()["login_confirmed"] != true {
-                tokio::time::sleep(Duration::from_millis(20)).await
+                clock::sleep(Duration::from_millis(20)).await
             }
         })
         .await;
@@ -198,7 +198,7 @@ async fn lost_second_line_does_not_recover_first_account() -> Result<()> {
     drop(second);
     awaited(async {
         while host.health().await.unwrap()["machine_away_since_ms"]["second"].is_null() {
-            tokio::time::sleep(Duration::from_millis(10)).await
+            clock::sleep(Duration::from_millis(10)).await
         }
     })
     .await;
@@ -459,7 +459,7 @@ async fn refused_welcome_holds_both_accounts() -> Result<()> {
     drop(ws);
     awaited(async {
         while host.health().await.unwrap()["machine_away_since_ms"]["fixture"].is_null() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;

@@ -325,7 +325,7 @@ impl Lab {
             if view["value"]["state"] == "delivery_pending" {
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            clock::sleep(Duration::from_millis(50)).await;
         }
         anyhow::bail!("the picture was not finished")
     }
@@ -421,7 +421,7 @@ async fn an_antigravity_session_draws_once_with_the_codex_account() -> Result<()
         if other["state"] == "error" {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        clock::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(other["error"]["admission"], "not_submitted", "{other}");
     let again = lab.ask("paint", "calls.start", paint.clone()).await?;

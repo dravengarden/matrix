@@ -381,7 +381,7 @@ async fn the_last_look_reads_no_history() -> Result<()> {
         let mut sending = Box::pin(prompt.send(&rig.link));
         let mut look = async || {
             std::future::poll_fn(|cx| {
-                let begun = std::time::Instant::now();
+                let begun = clock::Instant::now();
                 assert!(sending.as_mut().poll(cx).is_pending());
                 std::task::Poll::Ready(begun.elapsed())
             })
