@@ -1,5 +1,6 @@
 import { fieldAt, readObject, textBody } from "./fixture/inspect.ts";
-import {expect, test} from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import {Delivery} from "./dispatch.ts";
 import {Memory, locks} from "./fixture/journal.ts";
 import {Matrix} from "./line.ts";
@@ -71,7 +72,7 @@ for (const stop of [false,true]) for (const action of ["Pause","full Stop","seco
       return reply({...key,tag:stop?"accepted":"stored"});
     });
     const tab=async()=>{
-      const delivery=new Delivery("person",ledger,journal,call,()=>true,()=>{},lock,()=>Bun.sleep(1));
+      const delivery=new Delivery("person",ledger,journal,call,()=>true,()=>{},lock,()=>sleep(1));
       const line=new Matrix(new Service((p,i)=>delivery.call(p,i)));
       delivery.resends.session = id => line.sessionProvider(id);
       line.ledger=()=>ledger;
@@ -84,7 +85,7 @@ for (const stop of [false,true]) for (const action of ["Pause","full Stop","seco
     await entered.promise;
     const hold=action==="full Stop"?other.reload(session,"POST",true):press(other,true);
     try {
-      await Promise.race([hold,Bun.sleep(300)]);
+      await Promise.race([hold,sleep(300)]);
       expect(state.mark).toBe(newer);
       expect(journal.rows).toHaveLength(1);
       expect(fieldAt(JSON.parse(String(journal.rows[0]?.body)), "pause_mark")).toBe(initial);
@@ -130,7 +131,7 @@ for (const stop of [false,true]) for (const secondTab of [false,true]) {
     const hold=stop?a.reload(session,"POST",true):press(a,true);
     await cut.promise;
     const release=press(b,false);
-    await Bun.sleep(15);
+    await sleep(15);
     expect(releases).toEqual([]);
     retry.resolve();
     await Promise.all([hold,release]);

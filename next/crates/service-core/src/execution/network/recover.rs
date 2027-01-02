@@ -77,13 +77,14 @@ impl Network {
             .lock()
             .map_err(|_| anyhow::anyhow!("execution unavailable"))?;
         ensure!(!self.db.needs_review(), "review required");
+        let target = self.target(s)?.context("placement changed")?;
         let worker = t
             .lines
-            .current(&self.target.worker)
+            .current(&target.worker)
             .context("worker Machine offline")?;
         let code = t
             .lines
-            .current(&self.target.code)
+            .current(&target.code)
             .context("code Machine offline")?;
         let mut relay = self
             .saved(s, &worker)

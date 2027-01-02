@@ -40,6 +40,8 @@ pub struct Accepted {
     pub operation: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start: Option<Start>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopping: Option<Detail>,
 }
 impl<'de> serde::Deserialize<'de> for Accepted {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -51,6 +53,8 @@ impl<'de> serde::Deserialize<'de> for Accepted {
             operation: Id,
             #[serde(default, deserialize_with = "present")]
             start: Option<Start>,
+            #[serde(default, deserialize_with = "present")]
+            stopping: Option<Detail>,
         }
         let wire: Wire = object(d)?;
 
@@ -80,11 +84,21 @@ impl<'de> serde::Deserialize<'de> for Accepted {
                 wire.operation
             )));
         }
+
+        for value in wire.stopping.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "Accepted.stopping: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
         Ok(Self {
             tag: wire.tag,
             session: wire.session,
             operation: wire.operation,
             start: wire.start,
+            stopping: wire.stopping,
         })
     }
 }

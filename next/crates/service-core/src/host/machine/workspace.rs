@@ -47,7 +47,7 @@ impl Machines {
         };
         let mut state = peer.presence.lock().unwrap();
         let (root, name, operation, attest) = match service.checkout(session) {
-            Ok(Checkout::Legacy) => return true,
+            Ok(Checkout::Legacy | Checkout::Remote(_)) => return true,
             Ok(Checkout::Ready(cwd)) => {
                 let Some(account) = account else { return true };
                 match service.attestation(session, machine, account, cwd) {

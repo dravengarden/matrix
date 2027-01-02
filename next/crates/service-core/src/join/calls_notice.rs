@@ -507,7 +507,7 @@ impl Joined {
         self.check_provider(&reg)?;
         if !reg.owner.signed_in()
             || !self.host_idle(&reg)
-            || self.execution.is_some()
+            || self.dedicated_relay()
             || !matches!((self.gate)(parent), StartGate::Open)
             || self.blocked(parent)?
             || self.login_block(parent, &reg)?.is_some()
@@ -601,7 +601,7 @@ impl Joined {
         ensure!(
             reg.owner.signed_in()
                 && !self.person_only(&reg.provider, Some(&reg.digest))
-                && self.execution.is_none()
+                && !self.dedicated_relay()
                 && matches!((self.gate)(parent), StartGate::Open)
                 && !self.blocked(parent)?
                 && self.db.read_with(|tx| available(tx, parent))?,
@@ -1219,6 +1219,7 @@ impl Joined {
         }
         Ok(Some(Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
+            stopping: None,
             session: s.clone(),
             operation: q.operation.clone(),
             start: None,

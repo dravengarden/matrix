@@ -1,5 +1,6 @@
 import { matcher, textBody, objects, required } from "./fixture/inspect.ts";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { decodeBatch, Refusal } from "../crates/timings/contract.generated.ts";
 import { record } from "../crates/service/contract.generated.ts";
 import { download } from "./link.ts";
@@ -12,10 +13,8 @@ const stub = (name: string, value: unknown): void => {
 };
 let store: Map<string, string>;
 let page: EventTarget & { hidden: boolean };
-let ahead = 0;
 beforeEach(() => {
   store = new Map();
-  ahead = 0;
   page = Object.assign(new EventTarget(), { hidden: false });
   stub("document", page);
   stub("localStorage", {
@@ -23,11 +22,8 @@ beforeEach(() => {
     setItem: (key: string, text: string) => void store.set(key, text),
     removeItem: (key: string) => void store.delete(key),
   });
-  // The page's clock can jump. A report leaves within a few real milliseconds.
-  const clock = performance.now.bind(performance);
-  stub("performance", { now: () => clock() + ahead, timeOrigin: performance.timeOrigin, getEntriesByType: () => [], getEntriesByName: () => [] });
-  const wait = globalThis.setTimeout;
-  stub("setTimeout", (run: () => void, ms = 0) => wait(run, ms / 500));
+  const clock = performance;
+  stub("performance", { now: () => clock.now(), timeOrigin: clock.timeOrigin, getEntriesByType: () => [], getEntriesByName: () => [] });
   stub("PerformanceObserver", undefined);
   stub("navigator", { userAgent: "Mozilla/5.0 (iPhone) AppleWebKit/605 Safari/604", maxTouchPoints: 5, onLine: true });
 });
@@ -37,11 +33,11 @@ afterEach(() => {
     else Object.defineProperty(globalThis, name, value);
   originals.clear();
 });
-const until = async (done: () => boolean): Promise<void> => {
-  const end = Date.now() + 2000;
+const until = async (done: () => boolean, step = 50): Promise<void> => {
+  const end = Date.now() + 12_000 * step;
   while (!done()) {
     if (Date.now() > end) throw new Error("did not happen");
-    await Bun.sleep(1);
+    await sleep(step);
   }
 };
 type Row = Readonly<Record<string, unknown>>;
@@ -104,7 +100,7 @@ test("an address becomes a template and a body gives IDs only", () => {
 });
 
 test("a switch, its reads and their headers share one id", async () => {
-  const { net, reports, asked } = service(async () => { await Bun.sleep(20); return Response.json({ private: "title" }); });
+  const { net, reports, asked } = service(async () => { await sleep(20); return Response.json({ private: "title" }); });
   const timings = start(net);
   const monitor = timings.monitor;
   timings.lineCloses("slept", 5);
@@ -115,7 +111,7 @@ test("a switch, its reads and their headers share one id", async () => {
   monitor.attributeSource(handle, "network");
   monitor.mark(handle, "transcript_shell_committed");
   monitor.end(handle, "completed");
-  await until(() => rows(reports).length === 0 && !(Boolean(ahead += 60_000) === true) || rows(reports).length >= 4);
+  await until(() => rows(reports).length >= 4);
   const all = rows(reports);
   const change = all.find((row) => row["name"] === "session_switch");
   const asking = all.find((row) => row["tag"] === "asked");
@@ -141,7 +137,7 @@ test("a read that is cut says how far it came, and the next one that it is a ret
   cut = false;
   await get();
   await expect(timings.fetch("/v1/me", { signal: AbortSignal.abort(new DOMException("", "TimeoutError")) })).rejects.toThrow();
-  await until(() => rows(reports).length === 0 && !(Boolean(ahead += 60_000) === true) || rows(reports).length >= 3);
+  await until(() => rows(reports).length >= 3);
   const asked = rows(reports).filter((row) => row["tag"] === "asked");
   expect(asked).toContainEqual(matcher(expect.objectContaining({ route: "transcript", outcome: "aborted", reason: "silent", bytes: 100 })));
   expect(asked).toContainEqual(matcher(expect.objectContaining({ route: "transcript", outcome: "ok", attempt: 2 })));
@@ -156,7 +152,7 @@ test("a report waits for a person, gives way to one, and survives the page", asy
   timings.lineOpens();
   timings.lineOpened();
   const reading = timings.fetch("/v1/transcript", { method: "POST", body: '{"session":"n-1"}' });
-  for (let i = 0; i < 10; i++) { ahead += 60_000; await Bun.sleep(12); }
+  for (let i = 0; i < 10; i++) { await sleep(66_000); }
   expect(reports).toEqual([]);
   // The phone drops the page while the read still runs.
   page.hidden = true;
@@ -169,7 +165,7 @@ test("a report waits for a person, gives way to one, and survives the page", asy
   const next = new Timings(later.net, "abc123");
   next.lineOpens();
   next.lineOpened();
-  await until(() => later.reports.length === 0 && !(Boolean(ahead += 60_000) === true) || rows(later.reports).some((row) => row["outcome"] === "unfinished"));
+  await until(() => rows(later.reports).some((row) => row["outcome"] === "unfinished"));
   expect(rows(later.reports)).toContainEqual(matcher(expect.objectContaining({ route: "transcript", session: "n-1", outcome: "unfinished" })));
   expect(record(JSON.parse(store.get("matrix:timings") ?? "null"))).toBe(true);
   timings.clear();
@@ -186,7 +182,7 @@ test("a service that is gone costs a bounded memory and few tries", async () => 
   timings.lineOpens();
   timings.lineOpened();
   // Half an hour of the page's clock.
-  for (let i = 0; i < 60; i++) { ahead += 30_000; await Bun.sleep(12); }
+  for (let i = 0; i < 60; i++) { await sleep(36_000); }
   expect(tries).toBeGreaterThan(1);
   expect(tries).toBeLessThan(12);
   page.hidden = true;
@@ -221,7 +217,7 @@ test("faults are counted by name, without a text, and a report is packed", async
   });
   for (let i = 0; i < 50; i++) timings.fault("network.anomaly.bootstrap_failed", "error");
   timings.fault("A title of a session", "error");
-  ahead += 40_000;
+  await sleep(40_000);
   await until(() => bodies.length > 0);
   const text = await unpacked(bodies[0]);
   expect(text).not.toContain("title");
@@ -245,7 +241,7 @@ test("a service of before gets no row that it would refuse, and no packed report
   timings.lineOpened();
   timings.fault("page.error", "error");
   timings.moves("scroll");
-  ahead += 40_000;
+  await sleep(40_000);
   await until(() => net.reports.length > 0);
   expect(net.reports.join("")).not.toMatch(/fault|smooth|page\.error/);
   timings.clear();
@@ -268,7 +264,7 @@ test("a late frame while a person scrolls is told once for the whole time", asyn
   page.hidden = true;
   page.dispatchEvent(new Event("visibilitychange"));
   page.hidden = false;
-  ahead += 40_000;
+  await sleep(40_000);
   await until(() => bodies.length > 0);
   const smooth = rows([await unpacked(bodies[0])]).filter((row) => row["tag"] === "smooth");
   expect(smooth).toMatchObject([{ during: "scroll", frames: 5, late: 2, worst: 516, ms: 744 }]);
@@ -292,7 +288,7 @@ test("what a person sent is told although it was quick, and a guess is marked", 
   timings.monitor.mark(scroll, "scrollback_page_applied");
   timings.monitor.end(scroll, "completed");
   // The last request may end after a single jump, and the quiet time begins there.
-  await until(() => { ahead += 40_000; return bodies.length > 0; });
+  await until(() => bodies.length > 0);
   const text = await unpacked(bodies[0]);
   expect(text).not.toContain("private");
   const all = rows([text]);
@@ -331,7 +327,7 @@ test("visits that cannot report keep their openings, and what has no room is cou
   last.offer(true);
   last.lineOpens();
   last.lineOpened();
-  await until(() => { ahead += 60_000; return rows(reports).filter((row) => row["name"] === "line_open").length > visits; });
+  await until(() => rows(reports).filter((row) => row["name"] === "line_open").length > visits, 1000);
   const arrived = rows(reports);
   const opened = new Set(arrived.filter((row) => row["name"] === "session_switch").map((row) => row["session"]));
   expect(opened.size).toBe(visits);
@@ -350,26 +346,26 @@ test("rows that the service refuses are counted in the next report", async () =>
   timings.lineCloses("lost", 5);
   timings.lineOpens();
   timings.lineOpened();
-  await until(() => { ahead += 40_000; return tries > 0; });
-  await Bun.sleep(5);
+  await until(() => tries > 0);
+  await sleep(5);
   fail(204);
   timings.lineCloses("lost", 6);
   timings.lineOpens();
   timings.lineOpened();
-  await until(() => { ahead += 40_000; return reports.length > 0; });
+  await until(() => reports.length > 0);
   expect(missing(reports)).toBe(3);
   timings.clear();
 });
 
 test("a report counts to the moment when the service will have it", async () => {
-  const { net, reports } = service(async () => { ahead += 180; return Response.json({}); });
+  const { net, reports } = service(async () => { await sleep(180); return Response.json({}); });
   const timings = start(net);
   await timings.fetch("/v1/me", {});
   timings.lineCloses("lost", 5);
   timings.lineOpens();
   await timings.fetch("/v1/me", {});
   timings.lineOpened();
-  await until(() => { ahead += 40_000; return reports.length > 0; });
+  await until(() => reports.length > 0);
   const batch = decodeBatch(JSON.parse(reports[0] ?? ""));
   if (batch instanceof Refusal) throw new Error(batch.field);
   // Half of there and back. The test's own clock for dates does not jump.

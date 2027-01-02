@@ -30,6 +30,9 @@ pub trait Execution: Send + Sync {
     /// for a journal write while the account authority is held.
     fn first_byte(&self, session: &str, start: bool, write: &mut dyn FnMut()) -> Result<(), Error>;
     fn allowed(&self, session: &str, start: bool) -> bool;
+    /// The newest effect of an earlier worker that a person looked at. Its
+    /// record stays in the session and every later worker reports it again.
+    fn reviewed(&self, session: &str, worker: &str) -> Option<u64>;
 }
 
 impl<L: Ledger> Link<L> {
@@ -52,6 +55,18 @@ impl<L: Ledger> Link<L> {
         .map_err(|_| Error::Closed)?;
         i.execution_wake = Some(wake);
         Ok(())
+    }
+}
+
+/// Drop an uncertain effect that a person acknowledged with an earlier End.
+pub(super) fn forget_reviewed(ledger: &impl Ledger, w: &mut WorkerSnapshot) {
+    if let Some(effect) = &w.uncertain_effect
+        && let Some(router) = ledger.execution()
+        && router
+            .reviewed(&w.session_id, &w.worker_epoch)
+            .is_some_and(|n| n >= effect.sequence.max(1))
+    {
+        w.uncertain_effect = None;
     }
 }
 

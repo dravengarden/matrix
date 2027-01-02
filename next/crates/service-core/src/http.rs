@@ -607,6 +607,11 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
             }
         }
     }
+    if !reads("stopping")
+        && let Response::Accepted(accepted) = response
+    {
+        accepted.stopping = None;
+    }
     if !reads("pause_mark") {
         match response {
             Response::RecordPage(page) => page.pause_mark = None,
