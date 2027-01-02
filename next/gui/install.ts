@@ -38,7 +38,7 @@ import { watchSessionMenus } from "../install/session-menu-guard.ts";
 import { screen } from "../install/prompt-guard.ts";
 import { openingSession, PromptTarget } from "./promptTarget.ts";
 import { Presses, withoutHolds } from "./pressed.ts";
-import { dropCopies, dropScreen, endCopies, PageLedger } from "./pageLedger.ts";
+import { dropCopies, dropScreen, endCopies, PageLedger, startAgain } from "./pageLedger.ts";
 import { Waiting } from "./waiting.ts";
 import { EarlierText } from "./earlierText.ts";
 import { NO_REMOVAL } from "./accountRights.ts";
@@ -125,7 +125,7 @@ const firstSession = (() => {
 })();
 let listings: Listings = new Map();
 let listProgress = 0;
-const page: PageLedger = new PageLedger(saved, () => void anew().catch(error => globalThis.reportError(error)));
+const page: PageLedger = new PageLedger(saved, () => void (startAgain() && anew().catch(error => globalThis.reportError(error))));
 /** Every answer passes here before anything of it is taken over. */
 function same(reply: Response): void {
   const mark = migrating ? undefined : ledger(reply);

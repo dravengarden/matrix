@@ -3,6 +3,7 @@
 
 import { isAppleTouchWebView, shouldReconnectOnForeground } from "./connectionRecovery.ts";
 import { attachDraftDatabase } from "./draftStore";
+import { STARTS_HELD } from "./ownStarts";
 import { bindPendingEditRecovery } from "./pendingEditRecovery";
 import { attachPendingEditDatabase } from "./pendingEditStore";
 import { PRODUCT_AUTH_COOKIE_CHANGED_EVENT } from "./productAuthEvents";
@@ -114,6 +115,7 @@ if (typeof document !== "undefined") {
     recoverSocket("network_online");
   });
   globalThis.addEventListener("offline", publishSyncStatus);
+  globalThis.addEventListener(STARTS_HELD, publishSyncStatus);
   globalThis.addEventListener("cowboy:product-sign-out", (event) => {
     const closing = abandonProductSocket("sign_out");
     if (event instanceof ProductSessionEndEvent) event.waitUntil(closing);

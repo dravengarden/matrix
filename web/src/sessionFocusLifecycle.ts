@@ -1,5 +1,6 @@
 import { type MutableRefObject, useEffect, useState } from "react";
 import { clearDualStorage, readDualStorage, safeSessionStorage, writeDualStorage } from "./storageCompat";
+import { startAgain } from "./ownStarts";
 import { setActiveSessionId } from "./controlPlane";
 import { type SessionMeta } from "./protocol";
 import { continuationOf, sessionOpenMachineWait, sessionOpenMachineWaitDelay } from "./sessionSelection";
@@ -108,7 +109,7 @@ export function useSessionFocusLifecycle({
       return undefined;
     }
     const t = globalThis.setTimeout(() => {
-      if (!readDualStorage(KEY, LEGACY_KEY, session)) {
+      if (!readDualStorage(KEY, LEGACY_KEY, session) && startAgain()) {
         writeDualStorage(KEY, "1", session);
         globalThis.location.reload();
       }

@@ -5968,10 +5968,60 @@ const cases: Readonly<
       for (const line of lines) line.destroy();
     }
     await page.getByText("Line 299.").filter({ visible: true }).first().waitFor({ timeout: 60_000 });
-    // WebKit can keep a cut line for a while before it opens a new one.
-    await back(page, "Line 150.", 90_000);
+    await back(page, "Line 150.");
     const shown = (await page.getByText(/^Line \d+\.$/).allInnerTexts()).map((text) => Number(/\d+/.exec(text)?.[0])).sort((a, b) => a - b);
     assert.deepEqual(shown, shown.map((_, at) => (shown[0] ?? 0) + at), "a hole or a repeat");
+  },
+  // A long tail comes at once after an absence. The rows that left the screen
+  // must come back while the hand keeps scrolling, without a rest.
+  async scrollWithoutRest(context, url, phone) {
+    const page = await opened(context, url, phone);
+    replies.set("n-third", ["Told while away"]);
+    await page.goto(url + "?session=n-third");
+    await page.getByText("Told while away").filter({ visible: true }).first().waitFor();
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    await pause(3000);
+    replies.set("n-third", ["Told while away", ...Array.from({ length: 300 }, (_, n) => `Line ${String(n)}.`)]);
+    unreachable = false;
+    beat(10_000);
+    await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
+    for (let cut = 0; cut < 3; cut++) {
+      const asked = requests.length;
+      await until("a request of the catch-up", () => requests.slice(asked).some((path) => path.startsWith("/v1/")), 60_000);
+      for (const line of lines) line.destroy();
+    }
+    await page.getByText("Line 299.").filter({ visible: true }).first().waitFor({ timeout: 60_000 });
+    await back(page, "Line 150.", 20_000);
+  },
+  // Every start meets another ledger. The page follows twice and then stays.
+  async startsHeld(context, url, phone) {
+    const page = await opened(context, url, phone, ["holdMarks", "info"]);
+    const id = "n-second";
+    replies.set(id, Array.from({ length: 300 }, (_, n) => `Line ${String(n)}.`));
+    beat(10_000);
+    await page.goto(url + "?session=" + id);
+    const newest = page.getByText("Line 299.").filter({ visible: true }).first();
+    let starts = 0;
+    page.on("domcontentloaded", () => starts++);
+    for (const [n, mark] of ["b", "c", "d"].entries()) {
+      await newest.waitFor();
+      await pause(2000);
+      ledgerMark = mark.repeat(24);
+      for (const line of lines) line.destroy();
+      if (n < 2) await until("start " + String(n + 1), () => starts === n + 1);
+    }
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixStartsHeld") === true);
+    await pause(90_000);
+    assert.equal(starts, 2);
+    assert(await newest.isVisible());
+    await back(page, "Line 150.", 20_000);
+    if (phone) await page.getByRole("button", { name: "Reload to try again" }).click();
+    ledgerMark = "e".repeat(24);
+    await page.getByRole("button", { name: "Reload", exact: true }).filter({ visible: true }).first().click();
+    await until("the start by hand", () => starts === 3);
+    await newest.waitFor();
+    assert.equal(await page.evaluate(() => Reflect.get(globalThis, "matrixStartsHeld")), undefined);
   },
   // A device without room gives up old copies. What is open and typed stays.
   async offlineFull(context, url, phone) {

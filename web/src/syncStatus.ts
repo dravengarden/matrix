@@ -43,6 +43,8 @@ export interface SyncStatus {
   readonly lastLiveAt?: number;
   /** The service answers, and says that its own state is old. */
   readonly behind?: true;
+  /** `fenced` only because the page started again too often by itself. */
+  readonly startsHeld?: true;
   readonly outbox: SyncOutboxSummary;
   readonly updateReady: boolean;
 }
@@ -59,6 +61,8 @@ export interface SyncStatusInput {
   readonly position?: number;
   readonly pausedForAuth: boolean;
   readonly fenced: boolean;
+  /** The page started again too often by itself and now waits for a press. */
+  readonly startsHeld?: boolean;
   /** Milliseconds since the last frame on an open socket. */
   readonly silenceMs: number;
   /** How old the state of the service is, by its own word. 0 when it is the one of now. */
@@ -92,10 +96,13 @@ export const SYNC_OUTAGE_NOTICE_FAILURES = 3;
 /** How long the green "Synced" confirmation lingers after recovery. */
 export const SYNC_RECOVERED_FLASH_MS = 2_000;
 
+export const STARTS_HELD_DETAIL =
+  "Matrix started again twice within a minute, so it now stays as it is. What is here can still be read. Reload when you want to try again.";
+
 const isBehind = (input: SyncStatusInput): boolean => (input.behindMs ?? 0) > SYNC_BEHIND_MS;
 
 export function deriveSyncPhase(input: SyncStatusInput): SyncPhase {
-  if (input.fenced) return "fenced";
+  if (input.fenced || input.startsHeld === true) return "fenced";
   if (input.pausedForAuth) return "auth_required";
   if (input.connected && input.socket === "open") {
     return input.silenceMs > SYNC_DEGRADED_SILENCE_MS || isBehind(input) ? "degraded" : "live";
@@ -131,6 +138,7 @@ export function deriveSyncStatus(
     ...(input.position !== undefined && phase === "waiting" ? { position: input.position } : {}),
     ...(input.lastLiveAt !== undefined ? { lastLiveAt: input.lastLiveAt } : {}),
     ...(phase === "degraded" && isBehind(input) ? { behind: true as const } : {}),
+    ...(!input.fenced && input.startsHeld === true ? { startsHeld: true as const } : {}),
   };
   if (
     previous !== undefined &&
@@ -142,6 +150,7 @@ export function deriveSyncStatus(
     previous.position === status.position &&
     previous.lastLiveAt === status.lastLiveAt &&
     previous.behind === status.behind &&
+    previous.startsHeld === status.startsHeld &&
     previous.updateReady === status.updateReady &&
     previous.outbox.pending === status.outbox.pending &&
     previous.outbox.held === status.outbox.held &&
@@ -207,7 +216,7 @@ export function syncStatusLabel(status: SyncStatus, now: number): string | null 
     case "auth_required":
       return "Sign in to sync";
     case "fenced":
-      return "Reload required";
+      return status.startsHeld === true ? "Reload to try again" : "Reload required";
   }
 }
 
@@ -240,6 +249,7 @@ export function syncStatusDetail(status: SyncStatus, now: number): string {
         ? `${countLabel(status.outbox.pending, "queued message", "queued messages")} will send after you sign in.`
         : "Your sign-in needs to be renewed before Matrix can sync.";
     case "fenced":
+      if (status.startsHeld === true) return STARTS_HELD_DETAIL;
       return "This device was signed in as a different account. Reload to continue.";
   }
 }

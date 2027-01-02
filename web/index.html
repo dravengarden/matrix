@@ -399,6 +399,32 @@
       }
     </style>
     <script>
+      // At most two starts within a minute that nobody asked for. A page that
+      // cannot count them does not start again either. See src/ownStarts.ts.
+      (() => {
+        const KEY = "matrix:own-starts";
+        window.matrixStartAgain = (onlyAsk = false) => {
+          if (window.matrixStartsHeld) return false;
+          try {
+            const now = Date.now();
+            const kept = JSON.parse(sessionStorage.getItem(KEY) || "[]");
+            const starts = Array.isArray(kept) ? kept.filter((at) => at <= now && now - at < 60_000) : [];
+            if (starts.length < 2) {
+              const next = JSON.stringify([...starts, now]);
+              if (onlyAsk) return true;
+              sessionStorage.setItem(KEY, next);
+              if (sessionStorage.getItem(KEY) === next) return true;
+            }
+          } catch {}
+          if (!onlyAsk) {
+            window.matrixStartsHeld = true;
+            dispatchEvent(new Event("matrix-starts-held"));
+          }
+          return false;
+        };
+      })();
+    </script>
+    <script>
       // Did the build this document belongs to actually start? This has to run
       // before the first module, because one of the failures it watches for is
       // "the entry chunk never evaluated" — nothing of ours runs after that.
@@ -676,6 +702,13 @@
             showRecovery(true);
             return;
           }
+          if (!force && window.matrixStartAgain?.(true) === false) {
+            window.matrixStartAgain();
+            // What is on the screen stays there.
+            if (document.getElementById("app-splash")) showRecovery(true);
+            else recoveryActive = false;
+            return;
+          }
           const now = Date.now();
           const navigationDelay = state.navigations > 0
             ? 1_000 * 2 ** (state.navigations - 1) : 0;
@@ -706,6 +739,7 @@
             scheduleRecovery(delay);
             return;
           }
+          if (!force) window.matrixStartAgain?.();
           state = { navigations: state.navigations + 1, lastNavigationAt: Date.now() };
           writeState(state);
           // A missing chunk is not a build that failed to start. Without this

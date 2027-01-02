@@ -34,6 +34,7 @@ import {
   needsLiveTranscriptRowMeasurements,
   observedTranscriptBlockSize,
   recycledTranscriptHeight,
+  rowHeightIsKnown,
   shouldWindowLiveTranscript,
   typicalTranscriptRowHeight,
 } from "../transcriptLiveWindow";
@@ -237,7 +238,7 @@ function useLiveRowMeasurements(
           continue;
         }
         const key = (entry.target as HTMLElement).dataset["key"];
-        if (key) {
+        if (key && rowHeightIsKnown(entry.target.isConnected, viewportHeight)) {
           rowHeightsRef.current.set(key, height);
           mountedHeights.set(key, height);
         }

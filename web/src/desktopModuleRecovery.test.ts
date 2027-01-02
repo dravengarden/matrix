@@ -56,7 +56,7 @@ class Clock {
   }
 }
 
-function fixture({ denyStorage = false, desktop = true, workerPending = false } = {}) {
+function fixture({ denyStorage = false, desktop = true, workerPending = false, held = false, shown = false } = {}) {
   const clock = new Clock();
   const storage = new Map<string, string>();
   const navigations: { url: string; at: number }[] = [];
@@ -81,16 +81,18 @@ function fixture({ denyStorage = false, desktop = true, workerPending = false } 
     let nextUrl: string | undefined;
     let click: (() => void) | undefined;
     const listeners = new Map<string, (event: unknown) => void>();
-    const root = { innerHTML: "" };
+    const root = { innerHTML: shown ? "the cockpit" : "" };
     const window: {
       __cowboyRecoverLatestBundle?: (force?: boolean) => Promise<void>;
       __cowboyDesktopBootReady?: () => (() => void) | undefined;
-    } = {};
+      matrixStartAgain?: () => boolean;
+    } = held ? { matrixStartAgain: () => false } : {};
     const document = {
       readyState: "complete",
       visibilityState: "visible",
       addEventListener: (type: string, listen: (event: unknown) => void) => listeners.set(type, listen),
       getElementById: (id: string) => id === "root" ? root :
+        id === "app-splash" ? (shown ? null : root) :
         id === "cowboy-recovery-retry" && root.innerHTML.includes(id)
           ? { addEventListener: (_type: string, run: () => void) => { click = run; } }
           : null,
@@ -311,4 +313,20 @@ test("socket, auth and network events do not start module recovery; Mobile keeps
   assertEquals(lab.requests.length, 0);
   const mobile = fixture({ desktop: false }).boot();
   assertEquals(mobile.recover, undefined);
+});
+
+test("a page that started again too often stays, keeps its screen and waits for a press", async () => {
+  for (const shown of [false, true]) {
+    const lab = fixture({ held: true, shown });
+    const page = lab.boot();
+    page.fail();
+    page.emit("online");
+    await lab.clock.advance(120_000);
+    assertEquals(lab.navigations.length, 0);
+    assertEquals(page.screen().includes("Retry update"), !shown);
+    if (shown) assertEquals(page.screen(), "the cockpit");
+    else page.retry();
+    await settle();
+    assertEquals(lab.navigations.length, shown ? 0 : 1);
+  }
 });

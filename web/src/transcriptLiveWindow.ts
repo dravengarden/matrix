@@ -26,6 +26,14 @@ export function observedTranscriptBlockSize(
     : Math.max(0, contentHeight);
 }
 
+/** A row that left the document, or whose transcript is hidden, reports one
+ * last height of zero. That is no height of the row: stored, it would take the
+ * row out of the recycled spacer, and without the spacer a reader who keeps
+ * scrolling gets no more rows. */
+export function rowHeightIsKnown(rowConnected: boolean, viewportHeight: number): boolean {
+  return rowConnected && viewportHeight > 0;
+}
+
 export function shouldWindowLiveTranscript(input: {
   following: boolean;
   rowCount: number;
