@@ -2,6 +2,7 @@
 //! in order and drops the channel on error. Only controls wait behind an active write.
 //! The ledger adapter owns durability and account admission. Successful socket
 //! submission alone says nothing about the outcome of a turn.
+pub mod black;
 mod connection;
 
 tokio::task_local! {

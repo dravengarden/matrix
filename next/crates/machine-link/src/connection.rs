@@ -104,7 +104,11 @@ impl<L: Ledger> Shared<L> {
         let mut inner = self.inner.lock().map_err(|_| Error::Closed)?;
         let result = inner.expire().and_then(|()| f(&mut inner));
         if let Err(why) = &result {
-            eprintln!("DEBUG with {} {} {why:?}", inner.machine, std::panic::Location::caller());
+            crate::black::note(format!(
+                "with {} {} {why:?}",
+                inner.machine,
+                std::panic::Location::caller()
+            ));
         }
         drop(inner);
         let wake = self.waiter.lock().map_err(|_| Error::Closed)?.take();
@@ -260,7 +264,10 @@ impl<L: Ledger> Link<L> {
             }
             let result = i.receive(text);
             if let Err(why) = &result {
-                eprintln!("DEBUG receive {why:?} {}", text.chars().take(300).collect::<String>());
+                crate::black::note(format!(
+                    "receive {why:?} {}",
+                    text.chars().take(300).collect::<String>()
+                ));
             }
             if result.is_err() {
                 i.close()?;
@@ -303,7 +310,12 @@ impl<L: Ledger> Inner<L> {
 
     #[track_caller]
     fn close(&mut self) -> Result<(), Error> {
-        eprintln!("DEBUG close {} {} pending {:?}", self.machine, std::panic::Location::caller(), self.pending);
+        crate::black::note(format!(
+            "close {} {} pending {:?}",
+            self.machine,
+            std::panic::Location::caller(),
+            self.pending
+        ));
         let authenticated = matches!(self.phase, Phase::Online | Phase::Inventory);
         self.pending = None;
         self.controls.clear();

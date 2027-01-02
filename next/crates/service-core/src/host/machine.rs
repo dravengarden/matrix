@@ -610,7 +610,7 @@ impl Machines {
             traces.machine(number, since.map_or(0, |at| now().saturating_sub(at)))
         });
         let mut ended = |why| {
-            eprintln!("DEBUG line ended {why}");
+            machine_link::black::note(format!("line {name} ended {why}"));
             if let Some(line) = &mut line {
                 line.end = why;
             }
@@ -812,7 +812,9 @@ async fn connect(State(host): State<Arc<Machines>>, mut request: Request) -> imp
             _=stop.wait_for(|v|*v)=>{},
             _=async {
                 if let Ok(Ok(io))=timeout(PROOF,upgrade).await{
-                    let _=host.serve(TokioIo::new(io)).await;
+                    let r=host.serve(TokioIo::new(io)).await;
+                    for l in machine_link::black::all() { eprintln!("DEBUG {l}"); }
+                    eprintln!("DEBUG served {r:?}");
                 }
             }=>{},
         }
