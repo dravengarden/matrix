@@ -30,7 +30,7 @@ async fn crashed() -> Result<(Lab, Vec<Value>)> {
     Ok((l, holds))
 }
 async fn wait_again(host: &Process, want: &str) -> Result<Value> {
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         loop {
             let page = history(host, "n-a").await?;
             if page["summary"]["again"] == want {
@@ -40,7 +40,6 @@ async fn wait_again(host: &Process, want: &str) -> Result<Value> {
         }
     })
     .await
-    .with_context(|| format!("waiting for {want}"))?
 }
 /// The list alone tells a dead worker in its place from one that has ended.
 async fn listed(host: &Process, session: &str) -> Result<Value> {
@@ -95,7 +94,7 @@ async fn goes_on(l: &mut Lab) -> Result<()> {
     // Wait for the turn result, then check the socket for any extra command.
     // Before turn_started is committed, the issued command can still
     // have unknown delivery. Only an observed result settles this check.
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         loop {
             let page = history(&l.host, "n-a").await?;
             let state = page["items"][2]["state"]["tag"].as_str();
@@ -106,7 +105,7 @@ async fn goes_on(l: &mut Lab) -> Result<()> {
         }
     })
     .await
-    .context("waiting for the resumed third prompt to finish")??;
+    .context("waiting for the resumed third prompt to finish")?;
     quiet(&mut l.ws).await?;
     let page = history(&l.host, "n-a").await?;
     assert_eq!(page["items"].as_array().context("items")?.len(), 3);
@@ -115,6 +114,62 @@ async fn goes_on(l: &mut Lab) -> Result<()> {
     for item in page["items"].as_array().context("items")? {
         let tag = &item["state"]["tag"];
         ensure!(tag == "ended" || tag == "delivered", "{page}");
+    }
+    Ok(())
+}
+
+/// Half an answer never looks like a whole one.
+#[tokio::test]
+#[ignore = "staged session"]
+async fn a_cut_answer_does_not_look_complete() -> Result<()> {
+    let failed = "error: Internal error: Anthropic stream ended before message_stop";
+    // One that reaches the limit of a history loses text, never its mark.
+    let long = "é".repeat(9000);
+    let mark = "\n\n[The answer was cut off at the model's length limit.]";
+    let cut = format!("{}{mark}", "é".repeat(8192 - mark.len()));
+    for (text, reason, want) in [
+        (long.as_str(), "MaxTokens", cut.as_str()),
+        (
+            "half",
+            failed,
+            "half\n\n[This turn ended with an error. The answer can be incomplete.]",
+        ),
+        (
+            "half",
+            "MaxTokens",
+            "half\n\n[The answer was cut off at the model's length limit.]",
+        ),
+        ("half", "EndTurn", "half"),
+        (
+            "",
+            failed,
+            "sent, turn ended with an error and without a reply",
+        ),
+        ("", "EndTurn", "sent, turn ended without a reply"),
+    ] {
+        let mut l = lab_with(600_000, false, true).await?;
+        let id = l.start["turn"].clone();
+        let mut seq = 4;
+        if !text.is_empty() {
+            let said = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}});
+            event(&mut l.ws, seq, json!({"event":"update","update":said})).await?;
+            seq += 1;
+        }
+        let end = json!({"event":"turn_ended","turn_id":id,"stop_reason":reason});
+        event(&mut l.ws, seq, end).await?;
+        let state = timeout(Duration::from_secs(5), async {
+            loop {
+                let state = history(&l.host, "n-a").await?["items"][0]["state"].clone();
+                if state["tag"] == "delivered" || state["tag"] == "ended" {
+                    return Ok::<_, anyhow::Error>(state);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await??;
+        let shown = state["reply"].as_str().or(state["reason"].as_str());
+        assert_eq!(shown, Some(want), "{reason}: {state}");
+        l.host.stop().await?;
     }
     Ok(())
 }
@@ -225,7 +280,17 @@ async fn a_dead_worker_gives_its_place_after_the_release() -> Result<()> {
     .await?;
     let other = workers::next(&mut l.ws, "ensure_session").await?;
     assert_eq!(other["session"]["session_id"], "n-b");
-    let page = wait_again(&l.host, "offered").await?;
+    // The offer can come while the worker is still ending.
+    let page = awaited(async {
+        loop {
+            let page = wait_again(&l.host, "offered").await?;
+            if page["summary"]["worker"]["state"] == "ended" {
+                return Ok::<_, anyhow::Error>(page);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
     assert_eq!(
         page["queue"]["prompts"],
         json!(["second", "third"]),
@@ -271,7 +336,7 @@ async fn pause_mark_survives_restart_during_dead_worker_resume() -> Result<()> {
     quiet(&mut l.ws).await?;
     // The ledger has both texts at once. The count follows when the actor has
     // taken the one that came while its worker was dead.
-    timeout(Duration::from_secs(10), async {
+    awaited(async {
         loop {
             let h = history(&l.host, "n-a").await?;
             assert_eq!(h["summary"]["paused"], true, "{h}");
@@ -291,7 +356,7 @@ async fn pause_mark_survives_restart_during_dead_worker_resume() -> Result<()> {
         }
     })
     .await
-    .context("waiting for both texts in the queue")??;
+    .context("waiting for both texts in the queue")?;
     quiet(&mut l.ws).await?;
     // The Resume that the person pressed after this pause sends each of them once.
     let mut resume = change("resume", "resumed-later");

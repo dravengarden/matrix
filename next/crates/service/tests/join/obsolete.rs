@@ -786,3 +786,33 @@ async fn unanswered_turn_releases_its_place_even_with_an_old_worker() -> Result<
     }
     Ok(())
 }
+
+/// The service saw that the worker may go to sleep, and it was awake again
+/// before the prompt took its turn. Nothing is stored: the same operation may
+/// come again, and the page does that by itself for this answer.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_prompt_that_meets_a_waking_worker_may_come_again() -> Result<()> {
+    let s = Scene::new().await?;
+    let svc = &s.lab.service;
+    let marker = |sql: &str| {
+        s.lab.db.write_with(|tx| {
+            assert_eq!(tx.execute(sql, [SESSION])?, 1);
+            Ok(())
+        })
+    };
+    marker(
+        "INSERT INTO service_idle_queue SELECT session,epoch FROM service_runs WHERE session=?",
+    )?;
+    let (status, reply) = post(svc, prompt()).await?;
+    assert_eq!(status, 409);
+    assert!(
+        matches!(&reply, Response::Problem(e) if e.rule
+            == "not accepted: session busy, retry with the same operation ID"),
+        "{reply:?}"
+    );
+    marker("DELETE FROM service_idle_queue WHERE session=?")?;
+    call(svc, prompt()).await?;
+    assert_eq!(history(svc).await?["items"][1]["text"], "next");
+    Ok(())
+}

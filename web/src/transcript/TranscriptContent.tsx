@@ -58,6 +58,7 @@ export interface TranscriptContentProps {
   showLiveCompactionRequest: boolean;
   compacting: boolean;
   lastSig: string;
+  runningCommand: string | undefined;
   crashDetail: string | null;
   conversationContext: ConversationEmptyContext;
   blockingTranscriptRestore: boolean;
@@ -171,6 +172,7 @@ function TranscriptTailSection(props: TranscriptContentProps): React.JSX.Element
     showTrailingDots,
     showLiveCompactionRequest,
     lastSig,
+    runningCommand,
     pageFooter,
     shortContentAtTop,
     loading,
@@ -225,6 +227,8 @@ function TranscriptTailSection(props: TranscriptContentProps): React.JSX.Element
             providerVersion={providerVersion}
             providerDigest={providerDigest}
             activityKey={lastSig}
+            sessionId={sessionId}
+            runningCommand={runningCommand}
           />
         </Box>
       )}

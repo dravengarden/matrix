@@ -41,6 +41,7 @@ import { columnReverseDistanceFromLatest, restoreFreezeAnchor } from "../transcr
 import { shouldPaintTranscriptLifecycle } from "../transcriptLoadingPresentation";
 import { deferHistoryPrepend, shouldShowClearedConversationEmptyState } from "../transcriptViewport";
 import { completedTurnForkPointMap } from "../turnForkPoints";
+import { openCommand } from "../openCommand";
 import { hasUnresolvedPermission, isCurrentTurnStreamingItem, shouldPreviewAssistantLinks } from "../turnWaiting";
 import { useBackgroundTasks, useStopStates } from "../useBackgroundTasks";
 import {
@@ -498,6 +499,18 @@ function usePresentedTimelineCatchup(
   return presentedTimeline;
 }
 
+/** A command that waits for an approval does not run yet. */
+function useRunningCommand(
+  active: boolean,
+  items: Parameters<typeof openCommand>[0],
+  timeline: Parameters<typeof openCommand>[1],
+): string | undefined {
+  return useMemo(
+    () => active ? openCommand(items, timeline)?.id : undefined,
+    [active, items, timeline],
+  );
+}
+
 export function useTranscriptPresentation(input: UseTranscriptPresentationInput) {
   const {
     sessionId,
@@ -573,6 +586,7 @@ export function useTranscriptPresentation(input: UseTranscriptPresentationInput)
   const lastItem = lastIdx >= 0 ? items[lastIdx] : undefined;
   const lastSig = itemProgressSignature(lastItem, items.length);
   const waitingOnHuman = useMemo(() => hasUnresolvedPermission(items), [items]);
+  const runningCommand = useRunningCommand(working && !waitingOnHuman, allItems, presentedTimeline);
   const quietMin = useQuietMinutes(sessionId, lastSig, working, waitingOnHuman);
   const lastIsStreamingAssistant = isCurrentTurnStreamingItem(working, lastItem, timeline);
   const streamingRowKey = lastIsStreamingAssistant ? (lastItem?.key ?? null) : null;
@@ -582,7 +596,9 @@ export function useTranscriptPresentation(input: UseTranscriptPresentationInput)
   const compacting = working && isCompactingTail(presentedTimeline);
   const showLiveCompactionRequest = working && isCompactionRequestTail(presentedTimeline);
   const compactedAtTail = isCompactionCompletionTail(presentedTimeline);
-  const showTrailingDots = working && !lastIsStreamingAssistant && !compacting && !compactedAtTail;
+  // An open command is worth saying also below a finished "I wait for it".
+  const showTrailingDots = working && !compacting && !compactedAtTail &&
+    (!lastIsStreamingAssistant || runningCommand !== undefined);
   const { pendingMessages, optimisticMsgs, optimisticCmids } = useOptimisticTranscriptMessages(
     sessionId,
     timeline,
@@ -627,6 +643,7 @@ export function useTranscriptPresentation(input: UseTranscriptPresentationInput)
     isLive,
     desktopForkPoints,
     lastSig,
+    runningCommand,
     waitingOnHuman,
     quietMin,
     streamingRowKey,

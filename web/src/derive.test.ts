@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { assertEquals } from "../../tools/test-assert.ts";
+import { assert, assertEquals } from "../../tools/test-assert.ts";
 import {
   derive,
   isCompactionCompletionTail,
@@ -1188,4 +1188,16 @@ test("plan supersession survives a later turn end until replaced", () => {
   const fresh = latestPlan([plan, prompt, { ...end, seq: 4 }, { ...plan, seq: 5 }]);
   assertEquals(fresh?.seq, 5);
   assertEquals(fresh?.supersededTurnEnded, false);
+});
+
+test("an answer cut at the length limit does not look complete", () => {
+  for (const stop_reason of ["MaxTokens", "max_tokens"]) {
+    const items = derive([
+      { session_id: "s1", seq: 1, kind: "update", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Half" } } },
+      { session_id: "s1", seq: 2, kind: "turn_end", stop_reason },
+    ]);
+    const last = items.at(-1);
+    assert(last?.kind === "lifecycle" && last.status === "interrupted" && last.turnFailure === true);
+    assertEquals(last.detail, "The answer was cut off at the model's length limit.");
+  }
 });

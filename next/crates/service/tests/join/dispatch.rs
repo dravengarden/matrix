@@ -1,7 +1,7 @@
 use super::*;
 
 async fn wake(s: &Joined) -> Result<Vec<String>> {
-    tokio::time::timeout(std::time::Duration::from_secs(2), s.wait_pending()).await?
+    awaited(s.wait_pending()).await
 }
 async fn create(s: &Joined, session: &str) -> Result<()> {
     call(s,json!({"tag":"create","provider":"fixture","session":session,"operation":"one","first":"first"})).await?;

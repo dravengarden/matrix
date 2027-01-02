@@ -202,14 +202,13 @@ async fn memory_scope_and_revocation() -> Result<()> {
     )
     .await?;
     ws.send(memory_response(&q["request_id"], "SECRET")).await?;
-    let mut a = Value::Null;
-    while let Ok(Some(Ok(m))) = timeout(Duration::from_millis(2500), ws.next()).await {
+    let a = loop {
+        let m = awaited(ws.next()).await.context("closed")??;
         let t = m.to_text()?;
         if t.contains("memory_relay_reply") {
-            a = serde_json::from_str::<Value>(t)?["command"].clone();
-            break;
+            break serde_json::from_str::<Value>(t)?["command"].clone();
         }
-    }
+    };
     assert_eq!(a["request_id"], "four");
     assert_eq!(a["response"]["status"], 403);
     assert!(!a.to_string().contains("SECRET"));
@@ -262,19 +261,16 @@ async fn memory_flood_old_line_and_other_owner() -> Result<()> {
         json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
     )
     .await?;
-    timeout(Duration::from_secs(5), async {
-        while api(
+    let claim = "work goes on beside the full places, not when their 30 s are over";
+    let p = within(Duration::from_secs(20), claim, async {
+        api(
             &host,
             &json!({"tag":"prompt","session":"n-a","operation":"go","text":"go"}),
         )
-        .await
-        .is_err()
-        {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        .await?;
+        workers::next(&mut ws, "prompt").await
     })
     .await?;
-    let p = workers::next(&mut ws, "prompt").await?;
     ensure!(p["content"][0]["text"] == "go");
     // a new line of the Machine: an answer to a question of the old line counts for nothing
     drop(ws);
@@ -311,14 +307,13 @@ async fn memory_flood_old_line_and_other_owner() -> Result<()> {
     alive["last_runtime_seq"] = json!(3);
     let mut ws = workers::inventory(&host, &key, &enc, alive).await?;
     ws.send(memory_query("z", "n-a", json!(1), "/mcp")).await?;
-    let mut answer = Value::Null;
-    while let Ok(Some(Ok(m))) = timeout(Duration::from_millis(2500), ws.next()).await {
+    let answer = loop {
+        let m = awaited(ws.next()).await.context("closed")??;
         let t = m.to_text()?;
         if t.contains("memory_relay") {
-            answer = serde_json::from_str::<Value>(t)?["command"].clone();
-            break;
+            break serde_json::from_str::<Value>(t)?["command"].clone();
         }
-    }
+    };
     assert_eq!(answer["request_id"], "z");
     assert_eq!(answer["response"]["status"], 403);
     host.stop().await

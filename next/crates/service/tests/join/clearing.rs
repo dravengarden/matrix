@@ -10,22 +10,22 @@ async fn summary(l: &Lab) -> Result<Value> {
     Ok(history(&l.host, "n-a").await?["summary"].clone())
 }
 async fn idle(l: &Lab) -> Result<()> {
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while summary(l).await?["activity"] != "idle" {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
-    .await?
+    .await
 }
 async fn forgotten(l: &Lab) -> Result<()> {
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while !older(l.root())?.is_empty() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
-    .await?
+    .await
 }
 async fn markers(l: &Lab) -> Result<usize> {
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
@@ -57,13 +57,13 @@ async fn clears(kill: usize) -> Result<()> {
     )
     .await?;
     idle(&l).await?;
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while summary(&l).await?["context"]["used"] != 70 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         anyhow::Ok(())
     })
-    .await??;
+    .await?;
     soon(&l.host, &clear("wipe")).await?;
     assert!(older(l.root())?.contains("cleared conversation has ended before rollback for n-a"));
     // Sent while the old worker still runs.

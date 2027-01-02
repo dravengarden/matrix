@@ -117,6 +117,17 @@ test("a page that closes before the key leaves ends its request", async () => {
   expect(late.sent.map((c) => c.tag)).toEqual(["begin_login", "submit_login_code"]);
 });
 
+test("a begin that the closing page cuts is still ended", async () => {
+  // WebKit ends the requests of a page before it says that the page goes, so
+  // only a request that outlives the page arrives after that.
+  const { sent } = await enter("matrix-pi-deepseek", (c): Response => {
+    if (c.tag === "begin_login") throw new Error("cut");
+    return new Response(null, { status: 409 });
+  });
+  expect(sent.map((c) => c.tag)).toEqual(["begin_login", "cancel_login"]);
+  expect(sent[1]).toMatchObject({ request_id: sent[0]?.operation, direct: true, keepalive: true });
+});
+
 test("the browser keeps no key entry to open later", async () => {
   const { sent } = await enter("deepseek-harness", (c) =>
     c.tag === "begin_login" ? asks("deepseek-harness", String(c.operation)) : view(String(c.request_id), "completed"));
