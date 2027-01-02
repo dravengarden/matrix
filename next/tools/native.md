@@ -5,17 +5,20 @@ In the pinned shell, from next/ after `just setup`, use
 the composed base. Landing uses overlay/related, which calls `related`.
 
 Tests of the service are chosen by area. areas.toml says which files belong to
-an area and which tests start the whole service for it.
+an area and which tests start the whole service for it. Those run only for a
+name: `python3 -B tools/native.py desk HEAD calls`.
 
 | Change | Tests |
 | --- | --- |
-| Files of areas, desk | quick tests of their modules, their tests through the service |
-| Files of areas, landing | all quick tests, their tests through the service, the fixed set |
+| Files of areas, desk | quick tests of their modules, tests through the service of the areas named |
+| Files of areas, landing | all quick tests, the fixed set |
 | A file without an area, a crate below the service | all quick tests it reaches, the fixed set |
 | Release candidate | everything, by release/tests.sh alone |
 
 The fixed set holds at most 40 tests, for what only the whole service can show.
-A new one needs an old one to go. Tests listed as late wait 12 s and longer and
+A new one needs an old one to go. More than 60 tests through the service are
+refused outside a release; the run prints how many it chose. What needs its own
+harness or the installed release stands in staged-filter and never runs here. Tests listed as late wait 12 s and longer and
 run only at a release. `staged` and `full` are the full regression: they are
 refused unless NEXT_CANDIDATE names the commit and the release holds its lock.
 A direct nextest run of more than 200 such tests is refused by the tests.

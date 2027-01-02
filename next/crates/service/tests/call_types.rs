@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 #[test]
 fn call_views() {
     let row = serde_json::json!({"title":"t","created_ms":1,"changed_ms":1,"last":0,"activity":"idle","approvals":0,"questions":0,"queued":0,"session":"n-c","provider":"p","start":{"tag":"ready"},"parent":"n-p","call":{"id":"c","purpose":"task","state":"open","notice":"none"},"calls_open":0,"steer":{"prompt":"p"}});

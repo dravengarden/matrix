@@ -153,7 +153,7 @@ pub(super) fn mount(
                 _=stop.changed()=>return,
                 accepted=listener.accept()=>{
                     let Ok((mut peer,_))=accepted else {return};
-                    let ok=matches!(tokio::time::timeout(Duration::from_secs(30),updates.request(&mut peer)).await,Ok(Ok(())));
+                    let ok=matches!(clock::timeout(Duration::from_secs(30),updates.request(&mut peer)).await,Ok(Ok(())));
                     let _=peer.write_all(if ok {b"ok"}else{b"no"}).await;
                 }
             }

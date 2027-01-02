@@ -309,7 +309,7 @@ fn take_waits_for_poll_and_excludes_other_processes() {
             });
             wait.recv().unwrap();
             assert!(matches!(
-                result.recv_timeout(std::time::Duration::from_millis(30)),
+                clock::recv_timeout(&result, std::time::Duration::from_millis(30)),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout)
             ));
         }));

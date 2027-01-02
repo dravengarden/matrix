@@ -1,6 +1,7 @@
 //! Only an idle, resumable worker can yield a place to another session.
 use super::*;
-use std::time::{Duration, Instant};
+use clock::Instant;
+use std::time::Duration;
 
 impl Joined {
     pub(super) fn idle_withdrawn(&self, session: &str) {
@@ -52,7 +53,7 @@ impl Joined {
             runtime
                 .sent
                 .retain(|_, (_, t)| t.elapsed() < super::wait::START_TIMEOUT);
-            let now = tokio::time::Instant::now();
+            let now = clock::Instant::now();
             let rt = &mut *runtime;
             for (session, flight) in rt.prompts.iter_mut().chain(&mut rt.ending) {
                 if flight.changed(now) {

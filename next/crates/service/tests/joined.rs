@@ -1,4 +1,5 @@
 //! Real native/Pack path with a scripted Machine. Run with test-join.sh.
+#![allow(clippy::disallowed_methods)]
 #[path = "join/account.rs"]
 mod account;
 use actor_contract::{self as a, EffectClass, Outcome, WorkerLink};

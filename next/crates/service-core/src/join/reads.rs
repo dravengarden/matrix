@@ -10,10 +10,7 @@ use axum::{
 };
 use futures_util::{StreamExt, stream};
 use rusqlite::{OptionalExtension, Transaction};
-use tokio::{
-    sync::watch,
-    time::{self, Duration},
-};
+use tokio::{sync::watch, time::Duration};
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS service_frames(
@@ -740,8 +737,8 @@ impl Joined {
             );
         }
         let rx = self.notices.subscribe();
-        let mut ticks = time::interval(Duration::from_secs(10));
-        ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        let mut ticks = clock::interval(Duration::from_secs(10));
+        ticks.set_missed_tick_behavior(clock::MissedTickBehavior::Skip);
         let beats = crate::http::reads(headers, "beat");
         let orders = crate::http::reads(headers, "order");
         // The first line then names the last notice that is not in this watch.

@@ -2,9 +2,10 @@
 //! waits for the ledger: it tells from memory what was seen last.
 use crate::join::Joined;
 use axum::{Json, Router, http::StatusCode, routing::get};
+use clock::Instant;
 use ledger::Journal;
 use std::{collections::BTreeMap, time::Duration};
-use tokio::{sync::watch, time::Instant};
+use tokio::sync::watch;
 
 const EVERY: Duration = Duration::from_secs(1);
 /// A ledger that nobody could ask for so long is no healthy one.
@@ -36,7 +37,7 @@ impl Vital {
             loop {
                 tokio::select! {
                     _ = stop.changed() => return,
-                    _ = tokio::time::sleep(EVERY) => {},
+                    _ = clock::sleep(EVERY) => {},
                 }
                 let db = db.clone();
                 let Ok(now) = tokio::task::spawn_blocking(move || look(&db)).await else {
@@ -110,7 +111,7 @@ mod tests {
         std::thread::spawn(move || {
             db.read_with(|_| {
                 holds.send(())?;
-                let _ = held.recv_timeout(Duration::from_secs(3));
+                let _ = clock::recv_timeout(&held, Duration::from_secs(3));
                 Ok(())
             })
         });
@@ -137,7 +138,7 @@ mod tests {
         let vital = Vital::watch(db.clone(), stop);
         let app = route(vital, service, BTreeMap::new, || false);
         let _release = hold(&db)?;
-        let began = std::time::Instant::now();
+        let began = clock::Instant::now();
         let ask = axum::http::Request::get("/healthz").body(axum::body::Body::empty())?;
         let answer = app.oneshot(ask).await?;
         assert_eq!(answer.status(), StatusCode::OK);

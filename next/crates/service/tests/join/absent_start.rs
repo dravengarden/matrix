@@ -1,9 +1,10 @@
 //! A launch the Machine refused, or of which it has no worker, is settled
 //! without a person. Its prompt waits and goes out once with the next start.
 use super::*;
+use clock::Instant;
 use std::{
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const LATER: u64 = 60_000;

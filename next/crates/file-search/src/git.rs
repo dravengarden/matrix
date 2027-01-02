@@ -1,12 +1,13 @@
 //! Git as a reader of one checkout. It runs under a private directory with an
 //! empty configuration, so nothing a repository names can start a program: no
 //! hook, filter, external diff, text conversion, monitor or transport.
+use clock::Instant;
 use std::{
     fs,
     io::{Read as _, Write as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result, ensure};
@@ -295,7 +296,7 @@ fn finish(
             let _ = child.wait();
             break None;
         }
-        std::thread::sleep(Duration::from_millis(3));
+        clock::block(Duration::from_millis(3));
     };
     let status = status.context(SLOW)?;
     let mut data = reader.join().map_err(|_| anyhow::anyhow!(BROKEN))??;
