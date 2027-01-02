@@ -5,7 +5,7 @@ use rusqlite::{OptionalExtension, Transaction};
 
 pub(super) fn root(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
     Ok(tx
-        .query_row(
+        .kept_row(
             "SELECT m.root_version FROM service_trash_children m
         JOIN service_trash_moves c ON c.version=m.child_version AND c.session=m.session
         JOIN service_trash_moves p ON p.version=m.root_version

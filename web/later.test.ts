@@ -31,3 +31,14 @@ test("a part that fails is asked for again", async () => {
   assertEquals(part.now(), "here");
   assertEquals(pauses, [1000, 2000, 4000, 8000, 16_000, 30_000, 30_000]);
 });
+
+test("a part that failed comes at once when the network returns", async () => {
+  let online = false;
+  const part = laterPart(() => online ? Promise.resolve("here") : Promise.reject(new Error("offline")), () => Promise.resolve());
+  await turn();
+  await turn();
+  online = true;
+  globalThis.dispatchEvent(new Event("online"));
+  await turn();
+  assertEquals(part.now(), "here");
+});

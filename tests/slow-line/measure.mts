@@ -2,7 +2,7 @@
 // measure.mts [line...] [case...] [phone|desktop|webkit] [rounds=N]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -17,11 +17,14 @@ const lines = {
   "200loss1": { trip: 200, spread: 0, loss: 1, speed: 20 },
   "200loss5": { trip: 200, spread: 0, loss: 5, speed: 20 },
   thin: { trip: 200, spread: 0, loss: 0, speed: 1 },
+  // The owner's phone in the evening and his Mac, from the timings of the service.
+  phone: { trip: 234, spread: 0, loss: 0, speed: 0.32 },
+  mac: { trip: 180, spread: 0, loss: 0, speed: 20 },
   // Measured from here at the peak: 40 to 90 KB/s, 340 to 740 ms.
   evening: { trip: 400, spread: 150, loss: 1, speed: 0.6 },
 } as const;
 type Line = keyof typeof lines;
-const names = ["cold", "warm", "unread", "read", "send", "stop", "approve", "picture", "stream", "cut3", "cut15", "back", "find"] as const;
+const names = ["cold", "warm", "unread", "read", "send", "stop", "approve", "picture", "stream", "cut3", "cut15", "again", "back", "find"] as const;
 type Name = (typeof names)[number];
 
 const { NEAR = "", OUT = "", SPKI = "" } = process.env;
@@ -81,12 +84,12 @@ class Watched {
     return [...this.rows.values()].some((row) => row.path === "/v1/transcript/follow" && row.from < at && row.to > at);
   }
   since(from: number, to: number) {
-    const rows = [...this.rows.values()].filter((row) => row.from >= from && row.from <= to && row.path !== "/v1/watch")
-      .sort((a, b) => a.to - b.to);
+    const all = [...this.rows.values()].filter((row) => row.from >= from && row.from <= to);
+    const rows = all.filter((row) => row.path !== "/v1/watch").sort((a, b) => a.to - b.to);
     let chain = 0;
     let end = -Infinity;
     for (const row of rows) if (row.from >= end && row.to <= to + 50) { chain++; end = row.to; }
-    return { requests: rows.length, chain, paths: rows.sort((a, b) => a.from - b.from).map((row) => `${row.from - from}-${row.to === Infinity ? "" : row.to - from} ${row.path}`) };
+    return { requests: rows.length, chain, paths: all.sort((a, b) => a.from - b.from).map((row) => `${row.from - from}-${row.to === Infinity ? "" : row.to - from} ${row.path}`) };
   }
 }
 
@@ -106,9 +109,18 @@ async function press(page: Page, phone: boolean): Promise<void> {
   if (phone) await page.getByRole("button", { name: /^send$/i }).first().click();
   else await page.keyboard.press("Enter");
 }
+/** Until the page says so. Asked from here: `waitForFunction` needs eval, which
+ * the policy of the page forbids and WebKit then refuses. */
+async function until(page: Page, check: string, { polling = 50, timeout = 45_000 } = {}): Promise<void> {
+  const end = Date.now() + timeout;
+  while (!await page.evaluate(check).catch(() => false)) {
+    if (Date.now() > end) throw new Error("not in time: " + check.slice(0, 80));
+    await pause(polling);
+  }
+}
 /** Milliseconds from `start` until the page says so. Asked in the page, every 20 ms. */
 async function seen(page: Page, start: number, check: string, limit = 45_000): Promise<number> {
-  await page.waitForFunction(check, undefined, { polling: 20, timeout: limit });
+  await until(page, check, { polling: 20, timeout: limit });
   return Date.now() - start;
 }
 const shown = (text: string, id?: string) => `[...document.querySelectorAll(${JSON.stringify(id ? `[data-transcript-session="${id}"]` : "[data-transcript-session]")})].some(node => node.getClientRects().length && node.innerText.includes(${JSON.stringify(text)}))`;
@@ -127,9 +139,15 @@ async function start(kind: Kind, dir: string, engine = kind === "webkit" ? webki
   context.setDefaultTimeout(45_000);
   await context.addCookies([{ name: "__Host-session", value: "synthetic", url, secure: true, httpOnly: true, sameSite: "Lax" }]);
   await context.addInitScript(() => {
-    addEventListener("matrix-connected", () => Object.assign(globalThis, { slowLive: true }));
+    addEventListener("matrix-connected", () => Object.assign(globalThis, { slowLive: true, slowLiveAt: Date.now() }));
     addEventListener("matrix-new-access", () => { if (Reflect.get(globalThis, "matrixNewAccess") !== "ready") Object.assign(globalThis, { slowLive: false }); });
   });
+  // When the page first shows a row of the list, mostly from its own copy.
+  await context.addInitScript(`const look = setInterval(() => {
+    if (!(${rowShown})) return;
+    clearInterval(look);
+    globalThis.slowRowAt = Date.now();
+  }, 20)`);
   const watched = new Watched(context);
   return { context, page: context.pages()[0] ?? await context.newPage(), watched };
 }
@@ -159,7 +177,7 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       await page.screenshot({ path: join(OUT, `${line}-${kind}-${name}-${round}.png`) }).catch(() => undefined);
     }
   };
-  const says = async (id: string) => page.waitForFunction(shown("begins", id));
+  const says = async (id: string) => until(page, shown("begins", id));
   try {
     // The first open installs the app, the others need it.
     let from = Date.now();
@@ -168,15 +186,18 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
     const text = await seen(page, from, shown("begins", session(0)));
     const isLive = await seen(page, from, live);
     if (wanted.includes("cold")) report("cold", from, before, { text, live: isLive });
-    await page.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated");
-    await pause(6000);
+    await until(page, `navigator.serviceWorker.controller?.state === "activated"`);
+    // The page writes its own copy of the list up to ten seconds later.
+    await pause(14_000);
     await step("warm", async () => {
       await context.close();
       ({ context, page, watched } = await start(kind, dir));
       from = Date.now(); before = bytes();
       await page.goto(url + "?session=" + session(0), { waitUntil: "commit" });
       const text = await seen(page, from, shown("begins", session(0)));
-      report("warm", from, before, { text, live: await seen(page, from, live) });
+      await seen(page, from, live);
+      const row = Number(await page.evaluate("globalThis.slowRowAt ?? 0"));
+      report("warm", from, before, { text, ...(row ? { list: row - from } : {}), live: Number(await page.evaluate("globalThis.slowLiveAt")) - from });
       await pause(4000);
     });
     const go = async (id: string) => {
@@ -213,7 +234,7 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       return { own, taken };
     };
     const quiet = async () => {
-      await page.waitForFunction(`![...document.querySelectorAll("button")].some(b => b.getClientRects().length && !b.disabled && /^(Stop|Stop current.*|cancel)$/i.test(b.ariaLabel || b.innerText))`, undefined, { timeout: 90_000 });
+      await until(page, `![...document.querySelectorAll("button")].some(b => b.getClientRects().length && !b.disabled && /^(Stop|Stop current.*|cancel)$/i.test(b.ariaLabel || b.innerText))`, { timeout: 90_000 });
       await pause(2000);
     };
     await step("send", async () => {
@@ -231,7 +252,7 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
     const stopButton = () => page.getByRole("button", { name: phone ? /^cancel$/i : /^Stop current/i }).and(page.locator(":enabled")).filter({ visible: true }).first();
     await step("stream", async () => {
       await send("talk long");
-      await page.waitForFunction(shown(`flow${count}x5 `));
+      await until(page, shown(`flow${count}x5 `));
       const lags: number[] = [];
       from = Date.now(); before = bytes();
       // Word n leaves the Machine at n x 50 ms. The earliest arrival is the measure.
@@ -250,7 +271,7 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       await step(name, async () => {
         if (!(await stopButton().isVisible())) {
           await send("talk long");
-          await page.waitForFunction(shown(`flow${count}x5 `));
+          await until(page, shown(`flow${count}x5 `));
         }
         const old = Number(await page.evaluate(word()));
         const at = Date.now();
@@ -263,11 +284,25 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
         report(name, from, before, { text, live: isLive });
         await pause(3000);
       });
+    await step("again", async () => {
+      const flag = join(process.env["SLOW_ROOT"]!, "restart");
+      await page.evaluate("globalThis.slowLiveAt = 0");
+      writeFileSync(flag, "");
+      while (existsSync(flag)) await pause(10);
+      const up = Date.now();
+      await until(page, "globalThis.slowLiveAt > 0", { polling: 20 });
+      const at = Number(await page.evaluate("globalThis.slowLiveAt"));
+      from = Math.min(...[...watched.rows.values()].filter((row) => row.from >= up).map((row) => row.from));
+      // What is read behind the line counts as well, but not as waiting.
+      const { chain: steps } = watched.since(from, at);
+      await pause(4000);
+      report("again", from, bytes(), { live: at - from, steps });
+    });
     await step("stop", async () => {
       // The answer of the cuts lasts a minute and could end under the hand.
       await quiet();
       await send("talk long");
-      await page.waitForFunction(shown(`flow${count}x5 `));
+      await until(page, shown(`flow${count}x5 `));
       await stopButton().click();
       const yes = page.getByRole("dialog").getByRole("button", { name: /stop/i }).filter({ visible: true }).last();
       await yes.waitFor();
@@ -316,7 +351,7 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
     // Up to the first message of a conversation of 28 turns, as fast as a hand scrolls.
     await step("back", async () => {
       await go(session(4));
-      await page.waitForFunction(shown("begins", session(4)));
+      await until(page, shown("begins", session(4)));
       await pause(4000);
       await page.locator(`[data-transcript-session="${session(4)}"]`).filter({ visible: true }).first().hover();
       from = Date.now(); before = bytes();
@@ -333,9 +368,9 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
     await step("find", async () => {
       if (phone) return;
       await page.reload({ waitUntil: "commit" });
-      await page.waitForFunction(live);
+      await until(page, live);
       await go(session(4));
-      await page.waitForFunction(shown("begins", session(4)));
+      await until(page, shown("begins", session(4)));
       await pause(4000);
       await page.locator("[data-message-jump-trigger]").filter({ visible: true }).first().click();
       const field = page.locator("[data-message-jump-popover] input");
@@ -413,8 +448,8 @@ async function queueRows(): Promise<void> {
       if (phase === "fresh") await page.goto(url + "?session=" + id, { waitUntil: "commit" });
       else await page.reload({ waitUntil: "commit" });
       const record = await (await history).json();
-      await page.waitForFunction(live);
-      await page.waitForFunction(shown("begins", id));
+      await until(page, live);
+      await until(page, shown("begins", id));
       const count = await queue.innerText();
       const states = record.items.map((item: { state: { tag: string } }) => item.state.tag);
       console.log(phase, states, count);
@@ -431,10 +466,10 @@ async function queueRows(): Promise<void> {
     await press(page, false);
     const { operation } = await (await accepted).json();
     assert.ok(operation);
-    await page.waitForFunction(shown("mark98765", id));
-    await page.waitForFunction('document.body.innerText.split("mark98765").at(-1).includes("word39")');
-    await page.waitForFunction(settled);
-    await page.waitForFunction(`![...document.querySelectorAll("button")].some(b => b.getClientRects().length && !b.disabled && /^(Stop|Stop current.*|cancel)$/i.test(b.ariaLabel || b.innerText))`);
+    await until(page, shown("mark98765", id));
+    await until(page, 'document.body.innerText.split("mark98765").at(-1).includes("word39")');
+    await until(page, settled);
+    await until(page, `![...document.querySelectorAll("button")].some(b => b.getClientRects().length && !b.disabled && /^(Stop|Stop current.*|cancel)$/i.test(b.ariaLabel || b.innerText))`);
     await streamed?.(operation);
     const answer = await context.request.post(url + "v1/commands", {
       ignoreHTTPSErrors: true, headers: { origin: new URL(url).origin, "matrix-reads": "brief,queue_only" },
