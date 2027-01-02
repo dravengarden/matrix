@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part6.generated.ts";
-import { Refusal, record, refusal, newer, type T_FolderDefaultsTag, decodeFolderDefaultsTag, type T_Id, decodeId, type T_FolderSettings, decodeFolderSettings, type T_InheritedFields, decodeInheritedFields, type T_FolderName, decodeFolderName, type T_FolderProject, decodeFolderProject, array, brand, type T_CallFlag, decodeCallFlag, type T_FolderTrash, decodeFolderTrash, type T_FolderRestore, decodeFolderRestore, type T_SidebarDetach, decodeSidebarDetach, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_Events, decodeEvents, type T_RecordPage, decodeRecordPage, type T_Detail, decodeDetail, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources } from "./contract.part6.generated.ts";
+import { Refusal, record, refusal, newer, type T_FolderDefaultsTag, decodeFolderDefaultsTag, type T_Id, decodeId, type T_FolderSettings, decodeFolderSettings, type T_InheritedFields, decodeInheritedFields, type T_FolderName, decodeFolderName, type T_FolderProject, decodeFolderProject, array, brand, type T_CallFlag, decodeCallFlag, type T_FolderTrash, decodeFolderTrash, type T_FolderRestore, decodeFolderRestore, type T_SidebarDetach, decodeSidebarDetach, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_Events, decodeEvents, type T_RecordPage, decodeRecordPage, type T_Detail, decodeDetail, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_DraftMark, decodeDraftMark } from "./contract.part6.generated.ts";
 
 
 export type T_FolderDefaults = { readonly tag: T_FolderDefaultsTag; readonly id: T_Id; readonly values: T_FolderSettings; readonly inherit: T_InheritedFields };
@@ -593,11 +593,11 @@ export function decodeHandoffAction(raw: unknown): T_HandoffAction | Refusal {
   return raw === "read" || raw === "stage" || raw === "send" || raw === "resume" ? raw : new Refusal("", "read | stage | send | resume", raw);
 }
 
-export type T_Handoff = { readonly session: T_Id; readonly action: T_HandoffAction; readonly revision?: T_Count; readonly operation?: T_Id; readonly text?: T_PromptText; readonly target?: T_ForkTarget; readonly machine?: T_Id; readonly sources?: T_LinkedSources };
+export type T_Handoff = { readonly session: T_Id; readonly action: T_HandoffAction; readonly revision?: T_Count; readonly operation?: T_Id; readonly text?: T_PromptText; readonly target?: T_ForkTarget; readonly machine?: T_Id; readonly sources?: T_LinkedSources; readonly draft?: T_DraftMark };
 
 export function decodeHandoff(raw: unknown): T_Handoff | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "action", "revision", "operation", "text", "target", "machine", "sources"];
+  const keys: readonly string[] = ["session", "action", "revision", "operation", "text", "target", "machine", "sources", "draft"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
   const v_session = decodeId(raw["session"]);
@@ -617,7 +617,9 @@ export function decodeHandoff(raw: unknown): T_Handoff | Refusal {
   if (v_machine instanceof Refusal) return v_machine.at("machine");
   const v_sources = Object.hasOwn(raw, "sources") ? decodeLinkedSources(raw["sources"]) : undefined;
   if (v_sources instanceof Refusal) return v_sources.at("sources");
-  return { session: v_session, action: v_action, ...(v_revision === undefined ? {} : { revision: v_revision }), ...(v_operation === undefined ? {} : { operation: v_operation }), ...(v_text === undefined ? {} : { text: v_text }), ...(v_target === undefined ? {} : { target: v_target }), ...(v_machine === undefined ? {} : { machine: v_machine }), ...(v_sources === undefined ? {} : { sources: v_sources }) };
+  const v_draft = Object.hasOwn(raw, "draft") ? decodeDraftMark(raw["draft"]) : undefined;
+  if (v_draft instanceof Refusal) return v_draft.at("draft");
+  return { session: v_session, action: v_action, ...(v_revision === undefined ? {} : { revision: v_revision }), ...(v_operation === undefined ? {} : { operation: v_operation }), ...(v_text === undefined ? {} : { text: v_text }), ...(v_target === undefined ? {} : { target: v_target }), ...(v_machine === undefined ? {} : { machine: v_machine }), ...(v_sources === undefined ? {} : { sources: v_sources }), ...(v_draft === undefined ? {} : { draft: v_draft }) };
 }
 
 export type T_HandoffView = { readonly available: T_LinkedSources; readonly revision: T_Count; readonly applied: T_Count; readonly target?: T_ForkTarget; readonly machine?: T_Id; readonly sources: T_LinkedSources; readonly operation?: T_Id; readonly destination?: T_Id; readonly resumed: T_CallFlag };

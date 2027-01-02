@@ -41,7 +41,7 @@ pub enum DraftEdit {
 }
 
 impl Joined {
-    fn person_caller(&self, order: &Order) -> Result<(Principal, Caller)> {
+    pub(super) fn person_caller(&self, order: &Order) -> Result<(Principal, Caller)> {
         let owner = self.registration(&order.caller)?.owner;
         let Principal::Person(subject) = &owner else {
             bail!("person required")
@@ -66,7 +66,7 @@ impl Joined {
 
     /// What was sent there may have arrived. Only a person looks at it. Asked
     /// of the service of its account, which knows what is on its way.
-    fn certain(&self, session: &str) -> Result<()> {
+    pub(super) fn certain(&self, session: &str) -> Result<()> {
         self.db
             .read_with(|tx| self.free(tx, session, &past::state(tx, session)?))
     }
@@ -152,7 +152,7 @@ impl Joined {
     }
 
     /// The draft as it is now.
-    fn draft_now(&self, owner: &Principal, session: &str, id: &str) -> Result<Draft> {
+    pub(super) fn draft_now(&self, owner: &Principal, session: &str, id: &str) -> Result<Draft> {
         self.drafts_now(owner, session)?
             .into_iter()
             .find(|draft| draft.id == id)

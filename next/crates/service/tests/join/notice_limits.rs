@@ -186,6 +186,8 @@ impl Rig {
                     let s = c["payload"]["session_id"].as_str().unwrap().to_owned();
                     let base = c["payload"]["base_session_id"].clone();
                     self.bases.insert(s.clone(), base);
+                    let all = c["payload"]["include_uncommitted"].clone();
+                    self.bases.insert(format!("{s} all"), all);
                     if let Some(why) = self.no_checkout {
                         let no = json!({"type":"event","event":{"event":"adapter_response","request_id":c["request_id"],"accepted":false,"detail":why}});
                         self.ws.send(Message::Text(no.to_string().into())).await?;

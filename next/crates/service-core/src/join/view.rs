@@ -56,6 +56,7 @@ fn can_read(owner: &Principal, reg: &Registration) -> bool {
 
 fn blank(session: &str, provider: &str, start: Start) -> Summary {
     Summary {
+        shown: None,
         review_model: None,
         order: None,
         trash_root: None,
