@@ -953,6 +953,9 @@ subscription a distinct scope under `accounts`, a new named
 `provider_account_id`. Add a `machine_browsers` entry for its own worker if
 the owner shall sign in through the browser of that Machine. Without it the
 page opens the official sign-in on the owner's device and takes the code.
+For an account on a head the entry may name the browser Machine of the same
+host instead. Only the sites of that account's vendor open there, and only while
+the network check of the head holds.
 Use the signed Claude package, `share/matrix-next/claude/account.json` as
 `plugin` and `share/matrix-next/claude/policy.json` with one place. Set
 `fresh_subscription` and `admitted` to true.

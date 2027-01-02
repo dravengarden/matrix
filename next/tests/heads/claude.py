@@ -7,13 +7,27 @@ import http.client
 import json
 import sys
 import time
+from pathlib import Path
 
 sys.path.insert(0, "/etc")
 from heads import (FAR, HEAD, ONE, TWO, NAME, Heads, cut, done, install, leave, marks, paths, root, settle,  # noqa: E402
                    stop, still_works, until, user)
 
+from driver import directory, tree, write  # noqa: E402
+
+# The Machine puts a sign-in into a group of processes of its own, which needs
+# the place that a real Machine has below the manager of its user.
+BELOW = """d=/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/$1
+mkdir -p $d && chown 1000:100 $d $d/cgroup.procs $d/cgroup.threads $d/cgroup.subtree_control && echo $$ > $d/cgroup.procs
+shift; exec "$@" """
+
 
 class Claude(Heads):
+    def spawn(self, name, args, **more):
+        if name.startswith("machine-"):
+            args = ["sh", "-c", BELOW, "sh", name, *args]
+        return super().spawn(name, args, **more)
+
     def account_on(self, machine, account):
         row = super().account_on(machine, account)
         place = row["place"]
@@ -61,7 +75,9 @@ class Claude(Heads):
 
 def signed(w):
     """No step of an operator and no restart before the first session."""
-    assert w.row()["can_login"] and not w.row()["signed_in"], w.row()
+    # The first check of the network takes a moment.
+    until(lambda: w.row()["can_login"], 40, w.row)
+    assert not w.row()["signed_in"], w.row()
     account, = [a for a in w.request("/v1/projects")["accounts"] if a["scope"] == "far"]
     assert [m["value"] for m in account["models"]][0] == "opus" and account["fresh_subscription"], account
     w.sign_in("login-one")
@@ -96,14 +112,16 @@ def again(w):
     w.owner(tag="logout", operation="logout-one", generation=w.row()["generation"])
     until(lambda: not w.row()["signed_in"], 30, w.row)
     before = len(w.turns())
-    w.do("prompt", "n-beta", text="append proof-later")
-    time.sleep(5)
-    assert len(w.turns()) == before, "ran without a sign-in"
+    refused = w.ask("/v1/commands", w.command("prompt", "n-beta", text="append proof-closed"))
+    assert refused[0] == 409 and len(w.turns()) == before, refused
     w.sign_in("login-two")
-    w.ask("/v1/commands", w.command("resume", "n-beta"))
-    w.heard("n-beta", "proof-later=x", 60)
-    assert w.turns().count("append proof-later") == 1
-    done("signed out and in again on the page, the waiting prompt ran once")
+    # Its conversations belong to the profile of the sign-in that ended.
+    refused = w.ask("/v1/commands", w.command("prompt", "n-beta", text="append proof-closed"))
+    assert refused[0] == 409 and b"Start a new session" in refused[1], refused
+    w.begin("n-gamma", "beta", "append proof-later")
+    w.heard("n-gamma", "proof-later=x", 60)
+    assert w.turns().count("append proof-later") == 1 and "append proof-closed" not in w.turns()
+    done("signed out and in again on the page, new sessions work and old ones stay readable")
 
 
 def empty(w):
@@ -114,8 +132,8 @@ def empty(w):
     assert w.turns().count("empty once") == 1, w.turns()
     settle(w, "n-beta")
     print("after an empty answer:", w.issue("n-beta"), w.row()["holds"], flush=True)
-    for hold in w.owner(tag="status")["holds"]:
-        w.owner(tag="release", id=hold["id"], reason=hold["reason"])
+    for hold in w.row()["release"]:
+        print("released:", w.owner(tag="release", id=hold["id"], reason=hold["reason"])["holds"], flush=True)
     until(lambda: not w.row()["holds"], 10, w.row)
     done("an empty answer is never asked again, and the owner releases the account")
 
@@ -126,9 +144,15 @@ def back(w):
     kept = json.loads(json.dumps(w.config))
     for name in ("heads", "accounts"):
         w.config.pop(name)
-    w.config["provider_kinds"] = {}
     w.config["floors"][HEAD].pop("anthropic")
-    w.config["plugins"].pop()
+    # The live service always has Codex beside it.
+    codex = root / "codex"
+    directory(codex)
+    manifest = json.loads(Path("/etc/manifest.json").read_bytes())
+    write(codex / "manifest.json", json.dumps(dict(manifest, id="codex")).encode())
+    digest = tree(codex)
+    w.config["provider_kinds"] = {digest: "codex"}
+    w.config["plugins"][1] |= dict(directory=str(codex), digest=digest)
     w.save()
     w.start(paths["previous"] + "/bin/service")
     assert "proof-a=x" in w.raw("n-alpha")
@@ -142,8 +166,8 @@ def back(w):
     w.start()
     w.connected()
     assert w.row()["signed_in"], w.row()
-    w.ask("/v1/commands", w.command("resume", "n-beta"))
-    still_works(w, "n-beta", "proof-forward", TWO)
+    w.ask("/v1/commands", w.command("resume", "n-gamma"))
+    still_works(w, "n-gamma", "proof-forward", TWO)
     done("the release before reads the sessions and runs nothing, and the same sign-in works afterwards")
 
 

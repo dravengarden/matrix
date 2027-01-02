@@ -384,7 +384,9 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
         .logins
         .get(&r.machine)
         .is_some_and(|l| a.holds_login(l));
-    let available = installed && !uncertain && state.owner == ac::Owner::New;
+    // The first sign-in of an account of its own is what opens it.
+    let unopened = a.fresh() && !signed_in && state.owner != ac::Owner::New;
+    let available = installed && !uncertain && (state.owner == ac::Owner::New || unopened);
     let mut holds: Vec<String> = state
         .holds
         .iter()
@@ -416,7 +418,9 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
             group: h.group.clone(),
         })
         .collect();
-    if state.owner != ac::Owner::New || !a.admitted || state.admitted != Some(true) {
+    if !unopened
+        && (state.owner != ac::Owner::New || !a.admitted || state.admitted != Some(true))
+    {
         holds.push("Account not admitted".into());
     }
     if state.brake_unseen || state.looping {
