@@ -232,7 +232,11 @@ export abstract class Directory extends LineState {
     // A conversation needs the verified identity and offers. Only the list
     // has to start after the watch so no intervening change is missed.
     const list = () => this.listing(rows => { first = rows; show(); });
-    const listing = watched != null ? watched.then(list) : list();
+    this.greeted = watched == null;
+    const listing = watched != null ? watched.then(() => {
+      if (generation === this.generation) this.greeted = true;
+      return list();
+    }) : list();
     listing.catch(() => undefined);
     const offered = await offers;
     if (generation !== this.generation) return;
