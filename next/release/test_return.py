@@ -1,4 +1,5 @@
 """Exercise the kit with a private ledger and no host units."""
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -90,6 +91,40 @@ python3() {
             for mode in ("refuse","race"):
                 with self.subTest(path=path, mode=mode):
                     self.run_kit(path,mode)
+
+    def leaving(self, call, left, signed_out):
+        """A kit function with an account that is, or is not, in the next configuration."""
+        def config(*names):
+            return json.dumps(dict(account=dict(provider_account_id="main", one_sign_in="main"), accounts={
+                name + end: dict(provider_account_id=name, one_sign_in=name) for name in names for end in ("", "-far")}))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"releases/new").mkdir(parents=True)
+            (root/"current").symlink_to("releases/new")
+            (root/"step").write_text("back new old none\n")
+            for name in ("service", "service.of-new"):
+                (root/(name+".json")).write_text(config("kept", "extra"))
+            (root/"service.of-old.json").write_text(config("kept") if left else config("kept", "extra"))
+            return subprocess.run(["bash", "-c", r"""
+                . "$KIT/common.sh"; E=$ROOT H=$ROOT MARK=$ROOT/step
+                python3() { case "$*" in *reader.py*) echo "reader $*";; *) command python3 "$@";; esac; }
+                check_workers() { :; }; check_places() { :; }; cmp() { :; }; check_config() { echo "checked $*"; }
+                systemd-run() { echo "asked ${*: -3}"; [ "$GONE" = 1 ] || { echo "still signed in" >&2; return 1; }; }
+                """ + call], text=True, capture_output=True, env=dict(os.environ, ROOT=tmp, KIT=str(KIT), GONE=str(int(signed_out))))
+
+    def test_an_account_leaves_only_after_its_sign_out(self):
+        for call, then in (("can_return old", "reader"), ('settled_ledger old "$E/service.of-old.json"', "reader"),
+                           ('preflight new "$E/service.of-old.json"', "checked")):
+            with self.subTest(call=call):
+                refused = self.leaving(call, True, False)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("/releases/new/service/bin/service extra\nstill signed in", refused.stdout)
+                self.assertNotIn(then, refused.stdout)
+                allowed = self.leaving(call, True, True)
+                self.assertEqual(allowed.returncode, 0, allowed)
+                self.assertEqual([allowed.stdout.count(text) for text in ("asked", then + " ")], [1, 1])
+                kept = self.leaving(call, False, False)
+                self.assertEqual((kept.returncode, "asked" in kept.stdout), (0, False), kept)
 
 
 if __name__ == "__main__":

@@ -111,6 +111,24 @@ async fn scenario(whole: &str) -> Result<()> {
 async fn claim_isolation_steer_mode() -> Result<()> {
     scenario("changed-mode").await
 }
+/// A text that waits in the queue or in the drafts asks for the end like a new one.
+#[tokio::test]
+#[ignore = "staged session"]
+async fn a_waiting_text_can_ask_to_wrap_up() -> Result<()> {
+    for case in ["google-wrap-queued", "google-wrap-draft"] {
+        scenario(case).await?;
+    }
+    Ok(())
+}
+/// A Stop and the end of its turn come between the check and the write.
+#[tokio::test]
+#[ignore = "staged session"]
+async fn a_waiting_text_never_goes_out_after_a_stop() -> Result<()> {
+    for case in ["google-wrap-queued-stop", "google-wrap-draft-stop"] {
+        scenario(case).await?;
+    }
+    Ok(())
+}
 #[tokio::test]
 #[ignore = "staged session"]
 async fn claim_isolation_wrap_revision() -> Result<()> {
@@ -161,7 +179,10 @@ async fn run(whole: &str) -> Result<()> {
             .with_front_steering(true)
             .with_steer_source(true, true)
     } else if wrap {
-        service.with_front_steering(true)
+        service
+            .with_queue_control(true)
+            .with_front_steering(true)
+            .with_steer_source(false, true)
     } else {
         service
     };
@@ -232,9 +253,96 @@ async fn run(whole: &str) -> Result<()> {
         assert!(page["summary"]["steer"].is_null());
         let target = json!({"worker_epoch":"w","turn_id":prompt.attempt_id});
         let mut front = json!({"tag":"prompt","session":"n-a","operation":"front","front":true,"wrap":target,"text":"next"});
+        let mut text = "next";
+        if case.starts_with("google-wrap-queued") {
+            // It waits behind another one, and a text on its way is none.
+            let call_it = |prompt: &str| json!({"tag":"send_now","session":"n-a","operation":"front","prompt":prompt,"wrap":target});
+            call(
+                &service,
+                json!({"tag":"prompt","session":"n-a","operation":"before","front":true,"text":"before"}),
+            )
+            .await?;
+            let gone = post(&service, call_it("one")).await?;
+            assert!(!gone.0.is_success(), "{gone:?}");
+            front = call_it("two");
+            text = "queued";
+        }
+        if case.starts_with("google-wrap-draft") {
+            call(
+                &service,
+                json!({"tag":"save_draft","session":"n-a","operation":"saved","text":"next"}),
+            )
+            .await?;
+            front["draft"] = json!({"id":"saved","revision":1});
+        }
         front["wrap"]["turn_id"] = json!("stale");
         assert!(!post(&service, front.clone()).await?.0.is_success());
         front["wrap"] = target.clone();
+        if case.ends_with("-stop") {
+            use std::sync::{Mutex, mpsc};
+            // The clock is read once more after the checks. Hold it there. A
+            // draft reads it before too, while it looks at the queue.
+            let skip = std::sync::atomic::AtomicBool::new(case.contains("draft"));
+            let (reached, at) = mpsc::channel();
+            let (go, wait) = mpsc::channel::<()>();
+            let hold = Mutex::new(Some((reached, wait)));
+            let slow = service.clone().with_clock(move || {
+                if !skip.swap(false, std::sync::atomic::Ordering::Relaxed)
+                    && let Some((reached, wait)) = hold.lock().unwrap().take()
+                {
+                    reached.send(()).unwrap();
+                    let _ = wait.recv_timeout(std::time::Duration::from_secs(20));
+                }
+                0
+            });
+            let sent = std::thread::Builder::new()
+                .stack_size(8 << 20)
+                .spawn(move || {
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?
+                        .block_on(post(&slow, front))
+                })?;
+            at.recv_timeout(std::time::Duration::from_secs(20))?;
+            call(
+                &service,
+                json!({"tag":"stop","session":"n-a","operation":"stop","prompt":"one"}),
+            )
+            .await?;
+            feed(event(
+                2,
+                json!({"event":"turn_ended","turn_id":prompt.attempt_id,"stop_reason":"Cancelled"}),
+            ));
+            service.recover(4).await?;
+            service.recover(5).await?;
+            go.send(())?;
+            let (status, answer) = sent.join().unwrap()?;
+            eprintln!("{case}: {status} {answer:?}");
+            // For a draft the choice after a Stop comes first. It was already
+            // asked inside the write.
+            let queued = case.contains("queued");
+            let why = if queued {
+                "The active turn changed"
+            } else {
+                "Choose whether to send or drop"
+            };
+            assert!(
+                matches!(&answer,Response::Problem(p) if p.rule.contains(why)),
+                "{answer:?}"
+            );
+            service.recover(6).await?;
+            assert!(service.reserve("n-a")?.is_none(), "sent after a Stop");
+            let page = history(&service).await?;
+            let waits = page["queue"]["prompts"].as_array();
+            assert!(
+                waits.is_some_and(|all| all.contains(&json!("two"))),
+                "{page}"
+            );
+            assert_eq!(page["summary"]["drafts"] == 1, !queued, "{page}");
+            assert!(!waits.is_some_and(|all| all.contains(&json!("front"))));
+            assert_eq!(peer.commands().len(), 2);
+            return Ok(());
+        }
         call(&service, front.clone()).await?;
         call(&service, front).await?;
         if case == "google-wrap-revision" {
@@ -318,7 +426,7 @@ async fn run(whole: &str) -> Result<()> {
         assert!(account::state(&db)?.sessions["n-a"].more.is_none());
         service.follow("n-a", "w", 4).await?;
         let _front = send().await?;
-        assert_eq!(peer.commands()[3]["content"][0]["text"], "next");
+        assert_eq!(peer.commands()[3]["content"][0]["text"], text);
         assert_eq!(peer.commands().len(), 4);
         return Ok(());
     }

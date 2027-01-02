@@ -240,6 +240,7 @@ impl Joined {
                 operation: format!("now-{prompt}"),
                 session: session.into(),
                 prompt: prompt.into(),
+                wrap: None,
             });
             self.act(session, &now, &order).await?;
         }

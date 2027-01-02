@@ -11,12 +11,14 @@ mod deliveries;
 mod files;
 mod google;
 mod refusals;
+mod remains;
 #[cfg(test)]
 mod tests;
 
 pub use bundle::{Bundle, Contract};
 pub use deliveries::{Delivery, Distribution, Observed, Recipient};
 pub use refusals::Refused;
+pub use remains::{Remains, remains};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};

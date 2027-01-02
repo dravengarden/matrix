@@ -1,5 +1,6 @@
 import { array, record, type T_Summary } from "../crates/service/contract.generated.ts";
 import type { Offered } from "./checkout.ts";
+import { announceBack, replaced, type Replaced } from "./configRevert.ts";
 import { notForkable } from "./fork.ts";
 import { acknowledged, type Service } from "./service.ts";
 import { accountOf } from "./names.ts";
@@ -21,6 +22,8 @@ export class Actions {
   drafts = false;
   queueControl = false;
   sendFirst = false;
+  /** A text which waits already can ask the agent to come to an end. */
+  wrapWaiting = false;
   moveDraft = false;
   scheduleDraft = false;
   #compact = false;
@@ -52,6 +55,7 @@ export class Actions {
     this.uploads = record(offers) && offers["uploads"] === true;
     this.queueControl = record(offers) && offers["queue_control"] === true;
     this.sendFirst = record(offers) && offers["send_first"] === true;
+    this.wrapWaiting = this.sendFirst && this.queueControl && record(offers) && offers["wrap_waiting"] === true;
     this.deliveryPolicy = record(offers) && offers["delivery_policy"] === true;
     this.drafts = record(offers) && offers["drafts"] === true;
     this.draftOrder = this.drafts && record(offers) && offers["draft_order"] === true;
@@ -71,7 +75,9 @@ export class Actions {
   }
   show(row: T_Summary): Json {
     const prior = this.#rows.get(row.session);
+    const back = prior === undefined ? undefined : JSON.stringify(this.replaced(row.session));
     this.#rows.set(row.session, row);
+    if (back !== undefined && back !== JSON.stringify(this.replaced(row.session))) announceBack(row);
     if (this.deliveryPolicy && prior !== undefined && row.policy_revision !== prior.policy_revision &&
         typeof window !== "undefined") window.dispatchEvent(new Event("cowboy:delivery-policy"));
     this.#retry.see(row);
@@ -162,6 +168,11 @@ export class Actions {
         return { ...reported, currentValue: nextValue };
       return reported;
     });
+  }
+  /** What the next prompt would change, with the values that the worker has now. */
+  replaced(session: string): Replaced {
+    const options = this.#rows.get(session)?.options;
+    return replaced(options, this.shown(session, options));
   }
   async set(session: string, message: Json): Promise<string | undefined> {
     const option = message["config_id"];
@@ -261,6 +272,9 @@ export function queuedEnd(summary: T_Summary): boolean {
 }
 
 export function status(summary: T_Summary): string {
+  // The old worker of a release switch ends on purpose.
+  if (summary.updating !== undefined) return "starting";
+  if (summary.broken === "failed_start") return "crashed";
   switch (summary.start.tag) {
     case "refused":
     case "unknown":
@@ -272,6 +286,7 @@ export function status(summary: T_Summary): string {
     case "ready":
       if (summary.activity === "busy" || (summary.activity === "stopping" && !queuedEnd(summary))) return "busy";
       if (summary.activity === "starting") return "starting";
+      if (summary.broken === "interrupted") return "interrupted";
       return summary.worker?.state === "ended" ? "exited" : "running";
   }
 }

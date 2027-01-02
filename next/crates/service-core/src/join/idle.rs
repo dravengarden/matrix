@@ -29,7 +29,11 @@ impl Joined {
         // Only create can leave its first start pending for login or account release.
         // reserve() still requires an open gate, even after a restart.
         let held = matches!(gate, StartGate::Held)
-            || (!first && matches!(gate, StartGate::AccountHold | StartGate::LoginPending));
+            || (!first
+                && matches!(
+                    gate,
+                    StartGate::AccountHold | StartGate::LoginPending | StartGate::LoginLost
+                ));
         json!({"held":held,"spaced":!matches!(gate,StartGate::Spacing),"brake":matches!(gate,StartGate::Brake)})
     }
 
