@@ -4,6 +4,7 @@ pub mod agent;
 mod catalog;
 mod fetch;
 mod history;
+pub(crate) mod reconcile;
 pub mod request;
 use super::{
     Config,
@@ -29,6 +30,7 @@ use machine_wire::{
     PluginInventory, PluginKind,
     removal::{StepLookup, StepOutcome, UninstallStep},
 };
+use reconcile::{End, Step};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -97,7 +99,7 @@ impl Approval {
         match self {
             Self::Browser(..) => history::claim(db, cmd).map(drop),
             Self::Session(right) => right
-                .begin(|tx| history::claim_in(tx, cmd))
+                .begin(|tx, asked| history::claim_in(tx, cmd, Some(asked)))
                 .map_err(|_| STALE),
         }
     }
@@ -186,6 +188,7 @@ pub(super) fn routes(
         releases,
         plans: Mutex::default(),
     });
+    tokio::spawn(state.clone().reconcile(stop.clone()));
     let questions = request::routes(cfg, state.clone(), root, stop)?;
     if !offered {
         return Ok(questions);
@@ -307,11 +310,13 @@ impl Manager {
         Ok((target, row))
     }
 
-    async fn confirm(&self, id: String, outcome: Value) -> Result<()> {
-        let db = self.db.clone();
-        tokio::task::spawn_blocking(move || history::complete(&db, &id, outcome))
-            .await
-            .map_err(|_| UNKNOWN)?
+    /// The answer to a command that was just sent. Only an end that it proves is
+    /// written; the history is looked after until there is one.
+    async fn settle(&self, step: Step, reply: Result<Event>) -> Result<()> {
+        let end = self.end_of(&step, reply).await.ok_or(UNKNOWN)?;
+        let applied = matches!(end, End::Applied(_));
+        self.close(step.id().to_owned(), end).await?;
+        if applied { Ok(()) } else { Err(STALE) }
     }
 
     async fn send(
@@ -511,22 +516,18 @@ async fn apply(
                 step: Box::new(step.clone()),
                 plugin: Box::new(desired.clone()),
             };
-            let Event::PluginInstallationStep { observation, .. } =
-                m.send(&machine, request_id, cmd, approval).await?
-            else {
-                return Err(UNKNOWN);
-            };
-            let InstallLookup::Found { receipt } = observation.result else {
-                return Err(UNKNOWN);
-            };
-            verify_step(&step, &receipt.step, &receipt.request_digest)?;
-            if !matches!(receipt.outcome, InstallOutcome::Applied { .. }) {
-                return Err(UNKNOWN);
-            }
-            m.confirm(step.operation_id, json!(receipt.outcome)).await?;
+            let reply = m.send(&machine, request_id, cmd, approval).await?;
+            m.settle(Step::Install(Box::new(step)), Ok(reply)).await?;
         }
         ("uninstall-plan", None, None) => {
-            return removal_plan(&m, person, (machine, plugin), current, target, expires_at_ms);
+            return removal_plan(
+                &m,
+                person,
+                (machine, plugin),
+                current,
+                target,
+                expires_at_ms,
+            );
         }
         ("uninstall", None, Some(ask)) => {
             let step = {
@@ -555,19 +556,8 @@ async fn apply(
                 request_id: request_id.clone(),
                 step: Box::new(step.clone()),
             };
-            let Event::PluginUninstallStep { observation, .. } =
-                m.send(&machine, request_id, cmd, approval).await?
-            else {
-                return Err(UNKNOWN);
-            };
-            let StepLookup::Found { receipt } = observation.result else {
-                return Err(UNKNOWN);
-            };
-            verify_step(&step, &receipt.step, &receipt.request_digest)?;
-            if !matches!(receipt.outcome, StepOutcome::Applied {}) {
-                return Err(UNKNOWN);
-            }
-            m.confirm(step.operation_id, json!(receipt.outcome)).await?;
+            let reply = m.send(&machine, request_id, cmd, approval).await?;
+            m.settle(Step::Uninstall(Box::new(step)), Ok(reply)).await?;
         }
         _ => return Err(Code::BAD_REQUEST),
     }

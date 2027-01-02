@@ -1054,6 +1054,7 @@ impl<L: Ledger> Link<L> {
         match &command {
             Cmd::ObservePluginInstallation { .. }
             | Cmd::QueryPluginInstallStep { .. }
+            | Cmd::QueryPluginUninstallStep { .. }
             | Cmd::UninstallPluginStep { .. } => {}
             Cmd::InstallPluginStep { step, plugin, .. }
                 if step.plugin_kind.managed() && plugin.release.plugin_kind == step.plugin_kind => {

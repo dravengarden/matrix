@@ -159,12 +159,12 @@ impl Manager {
         // The one it acts on is observed here. `apply` asks again and compares.
         let (target, _) = self.target(&machine, &plugin).await.map_err(why)?;
         let target = digest(&target).map_err(why)?;
-        let (action, id, ask) = match wish {
-            Wish::Plan => ("uninstall-plan", String::new(), json!({"target":target})),
+        let (action, ask) = match wish {
+            Wish::Plan => ("uninstall-plan", json!({"target":target})),
             Wish::Uninstall(plan) => {
                 let removal = json!({"plan_id":plan,"confirm_active_sessions":false});
                 let ask = json!({"target":target,"removal":removal});
-                ("uninstall", plan, ask)
+                ("uninstall", ask)
             }
         };
         let Ok(ask) = serde_json::from_value(ask) else {
@@ -176,7 +176,6 @@ impl Manager {
         let approval = Approval::Session(Box::new(right));
         let (m, at) = (self.clone(), (machine.clone(), plugin.clone()));
         let done = apply(m, at.0, at.1, action.into(), approval, ask).await;
-        let db = self.db.clone();
         tokio::task::spawn_blocking(move || match done {
             Ok(Some(mut plan)) => {
                 let step = plan["plan_id"].as_str().and_then(|id| {
@@ -193,21 +192,8 @@ impl Manager {
                 order.receipt["http_status"] = json!(200);
                 root.keep(&order).map_err(|_| why(UNKNOWN))
             }
-            Ok(None) => {
-                // The Machine did it. A result that cannot be read now leaves
-                // the receipt open, and the history has the result.
-                let Ok(receipt) = history::outcome(&db, &id) else {
-                    return Ok(());
-                };
-                order.receipt["result"] = json!({"operation_id":id,"phase":"completed",
-                    "provider_id":plugin,"machine_id":machine,"deleted_session_ids":[],
-                    "purge_after_ms":0,"machine_receipt":receipt});
-                order.receipt["status"] = json!("accepted");
-                order.receipt["http_status"] = json!(200);
-                // It stays open if this fails. The history has the result.
-                let _ = root.plugin_done(&order);
-                Ok(())
-            }
+            // The end is in the receipt, as the history was closed.
+            Ok(None) => Ok(()),
             Err(code) => failed(&root, &order, code),
         })
         .await

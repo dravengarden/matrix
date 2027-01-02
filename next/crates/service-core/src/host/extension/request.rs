@@ -2,7 +2,7 @@
 //! are here, hashed and checked before the person sees anything, and only a
 //! press of that person in a browser that signed in just now sends them on.
 pub use super::agent::Refusal;
-use super::{catalog::Release, *};
+use super::{End as Known, Step, catalog::Release, *};
 use crate::account_contract::{InstallAnswer, InstallCard, InstallQuestions};
 use crate::join::{
     Joined,
@@ -25,9 +25,6 @@ const LOOK: Duration = Duration::from_secs(10);
 /// How long the first answer waits for the card, so that most refusals of a
 /// file are in it.
 const FIRST: Duration = Duration::from_secs(20);
-/// The Machine starts nothing after the end of a step. Then a step that it does
-/// not know was never applied.
-const SURE: u64 = 60_000;
 /// A press needs this much of the recent sign-in, so that the command leaves
 /// well within it.
 const MARGIN: u64 = 30;
@@ -703,7 +700,7 @@ impl Desk {
             .ok_or(AWAY)?;
         let (root, row, sent) = (self.root.clone(), asked.clone(), step.clone());
         let cmd = off(move || {
-            root.claim_install(&binding, &row, sent, |tx| history::claim_in(tx, &cmd))?;
+            root.claim_install(&binding, &row, sent, |tx| history::claim_in(tx, &cmd, None))?;
             Ok(cmd)
         })
         .await
@@ -747,42 +744,31 @@ impl Desk {
         reply: Result<Event>,
     ) -> Option<bool> {
         asked.install.stage = Stage::Sent;
-        let Ok(Event::PluginInstallationStep { observation, .. }) = reply else {
-            return None;
+        let end = self
+            .manager
+            .end_of(&Step::Install(Box::new(step.clone())), reply)
+            .await?;
+        let (told, applied) = match &end {
+            Known::Applied(_) => (
+                End::Installed(json!({"operation_id":step.operation_id,"phase":"installed",
+                    "machine_id":step.machine_id,"plugin_id":step.plugin_id,
+                    "plugin_version":step.plugin_version,
+                    "generation_digest":step.generation_digest})),
+                true,
+            ),
+            Known::Rejected(_) => {
+                let why = "the Machine refused it and installed nothing";
+                (End::Not("machine_refused", why.into()), false)
+            }
+            Known::Never => {
+                let why = "it had no effect on the Machine and no longer can";
+                (End::Not("no_effect", why.into()), false)
+            }
         };
-        match observation.result {
-            InstallLookup::Found { receipt } => {
-                verify_step(step, &receipt.step, &receipt.request_digest).ok()?;
-                match &receipt.outcome {
-                    InstallOutcome::Applied { .. } => {
-                        // It may be written already, before a restart.
-                        let id = step.operation_id.clone();
-                        let _ = self.manager.confirm(id, json!(receipt.outcome)).await;
-                        let result = json!({"operation_id":step.operation_id,"phase":"installed",
-                            "machine_id":step.machine_id,"plugin_id":step.plugin_id,
-                            "plugin_version":step.plugin_version,
-                            "generation_digest":step.generation_digest});
-                        self.end(asked, End::Installed(result)).await;
-                        Some(true)
-                    }
-                    InstallOutcome::Rejected { .. } => {
-                        let why = "the Machine refused it and installed nothing";
-                        self.end(asked, End::Not("machine_refused", why.into()))
-                            .await;
-                        Some(false)
-                    }
-                    _ => None,
-                }
-            }
-            InstallLookup::NotFound {}
-                if now() > (step.expires_at_ms.max(0) as u64).saturating_add(SURE) =>
-            {
-                let why = "the command did not reach the Machine and can no longer take effect";
-                self.end(asked, End::Not("not_sent", why.into())).await;
-                Some(false)
-            }
-            _ => None,
-        }
+        // The history is looked after by itself, if it cannot be written now.
+        let _ = self.manager.close(step.operation_id.clone(), end).await;
+        self.end(asked, told).await;
+        Some(applied)
     }
 
     async fn run(self: Arc<Self>, mut stop: watch::Receiver<bool>) {
