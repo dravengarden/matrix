@@ -950,6 +950,10 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 self.service.wait_for(attempt, &state, reopening, r);
             }
         }
+        if attempt.kind == ac::Kind::Turn {
+            self.service
+                .turn_waits(attempt, &state, answer.as_ref().err());
+        }
         answer.map_err(|_| Error::Account)?;
         Ok(())
     }

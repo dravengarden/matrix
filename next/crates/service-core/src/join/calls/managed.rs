@@ -2,7 +2,7 @@
 //! as the installed gateway. The wire request cannot supply a parent.
 use super::*;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Start {
     pub image: Option<images::Pin>,
     pub provider: String,

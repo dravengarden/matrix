@@ -1174,9 +1174,9 @@ async fn calls_snapshot_change() -> Result<()> {
         (
             "write",
             "calls.cancel",
-            StartGate::Open,
-            Some("caller changed"),
-            1,
+            StartGate::AccountHold,
+            Some("account unavailable"),
+            2,
         ),
         (
             "hold",
@@ -1219,6 +1219,25 @@ async fn calls_snapshot_change() -> Result<()> {
         }
         assert_eq!(checks.load(Ordering::SeqCst), attempts);
     }
+    // A new call that meets one such change is accepted, and only once.
+    let moved = Arc::new(AtomicUsize::new(0));
+    let (count, writer, peer) = (moved.clone(), db.clone(), s.clone());
+    let source = s.clone().with_admission(move |_| {
+        if count.fetch_add(1, Ordering::SeqCst) == 0 {
+            drop(account::adapter(
+                writer.clone(),
+                peer.clone(),
+                Store::default(),
+            ));
+        }
+        StartGate::Open
+    });
+    for _ in 0..2 {
+        ask(&source, "n-a", "calls.start", task("b"), "two", all).await?;
+    }
+    let calls: u32 =
+        db.read_with(|tx| Ok(tx.query_row("SELECT count(*) FROM agent_calls", [], |r| r.get(0))?))?;
+    assert_eq!(calls, 2);
     Ok(())
 }
 
