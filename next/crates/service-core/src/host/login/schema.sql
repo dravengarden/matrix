@@ -9,4 +9,3 @@ WHERE state IN ('sending','sent');
 CREATE TABLE IF NOT EXISTS settings_logout(
 scope TEXT NOT NULL, generation INTEGER NOT NULL, operation TEXT UNIQUE NOT NULL,
 confirmed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,generation)) STRICT;
-CREATE TABLE IF NOT EXISTS subscription_resets(scope TEXT PRIMARY KEY) STRICT;
