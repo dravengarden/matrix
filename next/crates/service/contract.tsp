@@ -465,11 +465,11 @@ alias DraftIds = List<Id, 100>;
 model DraftOrder { session: Id; expected: Count; order: DraftIds; }
 // A fixed-rate interval of zero is manual, unless a cron expression with its
 // IANA time zone stands beside it. A zero window skips missed slots.
-model AutomationPlan { title: Detail; account: Id; machine: Id; project: Id; text: PromptText; every_ms: Count; window_ms: Count; cron?: Detail; timezone?: Detail; }
+model AutomationPlan { title: Detail; account: Id; machine: Id; project: Id; text: PromptText; every_ms: Count; window_ms: Count; cron?: Detail; timezone?: Detail; preset?: Detail; }
 enum AutomationAction { list, show, stage, challenge, challenge_reject, challenge_resume, challenge_archive, approve, reject, archive, pause, resume, run, seen }
 model AutomationCommand { action: AutomationAction; id?: Id; operation?: Id; expected?: Count; plan?: AutomationPlan; run?: Id; token?: Id; before?: Count; }
 model AutomationInfo { proposal?: Count; id: Id; title: Detail; revision: Count; state: Id; due?: Count; }
 model AutomationRun { session: Id; title: Detail; revision: Count; created: Count; due?: Count; state: Id; seen?: Count; position: Count; error?: Id; }
 alias AutomationRows = List<AutomationInfo, 64>;
 alias AutomationRuns = List<AutomationRun, 32>;
-model AutomationResult { proposed_plan?: AutomationPlan; proposed_digest?: UploadDigest; runs_a_day?: Count; rows: AutomationRows; runs: AutomationRuns; plan?: AutomationPlan; token?: Id; digest?: UploadDigest; fresh: CallFlag; }
+model AutomationResult { proposed_plan?: AutomationPlan; proposed_digest?: UploadDigest; runs_a_day?: Count; runs_with?: Detail; paused_why?: Detail; rows: AutomationRows; runs: AutomationRuns; plan?: AutomationPlan; token?: Id; digest?: UploadDigest; fresh: CallFlag; }

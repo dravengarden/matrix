@@ -2,6 +2,17 @@ use super::*;
 
 const PATH: &str = "/v1/automations";
 
+/// Only a stopped fixture can approve without a recent sign-in. What an
+/// approval writes beside the state: model and effort, here of no preset.
+fn approved(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    tx.execute(
+        "UPDATE automations SET binding=replace(binding,'}',',\"approved\":{}}')
+         WHERE instr(binding,'\"approved\"')=0",
+        [],
+    )?;
+    Ok(())
+}
+
 #[tasks::test]
 #[ignore = "staged Pack"]
 async fn held_automation_never_creates_a_session() -> Result<()> {
@@ -63,7 +74,7 @@ async fn held_automation_never_creates_a_session() -> Result<()> {
             )?,
             1
         );
-        Ok(())
+        approved(tx)
     })?;
     config["account"]["admitted"] = json!(false);
     fs::write(&cfg, config.to_string())?;
@@ -122,7 +133,7 @@ async fn no_automation_runs_on_an_account_closed_for_agents() -> Result<()> {
             "UPDATE automations SET state='active',revision=2,due=?",
             [Time.now().day_ms],
         )?;
-        Ok(())
+        approved(tx)
     })?;
     let host = Process::start(&cfg).await?;
     let (key, enc) = enroll(&host, root.path()).await?;
@@ -207,6 +218,15 @@ async fn due(
     capabilities: bool,
     trusted_build: bool,
 ) -> Result<(Process, Socket, String, Value)> {
+    due_within(root, capabilities, trusted_build, 0).await
+}
+
+async fn due_within(
+    root: &Path,
+    capabilities: bool,
+    trusted_build: bool,
+    window: u64,
+) -> Result<(Process, Socket, String, Value)> {
     let cfg = projects::config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     v["access_modes"] = json!(true);
@@ -218,26 +238,35 @@ async fn due(
     v["push"] = json!({"private_key_file":key,"subject":"mailto:test@example.invalid","origins":["https://push.invalid"]});
     if capabilities {
         v["agent_calls"] = json!({"mode":"tasks"});
-        for field in ["settings_agents", "session_tools", "session_memory"] {
+        for field in [
+            "settings_agents",
+            "session_tools",
+            "session_memory",
+            "session_options",
+        ] {
             v[field] = json!(true);
         }
         v["memory_home"] = json!("fixture");
     }
     fs::write(&cfg, v.to_string())?;
     let host = Process::start(&cfg).await?;
-    automation(
-        &host,
-        json!({"action":"stage","id":"daily","operation":"stage","expected":0,
+    let mut ask = json!({"action":"stage","id":"daily","operation":"stage","expected":0,
        "plan":{"account":"fixture","machine":"fixture","title":"Daily","project":"demo",
-       "text":"report","every_ms":3600000,"window_ms":0}}),
-    )
-    .await?;
+       "text":"report","every_ms":3600000,"window_ms":window}});
+    if capabilities {
+        ask["plan"]["preset"] = json!("astra-6-3-medium");
+    }
+    automation(&host, ask).await?;
     host.stop().await?;
     Journal::open(&root.join("ledger"),&root.join("witness"))?.write_with(|tx|{
         if capabilities {
             tx.execute("INSERT OR REPLACE INTO service_agent_defaults VALUES('person','codex',?)",[serde_json::to_vec(&json!({"provider":"codex","revision":1,"memory_tools":true,"memory_recall":true}))?])?;
         }
         tx.execute("UPDATE automations SET state='active',revision=2,due=?",[Time.now().day_ms])?;
+        approved(tx)?;
+        if capabilities {
+            tx.execute("UPDATE automations SET binding=replace(binding,'{}','{\"model\":\"gpt-6.3-astra\",\"effort\":\"medium\"}')",[])?;
+        }
         Ok(())
     })?;
     let host = Process::start(&cfg).await?;
@@ -289,12 +318,21 @@ async fn automation_launch_has_no_memory_or_extensions() -> Result<()> {
         start["session"]["extensions"].is_null(),
         "inherited personal memory"
     );
+    let options = &start["session"]["initial_config_preferences"];
+    assert_eq!(options["model"], "gpt-6.3-astra", "{start}");
+    assert_eq!(options["reasoning_effort"], "medium", "{start}");
     // A mode-aware worker must confirm read-only before it can receive text.
-    let mut worker = snapshot(start);
+    let mut known = start.clone();
+    // A Machine keeps the launch without them.
+    known["session"]
+        .as_object_mut()
+        .context("no launch")?
+        .remove("initial_config_preferences");
+    let mut worker = snapshot(&known);
     worker["generation"] = start["session"]["generation"].clone();
     send(&mut ws, json!({"type":"snapshot","worker":worker})).await?;
     let event = |seq: u64, body: Value| json!({"type":"worker_event","session_id":s,"worker_epoch":"w","runtime_seq":seq,"event":body});
-    let mode = |current: &str| json!({"event":"config_options","options":[{"id":"mode","currentValue":current,"options":[{"value":"read-only","name":"read-only"},{"value":"agent-full-access","name":"agent-full-access"}]}]});
+    let mode = |current: &str| json!({"event":"config_options","options":[{"id":"mode","currentValue":current,"options":[{"value":"read-only","name":"read-only"},{"value":"agent-full-access","name":"agent-full-access"}]},{"id":"model","currentValue":"gpt-6.3-astra"},{"id":"reasoning_effort","currentValue":"medium"}]});
     send(&mut ws, event(1, mode("agent-full-access"))).await?;
     send(
         &mut ws,
@@ -306,6 +344,96 @@ async fn automation_launch_has_no_memory_or_extensions() -> Result<()> {
     send(&mut ws, event(3, mode("read-only"))).await?;
     let prompt = workers::next(&mut ws, "prompt").await?;
     assert_eq!(prompt["content"][0]["text"], "report");
+    host.stop().await
+}
+
+/// Nobody can choose another model for a run. One that the worker refuses, or
+/// never answers, ends the run as failed, which counts for the pause after
+/// repeated failures. Nothing is sent, and the worker is released.
+#[tasks::test]
+#[ignore = "staged Pack"]
+async fn a_model_that_the_worker_does_not_take_fails_the_run() -> Result<()> {
+    for (answer, window, wait) in [(true, 0, 5), (false, 0, 65), (false, 7_200_000, 305)] {
+        let root = tempfile::tempdir()?;
+        let (host, mut ws, s, id) = due_within(root.path(), true, false, window).await?;
+        projects::reply(&mut ws, id, &format!("/worktrees/{s}"), true).await?;
+        let mut frame = read(&mut ws).await?;
+        if frame["command"]["command"] == "execution" {
+            ws.send(Message::Text(json!({"type":"event","event":{"event":"execution_response","request_id":frame["command"]["request_id"],"response":{"kind":"call_gateway"}}}).to_string().into())).await?;
+            frame = read(&mut ws).await?;
+        }
+        let mut start = frame["frame"]["command"].clone();
+        // A Machine keeps the launch without them.
+        start["session"]
+            .as_object_mut()
+            .context("no launch")?
+            .remove("initial_config_preferences");
+        let mut worker = snapshot(&start);
+        worker["generation"] = start["session"]["generation"].clone();
+        send(&mut ws, json!({"type":"snapshot","worker":worker})).await?;
+        let event = |seq: u64, body: Value| json!({"type":"worker_event","session_id":s,"worker_epoch":"w","runtime_seq":seq,"event":body});
+        send(&mut ws, event(1, json!({"event":"config_options","options":[{"id":"mode","currentValue":"read-only","options":[{"value":"read-only","name":"read-only"}]},{"id":"model","currentValue":"other"},{"id":"reasoning_effort","currentValue":"medium"}]}))).await?;
+        send(
+            &mut ws,
+            event(2, json!({"event":"status","state":"running"})),
+        )
+        .await?;
+        let change = workers::next(&mut ws, "set_config_option").await?;
+        assert_eq!(change["value"], "gpt-6.3-astra");
+        if answer {
+            let refusal = json!({"event":"error","message":"set model: not available"});
+            send(&mut ws, event(3, refusal)).await?;
+        }
+        let mut released = false;
+        for _ in 0..wait {
+            let beat = json!({"type":"heartbeat","sent_at_ms":1}).to_string();
+            ws.send(Message::Text(beat.into())).await?;
+            for sent in waits::idle_recovery::frames(&mut ws, 1000).await? {
+                assert_ne!(sent["command"], "prompt");
+                released |= sent["command"] == "hibernate_session";
+            }
+        }
+        host.stop().await?;
+        let state: String =
+            Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?.read_with(
+                |tx| Ok(tx.query_row("SELECT state FROM automation_runs", [], |r| r.get(0))?),
+            )?;
+        assert_eq!(
+            (state.as_str(), released),
+            ("failed", true),
+            "{answer} {window}"
+        );
+    }
+    Ok(())
+}
+
+/// The approval holds the model and the effort. A release that gives the
+/// preset another meaning does not start the plan, and says so.
+#[tasks::test]
+#[ignore = "staged Pack"]
+async fn a_preset_with_another_meaning_waits_for_a_new_approval() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, ws, ..) = due(root.path(), true, false).await?;
+    drop(ws);
+    host.stop().await?;
+    activate(root.path())?;
+    Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?.write_with(|tx| {
+        tx.execute("UPDATE automation_runs SET state='completed'", [])?;
+        let changed = tx.execute(
+            "UPDATE automations SET binding=replace(binding,'\"effort\":\"medium\"','\"effort\":\"low\"')",
+            [],
+        )?;
+        assert_eq!(changed, 1);
+        Ok(())
+    })?;
+    let host = Process::start(&root.path().join("settings.json")).await?;
+    let shown = until(&host, "blocked").await?;
+    assert_eq!(shown["rows"][0]["state"], "paused");
+    assert_eq!(shown["runs_with"], "gpt-6.3-astra, medium effort");
+    assert_eq!(
+        shown["paused_why"],
+        "Its preset astra-6-3-medium now means gpt-6.3-astra, medium effort. It was approved with gpt-6.3-astra, low effort."
+    );
     host.stop().await
 }
 
@@ -465,7 +593,7 @@ fn activate(root: &Path) -> Result<()> {
             "UPDATE automation_runs SET created=created-3600000,due=due-3600000",
             [],
         )?;
-        Ok(())
+        approved(tx)
     })
 }
 
@@ -826,7 +954,7 @@ async fn several_definitions_share_account_limit() -> Result<()> {
     let host = Process::start(&cfg).await?;
     for id in ["daily", "b", "c"] {
         automation(&host, json!({"action":"stage","id":id,"operation":format!("s-{id}"),"expected":0,
-           "plan":{"account":"fixture","machine":"fixture","title":id,"project":"demo","text":format!("report {id}"),"every_ms":60000,"window_ms":0}})).await?;
+           "plan":{"account":"fixture","machine":"fixture","title":id,"project":"demo","text":format!("report {id}"),"every_ms":300000,"window_ms":0}})).await?;
     }
     host.stop().await?;
     activate(root.path())?;
