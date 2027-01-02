@@ -2,6 +2,7 @@
 use axum::{Router, extract::Request, routing::post};
 use clap::Parser;
 use cli::Cli;
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use service::{
     PATH,
@@ -16,6 +17,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 use tower::ServiceExt;
 
@@ -292,6 +294,32 @@ async fn a_bad_receipt_or_redirect_is_unknown_and_never_retried() {
         let s = Server::serve(Router::new().route(PATH, route)).await;
         let error = s.cli(FIRST).execute().await.unwrap_err();
         assert!(error.contains("outcome unknown for p"));
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+    }
+}
+
+/// A service that takes a prompt and says nothing, or stops in its answer.
+#[tasks::test]
+async fn nothing_is_sent_again_after_the_ten_seconds_of_an_answer() {
+    for answers in [false, true] {
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let route = post(move || async move {
+            seen.fetch_add(1, Ordering::Relaxed);
+            if !answers {
+                std::future::pending::<()>().await;
+            }
+            let begins = futures_util::stream::once(async { Ok::<_, std::io::Error>("{") });
+            axum::body::Body::from_stream(begins.chain(futures_util::stream::pending()))
+        });
+        let s = Server::serve(Router::new().route(PATH, route)).await;
+        let mut asked = std::pin::pin!(s.cli(FIRST).execute());
+        let early = clock::timeout(Duration::from_millis(9_999), &mut asked).await;
+        assert!(early.is_err());
+        let ended = clock::timeout(Duration::from_millis(2), asked).await;
+        let error = ended.unwrap().unwrap_err();
+        assert!(error.contains("outcome unknown for p"), "{error}");
+        clock::sleep(Duration::from_secs(60)).await;
         assert_eq!(count.load(Ordering::Relaxed), 1);
     }
 }
