@@ -48,43 +48,6 @@ export function screen(): string | undefined {
   return isTruthy(tab?.getClientRects().length) ? id : undefined;
 }
 
-// The phone composer dismisses the keyboard again on the next paint after
-// Send. A new tap in the cleared editor owns focus over that late dismissal.
-function watchNextTap(): void {
-  let sending: HTMLTextAreaElement | undefined;
-  let dismissed: HTMLTextAreaElement | undefined;
-  let tapped: HTMLTextAreaElement | undefined;
-  const reset = () => { sending = dismissed = tapped = undefined; };
-  window.addEventListener("pagehide", reset);
-  window.addEventListener("pointerdown", event => {
-    const target = event.target;
-    if (dismissed != null && target === dismissed) {
-      tapped = dismissed;
-      return;
-    }
-    reset();
-    if (target instanceof Element && (target.closest(send + ",[data-delivery-command]")) != null) {
-      const editor = visible("[data-mobile-primary-composer] textarea[data-mobile-native-textarea]");
-      if (editor instanceof HTMLTextAreaElement && editor.value !== "") sending = editor;
-    }
-  }, true);
-  window.addEventListener("focusout", event => {
-    const editor = event.target;
-    if (editor === sending && isTruthy(sending) && sending.value === "") {
-      dismissed = sending;
-      sending = undefined;
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (dismissed === editor) reset();
-      }));
-    } else if (editor === tapped && isTruthy(tapped) && event.relatedTarget === null) {
-      queueMicrotask(() => {
-        if (tapped === editor && isTruthy(tapped) && document.activeElement === document.body &&
-            document.hasFocus() && tapped.isConnected) tapped.focus({ preventScroll: true });
-      });
-    }
-  }, true);
-}
-
 // Only the installed shell sees elements. The adapter supplies a live
 // permission check and receives the identity of the reader on each switch.
 export function watchPrompt(
@@ -95,7 +58,6 @@ export function watchPrompt(
   author: (session: string, text: string | undefined, steer: boolean) => void,
   canSteer: () => boolean,
 ): void {
-  watchNextTap();
   // The original phone Stop button remains mounted and becomes disabled
   // at turn end. Dismiss only its own confirmation via the cancel action.
   new MutationObserver((changes) => {
