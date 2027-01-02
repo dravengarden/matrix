@@ -42,39 +42,55 @@ struct Row<'a> {
 }
 
 impl Joined {
-    /// Before the rows of the session go, in the same commit. Each read names
-    /// the session at the start of a primary key and ends after `MOST` rows.
-    pub(super) fn note_remains(&self, tx: &Transaction<'_>, s: &str) -> Result<()> {
+    /// What is to be noted of a session before its deletion is decided.
+    pub(super) fn remaining(&self, tx: &Transaction<'_>, s: &str) -> Result<Remaining> {
         let view = machine::view(tx, s)?;
-        let mut own = BTreeSet::new();
-        own.extend(
-            view.as_ref()
-                .and_then(|v| v.conversation_id())
-                .map(str::to_owned),
-        );
-        let past = list(
-            tx,
-            "SELECT CASE WHEN json_valid(CAST(body AS TEXT)) THEN json_extract(CAST(body AS TEXT),'$.native') END
-             FROM service_past_workers WHERE session=?1 LIMIT ?2",
-            s,
-        )?;
-        // Each step is one seek, however much a helper wrote.
-        let helpers = list(
-            tx,
-            "WITH RECURSIVE c(child) AS (SELECT min(child) FROM child_positions WHERE session=?1
-             UNION ALL SELECT (SELECT min(child) FROM child_positions WHERE session=?1 AND child>c.child)
-             FROM c WHERE c.child IS NOT NULL) SELECT child FROM c WHERE child IS NOT NULL LIMIT ?2",
-            s,
-        )?;
-        let more = past.len() == MOST || helpers.len() == MOST;
-        own.extend(past.into_iter().flatten());
-        let helpers = helpers.into_iter().flatten().filter(|id| !own.contains(id));
-        let all: Vec<_> = own
-            .iter()
-            .map(|id| (id.clone(), Kind::Own))
-            .chain(helpers.map(|id| (id, Kind::Helper)))
-            .collect();
-        self.write_remains(tx, s, view.as_ref(), &all, more)
+        let first = view.as_ref().and_then(View::conversation_id);
+        let (all, more) = found(tx, s, first)?;
+        let first = first
+            .map(|id| (id.to_owned(), Kind::Own))
+            .or_else(|| all.into_iter().next());
+        Ok(Remaining { view, first, more })
+    }
+
+    /// One of them in the commit that decides, however many there are. It says
+    /// for the others what only the session knows.
+    pub(super) fn note_remains(&self, tx: &Transaction<'_>, s: &str, of: &Remaining) -> Result<()> {
+        self.write_remains(tx, s, of.view.as_ref(), of.first.as_ref(), of.more)
+    }
+
+    /// The others, before the rows go that name them.
+    pub(super) fn note_rest(&self, s: &str) -> Result<()> {
+        let prefix = format!("{KEY}\n{s}\n");
+        let (first, all) = self.db.read_with(|tx| {
+            if !tx.table_exists(None, "service_about_layout")? {
+                return Ok((None, Vec::new()));
+            }
+            let first: Option<String> = tx
+                .query_row(
+                    "SELECT body FROM service_about_layout WHERE owner>?1 AND owner<?1||char(0x10ffff) LIMIT 1",
+                    [&prefix],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok((first, found(tx, s, None)?.0))
+        })?;
+        let Some(first) = first else { return Ok(()) };
+        let mut row: serde_json::Map<String, Value> = serde_json::from_str(&first)?;
+        for some in all.chunks(256) {
+            self.db.write_with(|tx| {
+                let mut insert = tx.prepare(
+                    "INSERT OR IGNORE INTO service_about_layout(owner,revision,request,body) VALUES(?,1,'',?)",
+                )?;
+                for (conversation, kind) in some {
+                    row.insert("conversation".into(), json!(conversation));
+                    row.insert("kind".into(), serde_json::to_value(kind)?);
+                    insert.execute((format!("{prefix}{conversation}"), serde_json::to_string(&row)?))?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     /// A cleared session forgets this conversation long before it is deleted.
@@ -82,7 +98,7 @@ impl Joined {
         let Some(id) = view.conversation_id() else {
             return Ok(());
         };
-        self.write_remains(tx, s, Some(view), &[(id.to_owned(), Kind::Own)], false)
+        self.write_remains(tx, s, Some(view), Some(&(id.to_owned(), Kind::Own)), false)
     }
 
     fn write_remains(
@@ -90,12 +106,12 @@ impl Joined {
         tx: &Transaction<'_>,
         s: &str,
         view: Option<&View>,
-        all: &[(String, Kind)],
+        of: Option<&(String, Kind)>,
         more: bool,
     ) -> Result<()> {
-        if all.is_empty() {
+        let Some((conversation, kind)) = of else {
             return Ok(());
-        }
+        };
         let reg = Self::registration_in(tx, s)?.context("unknown session")?;
         let account = reg.account().unwrap_or(&self.original);
         let machine = self.machine_of(tx, s, account)?;
@@ -107,28 +123,26 @@ impl Joined {
             )
             .optional()?;
         let at = (self.now)();
-        for (conversation, kind) in all {
-            let row = Row {
-                provider: &reg.provider,
-                machine: machine.clone(),
-                account,
-                account_id: view.map(|v| v.binding.launch.provider_account_id.as_str()),
-                session: s,
-                conversation,
-                kind: *kind,
-                base: base.as_deref(),
-                at,
-                more,
-            };
-            tx.execute(
-                "INSERT INTO service_about_layout(owner,revision,request,body) VALUES(?,1,'',?)
-                 ON CONFLICT(owner) DO UPDATE SET body=excluded.body",
-                (
-                    format!("{KEY}\n{s}\n{conversation}"),
-                    serde_json::to_string(&row)?,
-                ),
-            )?;
-        }
+        let row = Row {
+            provider: &reg.provider,
+            machine,
+            account,
+            account_id: view.map(|v| v.binding.launch.provider_account_id.as_str()),
+            session: s,
+            conversation,
+            kind: *kind,
+            base: base.as_deref(),
+            at,
+            more,
+        };
+        tx.execute(
+            "INSERT INTO service_about_layout(owner,revision,request,body) VALUES(?,1,'',?)
+             ON CONFLICT(owner) DO UPDATE SET body=excluded.body",
+            (
+                format!("{KEY}\n{s}\n{conversation}"),
+                serde_json::to_string(&row)?,
+            ),
+        )?;
         Ok(())
     }
 
@@ -151,6 +165,48 @@ impl Joined {
             )
             .optional()?)
     }
+}
+
+/// The conversation that is noted first, and what the noting needs.
+pub(super) struct Remaining {
+    view: Option<View>,
+    first: Option<(String, Kind)>,
+    more: bool,
+}
+
+/// Conversations of earlier workers and of helpers, and whether there were more.
+/// Each read names the session at the start of a primary key and ends after
+/// `MOST` rows.
+fn found(
+    tx: &Transaction<'_>,
+    s: &str,
+    first: Option<&str>,
+) -> Result<(Vec<(String, Kind)>, bool)> {
+    let past = list(
+        tx,
+        "SELECT CASE WHEN json_valid(CAST(body AS TEXT)) THEN json_extract(CAST(body AS TEXT),'$.native') END
+         FROM service_past_workers WHERE session=?1 LIMIT ?2",
+        s,
+    )?;
+    // Each step is one seek, however much a helper wrote.
+    let helpers = list(
+        tx,
+        "WITH RECURSIVE c(child) AS (SELECT min(child) FROM child_positions WHERE session=?1
+         UNION ALL SELECT (SELECT min(child) FROM child_positions WHERE session=?1 AND child>c.child)
+         FROM c WHERE c.child IS NOT NULL) SELECT child FROM c WHERE child IS NOT NULL LIMIT ?2",
+        s,
+    )?;
+    let more = past.len() == MOST || helpers.len() == MOST;
+    let mut own: BTreeSet<String> = first.map(str::to_owned).into_iter().collect();
+    own.extend(past.into_iter().flatten());
+    let helpers: Vec<_> = helpers
+        .into_iter()
+        .flatten()
+        .filter(|id| !own.contains(id))
+        .map(|id| (id, Kind::Helper))
+        .collect();
+    let own = own.into_iter().map(|id| (id, Kind::Own));
+    Ok((own.chain(helpers).collect(), more))
 }
 
 fn list(tx: &Transaction<'_>, sql: &str, s: &str) -> Result<Vec<Option<String>>> {
