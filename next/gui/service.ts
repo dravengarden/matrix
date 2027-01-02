@@ -268,6 +268,13 @@ export class Service {
     answer.catch(() => undefined);
     this.#early.set("folders", answer);
   }
+  /** The newest frames and the state of a conversation that is about to open.
+   *  Before the offers arrive there is no throughput estimate for `limit`. */
+  earlyConversation(session: string, limit = 32, call?: Call, cancel?: AbortSignal): void {
+    this.early("/v1/commands", { tag: "history", session }, true, call, cancel)?.catch(() => undefined);
+    if (!this.expects(session))
+      this.early("/v1/transcript", { session, limit }, false, call, cancel)?.catch(() => undefined);
+  }
   /** Whether the newest frames of a session were asked for already. */
   expects(session: string): boolean {
     return this.#expected(session) !== undefined;
