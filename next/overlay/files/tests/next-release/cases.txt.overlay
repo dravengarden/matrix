@@ -333,6 +333,7 @@ trashWrite
 trashedTarget
 tapAfterSend
 typeAfterSend
+typeWhileFileReads
 unanswered
 unchangedShell
 undo
