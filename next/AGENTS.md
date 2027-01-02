@@ -18,8 +18,10 @@ This text goes into `next/AGENTS.md`. Only the owner changes it. It gathers `spe
 14. **Ready to be distributed.** A service assumes no fixed host and no fast link. The API is the only way in; page, CLI and later clients use the same one.
 15. **Everything outside the core is a plugin.** Providers (Codex, Antigravity, Claude), session features and later page parts can be added, replaced and removed without changing or rebuilding the core. A plugin is one directory with a manifest: its actors (TypeScript and Wasm), the contract version it needs, the rights it asks for, its settings and, for a Provider, the program that runs on a Machine. Built-in features use the same way in as later ones; there is no side door. A plugin gets only the rights that the host grants; it can never widen them, and never weaken the protection of an account. If one fails or is removed, the others go on and its accepted items stay visible.
 
-## Time and tests (owner, permanent)
+## Side effects, time and tests (owner, permanent)
 
+- **Every side effect of our Rust code can be mocked,** so that unit and integration tests are fast and correct. A decision is a function: state, event and time go in, state and effects come out. What carries an effect out is a port that is handed in at the start: clock, IDs, tasks, later network, processes, files and environment. Each port has a real and a simulated form, and one small set of expectations runs against both. The ledger stays real SQLite, in memory.
+- **A simulated run is the same every time.** `clock::sim::run` gives a test its clock. Timers fire in order, and the program comes to rest after each.
 - **Product code is made so that a test can mock time.** It reads the time and waits only through `crates/clock`: `clock::wall`, `clock::Instant`, `clock::sleep`, `clock::timeout`. Clippy refuses every other clock.
 - **No test ever waits for real time.** The test moves the clock, also that of a program it starts. A real limit only ends a broken test. The old places are counted in `tools/areas.toml`, and the number only becomes smaller.
 - **Tests are always faster than a full compile.** `python3 -B tools/native.py desk HEAD` runs what a change reaches, by area.
