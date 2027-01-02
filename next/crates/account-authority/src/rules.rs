@@ -1206,7 +1206,13 @@ fn handover(
         Step::Enabled => same && taken == 4,
         Step::OwnLogin { approval } => {
             text("approval", approval)?;
-            policy.own_login_allowed && state.handover == 0
+            // A restore raised the number and forgot the step. Nobody else
+            // owned the account, so its person may open it once more.
+            let lost = state.owner == Owner::Unknown
+                && state.lost > 0
+                && state.handover == state.lost
+                && number > state.handover;
+            policy.own_login_allowed && taken == 0 && (state.handover == 0 || lost)
         }
         Step::GivenBack => {
             if state.leaving.is_some() || !state.sessions.values().all(Session::idle) {

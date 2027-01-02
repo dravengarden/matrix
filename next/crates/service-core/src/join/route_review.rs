@@ -1,6 +1,6 @@
 //! Policy-selected review starts. The worker's initial options are written
 //! with the child receipt. Neither a retry nor continuation selects again.
-use super::call_presets::{MEDIUM, NEON, Preset, named, presets};
+use super::call_presets::{MEDIUM, NEON, OPUS, Preset, named, presets};
 use super::*;
 use crate::preferences::{CallDefaults, Candidate, Review};
 use rusqlite::{OptionalExtension, Transaction};
@@ -8,6 +8,7 @@ pub(crate) fn valid(s: &CallDefaults) -> bool {
     [
         ("codex", &s.codex_preset),
         ("antigravity", &s.antigravity_preset),
+        ("claude-code", &s.claude_preset),
     ]
     .into_iter()
     .all(|(provider, id)| {
@@ -42,8 +43,8 @@ pub(crate) fn catalog(review: &Review, providers: &[String]) -> Value {
             "high":{"auto":rows(&review.tiers.high)}}),
         );
         choices.insert(provider,presets(provider).iter().map(|p|json!({
-            "id":p.id,"name":format!("{} · {}",p.model,p.effort),"detail":p.id,"is_default":p.id == MEDIUM.id || p.id == NEON.id,
-            "values":{"model":p.model,(p.key):p.effort}
+            "id":p.id,"name":format!("{} · {}",p.model,p.effort),"detail":p.id,"is_default":p.id == MEDIUM.id || p.id == NEON.id || p.id == OPUS.id,
+            "values":{"model":p.model,(modes::wire_name(provider, p.key)):p.effort}
         })).collect::<Vec<_>>());
     }
     json!({"presets":choices,"review_routing":{"providers":table,"evidence":"Matrix Skills","costs":{}}})
@@ -344,7 +345,7 @@ impl Joined {
     ) -> Result<Value> {
         let choices = agent_use::read(tx, owner)?;
         let available = |p: &str| {
-            matches!(p, "codex" | "antigravity")
+            agent_defaults::supported(p)
                 && self.callable(&choices, p)
                 && policy["targets"]
                     .as_array()
@@ -431,6 +432,7 @@ mod tests {
             per_turn: 4,
             codex_preset: None,
             antigravity_preset: Some(HELIUM.id.into()),
+            claude_preset: None,
         });
         let picked = pick(&q, policy.settings.as_ref())?;
         assert_eq!(picked.id, HELIUM.id);

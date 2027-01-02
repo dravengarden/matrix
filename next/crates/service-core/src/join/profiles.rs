@@ -176,6 +176,10 @@ fn read(tx: &Transaction<'_>, owner: &str, id: &str, revision: u64) -> Result<Pr
     );
     Ok(p)
 }
+/// The agent of the owner, if this is still its newest revision.
+pub(super) fn current(tx: &Transaction<'_>, owner: &str, agent: &AgentRef) -> Result<Profile> {
+    read(tx, owner, &agent.id, agent.revision)
+}
 pub(crate) fn list(tx: &Transaction<'_>, owner: &str) -> Result<Vec<Profile>> {
     let mut stmt = tx.prepare("SELECT body FROM service_agents WHERE owner=? ORDER BY rowid")?;
     stmt.query_map([owner], |r| r.get::<_, Vec<u8>>(0))?

@@ -16,6 +16,21 @@ if [[ $NAME = back-* && ${3:-} = --busy ]]; then
 a,b=[json.load(open(name)) for name in sys.argv[1:]]
 sys.exit(dict(a,page=b["page"])!=b)' "$E/service.json" "$E/service.set-$NAME.json" || no "expected page-only return"
   mode=return
+elif [[ $NAME = off-account-* && ${3:-} = --busy ]]; then
+  # One account and what belongs to it. Nothing else changes, and nothing is added.
+  python3 -IB -c 'import json,sys
+a,b=[json.load(open(name)) for name in sys.argv[1:]]
+def canonical(v): return json.dumps(v, sort_keys=True, allow_nan=False)
+def less(a, b):
+    if isinstance(a, dict) and isinstance(b, dict): return b.keys() <= a.keys() and all(canonical(a[k])==canonical(v) for k,v in b.items())
+    return isinstance(a, list) and isinstance(b, list) and b==[v for v in a if v in b]
+def fits(k):
+    if canonical(a[k])==canonical(b[k]): return True
+    if k=="memory_backend": return canonical(dict(a[k],bindings=0))==canonical(dict(b[k],bindings=0)) and less(a[k]["bindings"],b[k]["bindings"])
+    return k in ("accounts","plugins","provider_kinds","floors","machine_browsers","memory_defaults") and less(a[k],b[k])
+sys.exit(not (a.keys()==b.keys() and len(a["accounts"])==len(b["accounts"])+1 and all(map(fits,a))))' \
+    "$E/service.json" "$E/service.set-$NAME.json" || no "off-account may only remove one account"
+  mode=return
 elif [[ $NAME = off-* && ${3:-} = --busy ]]; then
   python3 -IB -c 'import json,sys
 a,b=[json.load(open(name)) for name in sys.argv[1:]]

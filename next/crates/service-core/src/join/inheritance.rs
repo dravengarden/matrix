@@ -74,7 +74,7 @@ impl Joined {
                 if from.self_calls == Some(false) {
                     intersect(
                         &mut from.targets,
-                        ["codex", "antigravity"]
+                        ["codex", "antigravity", "claude-code"]
                             .into_iter()
                             .filter(|p| *p != source.provider)
                             .map(str::to_owned)
@@ -118,6 +118,7 @@ fn save_rules(
         let slot = match provider {
             "codex" => &mut rules.codex_preset,
             "antigravity" => &mut rules.antigravity_preset,
+            "claude-code" => &mut rules.claude_preset,
             _ => bail!(calls::PresetDenied),
         };
         ensure!(
@@ -157,6 +158,7 @@ fn empty() -> SessionRules {
         preferred: None,
         codex_preset: None,
         antigravity_preset: None,
+        claude_preset: None,
     }
 }
 fn cap(limit: &mut Option<u64>, v: u64) {
@@ -179,6 +181,7 @@ fn merge(out: &mut SessionRules, from: SessionRules) -> Result<()> {
         preferred,
         codex_preset,
         antigravity_preset,
+        claude_preset,
     } = from;
     for (current, source) in [
         (&mut out.enabled, enabled),
@@ -208,6 +211,7 @@ fn merge(out: &mut SessionRules, from: SessionRules) -> Result<()> {
             &mut out.antigravity_preset,
             antigravity_preset,
         ),
+        ("claude-code", &mut out.claude_preset, claude_preset),
     ] {
         if !allowed(provider) {
             *dst = None;

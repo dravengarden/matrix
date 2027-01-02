@@ -55,8 +55,18 @@ fn hosts() -> BTreeMap<String, Policy> {
     files.map(read).collect()
 }
 
+/// A subscription of its own has other numbers than an imported one, and the
+/// same plugin.
+fn files(name: &str) -> (&str, &str) {
+    match name {
+        "claude-own" => ("claude-code", "account-own.json"),
+        name => (name, "account.json"),
+    }
+}
+
 fn plugin(name: &str) -> Extra {
-    read(&format!("plugins/{name}/account.json"))
+    let (plugin, file) = files(name);
+    read(&format!("plugins/{plugin}/{file}"))
 }
 
 /// The values of `extra` that would be looser than the host's. They change
@@ -194,6 +204,9 @@ fn each_policy_of_the_host_is_whole_and_opens_nothing_by_itself() {
                     "{name}"
                 );
             }
+        } else if name == "claude-own" {
+            let cap = (limits.sessions_at_once, limits.turns_at_once);
+            assert_eq!((cap, limits.starts_per_hour), ((8, 8), 1000));
         } else {
             assert!(
                 limits.sessions_at_once <= 2 && limits.turns_at_once <= 2,
@@ -265,7 +278,7 @@ fn a_looser_value_is_found_by_its_name() {
 #[test]
 fn only_plugins_that_the_host_names_have_an_account() {
     let values: Values = read("host/account-values.json");
-    let hosts: BTreeSet<String> = hosts().into_keys().collect();
+    let hosts: BTreeSet<String> = (hosts().keys()).map(|name| files(name).0.into()).collect();
     let has = |name: &String| {
         next()
             .join("plugins")

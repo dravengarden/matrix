@@ -25,7 +25,7 @@ pub(super) fn permitted(service: &Joined, reg: &Registration) -> Result<()> {
             && !service.person_only(&reg.provider, Some(&reg.digest))
             && matches!(
                 service.provider_kinds.get(&reg.digest),
-                Some(ProviderKind::Codex | ProviderKind::Antigravity)
+                Some(ProviderKind::Codex | ProviderKind::Antigravity | ProviderKind::Claude)
             ),
         "unavailable"
     );
@@ -79,6 +79,9 @@ impl Joined {
             );
             let text = q.text.clone().context("missing text")?;
             self.check_text(&reg, &text)?;
+            if order.is_some() {
+                self.check_agent_text(&reg, &text)?;
+            }
             let request = Request::SaveDraft(SaveDraft {
                 tag: SaveDraftTag::SaveDraft,
                 session: s.clone(),
