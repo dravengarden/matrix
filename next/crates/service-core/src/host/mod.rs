@@ -9,7 +9,7 @@ mod checkout;
 mod checks;
 mod config;
 pub(crate) mod everyday;
-pub(crate) mod extension;
+pub mod extension;
 mod files;
 mod flush;
 mod folders;

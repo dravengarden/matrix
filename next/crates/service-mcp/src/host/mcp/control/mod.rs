@@ -15,6 +15,7 @@ mod logins;
 mod looks;
 mod more;
 mod page;
+mod plugins;
 mod purge;
 mod queue;
 mod reads;
@@ -67,6 +68,7 @@ const PARTS: &[Part] = &[
     purge::PART,
     configured::PART,
     cache::PART,
+    plugins::PART,
 ];
 
 pub(super) const FAMILY: Family = Family {

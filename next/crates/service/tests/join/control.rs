@@ -17,6 +17,8 @@ mod more;
 mod pages;
 #[path = "control_purge.rs"]
 mod purged;
+#[path = "control_plugins.rs"]
+pub mod plugins;
 #[path = "control_reset.rs"]
 mod reset;
 #[path = "control_sessions.rs"]

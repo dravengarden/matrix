@@ -4,17 +4,14 @@
 /// The owner left these out (1 January 2027), with component updates.
 const LEFT_OUT: &str = "The owner left this out of the new Matrix.";
 const DEPLOYED: &str = "This is part of the deployed configuration here; a release changes it.";
-const COMPONENTS: &str =
-    "The release brings every component here; the owner left out updates of single ones.";
-const PLUGINS: &str = "This belongs to updates of single components, which the owner left out. plugins.installations shows what a Machine has.";
 const RESETS: &str = "The new Matrix holds no right to spend a reset of an account.";
 const KEEPALIVE: &str = "No cache is kept warm by extra requests here, so there is nothing to report. sessions.cache_metrics has what the turns read from it.";
-const ADMISSION: &str = "Nothing here reads such a document. The profiles were never switched on in the old Matrix, and the environment of a project belongs to sessions whose agent and files are on different Machines (brain and hands), which are not here yet.";
+const ADMISSION: &str = "Nothing here reads such a document. The environment of a project belongs to sessions whose agent and files are on different Machines (brain and hands), which are not here yet.";
 const TOOLS: &str = "Tools are set for a session here, not in shared profiles.";
 const SIGNALS: &str = "The daily digest keeps no state of a finding here. Read diagnostics.signal_digest again after a fix.";
 const REVERT: &str = "sessions.config_revert shows the values before a change; set each of them back with sessions.configure. The access mode is for a person.";
 const LINEAGE: &str =
-    "Read the earlier session of sessions.lineage itself; there is no clamped copy of it here.";
+    "Read the earlier session of sessions.lineage itself while it exists; there is no copy of it here once it was cleared or deleted.";
 
 /// What the help says once, so that nobody looks for it.
 pub(super) const NAMES: &str = "code, superagent, experiments, workflows and swarm are not part of the new Matrix (owner's decision). Any other old name that is missing says why.";
@@ -27,15 +24,8 @@ const ABSENT: &[(&str, &str)] = &[
     ("experiments.", LEFT_OUT),
     ("workflows.", LEFT_OUT),
     ("swarm.", LEFT_OUT),
-    ("plugins.install", COMPONENTS),
-    ("plugins.uninstall", COMPONENTS),
-    ("plugins.uninstall_plan", COMPONENTS),
     ("plugins.call", "No component here answers calls of a page. Use usage.activity for what it was used for."),
-    ("plugins.operations", PLUGINS),
-    ("plugins.install_operations", PLUGINS),
-    ("plugins.history", PLUGINS),
-    ("plugins.machine_receipt", PLUGINS),
-    ("plugins.recovery_assessment", PLUGINS),
+    ("plugins.recovery_assessment", "The Machine has no such report for the new service. plugins.machine_receipt has what it confirmed, plugins.history what is open."),
     ("commands.", "As in the old Matrix they are only for a session whose agent and files are on different Machines. They come with that placement (brain and hands), which is not here yet. Use the native shell tool of your agent."),
     ("tools.capabilities_set", "commands waits for sessions whose agent and files are on different Machines; the other switches (swarm, code, post_edit) belong to parts that the owner left out. tools.capabilities shows what a session has."),
     ("machines.maintenance_set", "No Machine has switches of its own here. The update of idle sessions is one switch for all of them, plugins.auto_update_idle_sessions of configuration.service_set. Memory comes back when idle sessions hibernate, after a time that a person sets (sessions.hibernate_after)."),
@@ -59,8 +49,8 @@ const ABSENT: &[(&str, &str)] = &[
     ("sessions.lineage_question_pages", LINEAGE),
     ("sessions.lineage_question_page", LINEAGE),
     ("sessions.review_fetch", "The review of the new page fetches no remote branch."),
-    ("sessions.review_open", "The new page has no shared review tabs. Use docs.present to show a file."),
-    ("sync.", "This was the state of the old page. Here sessions.rename, folders and queue operations change it."),
+    ("sessions.review_open", "Not built: nothing here opens a file at a line for the person. Name the path and line in your answer; docs.present shows a whole text document."),
+    ("sync.", "The state of the old page is not here. sessions.rename, folders.create and the queue operations change parts of it; a person moves, orders and removes folders in the page."),
 ];
 
 pub(super) fn reason(name: &str) -> Option<&'static str> {
