@@ -291,6 +291,55 @@ fn a_reader_of_the_copy_sees_whole_commits_only() -> Result<()> {
     Ok(())
 }
 
+/// SQLite shows a commit to others before it calls the hook that counts it. Its
+/// writer may be held up in between for as long as it takes to move all of the
+/// log, and the next commit then begins the log anew.
+#[test]
+fn a_commit_that_is_moved_before_it_is_counted_is_not_lost() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("ledger.sqlite");
+    let open = || rusqlite::Connection::open(&path);
+    let (mut db, mover, pin) = (open()?, open()?, crate::upkeep::Pin(open()?));
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")?;
+    let frames = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+    let length = frames.clone();
+    db.wal_hook(Some(move |_: &mut rusqlite::hooks::Wal, pages| {
+        length.store(pages, Ordering::Relaxed);
+        Ok(())
+    }))?;
+    let commits = trail::Commits::default();
+    let count = || {
+        commits.one();
+        commits.landed(&[], frames.load(Ordering::Relaxed));
+    };
+    let fold = || {
+        pin.hold(&commits, || {
+            crate::upkeep::checkpoint(&mover, "PASSIVE").expect("checkpoint")
+        })
+    };
+    db.execute_batch("CREATE TABLE a(n);")?;
+    count();
+    db.execute_batch("CREATE TABLE b(n);")?;
+    count();
+    let log = crate::upkeep::log_file(&path);
+    assert_eq!(commits.follow(log.clone())?, Some(2));
+    // Twice: in the log that was followed first, and in one that began since.
+    for round in 0..2 {
+        db.execute("INSERT INTO a VALUES(1)", [])?;
+        let (_, length, moved) = fold();
+        assert_eq!(length, moved, "all of it was moved");
+        count();
+        let before = std::fs::read(&log)?[16..24].to_vec();
+        db.execute("INSERT INTO b VALUES(1)", [])?;
+        count();
+        assert_ne!(before, std::fs::read(&log)?[16..24], "the log began anew");
+        let first = 3 + 2 * round;
+        let wrote: Vec<_> = commits.wrote().context("lost")?.into_iter().collect();
+        assert_eq!(wrote, [(2, (first, first)), (3, (first + 1, first + 1))]);
+    }
+    Ok(())
+}
+
 /// The main came back from an earlier, smaller copy of itself. Nothing of that
 /// is written over the copy, which is made anew.
 #[test]
