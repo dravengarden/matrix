@@ -4,7 +4,6 @@ pub mod images;
 pub mod managed;
 pub mod selection;
 
-#[derive(Clone)]
 enum Plan {
     Native(Option<Box<selection::Plan>>),
     Managed(Box<managed::Start>, String),
@@ -54,52 +53,6 @@ impl std::fmt::Display for Changed {
     }
 }
 impl std::error::Error for Changed {}
-
-/// The turn that asked was stopped or is over, and the operation has no receipt.
-#[derive(Debug)]
-pub struct Halted;
-
-impl std::fmt::Display for Halted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("caller stopped")
-    }
-}
-impl std::error::Error for Halted {}
-
-/// The turn of the caller when its request came. Only a repeated start asks for
-/// it: a request that comes later is a new matter.
-#[derive(Clone)]
-struct Turn {
-    prompt: Option<String>,
-    epoch: Option<u64>,
-}
-
-impl Turn {
-    fn read(tx: &Transaction<'_>, caller: &str) -> Result<Self> {
-        let state = control::past::state(tx, caller)?;
-        Ok(Self {
-            prompt: state["cursor"]["current"].as_str().map(str::to_owned),
-            epoch: machine::view(tx, caller)?.map(|view| view.binding.epoch),
-        })
-    }
-
-    /// A Stop or an End of it was accepted, or another turn came after it.
-    fn over(&self, tx: &Transaction<'_>, caller: &str) -> Result<bool> {
-        let now = Self::read(tx, caller)?;
-        if now.epoch != self.epoch || manage::trashed(tx, caller)?.is_some() {
-            return Ok(true);
-        }
-        let ending = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
-            (caller, now.epoch),
-            |r| r.get::<_, bool>(0),
-        )?;
-        let stopped = self.prompt.is_some()
-            && (now.prompt != self.prompt
-                || !control::past::state(tx, caller)?["cursor"]["stop_id"].is_null());
-        Ok(ending || stopped)
-    }
-}
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -174,8 +127,6 @@ pub(super) struct Record {
     limits: Limits,
     fence: Option<Fence>,
     authority: Authority,
-    /// Of a repeated start: nothing begins once this turn was stopped.
-    turn: Option<Turn>,
     cancel: Option<String>,
     selected: Option<selection::Plan>,
     mode: Option<&'static str>,
@@ -241,9 +192,6 @@ impl Record {
         create: bool,
     ) -> Result<()> {
         let caller = &self.caller;
-        if let Some(turn) = &self.turn {
-            ensure!(!turn.over(tx, caller)?, Halted);
-        }
         self.authority.check(tx, caller)?;
         let l = self.limits;
         ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=?1 AND (operation=?2 OR cancel_operation=?2))",(caller,&self.operation), |r|r.get::<_,bool>(0))?,"operation conflict");
@@ -560,19 +508,18 @@ fn list(s: &Joined, parent: &str, after: u64) -> Result<Value> {
     Ok(json!({"calls":rows.iter().map(|r|r.view(s)).collect::<Result<Vec<_>>>()?,"next":next}))
 }
 fn receipt(s: &Joined, parent: &str, op: &str) -> Result<Option<Row>> {
-    s.db.read_with(|tx| receipt_in(tx, parent, op))
-}
-fn receipt_in(tx: &Transaction<'_>, parent: &str, op: &str) -> Result<Option<Row>> {
-    Ok(tx
-        .query_row(
-            "SELECT rowid,caller,call,
+    s.db.read_with(|tx| {
+        Ok(tx
+            .query_row(
+                "SELECT rowid,caller,call,
             CASE WHEN cancel_operation=?2 THEN cancel_digest ELSE input_digest END,
             child,prompt,purpose,state,account FROM agent_calls
             WHERE caller=?1 AND (operation=?2 OR cancel_operation=?2)",
-            (parent, op),
-            Row::read,
-        )
-        .optional()?)
+                (parent, op),
+                Row::read,
+            )
+            .optional()?)
+    })
 }
 pub(super) fn describe(tx: &Transaction<'_>, row: &mut Summary) -> Result<()> {
     let count: u64 = tx.query_row(
@@ -787,7 +734,6 @@ impl Joined {
             limits: Limits::default(),
             fence: None,
             authority: Authority::PersonStop(by.clone()),
-            turn: None,
             cancel: Some(id.into()),
             selected: None,
             mode: None,
@@ -811,65 +757,30 @@ async fn invoke_as(
     plan: Plan,
 ) -> Result<Value> {
     let mut sent = false;
-    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
     let input_digest = plan.digest(action, &args)?;
     let parent = who.1.clone();
-    // An account can also move before the receipt of an accepted operation was
-    // looked for. Only without a receipt did nothing start or stop.
-    let accepted = |row: Option<Row>| match row {
-        Some(row) => {
+    // The account can also move before the receipt of an operation that was
+    // accepted earlier was looked for. Only without one nothing happened.
+    let settled = |result: Result<Value>| {
+        if let (Err(error), Some(op)) = (&result, &operation)
+            && error.is::<Changed>()
+            && let Some(row) = receipt(root, &parent, op)?
+        {
             ensure!(row.digest == input_digest, "operation conflict");
-            row.view(root).map(Some)
+            return row.view(root);
         }
-        None => Ok(None),
+        result
     };
     if action != "calls.cancel" {
-        let starts = matches!(action, "calls.start" | "calls.continue");
-        let asked = match starts {
-            true => Some(root.db.read_with(|tx| Turn::read(tx, &parent))?),
-            false => None,
-        };
-        let mut turn = None;
-        // A sibling can move the account at any moment. The same operation
-        // looks again from its receipt on, so it never starts a second call.
-        loop {
-            let result = invoke_once(
-                root,
-                who.clone(),
-                action,
-                args.clone(),
-                operation.clone(),
-                limits,
-                plan.clone(),
-                turn.clone(),
-                &mut sent,
-            )
-            .await;
-            let (Err(error), Some(asked), Some(op)) = (&result, &asked, &operation) else {
-                return result;
-            };
-            let moved = error.is::<Changed>();
-            if !moved && turn.is_none() {
-                return result;
-            }
-            let (row, over) = root
-                .db
-                .read_with(|tx| Ok((receipt_in(tx, &parent, op)?, asked.over(tx, &parent)?)))?;
-            if let Some(value) = accepted(row)? {
-                return Ok(value);
-            }
-            ensure!(!over, Halted);
-            if !moved || tokio::time::Instant::now() >= until {
-                return result;
-            }
-            turn = Some(asked.clone());
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
+        let op = operation.clone();
+        let result = invoke_once(root, who, action, args, op, limits, plan, &mut sent).await;
+        return settled(result);
     }
     // While a worker starts, the prompt moves from the queue to its turn. A
     // stop that met this moment was refused and changed nothing, so it looks
     // again. A refusal of a try after its turn began is the answer.
     let call = args["call"].as_str().unwrap_or_default().to_owned();
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
         sent = false;
         let last = tokio::time::Instant::now() >= until
@@ -882,18 +793,11 @@ async fn invoke_as(
             operation.clone(),
             limits,
             Plan::Native(None),
-            None,
             &mut sent,
         )
         .await;
-        if matches!(&result, Err(e) if e.is::<Changed>())
-            && let Some(op) = &operation
-            && let Some(value) = accepted(receipt(root, &parent, op)?)?
-        {
-            return Ok(value);
-        }
         if result.is_ok() || !sent || last {
-            return result;
+            return settled(result);
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
@@ -908,7 +812,6 @@ async fn invoke_once(
     operation: Option<String>,
     limits: Limits,
     plan: Plan,
-    turn: Option<Turn>,
     sent: &mut bool,
 ) -> Result<Value> {
     ensure!(
@@ -1239,7 +1142,6 @@ async fn invoke_once(
         },
         selected,
         authority,
-        turn,
         cancel,
         caller: parent.clone(),
         operation: op.clone(),
