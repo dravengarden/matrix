@@ -901,7 +901,7 @@ async fn a_call_whose_turn_may_not_leave_says_why_and_ends() -> Result<()> {
         }
         for stop in [true, false] {
             let op = format!("go-{stop}");
-            let a = r.ask("n-a", &op, "calls.start", job(&op)).await?;
+            let a = r.ask_again("n-a", &op, "calls.start", job(&op)).await?;
             let child = a["value"]["child"]
                 .as_str()
                 .with_context(|| a.to_string())?
@@ -945,7 +945,7 @@ async fn a_call_whose_turn_may_not_leave_says_why_and_ends() -> Result<()> {
                 r.finish("n-a", "EndTurn").await?;
                 let mut more = call;
                 more["text"] = json!("more");
-                let a = r.ask("n-a", "more", "calls.continue", more).await?;
+                let a = r.ask_again("n-a", "more", "calls.continue", more).await?;
                 ensure!(a["state"] == "ok", "{a}");
                 r.until("the child did not go on", |r| !r.texts(&child).is_empty())
                     .await?;
@@ -1041,13 +1041,14 @@ async fn a_call_right_after_the_end_of_another_is_accepted() -> Result<()> {
         }
         let text = format!("go {}", n + 1);
         let op = format!("op{n}");
-        last = if n % 2 == 0 {
-            r.ask("n-a", &op, "calls.start", job(&text)).await?
+        let (name, args) = if n % 2 == 0 {
+            ("calls.start", job(&text))
         } else {
             let mut more = call;
             more["text"] = json!(text);
-            r.ask("n-a", &op, "calls.continue", more).await?
+            ("calls.continue", more)
         };
+        last = r.ask_again("n-a", &op, name, args).await?;
     }
     for n in 1..24 {
         let text = format!("go {n}");
