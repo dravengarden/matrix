@@ -1,11 +1,13 @@
 """Release retention and filename collisions."""
 import hashlib
+import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from bundle.history import retain
-from bundle.release import bind_entry
+from bundle.release import bind_entry, enable, set_apart
 
 
 class Retention(unittest.TestCase):
@@ -29,6 +31,29 @@ class Retention(unittest.TestCase):
             index.write_bytes(document + b"<!-- another adapter -->")
             bind_entry(page, main)
             self.assertNotIn(entry, index.read_text())
+
+    def test_page_names_first_files_and_one_that_names_the_rest(self):
+        with tempfile.TemporaryDirectory() as root:
+            page = Path(root)
+            (page / "assets").mkdir()
+            main, later = "/assets/main-12345678.js", "/assets/later-12345678.js"
+            for path in (main, later):
+                (page / path[1:]).write_text(path)
+            (page / "sw.js").write_text("self.matrixBundle.download")
+            (page / "index.html").write_text(
+                f'<head></head><script data-old="off" data-main="{main}" src="{main}"></script>'
+                f'<script type="application/json" id="cowboy-boot-assets">["{main}"]</script></body>')
+            set_apart(page, {main})
+            bind_entry(page, main)
+            retain(page, [])
+            enable(page, "https://files.example")
+            html = (page / "index.html").read_text()
+            first = json.loads(re.search(r'id="bundle-hashes">([^<]+)<', html)[1])
+            apart, = [path for path in first if "/release-files-" in path]
+            rest = json.loads((page / apart[1:]).read_text())
+            self.assertEqual(list(rest), [later])
+            self.assertEqual(first | rest, json.loads((page / "bundle-hashes.json").read_text()))
+            self.assertIn(apart, json.loads(re.search(r'boot-assets">([^<]+)<', html)[1]))
 
     def test_window(self):
         with tempfile.TemporaryDirectory() as root:
