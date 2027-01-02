@@ -11,8 +11,11 @@ fn config(root: &Path, idle: Option<u64>, pace: u64) -> Result<PathBuf> {
 fn config_for(root: &Path, provider: &str, idle: Option<u64>, pace: u64) -> Result<PathBuf> {
     let cfg = prepare_for(root, provider)?;
     let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
-    settings["account"]["policy"]["limits"]["sessions_at_once"] = json!(1);
-    settings["account"]["policy"]["first_start_ms"] = json!(pace);
+    // That of a Claude account is reviewed as a whole.
+    if provider != "claude-code" {
+        settings["account"]["policy"]["limits"]["sessions_at_once"] = json!(1);
+        settings["account"]["policy"]["first_start_ms"] = json!(pace);
+    }
     if let Some(ms) = idle {
         settings["idle_hibernate_ms"] = json!(ms);
     }

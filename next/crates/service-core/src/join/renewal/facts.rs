@@ -141,6 +141,9 @@ pub(super) struct Turn {
     pub cached: Option<u64>,
     pub output: Option<u64>,
     pub thought: Option<u64>,
+    /// What the provider wrote to its cache, a part of what it did not read
+    /// from there. Only its own frame has it.
+    pub written: Option<u64>,
 }
 
 pub(super) struct Step {
@@ -317,6 +320,7 @@ fn finish(
         cached: count("cached_input_tokens").filter(|n| input.is_some_and(|all| *n <= all)),
         output: count("output_tokens"),
         thought: count("reasoning_tokens"),
+        written: None,
     };
     if let Some(id) = open.id.filter(|_| !open.person)
         && added(tx, session, &id)?
@@ -392,11 +396,16 @@ pub(super) fn save(tx: &Transaction<'_>, session: &str, from: u64, step: &Step) 
 /// The last turns since the person cleared the conversation, newest first.
 pub(super) fn recent(tx: &Transaction<'_>, session: &str, limit: usize) -> Result<Vec<Turn>> {
     let mut q = tx.prepare(
-        "SELECT ended,began,ended_ms,gap_ms,person,new_worker,renewed,compacted,reason,input,cached,output,thought
-         FROM service_cache_turns WHERE session=? AND ended>? ORDER BY ended DESC LIMIT ?",
+        "SELECT ended,began,ended_ms,gap_ms,person,new_worker,renewed,compacted,reason,input,cached,output,thought,
+         (SELECT json_extract(CASE WHEN json_valid(e.frame) THEN e.frame ELSE '{}' END,'$.frame.event.usage.cache_write_tokens')
+          FROM service_frames f CROSS JOIN transcript_events e ON e.session=f.session AND e.epoch=f.epoch AND e.seq=f.seq
+          WHERE f.session=t.session AND f.position=t.ended)
+         FROM service_cache_turns t WHERE session=? AND ended>? ORDER BY ended DESC LIMIT ?",
     )?;
     Ok(
         q.query_map((session, clearing::position(tx, session)?, limit), |r| {
+            let (input, cached): (Option<u64>, Option<u64>) = (r.get(9)?, r.get(10)?);
+            let missed = input.map(|all| all.saturating_sub(cached.unwrap_or(0)));
             Ok(Turn {
                 ended: r.get(0)?,
                 began: r.get(1)?,
@@ -407,10 +416,13 @@ pub(super) fn recent(tx: &Transaction<'_>, session: &str, limit: usize) -> Resul
                 renewed: r.get(6)?,
                 compacted: r.get(7)?,
                 reason: r.get(8)?,
-                input: r.get(9)?,
-                cached: r.get(10)?,
+                input,
+                cached,
                 output: r.get(11)?,
                 thought: r.get(12)?,
+                written: r
+                    .get::<_, Option<u64>>(13)?
+                    .filter(|n| missed.is_some_and(|all| *n <= all)),
             })
         })?
         .collect::<rusqlite::Result<_>>()?,
@@ -431,6 +443,9 @@ pub(super) struct Totals {
     /// Input of the turns that also said what came from the cache.
     pub covered: u64,
     pub cached: u64,
+    /// Turns that said what was written to the cache, and how much.
+    pub writes: u64,
+    pub written: u64,
     pub oldest_ms: Option<u64>,
 }
 
@@ -446,6 +461,10 @@ pub(super) fn totals<'a>(turns: impl IntoIterator<Item = &'a Turn>) -> Totals {
             all.input = all.input.saturating_add(input);
             all.output = all.output.saturating_add(t.output.unwrap_or(0));
             all.thought = all.thought.saturating_add(t.thought.unwrap_or(0));
+            if let Some(written) = t.written {
+                all.writes += 1;
+                all.written = all.written.saturating_add(written);
+            }
             if let Some(cached) = t.cached {
                 all.hits += 1;
                 all.covered = all.covered.saturating_add(input);
@@ -645,7 +664,13 @@ mod tests {
             if n + 1 == turns {
                 break;
             }
-            let usage = json!({"input_tokens":100,"cached_input_tokens":n,"output_tokens":1});
+            let mut usage = json!({"input_tokens":100,"cached_input_tokens":n,"output_tokens":1});
+            // One provider counts its writes. More than was missed is no count.
+            usage["cache_write_tokens"] = match n {
+                0..10 => json!(40),
+                10 => json!(91),
+                _ => Value::Null,
+            };
             frame(
                 c,
                 base + 10,
@@ -702,6 +727,7 @@ mod tests {
         assert_eq!(facts.asked(280).len(), 1);
         assert_eq!((turns.len(), sums.turns, sums.compacted), (29, 29, 1));
         assert_eq!((sums.covered, sums.cached), (2900, (0..29).sum()));
+        assert_eq!((sums.writes, sums.written), (10, 400));
         assert_eq!((turns[0].cached, turns[0].gap_ms), (Some(28), Some(1000)));
         assert!(!turns[0].person || turns[0].ended == 290);
         Ok(())

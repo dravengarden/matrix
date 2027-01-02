@@ -18,6 +18,9 @@ fn usage(used: u64) -> Value {
     json!({"event":"context_usage","used":used,"size":200_000,"raw":{},"observed_at_ms":1})
 }
 
+/// Who rests how long, in hours.
+const PROVIDERS: [(&str, u64); 2] = [("codex", 4), ("antigravity", 1)];
+
 /// One finished turn with an answer: worker "w", sequence 6, thread "thread".
 async fn rested(provider: &str, used: u64) -> Result<Lab> {
     let mut l = lab_of(provider, 3_600_000, false, true, false, |cfg| {
@@ -40,8 +43,11 @@ async fn rested(provider: &str, used: u64) -> Result<Lab> {
     Ok(l)
 }
 async fn until(l: &Lab, sql: &str) -> Result<()> {
-    let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
-    timeout(Duration::from_secs(8), async {
+    settled(&l.root().join("ledger/ledger.sqlite"), sql).await
+}
+async fn settled(ledger: &Path, sql: &str) -> Result<()> {
+    let db = rusqlite::Connection::open(ledger)?;
+    clock::timeout(Duration::from_secs(8), async {
         while !db.query_row(sql, [], |r| r.get::<_, bool>(0))? {
             clock::sleep(Duration::from_millis(20)).await;
         }
@@ -218,15 +224,17 @@ async fn renews(provider: &str, hours: u64, kill: usize) -> Result<()> {
 #[tasks::test]
 #[ignore = "staged Pack"]
 async fn an_expired_cache_starts_a_fresh_conversation() -> Result<()> {
-    renews("codex", 4, usize::MAX).await.context("codex")?;
-    renews("antigravity", 1, usize::MAX)
-        .await
-        .context("antigravity")
+    for (provider, hours) in PROVIDERS {
+        renews(provider, hours, usize::MAX)
+            .await
+            .context(provider)?;
+    }
+    Ok(())
 }
 #[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_renewal_survives_a_kill_at_each_step() -> Result<()> {
-    for (provider, hours) in [("codex", 4), ("antigravity", 1)] {
+    for (provider, hours) in PROVIDERS {
         for kill in 0..3 {
             renews(provider, hours, kill)
                 .await
@@ -328,9 +336,15 @@ async fn a_person_can_switch_it_off_for_one_session_and_for_all() -> Result<()> 
         .request("/v1/settings/cache", None, &signed())
         .await?;
     ensure!(status == 200, "{body}");
+    let shown: Value = serde_json::from_str(&body)?;
+    let rest = |id: &str| {
+        let all = shown["providers"].as_array()?;
+        all.iter().find(|p| p["id"] == id)?["builtin_idle_minutes"].as_u64()
+    };
     assert_eq!(
-        serde_json::from_str::<Value>(&body)?["providers"][0]["builtin_idle_minutes"],
-        240
+        ["codex", "antigravity", "claude-code"].map(rest),
+        [Some(240), Some(60), Some(60)],
+        "{shown}"
     );
     keeps(l, 9 * HOUR, &more("second"), "disabled").await?;
 
@@ -355,23 +369,37 @@ async fn a_person_can_switch_it_off_for_one_session_and_for_all() -> Result<()> 
 #[tasks::test]
 #[ignore = "staged Pack"]
 async fn open_work_and_a_pause_keep_the_conversation() -> Result<()> {
-    // A call this session made and was not told the end of.
-    let mut l = rested("codex", 90_000).await?;
-    l.host.child.kill().await?;
-    earlier(&l, 9 * HOUR)?;
-    let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
-    db.execute_batch("PRAGMA foreign_keys=OFF;
-        INSERT INTO agent_watches(call,caller,child,prompt,created_ms) VALUES('c','n-a','n-other','p',1);")?;
-    drop(db);
-    l.host = Process::start(&l.cfg).await?;
-    l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 6)]).await?;
-    quiet(&mut l.ws).await?;
-    let view = cache(&l).await?;
-    assert_eq!(
-        view["renewal"]["renewal_blocked_by"], "background",
-        "{view}"
-    );
-    l.host.stop().await?;
+    // A call this session made and was not told the end of. Another session
+    // that it wrote to reports by itself, as in the previous Matrix.
+    for (sql, blocked) in [
+        (
+            "INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms,state) VALUES('c','n-a','o','d','task','a','n-other','p','t',1,'open')",
+            json!("background"),
+        ),
+        (
+            "INSERT INTO agent_watches(call,caller,child,prompt,created_ms) VALUES('c','n-a','n-other','p',1)",
+            Value::Null,
+        ),
+    ] {
+        let mut l = rested("codex", 90_000).await?;
+        l.host.child.kill().await?;
+        earlier(&l, 9 * HOUR)?;
+        let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
+        db.execute_batch(&format!(
+            "PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON; {sql}"
+        ))?;
+        drop(db);
+        l.host = Process::start(&l.cfg).await?;
+        l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 6)]).await?;
+        if blocked.is_null() {
+            sleeps(&mut l, 6).await?;
+        }
+        quiet(&mut l.ws).await?;
+        let view = cache(&l).await?;
+        assert_eq!(view["renewal"]["renewal_blocked_by"], blocked, "{view}");
+        assert_eq!(view["renewal"]["due"], blocked.is_null(), "{view}");
+        l.host.stop().await?;
+    }
 
     // A paused queue stays as it is, also over the end of the worker.
     let mut l = rested("codex", 90_000).await?;
@@ -646,7 +674,7 @@ async fn resuming_after_the_end_of_the_worker() -> Result<()> {
 #[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_held_start_resumes_in_the_fresh_conversation() -> Result<()> {
-    for (provider, hours) in [("codex", 4), ("antigravity", 1)] {
+    for (provider, hours) in PROVIDERS {
         let mut l = rested(provider, 90_000).await?;
         // The line stays up for more than a minute.
         let mut settings: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
@@ -666,7 +694,7 @@ async fn a_held_start_resumes_in_the_fresh_conversation() -> Result<()> {
         assert_eq!(items["items"][1]["state"]["tag"], "held", "{items}");
         assert_eq!(markers(&page(&l).await?), 1);
         // After a quiet minute without that worker the start is settled.
-        timeout(Duration::from_secs(100), async {
+        clock::timeout(Duration::from_secs(100), async {
             while history(&l.host, "n-a").await?["summary"]["start"]["tag"] == "unknown" {
                 let beat = json!({"type":"heartbeat","sent_at_ms":1}).to_string();
                 l.ws.send(Message::Text(beat.into())).await?;
@@ -837,5 +865,312 @@ async fn a_long_conversation_holds_up_no_write() -> Result<()> {
     )?;
     assert_eq!(kept, (TURNS + 1, TURNS * FRAMES + 6));
     assert!(mid(&beside) < mid(&alone) * 4 + 15, "{beside:?} {alone:?}");
+    l.host.stop().await
+}
+
+/// The program runs on one Machine, the files are on another one. Both answer
+/// like their executors: one workspace is made, and later only found again.
+struct Apart {
+    host: Process,
+    cfg: PathBuf,
+    enc: String,
+    head: (PathBuf, Socket),
+    hands: (PathBuf, Socket),
+    asked: Vec<String>,
+}
+impl Apart {
+    async fn connect(
+        host: &Process,
+        key: &Path,
+        enc: &str,
+        name: &str,
+        w: Value,
+    ) -> Result<Socket> {
+        let mut ws = prove_on(host, key, enc, false, name).await?;
+        let welcome = read(&mut ws).await?;
+        read(&mut ws).await?;
+        let mut inv = frame("runtime");
+        inv["frame"]["controller_epoch"] = welcome["controller_epoch"].clone();
+        inv["frame"]["workers"] = w;
+        ws.send(Message::Text(inv.to_string().into())).await?;
+        Ok(ws)
+    }
+    async fn open(root: &Path, provider: &str) -> Result<Self> {
+        let cfg = config_for(root, provider, Some(3_600_000), 1)?;
+        let mut set: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+        for flag in ["cache_renewal", "hibernate", "session_reload"] {
+            set[flag] = json!(true);
+        }
+        if provider == "antigravity" {
+            set["floors"] = json!({"fixture":crate::floor::set(root)?});
+        }
+        for (name, part) in files_elsewhere(provider) {
+            set[name] = part;
+        }
+        fs::write(&cfg, set.to_string())?;
+        let host = Process::start(&cfg).await?;
+        let (key, enc) = enroll(&host, root).await?;
+        let files = root.join("hands-key");
+        let body = serde_json::to_string(&EnrollmentRequest {
+            token: "hands-token",
+            public_key: &keypair(&files)?,
+            encryption_public_key: &enc,
+        })?;
+        assert_eq!(host.http("/api/machine/enroll", Some(&body)).await?.0, 200);
+        // A network rule signs for the line that came last.
+        let hands = Self::connect(&host, &files, &enc, "hands", json!([])).await?;
+        let head = Self::connect(&host, &key, &enc, "fixture", json!([])).await?;
+        Ok(Self {
+            host,
+            cfg,
+            enc,
+            head: (key, head),
+            hands: (files, hands),
+            asked: vec![],
+        })
+    }
+    /// The service was killed, and both lines come back.
+    async fn again(&mut self, workers: Value) -> Result<()> {
+        self.host.child.kill().await?;
+        self.host = Process::start(&self.cfg).await?;
+        let (key, files) = (&self.head.0, &self.hands.0);
+        self.hands.1 = Self::connect(&self.host, files, &self.enc, "hands", json!([])).await?;
+        self.head.1 = Self::connect(&self.host, key, &self.enc, "fixture", workers).await?;
+        Ok(())
+    }
+    /// The next order for the worker. What the service asks of the executors
+    /// before it is answered and noted.
+    async fn next(&mut self, kind: &str) -> Result<Value> {
+        let told = clock::timeout(Duration::from_secs(800), async {
+            // A Claude account waits ten minutes after two crashes, and a line
+            // that says nothing for so long is given up.
+            let mut turn = 0_u64;
+            loop {
+                turn += 1;
+                let wait = Duration::from_millis(if turn < 100 { 20 } else { 200 });
+                if turn.is_multiple_of(25) {
+                    for ws in [&mut self.head.1, &mut self.hands.1] {
+                        let beat = json!({"type":"heartbeat","sent_at_ms":1});
+                        ws.send(Message::Text(beat.to_string().into())).await?;
+                    }
+                }
+                for head in [true, false] {
+                    let ws = if head {
+                        &mut self.head.1
+                    } else {
+                        &mut self.hands.1
+                    };
+                    let Ok(got) = clock::timeout(wait, read_any(ws)).await else {
+                        continue;
+                    };
+                    let got = got?;
+                    let command = if got["type"] == "command" {
+                        &got["command"]
+                    } else {
+                        &got["frame"]["command"]
+                    };
+                    if command["command"] == "execution" {
+                        let action = &command["request"]["action"];
+                        let (place, response) =
+                            (if head { "head" } else { "hands" }, answer(action));
+                        self.asked
+                            .push(format!("{place} {}", action["kind"].as_str().unwrap_or("")));
+                        let reply = json!({"type":"event","event":{"event":"execution_response",
+                            "request_id":command["request_id"],"response":response?}});
+                        ws.send(Message::Text(reply.to_string().into())).await?;
+                    } else if command["command"] == kind {
+                        ensure!(head, "the files' Machine got {kind}");
+                        return Ok(command.clone());
+                    } else {
+                        ensure!(command.is_null(), "{command} instead of {kind}");
+                    }
+                }
+            }
+        })
+        .await;
+        match told {
+            Ok(told) => told,
+            Err(_) => anyhow::bail!(
+                "waiting for {kind}, asked {:?}, {}",
+                self.asked,
+                history(&self.host, "n-a").await?
+            ),
+        }
+    }
+    async fn ready(&mut self, start: &Value, epoch: &str) -> Result<Value> {
+        let mut w = worker(start, 0);
+        w["worker_epoch"] = json!(epoch);
+        w["agent_session_id"] = start["session"]["agent_session_id"].clone();
+        w["generation"] = start["session"]["generation"].clone();
+        send(&mut self.head.1, json!({"type":"snapshot","worker":w})).await?;
+        say(
+            &mut self.head.1,
+            epoch,
+            1,
+            json!({"event":"status","state":"running"}),
+        )
+        .await?;
+        self.next("prompt").await
+    }
+}
+fn answer(action: &Value) -> Result<Value> {
+    let session = action["session_id"].as_str().unwrap_or_default();
+    Ok(match action["kind"].as_str() {
+        Some("prepare_runtime") => json!({"kind":"runtime_prepared",
+            "runtime":{"machine_id":"fixture","cwd":format!("/head/{session}")}}),
+        Some("prepare") => json!({"kind":"prepared","binding":{
+            "schema":1,"id":"binding","revision":1,"runtime":action["runtime"],
+            "environment":{"machine_id":"hands","id":"env","incarnation":"inc",
+                "executor_digest":format!("sha256:{}", "a".repeat(64)),"protocol":1},
+            "workspace":{"id":action["workspace_id"],"worktree_id":session,
+                "source_path":"/source","cwd":format!("/work/{session}")},
+            "access":"project"}}),
+        Some("call") if action["command"]["kind"] == "describe" => {
+            let b = &action["binding"];
+            json!({"kind":"call","response":{"kind":"ready","initialization":{},"event_cursor":0,
+                "scope":{"binding_id":b["id"],"revision":b["revision"],
+                    "incarnation":b["environment"]["incarnation"]}}})
+        }
+        Some("install_call_gateway" | "revoke_call_gateway") => json!({"kind":"call_gateway"}),
+        _ => anyhow::bail!("unexpected {action}"),
+    })
+}
+
+#[tasks::test]
+#[ignore = "staged Pack"]
+async fn a_program_away_from_its_files_starts_fresh_beside_the_same_worktree() -> Result<()> {
+    // Claude Code runs only there, and only in a build with the gate open.
+    let claude = cfg!(feature = "claude-open").then_some(("claude-code", 1));
+    for (provider, hours) in PROVIDERS.into_iter().chain(claude) {
+        for kill in 0..4 {
+            renews_apart(provider, hours, kill)
+                .await
+                .with_context(|| format!("{provider} kill {kill}"))?;
+        }
+    }
+    Ok(())
+}
+async fn renews_apart(provider: &str, hours: u64, kill: usize) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut l = Apart::open(root.path(), provider).await?;
+    api(
+        &l.host,
+        &json!({"tag":"create","provider":provider,"session":"n-a","operation":"one",
+        "project":"demo","first":"hello"}),
+    )
+    .await?;
+    let first = l.next("ensure_session").await?;
+    let binding = first["session"]["execution_binding"].clone();
+    assert!(binding.to_string().contains("/work/n-a"), "{first}");
+    assert_eq!(l.asked[..2], ["head prepare_runtime", "hands prepare"]);
+    let prompt = l.ready(&first, "w").await?;
+    let id = &prompt["command_id"];
+    // Only Claude Code says what it wrote to the cache.
+    let written = (provider == "claude-code").then_some(15);
+    let ws = &mut l.head.1;
+    for (seq, event) in [
+        (
+            2,
+            json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
+        ),
+        (
+            3,
+            json!({"event":"turn_started","command_id":id,"turn_id":id}),
+        ),
+        (4, words("the first answer")),
+        (5, usage(90_000)),
+        (
+            6,
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn",
+                "usage":{"total_tokens":110,"input_tokens":100,"output_tokens":10,"cached_input_tokens":80,
+                    "cache_write_tokens":written}}),
+        ),
+    ] {
+        say(ws, "w", seq, event).await?;
+    }
+    let ledger = root.path().join("ledger/ledger.sqlite");
+    settled(
+        &ledger,
+        "SELECT EXISTS(SELECT 1 FROM service_end WHERE session='n-a')",
+    )
+    .await?;
+
+    // Both lines come back after the cache is gone, and the worker ends.
+    l.host.child.kill().await?;
+    let db = rusqlite::Connection::open(&ledger)?;
+    db.execute(
+        "UPDATE service_frames SET changed=changed-?",
+        [hours * HOUR],
+    )?;
+    db.execute_batch("DELETE FROM service_cache_facts; DELETE FROM service_cache_turns;")?;
+    drop(db);
+    let mut set: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    set["idle_hibernate_ms"] = json!(50);
+    fs::write(&l.cfg, set.to_string())?;
+    let alive = json!([worker(&first, 6)]);
+    l.again(alive.clone()).await?;
+    let (status, seen) = l
+        .host
+        .request("/v1/cache", Some(r#"{"session":"n-a"}"#), &signed())
+        .await?;
+    ensure!(status == 200, "{status} {seen}");
+    let seen: Value = serde_json::from_str(&seen)?;
+    for known in [
+        &seen["metrics"]["recent_turns"][0],
+        &seen["metrics"]["totals"],
+    ] {
+        assert_eq!(known["uncached_input_tokens"], 20, "{seen}");
+        assert_eq!(known["cache_write_tokens"], json!(written), "{seen}");
+        assert_eq!(
+            known["other_uncached_input_tokens"],
+            json!(written.map(|n| 20 - n)),
+            "{seen}"
+        );
+    }
+    let strategy = &seen["metrics"]["strategy"]["rollover"];
+    assert_eq!(strategy["idle_minutes"], hours * 60, "{seen}");
+    if kill == 0 {
+        l.again(alive).await?;
+    }
+    l.next("hibernate_session").await?;
+    send(
+        &mut l.head.1,
+        json!({"type":"snapshot","worker":slept(&first, 6)}),
+    )
+    .await?;
+    settled(
+        &ledger,
+        "SELECT exited=1 AND restart=1 FROM service_runs WHERE session='n-a'",
+    )
+    .await?;
+
+    if kill == 1 {
+        l.again(json!([slept(&first, 6)])).await?;
+    }
+    l.asked.clear();
+    soon(&l.host, &more("second")).await?;
+    let start = l.next("ensure_session").await?;
+    assert_eq!(start["session"]["agent_session_id"], Value::Null, "{start}");
+    assert_eq!(start["session"]["execution_binding"], binding, "{start}");
+    assert_eq!(start["session"]["cwd"], first["session"]["cwd"]);
+    // The worktree was found, not made.
+    assert!(!l.asked.is_empty(), "the files' Machine was not asked");
+    assert!(l.asked.iter().all(|a| a == "hands call"), "{:?}", l.asked);
+    if kill == 2 {
+        let mut started = worker(&start, 0);
+        started["worker_epoch"] = json!("w2");
+        started["agent_session_id"] = Value::Null;
+        started["generation"] = start["session"]["generation"].clone();
+        l.again(json!([started])).await?;
+    }
+    let sent = text(&l.ready(&start, "w2").await?);
+    assert!(
+        sent.contains("<your_last_reply>\nthe first answer\n</your_last_reply>")
+            && sent.ends_with("</system-reminder>\n\nsecond"),
+        "{sent}"
+    );
+    // It went out once.
+    let second = clock::timeout(Duration::from_secs(1), l.next("prompt")).await;
+    assert!(second.is_err(), "{:?}", second.map(|p| p.is_ok()));
     l.host.stop().await
 }

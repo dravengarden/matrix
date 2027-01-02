@@ -76,14 +76,18 @@ pub(super) fn preferences(
 }
 
 fn providers() -> Vec<Value> {
-    [("codex", "Codex"), ("antigravity", "Antigravity")]
-        .into_iter()
-        .map(|(id, name)| {
-            let usual = rules::usual_minutes(id);
-            json!({"id":id,"name":name,"builtin_idle_minutes":usual,"recommended_idle_minutes":usual,
-                "policy_restricted":false,"restriction":null,"keepalive_independent":false})
-        })
-        .collect()
+    [
+        ("claude-code", "Claude Code"),
+        ("codex", "Codex"),
+        ("antigravity", "Antigravity"),
+    ]
+    .into_iter()
+    .map(|(id, name)| {
+        let usual = rules::usual_minutes(id);
+        json!({"id":id,"name":name,"builtin_idle_minutes":usual,"recommended_idle_minutes":usual,
+            "policy_restricted":false,"restriction":null,"keepalive_independent":false})
+    })
+    .collect()
 }
 
 #[cfg(test)]
