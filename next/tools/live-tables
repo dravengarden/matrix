@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""live-tables NUMBER COMMIT: after release NUMBER, cut from main COMMIT, went
+live, let the guard of the ledger tables compare with it. Run it in a checkout
+of the new system, commit the two files and land them. What the release knew and
+what it brought is now known. What came after its cut stays in new.txt."""
+import subprocess, sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parents[1] / "crates/service-core/src/join/return_check"
+if len(sys.argv) != 3:
+    sys.exit(__doc__)
+number, commit = sys.argv[1:]
+
+
+def lines(name):
+    text = subprocess.run(["git", "show", f"{commit}:next/crates/service-core/src/join/return_check/{name}"],
+                          cwd=HERE, check=True, capture_output=True, text=True).stdout
+    return [line for line in text.splitlines() if line and not line.startswith("#")]
+
+
+def tables(found):
+    known = {}
+    for line in found:
+        table, columns = line.split("|")[0].split(":")
+        known.setdefault(table, set()).update(columns.split())
+    return known
+
+
+released = lines("new.txt")
+live = tables(lines("live.txt") + released)
+(HERE / "live.txt").write_text(
+    f"# What the live release reads back: release {number}, main {commit}.\n"
+    "# tools/live-tables moves it forward after a release went live. Never by hand.\n"
+    + "".join(f"{table}: {' '.join(sorted(columns))}\n" for table, columns in sorted(live.items())))
+new = (HERE / "new.txt").read_text().splitlines()
+(HERE / "new.txt").write_text("".join(f"{line}\n" for line in new if line not in released))
