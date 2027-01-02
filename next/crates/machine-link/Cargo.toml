@@ -18,7 +18,7 @@ actor-contract.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 sha2 = "0.10"
-getrandom = "0.4"
+ids = { path = "../ids" }
 machine-wire = { path = "../machine-wire" }
 account-authority = { path = "../account-authority" }
 tokio = { version = "1", features = ["time","rt","sync"] }

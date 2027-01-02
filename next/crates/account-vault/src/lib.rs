@@ -602,7 +602,7 @@ impl Account {
 
     fn encrypt(&self, stored: &mut Stored, plain: &[u8]) -> Result<()> {
         let mut nonce = [0; 24];
-        getrandom::fill(&mut nonce).map_err(|_| anyhow!("randomness unavailable"))?;
+        ids::fill(&mut nonce).map_err(|_| anyhow!("randomness unavailable"))?;
         let sealed = XChaCha20Poly1305::new((&*self.key).into())
             .encrypt(
                 (&nonce).into(),

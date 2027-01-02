@@ -52,7 +52,7 @@ fn digest<T: Serialize>(row: &T) -> Result<String> {
 }
 fn nonce() -> Result<String> {
     let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|_| UNKNOWN)?;
+    ids::fill(&mut bytes).map_err(|_| UNKNOWN)?;
     Ok(format!("ext-{:032x}", u128::from_be_bytes(bytes)))
 }
 struct Manager {
