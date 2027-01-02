@@ -12,7 +12,7 @@ async fn summary(l: &Lab) -> Result<Value> {
 async fn idle(l: &Lab) -> Result<()> {
     awaited(async {
         while summary(l).await?["activity"] != "idle" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
@@ -21,7 +21,7 @@ async fn idle(l: &Lab) -> Result<()> {
 async fn forgotten(l: &Lab) -> Result<()> {
     awaited(async {
         while !older(l.root())?.is_empty() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
@@ -59,7 +59,7 @@ async fn clears(kill: usize) -> Result<()> {
     idle(&l).await?;
     awaited(async {
         while summary(&l).await?["context"]["used"] != 70 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         anyhow::Ok(())
     })

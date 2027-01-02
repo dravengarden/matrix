@@ -153,6 +153,7 @@ impl Host {
         let unseen = |error| (Cause::NotEvaluated, error);
         let id = check_input(input).map_err(unseen)?;
         let (_place, _worker, mut isolate) = self.checkout().await.map_err(unseen)?;
+        let _busy = clock::Clock::current().busy();
         let deadline = clock::Instant::now() + self.limits.deadline;
         let stream = clock::timeout_at(deadline, isolate.connect())
             .await

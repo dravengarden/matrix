@@ -21,7 +21,7 @@ pub(in crate::websocket) async fn soon(host: &Process, request: &Value) -> Resul
             Ok(receipt) => return Ok(receipt),
             Err(error) => last = format!("{error:#}"),
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        clock::sleep(Duration::from_millis(20)).await;
     }
     anyhow::bail!(last)
 }
@@ -132,7 +132,7 @@ async fn waiting(kill: usize) -> Result<()> {
     }
     awaited(async {
         while history(&l.host, "n-a").await?["summary"]["worker"]["state"] != "ended" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })

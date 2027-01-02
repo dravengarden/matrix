@@ -77,7 +77,7 @@ async fn held_automation_never_creates_a_session() -> Result<()> {
             if data["runs"][0]["state"] == "blocked" {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            clock::sleep(Duration::from_millis(50)).await;
         }
     })
     .await?;
@@ -138,7 +138,7 @@ async fn no_automation_runs_on_an_account_closed_for_agents() -> Result<()> {
                 None | Some("queued" | "waiting" | "starting" | "blocked") => {}
                 Some(other) => anyhow::bail!("{other}"),
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            clock::sleep(Duration::from_millis(50)).await;
         }
     })
     .await??;
@@ -377,7 +377,7 @@ async fn failed_run(cause: &str, expected: &str) -> Result<()> {
         if state == expected {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        clock::sleep(Duration::from_millis(50)).await;
     }
     let page = api(&host, &json!({"tag":"history","session":s})).await?;
     assert_eq!(
@@ -421,7 +421,7 @@ async fn until(host: &Process, want: &str) -> Result<Value> {
         if last["runs"][0]["state"] == want {
             return Ok(last);
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        clock::sleep(Duration::from_millis(50)).await;
     }
     anyhow::bail!("never {want}: {last}")
 }
@@ -448,7 +448,7 @@ async fn offline(root: &Path) -> Result<(PathBuf, Process)> {
     let history = json!({"tag":"history","session":row["runs"][0]["session"]});
     awaited(async {
         while api(&host, &history).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
     })
     .await;

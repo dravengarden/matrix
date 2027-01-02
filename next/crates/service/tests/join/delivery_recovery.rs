@@ -23,7 +23,7 @@ async fn settled(host: &Process, want: impl Fn(&Value) -> bool) -> Result<Value>
         if want(&last) {
             return Ok(last);
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        clock::sleep(Duration::from_millis(20)).await;
     }
     anyhow::bail!("not settled {last}")
 }
@@ -41,7 +41,7 @@ async fn delivery_healthy() -> Result<()> {
     for _ in 0..10 {
         let row = summary(&l.host).await?;
         assert!(row["issue"].is_null(), "{row}");
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        clock::sleep(Duration::from_millis(30)).await;
     }
     begins(&mut l.ws, "w", 5, &p).await?;
     l.host.stop().await
@@ -438,7 +438,7 @@ async fn d4_quiet_then_idle() -> Result<()> {
 async fn d4_short_cut() -> Result<()> {
     let (mut l, p) = lost().await?;
     l.ws.close(None).await?;
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    clock::sleep(Duration::from_millis(600)).await;
     let row = summary(&l.host).await?;
     assert!(row["issue"].is_null(), "{row}");
     l.ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 4)]).await?;

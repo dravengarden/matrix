@@ -5,7 +5,7 @@ use trash::{again, change, older, refused, soon};
 async fn until_running(host: &Process) -> Result<()> {
     awaited(async {
         while history(host, "n-a").await?["items"][0]["state"]["tag"] != "running" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
@@ -50,7 +50,7 @@ async fn asleep(kill: usize) -> Result<()> {
     }
     awaited(async {
         while history(&l.host, "n-a").await?["summary"]["worker"]["state"] != "ended" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -111,13 +111,13 @@ async fn hibernate_yields_to_a_newer_prompt() -> Result<()> {
     // The Machine is away, so nothing can end before the prompt arrives.
     awaited(async {
         while history(&l.host, "n-a").await?["items"][0]["state"]["tag"] != "ended" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
     .await?;
     l.ws.close(None).await?;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    clock::sleep(Duration::from_millis(200)).await;
     soon(&l.host, &change("hibernate", "rest")).await?;
     soon(&l.host, &more("later")).await?;
     let alive = vec![worker(&l.start, 4)];
@@ -368,7 +368,7 @@ async fn restart_with_offer(l: &mut Lab) -> Result<Value> {
             if !p.is_null() {
                 break p;
             }
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
     })
     .await;
@@ -398,7 +398,7 @@ async fn provider_update_waits_for_question_and_queue() -> Result<()> {
     api(&l.host, &update_request(&plan, "later", Some(true))).await?;
     event(&mut l.ws, 4, json!({"event":"permission_request","request_id":"ask","tool_call":{"title":"t"},"options":[{"optionId":"yes","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]})).await?;
     quiet(&mut l.ws).await?;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    clock::sleep(Duration::from_millis(1500)).await;
     quiet(&mut l.ws).await?;
     // a prompt waits behind the turn
     api(&l.host, &more("queued")).await?;
@@ -475,7 +475,7 @@ async fn provider_update_does_not_replace_a_worker_while_held() -> Result<()> {
     )
     .await?;
     quiet(&mut l.ws).await?;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    clock::sleep(Duration::from_millis(1500)).await;
     quiet(&mut l.ws).await?;
     for h in holds {
         account_request(
@@ -556,7 +556,7 @@ async fn automatic_question_queue_and_leaving() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
     let target = enable_automatic(&mut l).await?;
     event(&mut l.ws, 4, json!({"event":"permission_request","request_id":"ask","tool_call":{"title":"t"},"options":[{"optionId":"yes","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]})).await?;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    clock::sleep(Duration::from_millis(1500)).await;
     quiet(&mut l.ws).await?;
     api(&l.host, &more("queued")).await?;
     event(
@@ -736,7 +736,7 @@ async fn an_exit_in_a_turn_is_told_from_rest() -> Result<()> {
                 if row["again"] == "offered" {
                     return Ok::<_, anyhow::Error>(row);
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                clock::sleep(Duration::from_millis(20)).await;
             }
         })
         .await?;

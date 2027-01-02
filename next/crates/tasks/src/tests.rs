@@ -96,3 +96,31 @@ fn a_simulated_run_is_the_same_every_time() {
         assert_eq!(once(), first);
     }
 }
+
+#[test]
+fn time_passes_while_a_test_waits_and_a_killed_program_says_nothing() {
+    simulated(async {
+        let begin = clock::Instant::now();
+        let (tell, mut told) = unbounded_channel();
+        let group = Group::default();
+        let all = group.spawn(async move {
+            let here = Runtime::current();
+            thread(move || {
+                here.spawn(async move {
+                    for n in 0..u64::MAX {
+                        clock::sleep(Duration::from_secs(60)).await;
+                        tell.send(n).unwrap();
+                    }
+                })
+            })
+            .join()
+            .unwrap();
+            std::future::pending::<()>().await;
+        });
+        assert_eq!((told.recv().await, told.recv().await), (Some(0), Some(1)));
+        assert_eq!(begin.elapsed(), Duration::from_secs(120));
+        group.kill().await;
+        assert!(all.await.unwrap_err().is_cancelled());
+        assert_eq!(told.recv().await, None);
+    });
+}

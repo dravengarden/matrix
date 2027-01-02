@@ -32,7 +32,7 @@ async fn until(host: &Process, check: impl Fn(&Value) -> bool) -> Result<Value> 
         if check(&page) {
             return Ok(page);
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        clock::sleep(Duration::from_millis(10)).await;
     }
     anyhow::bail!("{}", history(host).await?)
 }
@@ -245,7 +245,7 @@ async fn modes_apply_to_every_new_worker() -> Result<()> {
     let resume = json!({"tag":"resume","session":"n-a","operation":"res"});
     awaited(async {
         while api(&host, &resume).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;

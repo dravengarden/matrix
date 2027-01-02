@@ -59,7 +59,7 @@ async fn until(host: &Process, s: &str, check: impl Fn(&Value) -> bool) -> Resul
             if check(&page["summary"]) {
                 return Ok(page["summary"].clone());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
@@ -367,7 +367,7 @@ async fn copied(kill: usize) -> Result<()> {
     // From here on it is a session like any other, also for an older reader.
     awaited(async {
         while older(root.path())?.contains("first worker of a fork") {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            clock::sleep(Duration::from_millis(50)).await;
         }
         Ok::<_, anyhow::Error>(())
     })

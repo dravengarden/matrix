@@ -22,7 +22,7 @@ impl Clock for Time {
                 .parse::<f64>()
                 .unwrap()
                 * 1000.) as u64,
-            day_ms: std::time::SystemTime::now()
+            day_ms: clock::wall()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_millis() as u64,
@@ -122,13 +122,7 @@ fn initialize_account(
     cfg["plugins"][0] = json!({"directory":session,"digest":Directory::read(session)?.digest(),"replay":replay,
         "effects":{"start_worker":"lookup","write_prompt":"lookup","stop":"never_repeat","answer_permission":"never_repeat","notify":"never_repeat"}});
     fs::write(&path, cfg.to_string())?;
-    ensure!(
-        Command::new(binary)
-            .arg("--init")
-            .arg(&path)
-            .status()?
-            .success()
-    );
+    stand::init(binary, &path)?;
     if seed {
         let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
         let method = if provider == "antigravity" {
@@ -185,7 +179,7 @@ async fn api(host: &Process, command: &Value) -> Result<Value> {
         if !last.as_ref().is_err_and(later) {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        clock::sleep(Duration::from_millis(20)).await;
         last = api_once(host, command).await;
     }
     last
@@ -284,7 +278,7 @@ async fn dispatch_across_kill() -> Result<()> {
     let history = json!({"tag":"history","session":"n-a"});
     awaited(async {
         while api(&host, &history).await?["items"][0]["state"]["tag"] != "running" {
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            clock::sleep(Duration::from_millis(25)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -294,7 +288,7 @@ async fn dispatch_across_kill() -> Result<()> {
     let approve = json!({"tag":"approve","session":"n-a","operation":"approval","request":"request","epoch":1,"sequence":1,"option":"yes"});
     awaited(async {
         while api(&host, &history).await?["items"][0]["state"]["approval"]["request"] != "request" {
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            clock::sleep(Duration::from_millis(25)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -524,7 +518,7 @@ async fn history_targets_the_exact_worker_for_hibernation() -> Result<()> {
     send(&mut ws, json!({"type":"snapshot","worker":ended})).await?;
     awaited(async {
         while api(&host, &history).await?["summary"]["worker"]["state"] != "ended" {
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -563,7 +557,7 @@ async fn h1_controls_during_suspension() -> Result<()> {
         let history = json!({"tag":"history","session":"n-b"});
         awaited(async {
             while api(&host, &history).await?["items"][0]["state"]["tag"] != "running" {
-                tokio::time::sleep(Duration::from_millis(25)).await;
+                clock::sleep(Duration::from_millis(25)).await;
             }
             Ok::<_, anyhow::Error>(())
         })
@@ -610,7 +604,7 @@ async fn h1_controls_during_suspension() -> Result<()> {
                 while api(&host, &history).await?["items"][0]["state"]["approval"]["request"]
                     != "ask"
                 {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    clock::sleep(Duration::from_millis(25)).await;
                 }
                 Ok::<_, anyhow::Error>(())
             })
@@ -979,7 +973,7 @@ async fn wait_holds(host: &Process) -> Result<Vec<Value>> {
             if !holds.is_empty() {
                 return Ok(holds.clone());
             }
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
     })
     .await
@@ -1080,7 +1074,7 @@ async fn only_people_administer_the_live_account() -> Result<()> {
             if let Ok(v) = account_request(&host, login.clone()).await {
                 return v;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
@@ -1098,7 +1092,7 @@ async fn only_people_administer_the_live_account() -> Result<()> {
         .await?;
     awaited(async {
         while account_request(&host, status.clone()).await.unwrap()["login_confirmed"] != true {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
@@ -1450,7 +1444,7 @@ async fn session_login_checks_requester_and_release_across_restart() -> Result<(
         if r.0 == 200 {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(15)).await;
+        clock::sleep(Duration::from_millis(15)).await;
     }
     ensure!(r.0 == 200);
     let b = read(&mut ws).await?;

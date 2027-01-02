@@ -71,7 +71,7 @@ impl Floor {
         let Some(nonce) = std::str::from_utf8(ping)?.strip_prefix(prefix) else {
             return Ok(None);
         };
-        let now = std::time::SystemTime::now()
+        let now = clock::wall()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis();
         // The signature covers the fields in this order.
