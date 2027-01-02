@@ -13,7 +13,10 @@ use crate::{
     join::calls::managed,
 };
 use serde_json::{Value, json};
-use service_core::host::mcp::reads::machines;
+use service_core::host::{
+    account_names::Names,
+    mcp::reads::{accounts::state as sign_in, machines},
+};
 use service_wire::preferences::ToolRead;
 use sha2::{Digest, Sha256};
 
@@ -95,7 +98,7 @@ pub(super) const READS: &[(Operation, Read)] = &[
     ),
     looks!(
         "plugins.catalog",
-        "{}; the component release of this service and every component that a Machine reported, with its Machines. Packages and provider sign-ins are not listed here",
+        "{}; the component release of this service and every component that a Machine reported, with its Machines. on_offer has the releases that plugins.install takes (its digest is artifact_digest), authentications which account of a provider is signed in",
         components
     ),
     looks!("folders.list", "{}", folders),
@@ -571,9 +574,20 @@ async fn components(door: &Door, input: &Value) -> Result<Value, Error> {
             }
         }
     }
+    let names = Names::now(&door.root).map_err(|_| "unavailable")?;
+    let sign_ins: Vec<_> = door
+        .sources
+        .accounts
+        .iter()
+        .map(|(id, account)| {
+            json!({"provider_id":account.provider,"account_id":id,
+                "account_label":door.sources.label(&names, id),"ready":sign_in(account).0})
+        })
+        .collect();
     Ok(
         json!({"component_release":format!("Service sha256:{digest}"),"service_version":version,
-        "plugins":plugins.into_values().collect::<Vec<_>>(),"machines_without_report":silent}),
+        "plugins":plugins.into_values().collect::<Vec<_>>(),"machines_without_report":silent,
+        "on_offer":peers.extensions_on_offer(),"authentications":sign_ins}),
     )
 }
 

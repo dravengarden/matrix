@@ -21,6 +21,7 @@ pub const FAMILY: Family = Family {
     open: |d| d.policy.mode != Mode::List && d.sources.pins,
     answer: |door, ask| Box::pin(documents(door, ask)),
 };
+const NO_SPECS: &str = "This Matrix does not evaluate specifications. Their states and digests come from vasco in the checkout.";
 const MISSING: &str = "not_found: Pinned doc, Session or source not found";
 
 fn metadata(r: &Reader, p: &PinMeta) -> anyhow::Result<Value> {
@@ -99,7 +100,9 @@ fn read(r: &Reader, op: &str, args: &Value) -> Read {
     if id.is_some() {
         return Err(MISSING.into());
     }
-    Ok(json!({"docs":docs,"active_spec_id":active.map(|(_,id)|id),"specs":{"available":false}}))
+    Ok(
+        json!({"docs":docs,"active_spec_id":active.map(|(_,id)|id),"specs":{"available":false,"diagnostic":NO_SPECS}}),
+    )
 }
 
 /// The ledger answers first. Only then, without its lock, the Machine says
