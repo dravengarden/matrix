@@ -232,7 +232,7 @@ pub(super) fn finish(door: &Door, result: anyhow::Result<Value>) -> Value {
             no("preset_refused")
         }
         Err(e) if e.is::<No>() => no(agent_use::DENIED),
-        Err(e) if e.is::<calls::Changed>() => account_changed(),
+        Err(e) if e.is::<calls::Moved>() => account_changed(),
         Err(_) => uncertain(),
     }
 }

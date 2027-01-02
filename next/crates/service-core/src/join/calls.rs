@@ -4,6 +4,7 @@ pub mod images;
 pub mod managed;
 pub mod selection;
 
+#[derive(Clone)]
 enum Plan {
     Native(Option<Box<selection::Plan>>),
     Managed(Box<managed::Start>, String),
@@ -30,6 +31,22 @@ impl std::fmt::Display for PresetDenied {
 }
 impl std::error::Error for PresetDenied {}
 
+/// The account or the prompt moved between the look and the write. Nothing was
+/// accepted, so the same operation may look again. Outside this module it also
+/// says that the operation has no receipt: `invoke_as` looked after the move.
+#[derive(Debug)]
+pub struct Moved(&'static str);
+impl std::fmt::Display for Moved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Moved {}
+
+/// The proof of a prompt that had its turn and was taken back before the
+/// account let it leave.
+pub(super) const TAKEN_BACK: &str = "call-taken-back";
+
 /// Only a policy refusal inside the admission transaction produces this
 /// error. The caller rechecks the receipt before propagating it.
 #[derive(Debug)]
@@ -41,18 +58,6 @@ impl std::fmt::Display for ToolLimit {
     }
 }
 impl std::error::Error for ToolLimit {}
-
-/// An account moved between its check and the admission. Outside this module it
-/// also says that the operation has no receipt: `invoke_as` looked after the move.
-#[derive(Debug)]
-pub struct Changed(&'static str);
-
-impl std::fmt::Display for Changed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0)
-    }
-}
-impl std::error::Error for Changed {}
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -139,7 +144,7 @@ enum Authority {
 
 impl Authority {
     fn check(&self, tx: &Transaction<'_>, parent: &str) -> Result<()> {
-        ensure!(self.current(tx, parent)?, Changed("caller changed"));
+        ensure!(self.current(tx, parent)?, Moved("caller changed"));
         Ok(())
     }
 
@@ -243,7 +248,7 @@ impl Record {
         }
         ensure!(
             self.fence.as_ref().context("no account")?.holds(tx)?,
-            Changed("account changed")
+            Moved("account changed")
         );
         ensure!(
             !tx.query_row(
@@ -417,7 +422,7 @@ impl Row {
         Ok(value)
     }
 
-    /// Why the worker of the child was not started yet: nothing runs. The
+    /// Why the prompt of the child was not sent yet: nothing runs. The
     /// caller can then stop this call and choose another provider.
     fn start_reason(&self, service: &Joined) -> Result<Option<String>> {
         let reg = service.registration(&self.child)?;
@@ -430,6 +435,18 @@ impl Row {
                     if target.offline() && service.db.attempt(&start.attempt_id)?.is_none() =>
                 {
                     Some("Machine disconnected".into())
+                }
+                Ok(Start::Ready(_))
+                    if matches!(
+                        Point::of(service, &self.child, &self.prompt)?,
+                        Point::Bound(_)
+                    ) =>
+                {
+                    Some(if target.offline() {
+                        "Machine disconnected".into()
+                    } else {
+                        "Waiting to send its prompt.".into()
+                    })
                 }
                 _ => None,
             },
@@ -453,20 +470,6 @@ impl Row {
                 |r| r.get(0),
             )?)
         })
-    }
-}
-impl Row {
-    /// Ended, or the worker has begun the turn of its prompt.
-    fn begun(&self, s: &Joined) -> Result<bool> {
-        Ok(self.state != "open"
-            || s.db.read_with(|tx| {
-                Ok(tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM service_ops o JOIN service_begin b
-                     ON b.attempt=o.attempt WHERE o.session=? AND o.id=?)",
-                    (&self.child, command(&self.prompt)),
-                    |r| r.get(0),
-                )?)
-            })?)
     }
 }
 const SELECT: &str = "SELECT rowid,caller,call,input_digest,child,prompt,purpose,state,account FROM agent_calls WHERE caller=? ";
@@ -711,9 +714,9 @@ impl Joined {
             })?;
         let by = self.registration(&caller)?.owner;
         let operation = format!("{}{id}", cause.stop);
-        let request: Request = serde_json::from_value(json!({
-            "tag":"withdraw","operation":call_id(&caller, &operation)?,"session":child,"prompt":prompt
-        }))?;
+        let point = Point::of(self, &child, &prompt)?;
+        ensure!(point.unsent(), "already sent");
+        let request = point.request(call_id(&caller, &operation)?, &child, &prompt)?;
         let record = Record {
             image: None,
             review: None,
@@ -738,12 +741,174 @@ impl Joined {
             selected: None,
             mode: None,
         };
+        self.stop_call(by.clone(), &by, &request, record, point)
+            .await
+    }
+
+    /// One stop is enough wherever the prompt of the call is. Nothing leaves
+    /// after an accepted one: the ledger decides each step in one transaction.
+    async fn stop_call(
+        &self,
+        by: Principal,
+        owner: &Principal,
+        request: &Request,
+        record: Record,
+        point: Point,
+    ) -> Result<()> {
+        let (Request::Withdraw(Withdraw {
+            session, prompt, ..
+        })
+        | Request::Stop(Stop {
+            session, prompt, ..
+        })) = request
+        else {
+            bail!("not a stop")
+        };
+        // Only a person may edit a queue. The record still holds the authority
+        // of the caller and names this one prompt.
+        let by = if point == Point::Queued {
+            owner.clone()
+        } else {
+            by
+        };
         let _guard = self
-            .entering(&by, &request)
+            .entering(&by, request)
             .map_err(|_| anyhow::anyhow!("operation in progress"))?;
-        self.accept_with(by, &request, Some(record), None, None)
-            .await?;
+        let result = match &point {
+            Point::Bound(attempt) => self.take_back(session, prompt, attempt, &record),
+            Point::Leaving => Err(anyhow::anyhow!("the prompt is leaving")),
+            Point::Queued | Point::Sent => self
+                .accept_with(by, request, Some(record.clone()), None, None)
+                .await
+                .map(drop),
+        };
+        let Err(error) = result else { return Ok(()) };
+        if Point::of(self, session, prompt)? != point || point == Point::Leaving {
+            return Err(Moved("the prompt moved").into());
+        }
+        // The worker has the prompt but did not begin its turn, or its session
+        // is not ready for a stop. The call keeps the wish, `stop_wished` acts.
+        if point != Point::Sent || error.is::<Moved>() || self.unreachable_epoch(session)?.is_some()
+        {
+            return Err(error);
+        }
+        self.db
+            .write_with(|tx| record.save(tx, &self.scope, session, (self.now)(), false))?;
+        self.wake_dispatch();
         Ok(())
+    }
+
+    /// Takes the claim that the writer needs before its first byte, in one
+    /// transaction with the stop. Whoever has it first decides.
+    fn take_back(&self, child: &str, prompt: &str, attempt: &str, record: &Record) -> Result<()> {
+        let cursor = &self.latest(child)?.1["cursor"];
+        ensure!(
+            cursor["current"] == prompt && cursor["attempt_id"] == attempt,
+            Moved("the prompt moved")
+        );
+        let reference = a::AttemptRef {
+            session: child.into(),
+            epoch: cursor["epoch"].as_u64().context("missing epoch")?,
+            attempt_id: attempt.into(),
+        };
+        self.db
+            .claim_with(&self.scope, &key(child), None, &reference, |tx, _| {
+                record.save(tx, &self.scope, child, (self.now)(), false)?;
+                tx.execute(
+                    "INSERT INTO service_retired VALUES(?,?,?,?,1)",
+                    (attempt, child, command(prompt), TAKEN_BACK),
+                )?;
+                Ok(())
+            })?;
+        // The stop counts already. The next sweep finishes what fails here.
+        let _ = self.finish_one(child, attempt, TAKEN_BACK.into());
+        self.changed(child);
+        self.wake_dispatch();
+        Ok(())
+    }
+
+    /// Stops the turns whose stop was accepted before they could take it. At
+    /// most 32 in one look. A refusal leaves the wish for the next one.
+    pub(super) async fn stop_wished(&self) -> Result<()> {
+        let wishes = self.db.read_with(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT c.caller,c.child,c.prompt,c.cancel_operation FROM agent_calls c
+                 JOIN service_ops o ON o.session=c.child AND o.id='command:'||c.prompt
+                 JOIN service_begin b ON b.attempt=o.attempt
+                 WHERE c.account=? AND c.cancel_operation IS NOT NULL
+                 AND c.state IN ('open','unclear','needs_person')
+                 AND NOT EXISTS(SELECT 1 FROM service_end e WHERE e.attempt=o.attempt) LIMIT 32",
+            )?;
+            Ok(stmt
+                .query_map([&self.scope], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
+                .collect::<rusqlite::Result<Vec<(String, String, String, String)>>>()?)
+        })?;
+        for (caller, child, prompt, op) in wishes {
+            if !self.mine(&child, "stop") {
+                continue;
+            }
+            let id = call_id(&caller, &op)?;
+            if self.db.item(&key(&child), &command(&id))?.is_some() {
+                continue;
+            }
+            let request = Point::Sent.request(id, &child, &prompt)?;
+            let by = Principal::Agent(caller);
+            let Ok(_guard) = self.entering(&by, &request) else {
+                continue;
+            };
+            let _ = self
+                .accept_with(by.clone(), &request, None, None, None)
+                .await;
+        }
+        Ok(())
+    }
+}
+
+/// How far the prompt of a call is.
+#[derive(PartialEq)]
+enum Point {
+    /// In the queue of its child, also while the worker starts.
+    Queued,
+    /// It has its turn, and no writer has claimed it: the account or the
+    /// worker does not let it leave.
+    Bound(String),
+    /// Claimed. Its bytes may be on their way just now.
+    Leaving,
+    /// The write is over, or nobody knows how it ended.
+    Sent,
+}
+impl Point {
+    fn of(s: &Joined, child: &str, prompt: &str) -> Result<Self> {
+        let attempt: Option<String> = s.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT attempt FROM service_ops WHERE session=? AND id=?",
+                (child, command(prompt)),
+                |r| r.get(0),
+            )?)
+        })?;
+        let Some(attempt) = attempt else {
+            return Ok(Self::Queued);
+        };
+        Ok(match s.db.attempt(&attempt)? {
+            None => Self::Bound(attempt),
+            Some((_, _, None)) => Self::Leaving,
+            Some(_) => Self::Sent,
+        })
+    }
+    fn unsent(&self) -> bool {
+        matches!(self, Self::Queued | Self::Bound(_))
+    }
+    fn request(&self, operation: String, child: &str, prompt: &str) -> Result<Request> {
+        let tag = if *self == Self::Queued {
+            "withdraw"
+        } else {
+            "stop"
+        };
+        Ok(serde_json::from_value(
+            json!({"tag":tag,"operation":operation,"session":child,"prompt":prompt}),
+        )?)
     }
 }
 
@@ -756,35 +921,16 @@ async fn invoke_as(
     limits: Limits,
     plan: Plan,
 ) -> Result<Value> {
-    let mut sent = false;
-    let input_digest = plan.digest(action, &args)?;
-    let parent = who.1.clone();
-    // The account can also move before the receipt of an operation that was
-    // accepted earlier was looked for. Only without one nothing happened.
-    let settled = |result: Result<Value>| {
-        if let (Err(error), Some(op)) = (&result, &operation)
-            && error.is::<Changed>()
-            && let Some(row) = receipt(root, &parent, op)?
-        {
-            ensure!(row.digest == input_digest, "operation conflict");
-            return row.view(root);
-        }
-        result
-    };
-    if action != "calls.cancel" {
-        let op = operation.clone();
-        let result = invoke_once(root, who, action, args, op, limits, plan, &mut sent).await;
-        return settled(result);
-    }
-    // While a worker starts, the prompt moves from the queue to its turn. A
-    // stop that met this moment was refused and changed nothing, so it looks
-    // again. A refusal of a try after its turn began is the answer.
-    let call = args["call"].as_str().unwrap_or_default().to_owned();
-    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        sent = false;
-        let last = tokio::time::Instant::now() >= until
-            || lookup(root, &who.1, &call)?.is_none_or(|row| row.begun(root).unwrap_or(true));
+    // Starts and ends of workers move the account under a new call, the end of
+    // a worker keeps its session busy for a moment, and the prompt moves from
+    // the queue to its turn under a stop. Each refusal changed nothing, so the
+    // same operation looks again. Its receipt is read first each time, so it
+    // is never accepted twice.
+    let repeats = matches!(action, "calls.start" | "calls.continue" | "calls.cancel");
+    let mut pauses = [20, 40, 80, 160, 320, 320, 320, 320, 320]
+        .into_iter()
+        .filter(|_| repeats);
+    let result = loop {
         let result = invoke_once(
             root,
             who.clone(),
@@ -792,27 +938,37 @@ async fn invoke_as(
             args.clone(),
             operation.clone(),
             limits,
-            Plan::Native(None),
-            &mut sent,
+            plan.clone(),
         )
         .await;
-        if result.is_ok() || !sent || last {
-            return settled(result);
+        if !matches!(&result, Err(e) if e.is::<Moved>() || control::busy(&e.to_string())) {
+            break result;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let Some(pause) = pauses.next() else {
+            break result;
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+    };
+    // The account can also move before the receipt of an operation that was
+    // accepted earlier was looked for. Only without one nothing happened.
+    if let (Err(error), Some(op)) = (&result, &operation)
+        && error.is::<Moved>()
+        && let Some(row) = receipt(root, &who.1, op)?
+    {
+        ensure!(row.digest == plan.digest(action, &args)?, "operation conflict");
+        return row.view(root);
     }
+    result
 }
 
-#[expect(clippy::too_many_arguments, reason = "one call of an agent")]
 async fn invoke_once(
     root: &Joined,
-    (mut by, parent): (Principal, String),
+    (by, parent): (Principal, String),
     action: &str,
     args: Value,
     operation: Option<String>,
     limits: Limits,
     plan: Plan,
-    sent: &mut bool,
 ) -> Result<Value> {
     ensure!(
         parent.starts_with("n-") && crate::id("session", &parent).is_ok(),
@@ -820,7 +976,7 @@ async fn invoke_once(
     );
     // Both inspect and wait poll calls.get. A sibling can advance the same
     // account between transactions. Reauthorize the read from scratch, bounded
-    // even under continuous changes. Never repeat an operation or a denial.
+    // even under continuous changes. `invoke_as` repeats operations.
     let mut retries = if action == "calls.get" { 2 } else { 0 };
     let (reg, authority) = loop {
         ensure!(!root.db.needs_review(), "session unavailable");
@@ -847,7 +1003,7 @@ async fn invoke_once(
         if root.db.read_with(|tx| authority.current(tx, &parent))? {
             break (reg, authority);
         }
-        ensure!(retries > 0, Changed("caller changed"));
+        ensure!(retries > 0, Moved("caller changed"));
         retries -= 1;
     };
     let get = |id: &str| lookup(root, &parent, id)?.context("unknown call");
@@ -917,25 +1073,13 @@ async fn invoke_once(
     let mut requested_preset = None;
     let mut review = None;
     let fresh = action == "calls.start";
-    let mut waits = false;
+    let mut stopped = None;
     let (request, account, title, purpose, text, cancel) = match action {
         "calls.cancel" => {
             let row = get(&serde_json::from_value::<CallCancel>(args)?.call)?;
-            // A prompt in the queue has no turn to stop, also while its worker
-            // starts. It leaves the queue, which refuses that once its turn
-            // began: the same transaction decides both.
-            waits = row.state == "open" && row.attempt(root)?.is_none();
-            let tag = if waits {
-                // Only a person may edit a queue. The authority above is still
-                // that of the caller, and the record names this one prompt.
-                by = reg.owner.clone();
-                "withdraw"
-            } else {
-                "stop"
-            };
-            let req: Request = serde_json::from_value(
-                json!({"tag":tag,"operation":id.clone(),"session":row.child,"prompt":row.prompt}),
-            )?;
+            let point = Point::of(root, &row.child, &row.prompt)?;
+            let req = point.request(id.clone(), &row.child, &row.prompt)?;
+            stopped = Some(point);
             (
                 req,
                 Some(row.account),
@@ -1102,8 +1246,8 @@ async fn invoke_once(
         None
     };
     if matches!(authority, Authority::Agent { .. }) {
-        // What only waits can be stopped during a hold as well.
-        if !waits {
+        // What was not sent can be stopped during a hold as well.
+        if !stopped.as_ref().is_some_and(Point::unsent) {
             allowed(&target, child)?;
         }
         allowed(route(root, &reg)?, &parent)?;
@@ -1152,14 +1296,22 @@ async fn invoke_once(
         limits,
         fence,
     };
-    let guard = target
-        .entering(&by, &request)
-        .map_err(|_| anyhow::anyhow!("operation in progress"))?;
-    *sent = true;
-    let result = target
-        .accept_with(by, &request, Some(record), None, None)
-        .await;
-    drop(guard);
+    let result = match stopped {
+        Some(point) => {
+            target
+                .stop_call(by, &reg.owner, &request, record, point)
+                .await
+        }
+        None => {
+            let _guard = target
+                .entering(&by, &request)
+                .map_err(|_| anyhow::anyhow!("operation in progress"))?;
+            target
+                .accept_with(by, &request, Some(record), None, None)
+                .await
+                .map(drop)
+        }
+    };
     if fresh && result.is_ok() && target.offline() {
         // As in the old system: nothing waits for a Machine that was away from
         // the beginning. If this does not succeed, the limit still counts.

@@ -23,6 +23,8 @@ struct Rig {
     /// A Machine that says nothing for 30 s loses its line.
     beat: tokio::time::Instant,
     lag: u64, // ms between a prompt and turn_started, MAX: the test sends it
+    /// The worker has its prompt and does not begin the turn.
+    mute: bool,
     starts: Vec<Value>,
     slept: Vec<String>,
     /// The Machine is slow to end a worker.
@@ -90,6 +92,7 @@ impl Rig {
             log: Default::default(),
             beat: tokio::time::Instant::now(),
             lag: 0,
+            mute: false,
             starts: vec![],
             slept: vec![],
             holds: false,
@@ -118,12 +121,12 @@ impl Rig {
     // Handle everything that arrives within ms.
     async fn pump(&mut self, ms: u64) -> Result<()> {
         let end = tokio::time::Instant::now() + Duration::from_millis(ms);
-        if self.beat.elapsed() > Duration::from_secs(5) {
-            self.beat = tokio::time::Instant::now();
-            let beat = json!({"type":"heartbeat","sent_at_ms":Time.now().day_ms});
-            self.ws.send(Message::Text(beat.to_string().into())).await?;
-        }
         loop {
+            if self.beat.elapsed() > Duration::from_secs(5) {
+                self.beat = tokio::time::Instant::now();
+                let beat = json!({"type":"heartbeat","sent_at_ms":Time.now().day_ms});
+                self.ws.send(Message::Text(beat.to_string().into())).await?;
+            }
             let v = if !self.defer_start && !self.late.is_empty() {
                 self.late.remove(0)
             } else {
@@ -283,6 +286,9 @@ impl Rig {
                         }
                         if self.lag > 0 {
                             tokio::time::sleep(Duration::from_millis(self.lag)).await;
+                        }
+                        if self.mute {
+                            continue;
                         }
                         self.ev(
                             &s,
