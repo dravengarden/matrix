@@ -840,7 +840,7 @@ async fn several_definitions_share_account_limit() -> Result<()> {
     let host = Process::start(&cfg).await?;
     for id in ["daily", "b", "c"] {
         automation(&host, json!({"action":"stage","id":id,"operation":format!("s-{id}"),"expected":0,
-           "plan":{"account":"fixture","machine":"fixture","title":id,"project":"demo","text":format!("report {id}"),"every_ms":60000,"window_ms":0}})).await?;
+           "plan":{"account":"fixture","machine":"fixture","title":id,"project":"demo","text":format!("report {id}"),"every_ms":300000,"window_ms":0}})).await?;
     }
     host.stop().await?;
     activate(root.path())?;

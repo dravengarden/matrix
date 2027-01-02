@@ -9,8 +9,9 @@ pub(super) fn enqueue(
     now: u64,
     due: Option<u64>,
 ) -> Result<bool> {
-    // One outstanding start, and at most 24 attempts of an interval in a
-    // rolling day. A cron plan runs as often as its approval said. A clock
+    // One outstanding start. A cron plan, and an interval approved without a
+    // count, run as often as the approval said. Every other plan keeps its
+    // 24 attempts in a rolling day. A clock
     // step backwards cannot clear the budget or reuse a consumed due time.
     let session = format!("n-auto-{}", random()?);
     Ok(tx.execute("INSERT INTO automation_runs(owner,id,session,title,account,revision,created,due,state,plan,binding)
@@ -20,7 +21,7 @@ pub(super) fn enqueue(
         AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM automation_runs WHERE owner=?1 AND id=?2 AND due IS NOT NULL AND created>?4-60000))
         AND NOT EXISTS(SELECT 1 FROM automation_spent WHERE owner=?1 AND id=?2 AND due=?5)
         AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM automation_spent WHERE owner=?1 AND id=?2 AND due IS NOT NULL AND created>?4-60000))
-        AND (instr(binding,' {\"cron\"')>0 OR (SELECT count(*) FROM automation_runs WHERE owner=?1 AND id=?2 AND created>?4-86400000)
+        AND (instr(binding,' {\"cron\"')>0 OR instr(binding,'\"uncounted\":true}')>0 OR (SELECT count(*) FROM automation_runs WHERE owner=?1 AND id=?2 AND created>?4-86400000)
           + (SELECT count(*) FROM automation_spent WHERE owner=?1 AND id=?2 AND created>?4-86400000)<24)
         ON CONFLICT(owner,id,due) DO NOTHING",(owner,id,session,now,due))?==1)
 }
@@ -148,7 +149,7 @@ impl Joined {
                 > plan.window_ms.max(60_000)
         }) {
             Some("skipped")
-        } else if self.binding(&plan).ok().as_ref() != Some(&pin) {
+        } else if self.approved_against(&plan).ok().as_deref() != Some(timing::digest_of(&pin)) {
             Some("blocked")
         } else {
             None

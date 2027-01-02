@@ -14,6 +14,11 @@ struct Said {
     timezone: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preset: Option<String>,
+    /// An interval that was staged with the limits of the old Matrix: five
+    /// minutes or more, and no count a day. One without it was approved with
+    /// at most 24 runs a day and keeps them until it is approved again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uncounted: Option<bool>,
 }
 
 impl Said {
@@ -40,6 +45,7 @@ pub(super) fn stored(plan: &AutomationPlan, digest: String) -> Result<(Vec<u8>, 
         cron: plan.cron.take(),
         timezone: plan.timezone.take(),
         preset: plan.preset.take(),
+        uncounted: (plan.every_ms > 0).then_some(true),
     };
     let binding = if said == Said::default() {
         digest
@@ -52,17 +58,29 @@ pub(super) fn stored(plan: &AutomationPlan, digest: String) -> Result<(Vec<u8>, 
 /// The plan as it was staged.
 pub(in crate::join) fn plan(bytes: &[u8], binding: &str) -> Result<AutomationPlan> {
     let mut plan: AutomationPlan = serde_json::from_slice(bytes)?;
-    Said {
-        cron: plan.cron,
-        timezone: plan.timezone,
-        preset: plan.preset,
-    } = said(binding)?;
+    let said = said(binding)?;
+    plan.cron = said.cron;
+    plan.timezone = said.timezone;
+    plan.preset = said.preset;
     Ok(plan)
 }
+
+/// What the plan depends on, without what it says itself.
+pub(super) fn digest_of(binding: &str) -> &str {
+    binding
+        .split_once(' ')
+        .map_or(binding, |(digest, _)| digest)
+}
+
+/// `automations.min_interval` of the old Matrix, for plans from now on.
+const LEAST_MS: u64 = 300_000;
 
 /// Looks at years of slots: before a write, never inside one.
 pub(super) fn check(plan: &AutomationPlan) -> Result<()> {
     runs(plan)?;
+    if (1..LEAST_MS).contains(&plan.every_ms) {
+        return Err(cron::Refusal::TooOften.into());
+    }
     match (&plan.cron, &plan.timezone) {
         (None, None) => Ok(()),
         (Some(expr), Some(zone)) if plan.every_ms == 0 => Ok(cron::check(expr, zone)?),
@@ -73,11 +91,15 @@ pub(super) fn check(plan: &AutomationPlan) -> Result<()> {
 const DAY: u64 = 86_400_000;
 
 /// How often it starts by itself on one day at most. Its approval says so.
-pub(super) fn a_day(plan: &AutomationPlan) -> Option<u64> {
+pub(super) fn a_day(plan: &AutomationPlan, binding: &str) -> Option<u64> {
     match (&plan.cron, &plan.timezone) {
         (Some(expr), Some(zone)) => Some(Cron::parse(expr, zone).ok()?.a_day()),
         _ if plan.every_ms == 0 => None,
-        _ => Some(DAY.div_ceil(plan.every_ms).min(24)),
+        _ => {
+            let most = DAY.div_ceil(plan.every_ms);
+            let uncounted = said(binding).ok()?.uncounted == Some(true);
+            Some(if uncounted { most } else { most.min(24) })
+        }
     }
 }
 

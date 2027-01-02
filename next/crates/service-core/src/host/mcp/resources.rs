@@ -161,7 +161,7 @@ pub const AUTOMATIONS: Family = Family {
     open: reads::automations::FAMILY.open,
     answer: |d, q| Box::pin(async move { automation(&d, q) }),
 };
-const ACTIONS: &str = "// automations.check({spec}), stage({agent_id,spec,prompt_text} or {agent_id,files}), pause({automation}), mark_seen({automation,run_id}), run_now({automation}). trigger: {kind:\"cron\",expr,timezone} (five fields, an IANA zone, five minutes apart or more), {kind:\"interval\",every} or {kind:\"manual\"}. agent.preset: a Codex preset, as in sessions.create. Only offline read-only Codex plans on this Machine. Stage waits for human approval. run_now starts only an approved, active plan, once a minute, and not beside another run of it. A run has no Matrix tools, so report_outcome answers automation_run_required; its outcome is the end of its turn.\n";
+const ACTIONS: &str = "// automations.check({spec}), stage({agent_id,spec,prompt_text} or {agent_id,files}), pause({automation}), mark_seen({automation,run_id}), run_now({automation}). trigger: {kind:\"cron\",expr,timezone} (five fields, an IANA zone, five minutes apart or more), {kind:\"interval\",every} (5m or more) or {kind:\"manual\"}. agent.preset: a Codex preset, as in sessions.create. Only offline read-only Codex plans on this Machine. Stage waits for human approval. run_now starts only an approved, active plan, once a minute, and not beside another run of it. A run has no Matrix tools, so cowboy_read_scopes and preflight are refused and report_outcome answers automation_run_required; its outcome is the end of its turn.\n";
 pub const AUTOMATION_TOPIC: Topic = Topic {
     actions: |_| ACTIONS.into(),
     value: |d| {

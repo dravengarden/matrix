@@ -160,10 +160,7 @@ impl Joined {
             "unavailable"
         );
         if matches!(q.action, A::List | A::Show) {
-            let mut shown = self.db.read_with(|tx| read(tx, owner, &q, fresh()))?;
-            let decided = shown.proposed_plan.as_ref().or(shown.plan.as_ref());
-            shown.runs_a_day = decided.and_then(timing::a_day);
-            return Ok(shown);
+            return self.db.read_with(|tx| read(tx, owner, &q, fresh()));
         }
         let id = q.id.as_deref().context("missing id")?;
         ensure!(
@@ -219,6 +216,10 @@ impl Joined {
         Ok(result)
     }
     fn binding(&self, p: &AutomationPlan) -> Result<String> {
+        Ok(timing::stored(p, self.approved_against(p)?)?.1)
+    }
+    /// The digest of everything that an approval depends on beside the plan.
+    fn approved_against(&self, p: &AutomationPlan) -> Result<String> {
         let project = self
             .projects
             .as_ref()
@@ -242,15 +243,14 @@ impl Joined {
                 && p.window_ms <= 604_800_000,
             "invalid plan"
         );
-        let digest = digest(&serde_json::to_vec(&(
+        Ok(digest(&serde_json::to_vec(&(
             self.automation_account
                 .as_ref()
                 .context("account unavailable")?,
             &project.source_path,
             pin.digest(),
             (self.first_login)().or_else(|| (self.login_generation)()),
-        ))?);
-        Ok(timing::stored(p, digest)?.1)
+        ))?))
     }
 }
 
@@ -308,11 +308,15 @@ fn read(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let plan = timing::plan(&bytes, &binding)?;
+        // Only what is shown says it. A stored answer has no place for it.
+        let shown = q.action == A::Show;
+        result.runs_a_day = shown.then(|| timing::a_day(&plan, &binding)).flatten();
         result.digest = Some(digest(&serde_json::to_vec(&plan)?));
         result.plan = Some(plan);
         if result.rows.first().is_some_and(|r| r.proposal.is_some()) {
             let (_, bytes, binding) = proposal::load(tx, owner, id)?.context("missing proposal")?;
             let plan = timing::plan(&bytes, &binding)?;
+            result.runs_a_day = shown.then(|| timing::a_day(&plan, &binding)).flatten();
             result.proposed_digest = Some(digest(&serde_json::to_vec(&plan)?));
             result.proposed_plan = Some(plan);
         }

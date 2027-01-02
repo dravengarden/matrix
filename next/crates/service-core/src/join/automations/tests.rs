@@ -723,6 +723,46 @@ fn a_cron_plan_runs_once_a_slot_and_an_older_release_never_starts_it() -> Result
     Ok(())
 }
 
+/// An interval has the rule of the old Matrix from its next approval on. One
+/// that was approved before never runs more often because of an update.
+#[test]
+fn an_interval_loses_its_daily_count_only_with_a_new_approval() -> Result<()> {
+    let plan = json!({"title":"Often","account":"one","project":"demo","machine":"local",
+        "text":"report","every_ms":300_000,"window_ms":0});
+    for (counted, most, ran) in [(true, 24, 24), (false, 288, 30)] {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        install(&tx)?;
+        let mut q = command(json!({"action":"stage","id":"often","expected":0,"plan":plan}));
+        let asked = q.plan.clone().context("plan")?;
+        // The release before this one stored the digest alone.
+        let pin = if counted {
+            "pin".into()
+        } else {
+            timing::stored(&asked, "pin".into())?.1
+        };
+        assert_eq!(timing::digest_of(&pin), "pin");
+        change(&tx, "owner", "often", &q, 0, false, Some(pin))?;
+        let show = command(json!({"action":"show","id":"often"}));
+        let shown = read(&tx, "owner", &show, false)?;
+        assert_eq!((shown.runs_a_day, shown.plan), (Some(most), Some(asked)));
+        q = command(json!({"action":"challenge","expected":1,"operation":"accept"}));
+        q.token = change(&tx, "owner", "often", &q, 0, true, None)?;
+        q.action = A::Approve;
+        change(&tx, "owner", "often", &q, 0, true, None)?;
+        for slot in 1..=30 {
+            tick(&tx, slot * 300_000)?;
+            tx.execute("UPDATE automation_runs SET state='completed'", [])?;
+        }
+        let runs: u64 = tx.query_row("SELECT count(*) FROM automation_runs", [], |r| r.get(0))?;
+        assert_eq!(runs, ran);
+    }
+    let fast: AutomationPlan = serde_json::from_value(json!({"title":"Often","account":"one",
+        "project":"demo","machine":"local","text":"report","every_ms":299_999,"window_ms":0}))?;
+    assert!(timing::check(&fast).is_err());
+    Ok(())
+}
+
 /// Every five minutes is 288 times a day, and its approval says so. One that
 /// an older release made active without a time waits for a person, visibly.
 #[test]
@@ -734,15 +774,8 @@ fn a_cron_plan_has_no_daily_limit_and_never_stands_still() -> Result<()> {
         "title":"Often","account":"one","project":"demo","machine":"local","text":"report",
         "every_ms":0,"window_ms":0,"cron":"*/5 * * * *","timezone":"UTC"}}));
     let asked = q.plan.clone().context("plan")?;
-    assert_eq!(timing::a_day(&asked), Some(288));
-    let hourly = AutomationPlan {
-        every_ms: 60_000,
-        cron: None,
-        timezone: None,
-        ..asked.clone()
-    };
-    assert_eq!(timing::a_day(&hourly), Some(24));
     let (_, pin) = timing::stored(&asked, "pin".into())?;
+    assert_eq!(timing::a_day(&asked, &pin), Some(288));
     change(&tx, "owner", "often", &q, 0, false, Some(pin))?;
     let decide = |ask: &str, act: A, expected: u64, now: u64| -> Result<()> {
         let mut q = command(json!({"action":ask,"expected":expected,"operation":"accept"}));

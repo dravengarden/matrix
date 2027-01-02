@@ -52,6 +52,7 @@ const BUNDLE: &str = "Only a read-only Codex plan on this Machine with one promp
 
 /// The code of a refusal is that of the old Matrix where it has a plain one.
 pub(super) fn parse(args: &Value, machine: &str, check: bool) -> Result<Value, (String, String)> {
+    unused(args)?;
     let cmd = bundle(args, machine, check)
         .ok_or_else(|| ("invalid_automation_bundle".into(), BUNDLE.into()))?;
     if let (Some(expr), Some(zone)) = (
@@ -60,10 +61,39 @@ pub(super) fn parse(args: &Value, machine: &str, check: bool) -> Result<Value, (
     ) {
         cron::check(expr, zone).map_err(|no| (no.code().into(), no.said().into()))?;
     }
+    if matches!(cmd["plan"]["every_ms"].as_u64(), Some(1..300_000)) {
+        let no = cron::Refusal::TooOften;
+        return Err((no.code().into(), no.said().into()));
+    }
     if let Some(id) = cmd["plan"]["preset"].as_str() {
         crate::join::plan_preset(id)?;
     }
     Ok(cmd)
+}
+/// Two things of an old plan that no run ever had: the old Matrix refused
+/// them with these codes, or its Machine did at every start.
+fn unused(args: &Value) -> Result<(), (String, String)> {
+    let file = args["files"]["automation.jsonc"].as_str();
+    let file = file.and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let spec = file.as_ref().unwrap_or(&args["spec"]);
+    let scopes = &spec["agent"]["cowboy_read_scopes"];
+    for (asked, code, why) in [
+        (
+            !scopes.is_null() && *scopes != json!([]),
+            "incompatible_mcp_scopes",
+            "A run has no Matrix tools, so it can read nothing of Matrix. Leave cowboy_read_scopes out.",
+        ),
+        (
+            !spec["preflight"].is_null(),
+            "preflight_runtime_not_pinned",
+            "No script runs before a run here, and none did in the old Matrix. Leave preflight out.",
+        ),
+    ] {
+        if asked {
+            return Err((code.into(), why.into()));
+        }
+    }
+    Ok(())
 }
 fn bundle(args: &Value, machine: &str, check: bool) -> Option<Value> {
     let fields = args.as_object()?;
@@ -151,10 +181,10 @@ fn bundle(args: &Value, machine: &str, check: bool) -> Option<Value> {
 
 #[test]
 fn keeps_every_restriction_and_never_infers_a_wider_profile() {
-    let spec = json!({"schema":"cowboy.automation/v1","slug":"demo","title":"Read","agent":{"provider":"codex","execution_profile":"read_only_offline"},"trigger":{"kind":"interval","every":"3m"},"prompt":{"file":"task"},"target":{"machine":"local","workspace":{"mode":"isolated_worktree","project":"demo"}}});
+    let spec = json!({"schema":"cowboy.automation/v1","slug":"demo","title":"Read","agent":{"provider":"codex","execution_profile":"read_only_offline"},"trigger":{"kind":"interval","every":"5m"},"prompt":{"file":"task"},"target":{"machine":"local","workspace":{"mode":"isolated_worktree","project":"demo"}}});
     let mut args = json!({"spec":spec,"prompt_text":"test","agent_id":"service:codex:one"});
     let plan = parse(&args, "local", false).unwrap();
-    assert_eq!(plan["plan"]["every_ms"], 180000);
+    assert_eq!(plan["plan"]["every_ms"], 300000);
     assert_eq!(
         Ok(plan),
         parse(
@@ -168,16 +198,22 @@ fn keeps_every_restriction_and_never_infers_a_wider_profile() {
     assert!(parse(&args, "local", false).is_err());
     args["spec"] = spec;
     args["spec"]["preflight"] = json!(true);
-    assert!(parse(&args, "local", false).is_err());
+    fn code(args: &Value) -> String {
+        parse(args, "local", true).unwrap_err().0
+    }
+    assert_eq!(code(&args), "preflight_runtime_not_pinned");
     args["spec"].as_object_mut().unwrap().remove("preflight");
+    args["spec"]["agent"]["cowboy_read_scopes"] = json!(["usage"]);
+    assert_eq!(code(&args), "incompatible_mcp_scopes");
+    let agent = args["spec"]["agent"].as_object_mut().unwrap();
+    agent.remove("cowboy_read_scopes");
+    args["spec"]["trigger"]["every"] = json!("4m");
+    assert_eq!(code(&args), "below_min_interval");
     args["spec"]["trigger"] = json!({"kind":"cron","expr":"0 9 * * 1","timezone":"Asia/Shanghai"});
     let plan = parse(&args, "local", false).unwrap();
     assert_eq!(plan["plan"]["cron"], "0 9 * * 1");
     assert_eq!(plan["plan"]["every_ms"], 0);
     args["spec"]["trigger"]["expr"] = json!("* * * * *");
-    fn code(args: &Value) -> String {
-        parse(args, "local", true).unwrap_err().0
-    }
     assert_eq!(code(&args), "below_min_interval");
     args["spec"]["trigger"]["expr"] = json!("0 * * * *");
     for (preset, refused) in [

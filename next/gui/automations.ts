@@ -104,7 +104,7 @@ export function staged(
     if (missed["policy"] === "run_once_within") window = duration(missed["window"]) ?? -1;
     else if (missed["policy"] !== "skip" || missed["window"] !== undefined) return undefined;
   }
-  if (every === undefined || (t["kind"] === "interval" && every < 60000) || window < 0)
+  if (every === undefined || window < 0)
     return undefined;
   return {
     action: "stage",
@@ -377,7 +377,7 @@ export async function automationRequest(
     if (reason instanceof Response && reason.status === 428)
       return Response.json({ error: { message: "Sign in again to confirm this change." } }, { status: 428 });
     if (reason instanceof Response && reason.status === 422)
-      return fail("This plan is not possible. Its times need a valid expression and time zone and five minutes between two runs. Its preset must be one that agents may use.");
+      return fail("This plan is not possible. Its times need a valid expression and time zone and at least five minutes between two runs. Its preset must be one that agents may use.");
     return fail("Automation unavailable. Check the revision and recent sign-in before continuing.");
   }
 }
