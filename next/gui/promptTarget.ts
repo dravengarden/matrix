@@ -62,6 +62,13 @@ export class PromptTarget {
       if ((shown != null && shown !== "") && this.#listed.has(shown)) remember(shown);
     });
     for (const event of ["offline", "matrix-new-access"]) window.addEventListener(event, () => this.#schedule());
+    // A choice by the search or a key supersedes the initial navigation like a
+    // press on a row. Else the page would go back to the link it opened with.
+    window.addEventListener("matrix-chosen", event => {
+      if (!(event instanceof CustomEvent) || event.detail === this.#opening) return;
+      this.#opening = undefined;
+      this.#schedule();
+    });
     watchOutbox();
     watchPrompt(() => this.#ready(), refused, () => this.#schedule(), () => {
       // A person choosing a row supersedes the initial navigation.
