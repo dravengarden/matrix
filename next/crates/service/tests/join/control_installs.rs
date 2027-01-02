@@ -127,7 +127,9 @@ impl Issuer {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
         self.state(now).await?;
-        let pending = cookie(&get(host, "/auth/sign-in", "").await?)?;
+        // Each from a device of its own, which has a limit of its own.
+        let device = format!("X-Forwarded-For: {now}\r\n");
+        let pending = cookie(&get(host, "/auth/sign-in", &device).await?)?;
         let state = self.state(now).await?;
         let back = format!(
             "/auth/callback?state={state}&code=local&iss=https%3A%2F%2Fcardea.stormbird.xyz%2Foidc%2Fv1"
