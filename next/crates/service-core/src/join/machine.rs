@@ -181,6 +181,76 @@ impl<R: MachineRoute> MachineJournal<R> {
             .filter(|c| c.request() == request)
             .ok_or(Error::Unclaimed)
     }
+    fn permitted(&self, reg: Option<&super::Registration>, v: &View) -> bool {
+        reg.is_some_and(|reg| {
+            self.service
+                .permits_session_launch(reg, &v.binding.launch.provider)
+        })
+    }
+
+    /// Why the ledger does not let this command leave now. The claim asks, and
+    /// the last look at a prompt asks again. It reads single rows by key, the
+    /// attempts of this one session by index and, for each of its few options,
+    /// what this worker reported since a person changed it.
+    fn closed_to(
+        &self,
+        tx: &Transaction<'_>,
+        request: &Request,
+        v: &View,
+        item: &str,
+        options: impl Fn(&Transaction<'_>, &View) -> Result<Option<super::options::OptionWait>>,
+    ) -> Result<Option<(Error, &'static str)>> {
+        let session = &request.attempt.session;
+        if matches!(
+            request.action,
+            Action::Start
+                | Action::Prompt(_)
+                | Action::Steer { .. }
+                | Action::Wrap { .. }
+                | Action::Aside { .. }
+        ) {
+            let launch = &v.binding.launch;
+            if matches!(
+                launch.execution_binding.as_deref(),
+                Some(machine_wire::execution::LaunchBinding::Image(_))
+            ) && !(self
+                .service
+                .offers
+                .image_generations
+                .contains(&launch.provider_generation_digest)
+                && matches!(request.action, Action::Start | Action::Prompt(_))
+                && tx
+                    .prepare(
+                        "SELECT 1 FROM agent_image_rounds JOIN agent_calls USING(call)
+                         WHERE child=? AND state='open' AND cancel_operation IS NULL",
+                    )?
+                    .exists([session])?)
+            {
+                // A disabled or closed round is local to this child.
+                // A failed ledger read above is still a storage error.
+                return Ok(Some((Error::Busy, "image round unavailable")));
+            }
+            match Joined::checkout_in(tx, session)? {
+                super::project::Checkout::Legacy => {}
+                super::project::Checkout::Ready(path)
+                    if path == launch.cwd
+                        && super::project::colocated::selection(
+                            tx,
+                            self.route.machine(),
+                            launch,
+                        )
+                        .is_ok_and(|expected| expected == launch.execution_binding) => {}
+                _ => return Ok(Some((Error::Untrusted, "project binding not admitted"))),
+            }
+        }
+        if matches!(request.action, Action::Prompt(_)) && options(tx, v)?.is_some() {
+            return Ok(Some((Error::Busy, "unconfirmed worker options")));
+        }
+        if !available(tx, request, v, item)? {
+            return Ok(Some((Error::Busy, "pending attempt")));
+        }
+        Ok(None)
+    }
 }
 // Only explicit changes of eligibility are local refusals. SQL, decoding
 // and commit errors must still fail the Machine connection.
@@ -474,6 +544,17 @@ pub(super) fn person_command(tx: &Transaction<'_>, session: &str, item: &str) ->
     ))
 }
 
+/// A Stop was accepted for this prompt, which is on its way or runs. Its own
+/// command may still wait. Reads the last state of the session.
+pub(super) fn stopped(tx: &Transaction<'_>, session: &str, prompt: &str) -> Result<bool> {
+    let Some(turn) = Journal::read_in(tx, &super::key(session), None)? else {
+        return Ok(false);
+    };
+    let state: serde_json::Value = serde_json::from_str(&turn.proposal.state)?;
+    let cursor = &state["cursor"];
+    Ok(cursor["attempt_id"] == prompt && cursor["stop_id"].is_string())
+}
+
 fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> Result<bool> {
     let a = &request.attempt;
     if !matches!(request.action, Action::Cancel | Action::Hibernate)
@@ -485,7 +566,7 @@ fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> R
     // check answered requests too, since permission IDs are single-use.
     let mut stmt = tx.prepare(
         "SELECT action,turn,epoch,worker,outcome,reviewed
-         FROM attempts JOIN link_targets ON id=attempt_id WHERE destination=?
+         FROM attempts JOIN link_targets ON id=attempt_id WHERE destination=? AND id<>?
          AND ((reviewed=0 AND (outcome IS NULL OR outcome=?))
               OR ?)",
     )?;
@@ -503,6 +584,7 @@ fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> R
     });
     let mut rows = stmt.query((
         &a.session,
+        &a.attempt_id,
         serde_json::to_vec(&unknown)?,
         matches!(request.action, Action::Permission { .. }),
     ))?;
@@ -1145,6 +1227,43 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .read_with(|tx| receipt(tx, &self.service.scope, id))
             .map_err(storage)
     }
+    fn unsent(&self, request: &Request) -> Result<Option<View>, Error> {
+        let a = &request.attempt;
+        self.db()
+            .read_with(|tx| {
+                let open: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM attempts JOIN link_targets ON id=attempt_id
+                     WHERE id=? AND scope=? AND destination=? AND epoch=?
+                     AND outcome IS NULL AND reviewed=0)",
+                    (&a.attempt_id, &self.service.scope, &a.session, a.epoch),
+                    |r| r.get(0),
+                )?;
+                let Some(v) = view(tx, &a.session)?.filter(|_| open) else {
+                    return Ok(None);
+                };
+                let Some(registration) = Joined::registration_in(tx, &a.session)? else {
+                    return Ok(None);
+                };
+                // For a prompt this only reads.
+                super::automations::claim(
+                    &self.service,
+                    tx,
+                    request,
+                    ac::By::Program,
+                    &registration,
+                    &v.binding,
+                )?;
+                let closed = v.binding.account != self.service.scope
+                    || !self.permitted(Some(&registration), &v)
+                    || stopped(tx, &a.session, &a.attempt_id)?
+                    || !super::steer::stands(tx, request, &v)?
+                    || self
+                        .closed_to(tx, request, &v, &a.attempt_id, super::options::changed)?
+                        .is_some();
+                Ok((!closed).then_some(v))
+            })
+            .map_err(storage)
+    }
     fn start_for(&self, b: &Session) -> Result<Option<Receipt>, Error> {
         self.db()
             .read_with(|tx| {
@@ -1189,10 +1308,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         anyhow::bail!("stale preview");
                     }
                     let registration = Joined::registration_in(tx, &a.session)?;
-                    if !registration.as_ref().is_some_and(|reg| {
-                        self.service
-                            .permits_session_launch(reg, &v.binding.launch.provider)
-                    }) {
+                    if !self.permitted(registration.as_ref(), v) {
                         refused = Some(Error::Untrusted);
                         anyhow::bail!("launch provider not admitted");
                     }
@@ -1219,63 +1335,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                             (&a.attempt_id, (self.service.now)(), &a.session),
                         )?;
                     }
-                    if matches!(
-                        request.action,
-                        Action::Start
-                            | Action::Prompt(_)
-                            | Action::Steer { .. }
-                            | Action::Wrap { .. }
-                            | Action::Aside { .. }
-                    ) {
-                        let launch = &v.binding.launch;
-                        if matches!(
-                            launch.execution_binding.as_deref(),
-                            Some(machine_wire::execution::LaunchBinding::Image(_))
-                        ) && !(self
-                            .service
-                            .offers
-                            .image_generations
-                            .contains(&launch.provider_generation_digest)
-                            && matches!(request.action, Action::Start | Action::Prompt(_))
-                            && tx
-                                .prepare(
-                                    "SELECT 1 FROM agent_image_rounds JOIN agent_calls USING(call)
-                                WHERE child=? AND state='open' AND cancel_operation IS NULL",
-                                )?
-                                .exists([&a.session])?)
-                        {
-                            // A disabled or closed round is local to this child.
-                            // A failed ledger read above is still a storage error.
-                            refused = Some(Error::Busy);
-                            anyhow::bail!("image round unavailable");
-                        }
-                        match Joined::checkout_in(tx, &a.session)? {
-                            super::project::Checkout::Legacy => {}
-                            super::project::Checkout::Ready(path)
-                                if path == v.binding.launch.cwd
-                                    && super::project::colocated::selection(
-                                        tx,
-                                        self.route.machine(),
-                                        &v.binding.launch,
-                                    )
-                                    .is_ok_and(|expected| {
-                                        expected == v.binding.launch.execution_binding
-                                    }) => {}
-                            _ => {
-                                refused = Some(Error::Untrusted);
-                                anyhow::bail!("project binding not admitted");
-                            }
-                        }
-                    }
-                    if matches!(request.action, Action::Prompt(_))
-                        && super::options::pending(tx, v)?.is_some()
+                    if let Some((why, text)) =
+                        self.closed_to(tx, request, v, &candidate.item, super::options::pending)?
                     {
-                        refused = Some(Error::Busy);
-                        anyhow::bail!("unconfirmed worker options");
-                    }
-                    if !available(tx, request, v, &candidate.item)? {
-                        refused = Some(Error::Busy);
-                        anyhow::bail!("pending attempt");
+                        refused = Some(why);
+                        anyhow::bail!(text);
                     }
                     if v.binding.launch.provider == super::direct::PROVIDER {
                         ensure!(

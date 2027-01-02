@@ -83,9 +83,12 @@ pub(super) struct Inner<L> {
     workers: BTreeMap<String, WorkerSnapshot>,
     panels: BTreeMap<String, activity::Panel>,
     pending: Option<String>,
-    waits: Option<Box<delivery::Waits>>,
     controls: std::collections::VecDeque<delivery::Control>,
     changed: bool,
+    /// A frame of its worker arrived. The claim is looked at again.
+    moved: bool,
+    /// The last look could be taken. Each try to write a first byte uses it up.
+    looked: bool,
 }
 
 /// Owned by a single service instance. Its generation token fences callbacks
@@ -146,9 +149,10 @@ impl<L: Ledger> Link<L> {
                 workers: BTreeMap::new(),
                 panels: BTreeMap::new(),
                 pending: None,
-                waits: None,
                 controls: Default::default(),
                 changed: false,
+                moved: false,
+                looked: false,
             }),
             waiter: Mutex::new(None),
         }))
@@ -346,7 +350,7 @@ impl<L: Ledger> Inner<L> {
     }
     fn invalidate(&mut self, id: &str) {
         if self.pending.as_deref() == Some(id) {
-            self.changed = true;
+            self.moved = true;
         }
     }
 
@@ -815,12 +819,7 @@ impl<L: Ledger> Inner<L> {
         let Some(id) = about(&frame).map(str::to_owned) else {
             return self.handle(frame, text);
         };
-        let waiting = !self.changed && self.pending.as_ref() == Some(&id);
-        let options = waiting.then(|| self.options(&id));
         let result = self.handle(frame, text);
-        if result.is_ok() && self.changed && options.is_some_and(|o| o == self.options(&id)) {
-            self.changed = !self.unaffected();
-        }
         self.session_result(&id, result)
     }
 
@@ -1087,6 +1086,8 @@ impl<L: Ledger> Inner<L> {
         }
         let cursor = stream.cursor();
         if runtime_seq > cursor.saturating_add(1) {
+            // What is missing may be a turn of its own or a crash.
+            self.invalidate(&session_id);
             self.ledger.observe(&stream, runtime_seq)?;
             return self.replay(&session_id, worker_epoch, cursor);
         }

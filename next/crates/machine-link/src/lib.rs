@@ -193,6 +193,9 @@ pub trait Ledger: Send {
         Ok(())
     }
     /// Positive evidence for every stale request in a caught-up worker snapshot.
+    /// It reads the turns of this worker that ended, the newest first, until it
+    /// has found every request. While a prompt waits for its first byte, the
+    /// answer of its preparation stands, so no frame makes the link ask again.
     fn questions_ended(&self, view: &View, requests: &[String]) -> Result<bool, Error>;
     /// A display count only. Never used for admission or retirement.
     fn background(&self, _binding: &Session, _worker: &str, _count: Option<u32>) {}
@@ -263,6 +266,9 @@ pub trait Ledger: Send {
     /// record cannot be read. A person must be able to see that.
     fn unreadable(&self, _session: &str) {}
     fn receipt(&self, id: &str) -> Result<Option<Receipt>, Error>;
+    /// Ask again what the claim of this prompt or steer asked, in one short read. None
+    /// when it may not leave any more, or when its attempt has an outcome.
+    fn unsent(&self, request: &Request) -> Result<Option<View>, Error>;
     /// The unique latest claimed start in this binding, including a ready worker.
     fn start_for(&self, binding: &Session) -> Result<Option<Receipt>, Error>;
     /// Sessions of this line whose launch got no answer that names a worker.

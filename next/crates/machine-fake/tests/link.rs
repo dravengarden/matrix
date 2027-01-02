@@ -884,7 +884,9 @@ fn silent_stream_is_timed_out_and_closed_even_after_a_partial_write() {
         run(async {
             let result =
                 tokio::time::timeout(std::time::Duration::from_secs(2), link.write(&a, "hi")).await;
-            unknown(result.expect("the link must supply its own write deadline"));
+            let out = result.expect("the link must supply its own write deadline");
+            // No byte left, so this is no doubt: the person has the text back.
+            assert_eq!(matches!(out, Outcome::NotWritten(_)), taken == 0, "{out:?}");
         });
         assert_eq!(peer.bytes(), taken);
         assert!(!store.leased());
@@ -899,7 +901,8 @@ fn silent_stream_is_timed_out_and_closed_even_after_a_partial_write() {
         }
         let next = Machine::new(&store, None);
         open(&link, &next, "next", vec![worker(0)]).unwrap();
-        unknown(run(link.write(&a, "hi")));
+        let again = run(link.write(&a, "hi"));
+        assert_eq!(matches!(again, Outcome::NotWritten(_)), taken == 0);
         assert!(next.commands().is_empty());
     }
 }
@@ -1743,7 +1746,7 @@ mod recovery {
                 .is_none_or(|t| t.attempt.id != "a")
         );
     }
-    fn t2(raw: String, taken: usize, refused: bool) {
+    fn t2(raws: &[String], taken: usize, refused: bool) {
         let (store, link) = setup(Some("w"));
         let peer = Machine::new(&store, None);
         let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
@@ -1752,48 +1755,93 @@ mod recovery {
         let out = run(async {
             let mut p = std::pin::pin!(link.write(&a, "t"));
             stalled(p.as_mut(), &peer, taken).await;
-            peer.deliver(&link, c, &raw, 3).unwrap();
+            for raw in raws {
+                peer.deliver(&link, c, raw, 3).unwrap();
+            }
             peer.resume();
             p.await
         });
         let alive = peer.deliver(&link, c, &frame(json!({"type":"heartbeat"})), 5);
         alive.unwrap();
         if refused {
-            assert!(matches!(out, Outcome::NotWritten(_)), "{raw}: {out:?}");
+            assert!(matches!(out, Outcome::NotWritten(_)));
             assert_eq!(peer.bytes(), 0);
+            assert!(store.proof("a").unwrap().contains("caller"));
         } else {
             unknown(out);
             assert_eq!(peer.commands().len(), 1);
         }
     }
+    fn usage(seq: u64) -> String {
+        event(seq, json!({"event":"context_usage","used":seq,"size":9}))
+    }
     #[test]
     fn own_event_does_not_truncate_a_partial_frame() {
-        t2(
-            event(1, json!({"event":"context_usage","used":1,"size":2})),
-            1,
-            false,
-        );
+        t2(&[usage(1)], 1, false);
     }
+    /// A new worker reports its state and its thread while its first prompt
+    /// is on the way. That must not hand the prompt back to the person.
     #[test]
     fn t2_own_event_before_the_first_byte() {
-        t2(
-            event(1, json!({"event":"context_usage","used":1,"size":2})),
-            0,
-            false,
-        );
+        t2(&[usage(1)], 0, false);
+        let status = event(1, json!({"event":"status","state":"running"}));
+        let thread = json!({"event":"agent_session_id","agent_session_id":"t"});
+        t2(&[status, event(2, thread)], 0, false);
     }
-    /// The worker could not take the same prompt after any of these.
     #[test]
-    fn a_report_that_rules_the_prompt_out_lets_no_byte_out() {
-        for raw in [
-            started(1, "other"),
-            event(1, json!({"event":"status","state":"exited"})),
-            event(1, json!({"event":"status","state":"crashed"})),
-            snap("w", 1, "exited"),
-            snap("w", 1, "crashed"),
-        ] {
-            t2(raw, 0, true);
-        }
+    fn a_turn_of_its_own_before_the_first_byte_refuses_the_prompt() {
+        t2(&[started(1, "own")], 0, true);
+        t2(&[usage(1), snap("w", 2, "crashed")], 0, true);
+    }
+    #[test]
+    fn a_missing_event_before_the_first_byte_refuses_the_prompt() {
+        t2(&[usage(3)], 0, true);
+    }
+    /// The trace is no part of the question whether the prompt may leave.
+    #[test]
+    fn a_trace_that_is_read_once_does_not_refuse_the_prompt() {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("t".into()));
+        let context = json!({"traceparent":"parent","correlation_id":"one"});
+        store.carry_once(serde_json::from_value(json!({"context":context})).unwrap());
+        peer.stall_after(0);
+        unknown(run(async {
+            let mut p = std::pin::pin!(link.write(&a, "t"));
+            stalled(p.as_mut(), &peer, 0).await;
+            peer.deliver(&link, c, &usage(1), 3).unwrap();
+            peer.resume();
+            p.await
+        }));
+        assert_eq!(peer.commands()[0]["trace"]["context"], context);
+    }
+    /// The ledger walks the turns of a worker for its old questions. Frames
+    /// that arrive while the prompt waits must not repeat that.
+    #[test]
+    fn old_questions_are_asked_once_for_one_prompt() {
+        let (store, link) = setup(Some("w"));
+        store.questions_over();
+        let peer = Machine::new(&store, None);
+        let mut listed = worker(0);
+        listed["pending_permissions"] = json!(["old"]);
+        let c = open(&link, &peer, "x", vec![listed]).unwrap();
+        let a = commit(&store, "a", Action::Prompt("t".into()));
+        store.questions_over();
+        peer.stall_after(0);
+        unknown(run(async {
+            let mut p = std::pin::pin!(link.write(&a, "t"));
+            stalled(p.as_mut(), &peer, 0).await;
+            for n in 1..=5 {
+                peer.deliver(&link, c, &usage(n), 3).unwrap();
+                stalled(p.as_mut(), &peer, 0).await;
+            }
+            peer.resume();
+            p.await
+        }));
+        assert_eq!(peer.commands().len(), 1);
+        // Once for the prompt and once by the intake of each event.
+        assert_eq!(store.questions_over(), 1 + 5);
     }
     /// A worker reports one change of its options twice in a row.
     #[test]
@@ -1830,7 +1878,9 @@ mod recovery {
     }
     #[test]
     fn t2b_own_snapshot_before_the_first_byte() {
-        t2(snap("w", 1, "running"), 0, false);
+        t2(&[snap("w", 1, "running")], 0, false);
+        // Ahead of the events that arrived: those must come first.
+        t2(&[snap("w", 2, "running")], 0, true);
     }
     #[test]
     fn t3_killed_worker_can_be_replaced() {

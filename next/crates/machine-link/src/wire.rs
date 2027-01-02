@@ -47,11 +47,20 @@ pub fn stays(worker: &WorkerSnapshot) -> bool {
     worker.drain_requested && pins != Some(0)
 }
 
+/// What the first look at a prompt found. A later look uses it again.
+#[derive(Default)]
+pub struct Found {
+    pub trace: Option<machine_wire::TraceCarrier>,
+    /// Questions whose turns ended. That does not change again.
+    pub ended: Option<Vec<String>>,
+}
+
 pub fn command(
     ledger: &impl crate::Ledger,
     req: &Request,
     stream: &View,
     snapshot: Option<&WorkerSnapshot>,
+    found: &Found,
 ) -> Result<String, Error> {
     let session_id = req.attempt.session.clone();
     let command_id = req.attempt.attempt_id.clone();
@@ -114,7 +123,10 @@ pub fn command(
             && (s.pending_permissions.is_empty()
                 || (matches!(req.action, Action::Prompt(_) | Action::Hibernate)
                     && stream.permissions.is_empty()
-                    && ledger.questions_ended(stream, &s.pending_permissions)?));
+                    && match &found.ended {
+                        Some(ended) => s.pending_permissions.iter().all(|q| ended.contains(q)),
+                        None => ledger.questions_ended(stream, &s.pending_permissions)?,
+                    }));
         let acknowledged = if req.action == Action::Hibernate
             && let Some(effect) = &s.uncertain_effect
         {
@@ -164,7 +176,7 @@ pub fn command(
                     command_id,
                     content: text.content(),
                     expected_worker_epoch: Some(worker_epoch),
-                    trace: ledger.prompt_trace(&stream.binding, &req.attempt.attempt_id),
+                    trace: found.trace.clone(),
                     echo_artifacts: false,
                     observe_subagents: ledger.observe_subagents(&stream.binding),
                     acknowledged_uncertain_sequence: None,
