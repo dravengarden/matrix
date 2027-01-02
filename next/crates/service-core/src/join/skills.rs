@@ -35,12 +35,7 @@ const SKILLS: [(&str, &str, &str); 5] = [
 ];
 /// The operations that those texts name and this Matrix does not have. A test
 /// compares them with the operations it offers.
-pub const GONE: &[&str] = &[
-    "plugins.install",
-    "plugins.machine_receipt",
-    "plugins.operations",
-    "plugins.recovery_assessment",
-];
+pub const GONE: &[&str] = &["plugins.recovery_assessment"];
 /// What else is different here. The only place for it: it goes beside the
 /// text in skills.load and into help("skills").
 pub(crate) fn here() -> String {
