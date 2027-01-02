@@ -176,6 +176,7 @@ loginChoicesDevice
 loginChoicesDeviceMachine
 loginChoicesGoogle
 loginChoicesGoogleMachine
+accountBrowserSidebar
 longAway
 longCreateTitle
 lostProcess
