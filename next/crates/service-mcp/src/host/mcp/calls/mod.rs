@@ -276,16 +276,21 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
             return json!({"schema":1,"state":"error","call_id":args["call"],"error":{"code":cause.code,"admission":"accepted",
                 "message":format!("The call failed: {} and its prompt was not sent.", cause.text)}});
         }
-        let Ok(value) = result else {
-            // No automatic retry. A failed read-back can follow a committed operation.
-            return if matches!(
-                name.as_str(),
-                "calls.start" | "calls.continue" | "calls.cancel"
-            ) {
-                uncertain()
-            } else {
-                no("call_unavailable")
-            };
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => {
+                let writes = matches!(
+                    name.as_str(),
+                    "calls.start" | "calls.continue" | "calls.cancel"
+                );
+                return match writes {
+                    false => no("call_unavailable"),
+                    true if error.is::<calls::Changed>() => account_changed(),
+                    true if error.is::<calls::Halted>() => caller_stopped(),
+                    // A failed read-back can follow a committed operation.
+                    true => uncertain(),
+                };
+            }
         };
         if direct.is_none() {
             return ok(value);
@@ -316,6 +321,20 @@ async fn run(door: Door, ask: Ask, direct: Option<u64>) -> Value {
             return json!({"schema":1,"state":state,"call_id":value["call"],"value":value});
         }
     }
+}
+
+fn account_changed() -> Value {
+    refused(
+        "account_changed",
+        "The account changed while this was checked. This operation started or stopped nothing. Repeat it with the same operation ID.",
+    )
+}
+
+fn caller_stopped() -> Value {
+    refused(
+        "caller_stopped",
+        "The turn that asked was stopped or has ended. Nothing was started.",
+    )
 }
 
 async fn poll_again(

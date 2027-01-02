@@ -1254,6 +1254,131 @@ async fn calls_snapshot_change() -> Result<()> {
     Ok(())
 }
 
+/// An account that moves between the look at it and the claim, as often as the test says.
+struct Moving {
+    db: Journal,
+    s: Joined,
+    moving: Joined,
+    moves: Arc<std::sync::atomic::AtomicUsize>,
+    _root: tempfile::TempDir,
+}
+
+impl Moving {
+    async fn new() -> Result<Self> {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let root = tempfile::tempdir()?;
+        let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
+        Joined::install_events(&db)?;
+        let s = fixture_service(db.clone(), catalog_for("codex").await?, "fixture".into());
+        parent(&s, "n-a").await?;
+        let moves = Arc::new(AtomicUsize::new(0));
+        let (left, writer, peer) = (moves.clone(), db.clone(), s.clone());
+        let moving = s.clone().with_admission(move |_| {
+            if left
+                .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                drop(account::adapter(
+                    writer.clone(),
+                    peer.clone(),
+                    Store::default(),
+                ));
+            }
+            service::join::StartGate::Open
+        });
+        Ok(Self {
+            db,
+            s,
+            moving,
+            moves,
+            _root: root,
+        })
+    }
+    fn moves(&self, n: usize) {
+        self.moves.store(n, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn calls(&self) -> Result<u64> {
+        self.db
+            .read_with(|tx| Ok(tx.query_row("SELECT count(*) FROM agent_calls", [], |r| r.get(0))?))
+    }
+    async fn go(&self, action: &str, args: Value, op: &str) -> Result<Value> {
+        ask(&self.moving, "n-a", action, args, op, Limits::default()).await
+    }
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_start_while_the_account_moves() -> Result<()> {
+    use service::join::calls::Changed;
+    let m = Moving::new().await?;
+    // One move is passed over. Endless moves refuse the call and store nothing.
+    m.moves(1);
+    let first = m.go("calls.start", task("a"), "once").await?;
+    assert_eq!(m.calls()?, 1);
+    m.moves(usize::MAX);
+    let refused = m.go("calls.start", task("b"), "churn").await;
+    assert!(refused.unwrap_err().is::<Changed>());
+    assert_eq!(m.calls()?, 1);
+    // What was accepted is never called "nothing was started".
+    let again = m.go("calls.start", task("a"), "once").await?;
+    assert_eq!(again["call"], first["call"]);
+    m.moves(0);
+    m.go("calls.start", task("b"), "churn").await?;
+    assert_eq!(m.calls()?, 2);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_cancel_accepted_before_the_account_moved() -> Result<()> {
+    let m = Moving::new().await?;
+    let call = m.go("calls.start", task("a"), "one").await?["call"].clone();
+    let args = json!({"call":call});
+    m.go("calls.cancel", args.clone(), "halt").await?;
+    m.moves(1);
+    let again = m.go("calls.cancel", args, "halt").await?;
+    assert_eq!(again["call"], call);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_start_ends_with_the_stop_of_its_turn() -> Result<()> {
+    use service::join::calls::Halted;
+    // The account still moves after the Stop, or the next try would pass.
+    for after in [usize::MAX, 0] {
+        let m = Moving::new().await?;
+        let (s, db) = (&m.s, &m.db);
+        delivered(db, s, "n-a")?;
+        s.step("n-a", 1).await?;
+        call(
+            s,
+            json!({"tag":"prompt","session":"n-a","operation":"work","text":"task"}),
+        )
+        .await?;
+        let id = delivered(db, s, "n-a")?;
+        s.step("n-a", 3).await?;
+        receive(db, "n-a", 1, started(0, &id))?;
+        s.follow("n-a", "w", 4).await?;
+        m.moves(usize::MAX);
+        let stop = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            call(
+                s,
+                json!({"tag":"stop","session":"n-a","operation":"halt","prompt":"work"}),
+            )
+            .await?;
+            m.moves(after);
+            Result::<()>::Ok(())
+        };
+        let (said, stopped) = tokio::join!(m.go("calls.start", task("a"), "one"), stop);
+        stopped?;
+        assert!(said.unwrap_err().is::<Halted>());
+        assert_eq!(m.calls()?, 0);
+    }
+    Ok(())
+}
+
 /// A call whose start has not left, under a gate and a line that the test moves.
 struct Waiting {
     db: Journal,

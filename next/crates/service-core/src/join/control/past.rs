@@ -59,7 +59,7 @@ pub(super) fn running(tx: &Transaction<'_>, s: &str) -> Result<Option<(String, D
         .optional()?)
 }
 
-pub(super) fn state(tx: &Transaction<'_>, session: &str) -> Result<Value> {
+pub(in crate::join) fn state(tx: &Transaction<'_>, session: &str) -> Result<Value> {
     Journal::read_in(tx, &key(session), None)?.map_or(Ok(Value::Null), |t| {
         Ok(serde_json::from_str(&t.proposal.state)?)
     })
