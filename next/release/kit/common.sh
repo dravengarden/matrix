@@ -3,9 +3,10 @@ E=/etc/matrix-next; H=/opt/matrix-next; HERE=$(dirname "$(readlink -f "${BASH_SO
 B=/var/lib/matrix-next/backups; LEDGER=/var/lib/matrix-next/store/ledger
 no() { echo "refused, nothing was changed: $1"; exit 2; }
 run_id() { systemctl show -p InvocationID --value matrix-next.service; }
-answer() { # one look at /healthz through the edge, the way a browser comes; prints the answer
+answer() { # one look at /healthz through the edge, the way a browser comes, which only says whether the service is well;
+  # prints the whole answer, which the service gives on its own address
   python3 -I - <<'P'
-import json, socket, ssl, sys
+import http.client, json, socket, ssl, sys
 s = dict(l.split("=", 1) for l in open("/etc/matrix-next/edge.env").read().split("\n") if "=" in l and l[0] != "#")
 try:
     with socket.create_connection((s["NEXT_BIND4"], 443), timeout=5) as raw, \
@@ -13,10 +14,12 @@ try:
         tls.settimeout(5)
         tls.sendall(b"GET /healthz HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" % s["NEXT_NAME"].encode())
         text = b"".join(iter(lambda: tls.recv(4096), b""))
-    body = json.loads(text.split(b"\r\n\r\n", 1)[1])
-    print(json.dumps(body))
-    sys.exit(not (text.split(b" ")[1] == b"200" and body["blocked"] is False))
-except (OSError, ValueError, IndexError, KeyError):
+    well = text.split(b" ")[1] == b"200" and json.loads(text.split(b"\r\n\r\n", 1)[1])["blocked"] is False
+    here = http.client.HTTPConnection(s["NEXT_UPSTREAM"], timeout=5)
+    here.request("GET", "/healthz", headers={"Host": s["NEXT_NAME"]})
+    print(json.dumps(json.load(here.getresponse())))
+    sys.exit(not well)
+except (OSError, ValueError, IndexError, KeyError, http.client.HTTPException):
     sys.exit(1)
 P
 }
