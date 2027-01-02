@@ -509,11 +509,7 @@ async fn dp_page_model() -> Result<()> {
         driver.arg(format!("http://{}", listener.local_addr()?));
         tokio::spawn(async move { axum::serve(listener, app).await });
     }
-    let result = tokio::time::timeout(
-        std::time::Duration::from_secs(35),
-        driver.kill_on_drop(true).status(),
-    )
-    .await??;
+    let result = awaited(driver.kill_on_drop(true).status()).await?;
     assert!(result.success());
     Ok(())
 }

@@ -54,13 +54,13 @@ pub(super) async fn state(l: &Lab, prompt: &str) -> Result<Value> {
         .clone())
 }
 pub(super) async fn running(l: &Lab, prompt: &str) -> Result<()> {
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while state(l, prompt).await?["tag"] != "running" {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
-    .await?
+    .await
 }
 pub(super) async fn queue(l: &Lab) -> Result<Value> {
     Ok(history(&l.host, "n-a").await?["queue"]["prompts"].clone())
@@ -209,7 +209,7 @@ async fn pausing_keeps_questions_open() -> Result<()> {
     api(&l.host, &more("second")).await?;
     api(&l.host, &pause("hold", true)).await?;
     told(&mut l.ws, "w", 4, json!({"event":"permission_request","request_id":"p","tool_call":{"title":"Run"},"options":[{"optionId":"yes"}]})).await?;
-    let question = timeout(Duration::from_secs(5), async {
+    let question = awaited(async {
         loop {
             let state = state(&l, "first").await?;
             if state["approval"].is_object() {
@@ -218,7 +218,7 @@ async fn pausing_keeps_questions_open() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
-    .await??;
+    .await?;
     api(&l.host, &json!({"tag":"approve","session":"n-a","operation":"yes","epoch":question["epoch"],"sequence":question["sequence"],"request":question["request"],"option":"yes"})).await?;
     workers::next(&mut l.ws, "permission").await?;
     l.host.stop().await
@@ -598,8 +598,7 @@ async fn dp_socket_cuts_close_and_restart() -> Result<()> {
                         // 409 alone cannot prove the disconnected writer committed.
                         if n < 2 || cut == 1 || copy == 0 {
                             let mut response = String::new();
-                            timeout(Duration::from_secs(5), stream.read_to_string(&mut response))
-                                .await??;
+                            awaited(stream.read_to_string(&mut response)).await?;
                             ensure!(
                                 response.starts_with("HTTP/1.1 200")
                                     || response.starts_with("HTTP/1.1 409"),
@@ -918,7 +917,8 @@ async fn a_later_stop_or_pause_holds_a_late_text() -> Result<()> {
          FROM service_reviews WHERE session='n-a' AND operation='gone';
          END;",
     )?;
-    refused(&l.host, &known, "session busy, retry with the same").await?;
+    let busy = format!("{:?}", api_once(&l.host, &known).await.unwrap_err());
+    ensure!(busy.contains("session busy, retry with the same"), "{busy}");
     db.execute_batch("DROP TRIGGER test_pause")?;
     assert_eq!(queue(&l).await?, json!(["unseen"]));
     soon(&l.host, &known).await?;
@@ -1028,7 +1028,7 @@ async fn assert_reply_mark(l: &Lab, command: &Value, expected: &Value) -> Result
     );
     stream.write_all(request.as_bytes()).await?;
     let mut text = String::new();
-    timeout(Duration::from_secs(5), stream.read_to_string(&mut text)).await??;
+    awaited(stream.read_to_string(&mut text)).await?;
     let (headers, _) = text.split_once("\r\n\r\n").context("HTTP")?;
     assert!(
         headers
@@ -1055,7 +1055,7 @@ async fn pause_mark_second_tab_waits_for_the_cut_hold() -> Result<()> {
         .arg(l.host.addr.to_string())
         .kill_on_drop(true)
         .status();
-    assert!(timeout(Duration::from_secs(15), page).await??.success());
+    assert!(awaited(page).await?.success());
     sent(&mut l.ws, "second").await?;
     assert!(!paused(&l).await?);
     quiet(&mut l.ws).await?;
