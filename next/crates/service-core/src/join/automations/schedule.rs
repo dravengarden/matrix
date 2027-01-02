@@ -1,6 +1,7 @@
 use super::super::events::Ending;
 use super::timing::Due;
 use super::*;
+use clock::Instant;
 
 pub(super) fn enqueue(
     tx: &Transaction<'_>,
@@ -9,8 +10,9 @@ pub(super) fn enqueue(
     now: u64,
     due: Option<u64>,
 ) -> Result<bool> {
-    // One outstanding start, and at most 24 attempts of an interval in a
-    // rolling day. A cron plan runs as often as its approval said. A clock
+    // One outstanding start. A cron plan, and an interval approved without a
+    // count, run as often as the approval said. Every other plan keeps its
+    // 24 attempts in a rolling day. A clock
     // step backwards cannot clear the budget or reuse a consumed due time.
     let session = format!("n-auto-{}", random()?);
     Ok(tx.execute("INSERT INTO automation_runs(owner,id,session,title,account,revision,created,due,state,plan,binding)
@@ -20,7 +22,7 @@ pub(super) fn enqueue(
         AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM automation_runs WHERE owner=?1 AND id=?2 AND due IS NOT NULL AND created>?4-60000))
         AND NOT EXISTS(SELECT 1 FROM automation_spent WHERE owner=?1 AND id=?2 AND due=?5)
         AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM automation_spent WHERE owner=?1 AND id=?2 AND due IS NOT NULL AND created>?4-60000))
-        AND (instr(binding,' {\"cron\"')>0 OR (SELECT count(*) FROM automation_runs WHERE owner=?1 AND id=?2 AND created>?4-86400000)
+        AND (instr(binding,' {\"cron\"')>0 OR instr(binding,'\"uncounted\":true')>0 OR (SELECT count(*) FROM automation_runs WHERE owner=?1 AND id=?2 AND created>?4-86400000)
           + (SELECT count(*) FROM automation_spent WHERE owner=?1 AND id=?2 AND created>?4-86400000)<24)
         ON CONFLICT(owner,id,due) DO NOTHING",(owner,id,session,now,due))?==1)
 }
@@ -107,6 +109,13 @@ pub(super) fn tick(
     Ok(odd)
 }
 
+/// The run is blocked and its plan waits for a new approval.
+const UNSEEN: &str = "unseen";
+
+/// How long a worker may take to confirm the model, the effort and the mode.
+/// Nobody can choose other ones for a run.
+const ANSWER_MS: u128 = 300_000;
+
 // The definition can change while a worker or checkout is pending. The
 // prompt claim is the point of no return. After that, only delivery evidence
 // may close this run, even if the person has changed the next revision.
@@ -142,14 +151,18 @@ impl Joined {
         let now = (self.now)();
         let refusal = if !current {
             Some("cancelled")
+        } else if self.unanswered_ms(session) > ANSWER_MS || options::refused(tx, session)? {
+            Some("failed")
         } else if due.is_some_and(|at| {
             now.saturating_sub(at)
                 .saturating_sub(self.automation_wait_ms(session))
                 > plan.window_ms.max(60_000)
         }) {
             Some("skipped")
-        } else if self.binding(&plan).ok().as_ref() != Some(&pin) {
+        } else if self.approved_against(&plan).ok().as_deref() != Some(timing::digest_of(&pin)) {
             Some("blocked")
+        } else if timing::outdated(&plan, &pin)?.is_some() {
+            Some(UNSEEN)
         } else {
             None
         };
@@ -255,6 +268,10 @@ impl Joined {
                 self.set_run(&s, "starting", "blocked")?;
                 return Ok(());
             }
+            let Ok(timing::Runs { model, effort }) = timing::runs(&plan) else {
+                self.set_run(&s, "starting", "blocked")?;
+                return Ok(());
+            };
             let request = Request::Create(Create {
                 tag: CreateTag::Create,
                 agent: None,
@@ -265,8 +282,8 @@ impl Joined {
                 provider: "codex".into(),
                 project: Some(plan.project),
                 first: Some(plan.text),
-                model: None,
-                effort: None,
+                model,
+                effort,
                 mode: Some("read-only".into()),
             });
             let run = Principal::Automation {
@@ -290,6 +307,12 @@ impl Joined {
         }
         Ok(())
     }
+    fn unanswered_ms(&self, s: &str) -> u128 {
+        let rt = self.runtime.lock().unwrap();
+        rt.automation_asked
+            .get(s)
+            .map_or(0, |at| at.elapsed().as_millis())
+    }
     /// The plan of a queued run, or none if it may not start any more.
     fn take_run(&self, s: &str) -> Result<Option<AutomationPlan>> {
         self.db.write_with(|tx| {
@@ -300,10 +323,19 @@ impl Joined {
             ensure!(taken == 1, "already taken");
             let approval = self.automation_approval(tx, s)?;
             if let Some(reason) = approval.refusal {
+                let unseen = reason == UNSEEN;
                 tx.execute(
                     "UPDATE automation_runs SET state=? WHERE session=?",
-                    (reason, s),
+                    (if unseen { "blocked" } else { reason }, s),
                 )?;
+                if unseen {
+                    tx.execute(
+                        "UPDATE automations SET state='paused',due=NULL,challenge=NULL,revision=revision+1
+                         WHERE state='active' AND (owner,id,revision)=
+                         (SELECT owner,id,revision FROM automation_runs WHERE session=?)",
+                        [s],
+                    )?;
+                }
                 return Ok(None);
             }
             Ok(Some(approval.plan))
@@ -350,7 +382,9 @@ impl Joined {
             stop_failing(tx, s)
         })?;
         if new != "starting" {
-            self.runtime.lock().unwrap().automation_wait.remove(s);
+            let mut rt = self.runtime.lock().unwrap();
+            rt.automation_wait.remove(s);
+            rt.automation_asked.remove(s);
         }
         self.changed(s);
         Ok(())
@@ -441,11 +475,29 @@ impl Joined {
                 },
             );
         }
+        // The worker is there and waits for nothing but its options.
+        let asked = self.db.read_with(|tx| {
+            Ok(match machine::view(tx, s)? {
+                Some(v) if v.binding.worker.is_some() => options::pending(tx, &v)?.is_some(),
+                _ => false,
+            })
+        })?;
+        if asked {
+            let mut rt = self.runtime.lock().unwrap();
+            rt.automation_asked
+                .entry(s.into())
+                .or_insert_with(Instant::now);
+        }
         if let Some(reason) = self
             .db
             .read_with(|tx| Ok(self.automation_approval(tx, s)?.refusal))?
         {
-            return Ok(reason);
+            return Ok(match reason {
+                // Too late because of the worker: one more failed start.
+                "skipped" if asked => "failed",
+                UNSEEN => "blocked",
+                reason => reason,
+            });
         }
         // A refused worker event remains parked even if the hold is lifted
         // before this dispatcher wakes up. Re-evaluation is never automatic.

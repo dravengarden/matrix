@@ -6,6 +6,10 @@ use jiff::civil::DateTime;
 use jiff::tz::{Disambiguation, TimeZone};
 use jiff::{Timestamp, ToSpan as _};
 
+pub mod bundle;
+pub mod plan;
+pub mod wait;
+
 /// `automations.min_interval` of the old Matrix.
 const SHORTEST_MS: i64 = 5 * 60_000;
 /// A start up to a minute late is on time, also when missed slots are skipped.
@@ -26,6 +30,18 @@ impl Refusal {
             Self::Invalid => "invalid_cron",
             Self::Unreachable => "unreachable_cron_schedule",
             Self::TooOften => "below_min_interval",
+        }
+    }
+
+    /// The same for a reader.
+    #[must_use]
+    pub const fn said(self) -> &'static str {
+        match self {
+            Self::Invalid => {
+                "Give expr as five cron fields (minute, hour, day, month, weekday) and timezone as an IANA name such as Asia/Shanghai."
+            }
+            Self::Unreachable => "This expression names a date that never comes.",
+            Self::TooOften => "Two runs would be less than five minutes apart.",
         }
     }
 }
