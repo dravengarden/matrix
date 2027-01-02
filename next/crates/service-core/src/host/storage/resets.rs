@@ -156,7 +156,7 @@ impl Quotas {
 
 fn key() -> Result<String> {
     let mut id = [0; 16];
-    getrandom::fill(&mut id).map_err(|_| anyhow::anyhow!("randomness unavailable"))?;
+    ids::fill(&mut id).map_err(|_| anyhow::anyhow!("randomness unavailable"))?;
     Ok(format!("matrix-reset-{:032x}", u128::from_be_bytes(id)))
 }
 

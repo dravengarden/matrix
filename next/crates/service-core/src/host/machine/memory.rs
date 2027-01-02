@@ -104,7 +104,7 @@ impl Relay {
                     return reply(MemoryResponse::unavailable());
                 };
                 let mut bytes = [0; 24];
-                if getrandom::fill(&mut bytes).is_err() {
+                if ids::fill(&mut bytes).is_err() {
                     return reply(MemoryResponse::unavailable());
                 }
                 let key = super::super::trust::digest(&format!("{bytes:?}"));
