@@ -75,6 +75,18 @@ impl Right {
     }
 }
 
+/// A person went on without the end of this removal, so nobody will learn it.
+pub(crate) fn lost(tx: &Transaction<'_>, session: &str, operation: &str) -> Result<()> {
+    let what = json!({"status":"unknown",
+        "message":"the Machine never said what became of it, and a person changed the extension since. Read plugins.list"});
+    tx.execute(
+        "UPDATE agent_operations SET receipt=json_patch(receipt,?)
+            WHERE caller=? AND operation=? AND json_extract(receipt,'$.status')=?",
+        (what.to_string(), session, operation, OPEN),
+    )?;
+    Ok(())
+}
+
 /// Writes the end of a removal into the receipt that waits for it, in the
 /// transaction that closes the change.
 pub(crate) fn close(

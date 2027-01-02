@@ -50,7 +50,7 @@ impl Step {
             Self::Uninstall(step) => (&step.machine_id, &step.plugin_id),
         }
     }
-    fn over(&self) -> bool {
+    pub(super) fn over(&self) -> bool {
         let end = match self {
             Self::Install(step) => step.expires_at_ms,
             Self::Uninstall(step) => step.expires_at_ms,

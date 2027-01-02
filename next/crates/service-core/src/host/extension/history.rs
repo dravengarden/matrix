@@ -39,22 +39,29 @@ pub(super) fn claim(db: &Journal, cmd: &Cmd) -> Result<String> {
         Err(STALE)
     }
 }
-/// A change of this extension on this Machine has no known end yet.
-pub(super) fn unclear(
+/// The changes of this extension on this Machine without a known end.
+fn steps(tx: &rusqlite::Transaction<'_>, machine: &str, plugin: &str) -> anyhow::Result<Vec<Kept>> {
+    let mut rows = tx.prepare(
+        "SELECT receipt FROM service_extension_operations
+            WHERE machine=? AND plugin=? AND kind='step'",
+    )?;
+    let rows = rows.query_map([machine, plugin], |r| r.get::<_, String>(0))?;
+    rows.map(|text| Ok(serde_json::from_str(&text?)?)).collect()
+}
+/// Whether such a change holds the next one. A person may go on once the Machine
+/// can no longer start it, so a lost end never blocks an extension for good.
+pub(super) fn held(
     tx: &rusqlite::Transaction<'_>,
     machine: &str,
     plugin: &str,
+    person: bool,
 ) -> anyhow::Result<bool> {
-    Ok(tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM service_extension_operations
-            WHERE machine=? AND plugin=? AND kind='step')",
-        [machine, plugin],
-        |r| r.get(0),
-    )?)
+    let steps = steps(tx, machine, plugin)?;
+    Ok(steps.iter().any(|kept| !person || !kept.step.over()))
 }
-/// False if this operation was sent before, or if the end of an earlier change of
-/// the same extension is not known. `asked` is the receipt that waits
-/// for its end.
+/// False if this operation was sent before, or if an earlier change of the same
+/// extension holds it. `asked` is the receipt that waits for its end. Without
+/// one a person wants it, and then the history keeps what stayed unknown.
 pub(super) fn claim_in(
     tx: &rusqlite::Transaction<'_>,
     cmd: &Cmd,
@@ -69,9 +76,10 @@ pub(super) fn claim_in(
     let second = Kept { step, asked };
     let (step, text) = (&second.step, serde_json::to_string(&second)?);
     let (machine, plugin) = step.place();
-    if unclear(tx, machine, plugin)? {
+    if held(tx, machine, plugin, second.asked.is_none())? {
         return Ok(false);
     }
+    let lost = steps(tx, machine, plugin)?;
     let (version, generation) = match step {
         Step::Install(s) => (&s.plugin_version, &s.generation_digest),
         Step::Uninstall(s) => (&s.plugin_version, &s.generation_digest),
@@ -88,6 +96,14 @@ pub(super) fn claim_in(
     let id = kept(id);
     let row = rusqlite::params![id, machine, plugin, "step", version, generation, at, text];
     insert.execute(row)?;
+    // Nobody looks for these any more, and nothing sends them again.
+    for old in lost {
+        let id = kept(old.step.id());
+        tx.execute("DELETE FROM service_extension_operations WHERE id=?", [id])?;
+        if let Some((session, operation)) = old.asked {
+            plugins::lost(tx, &session, &operation)?;
+        }
+    }
     Ok(true)
 }
 /// The commands whose end is not known.
@@ -138,8 +154,8 @@ pub(super) fn close(db: &Journal, id: &str, end: &End) -> Result<()> {
     })
     .map_err(|_| UNKNOWN)
 }
-/// `full` says more than the page can read: what the Machine confirmed for a
-/// removal.
+/// `full` is for a session. It says more than the page can read: what the Machine
+/// confirmed for a removal.
 pub(super) fn read(
     db: &Journal,
     machine: &str,
@@ -150,7 +166,7 @@ pub(super) fn read(
 ) -> Result<Value> {
     db.read_with(|tx|{
         let mut entries=Vec::new();
-        let mut unresolved=false;
+        let unresolved=held(tx,machine,plugin,!full)?;
         for kind in ["install","uninstall"]{
             let mut stmt=tx.prepare("SELECT id,version,digest,started,completed,receipt FROM service_extension_operations
                 WHERE machine=? AND plugin=? AND kind=? ORDER BY started DESC,rowid DESC LIMIT 32")?;
@@ -171,7 +187,6 @@ pub(super) fn read(
                     });
                 }
                 if end.is_none(){
-                    unresolved=true;
                     op["phase"]=json!("needs_attention");
                     op["problem"]=json!("unknown_machine_outcome");
                     op["attention_from"]=json!(if kind=="install"{"installing"}else{"uninstalling"});
@@ -241,12 +256,13 @@ fn lost_extension_reply_is_visible_and_cannot_be_dispatched_again() -> anyhow::R
         ),
         contract_fingerprint: hash(b"contract"),
         plan_digest: hash(b"plan"),
-        expires_at_ms: 1234,
+        expires_at_ms: now() as i64 + 60_000,
     };
-    let cmd = Cmd::UninstallPluginStep {
+    let command = |step: &UninstallStep| Cmd::UninstallPluginStep {
         request_id: "request".into(),
-        step: Box::new(step),
+        step: Box::new(step.clone()),
     };
+    let cmd = command(&step);
     let id = claim(&db, &cmd).unwrap();
     assert_eq!(claim(&db, &cmd), Err(STALE));
     let view = read(
@@ -274,5 +290,26 @@ fn lost_extension_reply_is_visible_and_cannot_be_dispatched_again() -> anyhow::R
         .unwrap()["entries"][0]["operation"]["phase"],
         "completed"
     );
+
+    // A lost end holds the next change while the Machine could still start it.
+    // After that only a person goes on, and the old one stays unknown.
+    let named = |id: &str, expires_at_ms: i64| {
+        command(&UninstallStep {
+            operation_id: id.into(),
+            expires_at_ms,
+            ..step.clone()
+        })
+    };
+    let (late, next) = (
+        named("ext-lost", 1234),
+        named("ext-next", step.expires_at_ms),
+    );
+    claim(&db, &late).unwrap();
+    assert!(!db.write_with(|tx| claim_in(tx, &next, Some(("session", "operation"))))?);
+    claim(&db, &next).unwrap();
+    assert_eq!(claim(&db, &late), Err(STALE));
+    assert_eq!(claim(&db, &named("ext-more", 1234)), Err(STALE));
+    let open = open(&db)?;
+    assert_eq!(open.iter().map(Step::id).collect::<Vec<_>>(), ["ext-next"]);
     Ok(())
 }
