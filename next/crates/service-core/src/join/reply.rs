@@ -129,15 +129,22 @@ impl Joined {
         let Some(mut reply) = self.answer(session, id, 0)? else {
             return Ok(None);
         };
-        reply.text += match self.stop_reason(session, id)?.as_deref() {
+        let mark = match self.stop_reason(session, id)?.as_deref() {
             Some("MaxTokens" | "max_tokens") => {
                 "\n\n[The answer was cut off at the model's length limit.]"
             }
             Some(r) if events::Ending::of(r) == events::Ending::Failed => {
                 "\n\n[This turn ended with an error. The answer can be incomplete.]"
             }
-            _ => "",
+            _ => return Ok(Some(reply)),
         };
+        // A history cuts a reply at PAGE, and the mark must not be what goes.
+        // The whole text stays behind the reference.
+        let room = PAGE as usize - mark.chars().count();
+        if let Some((end, _)) = reply.text.char_indices().nth(room) {
+            reply.text.truncate(end);
+        }
+        reply.text += mark;
         Ok(Some(reply))
     }
 

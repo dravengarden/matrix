@@ -124,7 +124,12 @@ async fn goes_on(l: &mut Lab) -> Result<()> {
 #[ignore = "staged session"]
 async fn a_cut_answer_does_not_look_complete() -> Result<()> {
     let failed = "error: Internal error: Anthropic stream ended before message_stop";
+    // One that reaches the limit of a history loses text, never its mark.
+    let long = "é".repeat(9000);
+    let mark = "\n\n[The answer was cut off at the model's length limit.]";
+    let cut = format!("{}{mark}", "é".repeat(8192 - mark.len()));
     for (text, reason, want) in [
+        (long.as_str(), "MaxTokens", cut.as_str()),
         (
             "half",
             failed,
