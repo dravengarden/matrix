@@ -5,6 +5,7 @@ mod delegate;
 mod errors;
 mod inline;
 mod installs;
+mod plugins;
 mod queue;
 mod reads;
 mod select;
@@ -45,6 +46,7 @@ const PARTS: &[Part] = &[
     sessions::PART,
     create::PART,
     delegate::PART,
+    plugins::PART,
     installs::PART,
 ];
 

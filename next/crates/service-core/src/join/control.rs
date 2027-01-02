@@ -12,6 +12,7 @@ pub(super) mod delegated;
 mod goal;
 pub mod inline;
 pub mod installs;
+pub mod plugins;
 pub(crate) mod routes;
 mod wave;
 pub(super) use goal::Progress;

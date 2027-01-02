@@ -43,6 +43,17 @@ pub(super) fn claim_in(tx: &rusqlite::Transaction<'_>, cmd: &Cmd) -> anyhow::Res
     )?;
     Ok(count == 1)
 }
+/// The result that the Machine confirmed.
+pub(super) fn outcome(db: &Journal, id: &str) -> anyhow::Result<Value> {
+    db.read_with(|tx| {
+        let receipt: String = tx.query_row(
+            "SELECT receipt FROM service_extension_operations WHERE id=? AND completed IS NOT NULL",
+            [id],
+            |r| r.get(0),
+        )?;
+        Ok(serde_json::from_str(&receipt)?)
+    })
+}
 pub(super) fn complete(db: &Journal, id: &str, receipt: Value) -> Result<()> {
     db.write_with(|tx|{
         ensure!(tx.execute("UPDATE service_extension_operations SET completed=max(started,?),receipt=? WHERE id=? AND completed IS NULL",
@@ -50,12 +61,15 @@ pub(super) fn complete(db: &Journal, id: &str, receipt: Value) -> Result<()> {
         Ok(())
     }).map_err(|_|UNKNOWN)
 }
-fn read(
+/// `full` says more than the page can read: what the Machine confirmed for a
+/// removal.
+pub(super) fn read(
     db: &Journal,
     machine: &str,
     plugin: &str,
     plugin_kind: &PluginKind,
     enabled: bool,
+    full: bool,
 ) -> Result<Value> {
     db.read_with(|tx|{
         let mut entries=Vec::new();
@@ -81,6 +95,9 @@ fn read(
                     op["machine_receipt"]=serde_json::from_str(row.get::<_,Option<String>>(5)?.as_deref().unwrap_or("null"))?;
                     entries.push(json!({"kind":kind,"operation":op}));
                 }else{
+                    if full{
+                        op["machine_receipt"]=serde_json::from_str(row.get::<_,Option<String>>(5)?.as_deref().unwrap_or("null"))?;
+                    }
                     op["affected_session_count"]=json!(0);
                     op["purge_after_ms"]=json!(0);
                     op["cause"]=Value::Null;
@@ -107,9 +124,10 @@ pub(super) async fn list(
         .map_or(PluginKind::WorkspaceExtension, |r| {
             r.desired.release.plugin_kind.clone()
         });
-    let rows = tokio::task::spawn_blocking(move || read(&m.db, &machine, &plugin, &kind, enabled))
-        .await
-        .map_err(|_| UNKNOWN)??;
+    let rows =
+        tokio::task::spawn_blocking(move || read(&m.db, &machine, &plugin, &kind, enabled, false))
+            .await
+            .map_err(|_| UNKNOWN)??;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(rows)).into_response())
 }
 
@@ -150,6 +168,7 @@ fn lost_extension_reply_is_visible_and_cannot_be_dispatched_again() -> anyhow::R
         "tools",
         &PluginKind::WorkspaceExtension,
         true,
+        false,
     )
     .unwrap();
     assert_eq!(view["requires_reconciliation"], true);
@@ -162,7 +181,8 @@ fn lost_extension_reply_is_visible_and_cannot_be_dispatched_again() -> anyhow::R
             "fixture",
             "tools",
             &PluginKind::WorkspaceExtension,
-            true
+            true,
+            false
         )
         .unwrap()["entries"][0]["operation"]["phase"],
         "completed"

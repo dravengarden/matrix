@@ -166,6 +166,7 @@ pub struct Machines {
     shared: Vec<Arc<Shared>>,
     reclaims: Mutex<reclaim::Reclaims>,
     pub(super) installs: std::sync::OnceLock<std::sync::Weak<super::extension::request::Desk>>,
+    pub(super) extensions: std::sync::OnceLock<std::sync::Weak<super::extension::Manager>>,
 }
 impl Machines {
     pub(super) fn new(
@@ -227,6 +228,7 @@ impl Machines {
             shared,
             reclaims: Default::default(),
             installs: Default::default(),
+            extensions: Default::default(),
         }))
     }
 

@@ -1,6 +1,7 @@
 //! An agent asks for an extension and a person decides on the page. The bytes
 //! are here, hashed and checked before the person sees anything, and only a
 //! press of that person in a browser that signed in just now sends them on.
+pub use super::agent::Refusal;
 use super::{catalog::Release, *};
 use crate::account_contract::{InstallAnswer, InstallCard, InstallQuestions};
 use crate::join::{
@@ -17,8 +18,6 @@ use tokio::{
     task::spawn_blocking,
 };
 
-/// A code, and what is wrong. Nothing was asked.
-pub type Refusal = (&'static str, String);
 type Held<T> = std::result::Result<T, Refusal>;
 
 /// An open question is looked at this often.
@@ -67,7 +66,7 @@ impl Drop for Busy {
 /// A person pressed Install in a browser that signed in just now. Only `by`
 /// makes one, and the sign-in is asked again when the command leaves.
 struct Pressed {
-    headers: HeaderMap,
+    approval: Approval,
     until_ms: u64,
 }
 
@@ -79,7 +78,7 @@ impl Pressed {
             return Err(Code::PRECONDITION_REQUIRED);
         }
         Ok(Self {
-            headers,
+            approval: Approval::Browser(headers),
             until_ms: until.saturating_mul(1000),
         })
     }
@@ -713,7 +712,7 @@ impl Desk {
         let manager = &self.manager;
         let guard = dispatch_guard(
             manager.auth.clone(),
-            pressed.headers,
+            pressed.approval,
             manager.db.clone(),
             Some(platform),
         );

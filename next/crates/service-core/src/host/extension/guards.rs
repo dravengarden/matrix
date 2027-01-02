@@ -29,7 +29,7 @@ fn extension_dispatch_rechecks_browser_proof() -> anyhow::Result<()> {
     let mut headers = HeaderMap::new();
     headers.insert(header::ORIGIN, "https://service.invalid".parse()?);
     headers.insert(header::COOKIE, "__Host-session=gone".parse()?);
-    let authorize = dispatch_guard(auth, headers, db, None);
+    let authorize = dispatch_guard(auth, Approval::Browser(headers), db, None);
     assert_eq!(authorize(&Value::Null).unwrap_err(), Code::FORBIDDEN);
     Ok(())
 }
