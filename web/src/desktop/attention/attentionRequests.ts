@@ -1,6 +1,7 @@
 import { isContextClear } from "../../contextBoundaries";
 import { type CallApproval, callApprovalTitle, callApprovalPresetLabel } from "../../callApproval";
 import { agentLabel } from "../../agentTools";
+import { type InstallRequest, installTitle } from "../../installRequest";
 import { type PendingPermission, pendingPermissions } from "../../deriveTailSelectors";
 import { elicitationOf, hasElicitationPayload } from "../../elicitation";
 import type { DelegatedInput } from "../../delegation/delegatedInputsModel";
@@ -54,7 +55,16 @@ export interface UnavailableAttention extends AttentionBase {
   readonly kind: "unavailable";
 }
 
-export type AttentionRequest = PermissionAttention | CallAttention | UnavailableAttention;
+export interface InstallAttention extends AttentionBase {
+  readonly kind: "install";
+  readonly card: InstallRequest;
+}
+
+export type AttentionRequest =
+  | PermissionAttention
+  | CallAttention
+  | InstallAttention
+  | UnavailableAttention;
 
 export type OrderedAttention = AttentionRequest & {
   readonly sinceMs: number;
@@ -187,6 +197,21 @@ export function callAttention(owner: AttentionOwner, approval: CallApproval): Ca
   };
 }
 
+export function installAttention(owner: AttentionOwner, card: InstallRequest): InstallAttention {
+  const identity = JSON.stringify(["install", card.session, card.operation]);
+  return {
+    key: JSON.stringify([identity, card.binding]),
+    identity,
+    owner,
+    kind: "install",
+    card,
+    title: "Extension requested",
+    subject: installTitle(card),
+    risk: "write",
+    count: 1,
+  };
+}
+
 export function attentionFromDelegatedQuestion(
   owner: AttentionOwner,
   entry: DelegatedInput,
@@ -237,9 +262,11 @@ export function unavailableAttention(owner: AttentionOwner, count: number): Unav
   };
 }
 
+/** Requests whose details are in the transcript. An extension brings its own. */
 export function sessionAttentionCount(session: SessionMeta): number {
   const attention = session.attention;
-  return (attention?.approvals ?? 0) + (attention?.questions ?? 0) + (attention?.other ?? 0);
+  const all = (attention?.approvals ?? 0) + (attention?.questions ?? 0) + (attention?.other ?? 0);
+  return all - (attention?.installs ?? 0);
 }
 
 export function sessionCanWait(session: SessionMeta): boolean {

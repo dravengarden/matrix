@@ -264,6 +264,7 @@ export function ComposerWorkspace({
     plan,
     pendingPermission,
     callApproval,
+    installRequest,
     approvalDocked,
     dismissPlan,
     showPlan,
@@ -492,6 +493,7 @@ export function ComposerWorkspace({
         pendingPermission={pendingPermission}
         pendingPermissionCount={timelineState.pendingPermissionCount}
         callApproval={callApproval}
+        installRequest={installRequest}
         approvalDocked={approvalDocked}
         showPlan={showPlan}
         plan={plan}

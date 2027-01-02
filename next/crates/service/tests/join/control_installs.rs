@@ -273,7 +273,7 @@ async fn an_extension_is_installed_once_and_only_by_a_person_who_signed_in_just_
     ensure!(r.decides(&card, true, "none=1").await?.0 != 204);
     let (status, _) = r.decides(&card, true, "__Host-session=synthetic").await?;
     assert_eq!(status, 428);
-    assert_eq!(r.cards().await?, [card.clone()]);
+    assert_eq!(r.cards().await?, std::slice::from_ref(&card));
     let person = issuer.sign_in(&r.host).await?;
     let mut other = card.clone();
     other["binding"] = json!(format!("sha256:{}", "0".repeat(64)));

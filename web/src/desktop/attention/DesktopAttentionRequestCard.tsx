@@ -1,5 +1,7 @@
 import { Box } from "@mui/material";
 import { ElicitationFields } from "../../ElicitationFields";
+import { InstallRequestFacts } from "../../InstallRequestOverlay";
+import { useInstallAnswer } from "../../installRequest";
 import { ProviderIcon } from "../../ProviderIcon";
 import { Text, WidgetChip, WidgetEvidence, UI_ICON, UI_SPACE, UI_WEIGHT, uiSize } from "../../ui";
 import {
@@ -7,7 +9,12 @@ import {
   type DesktopApprovalDockViewProps,
 } from "../DesktopApprovalDockView";
 import type { AttentionAnswers } from "./attentionAnswers";
-import type { AttentionRequest, CallAttention, PermissionAttention } from "./attentionRequests";
+import type {
+  AttentionRequest,
+  CallAttention,
+  InstallAttention,
+  PermissionAttention,
+} from "./attentionRequests";
 import {
   useDesktopCallApprovalController,
   useDesktopPermissionController,
@@ -162,9 +169,48 @@ function CallApprovalCard(props: DesktopAttentionRequestCardProps & { request: C
   );
 }
 
+function InstallCard(props: DesktopAttentionRequestCardProps & { request: InstallAttention }) {
+  const { card, subject } = props.request;
+  const { busy, failure, answer } = useInstallAnswer(card);
+  return (
+    <DesktopApprovalDockView
+      {...commonProps(props)}
+      approvalTarget={`install:${card.operation}`}
+      approvalRequest={card.binding}
+      subject={subject}
+      choices={[
+        {
+          id: "install",
+          kind: "install",
+          label: "Install",
+          primary: false,
+          reject: false,
+          run: () => answer(true),
+        },
+        {
+          id: "refuse",
+          kind: "reject_once",
+          label: "Refuse",
+          primary: false,
+          reject: true,
+          run: () => answer(false),
+        },
+      ]}
+      busyId={busy}
+      notice={failure}
+      noticeTone="error"
+    >
+      <WidgetEvidence>
+        <InstallRequestFacts card={card} />
+      </WidgetEvidence>
+    </DesktopApprovalDockView>
+  );
+}
+
 export function DesktopAttentionRequestCard(props: DesktopAttentionRequestCardProps) {
   const request = props.request;
   if (request.kind === "call") return <CallApprovalCard {...props} request={request} />;
+  if (request.kind === "install") return <InstallCard {...props} request={request} />;
   if (request.kind !== "unavailable") return <PermissionCard {...props} request={request} />;
   return (
     <DesktopApprovalDockView
