@@ -1,6 +1,7 @@
 import { readObject, objectValue } from "./fixture/inspect.ts";
 import { isTruthy } from "./truth.ts";
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { test } from "./fixture/time.ts";
 import { SideQuestions } from "./side.ts";
 import type { Json } from "./wire.ts";
 

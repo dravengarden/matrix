@@ -1,5 +1,6 @@
 import { requestBody, matcher, fieldAt, required, readCommand } from "./fixture/inspect.ts";
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { Delivery } from "./dispatch.ts";
 import { Memory, locks } from "./fixture/journal.ts";
 import { Matrix } from "./line.ts";
@@ -17,7 +18,7 @@ const store = (map = new Map<string, string>()) => ({
   removeItem: (key: string) => void map.delete(key),
 });
 const settle = async (done: () => boolean) => {
-  for (let i = 0; i < 400 && !done(); i++) await Bun.sleep(5);
+  for (let i = 0; i < 400 && !done(); i++) await sleep(5);
   expect(done()).toBe(true);
 };
 
@@ -31,7 +32,7 @@ function device(answer: (q: Asked) => Response | undefined) {
     questions: 0, queued: 0, start: { tag: "ready" }, provider: "codex", paused: paused || undefined });
   const call: Call = async (_path, init) => {
     const query = requestBody(init.body);
-    await Bun.sleep(1);
+    await sleep(1);
     if (query.tag === "list") return reply({ tag: "listing", sessions: [summary()] });
     if (query.tag === "info") return reply({}, 404);
     if (query.tag === "history") return reply({ tag: "record", summary: summary(), items: [], queue: { prompts: [] }, pause_mark: now });
@@ -45,7 +46,7 @@ function device(answer: (q: Asked) => Response | undefined) {
   const open = async () => {
     const presses = new Presses(() => tab, () => browser);
     let live = true;
-    const delivery = new Delivery("p", ledger, journal, call, () => live, () => undefined, lock, () => Bun.sleep(5));
+    const delivery = new Delivery("p", ledger, journal, call, () => live, () => undefined, lock, () => sleep(5));
     delivery.resends.session = () => "codex";
     const service = new Service((path, init) => delivery.call(path, init));
     const line = new Matrix(service, receipts, 10_000, 5, undefined, 10_000, presses);
@@ -70,7 +71,7 @@ test("a text of Send & pause that never left stays one on the next line", async 
   // It waits behind the selection when the line breaks.
   first.line.waitForSelection = () => new Promise(() => undefined);
   void first.line.receive(row).catch(() => undefined);
-  await Bun.sleep(20);
+  await sleep(20);
   first.close();
   expect(it.prompts()).toEqual([]);
   it.hold(2);
@@ -194,7 +195,7 @@ test("a text kept through a restore is pressed again by the decision", async () 
   const delivery = new Delivery("p", ledger, journal, async (_path, init) => {
     sent.push(readCommand(init.body));
     return new Response(null, { status: 503 });
-  }, () => true, () => undefined, locks(), () => Bun.sleep(5));
+  }, () => true, () => undefined, locks(), () => sleep(5));
   delivery.press = () => ({ pause_mark: mark(9) });
   await journal.add({ id: "row", owner: "p", mark: "b".repeat(24), lane: JSON.stringify(["p", "b".repeat(24), session]),
     path: "/v1/commands", method: "POST", headers: [["content-type", "application/json"]],
