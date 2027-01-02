@@ -4107,6 +4107,10 @@ const cases: Readonly<
   },
   async slowTakeBack(context,url,phone) {
     const page=await openWorkSession(context,url,["slowReceipt","spaceShort"]);
+    // As the service does. Without beats the page rightly opens a new watch.
+    beats = setInterval(() => {
+      for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
+    }, 10_000);
     await page.evaluate(()=>{
       Object.defineProperty(navigator,"clipboard",{value:{writeText:async (value:string)=>{sessionStorage.setItem("copied",value);}}});
     });
@@ -5010,7 +5014,7 @@ const cases: Readonly<
     running = "n-first";
     const page = context.pages()[0] ?? await context.newPage();
     await page.goto(url + "?session=n-first");
-    await page.getByText(/Wait for this Steer/).filter({visible:true}).first().waitFor({timeout:10000});
+    await page.getByText(/Waiting for the previous Steer/).filter({visible:true}).first().waitFor({timeout:10000});
     assert.doesNotMatch(await page.locator("body").innerText(), /Steer · taken/);
   },
   async holderTitle(context, url, _phone) {
