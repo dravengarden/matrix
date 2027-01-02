@@ -384,14 +384,9 @@ mod tests {
             methods["calls.start"],
             super::super::input::CALL_INPUT_KEYS
                 .iter()
-                .filter(|k| **k != "design"
-                    && **k != "capability"
-                    && **k != "ask"
-                    && **k != "sessions"
-                    && **k != "files"
-                    && **k != "root"
-                    && **k != "task"
-                    && **k != "base")
+                .filter(|k| **k != "design" && **k != "capability")
+                // Resolved to provider and preset before the rest is read.
+                .chain(&["agent", "overrides"])
                 .map(|k| format!("{k}?"))
                 .collect()
         );

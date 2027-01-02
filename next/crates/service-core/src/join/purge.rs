@@ -3321,7 +3321,9 @@ pub(crate) mod tests {
             "backup_history",
         ];
         // They mean something else in these tables.
-        const OTHER: [(&str, &str); 11] = [
+        const OTHER: [(&str, &str); 12] = [
+            // Always its caller.
+            ("agent_call_asks", "child"),
             // Goes with `forget_session`, and reading is no change of the session.
             ("reader_sent", "session"),
             ("steer_sources", "source"),
