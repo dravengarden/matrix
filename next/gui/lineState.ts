@@ -569,6 +569,8 @@ export abstract class LineState {
   restMs = 5000;
   /** Called when reads fail again and again: the line may be a bad one. */
   broken: (() => void) | undefined;
+  /** The stream of the open conversation ended by itself. */
+  streamEnded: (() => void) | undefined;
   /** The conversation a person looks at, and whether the service sends it. */
   looking: () => string | undefined = () => undefined;
   grows = false;

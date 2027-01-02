@@ -42,7 +42,7 @@ import type { PageContext } from "./pageContext.ts";
 
 export class PageRoutes {
   readonly app:PageContext;
-  readonly nowhere = new Nowhere();
+  readonly nowhere: Nowhere = new Nowhere();
   constructor(app:PageContext){this.app=app;}
   async waitForList(signal: AbortSignal, conversation = false): Promise<void> {
     const readyLine = () => conversation ? this.app.active?.reading() : this.app.active?.connected();
