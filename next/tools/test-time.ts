@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 const LIST = new URL("test-time.json", import.meta.url);
 const WAITS = /\bBun\.sleep\(|\.waitForTimeout\(|\bsetTimeout\(|\bsetInterval\(|["'](?:node:)?timers\/promises["']/g;
 /** A test that takes `test` from here runs on the fake clock, and so do its timers. */
-const SIMULATED = /import \{[^}]*\btest\b[^}]*\} from "[^"]*fixture\/time\.ts"/;
+const SIMULATED = /import \{[^}]*\btest\b[^}]*\} from\s"[^"]*fixture\/time\.ts"/;
 
 export function waits(source: string): number {
   const code = source.replace(/^\s*\/\/.*$/gm, "");
