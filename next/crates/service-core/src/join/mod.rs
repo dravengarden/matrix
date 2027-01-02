@@ -84,6 +84,7 @@ mod sleep;
 mod wait;
 mod waking;
 pub use provider::ProviderKind;
+pub use purge::finish_deletions;
 mod automatic;
 mod clearing;
 mod delivery;
@@ -190,7 +191,7 @@ pub struct Joined {
     idle_delay: Option<std::time::Duration>,
     everyday: matrix_config::Handle,
     person_window: std::time::Duration,
-    runtime: Arc<std::sync::Mutex<wait::Runtime>>,
+    runtime: Arc<aside::Mutex<wait::Runtime>>,
     /// What the last pass of this account left out.
     faults: apart::Faults,
     idle_plugins: std::collections::BTreeSet<String>,
@@ -209,16 +210,22 @@ pub struct Joined {
     pub(crate) line: Arc<std::sync::OnceLock<machine_link::LineCheck>>,
     /// When this process first looked after the open calls.
     looked: Arc<std::sync::OnceLock<u64>>,
-    paid_ready: Arc<std::sync::Mutex<Option<machine_link::CheckReady>>>,
-    absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
+    paid_ready: Arc<aside::Mutex<Option<machine_link::CheckReady>>>,
+    absence: Arc<aside::Mutex<Option<machine_link::CheckGone>>>,
     pub(crate) notices: order::Notices,
     dispatch: Arc<tokio::sync::Notify>,
     chunks: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
     full: Arc<dyn Fn() -> bool + Send + Sync>,
     erased: purge::Fresh,
+    /// One of them takes what is left of the deletions.
+    settling: Arc<aside::Mutex<()>>,
     observed: purge::Observed,
     pub(crate) execution: Option<Arc<crate::execution::Network>>,
+    /// The same for the service as a whole, which deletes for every account.
+    relay: Option<Arc<crate::execution::Network>>,
+    /// The Machine of the workers, where the files are on another one.
+    head: Option<Arc<str>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -281,6 +288,7 @@ impl Principal {
 
 const BUSY: &str = "not accepted: session busy, retry with the same operation ID";
 const CHANGED: &str = "not accepted: session changed, retry with the same operation ID";
+const PENDING: &str = "not accepted: previous input still pending, command not sent";
 
 fn key(session: &str) -> String {
     format!("session:{session}")
@@ -361,7 +369,7 @@ impl Joined {
             traces: None,
             push: None,
             now: Arc::new(|| {
-                std::time::SystemTime::now()
+                clock::wall()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_millis()
@@ -381,8 +389,11 @@ impl Joined {
             active: Arc::default(),
             full: Arc::new(|| false),
             erased: Default::default(),
+            settling: Default::default(),
             observed: Default::default(),
             execution: None,
+            relay: None,
+            head: None,
             db,
             catalog,
             original: scope.clone(),
@@ -439,6 +450,45 @@ impl Joined {
         self.execution = Some(Arc::new(network));
         Ok(self)
     }
+    pub(crate) fn with_relay(mut self, network: &Arc<crate::execution::Network>) -> Self {
+        self.relay = Some(network.clone());
+        self
+    }
+    /// What closes the workspace of any session on another Machine.
+    fn closer(&self) -> Option<&Arc<crate::execution::Network>> {
+        self.relay.as_ref().or(self.execution.as_ref())
+    }
+    /// Workers of this account run on `machine`, their files and commands are
+    /// where the project is. Before the projects are given.
+    pub(crate) fn with_head(
+        mut self,
+        network: &Arc<crate::execution::Network>,
+        machine: &str,
+    ) -> Result<Self> {
+        ensure!(self.execution.is_none(), "execution already configured");
+        network.register(&self.scope, self.dispatch.clone())?;
+        self.execution = Some(network.clone());
+        self.head = Some(machine.into());
+        Ok(self)
+    }
+    /// The accounts that take new work when nobody names one. The program runs
+    /// beside the files if it can: only an account that is not signed in or not
+    /// admitted there gives way to one on a worker Machine without files.
+    fn nearest(all: Vec<&Self>) -> Vec<&Self> {
+        let ready = |s: &&&Self| !matches!((s.gate)(""), StartGate::Held | StartGate::LoginPending);
+        let (beside, away): (Vec<_>, Vec<_>) = all.into_iter().partition(|s| s.head.is_none());
+        if beside.is_empty()
+            || (!beside.iter().any(|s| ready(&s)) && away.iter().any(|s| ready(&s)))
+        {
+            away
+        } else {
+            beside
+        }
+    }
+    /// A code Machine of its own, which runs no worker and shows no project.
+    pub(super) fn dedicated_relay(&self) -> bool {
+        self.execution.as_ref().is_some_and(|n| n.dedicated())
+    }
     pub(crate) fn attach_execution(
         mut self,
         target: &crate::execution::Target,
@@ -481,6 +531,10 @@ impl Joined {
             ensure!(self.db.next(actor, (self.now)())?.is_none(), BUSY);
             return Ok(());
         }
+        // A wake for nothing would repeat a pass that fails here without a pause.
+        if self.db.next(actor, (self.now)())?.is_none() {
+            return Ok(());
+        }
         self.wake_dispatch();
         let drain = async {
             let mut head = None;
@@ -493,14 +547,16 @@ impl Joined {
                 if head.replace(id.clone()).is_some_and(|last| last != id) {
                     self.wake_dispatch();
                 }
-                next.await;
+                // A pass does not see what came after it began.
+                let pass = std::time::Duration::from_millis(25);
+                if clock::timeout(pass, next).await.is_err() {
+                    self.wake_dispatch();
+                }
             }
         };
-        tokio::time::timeout(std::time::Duration::from_secs(1), drain)
+        clock::timeout(std::time::Duration::from_secs(1), drain)
             .await
-            .map_err(|_| {
-                anyhow::anyhow!("not accepted: previous input still pending, command not sent")
-            })??;
+            .map_err(|_| anyhow::anyhow!(PENDING))??;
         Ok(())
     }
     /// Opt in on a member before assembling the directory. Closing intake
@@ -604,12 +660,12 @@ impl Joined {
     }
 
     async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
-        if let Request::Prompt(prompt) = request
-            && caller.signed_in()
+        if caller.signed_in()
             && self.recovered.is_some()
+            && let Some((_, session)) = request.key()
         {
             return self
-                .admit_prompt(&prompt.session, || {
+                .admit(session, || {
                     self.accept_with(caller.clone(), request, None, None, None)
                 })
                 .await;
@@ -763,6 +819,7 @@ impl Joined {
         {
             return Ok(Response::Accepted(Accepted {
                 tag: AcceptedTag::Accepted,
+                stopping: None,
                 session: session.into(),
                 operation: op.into(),
                 start: None,
@@ -867,7 +924,10 @@ impl Joined {
                             })?
                         {
                             None
-                        } else if caller.signed_in() && notice.is_none() && self.rested(session)? {
+                        } else if notice.is_none()
+                            && self.rested(session)?
+                            && (caller.signed_in() || self.may_go_on(&caller, session)?)
+                        {
                             restart = self.resume_start(session, reg)?.map(|r| r.after(&body));
                             restart.as_ref().map(|r| r.gate().clone())
                         } else if let Some(epoch) =
@@ -946,7 +1006,13 @@ impl Joined {
             Request::Stop(c) => {
                 let mut body = json!({"tag":"stop","prompt":c.prompt});
                 if c.turn_only == Some(true) {
-                    ensure!(caller.signed_in(), "person required");
+                    ensure!(
+                        caller.signed_in()
+                            || self
+                                .db
+                                .read_with(|tx| calls::asked(tx, &caller, session, &c.prompt))?,
+                        "person required"
+                    );
                     body["turn_only"] = json!(true);
                 }
                 body
@@ -1151,6 +1217,11 @@ impl Joined {
         }
         Ok(Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
+            stopping: if matches!(request, Request::Stop(_)) {
+                self.told_stopping(session)
+            } else {
+                None
+            },
             session: session.into(),
             operation: op.into(),
             start: if create {
@@ -1168,7 +1239,7 @@ impl Joined {
 
 // Cover preparation as well as the actor lane. Only the ledger answers
 // completed operations, including after restart.
-type Active = std::sync::Mutex<BTreeMap<(String, String), Principal>>;
+type Active = aside::Mutex<BTreeMap<(String, String), Principal>>;
 
 struct Submission<'a> {
     active: &'a Active,
@@ -1404,7 +1475,7 @@ impl Joined {
                 Some(_) => Some(LISTS.acquire().await?),
                 None => None,
             };
-            tokio::task::spawn_blocking(timings::carry_call(move || {
+            tasks::blocking(timings::carry_call(move || {
                 let _place = place;
                 crate::http::RECENT.sync_scope(recent, || service.read(&owner, &request))
             }))
@@ -1468,7 +1539,7 @@ async fn a_command_waits_for_every_due_input() -> Result<()> {
     }
     let service = Arc::new(Joined::new(db, Arc::default(), "one".into()).hosted("one"));
     // Like the dispatcher: a pass takes one input, then only a wake starts the next.
-    let dispatcher = tokio::spawn({
+    let dispatcher = tasks::spawn({
         let service = service.clone();
         async move {
             loop {
@@ -1501,7 +1572,7 @@ async fn the_dispatcher_never_waits_for_itself() -> Result<()> {
         [&input],
     )?;
     let service = Joined::new(db, Arc::default(), "one".into()).hosted("one");
-    let began = tokio::time::Instant::now();
+    let began = clock::Instant::now();
     wait::IN_PASS
         .scope((), async {
             for _ in 0..30 {
@@ -1549,7 +1620,7 @@ async fn relay_response_wakes_the_registered_account() -> Result<()> {
         machine: m.into(),
         generation: 1,
     };
-    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, _rx) = tasks::Signal::pair();
     router.online(line("node"), tx.clone()).unwrap();
     router.online(line("code"), tx).unwrap();
     let mut launch = machine_wire::StartSession {
@@ -1572,7 +1643,7 @@ async fn relay_response_wakes_the_registered_account() -> Result<()> {
         })
         .unwrap();
     let wake = |service: &Joined| {
-        tokio::time::timeout(
+        clock::timeout(
             std::time::Duration::from_millis(10),
             service.dispatch.clone().notified_owned(),
         )

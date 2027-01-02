@@ -26,6 +26,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use clock::timeout;
 use futures_util::StreamExt;
 use kept::{Kept, Profile};
 use machine_link::Connection;
@@ -44,7 +45,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{sync::watch, time::timeout};
+use tokio::sync::watch;
 
 const PROTOCOL: &str = "cowboy-browser-v1";
 const SIGN_IN_AGAIN: u16 = 4001;
@@ -553,7 +554,7 @@ async fn act(
     if action == "reset" {
         // A lost HTTP client must not abandon the reset or its receipt.
         return respond(
-            tokio::spawn(async move { door.act(&caller, &account, &action, &text).await })
+            tasks::spawn(async move { door.act(&caller, &account, &action, &text).await })
                 .await
                 .unwrap_or(Err("browser_command_failed")),
         );
@@ -791,7 +792,7 @@ impl Drop for Taken {
             attachment_id: self.attachment.clone(),
         };
         // Another viewer that took over has an attachment of its own.
-        if let Ok(here) = tokio::runtime::Handle::try_current() {
+        if let Some(here) = tasks::Runtime::try_current() {
             here.spawn(async move {
                 let _ = machines
                     .browser_command(&machine, Some(line), detach, QUERY)
@@ -841,7 +842,7 @@ impl View {
         };
         // The person may have left between the two halves.
         let check = self.access.0.clone();
-        if !matches!(tokio::task::spawn_blocking(move || check()).await, Ok(true)) {
+        if !matches!(tasks::blocking(move || check()).await, Ok(true)) {
             return End::SignIn;
         }
         if let Some(first) = self.first.take() {
@@ -850,7 +851,7 @@ impl View {
                 return End::Over;
             }
         }
-        let mut heartbeat = tokio::time::interval(HEARTBEAT);
+        let mut heartbeat = clock::interval(HEARTBEAT);
         heartbeat.tick().await;
         loop {
             tokio::select! {

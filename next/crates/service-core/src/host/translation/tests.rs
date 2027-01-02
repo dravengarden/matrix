@@ -106,7 +106,7 @@ async fn lab_with(
             }
         })
         .layer(DefaultBodyLimit::disable());
-    tokio::spawn(async move { axum::serve(listener, app).await });
+    tasks::spawn(async move { axum::serve(listener, app).await });
     Ok(Lab {
         _root: root,
         reading,
@@ -429,7 +429,7 @@ async fn a_stream_that_is_cut_or_silent_only_ends() -> Result<()> {
             0,
             |n| async move {
                 if n == 1 {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    clock::sleep(Duration::from_millis(50)).await;
                     return Some((Err(std::io::Error::other("cut")), 2));
                 }
                 Some((Ok(format!("{READY}event: unit\ndata: {{\"ty")), 1))
@@ -447,7 +447,7 @@ async fn a_stream_that_is_cut_or_silent_only_ends() -> Result<()> {
     let answer = silent.listen("a").await;
     assert_eq!(silent.reading.client.streams_left(), 7);
     tokio::time::pause();
-    let begun = tokio::time::Instant::now();
+    let begun = clock::Instant::now();
     assert_eq!(text(answer).await, READY);
     assert!(begun.elapsed() >= Duration::from_secs(34) && begun.elapsed().as_secs() < 60);
     assert_eq!(silent.reading.client.streams_left(), 8);
@@ -458,7 +458,7 @@ async fn a_stream_that_is_cut_or_silent_only_ends() -> Result<()> {
 fn beating() -> Response {
     let beats = futures_util::stream::unfold(0, |n| async move {
         if n > 0 {
-            tokio::time::sleep(Duration::from_secs(15)).await;
+            clock::sleep(Duration::from_secs(15)).await;
         }
         Some((Ok::<_, std::io::Error>(": keep-alive\n\n"), n + 1))
     });
@@ -472,7 +472,7 @@ async fn a_stream_ends_when_translation_is_turned_off_and_by_its_age() -> Result
     lab.turn("b", true)?;
     let (a, b) = (lab.listen("a").await, lab.listen("b").await);
     tokio::time::pause();
-    let begun = tokio::time::Instant::now();
+    let begun = clock::Instant::now();
     lab.turn("a", false)?;
     text(a).await;
     assert!(begun.elapsed().as_secs() <= 16, "{:?}", begun.elapsed());
@@ -494,7 +494,7 @@ async fn a_page_that_goes_or_takes_nothing_gives_its_place_back() -> Result<()> 
     let answer = lab.listen("a").await;
     tokio::time::pause();
     // Nobody reads this answer.
-    tokio::time::sleep(Duration::from_secs(50)).await;
+    clock::sleep(Duration::from_secs(50)).await;
     assert_eq!(lab.reading.client.streams_left(), 8);
     drop(answer);
     Ok(())
@@ -514,9 +514,9 @@ async fn one_that_never_answers_costs_a_moment_and_no_queue() -> Result<()> {
             )
         },
         async {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            clock::sleep(Duration::from_millis(300)).await;
             // Both places are taken. This one does not wait for them.
-            let begun = std::time::Instant::now();
+            let begun = clock::Instant::now();
             let refused = ask(&reading, "a", "POST", "", sent(TEXT)).await.status();
             // Nor does the ledger wait for the translator.
             reading.db.write_with(|_| Ok(()))?;
@@ -533,9 +533,9 @@ async fn one_that_never_answers_costs_a_moment_and_no_queue() -> Result<()> {
 
     // A restart of the service does not wait for it either.
     tokio::time::resume();
-    let begun = std::time::Instant::now();
+    let begun = clock::Instant::now();
     let (answer, ()) = tokio::join!(ask(&reading, "a", "POST", "", sent(TEXT)), async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        clock::sleep(Duration::from_millis(50)).await;
         stop.0.send_replace(true);
     });
     assert_eq!(answer.status(), 503);
@@ -592,11 +592,11 @@ async fn lasting_failures_start_a_pause_that_ends() -> Result<()> {
     tokio::time::pause();
     // The page asks again after growing pauses.
     let mut asked = 0;
-    let begun = tokio::time::Instant::now();
+    let begun = clock::Instant::now();
     while lab.open("a").await.status() != 409 {
         asked += 1;
         assert!(asked < 20);
-        tokio::time::sleep(Duration::from_secs(4)).await;
+        clock::sleep(Duration::from_secs(4)).await;
     }
     assert!(asked >= 5 && begun.elapsed() >= Duration::from_secs(20));
     // During the pause nobody asks there, except to leave.
@@ -609,7 +609,7 @@ async fn lasting_failures_start_a_pause_that_ends() -> Result<()> {
         lab.ask("a", "DELETE", &leave, json!(null)).await.status(),
         204
     );
-    tokio::time::sleep(Duration::from_secs(61)).await;
+    clock::sleep(Duration::from_secs(61)).await;
     assert_eq!(lab.open("a").await.status(), 200);
     Ok(())
 }
@@ -621,7 +621,7 @@ async fn a_short_restart_there_starts_no_pause() -> Result<()> {
     tokio::time::pause();
     for _ in 0..12 {
         assert_eq!(lab.open("a").await.status(), 503);
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        clock::sleep(Duration::from_secs(1)).await;
     }
     Ok(())
 }
@@ -759,7 +759,7 @@ fn turning_on_needs_the_issuer_and_changes_happen_once() -> Result<()> {
 fn delete(reading: &Reading, session: &str) -> Result<()> {
     reading.db.write_with(|tx| {
         tx.execute("DELETE FROM service_sessions WHERE session=?", [session])?;
-        forget_session(tx, session)
+        forget_session(tx, session).map(drop)
     })
 }
 fn open_erases(reading: &Reading) -> Result<u64> {
@@ -846,18 +846,18 @@ async fn an_erase_is_repeated_until_it_is_done_also_after_a_restart() -> Result<
     lab.turn("a", false)?;
     tokio::time::pause();
     let (stop, stopped) = watch::channel(false);
-    let first = tokio::spawn(lab.reading.clone().erase_all(stopped));
-    tokio::time::sleep(Duration::from_secs(120)).await;
+    let first = tasks::spawn(lab.reading.clone().erase_all(stopped));
+    clock::sleep(Duration::from_secs(120)).await;
     assert!(asked().is_empty(), "no session is deleted");
 
     delete(&lab.reading, "n-secret")?;
     assert_eq!(open_erases(&lab.reading)?, 2);
-    tokio::time::sleep(Duration::from_secs(50)).await;
+    clock::sleep(Duration::from_secs(50)).await;
     assert!(asked().is_empty(), "a submission could still be under way");
     // Any answer but 204 is none, and the pauses grow.
     for code in [404, 200, 401, 500, 503, 307] {
         answer.store(code, std::sync::atomic::Ordering::Relaxed);
-        tokio::time::sleep(Duration::from_secs(1200)).await;
+        clock::sleep(Duration::from_secs(1200)).await;
         assert_eq!(open_erases(&lab.reading)?, 2, "{code}");
     }
     let tried = asked();
@@ -873,14 +873,14 @@ async fn an_erase_is_repeated_until_it_is_done_also_after_a_restart() -> Result<
     moved.settings.socket = "/nonexistent/socket".into();
     let (_other, stopped) = watch::channel(false);
     moved.client = Client::open(&moved.settings, stopped.clone())?;
-    let other = tokio::spawn(moved.erase_all(stopped));
-    tokio::time::sleep(Duration::from_secs(200)).await;
+    let other = tasks::spawn(moved.erase_all(stopped));
+    clock::sleep(Duration::from_secs(200)).await;
     assert!(asked().is_empty() && open_erases(&lab.reading)? == 2);
     other.abort();
 
     let (_stop, stopped) = watch::channel(false);
-    tokio::spawn(lab.reading.clone().erase_all(stopped));
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    tasks::spawn(lab.reading.clone().erase_all(stopped));
+    clock::sleep(Duration::from_secs(5)).await;
     assert_eq!(open_erases(&lab.reading)?, 0);
     assert_eq!(asked(), [wanted(0), wanted(1)], "at once, and each once");
     let kept = || -> Result<u64> {
@@ -888,17 +888,17 @@ async fn an_erase_is_repeated_until_it_is_done_also_after_a_restart() -> Result<
         (lab.reading.db).read_with(|tx| Ok(tx.query_row(sql, [], |r| r.get(0))?))
     };
     // The translator's disk can come back from a copy, so they go out again.
-    tokio::time::sleep(Duration::from_secs(86_500)).await;
+    clock::sleep(Duration::from_secs(86_500)).await;
     assert_eq!((asked().len(), kept()?), (4, 2));
     lab.reading
         .db
         .write_with(|tx| Ok(tx.execute("UPDATE reader_sent SET erased=erased-8*86400000", [])?))?;
     // After a week they end, but only with one that is done.
     answer.store(503, std::sync::atomic::Ordering::Relaxed);
-    tokio::time::sleep(Duration::from_secs(2 * 86_400)).await;
+    clock::sleep(Duration::from_secs(2 * 86_400)).await;
     assert_eq!(kept()?, 2);
     answer.store(204, std::sync::atomic::Ordering::Relaxed);
-    tokio::time::sleep(Duration::from_secs(7200)).await;
+    clock::sleep(Duration::from_secs(7200)).await;
     assert_eq!(kept()?, 0);
     Ok(())
 }
@@ -951,12 +951,12 @@ async fn a_deleted_pin_is_erased_there_and_nothing_beside_it() -> Result<()> {
     };
     tokio::time::pause();
     let (_stop, stopped) = watch::channel(false);
-    tokio::spawn(lab.reading.clone().erase_all(stopped));
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    tasks::spawn(lab.reading.clone().erase_all(stopped));
+    clock::sleep(Duration::from_secs(5)).await;
     assert_eq!(asked(), wanted[..2].iter().cloned().collect());
     // The rest goes with the session, the other session stays.
     delete(&lab.reading, "n-secret")?;
-    tokio::time::sleep(Duration::from_secs(120)).await;
+    clock::sleep(Duration::from_secs(120)).await;
     assert_eq!(asked(), wanted[2..4].iter().cloned().collect());
     Ok(())
 }
@@ -1031,12 +1031,15 @@ async fn an_erase_ends_the_open_reader_and_nothing_comes_back() -> Result<()> {
     let reader = lab.listen("a").await;
     delete(&lab.reading, "n-secret")?;
     let (_stop, stopped) = watch::channel(false);
-    tokio::spawn(lab.reading.clone().erase_all(stopped));
+    tasks::spawn(lab.reading.clone().erase_all(stopped));
     assert_eq!(text(reader).await, READY);
     // What the page does next: it asks for the stream, then sends the text again.
     assert_eq!(lab.listen("a").await.status(), 404);
     assert_eq!(lab.open("a").await.status(), 422);
-    assert_eq!(open_erases(&lab.reading)?, 0);
+    // The note of it goes after the answer from there.
+    while open_erases(&lab.reading)? > 0 {
+        tokio::task::yield_now().await;
+    }
     let sent = lab.lines().iter().filter(|l| l.starts_with("POST")).count();
     assert_eq!(sent, 1);
     Ok(())
@@ -1050,7 +1053,7 @@ async fn a_busy_translator_pauses_nobody() -> Result<()> {
     // The page asks again for as long as it is open.
     for _ in 0..30 {
         assert_eq!(lab.open("a").await.status(), 429);
-        tokio::time::sleep(Duration::from_secs(4)).await;
+        clock::sleep(Duration::from_secs(4)).await;
     }
     Ok(())
 }
@@ -1096,11 +1099,11 @@ fn off() -> ReaderWrite {
 fn busy(reading: &Reading) -> std::sync::mpsc::Sender<()> {
     let (db, (free, held)) = (reading.db.clone(), std::sync::mpsc::channel());
     let (began, begins) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    tasks::thread(move || {
         db.write_with(|_| {
             began.send(())?;
             // Ends also without the test, which would hang otherwise.
-            let _ = held.recv_timeout(Duration::from_secs(3));
+            let _ = clock::recv_timeout(&held, Duration::from_secs(3));
             Ok(())
         })
     });
@@ -1116,12 +1119,12 @@ async fn a_change_that_waits_for_the_ledger_holds_nobody_else_up() -> Result<()>
     lab.turn("b", true)?;
     let free = busy(&lab.reading);
     let reading = lab.reading.clone();
-    let begun = std::time::Instant::now();
-    let change = tokio::task::spawn_blocking(move || reading.edit("a", off(), true));
+    let begun = clock::Instant::now();
+    let change = tasks::blocking(move || reading.edit("a", off(), true));
     // And one who asks the ledger for the first time.
     let reading = lab.reading.clone();
-    let first = tokio::spawn(async move { reading.admit("c").await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let first = tasks::spawn(async move { reading.admit("c").await });
+    clock::sleep(Duration::from_millis(100)).await;
     let path = format!("/{ID}/focus");
     let focus = json!({"reader": "r-1", "seq": 2, "visible": [0], "nearby": []});
     for _ in 0..5 {
@@ -1130,7 +1133,8 @@ async fn a_change_that_waits_for_the_ledger_holds_nobody_else_up() -> Result<()>
     }
     let took = begun.elapsed();
     assert!(took < Duration::from_secs(1), "{took:?}");
-    assert!(!change.is_finished() && !first.is_finished());
+    // A read does not even wait for the writer.
+    assert!(!change.is_finished() && first.is_finished());
     assert_eq!(lab.reading.known("a"), None);
     drop(free);
     change.await??;

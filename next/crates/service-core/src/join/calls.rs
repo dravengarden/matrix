@@ -47,6 +47,9 @@ impl std::error::Error for Moved {}
 /// account let it leave.
 pub(super) const TAKEN_BACK: &str = "call-taken-back";
 
+/// Why a prompt waits behind a stop, and what ends it. The old system's words.
+const INTERRUPTED: &str = "this session was interrupted; send the queued message to go on";
+
 /// Only a policy refusal inside the admission transaction produces this
 /// error. The caller rechecks the receipt before propagating it.
 #[derive(Debug)]
@@ -209,7 +212,7 @@ impl Record {
                 tx.execute(
                     "UPDATE agent_calls SET cancel_operation=?,cancel_digest=?
                  WHERE caller=? AND call=? AND child=? AND cancel_operation IS NULL
-                 AND (state='open' OR (? AND state IN ('needs_person','unclear')))",
+                 AND (state IN ('open','needs_person') OR (? AND state='unclear'))",
                     (
                         &self.operation,
                         &self.input_digest,
@@ -413,6 +416,12 @@ impl Row {
                 }
             }
         }
+        if waits.is_none()
+            && matches!(self.state.as_str(), "open" | "needs_person")
+            && service.interrupted(&self.child, &self.prompt)?
+        {
+            waits = Some(INTERRUPTED.into());
+        }
         let mut value = json!({"call":self.id,"child":self.child,"purpose":self.purpose,"state":self.state,"approval_waiting":approval});
         if let Some(reason) = waits {
             value["reason"] = json!(reason);
@@ -588,7 +597,7 @@ pub(super) fn live(tx: &Transaction<'_>, parent: &str, hosted: bool) -> Result<(
 
 fn allowed(s: &Joined, session: &str) -> Result<()> {
     ensure!(
-        s.execution.is_none() && matches!((s.gate)(session), StartGate::Open),
+        !s.dedicated_relay() && matches!((s.gate)(session), StartGate::Open),
         "account unavailable"
     );
     Ok(())
@@ -919,6 +928,67 @@ impl Joined {
     }
 }
 
+/// Whether this agent sent the prompt with a call of its own. Only then may it
+/// end that turn without a hold on the queue. By the key of caller and child.
+pub(super) fn asked(
+    tx: &Transaction<'_>,
+    by: &Principal,
+    child: &str,
+    prompt: &str,
+) -> Result<bool> {
+    let Principal::Agent(caller) = by else {
+        return Ok(false);
+    };
+    Ok(tx
+        .prepare_cached("SELECT 1 FROM agent_calls WHERE caller=? AND child=? AND prompt=?")?
+        .exists((caller, child, prompt))?)
+}
+
+/// Whether this agent alone ended the last turn of the child: the stop of its
+/// own call is the only command after the prompt. A Stop that a person sent for
+/// the same turn stays, whichever came first. The call is `stopped` only once
+/// its turn has a known end.
+pub(super) fn stopped_by(tx: &Transaction<'_>, by: &Principal, child: &str) -> Result<bool> {
+    let Principal::Agent(caller) = by else {
+        return Ok(false);
+    };
+    let last = tx
+        .query_row(
+            "SELECT caller,state,cancel_operation,prompt FROM agent_calls WHERE child=? ORDER BY rowid DESC LIMIT 1",
+            [child],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((parent, state, Some(stop), prompt)) = last else {
+        return Ok(false);
+    };
+    if parent != *caller || state != "stopped" {
+        return Ok(false);
+    }
+    let after = tx
+        .prepare(
+            "SELECT id,principal FROM service_ops WHERE session=?1 AND id GLOB 'command:*'
+             AND rowid>(SELECT rowid FROM service_ops WHERE session=?1 AND id=?2)
+             ORDER BY rowid LIMIT 2",
+        )?
+        .query_map((child, command(&prompt)), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let [(id, principal)] = after.as_slice() else {
+        return Ok(false);
+    };
+    Ok(*id == command(&call_id(caller, &stop)?)
+        && apart::read_principal(principal).is_ok_and(|p| p == *by))
+}
+
 /// How far the prompt of a call is.
 #[derive(PartialEq)]
 enum Point {
@@ -954,14 +1024,16 @@ impl Point {
         matches!(self, Self::Queued | Self::Bound(_))
     }
     fn request(&self, operation: String, child: &str, prompt: &str) -> Result<Request> {
-        let tag = if *self == Self::Queued {
-            "withdraw"
+        let mut request = json!({"operation":operation,"session":child,"prompt":prompt});
+        if *self == Self::Queued {
+            request["tag"] = json!("withdraw");
         } else {
-            "stop"
-        };
-        Ok(serde_json::from_value(
-            json!({"tag":tag,"operation":operation,"session":child,"prompt":prompt}),
-        )?)
+            // As in the old system a stop ends this one turn. The queue of the
+            // child is not held: what the caller sends after it is a new prompt.
+            request["tag"] = json!("stop");
+            request["turn_only"] = json!(true);
+        }
+        Ok(serde_json::from_value(request)?)
     }
 }
 
@@ -999,7 +1071,7 @@ async fn invoke_as(
         let Some(pause) = pauses.next() else {
             break result;
         };
-        tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+        clock::sleep(std::time::Duration::from_millis(pause)).await;
     };
     // The account can also move before the receipt of an operation that was
     // accepted earlier was looked for. Only without one nothing happened.
@@ -1191,11 +1263,13 @@ async fn invoke_once(
                 && reg.project() == Some(name)
                 && root.member(&reg).is_some_and(|s| s.has_project(name))
             {
-                let mut local = root
+                let all = root
                     .members
                     .values()
-                    .filter(|(p, s)| p == &q.provider && s.has_project(name));
-                if let Some((_, service)) = local.next() {
+                    .filter(|(p, s)| p == &q.provider && s.has_project(name))
+                    .map(|(_, s)| s);
+                let mut local = Joined::nearest(all.collect()).into_iter();
+                if let Some(service) = local.next() {
                     ensure!(local.next().is_none(), "ambiguous account");
                     q.account = Some(service.scope.clone());
                 }

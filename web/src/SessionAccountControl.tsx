@@ -9,6 +9,7 @@ import {
 import { glyphSize, desktopSize } from "./surface/desktopSize";
 import { mobileComposerPanelHeaderMinHeight } from "./mobileComposerPrimitives";
 import type { SessionMeta } from "./protocol";
+import { isSessionWait } from "./resourceWait";
 import { ConfirmSheet } from "./Sheet";
 import { useSessionByIdFromList, useSessionModelOption } from "./useSessionMetaStore";
 import { useSubscriptionAccounts } from "./subscriptionAccounts";
@@ -18,7 +19,9 @@ import { providerName } from "./providerPresentation";
 
 /** The governed account of a session and why its queue is parked. */
 export function useSessionAccountControl(session: SessionMeta | undefined): {
-  control: AccountControl | undefined; parked: ParkedReason | undefined; title: string; refresh: () => Promise<void>;
+  control: AccountControl | undefined; parked: ParkedReason | undefined; title: string;
+  /** The reason is the session's own, so its account offers nothing. */
+  own: boolean; refresh: () => Promise<void>;
 } {
   const { data, refresh } = useSubscriptionAccounts();
   const scoped = session && data?.dataset.user_id === session.owner_user_id ? data : undefined;
@@ -35,7 +38,8 @@ export function useSessionAccountControl(session: SessionMeta | undefined): {
   const parked = reason && (wait || session?.next_wait_step || reason.uncertain) ? reason : undefined;
   const identity = session ? sessionAccountIdentity(data, session) : undefined;
   const provider = session ? providerName(session.provider, session.provider_version, session.provider_generation_digest) : "";
-  return { control, parked, title: identity?.label ? `${provider} · ${identity.label}` : provider, refresh };
+  const own = session !== undefined && parked !== undefined && isSessionWait(session) && parked.text === wait;
+  return { control, parked, own, title: own ? "This session" : identity?.label ? `${provider} · ${identity.label}` : provider, refresh };
 }
 
 /** Acknowledge one uncertain target effect after the owner checked it. The

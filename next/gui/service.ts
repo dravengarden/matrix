@@ -89,7 +89,7 @@ export const TRASHED = "This session is in Trash. Restore it to continue.";
 const clear = (reason: string): string => (reason === IN_TRASH ? TRASHED : reason);
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes,call_rounds,order,review_model,senders,planner,sidebar,found_by,child_states,began";
+const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes,call_rounds,order,review_model,senders,planner,sidebar,found_by,child_states,began,stopping";
 const post = (body: unknown, patience: number | AbortSignal = 15000, reads = READS): RequestInit => ({
   method: "POST",
   signal: typeof patience === "number" ? AbortSignal.timeout(patience) : patience,
@@ -267,6 +267,13 @@ export class Service {
     const answer = wait != null ? wait.then(read) : read();
     answer.catch(() => undefined);
     this.#early.set("folders", answer);
+  }
+  /** The newest frames and the state of a conversation that is about to open.
+   *  Before the offers arrive there is no throughput estimate for `limit`. */
+  earlyConversation(session: string, limit = 32, call?: Call, cancel?: AbortSignal): void {
+    this.early("/v1/commands", { tag: "history", session }, true, call, cancel)?.catch(() => undefined);
+    if (!this.expects(session))
+      this.early("/v1/transcript", { session, limit }, false, call, cancel)?.catch(() => undefined);
   }
   /** Whether the newest frames of a session were asked for already. */
   expects(session: string): boolean {
@@ -714,18 +721,25 @@ export class Service {
     let greeting = true;
     try {
       for (;;) {
-        // A suspended phone may resume with a half-open stream. A
-        // heartbeat is due every ten seconds. Reconnect for a complete
-        // listing if none arrives, even while other reads still succeed.
-        // A busy shared connection can hold back the beat. Allow one
-        // additional interval on progress, but never lose a dead watch.
+        // A suspended phone may resume with a half-open stream, and WebKit may
+        // not tell of an end. A heartbeat is due every ten seconds. One that is
+        // late can wait on a busy line behind other answers, but not behind the
+        // answer to a question that was asked later: then the watch is dead.
         const since = Date.now();
+        const asked = new AbortController();
+        const cancel = (): void => { reader.cancel().catch(() => undefined); };
         let timer = setTimeout(() => {
-          const cancel = () => { reader.cancel().catch(() => undefined); };
-          if (this.#lastByte > since) timer = setTimeout(cancel, 20000);
-          else cancel();
-        }, 20000);
-        const { done, value } = await reader.read().finally(() => clearTimeout(timer));
+          this.#call("/v1/me", { signal: asked.signal }).then(reply => reply.text())
+            .then(() => { if (!asked.signal.aborted) cancel(); }, () => undefined);
+          timer = setTimeout(() => {
+            if (this.#lastByte > since) timer = setTimeout(cancel, 20000);
+            else cancel();
+          }, 8000);
+        }, 12000);
+        const { done, value } = await reader.read().finally(() => {
+          clearTimeout(timer);
+          asked.abort();
+        });
         if (done) return;
         const lines = (rest + decoder.decode(value, { stream: true })).split("\n");
         rest = lines.pop() ?? "";

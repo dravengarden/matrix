@@ -1,13 +1,13 @@
 //! Questions about the checkout of one session. Nothing is kept, a lost
 //! answer is only asked again by the person.
 use super::*;
+use clock::Instant;
 use machine_wire::{AdapterPayload, CheckoutView, FileSearch, MachineEvent, SearchOperation};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::VecDeque,
     path::{Component, Path},
-    time::Instant,
 };
 
 pub(crate) const FILES: usize = 20;
@@ -223,7 +223,7 @@ impl Machines {
             loop {
                 let (peers, name) = (self.clone(), machine.clone());
                 let (session, payload) = (session.clone(), payload.clone());
-                let sent = spawn_blocking(move || peers.ask(&name, session, payload))
+                let sent = tasks::blocking(move || peers.ask(&name, session, payload))
                     .await
                     .map_err(|_| Refusal::Unavailable)?;
                 match sent {
@@ -244,7 +244,7 @@ impl Machines {
                     }
                     Err(reason) => return Err(reason),
                 }
-                tokio::time::sleep(RETRY).await;
+                clock::sleep(RETRY).await;
             }
         };
         timeout(patience, work).await.unwrap_or(Err(Refusal::Slow))
@@ -272,7 +272,7 @@ impl Machines {
             return Err(Refusal::Full);
         }
         let mut bytes = [0; 16];
-        getrandom::fill(&mut bytes).map_err(|_| Refusal::Unavailable)?;
+        ids::fill(&mut bytes).map_err(|_| Refusal::Unavailable)?;
         let id = format!("{}{:032x}", asked.prefix, u128::from_be_bytes(bytes));
         match peer.link.search_files(conn, id.clone(), payload) {
             Ok(()) => {}

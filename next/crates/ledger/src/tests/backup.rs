@@ -96,7 +96,7 @@ fn restored_copy_sends_nothing_before_review_and_never_replays_old_work() {
 }
 
 #[test]
-fn a_commit_between_pages_is_copied_whole() {
+fn a_copy_has_every_commit_from_before_it_and_none_from_during_it() {
     let (dir, _, db) = fixture();
     let output = dir.path().join("copies");
     fs::create_dir(&output).unwrap();
@@ -131,7 +131,15 @@ fn a_commit_between_pages_is_copied_whole() {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
-    assert_eq!(rows, (1, 1, 3145728));
+    assert_eq!(rows, (0, 1, 3145728));
+    let before: bool = copy
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM deliveries WHERE recipient='a' AND consumed IS NULL)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(before, "the input waits in the copy");
 }
 
 #[test]
@@ -147,6 +155,16 @@ fn commits_during_a_copy_never_start_it_again() {
         Ok(())
     })
     .unwrap();
+    let all = |db: &rusqlite::Connection| -> Vec<(i64, Vec<u8>)> {
+        let mut rows = db
+            .prepare("SELECT n,data FROM rows UNION ALL SELECT 0,data FROM large ORDER BY n")
+            .unwrap();
+        rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let before = db.read_with(|tx| Ok(all(tx))).unwrap();
     let mut steps = 0;
     let file = db
         .backup_while(&output, || {
@@ -172,27 +190,14 @@ fn commits_during_a_copy_never_start_it_again() {
         })
         .unwrap();
     assert!(steps > 9, "{steps}");
-    let all = |db: &rusqlite::Connection| -> Vec<(i64, Vec<u8>)> {
-        let mut rows = db
-            .prepare("SELECT n,data FROM rows UNION ALL SELECT 0,data FROM large ORDER BY n")
-            .unwrap();
-        rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap()
-    };
     let copy = rusqlite::Connection::open(file).unwrap();
     let whole: String = copy
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .unwrap();
     assert_eq!(whole, "ok");
-    let kept = all(&copy);
-    assert_eq!(kept.len(), usize::try_from(steps).unwrap() + 1);
-    db.read_with(|tx| {
-        assert!(kept == all(tx));
-        Ok(())
-    })
-    .unwrap();
+    assert!(before == all(&copy));
+    let now = db.read_with(|tx| Ok(all(tx).len())).unwrap();
+    assert_eq!(now, usize::try_from(steps).unwrap() + 1);
 }
 
 #[test]

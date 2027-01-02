@@ -1,0 +1,15 @@
+# The Cranelift of the toolchain does not unwind: after a panic no destructor
+# runs and nothing catches it. These tests are about a caught panic, so only the
+# release gate, built by LLVM, runs them (profile llvm, from tools/with-llvm).
+[profile.default]
+default-filter = '''not (
+  test(=host::storage::login::tests::only_a_google_profile_reaches_the_reader_on_the_link)
+  | test(=join::gui_read::receipt_guard_survives_a_panicking_holder)
+  | (package(=tasks) & test(=tests::work_gives_its_panic))
+  | test(=review::disconnect_is_local)
+  | test(=command_outcomes::reply_loss_before_and_after_commit)
+  | test(=command_outcomes::poisoned_journal_does_not_prove_absence)
+)'''
+
+[profile.llvm]
+default-filter = "all()"

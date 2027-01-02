@@ -325,13 +325,13 @@ impl Joined {
     }
 
     pub(super) fn end_issue(&self, s: &str) -> Result<Option<InputIssue>> {
+        if let Some(issue) = self.sleep_issue(s)? {
+            return Ok(Some(issue));
+        }
         self.db.read_with(|tx| {
             let held = |input_id, reason: &str| Some(InputIssue {
                 input_id, state: IssueState::Held, reason: reason.into(),
             });
-            if let Some(id)=super::waking::unconfirmed(tx,s)? {
-                return Ok(held(id,"Worker hibernation is unconfirmed. Prompts are queued until the Machine reports this worker."));
-            }
             if let Some(v)=machine::view(tx,s)?.filter(|v|!v.exited)
                 && let Some(id)=tx.kept_row("SELECT effect FROM service_ends WHERE session=? AND epoch=? AND worker=?
                   AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=effect)",(s,v.binding.epoch,v.end_epoch()),|r|r.get::<_,String>(0)).optional()? {
@@ -436,6 +436,7 @@ impl Joined {
         let by = receipt::Control::EndAnyway.encode(owner)?;
         let response = Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
+            stopping: None,
             session: s.clone(),
             operation: q.operation.clone(),
             start: None,
@@ -463,7 +464,7 @@ impl Joined {
             .context("not accepted: Machine offline")?;
         let mut result = None;
         let mut first = true;
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = clock::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let status = check(s, &q.end_id, first, &mut |commit| {
                 let r = self.db.write_with(|tx| {
@@ -505,12 +506,12 @@ impl Joined {
                 ok
             });
             if matches!(status, machine_link::InventoryCheck::Finished)
-                || tokio::time::Instant::now() >= deadline
+                || clock::Instant::now() >= deadline
             {
                 break;
             }
             first = false;
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            clock::sleep(std::time::Duration::from_millis(25)).await;
         }
         result.context("not accepted: End anyway requires a missing-worker reply, 60 seconds and a fresh online inventory without this worker.")??;
         self.wake_dispatch();

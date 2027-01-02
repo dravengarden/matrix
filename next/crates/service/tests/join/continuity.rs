@@ -1,6 +1,6 @@
 use super::*;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pages_continue_after_thirty_two_prompts() -> Result<()> {
     let (_dir, _db, s) = setup().await?;
@@ -22,7 +22,7 @@ async fn pages_continue_after_thirty_two_prompts() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn directory_continues_after_two_hundred_sessions() -> Result<()> {
     let (_dir, _db, s) = setup().await?;
@@ -37,7 +37,7 @@ async fn directory_continues_after_two_hundred_sessions() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn replacement_does_not_interrupt_running_worker() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -97,7 +97,7 @@ async fn replacement_does_not_interrupt_running_worker() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn lost_receipt_is_unknown_and_same_id_recovers() -> Result<()> {
     use tower::ServiceExt;
@@ -123,7 +123,7 @@ async fn lost_receipt_is_unknown_and_same_id_recovers() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn long_question_can_be_read_and_answered() -> Result<()> {
     let (_dir, db, s) = setup().await?;
@@ -161,7 +161,7 @@ async fn long_question_can_be_read_and_answered() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn finished_prompts_leave_working_state_and_later_turns_can_stop() -> Result<()> {
     let (_dir, db, s) = setup().await?;
@@ -211,7 +211,7 @@ async fn finished_prompts_leave_working_state_and_later_turns_can_stop() -> Resu
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn blocked_turn_still_accepts_stop_without_reopening_the_input() -> Result<()> {
     let (_dir, db, s) = setup().await?;
@@ -259,7 +259,7 @@ async fn blocked_turn_still_accepts_stop_without_reopening_the_input() -> Result
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn gui_summary_live() -> Result<()> {
     let (_dir, db, s) = setup().await?;

@@ -121,7 +121,7 @@ pub(super) async fn sign_in(host: &Process, ws: &mut Socket, id: &str, token: &s
     let begin = json!({"tag":"begin_login","operation":id});
     awaited(async {
         while account_request(host, begin.clone()).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;
@@ -215,7 +215,7 @@ async fn turn(ws: &mut Socket, session: &str, seq: u64, body: Value) -> Result<(
     send(ws, json!({"type":"worker_event","session_id":session,"worker_epoch":"w","runtime_seq":seq,"event":body})).await
 }
 async fn prompted(host: &Process, ws: &mut Socket, session: &str, text: &str) -> Result<Value> {
-    api(
+    soon(
         host,
         &json!({"tag":"prompt","session":session,"operation":text,"text":text}),
     )
@@ -225,7 +225,7 @@ async fn prompted(host: &Process, ws: &mut Socket, session: &str, text: &str) ->
     Ok(prompt["command_id"].clone())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn one_sign_in_serves_two_machines_and_ends_no_session() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -288,7 +288,7 @@ async fn one_sign_in_serves_two_machines_and_ends_no_session() -> Result<()> {
                 );
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            clock::sleep(Duration::from_millis(25)).await;
         }
     })
     .await?;
@@ -329,7 +329,7 @@ async fn one_sign_in_serves_two_machines_and_ends_no_session() -> Result<()> {
 
 /// The laptop sleeps through a sign-in and a restart. Nobody waits for it, and
 /// the message sent meanwhile reaches its worker once.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -347,12 +347,13 @@ async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result
     let worker = snapshot(&start);
     send(&mut laptop, json!({"type":"snapshot","worker":worker})).await?;
     turn(&mut laptop, "n-far", 1, json!({"event":"ready"})).await?;
+    while read_any(&mut laptop).await?["frame"]["type"] != "ack" {}
 
     // The lid closes. The message waits; everything else goes on.
     drop(laptop);
     awaited(async {
         while host.health().await.unwrap()["machine_away_since_ms"]["second"].is_null() {
-            tokio::time::sleep(Duration::from_millis(10)).await
+            clock::sleep(Duration::from_millis(10)).await
         }
     })
     .await;
@@ -375,8 +376,8 @@ async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result
     installed(&mut laptop).await?;
     send(&mut laptop, json!({"type":"snapshot","worker":worker})).await?;
     let (mut delivered, mut renewed) = (Vec::new(), None);
-    let mut until = tokio::time::Instant::now() + NEVER;
-    while let Ok(Ok(frame)) = tokio::time::timeout_at(until, read_any(&mut laptop)).await {
+    let mut until = clock::Instant::now() + NEVER;
+    while let Ok(Ok(frame)) = clock::timeout_at(until, read_any(&mut laptop)).await {
         if frame["command"]["command"] == "apply_provider_auth" {
             let generation = &frame["command"]["envelope"]["auth_generation"];
             renewed = generation.as_u64();
@@ -406,7 +407,7 @@ async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result
                     "command_id":command["command_id"]});
                 turn(&mut laptop, "n-far", 2, began).await?;
                 // No second one may follow in this time.
-                until = tokio::time::Instant::now() + Duration::from_secs(8);
+                until = clock::Instant::now() + Duration::from_secs(8);
             }
         }
     }
@@ -427,7 +428,7 @@ async fn waits(host: &Process, names: Value) -> Result<()> {
         if last["sign_out"]["waiting"] == names {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        clock::sleep(Duration::from_millis(25)).await;
     }
     anyhow::bail!("expected {names}: {last}")
 }
@@ -463,7 +464,7 @@ async fn unstarted_call(host: &Process, root: &Path) -> Result<()> {
     ledger.execute(
         "INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms)
          VALUES('c-look','n-near','look','digest','task','fixture','n-call','look','text',?)",
-        [u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis())?],
+        [u64::try_from(clock::wall().duration_since(std::time::UNIX_EPOCH)?.as_millis())?],
     )?;
     let mut page = json!(null);
     for _ in 0..80 {
@@ -473,12 +474,12 @@ async fn unstarted_call(host: &Process, root: &Path) -> Result<()> {
             assert_eq!(call["error"], "authentication_required", "{page}");
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        clock::sleep(Duration::from_millis(100)).await;
     }
     anyhow::bail!("the call still waits: {page}")
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -583,7 +584,7 @@ async fn asleep(ws: &mut Socket, w: &Value) -> Result<()> {
     send(ws, json!({"type":"snapshot","worker":gone})).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_worker_its_machine_replaced_sleeps_and_the_session_goes_on() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -665,7 +666,7 @@ async fn a_worker_its_machine_replaced_sleeps_and_the_session_goes_on() -> Resul
             .to_string()
             .contains("ended")
         {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -690,7 +691,7 @@ async fn a_worker_its_machine_replaced_sleeps_and_the_session_goes_on() -> Resul
 
 /// Its Machine ends the workers of an account while it takes a credential. A
 /// prompt sent into that moment would come back unsent, for a person to decide.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_prompt_waits_while_its_machine_takes_a_credential() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -723,7 +724,7 @@ async fn a_prompt_waits_while_its_machine_takes_a_credential() -> Result<()> {
     while let Err(e) = api(&host, &text).await {
         // The page repeats a busy answer with the same operation too.
         ensure!(e.to_string().contains("session busy"), "{e}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        clock::sleep(Duration::from_millis(50)).await;
     }
     let early = timeout(
         Duration::from_millis(1500),
@@ -746,7 +747,7 @@ async fn a_prompt_waits_while_its_machine_takes_a_credential() -> Result<()> {
 
 /// The first worker of a session can meet that moment too. It ends before it
 /// said that it is ready, and the message goes on with the next one.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_start_its_machine_replaced_at_once_goes_on_with_its_message() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -836,7 +837,7 @@ pub(super) async fn lived(
         if row["worker"]["state"] == "ended" || row["again"] == "offered" {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        clock::sleep(Duration::from_millis(20)).await;
     }
     anyhow::bail!("{text} did not end: {page}")
 }
@@ -867,7 +868,7 @@ async fn woken(
 }
 
 /// Whoever sleeps during a new sign-in wakes up with its own conversation.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_session_that_slept_through_a_sign_in_starts_again() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -917,7 +918,7 @@ async fn a_session_that_slept_through_a_sign_in_starts_again() -> Result<()> {
 }
 
 /// The shared sign-in ends no native one, the earlier ones included.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_session_of_an_earlier_native_sign_in_goes_on() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -968,7 +969,7 @@ async fn a_session_of_an_earlier_native_sign_in_goes_on() -> Result<()> {
 /// Another Machine refreshed the credential. This one replaces its workers
 /// when they are idle. Until then a running turn keeps its tools, and the
 /// person can still answer, add to and stop it. A sign-out ends that at once.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_refresh_leaves_a_running_turn_its_tools_and_controls() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1011,7 +1012,7 @@ async fn a_refresh_leaves_a_running_turn_its_tools_and_controls() -> Result<()> 
             {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await?;
@@ -1029,7 +1030,16 @@ async fn a_refresh_leaves_a_running_turn_its_tools_and_controls() -> Result<()> 
     let answer = projects::gateway::ask(&mut near, &grant, list()).await?;
     assert_eq!(answer["value"]["calls"], json!([]), "{answer}");
 
-    let page = api_reading(&host, &read, "delivery").await?;
+    // The page follows the reports of the worker a moment later.
+    let page = awaited(async {
+        loop {
+            let page = api_reading(&host, &read, "delivery").await?;
+            if !page["items"][0]["state"]["approval"]["request"].is_null() {
+                return Ok::<_, anyhow::Error>(page);
+            }
+        }
+    })
+    .await?;
     let target = &page["summary"]["steer"]["target"];
     assert_eq!(target["turn_id"], id, "{page}");
     let steer = json!({"tag":"steer","session":"n-a","operation":"more","text":"more",
@@ -1056,7 +1066,7 @@ async fn a_refresh_leaves_a_running_turn_its_tools_and_controls() -> Result<()> 
             if !open["request"].is_null() && open["request"] != ask["request"] {
                 return Ok::<_, anyhow::Error>(page);
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            clock::sleep(Duration::from_millis(25)).await;
         }
     })
     .await?;
@@ -1134,7 +1144,7 @@ async fn picker(root: &Path, prior_attempt: bool) -> Result<(Process, Socket, So
             {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(40)).await;
+            clock::sleep(Duration::from_millis(40)).await;
         }
     })
     .await
@@ -1194,7 +1204,7 @@ async fn confirmed_places(host: &Process, expected: &str) -> Result<()> {
     );
     awaited(async {
         loop {
-            let mut stream = TcpStream::connect(host.addr).await?;
+            let mut stream = host.connect().await?;
             stream.write_all(request.as_bytes()).await?;
             let mut text = String::new();
             stream.read_to_string(&mut text).await?;
@@ -1209,13 +1219,13 @@ async fn confirmed_places(host: &Process, expected: &str) -> Result<()> {
             {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn picker_orders_starts_rejects_other_identity_and_delivers_to_both() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1253,7 +1263,7 @@ async fn picker_orders_starts_rejects_other_identity_and_delivers_to_both() -> R
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn picker_keeps_challenge_and_cancel_bound_to_the_starting_line() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1272,7 +1282,7 @@ async fn picker_keeps_challenge_and_cancel_bound_to_the_starting_line() -> Resul
             if account_request(&host, check.clone()).await?["login"]["user_code"] == "TEST-ONLY" {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
     })
     .await
@@ -1288,7 +1298,7 @@ async fn picker_keeps_challenge_and_cancel_bound_to_the_starting_line() -> Resul
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn picker_removal_ends_the_open_request_across_restart() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1328,7 +1338,7 @@ async fn picker_removal_ends_the_open_request_across_restart() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn picker_confirms_the_sign_in_after_an_intervening_refresh() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1353,19 +1363,19 @@ async fn picker_confirms_the_sign_in_after_an_intervening_refresh() -> Result<()
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_recovers_plain_auth_failure() -> Result<()> {
     recover_auth(false, false, Cut::None).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_recovers_structured_auth_failure() -> Result<()> {
     recover_auth(true, false, Cut::None).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_clears_only_the_old_warning_before_the_next_message() -> Result<()> {
     recover_auth(true, true, Cut::None).await
@@ -1385,28 +1395,28 @@ enum Cut {
     Released,
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_after_restart_with_stored_refusal() -> Result<()> {
     recover_auth(true, false, Cut::Held).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_restart_before_refusal_replay() -> Result<()> {
     recover_auth(true, false, Cut::BeforeReplay).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_restart_after_confirmation() -> Result<()> {
     recover_auth(false, true, Cut::Confirmed).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_restart_after_release_before_exit_report() -> Result<()> {
     recover_auth(true, false, Cut::Released).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_requires_proof_for_this_account_and_attempt() -> Result<()> {
     for cut in [

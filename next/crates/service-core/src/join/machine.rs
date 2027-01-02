@@ -23,6 +23,13 @@ impl<G: machine_link::Gate> machine_link::Gate for WriteGuard<G> {
     }
 }
 
+/// An attempt without a final result: none yet, or `Unknown` as it is stored.
+const OPEN: &str = "(outcome IS NULL OR outcome=CAST('{\"tag\":\"unknown\"}' AS BLOB))";
+/// Of the stored actions, the answers to a question and the question.
+const ANSWERS: &str = "substr(action,1,15)=CAST('{\"Permission\":{' AS BLOB)";
+const QUESTION: &str = "json_extract(CAST(action AS TEXT),'$.Permission.request')";
+pub(super) const CANCEL: &str = "CAST('\"Cancel\"' AS BLOB)";
+
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     super::direct::install(tx)?;
     tx.execute_batch(
@@ -64,6 +71,15 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
         CREATE TABLE IF NOT EXISTS link_reports(scope TEXT NOT NULL, body BLOB NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS link_private(raw TEXT NOT NULL) STRICT;",
     )?;
+    // A claim holds the ledger for everybody. What it asks may not grow with
+    // the history of the session.
+    tx.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS attempts_open ON attempts(destination) WHERE {OPEN};
+        CREATE INDEX IF NOT EXISTS link_questions ON link_targets(worker,{QUESTION}) WHERE {ANSWERS};
+        CREATE INDEX IF NOT EXISTS link_cancels ON link_targets(turn) WHERE action={CANCEL};
+        CREATE INDEX IF NOT EXISTS refusal_order ON service_answer_refusals(session);
+        CREATE INDEX IF NOT EXISTS unbound_order ON service_unbound(session);"
+    ))?;
     Ok(())
 }
 
@@ -87,71 +103,18 @@ pub struct MachineJournal<R: MachineRoute> {
     route: R,
     authority: Arc<ac::Authority<Journal, R::Time>>,
 }
-/// What the claim of a prompt found. Nothing else is to be read again
+/// What the claim of a prompt found. Its settled neighbours are not read again
 /// before its first byte: while this attempt is open no other prompt of the
-/// session can be claimed, a settled one never opens again, and neither does a
-/// problem that a person has reviewed.
+/// session can be claimed, and a settled one never opens again.
 pub(super) struct Claimed {
     options: super::options::Saved,
-    unbound: Newest,
-    refusal: Newest,
-}
-/// The newest problem in one table, of any session. A later one gets a higher
-/// number as long as this one is there.
-struct Newest {
-    table: &'static str,
-    row: Option<(i64, String, String, u64)>,
-}
-impl Newest {
-    fn read(tx: &Transaction<'_>, table: &'static str) -> Result<Self> {
-        let row = tx
-            .query_row(
-                &format!("SELECT id,session,worker,position FROM {table} ORDER BY id DESC LIMIT 1"),
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
-        Ok(Self { table, row })
-    }
-    /// If the session may have a later one. An erased session can take the
-    /// newest problem with it, and then the numbers prove nothing.
-    fn followed(&self, tx: &Transaction<'_>, session: &str) -> Result<bool> {
-        let table = self.table;
-        if let Some(row) = &self.row
-            && !tx.query_row(
-                &format!(
-                    "SELECT EXISTS(SELECT 1 FROM {table}
-                     WHERE id=? AND +session=? AND +worker=? AND +position=?)"
-                ),
-                (row.0, &row.1, &row.2, row.3),
-                |r| r.get::<_, bool>(0),
-            )?
-        {
-            return Ok(true);
-        }
-        Ok(tx.query_row(
-            &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id>? AND +session=?)"),
-            (self.row.as_ref().map_or(0, |row| row.0), session),
-            |r| r.get(0),
-        )?)
-    }
 }
 impl Claimed {
-    fn read(tx: &Transaction<'_>, a: &a::Attempt) -> Result<Self> {
-        Ok(Self {
-            options: super::options::saved(tx, &a.session)?,
-            unbound: Newest::read(tx, "service_unbound")?,
-            refusal: Newest::read(tx, "service_answer_refusals")?,
-        })
-    }
-    /// If this prompt may not leave any more. The bound: rows by their key,
-    /// one row for each option of the session and the problems that came
-    /// since the claim, which the write limit ends after seconds.
+    /// If this prompt may not leave any more. The bound: rows by their key and
+    /// one row for each option and each problem of the session.
     fn refuses(&self, tx: &Transaction<'_>, a: &a::Attempt, v: &View) -> Result<bool> {
-        Ok(super::manage::trashed(tx, &a.session)?.is_some()
+        Ok(super::manage::resting(tx, &a.session)?
             || ends(tx, a)?
-            || self.unbound.followed(tx, &a.session)?
-            || self.refusal.followed(tx, &a.session)?
             || super::options::changed(tx, v, &self.options)?)
     }
 }
@@ -299,6 +262,10 @@ impl<R: MachineRoute> MachineJournal<R> {
             }
             match Joined::checkout_in(tx, session)? {
                 super::project::Checkout::Legacy => {}
+                super::project::Checkout::Remote(Some(path))
+                    if launch.split_binding().is_some_and(|b| {
+                        b.workspace.cwd == path && b.workspace.worktree_id == *session
+                    }) => {}
                 super::project::Checkout::Ready(path)
                     if path == launch.cwd
                         && super::project::colocated::selection(
@@ -520,6 +487,10 @@ pub(super) fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Opt
 
 // A transcript position stays bound to the original evidence even if the
 // command ID is assigned later. Dismissal records a separate person receipt.
+//
+// Problems are not reviewed in their order: a renewed credential reviews only
+// those of its own turn. So each one is asked for, and an older open one
+// always holds. The bound: one index lookup for each problem of this session.
 pub(super) fn answer_refusal(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
     Ok(tx.kept_row(
         "SELECT 'refusal:' || u.id FROM service_answer_refusals u WHERE u.session=? AND NOT EXISTS
@@ -643,15 +614,15 @@ pub(super) fn person_command(tx: &Transaction<'_>, session: &str, item: &str) ->
     ))
 }
 
-/// A Stop was accepted for the prompt that is on its way. Its own command
-/// waits for the turn to begin. Reads the last state of the session.
-fn stopped(tx: &Transaction<'_>, a: &a::Attempt) -> Result<bool> {
-    let Some(turn) = Journal::read_in(tx, &super::key(&a.session), None)? else {
+/// A Stop was accepted for this prompt, which is on its way or runs. Its own
+/// command may still wait. Reads the last state of the session.
+pub(super) fn stopped(tx: &Transaction<'_>, session: &str, prompt: &str) -> Result<bool> {
+    let Some(turn) = Journal::read_in(tx, &super::key(session), None)? else {
         return Ok(false);
     };
     let state: serde_json::Value = serde_json::from_str(&turn.proposal.state)?;
     let cursor = &state["cursor"];
-    Ok(cursor["attempt_id"] == a.attempt_id && cursor["stop_id"].is_string())
+    Ok(cursor["attempt_id"] == prompt && cursor["stop_id"].is_string())
 }
 
 /// A person ended the worker of this attempt.
@@ -663,6 +634,9 @@ fn ends(tx: &Transaction<'_>, a: &a::Attempt) -> Result<bool> {
     )?)
 }
 
+/// The bound: the commands of this session without a final result. Only a
+/// worker that never answered them leaves any. For an answer, the earlier
+/// answers to the same question of this worker.
 fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> Result<bool> {
     let a = &request.attempt;
     if !matches!(request.action, Action::Cancel | Action::Hibernate)
@@ -670,58 +644,41 @@ fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> R
     {
         return Ok(false);
     }
-    // On the prompt path only read unresolved claims. A permission has to
-    // check answered requests too, since permission IDs are single-use.
-    let mut stmt = tx.prepare(
-        "SELECT action,turn,epoch,worker,outcome,reviewed
-         FROM attempts JOIN link_targets ON id=attempt_id WHERE destination=? AND id<>?
-         AND ((reviewed=0 AND (outcome IS NULL OR outcome=?))
-              OR ?)",
-    )?;
-    if matches!(request.action, Action::Prompt(_)) && ends(tx, a)? {
-        return Ok(false);
+    match &request.action {
+        // Permission IDs are single-use, so answered requests count too.
+        Action::Permission { request, .. } => {
+            let mut stmt = tx.prepare_cached(&format!(
+                "SELECT id FROM link_targets INDEXED BY link_questions
+                 CROSS JOIN attempts ON attempt_id=id
+                 WHERE worker IS ?1 AND {QUESTION}=?2 AND {ANSWERS}
+                 AND destination=?3 AND epoch=?4 AND id<>?5"
+            ))?;
+            let worker = &v.binding.worker;
+            let mut rows = stmt.query((worker, request, &a.session, a.epoch, &a.attempt_id))?;
+            while let Some(row) = rows.next()? {
+                // The attempt of an answer carries the name of the answer.
+                if !super::answers::reasked(tx, &row.get::<_, String>(0)?)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        Action::Prompt(_) if ends(tx, a)? => return Ok(false),
+        Action::Start | Action::Prompt(_) | Action::Cancel => {}
+        // Only end_worker issues Hibernate, after checking the person and the
+        // worker binding in the command commit.
+        _ => return Ok(true),
     }
-    let unknown = a::Outcome::Unknown(a::Unknown {
-        tag: a::UnknownTag::Unknown,
-    });
-    let mut rows = stmt.query((
-        &a.session,
-        &a.attempt_id,
-        serde_json::to_vec(&unknown)?,
-        matches!(request.action, Action::Permission { .. }),
+    let mut stmt = tx.prepare_cached(&format!(
+        "SELECT action,turn,epoch,worker FROM attempts INDEXED BY attempts_open
+         CROSS JOIN link_targets ON id=attempt_id
+         WHERE destination=? AND {OPEN} AND reviewed=0 AND id<>?"
     ))?;
+    let mut rows = stmt.query((&a.session, &a.attempt_id))?;
     while let Some(r) = rows.next()? {
         let action: Action = serde_json::from_slice(&r.get::<_, Vec<u8>>(0)?)?;
-        if let (
-            Action::Permission {
-                answer, request, ..
-            },
-            Action::Permission {
-                answer: old,
-                request: other,
-                ..
-            },
-        ) = (&request.action, &action)
-            && (answer == old
-                || (request == other
-                    && a.epoch == r.get::<_, u64>(2)?
-                    && !super::answers::reasked(tx, old)?))
-        {
-            return Ok(false);
-        }
-        if r.get::<_, bool>(5)? {
-            continue;
-        }
-        if let Some(bytes) = r.get::<_, Option<Vec<u8>>>(4)?
-            && !matches!(a::decode::<a::Outcome>(&bytes)?, a::Outcome::Unknown(_))
-        {
-            continue;
-        }
         let conflict = match (&request.action, action) {
             (Action::Start, Action::Start) | (Action::Prompt(_), Action::Prompt(_)) => true,
-            // Only end_worker issues this control after checking the
-            // person and the worker binding in the command commit.
-            (Action::Hibernate, Action::Hibernate) => false,
             (Action::Cancel, Action::Cancel) => {
                 a.epoch == r.get::<_, u64>(2)?
                     && v.binding.worker == r.get::<_, Option<String>>(3)?
@@ -796,6 +753,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     .map_err(|_| Error::Untrusted)?;
             }
             super::project::Checkout::Legacy => {}
+            super::project::Checkout::Remote(_) if self.service.execution.is_some() => {}
             _ => return Err(Error::Untrusted),
         }
         let Some(router) = &self.service.execution else {
@@ -811,7 +769,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .ok_or(Error::Untrusted)?;
         if !self.service.permits_session_launch(&reg, &launch.provider)
             || !match self.service.provider_kinds.get(&reg.digest) {
-                Some(super::ProviderKind::Codex) => true,
+                Some(super::ProviderKind::Codex | super::ProviderKind::Antigravity) => true,
                 Some(super::ProviderKind::DeepSeek) => self.service.gateway_key(&reg),
                 Some(super::ProviderKind::Claude) => launch.provider == "claude-code",
                 _ => false,
@@ -854,6 +812,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             return Ok(Vec::new());
         }
         self.service.lost_starts().map_err(storage)
+    }
+    fn idle_ends(&self) -> Result<Vec<(String, String)>, Error> {
+        let scope = &self.service.scope;
+        let found = self.db().read_with(|tx| super::waking::asked(tx, scope));
+        found.map_err(storage)
     }
     fn late(&self, session: &str, worker: &str, raw: &str) -> Result<bool, Error> {
         self.service.late(session, worker, raw).map_err(storage)
@@ -920,9 +883,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         Ok(())
     }
     fn questions_ended(&self, v: &View, requests: &[String]) -> Result<bool, Error> {
-        self.db()
-            .read_with(|tx| super::answers::ended(tx, v, requests))
-            .map_err(storage)
+        self.service.questions_ended(v, requests).map_err(storage)
     }
     fn rolled(&self, v: &View, exit: Option<u64>) -> Result<(), Error> {
         self.db()
@@ -949,6 +910,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 (last,s,v.binding.epoch,&v.binding.worker,serde_json::to_vec(&Action::Hibernate)?))?;
             super::anyway::finish_hibernation(tx,v)
         }).map_err(storage)?;
+        self.service.runtime.lock().unwrap().asleep.remove(s);
         self.service.wake_dispatch();
         Ok(())
     }
@@ -985,7 +947,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     fn worker_activity(&self, v: &View, working: bool) -> Result<(), Error> {
         let s = &v.binding.launch.session_id;
         let mut rt = self.service.runtime.lock().unwrap();
-        let now = tokio::time::Instant::now();
+        let now = clock::Instant::now();
         let rt = &mut *rt;
         for f in [rt.prompts.get_mut(s), rt.ending.get_mut(s)]
             .into_iter()
@@ -1040,7 +1002,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 active.insert(s.clone(), id);
             }
         }
+        // What it says about them depends on the line, which is back.
         let mut rt = self.service.runtime.lock().unwrap();
+        for s in rt.asleep.keys() {
+            self.service.changed(s);
+        }
         rt.ending.retain(|s, _| active.contains_key(s));
         rt.prompts.retain(|s, f| active.get(s) == Some(&f.id));
         for (s, id) in active {
@@ -1333,7 +1299,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .read_with(|tx| receipt(tx, &self.service.scope, id))
             .map_err(storage)
     }
-    fn unsent(&self, request: &Request) -> Result<Option<View>, Error> {
+    fn unsent(&self, request: &Request) -> Result<Option<(View, machine_link::Hold)>, Error> {
         let a = &request.attempt;
         let claimed = {
             let rt = self.service.runtime.lock().unwrap();
@@ -1342,11 +1308,13 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 .filter(|f| f.id == a.attempt_id)
                 .and_then(|f| f.claimed.clone())
         };
-        let Some(claimed) = claimed else {
+        // Text for a running turn has none. `stands` asks for it.
+        if claimed.is_none() && !matches!(request.action, Action::Steer { .. }) {
             return Ok(None);
-        };
-        self.db()
-            .read_with(|tx| {
+        }
+        let (found, still) = self
+            .db()
+            .still_with(|tx| {
                 let open: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM attempts JOIN link_targets ON id=attempt_id
                      WHERE id=? AND scope=? AND destination=? AND epoch=?
@@ -1371,13 +1339,15 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 )?;
                 let closed = v.binding.account != self.service.scope
                     || !self.permitted(Some(&registration), &v)
-                    || stopped(tx, a)?
+                    || stopped(tx, &a.session, &a.attempt_id)?
+                    || !super::steer::stands(tx, request, &v)?
                     || self
-                        .closed_to(tx, request, &v, &a.attempt_id, Some(&claimed))?
+                        .closed_to(tx, request, &v, &a.attempt_id, claimed.as_deref())?
                         .is_some();
                 Ok((!closed).then_some(v))
             })
-            .map_err(storage)
+            .map_err(storage)?;
+        Ok(found.map(|v| (v, Box::new(still) as machine_link::Hold)))
     }
     fn start_for(&self, b: &Session) -> Result<Option<Receipt>, Error> {
         self.db()
@@ -1460,6 +1430,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         &v.binding,
                     )?;
                     if matches!(request.action, Action::Start | Action::Prompt(_)) {
+                        crate::execution::go_on(tx, &a.session)?;
                         tx.execute(
                             "INSERT INTO agent_call_wait SELECT ?,? WHERE EXISTS(
                             SELECT 1 FROM agent_calls WHERE child=? AND state='open')",
@@ -1473,7 +1444,10 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         anyhow::bail!(text);
                     }
                     if matches!(request.action, Action::Prompt(_)) {
-                        found = Some(Claimed::read(tx, a)?);
+                        super::options::confirmed(tx, v)?;
+                        found = Some(Claimed {
+                            options: super::options::saved(tx, &a.session)?,
+                        });
                     }
                     if v.binding.launch.provider == super::direct::PROVIDER {
                         ensure!(
@@ -1524,7 +1498,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         if request.action == Action::Start && self.service.recovered.is_some() {
             self.service.runtime.lock().unwrap().sent.insert(
                 a.session.clone(),
-                (a.attempt_id.clone(), std::time::Instant::now()),
+                (a.attempt_id.clone(), clock::Instant::now()),
             );
         }
         Ok(WriteGuard(guard, candidate.first_byte))

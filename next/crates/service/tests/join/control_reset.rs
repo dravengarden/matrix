@@ -4,7 +4,7 @@ use super::*;
 
 const RESETS: &str = "/v1/settings/resets";
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn only_a_person_in_a_browser_uses_a_reset() -> Result<()> {
     let root = tempfile::tempdir()?;

@@ -18,6 +18,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
 };
+use clock::Instant;
 use serde_json::{Map, Value, json};
 use std::{
     io::Read,
@@ -25,7 +26,7 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex, atomic::Ordering},
     task::{Context, Poll},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, UNIX_EPOCH},
 };
 
 pub use host::Packed;
@@ -126,7 +127,7 @@ impl Row {
 }
 
 pub fn now_ms() -> u64 {
-    SystemTime::now()
+    clock::wall()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |t| t.as_millis() as u64)
 }
@@ -206,11 +207,11 @@ impl Timings {
             worst: Duration::ZERO,
         }));
         let beaten = Arc::downgrade(&thread);
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             while let Some(thread) = beaten.upgrade() {
                 lock(&thread).beat();
                 drop(thread);
-                tokio::time::sleep(BEAT).await;
+                clock::sleep(BEAT).await;
             }
         });
         Self {
@@ -218,6 +219,24 @@ impl Timings {
             clock,
             thread,
         }
+    }
+
+    /// A call of the ledger that waited or held it longer than it may.
+    pub fn ledger(&self, place: &str, writes: bool, waited: Duration, held: Duration) {
+        let mut attributes = Map::new();
+        attributes.insert("code.location".into(), json!(place));
+        attributes.insert("writes".into(), json!(writes));
+        attributes.insert("db_wait_ms".into(), ms(waited));
+        attributes.insert("db_ms".into(), ms(held));
+        self.out.put(Row {
+            service: "matrix-next",
+            event: "ledger.over_limit",
+            at_ms: now_ms(),
+            trace: None,
+            span: None,
+            bad: true,
+            attributes,
+        });
     }
 
     /// Take over a report of a signed-in page, which began to arrive at `arrived`.

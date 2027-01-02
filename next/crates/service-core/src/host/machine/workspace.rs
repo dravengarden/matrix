@@ -5,7 +5,7 @@ use crate::join::{
     Joined,
     project::{self, Checkout},
 };
-use std::time::Instant;
+use clock::Instant;
 
 pub(super) type Pending = BTreeMap<String, Preparation>;
 pub(super) struct Preparation {
@@ -47,7 +47,7 @@ impl Machines {
         };
         let mut state = peer.presence.lock().unwrap();
         let (root, name, operation, attest) = match service.checkout(session) {
-            Ok(Checkout::Legacy) => return true,
+            Ok(Checkout::Legacy | Checkout::Remote(_)) => return true,
             Ok(Checkout::Ready(cwd)) => {
                 let Some(account) = account else { return true };
                 match service.attestation(session, machine, account, cwd) {
@@ -93,7 +93,7 @@ impl Machines {
             return false;
         }
         let mut bytes = [0; 16];
-        if state.preparing.len() >= 16 || getrandom::fill(&mut bytes).is_err() {
+        if state.preparing.len() >= 16 || ids::fill(&mut bytes).is_err() {
             return false;
         }
         let Ok(base) = attest

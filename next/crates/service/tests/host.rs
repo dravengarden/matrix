@@ -1,6 +1,8 @@
 #![cfg(feature = "server")]
+#![allow(clippy::disallowed_methods)]
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use clock::timeout;
 use futures_util::{SinkExt, StreamExt};
 use ledger::Journal;
 use pack_host::Directory;
@@ -16,13 +18,9 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::TcpStream,
-    time::timeout,
-};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async,
+    WebSocketStream, client_async,
     tungstenite::{Message, client::IntoClientRequest},
 };
 
@@ -252,6 +250,11 @@ fn only_listed_and_proven_machines_share_the_google_sign_in() -> Result<()> {
 }
 
 async fn admin(cfg: &Path, action: &str, kind: &str, name: &str) -> Result<String> {
+    if stand::simulated() {
+        let signin = Config::read(cfg)?.signin;
+        let secret = service::host::credential(signin, action == "issue", kind, name).await?;
+        return Ok(secret.map_or_else(String::new, |secret| secret.expose().to_owned()));
+    }
     let result = tokio::process::Command::new(BIN)
         .arg("credentials")
         .arg(cfg)
@@ -265,7 +268,7 @@ async fn admin(cfg: &Path, action: &str, kind: &str, name: &str) -> Result<Strin
 struct Process {
     clock: Option<Clock>,
     ledger: PathBuf,
-    child: tokio::process::Child,
+    child: Program,
     addr: SocketAddr,
 }
 impl Process {
@@ -273,6 +276,10 @@ impl Process {
         Self::start_with(config, Path::new(BIN)).await
     }
     async fn start_with(config: &Path, binary: &Path) -> Result<Self> {
+        if stand::simulated() {
+            let task = stand::Task::start(config, binary).await?;
+            return Self::of(config, Program::Task(task), (Ipv4Addr::LOCALHOST, 0).into());
+        }
         Self::launch(config, tokio::process::Command::new(binary)).await
     }
     async fn launch(config: &Path, mut program: tokio::process::Command) -> Result<Self> {
@@ -289,6 +296,7 @@ impl Process {
         mut child: tokio::process::Child,
         harness: bool,
     ) -> Result<Self> {
+        awaited::chosen();
         let mut lines = BufReader::new(child.stdout.as_mut().unwrap()).lines();
         let addr = awaited(async {
             loop {
@@ -300,6 +308,9 @@ impl Process {
             }
         })
         .await?;
+        Self::of(config, Program::Process(child), addr)
+    }
+    fn of(config: &Path, child: Program, addr: SocketAddr) -> Result<Self> {
         let settings: Value = serde_json::from_slice(&fs::read(config)?)?;
         let ledger = PathBuf::from(settings["ledger"].as_str().context("fixture ledger")?)
             .join("ledger.sqlite");
@@ -339,7 +350,7 @@ impl Process {
         body: Option<&str>,
         headers: &str,
     ) -> Result<(u16, String)> {
-        let mut stream = TcpStream::connect(self.addr).await?;
+        let mut stream = self.connect().await?;
         let body = body.unwrap_or_default();
         let request = format!(
             "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -351,17 +362,17 @@ impl Process {
         let (head, body) = text.split_once("\r\n\r\n").context("HTTP")?;
         Ok((head[9..12].parse()?, body.to_owned()))
     }
+    async fn connect(&self) -> Result<Wire> {
+        self.address().connect().await
+    }
+    fn address(&self) -> stand::Address {
+        self.child.address(self.addr)
+    }
     async fn health(&self) -> Result<Value> {
         Ok(serde_json::from_str(&self.http("/healthz", None).await?.1)?)
     }
     async fn stop(mut self) -> Result<()> {
-        ensure!(
-            Command::new("kill")
-                .arg("-TERM")
-                .arg(self.child.id().unwrap().to_string())
-                .status()?
-                .success()
-        );
+        self.child.term()?;
         let ended = within(
             Duration::from_secs(20),
             "the limits of a stop add up to 14 s, whatever is still open",
@@ -377,7 +388,7 @@ impl Process {
         service::join::return_check::records(&db)
     }
 }
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+type Socket = WebSocketStream<Wire>;
 async fn read(socket: &mut Socket) -> Result<Value> {
     let frame = read_any(socket).await?;
     if frame["type"] == "command" {
@@ -454,7 +465,7 @@ fn frame(kind: &str) -> Value {
 async fn challenge(process: &Process) -> Result<(Socket, Value)> {
     let mut req = format!("ws://{}/api/machine/connect", process.addr).into_client_request()?;
     req.headers_mut().insert("host", NAME.parse()?);
-    let (mut socket, _) = connect_async(req).await?;
+    let (mut socket, _) = client_async(req, process.connect().await?).await?;
     let challenge = read(&mut socket).await?;
     assert_eq!(challenge["proof_version"], 3);
     floor::connected(&challenge);
@@ -542,14 +553,14 @@ async fn prove_to(
     hello["hello"]["challenge_id"] = json!(id);
     hello["hello"]["challenge_signature"] = json!(sign(key, proof.as_bytes())?);
     hello["hello"]["encryption_public_key"] = json!(encryption);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    clock::sleep(Duration::from_millis(200)).await;
     let mut text = hello.to_string();
     if large {
         // Advance the actual proof deadline and account for the same elapsed
         // time on the fast Machine's wall clock, which Tokio cannot move.
         const WAIT: Duration = Duration::from_millis(2100);
         process.advance(WAIT).await?;
-        let ahead = std::time::SystemTime::now()
+        let ahead = clock::wall()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis()
             + WAIT.as_millis()
@@ -578,7 +589,7 @@ async fn online(process: &Process, key: &Path, encryption: &str) -> Result<Socke
     socket
         .send(Message::Text(inventory.to_string().into()))
         .await?;
-    let skew = std::time::SystemTime::now()
+    let skew = clock::wall()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_millis()
         + 300000;
@@ -591,7 +602,7 @@ async fn online(process: &Process, key: &Path, encryption: &str) -> Result<Socke
         .await?;
     awaited(async {
         while !process.health().await?["machine_away_since_ms"]["fixture"].is_null() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -693,7 +704,7 @@ async fn enrolled_identity_reconnect_health_and_sigterm() -> Result<()> {
 }
 
 /// A new token for a name that is taken does not replace the Machine behind it.
-#[tokio::test]
+#[tasks::test]
 async fn a_second_machine_cannot_enrol_under_a_taken_name() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
@@ -731,7 +742,7 @@ async fn a_second_machine_cannot_enrol_under_a_taken_name() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn restore_is_visible_and_no_enrolment_is_possible() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let cfg = setup(temp.path())?;
@@ -755,7 +766,7 @@ async fn restore_is_visible_and_no_enrolment_is_possible() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_lost_service_comes_back_from_its_copy_alone() -> Result<()> {
     let run = |mode: &str, cfg: &Path| Command::new(BIN).arg(mode).arg(cfg).output();
     let old = tempfile::tempdir()?;
@@ -773,7 +784,7 @@ async fn a_lost_service_comes_back_from_its_copy_alone() -> Result<()> {
                     return Ok::<_, anyhow::Error>(file.path());
                 }
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await?;
@@ -842,7 +853,7 @@ async fn a_lost_service_comes_back_from_its_copy_alone() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn missing_registry_never_reopens_enrolment() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let cfg = setup(temp.path())?;
@@ -858,7 +869,7 @@ async fn missing_registry_never_reopens_enrolment() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn backup_after_return_preserves_empty_and_populated_unknown_tables() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = setup(root.path())?;
@@ -878,7 +889,7 @@ async fn backup_after_return_preserves_empty_and_populated_unknown_tables() -> R
     let result = copies.join("backup-result");
     awaited(async {
         while !result.exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
@@ -903,7 +914,7 @@ async fn backup_after_return_preserves_empty_and_populated_unknown_tables() -> R
         let host = Process::start(&cfg).await?;
         awaited(async {
             while !result.exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                clock::sleep(Duration::from_millis(10)).await;
             }
         })
         .await;
@@ -982,7 +993,7 @@ async fn local_backup_on_start_and_request() -> Result<()> {
                 {
                     return Ok(ms);
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                clock::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -1000,7 +1011,7 @@ async fn local_backup_on_start_and_request() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn only_verified_callers_read_data_and_admin_names_are_separate() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let cfg = setup(temp.path())?;
@@ -1047,7 +1058,7 @@ async fn only_verified_callers_read_data_and_admin_names_are_separate() -> Resul
     }
     // A stranger is refused after 64 KiB, long before the announced end.
     for path in ["/v1/drafts/library/mutations", "/v1/folders", "/v1/trash"] {
-        let mut stream = TcpStream::connect(host.addr).await?;
+        let mut stream = host.connect().await?;
         let head = format!(
             "POST {path} HTTP/1.1\r\nHost: {NAME}\r\nContent-Length: 900000\r\nConnection: close\r\n\r\n"
         );
@@ -1079,7 +1090,7 @@ async fn only_verified_callers_read_data_and_admin_names_are_separate() -> Resul
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn even_the_owning_agent_cannot_resume_or_approve() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let cfg = setup(temp.path())?;
@@ -1150,7 +1161,7 @@ async fn fresh(root: &Path) -> Result<Process> {
     Process::start(&cfg).await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn removal_never_reopens_a_spent_token() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
@@ -1165,8 +1176,8 @@ async fn removal_never_reopens_a_spent_token() -> Result<()> {
     next.stop().await
 }
 
-async fn partial(host: &Process) -> Result<TcpStream> {
-    let mut stream = TcpStream::connect(host.addr).await?;
+async fn partial(host: &Process) -> Result<Wire> {
+    let mut stream = host.connect().await?;
     stream.write_all(format!("POST /api/machine/enroll HTTP/1.1\r\nHost: {NAME}\r\nContent-Length: 99\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").as_bytes()).await?;
     let mut response = [0; 25];
     awaited(stream.read_exact(&mut response)).await?;
@@ -1175,12 +1186,12 @@ async fn partial(host: &Process) -> Result<TcpStream> {
     Ok(stream)
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn stop_with_an_incomplete_request() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let host = fresh(temp.path()).await?;
     let _body = partial(&host).await?;
-    let mut head = TcpStream::connect(host.addr).await?;
+    let mut head = host.connect().await?;
     head.write_all(b"GET /healthz HTTP/1.1\r\nHost: ").await?;
     host.stop().await
 }
@@ -1204,9 +1215,12 @@ impl Process {
             .stdout(Stdio::piped())
             .spawn()?;
         let mut host = Self::listener(cfg, child, true).await?;
+        let Program::Process(child) = &mut host.child else {
+            unreachable!()
+        };
         host.clock = Some(tokio::sync::Mutex::new((
-            host.child.stdin.take().context("clock input")?,
-            host.child.stdout.take().context("clock output")?,
+            child.stdin.take().context("clock input")?,
+            child.stdout.take().context("clock output")?,
         )));
         Ok(host)
     }
@@ -1246,17 +1260,17 @@ async fn silent_machine_has_only_seconds_to_prove_identity() -> Result<()> {
     service::host::initialize(&Config::read(&cfg)?).await?;
     let host = Process::clocked(&cfg).await?;
     let (mut socket, _) = challenge(&host).await?;
-    let start = tokio::time::Instant::now();
+    let start = clock::Instant::now();
     host.advance(SKIP).await?;
     assert!(matches!(
-        tokio::time::timeout_at(start + Duration::from_secs(12) - SKIP, socket.next()).await?,
+        clock::timeout_at(start + Duration::from_secs(12) - SKIP, socket.next()).await?,
         None | Some(Err(_)) | Some(Ok(Message::Close(_)))
     ));
     assert!(start.elapsed() + SKIP >= Duration::from_secs(9));
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn one_small_hello_frame_before_proof() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let host = fresh(temp.path()).await?;
@@ -1283,7 +1297,7 @@ async fn one_small_hello_frame_before_proof() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn sign_in_requires_registration_counters_and_the_matching_export() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = setup(temp.path())?;
@@ -1310,13 +1324,16 @@ async fn sign_in_requires_registration_counters_and_the_matching_export() -> Res
     service::host::initialize(&Config::read(&path)?).await
 }
 
+#[path = "join/stand.rs"]
+mod stand;
+use stand::{Program, Wire};
 #[path = "join/awaited.rs"]
 mod awaited;
 use awaited::{NEVER, awaited, within};
 /// For a loop that asks again and has its own last words.
 fn asking() -> impl Iterator<Item = ()> {
-    let end = std::time::Instant::now() + NEVER;
-    std::iter::from_fn(move || (std::time::Instant::now() < end).then_some(()))
+    let end = clock::Instant::now() + NEVER;
+    std::iter::from_fn(move || (clock::Instant::now() < end).then_some(()))
 }
 #[path = "join/extension_start.rs"]
 mod extension_start;
@@ -1364,7 +1381,7 @@ async fn rollback_with_projects() -> Result<()> {
     websocket::accounts::rollback_projects::check(Path::new(&install)).await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn static_directory_switch_uses_one_binary() -> Result<()> {
     use std::os::unix::fs::symlink;
 
@@ -1464,7 +1481,7 @@ fn r10_exact_origins() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn r10_public_names() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let file = setup(temp.path())?;
@@ -1484,7 +1501,7 @@ async fn r10_public_names() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn component_selection_precedes_recovery_and_survives_boot() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
@@ -1537,7 +1554,7 @@ async fn component_selection_precedes_recovery_and_survives_boot() -> Result<()>
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn v1_browser_sign_in_through_service() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let cfg = setup(temp.path())?;

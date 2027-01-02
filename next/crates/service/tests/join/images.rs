@@ -325,7 +325,7 @@ impl Lab {
             if view["value"]["state"] == "delivery_pending" {
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            clock::sleep(Duration::from_millis(50)).await;
         }
         anyhow::bail!("the picture was not finished")
     }
@@ -357,7 +357,7 @@ impl Lab {
             .context("url")?
             .replace("/api/artifacts/", "/v1/images/");
         assert_ne!(self.host.request(&url, None, "").await?.0, 200);
-        let mut stream = tokio::net::TcpStream::connect(self.host.addr).await?;
+        let mut stream = self.host.connect().await?;
         let ask = format!(
             "GET {url} HTTP/1.1\r\nHost: {NAME}\r\nCookie: __Host-session=synthetic\r\nConnection: close\r\n\r\n"
         );
@@ -402,7 +402,7 @@ fn sign_in(root: &Path, scope: &str, provider: &str, id: &str, account: &Value) 
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn an_antigravity_session_draws_once_with_the_codex_account() -> Result<()> {
     let mut lab = Lab::google(false).await?;
@@ -421,7 +421,7 @@ async fn an_antigravity_session_draws_once_with_the_codex_account() -> Result<()
         if other["state"] == "error" {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        clock::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(other["error"]["admission"], "not_submitted", "{other}");
     let again = lab.ask("paint", "calls.start", paint.clone()).await?;
@@ -442,7 +442,7 @@ async fn an_antigravity_session_draws_once_with_the_codex_account() -> Result<()
     lab.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_signed_out_codex_account_is_never_replaced_by_another() -> Result<()> {
     let mut lab = Lab::google(true).await?;
@@ -456,7 +456,7 @@ async fn a_signed_out_codex_account_is_never_replaced_by_another() -> Result<()>
     lab.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_picture_is_drawn_shown_and_edited_in_the_same_conversation() -> Result<()> {
     let mut lab = Lab::open(true).await?;
@@ -585,7 +585,7 @@ async fn a_picture_is_drawn_shown_and_edited_in_the_same_conversation() -> Resul
     lab.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_codex_session_draws_on_its_own_account_only_when_allowed() -> Result<()> {
     let mut lab = Lab::open(false).await?;

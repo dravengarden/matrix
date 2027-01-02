@@ -252,7 +252,7 @@ impl Joined {
                 Some(doc) => doc.id.clone(),
                 None => {
                     let mut bytes = [0; 16];
-                    getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("pin unavailable"))?;
+                    ids::fill(&mut bytes).map_err(|_| anyhow::anyhow!("pin unavailable"))?;
                     format!("n-pin-{:032x}", u128::from_le_bytes(bytes))
                 }
             };

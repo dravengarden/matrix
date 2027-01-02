@@ -69,7 +69,7 @@ fn memory_query(id: &str, s: &str, agent: Value, path: &str) -> Message {
 fn memory_response(id: &Value, body: &str) -> Message {
     Message::Text(json!({"type":"event","event":{"event":"memory_relay_response","request_id":id,"response":{"status":200,"body":body}}}).to_string().into())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn memory_scope_and_revocation() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -214,7 +214,7 @@ async fn memory_scope_and_revocation() -> Result<()> {
     assert!(!a.to_string().contains("SECRET"));
     host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn memory_flood_old_line_and_other_owner() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -319,7 +319,7 @@ async fn memory_flood_old_line_and_other_owner() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn memory_requires_the_running_workers_grant() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -464,7 +464,7 @@ async fn memory_backend_on_this_host_needs_no_home_machine() -> Result<()> {
     // The backend goes away: an answer at once, and work goes on.
     run.abort();
     let _ = run.await;
-    let began = std::time::Instant::now();
+    let began = clock::Instant::now();
     ws.send(memory_query("gone", "n-a", json!(1), "/v1/context"))
         .await?;
     let a = gateway::control(&mut ws).await?;

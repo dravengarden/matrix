@@ -143,7 +143,7 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
         };
         let (own, door) = (images::entry(&door), door);
         let read = move || super::super::reads::calls::capabilities(door, ask);
-        let Ok(mut all) = tokio::task::spawn_blocking(read).await else {
+        let Ok(mut all) = tasks::blocking(read).await else {
             return no("call_unavailable");
         };
         if let Some(list) = all["value"]["capabilities"].as_array_mut() {
@@ -154,7 +154,7 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
     if name == "calls.cancel" && operation.as_deref() != query["call"].as_str() {
         return no("operation_must_be_call_id");
     }
-    let started = tokio::time::Instant::now();
+    let started = clock::Instant::now();
     let deadline = started + Duration::from_millis(wait);
     loop {
         let response = calls::invoke(

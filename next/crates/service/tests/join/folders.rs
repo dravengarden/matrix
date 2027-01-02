@@ -40,7 +40,7 @@ fn names(now: &Value) -> Vec<(&str, Option<&str>)> {
 }
 
 /// Every change is there once, also after a kill and when it is asked again.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn folders_are_kept_once() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -195,7 +195,7 @@ async fn folders_are_kept_once() -> Result<()> {
 
 /// Exercise the installed predecessor on the stopped host's own output.
 /// Pick up new boolean offers automatically. Closed provider gates stay closed.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn return_with_all_offers() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -268,7 +268,7 @@ async fn return_with_all_offers() -> Result<()> {
             if page["summary"]["steer"]["target"] == target {
                 return anyhow::Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
@@ -345,7 +345,7 @@ async fn return_with_all_offers() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn folder_defaults_are_atomic() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -385,7 +385,7 @@ async fn folder_defaults_are_atomic() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn detached_is_a_sidebar_preference() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -424,7 +424,7 @@ async fn detached_is_a_sidebar_preference() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn folder_trash_restores_the_remaining_batch_only() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -507,7 +507,7 @@ async fn folder_trash_restores_the_remaining_batch_only() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn folder_trash_only_undo_and_whole_restore_survive_restart() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -589,7 +589,7 @@ async fn folder_trash_only_undo_and_whole_restore_survive_restart() -> Result<()
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn folder_trash_refuses_a_running_member_atomically() -> Result<()> {
     let l = configured_lab(600_000, false, true, true).await?;

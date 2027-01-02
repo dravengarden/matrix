@@ -15,7 +15,7 @@ impl Joined {
             "/v1/repository/explain",
             post(
                 move |Extension(who): Extension<Caller>, Json(q): Json<ExplainAsk>| async move {
-                    tokio::task::spawn_blocking(move || service.explain_point(who, q))
+                    tasks::blocking(move || service.explain_point(who, q))
                         .await
                         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
                         .map(Json)

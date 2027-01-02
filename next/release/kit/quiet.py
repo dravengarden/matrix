@@ -61,6 +61,13 @@ try:
             ).fetchone() is not None
             if busy:
                 print("  provider sign-in in progress")
+        # What a decided deletion has left is no session any more. The service goes on with it by itself.
+        deleting = set()
+        if db.execute("SELECT 1 FROM pragma_table_info('service_deletions') WHERE name='cleaned'").fetchone():
+            deleting = {name for name, in db.execute("SELECT session FROM service_deletions WHERE cleaned<0")}
+        if deleting:
+            busy = True
+            print(f"  {len(deleting)} permanent deletion(s) not finished")
         active = dict(db.execute("SELECT session,active FROM service_cursor"))
         unsettled = dict(db.execute("SELECT destination,count(*) FROM attempts WHERE outcome IS NULL GROUP BY 1"))
         ending = {name for name, in db.execute(
@@ -69,6 +76,8 @@ try:
         for actor, body in db.execute("SELECT actor,body FROM log WHERE (actor,revision) IN "
                                       "(SELECT actor,max(revision) FROM log GROUP BY actor) ORDER BY actor"):
             kind, name = actor.split(":", 1)
+            if name in deleting and name not in active and name not in unsettled:
+                continue
             turn = json.loads(body)
             proposal = turn["proposal"]
             # ledger/erase.rs keeps empty receipts for references that survive

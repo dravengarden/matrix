@@ -67,7 +67,7 @@ async fn parent(s: &Joined, name: &str) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_admission() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -189,7 +189,7 @@ async fn calls_admission() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_lost_answer() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -252,7 +252,7 @@ async fn calls_lost_answer() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "subprocess"]
 async fn calls_cut_process() -> Result<()> {
     let Ok(cut) = std::env::var("CALL_CUT") else {
@@ -360,7 +360,7 @@ async fn end_as(db: &Journal, s: &Joined, child: &str, reason: &str) -> Result<(
     )
 }
 /// An agent that says what it does before it answers, as Codex does.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_result_is_only_the_last_message() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -412,7 +412,7 @@ async fn calls_result_is_only_the_last_message() -> Result<()> {
 }
 
 // The words of the installed worker and those of the protocol below it.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_continue_after_every_known_end() -> Result<()> {
     for (reason, want) in [
@@ -456,7 +456,7 @@ async fn calls_continue_after_every_known_end() -> Result<()> {
     }
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_notice_replay() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -500,7 +500,7 @@ async fn calls_notice_replay() -> Result<()> {
     assert_eq!(history(&s).await?["items"][0]["state"]["tag"], "unknown");
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_interrupted_write() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -556,7 +556,7 @@ async fn calls_interrupted_write() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "run via test-call-kills.py with the staged session"]
 async fn calls_kill_fixture() -> Result<()> {
     let Ok(mode) = std::env::var("CALL_KILL_MODE") else {
@@ -637,7 +637,7 @@ async fn ended_call(db: &Journal, cat: &Arc<Catalog>, idle: bool) -> Result<Join
     Ok(s)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_idle_and_ended_parent() -> Result<()> {
     let cat = catalog_for("codex").await?;
@@ -723,7 +723,7 @@ async fn calls_idle_and_ended_parent() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_never_start_or_wake_a_claude_parent() -> Result<()> {
     use service::join::ProviderKind;
@@ -766,7 +766,7 @@ async fn calls_never_start_or_wake_a_claude_parent() -> Result<()> {
 }
 
 /// A start and a prompt for a notice that surely did not happen.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_never_try_a_claude_parent_again() -> Result<()> {
     use machine_link::Ledger as _;
@@ -834,7 +834,7 @@ async fn calls_never_try_a_claude_parent_again() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_stopped_parent_waits_for_person() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -879,7 +879,7 @@ async fn calls_stopped_parent_waits_for_person() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_manual_hold_owes_only_once() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -896,7 +896,7 @@ async fn calls_manual_hold_owes_only_once() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_notice_loop_stops_at_budget() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -949,7 +949,7 @@ pub(super) fn refusal(path: &std::path::Path) -> Result<Option<String>> {
     Ok((!output.status.success()).then(|| String::from_utf8_lossy(&output.stderr).into()))
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_exit_proof_and_return_guard() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -994,7 +994,7 @@ async fn calls_exit_proof_and_return_guard() -> Result<()> {
 }
 
 /// An older reader cannot follow a session of Matrix Pi, whoever pays for it.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn matrix_pi_sessions_allow_no_rollback() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1025,7 +1025,7 @@ async fn matrix_pi_sessions_allow_no_rollback() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_limit_changes_after_intake() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1072,7 +1072,7 @@ async fn calls_limit_changes_after_intake() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_withdraw_owed() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1088,7 +1088,7 @@ async fn calls_withdraw_owed() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_never_widen_the_access_mode() -> Result<()> {
     const FULL: &str = "agent-full-access";
@@ -1187,7 +1187,7 @@ async fn calls_never_widen_the_access_mode() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_snapshot_change() -> Result<()> {
     use service::join::StartGate;
@@ -1306,7 +1306,7 @@ impl Moving {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_start_while_the_account_moves() -> Result<()> {
     use service::join::calls::Moved;
@@ -1325,7 +1325,7 @@ async fn calls_start_while_the_account_moves() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_cancel_accepted_before_the_account_moved() -> Result<()> {
     let m = Moving::new().await?;
@@ -1340,7 +1340,7 @@ async fn calls_cancel_accepted_before_the_account_moved() -> Result<()> {
 
 /// A stop of the caller is the end of what its turn asked for. The worker has
 /// the stop already or not; nothing that waits inside the service starts later.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn no_calls_start_after_an_accepted_stop_of_the_caller() -> Result<()> {
     for handed in [false, true] {
@@ -1356,7 +1356,7 @@ async fn no_calls_start_after_an_accepted_stop_of_the_caller() -> Result<()> {
         s.follow("n-a", "w", 4).await?;
         m.moves(usize::MAX);
         let stop = async {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            clock::sleep(std::time::Duration::from_millis(200)).await;
             let halt = json!({"tag":"stop","session":"n-a","operation":"halt","prompt":"work"});
             call(s, halt).await?;
             if handed {
@@ -1461,7 +1461,7 @@ impl Waiting {
 const MINUTE: u64 = 60_000;
 
 /// As `launch_time` of the old system: a wait with its own end does not count.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_launch_limit_counts_from_the_end_of_a_hold_or_brake() -> Result<()> {
     use service::join::StartGate;
@@ -1491,7 +1491,7 @@ async fn calls_launch_limit_counts_from_the_end_of_a_hold_or_brake() -> Result<(
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_fail_at_once_after_a_lost_sign_in() -> Result<()> {
     use service::join::StartGate;
@@ -1505,7 +1505,7 @@ async fn calls_fail_at_once_after_a_lost_sign_in() -> Result<()> {
 
 /// A Machine that is away when the call is made fails it at once. One that
 /// leaves later has ten minutes, over every restart.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session"]
 async fn calls_wait_ten_minutes_for_a_machine_that_left() -> Result<()> {
     use std::sync::atomic::Ordering;

@@ -12,11 +12,7 @@ enum Everyday {
 }
 
 fn main() -> Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        // The unit allows 512 tasks. Further work waits instead of failing.
-        .max_blocking_threads(256)
-        .build()?;
+    let runtime = service::host::runtime()?;
     let result = runtime.block_on(run());
     // A blocking task cannot extend the HTTP drain indefinitely.
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
@@ -61,7 +57,11 @@ async fn run() -> Result<()> {
             "revoke" => false,
             _ => bail!("expected issue or revoke"),
         };
-        return credential(Config::read(Path::new(file))?.signin, issue, kind, name).await;
+        let signin = Config::read(Path::new(file))?.signin;
+        if let Some(secret) = credential(signin, issue, kind, name).await? {
+            println!("{}", secret.expose());
+        }
+        return Ok(());
     }
     if let [cmd, file, step, plan] = args.as_slice()
         && cmd == "carry"
@@ -85,13 +85,14 @@ async fn run() -> Result<()> {
     }
     let [mode, file] = &args[..] else {
         bail!(
-            "usage: service --config|--check-config|--init|--restore|--release-restored FILE or --check-signed-out FILE SCOPE [MACHINE] or credentials FILE issue|revoke host|session NAME or account FILE [--scope SCOPE] ACTION or carry FILE check|apply|back PLAN"
+            "usage: service --config|--check-config|--init|--restore|--release-restored|--finish-deletions FILE or --check-signed-out FILE SCOPE [MACHINE] or credentials FILE issue|revoke host|session NAME or account FILE [--scope SCOPE] ACTION or carry FILE check|apply|back PLAN"
         )
     };
     match mode.as_str() {
         "--check-backup" => service::host::check_backup(Path::new(file)),
         "--check-config" => Config::check(Path::new(file)),
         "--check-return" => service::join::return_check::check(Path::new(file)),
+        "--finish-deletions" => service::join::finish_deletions(Path::new(file)),
         "--check-call-rollback" => check_call_rollback(Path::new(file)),
         "--config" => {
             // The default hook prints arbitrary payloads even for caught task panics.

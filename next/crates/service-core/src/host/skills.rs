@@ -24,13 +24,12 @@ pub(super) fn routes(cfg: &Config, db: Journal) -> Router {
             let Caller::Person { subject } = who else {
                 return Err(Code::FORBIDDEN);
             };
-            let data = tokio::task::spawn_blocking(move || {
-                reader.read_with(|tx| skills::snapshot(tx, &subject))
-            })
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .ok_or(Code::SERVICE_UNAVAILABLE)?;
+            let data =
+                tasks::blocking(move || reader.read_with(|tx| skills::snapshot(tx, &subject)))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .ok_or(Code::SERVICE_UNAVAILABLE)?;
             Ok(([(header::CACHE_CONTROL, "no-store")], Json(data)))
         })
         .put(
@@ -49,7 +48,7 @@ pub(super) fn routes(cfg: &Config, db: Journal) -> Router {
                 {
                     return Err(Code::CONFLICT);
                 }
-                let result = tokio::task::spawn_blocking(move || {
+                let result = tasks::blocking(move || {
                     auth.browser_edit(&headers, &subject, |recent| {
                         db.write_with(|tx| skills::write(tx, &subject, q, recent()))
                     })

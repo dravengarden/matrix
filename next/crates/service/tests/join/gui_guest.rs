@@ -1,7 +1,7 @@
 // Only for the isolated GUI guest. The service and the Pack are unmodified.
 use super::*;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "persistent synthetic GUI guest only"]
 async fn gui_guest() -> Result<()> {
     if std::env::var_os("GUEST_READY").is_none() {
@@ -32,7 +32,7 @@ async fn gui_guest() -> Result<()> {
     )?;
     let mut seq = 0;
     let mut pending: Option<Pending> = None;
-    let mut beat = tokio::time::interval(Duration::from_secs(8));
+    let mut beat = clock::interval(Duration::from_secs(8));
     loop {
         let line = tokio::select! {
             _ = beat.tick() => {

@@ -146,7 +146,7 @@ async fn read(
 ) -> Result<impl axum::response::IntoResponse, StatusCode> {
     cache.authorize(who)?;
     let all = headers.get("matrix-history").is_some_and(|v| v == "all");
-    let result = tokio::task::spawn_blocking(move || cache.history(all))
+    let result = tasks::blocking(move || cache.history(all))
         .await
         .ok()
         .and_then(Result::ok)
@@ -169,7 +169,7 @@ async fn write(
     {
         return Err(StatusCode::BAD_REQUEST);
     }
-    tokio::task::spawn_blocking(move || {
+    tasks::blocking(move || {
         if cache.room.low() {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }

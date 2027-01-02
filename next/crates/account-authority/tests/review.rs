@@ -1,4 +1,5 @@
 //! Ways around the authority that a review found, each closed.
+#![allow(clippy::disallowed_methods)]
 mod common;
 use std::collections::BTreeSet;
 use std::pin::pin;

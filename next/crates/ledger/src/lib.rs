@@ -1,5 +1,6 @@
 //! Single-owner SQLite storage. Native callers supply scope and check rights.
 //! Adapted from actor_ledger at 68e580ad7ad79c634f211474a3e522253b27a265.
+mod ahead;
 mod attached;
 mod attempts;
 mod backup;
@@ -11,31 +12,55 @@ pub enum BackupReader {
 }
 mod database;
 mod erase;
+mod follow;
 mod growth;
 mod hold;
 mod kept;
+mod line;
 mod packed;
 mod pages;
 pub use packed::packed_bound;
 pub use pages::{Cause, Entry, Pending, Unresolved};
+mod readers;
 mod snapshots;
 mod spent;
+#[cfg(any(test, feature = "steps"))]
+pub mod steps;
 mod turns;
+mod upkeep;
 mod watch;
 
 use anyhow::{Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock, atomic::AtomicBool};
 
 pub use attempts::{Claimed, Item, Status};
 use database::Database;
-pub use erase::{ERASED, Table};
+pub use erase::{ERASED, OWN, Table, Walk};
+pub use follow::{Follow, Rows};
 pub use kept::Kept;
-pub use spent::spent;
-pub use watch::Watch;
+pub use line::Still;
+pub use readers::HOLD;
+pub use spent::{LIMIT, LONG_READ, Log, Over, Slowest, Strain, spent};
+pub use watch::{Watch, mark};
 
 #[derive(Clone)]
-pub struct Journal(Arc<Mutex<Database>>, snapshots::Owners, u32);
+pub struct Journal(Arc<Shared>, snapshots::Owners, u32);
+
+/// Ends in this order: no more work on the log file, no reader, then the
+/// writer, which leaves one plain file as every earlier release had it.
+struct Shared {
+    upkeep: upkeep::Upkeep,
+    readers: Arc<readers::Readers>,
+    marks: Arc<RwLock<watch::Marks>>,
+    strain: Arc<spent::Record>,
+    line: Arc<line::Line>,
+    /// What `Database::blocked` was when the last writer left.
+    review: Arc<AtomicBool>,
+    /// One backup at a time.
+    copying: Mutex<()>,
+    db: Mutex<Database>,
+}
 
 const MAX: u64 = 9_007_199_254_740_991;
 

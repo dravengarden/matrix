@@ -10,9 +10,9 @@ tokio::task_local! {
 
 /// A running snapshot may go out if the line remains open. Shutdown must
 /// never wait for this pause. Only direct, read-only waits install the flag.
-pub async fn pause_wait_reply(until: tokio::time::Instant) {
+pub async fn pause_wait_reply(until: clock::Instant) {
     let _ = WAIT_PAUSED.try_with(|paused| paused.store(true, std::sync::atomic::Ordering::Release));
-    tokio::time::sleep_until(until).await;
+    clock::sleep_until(until).await;
     let _ =
         WAIT_PAUSED.try_with(|paused| paused.store(false, std::sync::atomic::Ordering::Release));
 }
@@ -120,6 +120,8 @@ pub type CheckGone =
 
 /// Intake check only. Dispatch still validates the worker under the line lock.
 /// None asks only about the authenticated line for a new session.
+/// Ends when it is dropped. See `Ledger::unsent`.
+pub type Hold = Box<dyn Send>;
 pub type CheckReady = Arc<dyn Fn(Option<&str>) -> bool + Send + Sync>;
 
 /// Native adapter over the one attempts table and the transcript. Each
@@ -193,9 +195,9 @@ pub trait Ledger: Send {
         Ok(())
     }
     /// Positive evidence for every stale request in a caught-up worker snapshot.
-    /// It reads the turns of this worker that ended, the newest first, until it
-    /// has found every request. While a prompt waits for its first byte, the
-    /// answer of its preparation stands, so no frame makes the link ask again.
+    /// It reads each event of this worker once, in short reads. While a
+    /// prompt waits for its first byte, the answer of its preparation stands,
+    /// so no frame makes the link ask again.
     fn questions_ended(&self, view: &View, requests: &[String]) -> Result<bool, Error>;
     /// A display count only. Never used for admission or retirement.
     fn background(&self, _binding: &Session, _worker: &str, _count: Option<u32>) {}
@@ -266,15 +268,23 @@ pub trait Ledger: Send {
     /// record cannot be read. A person must be able to see that.
     fn unreadable(&self, _session: &str) {}
     fn receipt(&self, id: &str) -> Result<Option<Receipt>, Error>;
-    /// Ask again what the claim of this prompt asked. None when it may not
+    /// Ask again what the claim of this prompt or steer asked. None when it may not
     /// leave any more, or when its attempt has an outcome. This runs at each
     /// look before the first byte, so it may not read the history of a session.
-    fn unsent(&self, request: &Request) -> Result<Option<View>, Error>;
+    /// Nothing may be accepted from this answer on until the hold that comes with
+    /// it is dropped: an End or a Stop is either seen here, or comes after the
+    /// first byte. Who has the hold asks the ledger nothing and waits for no lock.
+    fn unsent(&self, request: &Request) -> Result<Option<(View, Hold)>, Error>;
     /// The unique latest claimed start in this binding, including a ready worker.
     fn start_for(&self, binding: &Session) -> Result<Option<Receipt>, Error>;
     /// Sessions of this line whose launch got no answer that names a worker.
     /// Only those a fresh look at the Machine may settle.
     fn lost_starts(&self) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
+    }
+    /// Sessions of this line with the idle End that was sent for their worker
+    /// and that nobody has confirmed.
+    fn idle_ends(&self) -> Result<Vec<(String, String)>, Error> {
         Ok(Vec::new())
     }
     /// Validate the committed payload, epoch, open attempts and permission

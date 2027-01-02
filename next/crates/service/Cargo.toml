@@ -8,6 +8,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+clock = { path = "../clock", optional = true }
 service-core = { path = "../service-core", default-features = false }
 service-mcp = { path = "../service-mcp", optional = true }
 png = {version="0.18", optional=true}
@@ -47,7 +48,7 @@ server = [
     "service-core/server", "dep:service-mcp", "dep:png", "dep:clap",
     "dep:matrix-config", "dep:session-push", "dep:tokio-tungstenite", "dep:signin",
     "dep:futures-util", "dep:machine-wire", "dep:base64", "dep:sha2",
-    "dep:tempfile", "dep:axum", "dep:tokio", "dep:actor-contract",
+    "dep:tempfile", "dep:axum", "dep:clock", "dep:tokio", "dep:actor-contract",
     "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:account-vault",
     "dep:machine-link", "dep:ledger", "dep:transcript", "dep:timings",
     "dep:rusqlite",
@@ -58,10 +59,15 @@ name = "service"
 required-features = ["server"]
 
 [dev-dependencies]
+# Its tests move the clock of the program.
+clock = { path = "../clock", features = ["simulated"] }
+ids = { path = "../ids", features = ["simulated"] }
+tasks = { path = "../tasks", features = ["simulated"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 tokio = { version = "1", features = ["test-util"] }
 futures-util = {version="0.3",features=["sink"]}
 tower = { version = "0.5", features = ["util"] }
+ledger = { path = "../ledger", features = ["steps"] }
 machine-fake = { path = "../machine-fake" }
 machine-wire = { path = "../machine-wire" }
 tempfile = "3"

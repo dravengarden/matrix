@@ -8,6 +8,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+aside = { path = "../aside" }
+tasks = { path = "../tasks" }
+clock = { path = "../clock" }
 anyhow = "1"
 base64 = "0.22"
 ledger = { path = "../ledger" }

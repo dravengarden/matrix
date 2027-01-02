@@ -79,7 +79,7 @@ async fn check(case: &str) -> Result<()> {
     config["extension_catalog"] = json!([package(root, case == "digest", case == "browser")?]);
     fs::write(&path, config.to_string())?;
     service::host::initialize(&Config::read(&path)?).await?;
-    let expires = std::time::SystemTime::now()
+    let expires = clock::wall()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs()
         + 300;

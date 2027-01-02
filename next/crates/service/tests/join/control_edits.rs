@@ -60,7 +60,7 @@ impl Rig {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_queue_is_edited_ordered_and_cleared() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -126,7 +126,7 @@ async fn a_queue_is_edited_ordered_and_cleared() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_waiting_message_goes_before_the_others_or_now() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -173,7 +173,7 @@ async fn a_waiting_message_goes_before_the_others_or_now() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn drafts_are_kept_moved_timed_and_sent() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -282,7 +282,7 @@ async fn drafts_are_kept_moved_timed_and_sent() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_session_is_cleared_repeated_and_narrowed() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -328,7 +328,7 @@ async fn a_session_is_cleared_repeated_and_narrowed() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_session_is_copied_and_goes_on_with_another_agent() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -390,7 +390,7 @@ async fn a_session_is_copied_and_goes_on_with_another_agent() -> Result<()> {
 
 /// The worker has a message and has not said yet that its turn began. That is
 /// not a doubt for a person, however the other session acts.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_message_on_its_way_is_no_doubt_for_a_person() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -428,7 +428,7 @@ async fn a_message_on_its_way_is_no_doubt_for_a_person() -> Result<()> {
 }
 
 /// Only what the agent got last is sent again, and only if it has no answer.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_message_that_the_agent_never_got_is_not_repeated() -> Result<()> {
     for way in ["clear", "remove", "withdraw", "edit", "draft"] {
@@ -493,7 +493,7 @@ async fn a_message_that_the_agent_never_got_is_not_repeated() -> Result<()> {
 
 /// After End nobody knows what became of the message, and after a reset it is
 /// not part of the conversation.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_ended_or_forgotten_message_is_not_repeated() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -527,7 +527,7 @@ async fn an_ended_or_forgotten_message_is_not_repeated() -> Result<()> {
 
 /// A long conversation costs no more than a short one, and the index goes on
 /// where it stopped.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_long_conversation_is_read_from_its_end() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -552,7 +552,6 @@ async fn a_long_conversation_is_read_from_its_end() -> Result<()> {
         Ok(r.ask("n-a", "", "control.read", args).await?["value"]["page"]["data"].clone())
     };
     let (mut before, mut all) = (Value::Null, Vec::new());
-    let began = std::time::Instant::now();
     loop {
         let mut query = json!({"limit":100});
         if !before.is_null() {
@@ -572,21 +571,16 @@ async fn a_long_conversation_is_read_from_its_end() -> Result<()> {
             break;
         }
     }
-    println!("LONG all {:?}", began.elapsed());
     assert_eq!(all.len(), 601);
     assert_eq!(all[0]["text"], "text h59-9");
     assert_eq!(all[600]["text"], "keep");
     for at in [0, 300, 600] {
         let one = json!({"session_id":TARGET,"page":all[at]["page"]});
-        let began = std::time::Instant::now();
         let one = ask(&mut r, "sessions.question", one).await?;
-        println!("LONG one {:?}", began.elapsed());
         assert_eq!(one["text"], all[at]["text"]);
     }
-    let began = std::time::Instant::now();
     r.good("again", on("sessions.retry", TARGET, json!({})))
         .await?;
-    println!("LONG retry {:?}", began.elapsed());
     r.until("no repeat", |r| r.texts(TARGET).len() == 2).await?;
     assert_eq!(r.texts(TARGET), ["keep", "keep"]);
     r.host.stop().await

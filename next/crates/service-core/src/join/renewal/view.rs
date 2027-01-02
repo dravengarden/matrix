@@ -273,7 +273,7 @@ impl Joined {
 async fn answer(
     work: impl FnOnce() -> Result<(Code, Value)> + Send + 'static,
 ) -> axum::response::Response {
-    match tokio::task::spawn_blocking(work).await {
+    match tasks::blocking(work).await {
         Ok(Ok((code, body))) => {
             (code, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
         }

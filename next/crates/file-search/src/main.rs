@@ -128,7 +128,7 @@ fn serve(listener: &UnixListener, roots: &Arc<[PathBuf]>) -> Result<()> {
     for stream in listener.incoming() {
         let (stream, roots, open) = (stream?, roots.clone(), open.clone());
         let busy = open.fetch_add(1, Ordering::Relaxed) >= PARALLEL;
-        std::thread::spawn(move || {
+        tasks::thread(move || {
             // A peer that went away needs no answer.
             let _ = converse(&stream, &roots, busy, &open);
             open.fetch_sub(1, Ordering::Relaxed);
@@ -266,7 +266,7 @@ mod tests {
         let socket = place.join("files.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let roots = Arc::from([trees.clone()]);
-        std::thread::spawn(move || serve(&listener, &roots));
+        tasks::thread(move || serve(&listener, &roots));
 
         let search = |root: &Path| {
             ask(

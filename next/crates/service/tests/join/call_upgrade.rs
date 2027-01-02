@@ -171,22 +171,22 @@ fn saved_options(ledger: Journal, child: &str, which: Pending, previous: bool) -
     Ok(expected)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn waiting_task() -> Result<()> {
     upgrade(Pending::Task).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn waiting_review() -> Result<()> {
     upgrade(Pending::Review).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn continued_review() -> Result<()> {
     upgrade(Pending::Continued).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn held_review() -> Result<()> {
     upgrade(Pending::Held).await

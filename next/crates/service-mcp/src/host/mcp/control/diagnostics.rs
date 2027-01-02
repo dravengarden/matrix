@@ -6,6 +6,7 @@ use super::{
     Door, Operation, accounts,
     errors::{Error, argument, only_keys, text},
     page::{self, Read, filter, limit, query, span},
+    troubles::troubles,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -137,7 +138,17 @@ async fn turns(door: &Door, named: Vec<String>, time: &page::Span) -> Result<Vec
     accounts::aside(move || {
         let mut rows = Vec::new();
         for session in named {
-            rows.extend(root.troubles(&caller, &session, from, to)?);
+            let Some((provider, ends)) = root.endings(&caller, &session)? else {
+                continue;
+            };
+            for mut row in troubles(&session, &ends) {
+                let at = row["occurred_at_ms"].as_u64();
+                if at.is_some_and(|at| at > 0 && (from..=to).contains(&at)) {
+                    row["provider"] = json!(provider);
+                    row["agent"] = json!(provider);
+                    rows.push(row);
+                }
+            }
         }
         Ok(rows)
     })

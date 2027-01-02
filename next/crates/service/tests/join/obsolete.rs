@@ -11,11 +11,14 @@ struct Scene {
 
 impl Scene {
     async fn new() -> Result<Self> {
+        Self::with(false).await
+    }
+    async fn with(steer: bool) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
         Joined::install_events(&db)?;
         let cat = catalog().await?;
-        let service = fixture_service(db.clone(), cat.clone(), "fixture".into());
+        let service = fixture_service(db.clone(), cat.clone(), "fixture".into()).with_steer(steer);
         let lab = Lab {
             root,
             db,
@@ -118,7 +121,7 @@ fn lookup_next() -> Value {
     json!({"tag":"lookup","session":SESSION,"operation":"next"})
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn overlap_missing_operation_is_never_accepted() -> Result<()> {
     let s = Scene::new().await?;
@@ -131,7 +134,7 @@ async fn overlap_missing_operation_is_never_accepted() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn overlap_prompt_and_question_keep_one_copy() -> Result<()> {
     question_and_prompt(true).await?;
@@ -216,7 +219,7 @@ async fn question_and_prompt(prompt_first: bool) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn overlap_two_http_requests_for_one_operation_share_the_receipt() -> Result<()> {
     let s = Scene::new().await?;
@@ -231,7 +234,7 @@ async fn overlap_two_http_requests_for_one_operation_share_the_receipt() -> Resu
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn closed_turn_releases_controls_even_on_reopen() -> Result<()> {
     for kind in ["stop", "answer_permission"] {
@@ -265,7 +268,7 @@ async fn closed_turn_releases_controls_even_on_reopen() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn stop_precedes_open_answer_and_resolution_proves_closure() -> Result<()> {
     let mut s = Scene::new().await?;
@@ -296,7 +299,7 @@ async fn stop_precedes_open_answer_and_resolution_proves_closure() -> Result<()>
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn confirmed_exit_retires_old_effect_and_allows_cold_resume() -> Result<()> {
     for kind in ["write_prompt", "answer_permission", "stop"] {
@@ -326,7 +329,7 @@ async fn confirmed_exit_retires_old_effect_and_allows_cold_resume() -> Result<()
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn bad_session_cannot_end_account_dispatch() -> Result<()> {
     let mut s = Scene::new().await?;
@@ -345,7 +348,7 @@ async fn bad_session_cannot_end_account_dispatch() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn reopen_completes_only_the_claim_with_retirement_proof() -> Result<()> {
     let mut s = Scene::new().await?;
@@ -393,7 +396,7 @@ async fn reopen_completes_only_the_claim_with_retirement_proof() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn worker_exit_retires_unsent_person_end() -> Result<()> {
     let mut s = Scene::new().await?;
@@ -434,13 +437,13 @@ async fn worker_exit_retires_unsent_person_end() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn next_question_after_worker_resolution() -> Result<()> {
     answer_next_question(false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn next_question_after_offline_approval_retired() -> Result<()> {
     answer_next_question(true).await
@@ -500,7 +503,7 @@ async fn answer_next_question(offline: bool) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn long_open_question_allows_a_durable_queued_prompt() -> Result<()> {
     const LATER: u64 = 3 * 60 * 60 * 1000;
@@ -570,7 +573,7 @@ async fn concurrent_posts(svc: &Joined) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn after_stop_the_person_decides_the_exact_queue_once() -> Result<()> {
     for action in ["empty", "send_all", "drop"] {
@@ -634,13 +637,13 @@ async fn after_stop_the_person_decides_the_exact_queue_once() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn stopped_question_without_resolution_releases_next_prompt() -> Result<()> {
     stopped_question(false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn stopped_question_in_old_inventory_after_restart() -> Result<()> {
     stopped_question(true).await
@@ -691,7 +694,7 @@ async fn stopped_question(restart: bool) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn stopped_question_crosses_answer_and_retires_it_without_a_write() -> Result<()> {
     let mut s = Scene::new().await?;
@@ -716,7 +719,7 @@ async fn stopped_question_crosses_answer_and_retires_it_without_a_write() -> Res
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn stopped_command_needs_turn_end_and_never_clears_an_unrelated_question() -> Result<()> {
     let s = Scene::new().await?;
@@ -750,7 +753,7 @@ async fn stopped_command_needs_turn_end_and_never_clears_an_unrelated_question()
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn unanswered_turn_releases_its_place_even_with_an_old_worker() -> Result<()> {
     for restart in [false, true] {
@@ -790,7 +793,7 @@ async fn unanswered_turn_releases_its_place_even_with_an_old_worker() -> Result<
 /// The service saw that the worker may go to sleep, and it was awake again
 /// before the prompt took its turn. Nothing is stored: the same operation may
 /// come again, and the page does that by itself for this answer.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_prompt_that_meets_a_waking_worker_may_come_again() -> Result<()> {
     let s = Scene::new().await?;
@@ -816,3 +819,6 @@ async fn a_prompt_that_meets_a_waking_worker_may_come_again() -> Result<()> {
     assert_eq!(history(svc).await?["items"][1]["text"], "next");
     Ok(())
 }
+
+#[path = "between.rs"]
+mod between;

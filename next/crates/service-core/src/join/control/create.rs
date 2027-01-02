@@ -470,15 +470,6 @@ impl Joined {
         else {
             return Err(No(ELSEWHERE, None).into());
         };
-        if w.runtime
-            .as_ref()
-            .is_some_and(|runtime| *runtime != machine)
-        {
-            return no(
-                "runtime_policy",
-                "an agent runs on the Machine of its checkout here; omit runtime_machine_id",
-            );
-        }
         let Some(cwd) = w.project.as_deref().or_else(|| reg.project()) else {
             return no("unknown_workspace", "give cwd, the name of a project");
         };
@@ -512,6 +503,23 @@ impl Joined {
         if of.is_empty() {
             return Err(No("provider_not_installed", None).into());
         }
+        let all: Vec<_> = of.iter().map(|(_, s, _)| *s).collect();
+        let fitting: Vec<_> = match w.runtime.as_deref() {
+            Some(runtime) => (all.iter().copied())
+                .filter(|s| s.head.as_deref().unwrap_or(&machine) == runtime)
+                .collect(),
+            None if choice.account.is_some() => all,
+            None => Self::nearest(all),
+        };
+        if fitting.is_empty() {
+            return no(
+                "runtime_policy",
+                "this agent does not run there for this project; omit runtime_machine_id",
+            );
+        }
+        let of: Vec<_> = (of.into_iter())
+            .filter(|(_, s, _)| fitting.iter().any(|f| f.scope == s.scope))
+            .collect();
         let wanted = choice.account.as_deref().or_else(|| {
             let own = reg.account().unwrap_or(&self.original);
             of.iter().any(|(_, s, _)| s.scope == own).then_some(own)

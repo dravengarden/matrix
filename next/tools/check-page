@@ -11,6 +11,7 @@ node_modules/.bin/tsc --noEmit -p tests/session-choice
 python3 -B tests/next-release/browser.py
 (cd web && bun run typecheck && bun run lint)
 next/node_modules/.bin/oxlint --deny-warnings tests/session-choice/*.mts tools/provider-marks.ts next/install/*.js next/install/bundle/*.js
+bun next/tools/test-time.ts
 cd next
 node_modules/.bin/tsc -p gui
 node_modules/.bin/tsc --noEmit -p gui/worker

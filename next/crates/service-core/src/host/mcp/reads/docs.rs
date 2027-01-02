@@ -120,7 +120,7 @@ async fn documents(door: Door, ask: Ask) -> Value {
     if let (Some(peers), Some([machine, root]), Some(path)) = (peers, place, path) {
         let place = Place { machine, root };
         let file = file(&peers, &place, &session, &path);
-        match tokio::time::timeout(FILE, file).await {
+        match clock::timeout(FILE, file).await {
             Ok(Ok(Some(text))) => {
                 value["state"] = json!("live");
                 value["disk_changed"] = json!(value["text"] != text.as_str());
@@ -137,7 +137,7 @@ async fn documents(door: Door, ask: Ask) -> Value {
                 worktrees: Vec::new(),
             };
             let log = peers.view(place.machine, session, view);
-            if let Ok(Ok(raw)) = tokio::time::timeout(LOG, log).await
+            if let Ok(Ok(raw)) = clock::timeout(LOG, log).await
                 && let Ok(page) = serde_json::from_value::<LogPage>(raw)
             {
                 value["provenance"]["branch"] = json!(page.branch);

@@ -5,13 +5,13 @@
 //! ledger, and holds names only.
 use super::{super::Config, Refused};
 use anyhow::{Context, Result, ensure};
+use aside::Mutex;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     fs::{self, File},
     io::{ErrorKind, Write},
     path::PathBuf,
-    sync::Mutex,
 };
 use tempfile::NamedTempFile;
 

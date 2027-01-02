@@ -172,6 +172,7 @@ impl Fake {
         }
         let creating = matches!(request, Request::Create(_));
         let mut receipt = Accepted {
+            stopping: None,
             start: None,
             tag: AcceptedTag::Accepted,
             operation: operation.into(),

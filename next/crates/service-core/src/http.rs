@@ -291,7 +291,7 @@ async fn command<B: Backend>(
         _ if request.key().is_some() => "write",
         _ => "read",
     };
-    let task = tokio::spawn(timings::carry(REASON.scope(
+    let task = tasks::spawn(timings::carry(REASON.scope(
         std::cell::Cell::new("backend_error"),
         async move {
             let _slot = slot;
@@ -607,6 +607,11 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
             }
         }
     }
+    if !reads("stopping")
+        && let Response::Accepted(accepted) = response
+    {
+        accepted.stopping = None;
+    }
     if !reads("pause_mark") {
         match response {
             Response::RecordPage(page) => page.pause_mark = None,
@@ -832,7 +837,7 @@ fn classify(error: &anyhow::Error) -> &'static str {
         _ if error.is::<serde_json::Error>() => "invalid_json",
         "review required" => "review_required",
         _ if error.is::<pack_host::Rejected>() => "pack_rejected",
-        _ if error.is::<tokio::time::error::Elapsed>() => "deadline",
+        _ if error.is::<clock::Elapsed>() => "deadline",
         _ if error.is::<std::io::Error>() => "io_error",
         _ => "backend_error",
     }
@@ -846,7 +851,7 @@ async fn diagnostic_codes_do_not_include_error_text() {
         classify(&anyhow::Error::new(rx.await.unwrap_err()).context("private")),
         "channel_closed"
     );
-    let task = tokio::spawn(std::future::pending::<()>());
+    let task = tasks::spawn(std::future::pending::<()>());
     task.abort();
     assert_eq!(classify(&task.await.unwrap_err().into()), "inner_cancelled");
     assert_eq!(classify(&anyhow::anyhow!("private")), "backend_error");

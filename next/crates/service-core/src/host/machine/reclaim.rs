@@ -5,7 +5,7 @@ use super::*;
 use crate::join::{Joined, Remains};
 use machine_wire::execution as ex;
 
-use std::time::Instant;
+use clock::Instant;
 
 const ANSWER: Duration = Duration::from_secs(60);
 const SOON: Duration = Duration::from_secs(300);
@@ -36,7 +36,7 @@ pub(super) struct Reclaims {
 
 fn random() -> Option<String> {
     let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).ok()?;
+    ids::fill(&mut bytes).ok()?;
     Some(format!(
         "{}{:032x}",
         machine_link::CLEANUP_PREFIX,

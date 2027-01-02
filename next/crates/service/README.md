@@ -912,6 +912,19 @@ restores. A mismatch closes dispatch. The host may call
 upper bound on issued attempt numbers across all copies. Old effects remain
 ineligible after release.
 
+While the service runs, the ledger is `ledger.sqlite` and its log
+`ledger.sqlite-wal`. A cold copy after a kill needs both. Readers see one
+committed state and never wait for the writer. Writers take turns in the order
+they came. The log starts again when nobody reads an
+older state: from 32 MiB on new reads wait for that moment, 50 ms at most, and
+longer only past 64 MiB. A read ends with an error after 5 s, after 1 s past
+64 MiB. `/healthz` shows the size of the log and the longest running read.
+A clean stop leaves one plain file, as every release up to 40 does,
+and an older release also takes over after a kill. `generation.pair` and
+`generation.next` beside the witness are prepared for the next commit and may be
+removed while the service is stopped. The rules for ledger calls are in
+`crates/AGENTS.md`.
+
 A transcript wake drains the prefix present at the start of the sweep.
 Batches yield to other work. Unknown frames are retained in transcript
 history and never become actor input or reply text.

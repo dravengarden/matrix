@@ -1,6 +1,10 @@
 impl Ledger for Journal
 impl Store for Journal
 pub const ERASED: &str = "erased";
+pub const HOLD: Duration = Duration::from_secs(5);
+pub const LIMIT: Duration = Duration::from_millis(100);
+pub const LONG_READ: Duration = Duration::from_secs(1);
+pub const OWN: [&str; 9] = [
 pub enum BackupReader { Current, NewerRelease, }
 pub enum Cause { NotEvaluated, Failed, AnswerRefused, }
 pub enum Status { Waiting, Evaluated(Option<CommandAnswer>), Held(String), Possible(Attempt), Recorded(Attempt, Outcome), }
@@ -15,23 +19,32 @@ pub fn blocked_message(&self) -> Option<&'static str>
 pub fn check_backup(path: &Path, check: fn(&Connection) -> Result<()>) -> Result<()>
 pub fn claim( &self, scope: &str, actor: &str, item: Option<&str>, reference: &AttemptRef, ) -> Result<(Attempt, Effect)>
 pub fn claim_with( &self, scope: &str, actor: &str, item: Option<&str>, reference: &AttemptRef, apply: impl FnOnce(&rusqlite::Transaction, &Attempt) -> Result<()>, ) -> Result<(Attempt, Effect)>
+pub fn close(&self) -> Result<()>
 pub fn command_pair_with( &mut self, first: (Turn, &Input), second: (Turn, &Input), apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
 pub fn command_with( &mut self, turn: Turn, input: &Input, apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
 pub fn commit_for( &mut self, turn: Turn, bindings: &[(&str, &str)], apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
 pub fn commit_with( &mut self, turn: Turn, apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
+pub fn count(db: &Journal) -> anyhow::Result<Arc<AtomicU64>>
 pub fn create(path: &Path, witness: &Path) -> Result<Self>
+pub fn decide_with<T>( &self, apply: impl FnOnce(&Transaction<'_>, &[Table]) -> Result<T>, ) -> Result<T>
 pub fn dismiss_with( &self, actor: &str, input_id: &str, apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<()>
 pub fn due(&self, now_ms: u64, after_actor: &str, limit: u32) -> Result<Vec<String>>
-pub fn erase_with<T>( &self, actors: &[String], apply: impl FnOnce(&Transaction<'_>, &[Table]) -> Result<T>, ) -> Result<T>
+pub fn each(step: Option<Step>)
+pub fn erase_with<T>( &self, apply: impl FnOnce(&Transaction<'_>, &[Table]) -> Result<T>, ) -> Result<T>
+pub fn follow(&self) -> Result<Follow>
+pub fn forget(&self, actor: &str, walk: Option<Walk>) -> Result<Option<Walk>>
 pub fn highest(&self) -> Result<u64>
 pub fn holds(&self, actor: &str) -> Result<bool>
 pub fn item(&self, actor: &str, input_id: &str) -> Result<Option<Item>>
 pub fn items(&self, actor: &str, after: i64, limit: u32) -> Result<Vec<Entry>>
 pub fn last_backup_ms(&self) -> Result<Option<u64>>
+pub fn log(&self) -> Log
+pub fn mark(key: &str) -> Option<Option<u64>>
 pub fn needs_review(&self) -> bool
 pub fn next(&self, actor: &str, now_ms: u64) -> Result<Option<(String, Input)>>
 pub fn next_number(&self, tx: &rusqlite::Transaction, scope: &str) -> Result<u64>
 pub fn older(&self, account: &str) -> Result<Option<u64>>
+pub fn on_strain(&self, tell: impl Fn(&Over) + Send + Sync + 'static)
 pub fn open(path: &Path, witness: &Path) -> Result<Self>
 pub fn packed_bound(raw: u64) -> Option<u64>
 pub fn read(&self, actor: &str, revision: Option<u64>) -> Result<Option<Turn>>
@@ -48,25 +61,39 @@ pub fn settle(&self, scope: &str, attempt: &Attempt, outcome: &Outcome) -> Resul
 pub fn settle_with( &self, scope: &str, attempt: &Attempt, outcome: &Outcome, apply: impl FnOnce(&rusqlite::Transaction, &Attempt) -> Result<()>, ) -> Result<()>
 pub fn share(&self, scope: &str, account: &str) -> Result<()>
 pub fn spent() -> (Duration, Duration)
+pub fn still_with<T>( &self, read: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>, ) -> Result<(T, crate::Still)>
+pub fn strain(&self) -> Strain
 pub fn troubled(&self, actor: &str) -> Result<Vec<Entry>>
 pub fn unclaimed(&self, after: i64, limit: u32) -> Result<Vec<Pending>>
 pub fn unresolved(&self, after: i64, limit: u32) -> Result<Vec<Unresolved>>
-pub fn watch(&self, watch: Watch) -> Result<()>
+pub fn watch(&self, watch: Watch, marks: Option<&'static str>) -> Result<()>
 pub fn with_snapshot( mut self, hook: impl Fn(&rusqlite::Transaction, &str, &State) -> Result<()> + Send + Sync + 'static, ) -> Self
 pub fn write_with<T>(&self, write: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T>
+pub mod steps;
 pub struct Claimed {}
 pub struct Entry { pub cursor: i64, pub input_id: String, pub item: Item, pub tries: u32, pub blocks: bool, pub reason: Option<String>, pub raw: Option<Vec<u8>>, }
+pub struct Follow(Arc<Kept>);  impl Follow { /// Everything written since, also by a change that is open and by one that /// was refused. None if it was too much. A table WITHOUT ROWID tells nothing. pub fn rows(&self) -> Option<Rows> { self.0 .lock() .unwrap_or_else(PoisonError::into_inner) .clone() }
 pub struct Item { pub input: Input, pub status: Status, }
 pub struct Journal
+pub struct Log { pub bytes: u64, /// The read that runs longest now, if any. pub read: Slowest, }
+pub struct Over { pub place: &'static Location<'static>, pub writes: bool, pub waited: Duration, pub held: Duration, }
 pub struct Pending { pub cursor: i64, pub actor: String, pub revision: u64, pub item: String, pub effect: Effect, }
+pub struct Slowest { pub place: Option<&'static Location<'static>>, pub took: Duration, }
+pub struct Still(Arc<Line>);  impl Still { pub(crate) fn enter(line: Arc<Line>) -> Self { line.come(); Self(line) }
+pub struct Strain { /// For a turn to write, or for a free connection to read. pub wait: Slowest, pub write: Slowest, pub read: Slowest, /// Calls that were over a limit. pub over: u64, }
 pub struct Table { pub name: String, pub columns: Vec<String>, }
 pub struct Unresolved { pub cursor: i64, pub scope: String, pub attempt: Attempt, pub outcome: Option<Outcome>, }
+pub struct Walk { /// The newest turn when it began. top: u64, /// Everything from this turn on is done. before: u64, }
 pub trait Kept {
+pub type Rows = BTreeSet<(String, i64)>;
 pub type Watch = fn(&[Table]) -> String;
 pub use attempts::{Claimed, Item, Status};
-pub use erase::{ERASED, Table};
+pub use erase::{ERASED, OWN, Table, Walk};
+pub use follow::{Follow, Rows};
 pub use kept::Kept;
+pub use line::Still;
 pub use packed::packed_bound;
 pub use pages::{Cause, Entry, Pending, Unresolved};
-pub use spent::spent;
-pub use watch::Watch;
+pub use readers::HOLD;
+pub use spent::{LIMIT, LONG_READ, Log, Over, Slowest, Strain, spent};
+pub use watch::{Watch, mark};

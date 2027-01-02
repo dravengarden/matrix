@@ -352,7 +352,7 @@ impl Peer {
         done: impl Fn(&Self) -> bool,
     ) -> Result<bool> {
         let end = Instant::now() + within;
-        let mut beat = tokio::time::interval(Duration::from_secs(8));
+        let mut beat = clock::interval(Duration::from_secs(8));
         while !done(self) {
             ensure!(Instant::now() < end, "the scripted Machine waits too long");
             let due = self
@@ -377,7 +377,7 @@ impl Peer {
                     Some(Ok(_)) => {}
                     _ => return Ok(false),
                 },
-                () = tokio::time::sleep(due) => {}
+                () = clock::sleep(due) => {}
             }
             while self
                 .later
@@ -438,7 +438,7 @@ async fn ask(host: &Process, body: &Value) -> Result<Value> {
             .await?;
         // As the page does: the same command with the same number.
         if code == 409 && text.contains("retry with the same operation ID") {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            clock::sleep(Duration::from_millis(100)).await;
             continue;
         }
         ensure!(code == 200, "{code} {text}");
@@ -448,7 +448,7 @@ async fn ask(host: &Process, body: &Value) -> Result<Value> {
 }
 
 /// A small real ledger: SLOW_SESSIONS finished sessions of SLOW_PROMPTS prompts.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "slow line stand"]
 async fn seed() -> Result<()> {
     // Only for the stand. The other ignored tests run without it.
@@ -563,7 +563,7 @@ async fn seed() -> Result<()> {
 
 /// Serve the ledger until the file SLOW_ROOT/stop appears. The file
 /// SLOW_ROOT/restart asks for a new process and goes when that answers.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "slow line stand"]
 async fn serve() -> Result<()> {
     let Ok(root) = root() else { return Ok(()) };

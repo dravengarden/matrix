@@ -1,12 +1,12 @@
 //! Private, line-local gateways. No request or reply enters the journal.
 use super::*;
+use clock::{Instant, timeout_at};
 use machine_wire::{Grant, MachineCommand, MachineEvent, WorkerState, execution as ex};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
-use tokio::time::{Instant, timeout_at};
 
 struct Job {
     paused: Option<Arc<AtomicBool>>,
@@ -112,7 +112,7 @@ impl<L: Ledger + 'static> Link<L> {
         F: Fn(crate::Session, Value) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Value> + Send + 'static,
     {
-        let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Closed)?;
+        let runtime = tasks::Runtime::try_current().ok_or(Error::Closed)?;
         let weak = Arc::downgrade(&self.0);
         let invoke = Arc::new(invoke);
         self.with(|i| {
@@ -236,7 +236,6 @@ impl<L: Ledger> Inner<L> {
             && id
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-            && b.launch.split_binding().is_none()
             && !matches!(
                 b.launch.execution_binding.as_deref(),
                 Some(ex::LaunchBinding::Image(_))
@@ -276,7 +275,7 @@ impl<L: Ledger> Inner<L> {
             return Ok(());
         }
         let mut random = [0; 16];
-        if getrandom::fill(&mut random).is_err() {
+        if ids::fill(&mut random).is_err() {
             return Ok(());
         }
         // The nonce is always fresh. Only the scope may survive a line cut.
@@ -505,7 +504,7 @@ impl<L: Ledger + 'static> Link<L> {
         action: ex::Action,
     ) -> Result<ex::Response, Error> {
         let mut random = [0; 16];
-        getrandom::fill(&mut random).map_err(|_| Error::Closed)?;
+        ids::fill(&mut random).map_err(|_| Error::Closed)?;
         let id = format!("img-{:032x}", u128::from_be_bytes(random));
         let (send, recv) = tokio::sync::oneshot::channel();
         self.with(|i| {
@@ -554,7 +553,7 @@ impl<L: Ledger + 'static> Link<L> {
             i.calls.images.insert(id, send);
             Ok(())
         })?;
-        tokio::time::timeout(Duration::from_secs(30), recv)
+        clock::timeout(Duration::from_secs(30), recv)
             .await
             .map_err(|_| Error::Closed)?
             .map_err(|_| Error::Closed)
@@ -614,7 +613,7 @@ fn stop_poll_pause_releases_shutdown_but_never_a_write() {
         .unwrap()
         .block_on(async {
             let paused = Arc::new(AtomicBool::new(false));
-            let task = tokio::spawn(crate::WAIT_PAUSED.scope(
+            let task = tasks::spawn(crate::WAIT_PAUSED.scope(
                 paused.clone(),
                 crate::pause_wait_reply(Instant::now() + Duration::from_secs(60)),
             ));
