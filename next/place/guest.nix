@@ -156,7 +156,7 @@ pkgs.testers.runNixOSTest {
         print(place.succeed(f"{signed} ${place}/install gateway ${pkgs.caddy} 2>&1"))
         # Only the named phones: this host as the service is none of them, so
         # it takes the address of the phone for its questions.
-        service.wait_until_succeeds("curl -s -m 3 https://${name}/v1/me; test $? = 52 -o $? = 56 -o $? = 92", timeout=60)
+        service.wait_until_succeeds("code=0; curl -s -m 3 https://${name}/v1/me || code=$?; echo $code; test $code = 52 -o $code = 56 -o $code = 92", timeout=60)
         service.succeed("ip addr add 100.64.0.3/32 dev eth1", "ip route replace 100.64.0.9/32 dev eth1 src 100.64.0.3")
         service.wait_until_succeeds(f"test $({ask}) = 200", timeout=60)
         # Its check opens a line to the edge, so the gateway comes first.
@@ -213,7 +213,12 @@ pkgs.testers.runNixOSTest {
         assert "disabled" in place.execute(f"systemctl is-enabled {gateway}")[1]
         # The line of the place is open until `remove host` ends it.
         service.succeed("pgrep -u matrix-place-link")
-        service.succeed("bash ${place}/remove host", "! pgrep -u matrix-place-link", "test ! -e /etc/ssh/sshd_config.d/30-matrix-place.conf")
+        service.succeed("bash ${place}/remove host", "sleep 1; if pgrep -a -u matrix-place-link sshd; then exit 1; fi", "test ! -e /etc/ssh/sshd_config.d/30-matrix-place.conf")
+        # It cannot come back: the key opens nothing any more.
+        place.sleep(6)
+        for port in (7611, 7612, 7621, 7622):
+            place.fail(f"curl -sk -m 3 -o /dev/null https://127.0.0.1:{port}/")
+        service.fail("pgrep -u matrix-place-link sshd")
         place.succeed("bash ${place}/remove gateway", "test ! -e /opt/matrix-place", "test -s /etc/matrix-place/link.key",
                       "test -z \"$(ls /etc/systemd/system | grep matrix-place- | grep -v '[.]d$')\"")
         place.fail("pgrep -u matrix-place-link")
