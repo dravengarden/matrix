@@ -1,8 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { record } from "../crates/service/contract.generated.ts";
 
-// Every wait runs twenty times faster, the proportions stay.
-const FASTER = 20;
 interface Opened {
   readonly seen: readonly string[];
   readonly closed: Promise<number>;
@@ -75,7 +74,7 @@ const network = async (input: RequestInfo | URL, init?: RequestInit): Promise<Re
   });
 };
 
-async function checkSilence(open:()=>Opened,has:(opened:Opened,type:string)=>boolean,send:(opened:Opened)=>void,sent:()=>boolean,wait:typeof globalThis.setTimeout){
+async function checkSilence(open:()=>Opened,has:(opened:Opened,type:string)=>boolean,send:(opened:Opened)=>void,sent:()=>boolean){
   delay = 100;
   pages = 1;
   late = undefined;
@@ -83,10 +82,10 @@ async function checkSilence(open:()=>Opened,has:(opened:Opened,type:string)=>boo
     silent = path;
     const opened = open();
     const began = Date.now();
-    const early = setInterval(() => send(opened), 100);
+    const early = setInterval(() => send(opened), 2000);
     expect(await opened.closed).toBe(1006);
     clearInterval(early);
-    const took = (Date.now() - began) * FASTER;
+    const took = Date.now() - began;
     // Only the silent first frame of a retry has the short deadline.
     // The initial attempt and a retry with progress retain their budget.
     if (path === "/v1/watch") {
@@ -108,7 +107,7 @@ async function checkSilence(open:()=>Opened,has:(opened:Opened,type:string)=>boo
   // The sign-in answered just before. The next attempt does not ask again.
   silent = undefined;
   const last = open();
-  while (!has(last, "bootstrap_complete")) await new Promise((resolve) => wait(resolve, 5));
+  while (!has(last, "bootstrap_complete")) await sleep(40);
   expect(asked).not.toContain("/v1/me");
   // Whatever the GUI sends or asks for, no answer speaks of an old side.
   const said: string[] = [];
@@ -118,7 +117,7 @@ async function checkSilence(open:()=>Opened,has:(opened:Opened,type:string)=>boo
       last.line.send(JSON.stringify({ type, session_id: session, cmid: "c", text: "t" }));
   for (const path of ["agents", "agents/options", "sessions", "sessions/sess-1", "machines"])
     said.push(await (await fetch("https://fixture.invalid/api/" + path)).text());
-  await new Promise((resolve) => wait(resolve, 100));
+  await sleep(2000);
   expect(said.length).toBeGreaterThan(10);
   expect(said.join("\n")).not.toMatch(/old matrix|across services/i);
   drop();
@@ -135,7 +134,7 @@ async function checkSilence(open:()=>Opened,has:(opened:Opened,type:string)=>boo
     const start = Date.now();
     const retry = open();
     expect(await retry.closed).toBe(1006);
-    const elapsed = (Date.now() - start) * FASTER;
+    const elapsed = Date.now() - start;
     expect(elapsed).toBeGreaterThan(budget - 300);
     expect(elapsed).toBeLessThan(budget + 1000);
     if (budget === 2500) expect(asked).toContain("/v1/commands");
@@ -147,7 +146,7 @@ async function checkSilence(open:()=>Opened,has:(opened:Opened,type:string)=>boo
   while (!has(slow, "bootstrap_complete")) {
     expect(ended).toBe(false);
     if (slow.line.readyState === 1) send(slow);
-    await new Promise(resolve => wait(resolve, 5));
+    await sleep(40);
   }
   expect(asked).toContain("/v1/me");
   expect(sent()).toBe(false);
@@ -157,9 +156,6 @@ async function checkSilence(open:()=>Opened,has:(opened:Opened,type:string)=>boo
 test("a slow answer to each request still connects, a missing one does not", async () => {
   const originals = new Map<string, PropertyDescriptor | undefined>();
   const store = new Map<string, string>();
-  const wait = globalThis.setTimeout;
-  const every = globalThis.setInterval;
-  const limit = AbortSignal.timeout.bind(AbortSignal);
   let start: () => void = () => undefined;
   const target = new EventTarget();
   const globals = {
@@ -186,8 +182,6 @@ test("a slow answer to each request still connects, a missing one does not", asy
       setItem: (key: string, value: string) => store.set(key, value),
       removeItem: (key: string) => store.delete(key),
     },
-    setTimeout: (run: () => void, ms = 0) => wait(run, ms / FASTER),
-    setInterval: (run: () => void, ms = 0) => every(run, ms / FASTER),
   };
   for (const key of [
     ...Object.keys(globals),
@@ -223,14 +217,13 @@ test("a slow answer to each request still connects, a missing one does not", asy
     Object.assign(globalThis, globals);
     // Another test may have left a read-only one.
     Object.defineProperty(globalThis, "window", { value: target, configurable: true, writable: true });
-    AbortSignal.timeout = (ms) => limit(ms / FASTER);
     // Another test may have loaded the joined form of the same module already.
     // @ts-expect-error The query only makes this a second copy of the module.
     await import("./install.ts?old-off");
     // The questions of the page start before its bundle, which this test has not.
     expect(start).toThrow("Missing GUI entry.");
     while (Reflect.get(globalThis, "matrixNewAccess") !== "ready")
-      await new Promise((resolve) => wait(resolve, 5));
+      await sleep(40);
     const result = await fetch("https://fixture.invalid/api/sessions/n-1/calls/c-one/cancel", { method: "POST" });
     expect(result.status).toBe(202);
     expect(asked.filter((path) => path === "/v1/calls/stop")).toHaveLength(1);
@@ -253,9 +246,9 @@ test("a slow answer to each request still connects, a missing one does not", asy
       while (!has(opened, "bootstrap_complete")) {
         if (opened.line.readyState === WebSocket.CLOSED) throw new Error("cut at " + String(ms));
         if (opened.line.readyState === WebSocket.OPEN) send(opened);
-        await new Promise((resolve) => wait(resolve, 5));
+        await sleep(40);
       }
-      const took = (Date.now() - began) * FASTER;
+      const took = Date.now() - began;
       // The sign-in, the watch and the offers do not wait for each other.
       expect(took).toBeLessThan((1 + count) * ms + (late === undefined ? 0 : 4000) + 2000);
       expect(asked.filter((path) => path === "/v1/watch")).toHaveLength(1);
@@ -273,24 +266,23 @@ test("a slow answer to each request still connects, a missing one does not", asy
       if (took > 8000) expect(opened.seen[0]).toBe("ping");
       opened.line.close();
     }
-    await checkProbe(open,has,wait);
-    await checkSilence(open,has,send,sent,wait);
+    await checkProbe(open,has);
+    await checkSilence(open,has,send,sent);
   } finally {
-    AbortSignal.timeout = limit;
     for (const [key, value] of originals)
       if (value === undefined) Reflect.deleteProperty(globalThis, key);
       else Object.defineProperty(globalThis, key, value);
   }
 }, 20_000);
 
-async function checkProbe(open:()=>Opened,has:(opened:Opened,type:string)=>boolean,wait:typeof globalThis.setTimeout){
+async function checkProbe(open:()=>Opened,has:(opened:Opened,type:string)=>boolean){
     // A return and a tap race on Apple phones. Give the conversation
     // twelve seconds and the foreground probe only its real eight.
     delay = 200;
     late = undefined;
     pages = 1;
     const back = open();
-    while (!has(back, "bootstrap_complete")) await new Promise(resolve => wait(resolve, 5));
+    while (!has(back, "bootstrap_complete")) await sleep(40);
     const probe = Promise.withResolvers<number>();
     back.line.onmessage = event => {
       const reply: unknown = JSON.parse(String(event.data));
@@ -300,14 +292,14 @@ async function checkProbe(open:()=>Opened,has:(opened:Opened,type:string)=>boole
     back.line.send(JSON.stringify({ type: "open_session", session_id: "n-1" }));
     slowConversation = true;
     const answer = fetch("https://fixture.invalid/api/sessions/n-1/bootstrap");
-    while (!asked.includes("/v1/transcript")) await new Promise(resolve => wait(resolve, 2));
+    while (!asked.includes("/v1/transcript")) await sleep(40);
     const began = Date.now();
     const checks = asked.filter(path => path === "/v1/me").length;
     back.line.send(JSON.stringify({ type: "connection_probe", nonce: 7 }));
     const response = await answer;
-    const at = await Promise.race([probe.promise, new Promise<number>(resolve => wait(() => resolve(Infinity), 100))]);
-    expect((Date.now() - began) * FASTER).toBeGreaterThan(8000);
-    expect((at - began) * FASTER).toBeLessThan(8000);
+    const at = await Promise.race([probe.promise, sleep(2000).then(() => Infinity)]);
+    expect(Date.now() - began).toBeGreaterThan(8000);
+    expect(at - began).toBeLessThan(8000);
     expect(asked.filter(path => path === "/v1/me")).toHaveLength(checks + 1);
     expect(response.status).toBe(200);
     expect(asked.filter(path => path === "/v1/watch")).toHaveLength(1);

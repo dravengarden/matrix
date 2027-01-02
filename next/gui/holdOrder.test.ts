@@ -1,5 +1,6 @@
 import { requestBody, required } from "./fixture/inspect.ts";
-import { test, expect } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { Delivery } from "./dispatch.ts";
 import { Memory, locks } from "./fixture/journal.ts";
 import { Matrix } from "./line.ts";
@@ -32,7 +33,7 @@ function fakeQueue(stop:boolean,bad:number,busyP:number) {
     async (_p, init) => {
       const query=requestBody(init.body);
       const b: {tag:string;operation?:string|undefined;paused?:boolean;pause_mark?:string}=query;
-      await Bun.sleep(rnd() * 4);
+      await sleep(rnd() * 4);
       const write = b.tag === "pause" || b.tag === "resume" || b.tag === "stop";
       if (write && rnd() < bad) {
         log.push(`${me} ${b.tag}${b.paused ?? ""} cut before`);
@@ -88,12 +89,12 @@ function fakeQueue(stop:boolean,bad:number,busyP:number) {
           receipts.set(b.operation, r.clone());
           if (rnd() < bad) {
             log.push(`${me} answer lost`);
-            await Bun.sleep(3);
+            await sleep(3);
             throw Error("lost");
           }
         }
       }
-      await Bun.sleep(rnd() * 4);
+      await sleep(rnd() * 4);
       return r;
     };
   const S = (p: boolean) => ({
@@ -138,7 +139,7 @@ async function run(
             () => true,
             (t) => errors.push(t),
             lock,
-            () => Bun.sleep(3 + rnd() * 6),
+            () => sleep(3 + rnd() * 6),
           );
     line = new Matrix(new Service((p, i) => (d != null ? d.call(p, i) : c(p, i))), undefined, 10000, 6);
     if (d != null) d.resends.session = id => line.sessionProvider(id);
@@ -167,10 +168,10 @@ async function run(
         ? p.reload(session, "POST", true)
         : p.receive({ type: "set_paused", session_id: session, paused: c[1] === "P" }),
     );
-    await Bun.sleep(gap());
+    await sleep(gap());
   }
   await Promise.all(all);
-  await Bun.sleep(12);
+  await sleep(12);
   // Deliver the final service change, including a foreign hold still in
   // flight when this browser received a successful Resume.
   await Promise.all(pages.map((p) => p.changed(session)));

@@ -1,5 +1,6 @@
 import { fieldAt, readObject, textBody, objectValue, objects } from "./fixture/inspect.ts";
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { Delivery } from "./dispatch.ts";
 import { locks, Memory } from "./fixture/journal.ts";
 import { commands, mayRepeat } from "./resend.ts";
@@ -43,7 +44,7 @@ for (const fields of cases)
         () => active,
         (t) => notices.push(t),
         lock,
-        () => Bun.sleep(1),
+        () => sleep(1),
       );
     const first = tab(async (_, init) => {
       posts.push(textBody(init.body));
@@ -71,7 +72,7 @@ for (const fields of cases)
         return accepted("{}");
       }).resume(),
     ]);
-    await Bun.sleep(15);
+    await sleep(15);
     expect(posts).toHaveLength(1);
     expect(journal.rows).toEqual([]);
     expect(notices.join(" ")).toContain("not confirmed");
@@ -131,7 +132,7 @@ test("old pending requests are checked under the lock before either tab can repl
         lock,
       );
     await Promise.all([tab().resume(), tab().resume()]);
-    await Bun.sleep(15);
+    await sleep(15);
     expect(journal.rows).toHaveLength(0);
     expect(posts).toEqual([]);
     expect(notices).toHaveLength(1);
@@ -185,7 +186,7 @@ for (const provider of ["claude-code", undefined, "future", "codex", "antigravit
           () => open,
           (t) => notices.push(t),
           lock,
-          () => Bun.sleep(1),
+          () => sleep(1),
         );
       const first = tab();
       first.resends.session = () => provider;
@@ -194,7 +195,7 @@ for (const provider of ["claude-code", undefined, "future", "codex", "antigravit
       await first.call(url, post(body));
       open = true;
       await tab().resume();
-      await Bun.sleep(10);
+      await sleep(10);
       const repeat = fields.tag === "prompt" || provider === "codex" || provider === "antigravity";
       expect(posts).toEqual(Array.from({length:repeat ? 2 : 1},()=>JSON.stringify(body)));
       expect(notices.length).toBe(repeat ? 0 : 1);
@@ -230,7 +231,7 @@ test("a Codex source does not authorize a Claude destination or another staged r
     () => true,
     () => {},
     locks(),
-    () => Bun.sleep(1),
+    () => sleep(1),
   );
   page.resends.session = () => "codex";
   page.resends.account = (id) => (id === "ok" ? "codex" : "claude-code");

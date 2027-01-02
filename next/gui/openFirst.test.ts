@@ -1,5 +1,6 @@
 import { textBody } from "./fixture/inspect.ts";
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { OpenFirst } from "./openFirst.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
@@ -22,10 +23,10 @@ test("switching cancels both reads, resumes the same list page and never blocks 
   }, undefined, undefined, undefined, undefined, priority);
   const line = new Matrix(service);
   const listing = service.command({tag:"list",after:{position:12}});
-  await Bun.sleep(0);
+  await sleep(0);
   expect(pending).toHaveLength(1);
   const a = priority.open("n-a", signal => line.bootstrap("n-a", undefined, signal)).catch(() => undefined);
-  await Bun.sleep(0);
+  await sleep(0);
   expect(pending).toHaveLength(3);
   expect(pending.map(signal => signal.aborted)).toEqual([true,false,false]);
   await priority.open("n-b", async () => {
@@ -79,12 +80,12 @@ test("a restored selection gets the line before the list and its guessed pages",
   }, undefined, undefined, new Map(), "n-a", priority);
   service.earlyFolders();
   const pages = [service.command({tag:"list"}), service.command({tag:"list", after:{position:12}})];
-  await Bun.sleep(0);
+  await sleep(0);
   expect(seen).toEqual([]);
   await priority.open("n-a", async () => {
     const stop = await service.command({tag:"stop",session:"n-a",operation:"stop-a",prompt:"p"});
     expect(stop.tag).toBe("ok");
-    await Bun.sleep(0);
+    await sleep(0);
     expect(seen).toEqual(["/v1/commands"]);
   });
   expect((await Promise.all(pages)).map(answer => answer.tag)).toEqual(["ok","ok"]);
