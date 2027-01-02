@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { test } from "./time.fixture.ts";
 import { assertEquals } from "../../tools/test-assert.ts";
 import {
   haptic,
@@ -40,7 +40,8 @@ test("a shell haptic bridge replaces the Tauri plugin waveforms", async () => {
 test("a declined shell haptic falls back to the Tauri plugin", async () => {
   const root = globalThis as Record<string, unknown>;
   const invoked: string[] = [];
-  await pause();
+  // Past the moment of the last one in the test before.
+  for (let i = 0; i < 5; i++) await pause();
   root.__cowboyNativeHaptic = () => false;
   root.__TAURI_INTERNALS__ = {
     invoke: (command: string) => {

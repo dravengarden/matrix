@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { test } from "../../time.fixture.ts";
 import assert from "node:assert/strict";
 import type { TranslationBlock, TranslationResponse } from "../../api/docTranslationApi";
 import {

@@ -1,4 +1,5 @@
-import { spyOn, test } from "bun:test";
+import { spyOn } from "bun:test";
+import { sleep, test } from "./time.fixture.ts";
 import { assertEquals } from "../../tools/test-assert.ts";
 import {
   type CallApproval,
@@ -95,7 +96,7 @@ test("one shared expiry timer is replaced as prompts change; unrelated session s
       true,
     );
     assertEquals(sessionHasPendingCallApproval("timer-a"), selected);
-    await Bun.sleep(50);
+    await sleep(50);
     assertEquals(sessionHasPendingCallApproval("timer-a"), false);
     assertEquals(sessionHasPendingCallApproval("timer-b"), true);
   } finally {

@@ -180,6 +180,20 @@ class Test(unittest.TestCase):
                      "next/install/login-guard.ts", "next/gui/signIn.ts", "components/server/src/a.rs", "flake.nix", "next/Cargo.lock"):
             self.assertEqual(page.outside([path]), [path])
 
+    def test_a_small_repair_leaves_worker_store_and_start_alone(self):
+        self.assertIsNone(page.too_much({"web/src/composerExpand.ts": "", "next/gui/link.ts": "", "tests/session-choice/select.mts": "caches.open()",
+                                         **{f"web/src/a{n}.test.ts": "" for n in range(9)}}))
+        for name, text in (("web/public/sw.js", ""), ("next/gui/off-worker.js", ""), ("next/gui/queue.ts", ""), ("web/src/store/rows.ts", ""),
+                           ("web/src/main.tsx", ""), ("web/index.html", ""), ("next/install/start-guard.js", ""), ("web/src/other.ts", "await caches.open(name)")):
+            self.assertIn(name, page.too_much({name: text}))
+        self.assertIn("6 files", page.too_much({f"web/src/a{n}.ts": "" for n in range(6)}))
+
+    def test_an_unsteady_case_is_kept_and_named_again(self):
+        with tempfile.TemporaryDirectory() as home, patch.object(page, "KEEP", Path(home)), patch.object(page, "step") as step:
+            page.unsteady([("webkit-phone link", "late")], "a" * 40)
+            page.unsteady([], "b" * 40)
+            self.assertIn("webkit-phone link: 1 times", step.call_args.args[0])
+
     def test_back_names_the_previous_page_and_keeps_later_settings(self):
         host = {"page": page.PAGES + "/b/page", "places": 8}
         sent, state = {}, {"commit": "b", "kind": "page", "before": "a"}

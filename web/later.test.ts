@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { test } from "./src/time.fixture.ts";
 import { assertEquals } from "../tools/test-assert.ts";
 import { laterPart } from "./later";
 

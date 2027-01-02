@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { test } from "bun:test";
+import { test } from "../time.fixture.ts";
 import { assert, assertEquals, assertRejects } from "../../../tools/test-assert.ts";
 import type { EditorPort } from "../editorExtensions/contract.ts";
 import {
@@ -46,13 +46,30 @@ async function pack(m: EditorPluginManifest, main: string): Promise<string> {
   });
 }
 
+interface End {
+  onmessage?: (event: { readonly data: unknown }) => void;
+  postMessage(data: unknown): void;
+}
+/** Like a MessageChannel, but a message comes with the next microtask. So no
+ * simulated time passes while one is on its way. */
+function channelEnds(): readonly [End, End] {
+  const end = (other: () => End): End => ({
+    postMessage: (data) => {
+      const sent: unknown = structuredClone(data);
+      queueMicrotask(() => other().onmessage?.({ data: sent }));
+    },
+  });
+  const one: End = end(() => two), two: End = end(() => one);
+  return [one, two];
+}
+
 /** An in-process stand-in for the sandbox: the real prelude and plugin code
- * run against a fake worker global and talk over a real MessageChannel. */
+ * run against a fake worker global. */
 function fakeSandbox(main: string): EditorPluginTransport {
-  const channel = new MessageChannel();
+  const [own, given] = channelEnds();
   const worker = new EventTarget() as EventTarget & Record<string, unknown>;
   const listeners: ((message: unknown) => void)[] = [];
-  channel.port1.onmessage = (event) => {
+  own.onmessage = (event) => {
     for (const listener of listeners) listener(event.data);
   };
   try {
@@ -67,14 +84,14 @@ function fakeSandbox(main: string): EditorPluginTransport {
       }
     });
   }
-  const event = new MessageEvent("message", { ports: [channel.port2] });
+  const event = Object.assign(new Event("message"), { ports: [given] });
   worker.dispatchEvent(event);
   return {
-    post: (message) => channel.port1.postMessage(message),
+    post: (message) => own.postMessage(message),
     listen: (listener) => listeners.push(listener),
     terminate: () => {
-      channel.port1.close();
-      channel.port2.close();
+      delete own.onmessage;
+      delete given.onmessage;
     },
   };
 }

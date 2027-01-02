@@ -1,4 +1,5 @@
-import { test, expect } from "bun:test";
+import { expect } from "bun:test";
+import { test } from "../../time.fixture.ts";
 import { surfaceKey } from "./DesktopTilingWorkStage";
 import { createInactiveHistoryTrimmer } from "../../app/useAppWorkspaceState";
 

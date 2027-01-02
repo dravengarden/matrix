@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
-import { test } from "bun:test";
+import { test } from "./time.fixture.ts";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
+import { movedToTrash } from "./trashFeedback.ts";
+import { isPinnedTrashRefusal } from "./trashModel";
 import { readAppSource , readStoreSource } from "./appSource.test.ts";
 
 const appSource = await readAppSource();
@@ -40,7 +42,6 @@ test("pinned workers and pinned Trash refusals open permanent deletion", async (
   assert(appSource.includes("onPinnedRefusal"));
   assert(appSource.includes("sessionForPermanentDeleteFallback"));
 
-  const { movedToTrash } = await import("./trashFeedback.ts");
   let fallbackTriggered = 0;
   movedToTrash(
     { id: "sess-pinned", title: "Pinned", provider: "antigravity", cwd: "/tmp", status: "running" },
@@ -55,7 +56,6 @@ test("pinned workers and pinned Trash refusals open permanent deletion", async (
 
 
 test("a blocked sub-session never offers permanent deletion of its idle parent", async () => {
-  const { isPinnedTrashRefusal } = await import("./trashModel");
   assertEquals(isPinnedTrashRefusal(new Error('Sub-session "Child" has background work or its worker has not reported task state.')), false);
   assertEquals(isPinnedTrashRefusal(new Error('"Parent" has background work.')), true);
 });

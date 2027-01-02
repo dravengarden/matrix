@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { test } from "bun:test";
+import { test } from "./time.fixture.ts";
 import { loadSurface } from "./surfaceLoad";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import {

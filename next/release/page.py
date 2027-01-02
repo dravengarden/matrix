@@ -2,6 +2,7 @@
 """Release only the page of the new Matrix. Run on Hawk inside `nix develop`.
 
   page.py build REV [--base REV]   build and try the page (--base after a full release, which leaves no commit on the host)
+  page.py build REV --small CASE...   a small repair: only these browser cases and those of start, update and create
   page.py live ID                  copy, switch and check; goes back by itself when a check is red
   page.py near ID                  only the files to Guangzhou once more, when `live` could not bring them there
   page.py back                     the previous page, with all other settings as they are now
@@ -40,13 +41,20 @@ SITE = "https://next.stormbird.xyz"
 PLACE = "ubuntu@106.52.103.68"
 PLACE_SSH = (f"ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=10 -o IdentitiesOnly=yes -i {Path.home()}/.ssh/id_ed25519"
              f" -o UserKnownHostsFile={HERE}/known_hosts")
-SMOKE = ["chromium-desktop releaseSmoke", "chromium-phone releaseSmoke", "chromium-phone longAway", "chromium-phone typeAfterSend", "chromium-phone switched"]
 # The web build and the adapter read nothing else. Generated contracts belong to the service, so they are not here.
 PAGE = re.compile(r"(web|next/gui|next/release|tests|docs)/|next/install/([\w-]+-guard\.(ts|js)|machines-navigation\.ts|assemble\.py|adapter\.sh)$"
                   r"|next/install/bundle/|next/install/test_bundle\.py$|tools/provider-marks\.ts$|.*\.md$")
 CAREFUL = re.compile(r"log-?in|sign-?(in|out)|account|claude|auth|device-?proof", re.I)
 # It only shows a browser. No session runs there, so its absence says nothing about a release.
 SPARE = {"ovh-browser-01"}
+# What `--small` may not touch: the service worker, the store and the start. Every case runs for those.
+DEEP = re.compile(r"web/[^/]+$|web/public/|next/install/|next/gui/([\w-]+-worker\.js|install|startPage|off|outboxTarget|waitingStore|page(Ledger|Queue)|queue(Lease)?)(\.ts)?$"
+                  r"|web/src/(main|App|boot\w*|BootSkeleton|serviceWorker\w*|client(Update|Connection)\w*|store\w*|draft(Store|Restore)|pendingEdit\w*|replica\w*|productSync\w*)\.tsx?$"
+                  r"|web/src/(store|cache|components/state-[\w-]+)/")
+STORES = re.compile(r"\bindexedDB\b|\bserviceWorker\b|\bcaches\.")
+ASIDE = re.compile(r"(tests|docs|next/release)/|.*(\.test\.tsx?|\.md)$|next/gui/fixture/")
+SMALL = 5       # changed files of the page itself
+ALWAYS = r" (start|update|create)"
 started = time.time()
 
 
@@ -76,6 +84,35 @@ def asked(command, stdin=None):
 def outside(paths, read=()):
     """The changed files that make this more than a page release."""
     return [p for p in paths if p not in read and (not PAGE.match(p) or not p.startswith(("tests/", "docs/")) and CAREFUL.search(p))]
+
+
+def too_much(files):
+    """Why a change is no small repair, or None. Takes the text of each changed file by its name."""
+    files = {name: text for name, text in files.items() if not ASIDE.match(name)}
+    if len(files) > SMALL:
+        return f"{len(files)} files of the page changed, a small repair has at most {SMALL}"
+    if deep := [name for name, text in files.items() if DEEP.match(name) or STORES.search(text)]:
+        return "service worker, store or start changed: " + " ".join(deep)
+    return None
+
+
+def unsteady(rows, rev):
+    """Red among the others and green three times alone. That stops no release, and stays in a list until somebody removes it."""
+    book = KEEP / "unsteady.jsonl"
+    with book.open("a") as out:
+        for name, words in rows:
+            step(f"UNSTEADY {name}: {words[:200]}")
+            out.write(json.dumps({"case": name, "words": words[:400], "commit": rev, "at": time.strftime("%F", time.gmtime())}) + "\n")
+    seen = {}
+    for row in map(json.loads, book.read_text().splitlines()):
+        seen.setdefault(row["case"], []).append(row["at"])
+    if seen:
+        step(f"unsteady until now, see {book}:\n" + "\n".join(f"  {name}: {len(days)} times, last {days[-1]}" for name, days in sorted(seen.items())))
+
+
+def checked(out):
+    """Which browser cases a page has passed. A page from before this note has none."""
+    return json.loads((out / "checked").read_text()) if (out / "checked").exists() else None
 
 
 def live_page():
@@ -154,7 +191,7 @@ def local(page):
     return KEEP / Path(page).parent.name / "page" if page.startswith(PAGES + "/") else Path(page)
 
 
-def build(rev, base, read=(), here=False):
+def build(rev, base, read=(), here=False, small=()):
     rev = run("git", "rev-parse", rev + "^{commit}")
     was = live_page()
     base = base or released()["commit"] or no("the live page comes from a full release, name its commit with --base")
@@ -162,6 +199,15 @@ def build(rev, base, read=(), here=False):
     changed = run("git", "diff", "--name-only", "--no-renames", base, rev).splitlines()
     if bad := outside(changed, read):
         no("more than the page changed: " + " ".join(bad))
+    if small:
+        there = run("git", "ls-tree", "-r", "--name-only", rev, "--", *changed).splitlines() if changed else []
+        if why := too_much({name: run("git", "show", f"{rev}:{name}", errors="replace") if name in there else "" for name in changed}):
+            no(why + ". Build without --small")
+    sys.path.insert(0, str(HERE.parents[1] / "tests/next-release"))
+    from selection import CASES
+    from sweep import OTHER_PAGES, sweep
+    if unknown := set(small) - (CASES - OTHER_PAGES):
+        no("no such browser case: " + " ".join(sorted(unknown)))
     out = KEEP / rev[:12]
     if out.exists():
         no(f"{out} exists")
@@ -193,11 +239,14 @@ def build(rev, base, read=(), here=False):
     (tests / "node_modules").mkdir(exist_ok=True)
     if not (tests / "node_modules/playwright").exists():
         (tests / "node_modules/playwright").symlink_to(os.environ["MATRIX_VISUAL_PLAYWRIGHT"] + "/playwright")
-    env = dict(os.environ, PAGE=str(out / "page"), PAGE_BEFORE=str(local(was)), BUNDLE_TEST="1", ROUNDS="1",
-               FONTCONFIG_FILE=os.environ["MATRIX_VISUAL_FONTS"])
-    # Nothing but loopback: an earlier page may name a second host for its files, and must do without it.
-    alone = ["unshare", "-rn", "sh", "-c", 'ip link set lo up && exec "$@"', "sh"]
-    subprocess.run([*alone, "node", tests / "select.mts", "--exact", *SMOKE], env=env, check=True)
+    # Every browser case that the page has, each in both engines: some minutes, since none of them waits for real time.
+    count, red, shaky = sweep(out / "page", local(was), out / "cases", parts=[*(f" {name}$" for name in small), ALWAYS] if small else ())
+    unsteady(shaky, rev)
+    if red:
+        no(f"{len(red)} of {count} browser cases are red, see {out / 'cases'}\n" + "\n".join(f"{name}: {words[:200]}" for name, words in red))
+    (out / "checked").write_text(json.dumps({"list": "small" if small else "full", "related": list(small), "cases": count,
+                                             "unsteady": [name for name, _ in shaky]}) + "\n")
+    step(f"{count} browser cases passed, " + (f"a small repair with {' '.join(small)}" if small else "the full list"))
     (out / "tried").touch()
     step(f"built and tried: page.py live {rev[:12]}")
 
@@ -438,7 +487,7 @@ def live(name, minutes, hot=False):
             before.again()
             return switch(f"{there}/page", f"page-{name}-{time.strftime('%H%M%S')}")
         when_quiet(change, minutes)
-    remember({"commit": (out / "commit").read_text().strip(), "kind": "page", "before": base, "under": under, "alone": hot,
+    remember({"commit": (out / "commit").read_text().strip(), "kind": "page", "before": base, "under": under, "alone": hot, "checked": checked(out),
               **({"switches": state["switches"]} if not under and state.get("switches") else {})})
     check_or_back(out / "page", before)
 
@@ -509,6 +558,7 @@ if __name__ == "__main__":
     one.add_argument("--base")
     one.add_argument("--read", nargs="*", default=[], help="a file outside, or with a name of lane 3, that you have read")
     one.add_argument("--here", action="store_true", help="build on this host, while Falcon is not to be used")
+    one.add_argument("--small", nargs="+", default=[], metavar="CASE", help="a small repair: the browser cases it concerns")
     two = does.add_parser("live")
     two.add_argument("id")
     two.add_argument("--alone", action="store_true")
@@ -517,7 +567,7 @@ if __name__ == "__main__":
     does.add_parser("back")
     a = parser.parse_args()
     if a.do == "build":
-        build(a.rev, a.base, a.read, a.here)
+        build(a.rev, a.base, a.read, a.here, a.small)
     elif a.do == "near":
         near(KEEP / a.id / "page")
     else:

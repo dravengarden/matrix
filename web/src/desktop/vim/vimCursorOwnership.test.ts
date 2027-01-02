@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { spyOn, test } from "bun:test";
+import { spyOn } from "bun:test";
+import { sleep, test } from "../../time.fixture.ts";
 import { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { Vim } from "@replit/codemirror-vim";
@@ -429,7 +430,7 @@ test("IME jj finalization closes a missing compositionend before publishing Norm
       f.sink.compositionUpdate("j'j");
       // This DOM double does not send compositionend when focus moves. The
       // explicit abort fallback must end CM6's still-active composition itself.
-      await Bun.sleep(220);
+      await sleep(220);
       assertEquals(f.compositionEnds(), 1);
       assertEquals(f.vim.insertMode, false);
       assertEquals(f.document.activeElement, f.sink.sink);
