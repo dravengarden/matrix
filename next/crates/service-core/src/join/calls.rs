@@ -1774,6 +1774,7 @@ fn image_rollback_reads_binding_without_allowing_ordinary_launch() -> Result<()>
         (serde_json::to_vec(&raw)?, b"[]".as_slice()),
     )?;
     install(&tx)?;
+    control::install(&tx)?;
     let bytes: Vec<u8> = tx.query_row(
         "SELECT binding FROM agent_image_rounds WHERE call='c'",
         [],

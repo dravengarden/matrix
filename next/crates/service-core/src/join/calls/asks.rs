@@ -438,3 +438,49 @@ pub(in crate::join) fn park(tx: &Transaction<'_>) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn an_answer_starts_one_call_and_none_after_a_restore() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        tx.execute_batch("CREATE TABLE service_sessions(session TEXT PRIMARY KEY);")?;
+        control::install(&tx)?;
+        tx.execute_batch("INSERT INTO service_sessions VALUES('p');")?;
+        let add = |id: &str, op: &str, state, notice: &str| -> Result<()> {
+            let ask = json!({"call":id,"operation":op,"digest":"d","provider":"codex",
+                "start":{"image":null,"provider":"codex","account":null,"chosen":"asked","ask":true,
+                    "about":"","purpose":"review","instruction":"x","child":null,
+                    "context":{"files":[],"root":null,"task":null,"base":null,"fresh":false},
+                    "title":"","preset":"astra-6-3-max","risk":null,"reason":null,"notify":true},
+                "purpose":"review","preset":"astra-6-3-max","summary":"","seen":1,"revision":1,
+                "state":state,"settled":false,"notice":notice,"notice_text":"told"});
+            tx.execute(
+                "INSERT INTO agent_operations VALUES('p','ask/'||?,'d',1,?)",
+                (id, ask.to_string()),
+            )?;
+            Ok(())
+        };
+        add("apr-1", "one", State::Once, "none")?;
+        add("apr-2", "two", State::Once, "none")?;
+        add("apr-3", "three", State::Waiting, "owed")?;
+        let spend = |op, digest, preset| super::spend(&tx, "p", op, digest, Some(preset));
+        assert!(spend("one", "other", "astra-6-3-max").is_err());
+        assert!(spend("one", "d", "astra-6-3-ultra").is_err());
+        assert!(spend("three", "d", "astra-6-3-max").is_err());
+        spend("one", "d", "astra-6-3-max")?;
+        assert!(spend("one", "d", "astra-6-3-max").is_err());
+
+        control::park(&tx, 5)?;
+        assert!(spend("two", "d", "astra-6-3-max").is_err());
+        assert!(waiting(&tx, "p", 2)?.is_empty());
+        let owed = format!(
+            "SELECT 1 FROM {} WHERE notice='owed'",
+            calls_notice::OWING.replace("FROM agent_calls", "FROM (SELECT * FROM agent_watches)")
+        );
+        assert!(!tx.prepare(&owed)?.exists([])?);
+        Ok(())
+    }
+}

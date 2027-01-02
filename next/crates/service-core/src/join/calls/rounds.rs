@@ -216,11 +216,19 @@ pub(super) fn save(
     Ok(())
 }
 
+/// No worker of this child reads, and none is on its way. A start that has not
+/// left does not count: the write that accepts a call records the next one
+/// before it comes here, and that start waits for the new copy.
 fn rested(tx: &Transaction<'_>, child: &str) -> Result<bool> {
-    Ok(machine::view(tx, child)?.is_none_or(|v| v.exited)
+    let view = machine::view(tx, child)?;
+    Ok(view.as_ref().is_none_or(|v| v.exited)
         && !tx
-            .prepare("SELECT 1 FROM service_runs WHERE session=? AND exited=0")?
-            .exists([child])?)
+            .prepare(
+                "SELECT 1 FROM service_runs r WHERE session=?1 AND exited=0 AND (
+                 worker IS NOT NULL OR epoch<=?2
+                 OR EXISTS(SELECT 1 FROM attempts WHERE destination=?1 AND epoch=r.epoch))",
+            )?
+            .exists((child, view.map_or(0, |v| v.binding.epoch)))?)
 }
 
 /// Asks the worker of a child to end, the way a long idle one does. The next
@@ -786,4 +794,26 @@ impl Joined {
         }
         Ok(!old.is_empty())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_copy_waits_for_every_worker_that_reads_or_may_come() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE link_views(session TEXT PRIMARY KEY,body BLOB);
+         CREATE TABLE service_runs(session TEXT PRIMARY KEY,epoch,worker,exited);
+         CREATE TABLE attempts(destination,epoch);
+         INSERT INTO service_runs VALUES('c',1,'w',0);",
+    )?;
+    assert!(!rested(&tx, "c")?, "its worker runs");
+    tx.execute("UPDATE service_runs SET exited=1", [])?;
+    assert!(rested(&tx, "c")?);
+    // The next start, recorded by the call that asks.
+    tx.execute("UPDATE service_runs SET epoch=2,worker=NULL,exited=0", [])?;
+    assert!(rested(&tx, "c")?);
+    tx.execute("INSERT INTO attempts VALUES('c',2)", [])?;
+    assert!(!rested(&tx, "c")?, "this start may have left");
+    Ok(())
 }

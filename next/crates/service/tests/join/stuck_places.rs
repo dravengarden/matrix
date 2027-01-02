@@ -792,13 +792,17 @@ async fn a_strong_preset_waits_for_one_answer_of_the_owner() -> Result<()> {
     round(&mut r, &a, 1).await?;
     let no = r.ask("n-a", "two", "review.start", ask(true)).await?;
     ensure!(no["error"]["code"] == "calls_declined", "{no}");
-    r.finish("n-a", "EndTurn").await?;
-    r.until("the caller was not told", |r| {
-        r.texts("n-a")
-            .iter()
-            .any(|t| t.contains("Owner declined astra-6-3-max"))
-    })
-    .await?;
+    // One notice for each turn: the end of the one call, and the answer.
+    for told in 2..=3 {
+        r.finish("n-a", "EndTurn").await?;
+        r.until("the caller was not told", |r| r.texts("n-a").len() == told)
+            .await?;
+    }
+    let told = r.texts("n-a")[1..].concat();
+    ensure!(
+        told.contains("Owner declined astra-6-3-max") && told.contains(" ended: "),
+        "{told}"
+    );
     ensure!(r.launched().iter().filter(|s| **s != "n-a").count() == 1);
     r.host.stop().await
 }
@@ -813,6 +817,15 @@ async fn two_reviews_copy_the_tree_of_their_caller_one_after_the_other() -> Resu
     let other = |v: &mut Value| {
         reviews(v);
         accounts::add_placement(root.path(), v, false, "antigravity").unwrap();
+        let account = v["accounts"]["other"].clone();
+        images::sign_in(
+            root.path(),
+            "other",
+            "antigravity",
+            accounts::SECOND,
+            &account,
+        )
+        .unwrap();
     };
     let mut r = ready(root.path(), other).await?;
     r.defer_checkout = true;
@@ -851,8 +864,14 @@ async fn two_reviews_copy_the_tree_of_their_caller_one_after_the_other() -> Resu
     let (second, request) = r.unanswered.remove(0);
     ensure!(calls.contains_key(&second) && r.bases[&second] == "n-a");
     reply(&mut r.ws, request, &format!("/worktrees/{second}"), true).await?;
-    r.until("no launch", |r| r.launched().contains(&second.as_str()))
-        .await?;
+    r.pump(1000).await?;
+    // The start of such a worker needs a policy that this Machine lacks.
+    let page = r.hist(&second).await?["summary"].clone();
+    ensure!(
+        page["call"]["state"] == "open"
+            && !page["start"]["reason"].to_string().contains("preparation"),
+        "{page}"
+    );
     r.host.stop().await
 }
 
