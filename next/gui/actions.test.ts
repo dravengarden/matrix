@@ -603,6 +603,24 @@ test("an opened busy picker only offers Steer on its own turn "+provider+" stale
   line.close();
 });
 
+test("an opened busy picker offers Wrap up though the list never names the turn", async () => {
+  const wrap = {worker_epoch:"w",turn_id:"live"};
+  const busy = {...summary,provider:"antigravity",activity:"busy"};
+  const line = new Matrix(new Service(async (path,init)=>{
+    if (path==="/v1/transcript") return Response.json({events:[],first:0,last:0});
+    if (parse(init.body)["tag"]==="list") return Response.json({tag:"listing",sessions:[busy]});
+    return Response.json({...history,summary:{...busy,wrap}});
+  }));
+  const events:Json[]=[];
+  await line.connect(m=>events.push(m));
+  await line.bootstrap(session);
+  await line.refresh(new AbortController().signal);
+  expect(events.findLast(m=>m["type"]==="sessions")?.["sessions"]).toMatchObject([{wrap_up_steering:true}]);
+  const read = await line.delivery(session,"delivery-options",undefined,new Request("https://fixture.invalid"));
+  expect(await read.json()).toMatchObject({steer:false,target:wrap,wrap_up_steering:true});
+  line.close();
+});
+
 test("a recovery draft uses only its own Steer refusal, including after reload", async () => {
   const messages: Json[] = [];
   const row = {...summary,drafts:4};
@@ -624,5 +642,31 @@ test("a recovery draft uses only its own Steer refusal, including after reload",
   const drafts=object(messages.findLast(m=>m["type"]==="sync_patch")?.["value"])["drafts"];
   if (!Array.isArray(drafts)) throw Error("missing drafts");
   expect(drafts.map(d=>object(d)["refusedSteer"])).toEqual(["a",undefined,undefined,undefined]);
+  line.close();
+});
+
+test("a call that waits for a place is queued and names who holds it", async () => {
+  const reason = "Waiting for a free start place. Occupied by n-done";
+  const call = {id:"c-1",purpose:"review",state:"open",notice:"none"};
+  let start: Json = {tag:"waiting",reason};
+  const line = new Matrix(new Service(async () => Response.json({tag:"listing",sessions:[
+    {...summary,calls:true},{...summary,session:"n-done",title:"First review"},
+    {...summary,session:"n-wait",parent:session,call,created_ms:5,changed_ms:7,start},
+  ]})));
+  const read = async (): Promise<Json> => {
+    await line.connect(() => undefined);
+    const body = object(await (await line.calls({session})).json());
+    const calls: unknown = body["calls"];
+    return object(Array.isArray(calls) ? calls[0] : undefined);
+  };
+  expect(await read()).toMatchObject({state:"queued",waiting:{since_ms:7,reason:"Waiting for a free start place. Occupied by First review"}});
+  start = {tag:"starting",attempt_id:"a",reason:"Starting."};
+  const begun = await read();
+  expect(begun["state"]).toBe("starting");
+  expect(begun["waiting"]).toBeUndefined();
+  start = {tag:"ready"};
+  expect((await read())["state"]).toBe("running");
+  Object.assign(call, {state:"failed",error:"launch_timeout"});
+  expect(await read()).toMatchObject({state:"failed",error:{code:"launch_timeout"}});
   line.close();
 });

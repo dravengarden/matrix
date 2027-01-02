@@ -454,7 +454,7 @@ function PermissionRow({
   onOpenTask,
 }: RowProps): React.JSX.Element {
   const input = entry.input as Extract<DelegatedInput["input"], { kind: "permission" }>;
-  const response = usePermissionResponse(input.child, input.request_id);
+  const response = usePermissionResponse(input.child, input.request_id, input.seq);
   const choices = delegatedPermissionChoices(input.options).map((choice) => ({
     ...choice,
     run: (): void => {

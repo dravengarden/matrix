@@ -168,6 +168,10 @@ export async function inspect(req: Request, allowLinks = false, supplied?: strin
       return req.method === "GET" && query.length === 0 ? "new" : "refused";
     if (/^\/api\/sessions\/n-[^/]+\/delivery-policy$/.test(path))
       return req.method === "PUT" && query.length === 0 ? "new" : "refused";
+    if (/^\/api\/sessions\/n-[^/]+\/config-revert$/.test(path))
+      return req.method === "GET" && query.length === 0 ? "new" : "refused";
+    if (/^\/api\/sessions\/n-[^/]+\/(config-revert\/restore|queue\/[^/]+\/wrap-up)$/.test(path))
+      return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (/^\/api\/sessions\/n-[^/]+\/prompt$/.test(path))
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (/^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/duplicate\/options$/.test(path))

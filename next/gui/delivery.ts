@@ -53,6 +53,7 @@ export async function delivery(
   receipts?: Pick<Storage, "getItem" | "setItem">,
   saved?: Saved, editing?: T_Editing,
   shared = false, canSubmit?: (session: string) => boolean, refused?: Set<string>,
+  waiting = false,
 ): Promise<Response> {
   if (row === undefined) return new Response(null, { status: 404 });
   if (path === "delivery" && id !== undefined && id !== "") return receipt(service, row.session, id);
@@ -67,7 +68,7 @@ export async function delivery(
     const saved = shared ? await service.deliveryPolicy(row.session) : undefined;
     if (saved instanceof Response) return saved;
     return Response.json({
-      target: target ?? row.wrap ?? null, wrap_up_steering: Boolean(row.wrap), steer: Boolean(target), controls: { version: 1, next_checkpoint: row.steer?.checkpoint === true },
+      target: target ?? row.wrap ?? null, wrap_up_steering: Boolean(row.wrap), steer: Boolean(target), ...(waiting ? { wrap_up_queued_supported: true, wrap_up_draft_supported: true } : {}), controls: { version: 1, next_checkpoint: row.steer?.checkpoint === true },
       editing: isTruthy(editing), editing_id: editing?.id ?? null, editing_token: editing?.token ?? null,
       status: status(row), paused: row.paused === true, hold,
       policy: saved ?? { mode: "next_turn", revision: 0 },

@@ -3,6 +3,7 @@ import {
   decodeReaderAgain,
   decodeReaderDocument,
   decodeReaderFocus,
+  decodeReaderUsage,
   decodeReaderView,
   decodeReaderWrite,
   Refusal,
@@ -158,8 +159,11 @@ export async function translationRequest(
           { status: 409 },
         );
   }
-  // The translator keeps its own counts and tells nobody here.
-  if (path.endsWith("/stats"))
+  if (path.endsWith("/stats")) {
+    // Where the text goes is known here, what it cost only at the translator.
+    const said = await call("/v1/translation/usage", { signal }).catch(() => undefined);
+    const usage = said?.ok === true ? decodeReaderUsage(await said.json().catch(() => undefined)) : undefined;
+    if (said?.ok === false) await said.body?.cancel().catch(() => undefined);
     return Response.json({
       enabled: v.values.enabled,
       provider_model,
@@ -167,7 +171,10 @@ export async function translationRequest(
       daily_tokens_used: 0,
       daily_token_budget: 0,
       stats: null,
+      destination: v.destination,
+      spending: usage === undefined || usage instanceof Refusal ? null : usage,
     });
+  }
   return Response.json({
     preferences: prefs(v),
     dataset: { user_id: descriptor["user_id"], dataset_id: v.dataset },

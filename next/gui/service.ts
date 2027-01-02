@@ -89,7 +89,7 @@ export const TRASHED = "This session is in Trash. Restore it to continue.";
 const clear = (reason: string): string => (reason === IN_TRASH ? TRASHED : reason);
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes,call_rounds,order,review_model,senders,planner,sidebar,found_by";
+const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes,call_rounds,order,review_model,senders,planner,sidebar,found_by,child_states";
 const post = (body: unknown, patience: number | AbortSignal = 15000, reads = READS): RequestInit => ({
   method: "POST",
   signal: typeof patience === "number" ? AbortSignal.timeout(patience) : patience,
@@ -197,13 +197,13 @@ export class Service {
    *  for each other. `call` may be the plain network before the sign-in is
    *  known here: the service checks it for every request, and nobody takes the
    *  answer before the page knows it too. */
-  early(path: "/v1/commands" | "/v1/transcript", raw: unknown, brief = false, call: Call = this.#call, cancel?: AbortSignal): Promise<ReadBody> | undefined {
+  early(path: "/v1/commands" | "/v1/transcript", raw: unknown, brief = false, call: Call = this.#call, cancel?: AbortSignal, purpose?: string): Promise<ReadBody> | undefined {
     const request = path === "/v1/transcript" ? decodeTranscriptAsk(raw) : decodeRequest(raw);
     if (request instanceof Refusal) return undefined;
     const key = path + JSON.stringify(request);
     const known = this.#early.get(key);
     if (known !== undefined) return known;
-    const read = () => this.#readBody(path, request, brief, call, cancel);
+    const read = () => this.#readBody(path, request, brief, call, cancel, purpose);
     const answer = path === "/v1/transcript" ? this.#ahead(read) : read();
     answer.catch(() => undefined);
     this.#early.set(key, answer);
@@ -305,7 +305,7 @@ export class Service {
   }
 
   // Only reads feed the estimator. No command can be retried here.
-  async #readBody(path: string, request: unknown, brief = false, call = this.#call, cancel?: AbortSignal): Promise<ReadBody> {
+  async #readBody(path: string, request: unknown, brief = false, call = this.#call, cancel?: AbortSignal, purpose?: string): Promise<ReadBody> {
     const link = this.#link;
     const list = record(request) && request["tag"] === "list";
     if (list && this.#priority !== undefined && cancel === undefined) {
@@ -330,7 +330,7 @@ export class Service {
           if (known != null) headers.set("matrix-known", known.version);
           if (list && isTruthy(this.#focus) && /^n-[a-zA-Z0-9_.:-]{1,126}$/.test(this.#focus))
             headers.set("matrix-focus", this.#focus);
-          return call(path, { ...init, headers });
+          return call(path, { ...init, headers, ...(purpose === undefined ? {} : { purpose }) });
         },
         link?.step.timeout_ms ?? 15000,
         path === "/v1/transcript" ? 2 ** 27 : 8_388_608,
