@@ -38,7 +38,7 @@ import { watchSessionMenus } from "../install/session-menu-guard.ts";
 import { screen } from "../install/prompt-guard.ts";
 import { openingSession, PromptTarget } from "./promptTarget.ts";
 import { Presses, withoutHolds } from "./pressed.ts";
-import { dropCopies, dropScreen, PageLedger } from "./pageLedger.ts";
+import { dropCopies, dropScreen, endCopies, PageLedger } from "./pageLedger.ts";
 import { Waiting } from "./waiting.ts";
 import { EarlierText } from "./earlierText.ts";
 import { NO_REMOVAL } from "./accountRights.ts";
@@ -47,7 +47,7 @@ import type { Edit, Edited } from "./queue.ts";
 import { type Change, type Changed } from "./manage.ts";
 import { signedTransport } from "./proof.ts";
 import { browsersOffered, browserStream } from "./machineBrowser.ts";
-import { deviceDataset, localTransport, openMain, validDataset } from "./off.ts";
+import { deviceDataset, keepStorage, localTransport, openMain, validDataset } from "./off.ts";
 import { movedAccounts } from "../install/claude-guard.ts";
 import type { PageContext } from "./pageContext.ts";
 import { Line } from "./pageSocket.ts";
@@ -79,7 +79,6 @@ const Native = globalThis.WebSocket;
 /** The conversation of the address. The page takes it out before its line starts. */
 const asked = !migrating && (main != null && main !== "") && isTruthy(globalThis.location) ? openingSession(new URL(location.href)) :
   globalThis.location?.search !== "" ? new URLSearchParams(location.search).get("session") ?? undefined : undefined;
-
 // Plain text, like the refusals of the old server. The page shows it as it is.
 const no = (error: string, status = 503): Response => new Response(error, { status });
 let active: Line | undefined;
@@ -202,7 +201,7 @@ Object.assign(globalThis, {
       : matrix.steer(session, prompt, text, operation);
   },
 });
-/** A closed line carries no notice. Then the page shows the same words itself. */
+/** A closed line carries no notice. */
 function say(message: string): void {
   if (active?.readyState === Native.OPEN) return active.tell(message);
   globalThis.dispatchEvent(new CustomEvent("matrix-notice", { detail: message }));
@@ -246,7 +245,7 @@ function forgetPage(): void {
   preparedProjects = undefined;
   clearTimeout(timer);
   localStorage.removeItem(IDENTITY);
-  localStorage.removeItem("cowboy:boot-snapshot");
+  endCopies();
   if (returning || started) {
     targetScreen?.reset(true);
     globalThis.dispatchEvent(new Event("matrix-device-closed"));
@@ -302,7 +301,7 @@ function tailScope(): string | undefined {
   try {
     const user = principal();
     return !migrating && (user != null && user !== "") && !page.left ? JSON.stringify([user, page.mark]) : undefined;
-  } catch { return undefined; }
+  } catch { return; }
 }
 function principal(): string | undefined {
   const raw: unknown = JSON.parse(localStorage.getItem(IDENTITY) ?? "null");
@@ -350,8 +349,7 @@ function saved(): Saved {
   return new Saved(localStorage, identity);
 }
 
-/** What a new session can be made of, as last read. The page's own list of
- *  projects follows every reading. */
+/** What a new session can be made of, as last read. The page's projects follow it. */
 let choice: unknown;
 let chosenAt = 0;
 /** Who waits for it. The line reads it before the long list of sessions. */
@@ -373,6 +371,7 @@ const priority = new OpenFirst();
 if (!migrating) Object.assign(globalThis, {
   matrixUploadProgress: (session: string, operation: string) => active?.reading()?.uploadProgress(session, operation),
   matrixWeakLine: () => active?.reading()?.weak === true,
+  matrixStanding: (session: string) => active?.reading()?.standing(session),
 });
 const READABLE = "matrix-readable";
 let layouts: BroadcastChannel | undefined;
@@ -415,7 +414,7 @@ async function check(signal: AbortSignal): Promise<boolean> {
     expires = raw["expires_ms"];
     const expire = (): void => {
       const left = expires - Date.now();
-      if (left <= 0) publish("signed-out");
+      if (left <= 0) publish(migrating ? "signed-out" : "away"); // Only the service ends it, and then the copies go.
       else timer = setTimeout(expire, Math.min(2147483647, left));
     };
     timer = setTimeout(expire, Math.min(2147483647, expires - Date.now()));
@@ -426,6 +425,7 @@ async function check(signal: AbortSignal): Promise<boolean> {
     if ((identity != null && identity !== "")) offerApproval(identity);
     routes.recallCreation();
     started = true;
+    keepStorage();
     void routes.settleCreation().catch(error => globalThis.reportError(error));
   }
   return next === "ready";

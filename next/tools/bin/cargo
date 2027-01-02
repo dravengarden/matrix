@@ -1,0 +1,3 @@
+#!/bin/sh
+# tools/bin/cargo instead of cargo, from next/: each worktree has a warm build. See tools/warm.py.
+exec python3 -B "$(dirname "$0")/../warm.py" cargo "$@"

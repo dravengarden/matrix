@@ -195,7 +195,7 @@ export type ProductCacheScope =
       readonly kind: "service";
       // `editor-plugins` is device-local installed editor plugins (code,
       // settings, data). It shares the dataset fence but survives sign-out.
-      readonly state: "sessions" | "machines" | "drafts" | "editor-plugins" | "signal-spool";
+      readonly state: "sessions" | "machines" | "drafts" | "tails" | "editor-plugins" | "signal-spool";
     }
   | {
       readonly kind: "session";
@@ -204,10 +204,10 @@ export type ProductCacheScope =
       // the localStorage text mirror); it is device-local, never server-derived,
       // but shares the dataset fence and the sign-out discard. `edits` holds the
       // attachments of the session's in-progress Queue/Draft row edits likewise.
-      readonly state: "tail" | "delivery" | "draft" | "edits";
+      readonly state: "tail" | "older" | "delivery" | "draft" | "edits";
     };
 
-const CACHE_SESSION_STATES = ["tail", "delivery", "draft", "edits"] as const;
+const CACHE_SESSION_STATES = ["tail", "older", "delivery", "draft", "edits"] as const;
 
 function cacheSuffix(scope: ProductCacheScope): string {
   if (scope.kind === "service") {
@@ -215,6 +215,7 @@ function cacheSuffix(scope: ProductCacheScope): string {
       scope.state !== "sessions" &&
       scope.state !== "machines" &&
       scope.state !== "drafts" &&
+      scope.state !== "tails" &&
       scope.state !== "editor-plugins" &&
       scope.state !== "signal-spool"
     )
@@ -387,7 +388,7 @@ async function discardDocumentOutbox<T>(
 
 function ownedPaintCache(key:string,start:string):boolean {
   return key.startsWith(start) && (
-    ["sessions","machines","drafts"].some(state=>key===`${start}service:${state}`) ||
+    ["sessions","machines","drafts","tails"].some(state=>key===`${start}service:${state}`) ||
     CACHE_SESSION_STATES.some(state=>key.startsWith(`${start}session:`) && key.endsWith(`:${state}`))
   );
 }

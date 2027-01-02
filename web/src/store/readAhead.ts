@@ -2,7 +2,8 @@ import { isUiResponsePending } from "../stallContext";
 import { isUiTelemetryBusy } from "../uiTelemetry";
 import { createPrefetchRunner, prefetchCandidates } from "../hydrationScheduler";
 import { canPrefetchTranscriptSession, TRANSCRIPT_SESSION_CACHE_LIMIT } from "../transcriptSessionCache";
-import { peekedSessions, readAheadSources, rt, sessionHydrations, touchTranscriptSession } from "./state";
+import { standing } from "./standing";
+import { peekedSessions, readAheadSources, replica, rt, sessionHydrations, touchTranscriptSession } from "./state";
 
 // --- Background tail prefetch (docs/offline-first-sync.md §3, P2) ----------
 // After the opened session's bootstrap settles, fetch the tails of busy
@@ -31,28 +32,43 @@ export const prefetch = createPrefetchRunner({
   get concurrency() { return weakLine() ? 1 : 2; },
   start: (sessionId): Promise<void> => {
     if (rt.productSessionAbandoned || rt.productSessionPausedForAuth || !rt.state.connected || sessionId === rt.openedSessionId ||
-      sessionHydrations.has(sessionId) || rt.state.hydrated.has(sessionId) ||
+      sessionHydrations.has(sessionId) || settled(sessionId) ||
       !canPrefetchTranscriptSession(rt.transcriptSessionCache, sessionId) ||
       deferPrefetch() || !rt.state.sessions.some((session) => session.id === sessionId &&
         !session.closing && session.trashed_at_ms === undefined && session.history_unavailable === undefined)) return Promise.resolve();
     touchTranscriptSession(sessionId);
-    if (rt.cachedTailSessions.has(sessionId) &&
-        rt.state.sessions.find(row => row.id === sessionId)?.status !== "busy")
-      return rt.ops.restoreReplicaTail(sessionId);
-    const reading = rt.ops.hydrateSession(sessionId);
-    const controller = sessionHydrations.get(sessionId)?.controller;
-    if (controller) speculative.set(sessionId, controller);
-    return reading.then(() => {
-      const source = rt.state.transcriptSources.get(sessionId);
-      if (!controller?.signal.aborted && rt.openedSessionId !== sessionId && source?.source === "live")
-        readAheadSources.add(source);
-    }).finally(() => speculative.delete(sessionId));
+    const held = rt.cachedTailSessions.has(sessionId) && rt.state.sessions.find(row => row.id === sessionId)?.status !== "busy";
+    if (held && !behind(sessionId)) return rt.ops.restoreReplicaTail(sessionId);
+    // The copy first, so that the service is asked only for what follows it.
+    return held ? rt.ops.restoreReplicaTail(sessionId).then(() => readNow(sessionId)) : readNow(sessionId);
   },
   abort: (sessionId): void => {
     // A foreground replacement or an open child panel owns its own read.
     if (!peekedSessions.has(sessionId)) speculative.get(sessionId)?.abort();
   },
 });
+
+/** Whether the service has more of a session than the copy on this device. */
+function behind(sessionId: string): boolean {
+  const last = standing(sessionId)?.last;
+  return last !== undefined && last > (replica.kept(sessionId)?.through ?? 0);
+}
+
+/** Shown from the service, or from a copy that holds all the service has. */
+const settled = (sessionId: string): boolean => rt.state.hydrated.has(sessionId) &&
+  !(rt.state.transcriptSources.get(sessionId)?.source === "replica" && behind(sessionId));
+
+function readNow(sessionId: string): Promise<void> {
+  if (sessionId === rt.openedSessionId || !rt.state.connected || sessionHydrations.has(sessionId)) return Promise.resolve();
+  const reading = rt.ops.hydrateSession(sessionId);
+  const controller = sessionHydrations.get(sessionId)?.controller;
+  if (controller) speculative.set(sessionId, controller);
+  return reading.then(() => {
+    const source = rt.state.transcriptSources.get(sessionId);
+    if (!controller?.signal.aborted && rt.openedSessionId !== sessionId && source?.source === "live")
+      readAheadSources.add(source);
+  }).finally(() => speculative.delete(sessionId));
+}
 
 // A mounted reader may add one page of reserve only between other reads.
 // The active viewport fill and explicit scrolling never wait on this check.
@@ -87,9 +103,10 @@ export function schedulePrefetch(): void {
   ) return;
   prefetch.schedule(prefetchCandidates({
     sessions: rt.state.sessions,
+    changed: (id) => standing(id)?.changed,
     activeId: rt.openedSessionId,
     recent: rt.transcriptSessionCache,
-    hydrated: rt.state.hydrated,
+    hydrated: new Set([...rt.state.hydrated].filter(settled)),
     ...(rt.state.sessionsSource === "live" ? { stored: rt.cachedTailSessions, restoreStored: true } : {}),
     // Leave one MRU slot for the opened session; it is also pinned against
     // eviction, because prefetch rounds keep touching new ids over time.

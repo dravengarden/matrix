@@ -82,6 +82,25 @@ fn setup_account(root: &Path, provider: &str, seed: bool) -> Result<PathBuf> {
     initialize_account(root, provider, seed, Path::new(BIN), &session)
 }
 
+/// The Machine "fixture" runs the program, and "hands" has the files.
+fn files_elsewhere(provider: &str) -> [(&'static str, Value); 3] {
+    let token = |text: &str| json!(format!("{:x}", Sha256::digest(text)));
+    let digest = format!("sha256:{}", "a".repeat(64));
+    [
+        (
+            "machines",
+            json!({"fixture":token(TOKEN),"hands":token("hands-token")}),
+        ),
+        (
+            "projects",
+            json!([{"name":"demo","machine":"hands","source_path":"/source"}]),
+        ),
+        (
+            "heads",
+            json!({"fixture":{"providers":[provider],"hands":{"hands":digest}}}),
+        ),
+    ]
+}
 fn initialize_account(
     root: &Path,
     provider: &str,
@@ -95,7 +114,7 @@ fn initialize_account(
     let dir = root.join("provider");
     let manifest = dir.join("manifest.json");
     let mut plugin: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
-    let (version, digest) = if provider == "antigravity" {
+    let (version, digest) = if matches!(provider, "antigravity" | "claude-code") {
         native::named(root, provider)?
     } else {
         native::package(root)?
@@ -110,13 +129,36 @@ fn initialize_account(
     plugin["id"] = json!(provider);
     fs::write(manifest, plugin.to_string())?;
     cfg["plugins"][1]["digest"] = json!(Directory::read(&dir)?.digest());
-    let kind = if provider == "antigravity" {
-        "antigravity"
-    } else {
-        "codex"
+    let kind = match provider {
+        "antigravity" => "antigravity",
+        "claude-code" => "claude",
+        _ => "codex",
     };
     cfg["provider_kinds"] = json!({(Directory::read(&dir)?.digest()):kind});
     cfg["account"]["provider"] = json!(provider);
+    let mut rules = policy();
+    let mut approval = "test".to_owned();
+    if provider == "claude-code" {
+        // An account of its own takes the reviewed policy and nothing else.
+        let places = std::mem::take(&mut rules.places);
+        rules = serde_json::from_str(include_str!("../../../../host/accounts/claude-own.json"))?;
+        rules.places = places;
+        approval = format!("fresh:{UUID}:fixture");
+        cfg["account"]["policy"] = json!(rules);
+        // As the service does for the first sign-in of its person.
+        rules.own_login_allowed = true;
+        cfg["account"]["fresh_subscription"] = json!(true);
+        for switch in ["settings_providers", "settings_login", "session_login"] {
+            cfg[switch] = json!(true);
+        }
+        cfg["machine_browsers"] = json!({"fixture":"fixture"});
+        // No ledger starts without the Machine that alone may serve it, and
+        // there the program is away from its files.
+        cfg["floors"] = json!({"fixture":crate::floor::set_for(root, "anthropic")?});
+        for (name, part) in files_elsewhere(provider) {
+            cfg[name] = part;
+        }
+    }
     let replay = root.join("samples");
     fs::write(&replay, include_str!("replay.jsonl"))?;
     cfg["plugins"][0] = json!({"directory":session,"digest":Directory::read(session)?.digest(),"replay":replay,
@@ -125,10 +167,10 @@ fn initialize_account(
     stand::init(binary, &path)?;
     if seed {
         let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
-        let method = if provider == "antigravity" {
-            "google-subscription"
-        } else {
-            "chatgpt-subscription"
+        let method = match provider {
+            "antigravity" => "google-subscription",
+            "claude-code" => "claude-subscription",
+            _ => "chatgpt-subscription",
         };
         db.write_with(|tx|{
             tx.execute_batch(include_str!("../../../service-core/src/host/login/schema.sql"))?;
@@ -139,15 +181,9 @@ fn initialize_account(
             Ok(())
         })?;
         let auth = Authority::new(db, Time);
-        auth.open("fixture", policy(), &[], None).unwrap();
-        auth.handover(
-            "fixture",
-            1,
-            Step::OwnLogin {
-                approval: "test".into(),
-            },
-        )
-        .unwrap();
+        auth.open("fixture", rules, &[], None).unwrap();
+        auth.handover("fixture", 1, Step::OwnLogin { approval })
+            .unwrap();
         auth.logged_in(
             "fixture",
             Login {

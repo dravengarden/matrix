@@ -336,8 +336,10 @@ pub(super) fn load(h: &Reader<'_>, p: &Plan, scope: &str, profile: Profile) -> R
     session_cards(h, &mut s, p, scope, profile)?;
     call_cards(h, &mut s, p)?;
     if kinds.contains("account") {
+        let given = h.account_names()?;
         for (id, a) in &h.door.sources.accounts {
-            let (label, ready, eligible) = reads::accounts::state(&h.door.sources, id, a);
+            let label = h.door.sources.label(&given, id);
+            let (ready, eligible) = reads::accounts::state(a);
             s.insert(card(
                 "account",
                 id,

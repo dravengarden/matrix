@@ -202,7 +202,7 @@ fn read(r: &Reader, op: &str, args: &Value) -> Read {
             .collect::<Vec<_>>();
         let mut providers = json!({});
         for (id, account) in &r.door.sources.accounts {
-            let (_, ready, _) = super::accounts::state(&r.door.sources, id, account);
+            let (ready, _) = super::accounts::state(account);
             // Quota collection follows the worker, with no pinned executor.
             providers[id] = json!({"machine_id":null,"selected_machine_id":null,"status":if ready{"automatic"}else{"unavailable"},"detail":null});
         }
@@ -336,6 +336,7 @@ fn diagnostics_are_paged_without_machine_details() -> anyhow::Result<()> {
     d.root.journal().read_with(|tx| {
         let reader = Reader {
             door: &d,
+            given: Default::default(),
             refresh: Default::default(),
             owner: "me",
             tx,

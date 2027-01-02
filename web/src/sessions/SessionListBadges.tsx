@@ -21,6 +21,7 @@ import { createPortal } from "react-dom";
 import { useExploreSessionState } from "../explore/exploreStore";
 import type { SessionMeta } from "../protocol";
 import { statusColor } from "../SessionStatusDot";
+import { useSyncLive } from "../store/replica";
 import type { FolderActivity } from "../sessionTree";
 import { glyphSize } from "../surface/desktopSize";
 import { LoadingSurface, SkeletonBlock, SkeletonLine } from "../ui/primitives/Loading";
@@ -36,6 +37,7 @@ export function FolderActivityBadges({
   desktop?: boolean;
   inert?: boolean;
 }): React.JSX.Element | null {
+  const live = useSyncLive(!desktop && activity.working > 0);
   if (desktop) return <DesktopFolderActivity activity={activity} total={total} inert={inert} />;
   const parts: { key: string; count: number; glyph: React.ReactNode; label: string }[] = [
     {
@@ -49,7 +51,7 @@ export function FolderActivityBadges({
           thickness={7}
           disableShrink
           color="inherit"
-          sx={{ color: statusColor("busy"), flexShrink: 0 }}
+          sx={{ color: statusColor("busy"), flexShrink: 0, ...(live ? {} : { "&, & *": { animation: "none !important" } }) }}
         />
       ),
     },
@@ -140,13 +142,14 @@ function DesktopFolderActivity({
   inert: boolean;
 }) {
   const badges: MicroBadgeSpec[] = [];
+  const live = useSyncLive(activity.working > 0);
   if (activity.working)
     badges.push({
       id: "working",
       tone: "accent",
       count: activity.working,
       label: `${activity.working} working`,
-      icon: <LoadingMark size={10.5} decorative />,
+      icon: <LoadingMark size={10.5} decorative still={!live} />,
       tooltip: false,
     });
   if (activity.attention)

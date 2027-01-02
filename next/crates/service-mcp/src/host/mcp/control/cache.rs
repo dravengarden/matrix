@@ -17,7 +17,7 @@ pub(super) const READS: &[(Operation, Read)] = &[
     (
         page::read(
             "sessions.cache_metrics",
-            "{session_id:string,query?:{limit?:integer}}; what the newest turns read from the prompt cache, their totals (last 1000 turns), coverage and the cache strategy. limit 1..100, default 30. The model of a turn is the last one that the worker reported before its end, from its newest 256 reports. Ask again while coverage.backfill_complete is false. Not recorded here: cache writes (null), keepalive of a cache (unsupported) and heartbeat_shadow (absent)",
+            "{session_id:string,query?:{limit?:integer}}; what the newest turns read from the prompt cache, their totals (last 1000 turns), coverage and the cache strategy. limit 1..100, default 30. The model of a turn is the last one that the worker reported before its end, from its newest 256 reports. Ask again while coverage.backfill_complete is false. Cache writes are null for a provider that does not count them. Not recorded here: keepalive of a cache (unsupported) and heartbeat_shadow (absent)",
         ),
         |door, input| Box::pin(async move { of_session(&door, &input).await }),
     ),

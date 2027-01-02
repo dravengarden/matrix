@@ -1,7 +1,7 @@
 //! Moves what was committed from the log file into the ledger file, on a
 //! thread and a connection of its own. A commit only appends and never pays
 //! for this.
-use crate::copy::trail::Commits;
+use crate::copy::trail::{Commits, Moved};
 use crate::line::Line;
 use crate::readers::{HOLD, Readers};
 use crate::spent::{LONG_READ, Over, Record};
@@ -71,7 +71,7 @@ pub(crate) fn log_file(ledger: &Path) -> PathBuf {
 }
 
 /// Busy, length of the log, and how much of it is in the ledger file.
-fn checkpoint(db: &Connection, mode: &str) -> Result<(bool, i64, i64)> {
+pub(crate) fn checkpoint(db: &Connection, mode: &str) -> Result<(bool, i64, i64)> {
     Ok(
         db.query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -173,22 +173,26 @@ fn pause(bell: &Bell) {
 /// The log begins anew only when nobody reads in it and all of it was moved.
 /// While this reads, what comes later stays, and is not moved. So whoever
 /// follows the ledger for a copy can note first what the log says.
-struct Pin(Connection);
+pub(crate) struct Pin(pub(crate) Connection);
 
 impl Pin {
-    fn hold<T>(&self, commits: &Commits, work: impl FnOnce() -> T) -> T {
+    pub(crate) fn hold(
+        &self,
+        commits: &Commits,
+        work: impl FnOnce() -> (bool, i64, i64),
+    ) -> (bool, i64, i64) {
         if !commits.followed() {
             return work();
         }
         // Without it a feed may have to look at the whole ledger once.
-        let held = self
-            .0
-            .execute_batch("BEGIN; SELECT count(*) FROM sqlite_schema;");
+        let held = self.0.unchecked_transaction().and_then(|tx| {
+            tx.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))?;
+            Ok(tx)
+        });
+        let log = held.as_ref().ok().and_then(|_| commits.log());
         let done = work();
-        commits.note();
-        if held.is_ok() {
-            let _ = self.0.execute_batch("COMMIT");
-        }
+        let frames = u64::try_from(done.2).unwrap_or(0);
+        commits.note_moved(log.map(|log| Moved { log, frames }));
         done
     }
 }
