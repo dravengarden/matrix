@@ -864,6 +864,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         }
         self.service.lost_starts().map_err(storage)
     }
+    fn idle_ends(&self) -> Result<Vec<(String, String)>, Error> {
+        let scope = &self.service.scope;
+        let found = self.db().read_with(|tx| super::waking::asked(tx, scope));
+        found.map_err(storage)
+    }
     fn late(&self, session: &str, worker: &str, raw: &str) -> Result<bool, Error> {
         self.service.late(session, worker, raw).map_err(storage)
     }

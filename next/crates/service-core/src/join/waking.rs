@@ -9,6 +9,16 @@ pub(super) fn unconfirmed(tx: &Transaction<'_>, s: &str) -> Result<Option<String
         SELECT 1 FROM service_hibernated h WHERE h.session=e.session AND h.worker=e.worker AND h.effect=e.effect))",
         [s],|r|r.get(0)).optional()?)
 }
+/// The idle Ends that the Machine was asked for and has not confirmed.
+pub(super) fn asked(tx: &Transaction<'_>, scope: &str) -> Result<Vec<(String, String)>> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT session,effect FROM service_ends e JOIN service_runs USING(session,epoch)
+         JOIN attempts ON attempt_id=effect WHERE scope=? AND effect GLOB 'end:idle:*' AND NOT EXISTS(
+         SELECT 1 FROM service_hibernated h WHERE h.session=e.session AND h.worker=e.worker)",
+    )?;
+    let found = stmt.query_map([scope], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(found.collect::<rusqlite::Result<_>>()?)
+}
 /// A worker may take 3 s to stop by itself, its unit 30 s, and the rest of its
 /// processes 20 s (`machine_broker/hibernation.rs`). Longer is not normal.
 const SLEEP_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);

@@ -613,13 +613,19 @@ impl<L: Ledger> Inner<L> {
         }
         // A routine snapshot on the original line could have been sent
         // before the command. Use reconnect inventory or a returning worker.
+        // Even then the Machine may be stopping this worker for an idle End,
+        // and a prompt would be lost with it. So ask for that End once more.
+        let mut ask = None;
         if (initial || old.unreachable)
             && worker.state == machine_wire::WorkerState::Running
             && worker.last_runtime_seq >= bound.position
             && !bound.exited
             && !bound.crashed
         {
-            self.ledger.idle_returned(&bound, None)?;
+            ask = self.unanswered_sleep(&bound)?;
+            if ask.is_none() {
+                self.ledger.idle_returned(&bound, None)?;
+            }
         }
         // The worker can publish Exited before the broker confirms hibernation.
         // The matching terminal snapshot is proof even in a new inventory.
@@ -659,7 +665,10 @@ impl<L: Ledger> Inner<L> {
         self.starting.remove(&id);
         self.workers.insert(id.clone(), worker);
         self.install_calls(&bound)?;
-        self.replay_bound(&id, &bound)
+        self.replay_bound(&id, &bound)?;
+        ask.map_or(Ok(()), |command| {
+            self.send(wire::runtime(Frame::CoreCommand { command }))
+        })
     }
 
     fn receive(&mut self, text: &str) -> Result<(), Error> {
@@ -782,6 +791,7 @@ impl<L: Ledger> Inner<L> {
             }) => Ok(()),
             Ok(MachineFrame::Heartbeat { .. }) if self.phase == Phase::Online => {
                 self.settle_absent()?;
+                self.settle_asleep()?;
                 self.retry_rolls()
             }
             Ok(MachineFrame::Heartbeat { .. }) => Ok(()),

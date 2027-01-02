@@ -184,6 +184,10 @@ impl Ledger for Placed {
         }
         Ok(all)
     }
+    fn idle_ends(&self) -> Result<Vec<(String, String)>, Error> {
+        let all = self.routes.values().map(|r| r.journal().idle_ends());
+        Ok(all.collect::<Result<Vec<_>, _>>()?.concat())
+    }
     fn rejoined(&self, w: &WorkerSnapshot) -> Result<(), Error> {
         self.lookup(&w.session_id)?
             .map_or(Ok(()), |l| l.rejoined(w))
