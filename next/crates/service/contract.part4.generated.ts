@@ -1,7 +1,21 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part3.generated.ts";
-import { Refusal, record, refusal, newer, type T_PromptTag, decodePromptTag, type T_Id, decodeId, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_QueueChoice, decodeQueueChoice, type T_CallFlag, decodeCallFlag, type T_DeliveryTarget, decodeDeliveryTarget, type T_DraftMark, decodeDraftMark, type T_UploadDigest, decodeUploadDigest, type T_OwnHolds, decodeOwnHolds, type T_Body, decodeBody, type T_StoppedQueue, decodeStoppedQueue, type T_PageCursor, decodePageCursor, type T_Fork, decodeFork, type T_ClearConversation, decodeClearConversation, type T_SaveDraft, decodeSaveDraft, type T_DropDraft, decodeDropDraft, type T_Drafts, decodeDrafts, type T_SendNow, decodeSendNow, type T_Clear, decodeClear, type T_Pause, decodePause, type T_Mute, decodeMute, type T_Hibernate, decodeHibernate, type T_Info, decodeInfo, type T_Trash, decodeTrash, type T_Restore, decodeRestore, type T_RestoreShown, decodeRestoreShown, type T_Rename, decodeRename, type T_SetOption, decodeSetOption, type T_Steer, decodeSteer, type T_EndAnyway, decodeEndAnyway, type T_EndWorker, decodeEndWorker, type T_Dismiss, decodeDismiss, type T_Reevaluate, decodeReevaluate, type T_ReadReply, decodeReadReply, type T_Resume, decodeResume, type T_Create, decodeCreate, type T_Approve, decodeApprove, type T_InfoTag, decodeInfoTag, type T_Count, decodeCount, array, type T_DraftsTag, decodeDraftsTag, type T_ReplyTag, decodeReplyTag, type T_Detail, decodeDetail, type T_HeldReason, decodeHeldReason } from "./contract.part3.generated.ts";
+import { Refusal, array, type T_Id, decodeId, record, refusal, newer, type T_PromptTag, decodePromptTag, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_QueueChoice, decodeQueueChoice, type T_CallFlag, decodeCallFlag, type T_DeliveryTarget, decodeDeliveryTarget, type T_DraftMark, decodeDraftMark, type T_UploadDigest, decodeUploadDigest, type T_Body, decodeBody, type T_StoppedQueue, decodeStoppedQueue, type T_PageCursor, decodePageCursor, type T_Fork, decodeFork, type T_ClearConversation, decodeClearConversation, type T_SaveDraft, decodeSaveDraft, type T_DropDraft, decodeDropDraft, type T_Drafts, decodeDrafts, type T_SendNow, decodeSendNow, type T_Clear, decodeClear, type T_Pause, decodePause, type T_Mute, decodeMute, type T_Hibernate, decodeHibernate, type T_Info, decodeInfo, type T_Trash, decodeTrash, type T_Restore, decodeRestore, type T_RestoreShown, decodeRestoreShown, type T_Rename, decodeRename, type T_SetOption, decodeSetOption, type T_Steer, decodeSteer, type T_EndAnyway, decodeEndAnyway, type T_EndWorker, decodeEndWorker, type T_Dismiss, decodeDismiss, type T_Reevaluate, decodeReevaluate, type T_ReadReply, decodeReadReply, type T_Resume, decodeResume, type T_Create, decodeCreate, type T_Approve, decodeApprove, type T_InfoTag, decodeInfoTag, type T_Count, decodeCount, type T_DraftsTag, decodeDraftsTag, type T_ReplyTag, decodeReplyTag, type T_Detail, decodeDetail, type T_HeldReason, decodeHeldReason } from "./contract.part3.generated.ts";
 
+
+export type T_OwnHolds = readonly T_Id[];
+
+export function decodeOwnHolds(raw: unknown): T_OwnHolds | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 8) return new Refusal("", "length <= 8", raw.length);
+  const values = new Array<T_Id>();
+  for (const item of raw) {
+    const value = decodeId(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
 
 export type T_Prompt = { readonly tag: T_PromptTag; readonly operation: T_Id; readonly session: T_Id; readonly text: T_PromptText; readonly content?: T_Attachments; readonly after_stop?: T_QueueChoice; readonly front?: T_CallFlag; readonly wrap?: T_DeliveryTarget; readonly draft?: T_DraftMark; readonly held?: T_CallFlag; readonly pause_mark?: T_UploadDigest; readonly own_holds?: T_OwnHolds };
 

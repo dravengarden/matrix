@@ -859,6 +859,15 @@ impl Joined {
                         && q.options.contains(&x.option)),
                     "stale approval"
                 );
+                // An ID starts over with each worker. The place does not.
+                if let Some(shown) = x.position {
+                    ensure!(
+                        self.db.read_with(|tx| control::delegated::same_question(
+                            tx, session, x.sequence, shown
+                        ))?,
+                        "stale approval"
+                    );
+                }
                 if x.answer.is_some() {
                     self.check_form(session, x, &state)?;
                 }

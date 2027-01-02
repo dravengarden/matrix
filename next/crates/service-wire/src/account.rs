@@ -1876,11 +1876,20 @@ impl TryFrom<String> for StatusTag {
 
 pub type StepJson = String;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SubmitLoginCode {
     pub tag: CodeTag,
     pub request_id: Id,
     pub code: LoginCode,
+}
+impl std::fmt::Debug for SubmitLoginCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubmitLoginCode")
+            .field("tag", &self.tag)
+            .field("request_id", &self.request_id)
+            .field("code", &format_args!("hidden"))
+            .finish()
+    }
 }
 impl<'de> serde::Deserialize<'de> for SubmitLoginCode {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {

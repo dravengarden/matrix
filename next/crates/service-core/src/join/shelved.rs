@@ -401,6 +401,7 @@ mod tests {
         (Reads, "/v1/files", "host/files.rs"),
         (Adds, "/v1/folders", "join/folders.rs"),
         (Adds, "/v1/handoff", "join/handoff.rs"),
+        (Reads, "/v1/delegated", "join/control/delegated.rs"),
         (Reads, "/v1/linked", "join/linked.rs"),
         (Reads, "/v1/cache", "join/renewal/view.rs"),
         (Stays, "/v1/cache/choice", "join/renewal/view.rs"),

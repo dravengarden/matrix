@@ -4,6 +4,7 @@ import { fleet } from "./machines.ts";
 import { upkeep } from "./maintenance.ts";
 import type { PageContext } from "./pageContext.ts";
 import { supervisor } from "./supervisor.ts";
+import { watches } from "./watches.ts";
 
 export interface Asked {
   readonly req: Request;
@@ -14,7 +15,7 @@ export interface Asked {
 }
 export type Route = (asked: Asked) => Promise<Response> | undefined;
 
-const ROUTES: readonly Route[] = [fleet, supervisor, upkeep];
+const ROUTES: readonly Route[] = [fleet, supervisor, upkeep, watches];
 
 export function more(asked: Asked): Promise<Response> | undefined {
   if (asked.app.migrating) return undefined;

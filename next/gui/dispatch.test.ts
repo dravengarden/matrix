@@ -2,6 +2,7 @@ import { fieldAt, readObject, textBody, required, invokeHook } from "./fixture/i
 import {expect,test} from "bun:test";
 import {BrowserJournal, confirmedTakeBack, Delivery, openWaiting, restored, type Entry, type Decision} from "./dispatch.ts";
 import {Memory,locks} from "./fixture/journal.ts";
+import type {Observed} from "./holds.ts";
 import type {Call} from "./service.ts";
 import {Service} from "./service.ts";
 
@@ -143,6 +144,16 @@ test("each numbered family repeats on the service hop only",async()=>{
   }
   await delivery.call("/v1/uploads/"+"b".repeat(64),{method:"PUT",body:new Uint8Array([7,2])});
   expect(seen.at(-1)?.body).toEqual(new Uint8Array([7,2]));
+});
+
+test("a direct write is sent once and never kept",async()=>{
+  const memory=new Memory();
+  let n=0;
+  const delivery=box(async()=>{ n++; expect(memory.rows).toHaveLength(0); throw new Error("cut"); },memory);
+  const init: Observed={...post({tag:"begin_login",operation}),direct:true};
+  await expect(delivery.call("/v1/account/a",init)).rejects.toThrow("cut");
+  expect(n).toBe(1);
+  expect(memory.rows).toHaveLength(0);
 });
 
 for(const tag of ["replace","withdraw"]) test(tag+" checks the source before changing an accepted queue row",async()=>{

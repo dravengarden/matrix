@@ -169,6 +169,19 @@ check_places() { echo admitted; exit 0; }
                     if not known:
                         self.assertIn("way back", str(end.exception))
 
+    def test_the_release_before_is_asked_without_a_provider_it_does_not_know(self):
+        row = dict(provider="matrix-pi-deepseek", one_sign_in="pi", provider_policy="/opt/matrix-next/provider/pi/grant.json")
+        live = dict(page="/page", plugins=[dict(directory="/opt/matrix-next/provider/pi/pack", digest="pi")],
+                    provider_kinds=dict(pi="deepseek"), accounts={"pi": row, "pi-far": row})
+        state, stored = dict(kind="service", commit="base", old="before", new="now", before="b"), []
+        with patch.object(service.page, "released", lambda: state), patch.multiple(
+            service, manifest=lambda label: dict(service="/" + label), live_config=lambda: live,
+            host_source=lambda *_: '("grok", "xai-account")', put=lambda config, _: stored.append(config),
+            remote=lambda command, *_: (2, "asked") if "check_config" in command else (0, ""),
+        ), self.assertRaisesRegex(SystemExit, "asked"):
+            service.turn_on({"cache_renewal": True}, 1)
+        self.assertEqual(stored, [dict(page="/page", plugins=[], provider_kinds=dict(pi="deepseek"), accounts={}, cache_renewal=True)])
+
     def test_slow_copy_precedes_rehearsal_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "new"
