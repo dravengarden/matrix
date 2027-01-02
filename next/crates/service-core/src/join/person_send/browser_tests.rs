@@ -22,6 +22,7 @@ impl http::Backend for IntakeProbe {
             .mark_person_send(&p.session, command(&p.operation), browser);
         Ok(Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
+            stopping: None,
             session: p.session,
             operation: p.operation,
             start: None,

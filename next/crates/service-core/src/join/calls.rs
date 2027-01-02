@@ -597,7 +597,7 @@ pub(super) fn live(tx: &Transaction<'_>, parent: &str, hosted: bool) -> Result<(
 
 fn allowed(s: &Joined, session: &str) -> Result<()> {
     ensure!(
-        s.execution.is_none() && matches!((s.gate)(session), StartGate::Open),
+        !s.dedicated_relay() && matches!((s.gate)(session), StartGate::Open),
         "account unavailable"
     );
     Ok(())
@@ -1264,11 +1264,13 @@ async fn invoke_once(
                 && reg.project() == Some(name)
                 && root.member(&reg).is_some_and(|s| s.has_project(name))
             {
-                let mut local = root
+                let all = root
                     .members
                     .values()
-                    .filter(|(p, s)| p == &q.provider && s.has_project(name));
-                if let Some((_, service)) = local.next() {
+                    .filter(|(p, s)| p == &q.provider && s.has_project(name))
+                    .map(|(_, s)| s);
+                let mut local = Joined::nearest(all.collect()).into_iter();
+                if let Some(service) = local.next() {
                     ensure!(local.next().is_none(), "ambiguous account");
                     q.account = Some(service.scope.clone());
                 }

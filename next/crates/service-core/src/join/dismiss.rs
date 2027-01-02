@@ -13,6 +13,7 @@ impl Joined {
         let principal = receipt::Control::Dismiss.encode(owner)?;
         let receipt = Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
+            stopping: None,
             session: session.clone(),
             operation: q.operation.clone(),
             start: None,

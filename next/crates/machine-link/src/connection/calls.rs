@@ -236,7 +236,6 @@ impl<L: Ledger> Inner<L> {
             && id
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-            && b.launch.split_binding().is_none()
             && !matches!(
                 b.launch.execution_binding.as_deref(),
                 Some(ex::LaunchBinding::Image(_))

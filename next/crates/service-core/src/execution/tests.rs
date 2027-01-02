@@ -172,7 +172,7 @@ fn preparation_matches_before_start() {
     let dir = tempfile::tempdir().unwrap();
     let mut pair = Pair::new();
     let db = database(&dir);
-    assert!(prepare(db.clone(), &mut pair, ProviderKind::Antigravity).is_err());
+    assert!(prepare(db.clone(), &mut pair, ProviderKind::Grok).is_err());
     #[cfg(not(feature = "claude-open"))]
     assert!(prepare(db.clone(), &mut pair, ProviderKind::Claude).is_err());
     assert!(pair.sent.is_empty());
@@ -338,9 +338,17 @@ fn same_transport_retry_and_missing_result() {
     let (mut r, mut pair) = running(&dir);
     r.request(&mut pair, &line("worker"), request()).unwrap();
     let id = pair.last();
-    r.tick(&mut pair, Instant::now() + Duration::from_secs(30))
-        .unwrap();
+    // A replay of the worker repeats the request at once. A lookup could
+    // overtake the command on its way and find nothing.
     r.request(&mut pair, &line("worker"), request()).unwrap();
+    assert_eq!(pair.last(), id);
+    assert!(pair.replies.is_empty());
+    for slot in r.pending.values_mut() {
+        slot.since -= Duration::from_secs(30);
+    }
+    r.tick(&mut pair, Instant::now()).unwrap();
+    r.request(&mut pair, &line("worker"), request()).unwrap();
+    assert_ne!(pair.last(), id);
     assert_eq!(pair.effects, 1);
     assert!(
         !r.response(
@@ -353,6 +361,28 @@ fn same_transport_retry_and_missing_result() {
     pair.complete(&mut r, result(p::Outcome::Missing));
     assert!(pair.replies[0].response == result(p::Outcome::Unknown));
     assert_eq!(r.state(), State::Held(Reason::UnknownCall));
+}
+
+#[test]
+fn a_repeat_after_the_answer_leaves_other_calls_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut r, mut pair) = running(&dir);
+    r.request(&mut pair, &line("worker"), request()).unwrap();
+    let done = result(p::Outcome::Completed { reply: json!({}) });
+    pair.complete(&mut r, done);
+    let mut other = request();
+    other.request_id = "other".into();
+    if let Command::Invoke { invocation, .. } = &mut other.command {
+        invocation.operation_id = "other".into();
+    }
+    r.request(&mut pair, &line("worker"), other).unwrap();
+    // The worker sent this before it had the answer.
+    r.request(&mut pair, &line("worker"), request()).unwrap();
+    pair.complete(&mut r, result(p::Outcome::Missing));
+    assert!(pair.replies[1].response == result(p::Outcome::Unknown));
+    assert_eq!(r.state(), State::Running);
+    assert_eq!(r.pending.len(), 1);
+    assert_eq!(pair.replies.len(), 2);
 }
 
 #[test]
@@ -570,11 +600,12 @@ fn every_line_that_comes_or_goes_counts() {
     let root = tempfile::tempdir().unwrap();
     let n = network(database(&root));
     let (wake, _woken) = std::sync::mpsc::sync_channel(1);
-    let mut before = n.lines();
+    let lines = || (n.changes(), n.both_online("n-test"));
+    let mut before = lines();
     assert!(!before.1);
     let mut moved = |both: bool, change: &dyn Fn()| {
         change();
-        let now = n.lines();
+        let now = lines();
         assert!(now.0 > before.0 && now.1 == both, "{before:?} {now:?}");
         before = now;
     };
@@ -1032,6 +1063,48 @@ fn lost_workspace_has_a_distinct_person_action() {
     assert!(drain(&n, "code").is_empty());
 }
 
+#[test]
+fn a_lost_workspace_is_a_final_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut r, mut pair) = running(&dir);
+    r.request(&mut pair, &line("worker"), request()).unwrap();
+    pair.complete(
+        &mut r,
+        Response::Refused {
+            reason: Refusal::EnvironmentLost,
+        },
+    );
+    assert_eq!(r.state(), State::Held(Reason::Lost));
+    let mut next = request();
+    next.request_id = "next".into();
+    r.request(&mut pair, &line("worker"), next).unwrap();
+    assert!(matches!(
+        pair.replies.last().unwrap().response,
+        Response::Refused {
+            reason: Refusal::EnvironmentLost
+        }
+    ));
+    assert_eq!(pair.effects, 1);
+}
+
+#[test]
+fn an_acknowledged_effect_holds_only_its_own_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let (n, _, _rx) = online_pair(&dir);
+    assert!(!p::valid_operation_id(storage::REVIEWED));
+    assert_eq!(n.reviewed("n-test", "later"), None);
+    n.db.write_with(|tx| review(tx, "n-test", "first", 4))
+        .unwrap();
+    assert_eq!(n.reviewed("n-test", "first"), None);
+    assert_eq!(n.reviewed("n-test", "later"), Some(4));
+    n.db.write_with(|tx| review(tx, "n-test", "later", u64::MAX))
+        .unwrap();
+    assert_eq!(n.reviewed("n-test", "third"), Some(u64::MAX));
+    n.db.write_with(|tx| review(tx, "n-local", "first", 4))
+        .unwrap();
+    assert_eq!(n.reviewed("n-local", "later"), None);
+}
+
 fn send_tool(n: &Network, command: Command) {
     n.accept(
         &line("worker"),
@@ -1088,7 +1161,7 @@ fn missing_after_review_does_not_trap_the_worker() {
         }
     ));
     assert!(n.ticket("n-test").unwrap().is_none());
-    proof(&n, 1, Scope::from_binding(&binding()));
+    // Nothing new is in doubt, so the binding needs no second check either.
     assert!(n.allowed("n-test", false));
 }
 
@@ -1270,4 +1343,598 @@ fn a_full_line_keeps_its_frames_in_order() {
         .unwrap();
     }
     assert_eq!(seen, ["a", "b", "c"]);
+}
+
+fn to(code: &str, digest: char) -> Target {
+    Target {
+        service: "service".into(),
+        worker: "worker".into(),
+        code: code.into(),
+        workspace: "project".into(),
+        source_path: "/source".into(),
+        executor_digest: format!("sha256:{}", digest.to_string().repeat(64)),
+        worker_service: None,
+    }
+}
+fn two_hands(db: Journal, digest: char) -> Network {
+    let all = vec![to("code", digest), to("far", digest)];
+    Network::heads(db, all, Default::default()).unwrap()
+}
+fn up(n: &Network, machine: &str, generation: u64) {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::mem::forget(rx);
+    let machine = machine.to_owned();
+    n.online(
+        Line {
+            machine,
+            generation,
+        },
+        tx,
+    )
+    .unwrap();
+}
+fn on(code: &str, s: &str) -> BindingV1 {
+    let mut b = binding();
+    b.environment.machine_id = code.into();
+    b.workspace.worktree_id = s.into();
+    b
+}
+/// Runs the session up to its first worker.
+fn start_on(n: &Network, db: &Journal, s: &str, code: &str) -> machine_link::View {
+    db.write_with(|tx| n.choose(tx, s, "worker", code, "/source"))
+        .unwrap();
+    assert!(reserved(db, s).unwrap(), "no release may start it locally");
+    assert_eq!(n.state(s).unwrap(), None, "nothing was asked yet");
+    let mut launch = StartSession {
+        session_id: s.into(),
+        ..launch()
+    };
+    assert!(n.place("worker", &mut launch).is_err());
+    let runtime = intent().runtime;
+    reply_to(n, "worker", Response::RuntimePrepared { runtime });
+    let binding = Box::new(on(code, s));
+    assert!(n.place("worker", &mut launch).is_err());
+    let asked = reply_to(n, code, Response::Prepared { binding });
+    assert!(matches!(asked, Action::Prepare { .. }));
+    n.place("worker", &mut launch).unwrap();
+    let view = machine_link::View::new(machine_link::Session {
+        account: "fixture".into(),
+        epoch: 1,
+        worker: Some("current".into()),
+        launch,
+    })
+    .unwrap();
+    n.worker(&line("worker"), &view).unwrap();
+    assert!(n.allowed(s, false));
+    view
+}
+
+#[test]
+fn sessions_of_one_head_keep_their_own_hands() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = two_hands(db.clone(), 'a');
+    for m in ["worker", "code", "far"] {
+        up(&n, m, 1);
+        assert!(!n.code_only(m), "a Machine with files also runs workers");
+    }
+    start_on(&n, &db, "n-one", "code");
+    start_on(&n, &db, "n-two", "far");
+    n.offline(&line("far"));
+    assert!(n.allowed("n-one", false), "the other Machine is there");
+    assert!(!n.allowed("n-two", false));
+    assert_eq!(
+        n.state("n-two").unwrap(),
+        Some(State::Held(Reason::CodeOffline))
+    );
+    assert!(n.both_online("n-one") && !n.both_online("n-two"));
+}
+
+#[test]
+fn hands_keep_the_executor_of_their_workspace() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = two_hands(db.clone(), 'a');
+    for m in ["worker", "code", "far"] {
+        up(&n, m, 1);
+    }
+    let mut view = start_on(&n, &db, "n-one", "code");
+    view.exited = true;
+    n.worker(&line("worker"), &view).unwrap();
+    drop(n);
+    // A later release of the Machine brings another executor.
+    let n = two_hands(db.clone(), 'b');
+    for m in ["worker", "code", "far"] {
+        up(&n, m, 1);
+    }
+    let mut launch = StartSession {
+        session_id: "n-one".into(),
+        ..launch()
+    };
+    assert!(n.place("worker", &mut launch).is_err());
+    let scope = Scope::from_binding(&on("code", "n-one"));
+    let ready = Response::Call {
+        response: p::Response::Ready {
+            scope,
+            initialization: json!({}),
+            event_cursor: 0,
+        },
+    };
+    let asked = reply_to(&n, "code", ready);
+    assert!(matches!(asked, Action::Call { binding, .. } if *binding == on("code", "n-one")));
+    n.place("worker", &mut launch).unwrap();
+    assert_eq!(launch.split_binding(), Some(&on("code", "n-one")));
+    drop(n);
+    // Without its Machine the session is held, and never placed elsewhere.
+    let n = Network::heads(db, vec![to("far", 'b')], Default::default()).unwrap();
+    for m in ["worker", "far"] {
+        up(&n, m, 1);
+    }
+    assert!(n.place("worker", &mut launch).is_err());
+    assert_eq!(
+        n.state("n-one").unwrap(),
+        Some(State::Held(Reason::InvalidBinding))
+    );
+}
+
+#[test]
+fn a_head_is_never_a_place_for_files() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let good = [to("code", 'a'), to("far", 'a')];
+    let mut turned = good[1].clone();
+    (turned.worker, turned.code) = ("far".into(), "worker".into());
+    for targets in [
+        vec![],
+        vec![good[0].clone(), good[0].clone()],
+        vec![good[0].clone(), turned],
+    ] {
+        assert!(Network::heads(db.clone(), targets, Default::default()).is_err());
+    }
+}
+
+fn ask_on(n: &Network, s: &str, code: &str, id: &str, method: &str, params: serde_json::Value) {
+    let request = Box::new(RuntimeRequest {
+        session_id: s.into(),
+        worker_epoch: "current".into(),
+        request_id: id.into(),
+        binding: on(code, s),
+        command: Command::Invoke {
+            invocation: p::Invocation {
+                operation_id: format!("op-{id}"),
+                method: method.into(),
+                params,
+            },
+            wait_ms: 20,
+        },
+    });
+    let frame = Runtime::ExecutionRequest { request };
+    n.accept(&line("worker"), Frame::Runtime { frame }).unwrap();
+}
+fn launch_of(s: &str) -> StartSession {
+    StartSession {
+        session_id: s.into(),
+        ..launch()
+    }
+}
+fn all_up(db: &Journal) -> Network {
+    let n = two_hands(db.clone(), 'a');
+    for m in ["worker", "code", "far"] {
+        up(&n, m, 1);
+    }
+    n
+}
+fn asked(n: &Network, m: &str) -> Vec<Action> {
+    drain(n, m)
+        .into_iter()
+        .filter_map(|f| match f {
+            Frame::Command {
+                command: Control::Execution { request, .. },
+            } => Some(request.action),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_removed_project_holds_only_its_own_sessions() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = all_up(&db);
+    let mut gone = start_on(&n, &db, "n-one", "code");
+    let stays = start_on(&n, &db, "n-two", "far");
+    drop(n);
+    let n = Network::heads(db.clone(), vec![to("far", 'a')], Default::default()).unwrap();
+    for m in ["worker", "far"] {
+        up(&n, m, 1);
+    }
+    // Any other answer than these closes the line of all its sessions.
+    n.worker(&line("worker"), &gone).unwrap();
+    n.worker(&line("worker"), &stays).unwrap();
+    assert_eq!(
+        n.state("n-one").unwrap(),
+        Some(State::Held(Reason::InvalidBinding))
+    );
+    assert!(!n.allowed("n-one", false));
+    assert_eq!(n.state("n-two").unwrap(), Some(State::Verifying));
+    gone.exited = true;
+    n.ended(&gone).unwrap();
+    n.worker(&line("worker"), &gone).unwrap();
+}
+
+#[test]
+fn a_refusal_for_now_is_asked_again() {
+    for reason in [Refusal::Capacity, Refusal::Unavailable] {
+        for first in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let db = database(&root);
+            let mut n = all_up(&db);
+            db.write_with(|tx| n.choose(tx, "n-one", "worker", "code", "/source"))
+                .unwrap();
+            let mut l = launch_of("n-one");
+            let no = || Response::Refused { reason };
+            let ready = || Response::RuntimePrepared {
+                runtime: intent().runtime,
+            };
+            assert!(n.place("worker", &mut l).is_err());
+            if first {
+                reply_to(&n, "worker", no());
+            } else {
+                reply_to(&n, "worker", ready());
+                reply_to(&n, "code", no());
+                // A restart must not make it final either.
+                drop(n);
+                n = all_up(&db);
+            }
+            assert!(!matches!(
+                n.state("n-one").unwrap(),
+                Some(State::Held(Reason::InvalidBinding))
+            ));
+            n.waited();
+            assert!(n.place("worker", &mut l).is_err());
+            if first {
+                reply_to(&n, "worker", ready());
+            }
+            let binding = Box::new(on("code", "n-one"));
+            let again = reply_to(&n, "code", Response::Prepared { binding });
+            assert!(matches!(again, Action::Prepare { .. }));
+            n.place("worker", &mut l).unwrap();
+        }
+    }
+    // One that cannot pass stays.
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = all_up(&db);
+    db.write_with(|tx| n.choose(tx, "n-one", "worker", "code", "/source"))
+        .unwrap();
+    assert!(n.place("worker", &mut launch_of("n-one")).is_err());
+    let runtime = intent().runtime;
+    reply_to(&n, "worker", Response::RuntimePrepared { runtime });
+    let reason = Refusal::WorkspaceUnavailable;
+    reply_to(&n, "code", Response::Refused { reason });
+    assert!(n.place("worker", &mut launch_of("n-one")).is_err());
+    assert!(asked(&n, "code").is_empty());
+}
+
+#[test]
+fn a_refused_check_of_a_workspace_is_repeated() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = all_up(&db);
+    let mut v = start_on(&n, &db, "n-one", "code");
+    v.exited = true;
+    n.worker(&line("worker"), &v).unwrap();
+    assert!(n.place("worker", &mut launch_of("n-one")).is_err());
+    let reason = Refusal::Unavailable;
+    reply_to(&n, "code", Response::Refused { reason });
+    assert_eq!(
+        n.state("n-one").unwrap(),
+        Some(State::Held(Reason::Interrupted))
+    );
+    assert!(asked(&n, "code").is_empty(), "not at once");
+}
+
+#[test]
+fn a_full_queue_leaves_no_command_in_doubt() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = all_up(&db);
+    let names: Vec<String> = (0..12).map(|i| format!("n-s{i}")).collect();
+    for s in &names {
+        start_on(&n, &db, s, "code");
+    }
+    // A busy session and another one on the same Machine.
+    for i in 0..14 {
+        ask_on(&n, "n-s0", "code", &format!("a{i}"), "x", json!({}));
+    }
+    for i in 0..11 {
+        ask_on(&n, "n-s1", "code", &format!("b{i}"), "x", json!({}));
+    }
+    assert_eq!(asked(&n, "code").len(), 25);
+    drop(drain(&n, "worker"));
+    for s in &names[2..] {
+        for i in 0..LIMIT {
+            ask_on(&n, s, "code", &format!("{s}-{i}"), "x", json!({}));
+        }
+    }
+    for s in &names {
+        assert_eq!(n.state(s).unwrap(), Some(State::Running), "{s}");
+    }
+    let refused = drain(&n, "worker");
+    assert!(!refused.is_empty());
+    for frame in refused {
+        let Frame::Runtime {
+            frame: Runtime::ExecutionReply { reply },
+        } = frame
+        else {
+            panic!()
+        };
+        // The worker asks again after this, and nothing was recorded.
+        assert!(
+            reply.response
+                == Response::Refused {
+                    reason: Refusal::Capacity
+                }
+        );
+    }
+}
+
+/// What the Machine `code` was asked, in the words of its process protocol.
+fn asked_of(action: &Action) -> (&str, &str) {
+    match action {
+        Action::Call {
+            command: Command::Invoke { invocation, .. },
+            ..
+        } => (
+            invocation.method.as_str(),
+            invocation.params["processId"].as_str().unwrap(),
+        ),
+        Action::Call {
+            command: Command::Observe { operation_id, .. },
+            ..
+        } => ("observe", operation_id),
+        _ => panic!("no command"),
+    }
+}
+fn said(reply: serde_json::Value) -> Response {
+    result(p::Outcome::Completed { reply })
+}
+fn now_stopping(db: &Journal) -> Option<Stopped> {
+    db.read_with(|tx| stopping(tx, "n-one")).unwrap()
+}
+fn begun(n: &Network, db: &Journal, process: &str) -> machine_link::View {
+    let v = start_on(n, db, "n-one", "code");
+    let start = |id: &str| json!({"processId": id});
+    ask_on(n, "n-one", "code", "a", "process/start", start(process));
+    reply_to(n, "code", said(json!({"result":{}})));
+    let server = start("cowboy-worker-mcp-1");
+    ask_on(n, "n-one", "code", "b", "process/start", server);
+    reply_to(n, "code", said(json!({"result":{}})));
+    v
+}
+
+#[test]
+fn a_stop_is_carried_out_whatever_became_of_the_worker() {
+    for how in ["connected", "held", "away", "restart", "exited", "hands"] {
+        let root = tempfile::tempdir().unwrap();
+        let db = database(&root);
+        let mut n = all_up(&db);
+        let mut v = begun(&n, &db, "long");
+        n.end_commands().unwrap();
+        assert!(asked(&n, "code").is_empty(), "nobody wants its end");
+        match how {
+            "away" | "restart" => n.offline(&line("worker")),
+            "exited" => {
+                v.exited = true;
+                n.worker(&line("worker"), &v).unwrap();
+            }
+            "held" => {
+                ask_on(&n, "n-one", "code", "c", "x", json!({}));
+                reply_to(&n, "code", result(p::Outcome::Unknown));
+                assert_eq!(
+                    n.state("n-one").unwrap(),
+                    Some(State::Held(Reason::UnknownCall))
+                );
+            }
+            "hands" => n.offline(&line("code")),
+            _ => {}
+        }
+        db.write_with(|tx| wish(tx, "n-one")).unwrap();
+        let waits = Some(Stopped::Asked("code".into()));
+        assert_eq!(now_stopping(&db), waits, "{how}");
+        let mut generation = 1;
+        if how == "restart" {
+            drop(n);
+            n = two_hands(db.clone(), 'a');
+            up(&n, "code", 1);
+        } else if how == "hands" {
+            n.end_commands().unwrap();
+            generation = 2;
+            up(&n, "code", 2);
+        }
+        n.end_commands().unwrap();
+        assert_eq!(n.stop_news(|_| true), ["n-one"]);
+        let code = Line {
+            machine: "code".into(),
+            generation,
+        };
+        let ask = |response: Response| {
+            let frames = flushed(&n, "code", generation);
+            let asks = frames.into_iter().filter_map(|f| match f {
+                Frame::Command {
+                    command:
+                        Control::Execution {
+                            request_id,
+                            request,
+                        },
+                } => Some((request_id, request.action)),
+                _ => None,
+            });
+            // The relay checks its own workspace on the same line.
+            let mine: Vec<_> = asks.filter(|(id, _)| id.starts_with("stop-")).collect();
+            let [(id, action)] = &mine[..] else {
+                panic!("{how}: {}", mine.len())
+            };
+            let event = event(id, response);
+            n.accept(&code, Frame::Event { event }).unwrap();
+            let (method, process) = asked_of(action);
+            (method.to_owned(), process.to_owned())
+        };
+        let want = |method: &str| (method.to_owned(), "long".to_owned());
+        assert_eq!(
+            ask(said(json!({"result":{"running":true}}))),
+            want("process/terminate")
+        );
+        assert_eq!(now_stopping(&db), waits, "an answer is no proof");
+        assert_eq!(
+            ask(said(json!({"result":{"closed":true}}))),
+            want("process/read")
+        );
+        n.end_commands().unwrap();
+        assert_eq!(now_stopping(&db), Some(Stopped::Ended), "{how}");
+        assert_eq!(n.stop_news(|_| true), ["n-one"]);
+        n.end_commands().unwrap();
+        let left = flushed(&n, "code", generation);
+        assert!(
+            left.is_empty() || how != "connected",
+            "the tool server goes on"
+        );
+        assert!(n.stop_news(|_| true).is_empty());
+    }
+}
+
+#[test]
+fn a_command_nobody_knows_is_over_only_if_its_start_arrived() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = all_up(&db);
+    begun(&n, &db, "lost");
+    db.write_with(|tx| wish(tx, "n-one")).unwrap();
+    n.end_commands().unwrap();
+    let unknown = || said(json!({"error":{"code":-32600,"message":"unknown process id lost"}}));
+    reply_to(&n, "code", unknown());
+    reply_to(&n, "code", unknown());
+    let ask = reply_to(&n, "code", result(p::Outcome::Missing));
+    assert_eq!(asked_of(&ask), ("observe", "op-a"));
+    n.end_commands().unwrap();
+    // Its start can still be on the way.
+    assert_eq!(now_stopping(&db), Some(Stopped::Asked("code".into())));
+    n.stops_due();
+    n.end_commands().unwrap();
+    reply_to(&n, "code", unknown());
+    reply_to(&n, "code", unknown());
+    reply_to(&n, "code", said(json!({"result":{}})));
+    // It had begun after the look, so it is ended and looked at again.
+    reply_to(&n, "code", said(json!({"result":{"running":true}})));
+    reply_to(&n, "code", unknown());
+    n.end_commands().unwrap();
+    assert_eq!(now_stopping(&db), Some(Stopped::Ended));
+}
+
+#[test]
+fn a_stop_holds_for_its_turn_and_not_for_the_next() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = all_up(&db);
+    start_on(&n, &db, "n-one", "code");
+    let start = |id: &str| {
+        let params = json!({"processId": id});
+        ask_on(&n, "n-one", "code", id, "process/start", params);
+        reply_to(&n, "code", said(json!({"result":{}})));
+        n.end_commands().unwrap();
+        asked(&n, "code").len()
+    };
+    db.write_with(|tx| wish(tx, "n-one")).unwrap();
+    assert_eq!(start("late"), 1, "asked for after the Stop");
+    db.write_with(|tx| go_on(tx, "n-one")).unwrap();
+    assert_eq!(start("next"), 0);
+    assert!(matches!(now_stopping(&db), Some(Stopped::Asked(_))));
+}
+
+#[test]
+fn a_deleted_session_leaves_no_keeper() {
+    let root = tempfile::tempdir().unwrap();
+    let db = database(&root);
+    let n = all_up(&db);
+    let mut v = start_on(&n, &db, "n-one", "code");
+    v.exited = true;
+    n.worker(&line("worker"), &v).unwrap();
+    let done = || db.read_with(|tx| closed(tx, "n-one")).unwrap();
+    assert!(!done());
+    assert_eq!(n.close("n-one").unwrap(), Closing::Asked);
+    assert_eq!(n.close("n-one").unwrap(), Closing::Asked, "once");
+    // The line goes before the answer comes. The same close is asked again.
+    assert_eq!(asked(&n, "code").len(), 1);
+    n.offline(&line("code"));
+    assert_eq!(
+        n.state("n-one").unwrap(),
+        Some(State::Held(Reason::UnconfirmedClose))
+    );
+    assert_eq!(n.close("n-one").unwrap(), Closing::Offline);
+    assert!(!done() && n.place("worker", &mut launch_of("n-one")).is_err());
+    up(&n, "code", 2);
+    assert_eq!(n.close("n-one").unwrap(), Closing::Asked);
+    let Some(Frame::Command {
+        command: Control::Execution {
+            request_id,
+            request,
+        },
+    }) = flushed(&n, "code", 2).pop()
+    else {
+        panic!()
+    };
+    assert!(
+        matches!(&request.action, Action::Close { binding, .. } if **binding == on("code", "n-one"))
+    );
+    let code = Line {
+        machine: "code".into(),
+        generation: 2,
+    };
+    n.accept(
+        &code,
+        Frame::Event {
+            event: event(&request_id, Response::Closed),
+        },
+    )
+    .unwrap();
+    assert!(done());
+    assert_eq!(n.close("n-one").unwrap(), Closing::Done);
+
+    // A project that is no longer set up, and one without a workspace yet.
+    let v = start_on(&all_up(&db), &db, "n-two", "far");
+    drop(v);
+    let n = Network::heads(db.clone(), vec![to("code", 'a')], Default::default()).unwrap();
+    for m in ["worker", "code"] {
+        up(&n, m, 1);
+    }
+    assert_eq!(n.close("n-two").unwrap(), Closing::Offline);
+    up(&n, "far", 1);
+    assert_eq!(n.close("n-two").unwrap(), Closing::Asked);
+    assert!(matches!(&asked(&n, "far")[..], [Action::Close { .. }]));
+    db.write_with(|tx| n.choose(tx, "n-three", "worker", "code", "/source"))
+        .unwrap();
+    assert_eq!(n.close("n-three").unwrap(), Closing::Done);
+    assert!(n.place("worker", &mut launch_of("n-three")).is_err());
+    let runtime = intent().runtime;
+    reply_to(&n, "worker", Response::RuntimePrepared { runtime });
+    let reason = Refusal::Capacity;
+    reply_to(&n, "code", Response::Refused { reason });
+    assert_eq!(n.close("n-three").unwrap(), Closing::Asked);
+    assert!(matches!(
+        &asked(&n, "code")[..],
+        [Action::AbandonPreparation { .. }]
+    ));
+}
+fn flushed(n: &Network, m: &str, generation: u64) -> Vec<Frame> {
+    let mut seen = vec![];
+    let line = Line {
+        machine: m.into(),
+        generation,
+    };
+    n.flush(&line, &mut |text| {
+        seen.push(Frame::decode(FromPeer::Controller, text).unwrap());
+        Ok(())
+    })
+    .unwrap();
+    seen
 }

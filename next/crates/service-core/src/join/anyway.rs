@@ -436,6 +436,7 @@ impl Joined {
         let by = receipt::Control::EndAnyway.encode(owner)?;
         let response = Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
+            stopping: None,
             session: s.clone(),
             operation: q.operation.clone(),
             start: None,
