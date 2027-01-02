@@ -8,5 +8,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+clock = { path = "../clock" }
+serde.workspace = true
+serde_json.workspace = true
 # The time zones are in the program: a calculation never reads a file.
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }

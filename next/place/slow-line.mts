@@ -4,6 +4,7 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { get } from "node:http";
+import { get as getSafe } from "node:https";
 import type { Server, Socket } from "node:net";
 import { join } from "node:path";
 import { Collector, here, lineArgs, need, sleep, socksDoor, sshdRules } from "./stand.mts";
@@ -108,5 +109,12 @@ process.on("SIGHUP", () => { const on = !doors.a.listening; turn("a", on); turn(
 process.on("SIGUSR2", () => void timings(collector === undefined));
 process.on("SIGTERM", () => { over = true; flush(); for (const child of all) child.kill("SIGKILL"); process.exit(0); });
 await timings(true);
+// The first page is asked for once. It must not meet lines that are still dialling.
+for (const since = Date.now();;) {
+  if (Date.now() - since > 60_000) throw new Error("the gateway reaches no service");
+  const status = await new Promise<number>((done) => getSafe("https://10.9.3.1/", { headers: { host: name }, servername: name, rejectUnauthorized: false }, (reply) => { reply.resume(); done(reply.statusCode ?? 0); }).on("error", () => done(0)));
+  if (status === 200) break;
+  await sleep(200);
+}
 writeFileSync(join(dir, "self"), String(process.pid));
 while (!over) await sleep(1000);

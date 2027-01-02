@@ -75,6 +75,6 @@ createServer((request, response) => {
 }).listen(8090, "127.0.0.1", () => {
   const signin = { ...settings.signin, issuer, protocol: "v1", v1_seed_file: join(STAND, "seed"),
     v1_profile: { issuer, principal_id: client, kid, callback_uri: callback, subject: owner } };
-  writeFileSync(join(STAND, "config.json"), JSON.stringify({ ...JSON.parse(SLOW_CONFIG) as object, signin, component_updates: join(STAND, "updates"),
+  writeFileSync(join(STAND, "config.json"), JSON.stringify({ ...JSON.parse(SLOW_CONFIG) as object, signin,
     ...(process.env["NODE"] === undefined ? {} : { role: { main: { nodes: true } } }) }));
 });

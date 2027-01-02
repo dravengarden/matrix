@@ -239,14 +239,27 @@ impl Joined {
                 let value = json!(s);
                 ensure!(valid(&value), "not accepted: invalid option value");
                 let name = if caller.automated() {
+                    // Its access is read-only. Its model is the one of the
+                    // approved plan, and never one that only a person picks.
+                    control::create::admitted(
+                        &reg.provider,
+                        c.model.as_deref(),
+                        c.effort.as_deref(),
+                    )?;
                     ensure!(
-                        self.access_modes
-                            && caller == &reg.owner
-                            && name == modes::OPTION
-                            && s == "read-only",
+                        caller == &reg.owner
+                            && reg.provider == "codex"
+                            && if name == modes::OPTION {
+                                self.access_modes && s == "read-only"
+                            } else {
+                                self.session_options
+                            },
                         "invalid automation option"
                     );
-                    name.to_owned()
+                    match name {
+                        "effort" => "reasoning_effort".into(),
+                        name => name.to_owned(),
+                    }
                 } else {
                     self.option_name(caller, reg, name)?
                 };
@@ -565,6 +578,7 @@ struct Sent {
     repeated: bool,
     again: bool,
     answered: Option<u64>,
+    refused: bool,
 }
 
 /// The changes sent to this worker, each with the position of its own answer.
@@ -587,6 +601,7 @@ fn sent_changes(tx: &Transaction<'_>, s: &str, worker: &str, name: &str) -> Resu
             repeated: row.get(3)?,
             again: row.get(4)?,
             answered: None,
+            refused: false,
         });
     }
     let Some(first) = sent.first() else {
@@ -613,17 +628,30 @@ fn sent_changes(tx: &Transaction<'_>, s: &str, worker: &str, name: &str) -> Resu
             .map_or(0, |i| i + 1);
         for (n, change) in sent[from..].iter_mut().enumerate() {
             let next = n == 0;
-            if seq > change.after
-                && (reported.is_some_and(|o| confirms(o, &change.value))
-                    && (next || !change.repeated)
-                    || failed && next && !change.again)
-            {
+            let confirmed =
+                reported.is_some_and(|o| confirms(o, &change.value)) && (next || !change.repeated);
+            if seq > change.after && (confirmed || failed && next && !change.again) {
                 change.answered = Some(seq);
+                change.refused = !confirmed;
                 break;
             }
         }
     }
     Ok(sent)
+}
+
+/// Whether this worker refused an option. It stays so until the next prompt.
+pub(super) fn refused(tx: &Transaction<'_>, s: &str) -> Result<bool> {
+    let Some(worker) = machine::view(tx, s)?.and_then(|v| v.binding.worker) else {
+        return Ok(false);
+    };
+    for option in saved(tx, s)?.0 {
+        let sent = sent_changes(tx, s, &worker, &option.name)?;
+        if sent.iter().any(|change| change.refused) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn write_change(

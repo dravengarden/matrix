@@ -4,7 +4,6 @@ Measures what a person waits for when the line to the service is bad. It runs
 the real service, the edge with the settings of the installed one and the built
 page. A scripted Machine answers. Chromium and WebKit reach them through a
 network of their own whose delay, jitter, loss and speed are set with `netem`.
-The static page files come from a second host on a line that stays good.
 No root, no account, nothing outside the machine.
 
 From the repository root, in the pinned shell:
@@ -18,9 +17,11 @@ cd ..
 SESSION_FIXTURE=/fresh/session SLOW_OFFERS=$PWD/tests/slow-line/offers.json SLOW_ROOT=/fresh/five \
   "$HOST_TEST" --ignored --exact websocket::slow_guest::seed --nocapture
 python3 tests/slow-line/scale.py /fresh/five /fresh/ledger 500
-# The page has to name https://files.slow.test as its bundle host (next/install/assemble.py --bundle).
+# The page is put together with next/install/assemble.py --bundle https://service.invalid
 HOST_TEST=... SERVICE=... CADDY=... bash tests/slow-line/stand.sh /fresh/ledger /page /results 200 evening
 ```
+
+The case `update` needs `NEXT_PAGE`, the next release of the page.
 
 Lines and cases are listed at the top of `measure.mts`. Each case prints one
 JSON row: milliseconds as a person sees them, the longest chain of requests one
@@ -59,8 +60,7 @@ Stormbird rule; the service's own address comes second. That program runs the
 real line program, edge, samplers and timings collector over four SSH lines:
 two direct ones and two through made-up proxies. `issuer.mts` is a made-up
 Cardea, so that the case `signin` goes through the real sign-in of the service.
-Name `SSH`, `SSHD`, `SSH_KEYGEN`, `NC` and `PYTHON` with it, and `NEXT_PAGE`,
-the next release of the page, for the case `update`. The case `lost` takes the
+Name `SSH`, `SSHD`, `SSH_KEYGEN`, `NC` and `PYTHON` with it. The case `lost` takes the
 first way while a message leaves and checks that the Machine got it once,
 `blind` takes the collector away. `away` takes both ways and opens the service's own
 address, which is blocked until then. Measure every line and screen in a stand

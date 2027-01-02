@@ -121,7 +121,7 @@ and does not prevent publication.
 
 ## Replace the public directory
 
-For optional verified delivery from a second origin, see the [static file release procedure](bundle/README.md).
+For a page that checks every file against its digests, as every release does, see [verified files](bundle/README.md).
 
 Build the production web directory once. Build the shared adapter once with
 `bash next/install/adapter.sh "$adapter_checkout/next/gui" adapter.js`

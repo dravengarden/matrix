@@ -271,9 +271,10 @@ pkgs.testers.runNixOSTest {
         assert "still names the node" in place.fail("bash ${place}/remove node 2>&1")
         same(True)
         place.succeed("sed -i 's/^PLACE_ANSWERS/#&/; s/^PLACE_NODE/#&/' /etc/matrix-place/gateway.env",
-                      "systemctl restart matrix-place-prefer matrix-place-gateway", "bash ${place}/remove node 2>&1")
+                      "systemctl restart matrix-place-prefer matrix-place-gateway", "bash ${place}/remove node > /run/removed 2>&1")
+        place.succeed("grep -q 'credentials FILE revoke node [a-z]' /run/removed")
         place.succeed("test ! -e /var/lib/matrix-place-node -a ! -e /opt/matrix-place/app -a ! -e /nix/var/nix/gcroots/matrix-place-node",
-                      "test ! -e /etc/matrix-place/node.json -a -s /etc/matrix-place/node.key")
+                      "cd /etc/matrix-place && test ! -e node.json -a ! -e node.key -a ! -e main.json -a ! -e signin-key.json -a -s link.key -a -s tls/key.pem")
         place.fail(f"systemctl cat {node}")
         main.wait_until_succeeds("curl -sf -m 5 https://${name}/ >/dev/null", timeout=60)
         same(False)

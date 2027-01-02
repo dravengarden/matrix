@@ -89,6 +89,17 @@ test("the page, the sign-in and the calls pass, and the ways of programs do not"
   await one.ask("/v1/me", { origin: "https://evil.test", authorization: "Bearer very-secret" });
   assert.equal(stand.seen.at(-1)?.headers.origin, "https://evil.test");
   assert.equal(stand.seen.at(-1)?.headers.authorization, undefined);
+  // What a node and its main say to each other never comes from a phone. Its
+  // address is the one that the gateway saw, and the edge adds the one it saw.
+  const inside = { "matrix-node": "node:a.b", "matrix-state": "{}", "matrix-answer": "1", "matrix-read": "1" };
+  for (const path of ["/", "/v1/me", "/v1/watch", "/auth/sign-in"]) {
+    await one.ask(path, { ...inside, "matrix-device": "100.64.0.9", "x-forwarded-for": "100.64.0.9" });
+    const got = stand.seen.at(-1)?.headers ?? {};
+    for (const name of Object.keys(inside)) assert.equal(got[name], undefined, `${path} ${name}`);
+    assert.equal(got["matrix-device"], "127.0.0.1", path);
+  }
+  await phone(true).ask("/v1/me", { "x-forwarded-for": "100.64.0.9" });
+  assert.equal(stand.seen.at(-1)?.headers["x-forwarded-for"], "127.0.0.1");
 });
 
 test("a device that is not named gets no answer at all", async () => {
@@ -124,6 +135,10 @@ test("parts of the page come from here, and from the service when they are missi
     await one.ask(path);
     assert.notEqual(stand.seen.length, before, path);
   }
+  // The page found this one wrong and asks past it.
+  const asked = stand.seen.length;
+  await one.ask("/assets/part-12345678.js?from=service");
+  assert.equal(stand.seen.length, asked + 1);
 });
 
 test("live text comes line by line", async () => {

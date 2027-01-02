@@ -197,7 +197,11 @@ fn allowed(choice: &Choice) -> Result<()> {
     }
 }
 
-pub(super) fn admitted(provider: &str, model: Option<&str>, effort: Option<&str>) -> Result<()> {
+pub(in crate::join) fn admitted(
+    provider: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<()> {
     allowed(&Choice {
         provider: provider.into(),
         model: model.map(str::to_owned),
@@ -236,6 +240,28 @@ pub(in crate::join) fn may_choose(
 
 fn retired(id: &str) -> bool {
     id.contains("-6-2-") || matches!(id, "astra-medium" | "astra-max" | "luna-6-max")
+}
+
+/// Why an agent may not put this preset into a plan: the code and what to do.
+pub fn plan_preset(id: &str) -> Result<(), (String, String)> {
+    let Err(error) = preset_of("codex", id) else {
+        return Ok(());
+    };
+    let said = match error.downcast_ref::<No>() {
+        Some(No(_, Some(said))) => said.clone(),
+        _ => "An automation runs only a preset that a session may start by itself.".into(),
+    };
+    Err((error.to_string(), said))
+}
+
+/// The model and effort of a preset that an agent may use.
+pub(in crate::join) fn preset_of(
+    provider: &str,
+    id: &str,
+) -> Result<(Option<String>, Option<String>)> {
+    let choice = preset(Some(provider), id)?;
+    allowed(&choice)?;
+    Ok((choice.model, choice.effort))
 }
 
 fn preset(provider: Option<&str>, id: &str) -> Result<Choice> {

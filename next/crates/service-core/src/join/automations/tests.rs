@@ -677,7 +677,7 @@ fn a_cron_plan_runs_once_a_slot_and_an_older_release_never_starts_it() -> Result
     // Each day at nine in Shanghai is one in the morning in UTC.
     let mut q = command(json!({"action":"stage","id":"daily","expected":0,"plan":{
         "title":"Daily","account":"one","project":"demo","machine":"local","text":"report",
-        "every_ms":0,"window_ms":0,"cron":"0 9 * * *","timezone":"Asia/Shanghai"}}));
+        "every_ms":0,"window_ms":0,"cron":"0 9 * * *","timezone":"Asia/Shanghai","preset":"luna-6-low"}}));
     let asked = q.plan.clone().context("plan")?;
     timing::check(&asked)?;
     let (_, pin) = timing::stored(&asked, "pin".into())?;
@@ -697,7 +697,11 @@ fn a_cron_plan_runs_once_a_slot_and_an_older_release_never_starts_it() -> Result
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    assert!(!plan.contains("cron") && !plan.contains("timezone"));
+    assert!(
+        !["cron", "timezone", "preset"]
+            .iter()
+            .any(|key| plan.contains(key))
+    );
     assert!(binding != "pin" && binding.starts_with("pin "));
 
     let runs = |now| -> Result<(Vec<u64>, Option<u64>)> {
@@ -719,6 +723,43 @@ fn a_cron_plan_runs_once_a_slot_and_an_older_release_never_starts_it() -> Result
     Ok(())
 }
 
+/// An interval has the rule of the old Matrix from its next approval on. One
+/// that was approved before never runs more often because of an update.
+#[test]
+fn an_interval_loses_its_daily_count_only_with_a_new_approval() -> Result<()> {
+    let plan = json!({"title":"Often","account":"one","project":"demo","machine":"local",
+        "text":"report","every_ms":300_000,"window_ms":0});
+    for (counted, most, ran) in [(true, 24, 24), (false, 288, 30)] {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        install(&tx)?;
+        let mut q = command(json!({"action":"stage","id":"often","expected":0,"plan":plan}));
+        let asked = q.plan.clone().context("plan")?;
+        // The release before this one stored the digest alone.
+        let pin = if counted {
+            "pin".into()
+        } else {
+            timing::stored(&asked, "pin".into())?.1
+        };
+        assert_eq!(timing::digest_of(&pin), "pin");
+        change(&tx, "owner", "often", &q, 0, false, Some(pin))?;
+        let show = command(json!({"action":"show","id":"often"}));
+        let shown = read(&tx, "owner", &show, false)?;
+        assert_eq!((shown.runs_a_day, shown.plan), (Some(most), Some(asked)));
+        q = command(json!({"action":"challenge","expected":1,"operation":"accept"}));
+        q.token = change(&tx, "owner", "often", &q, 0, true, None)?;
+        q.action = A::Approve;
+        change(&tx, "owner", "often", &q, 0, true, None)?;
+        for slot in 1..=30 {
+            tick(&tx, slot * 300_000)?;
+            tx.execute("UPDATE automation_runs SET state='completed'", [])?;
+        }
+        let runs: u64 = tx.query_row("SELECT count(*) FROM automation_runs", [], |r| r.get(0))?;
+        assert_eq!(runs, ran);
+    }
+    Ok(())
+}
+
 /// Every five minutes is 288 times a day, and its approval says so. One that
 /// an older release made active without a time waits for a person, visibly.
 #[test]
@@ -730,15 +771,8 @@ fn a_cron_plan_has_no_daily_limit_and_never_stands_still() -> Result<()> {
         "title":"Often","account":"one","project":"demo","machine":"local","text":"report",
         "every_ms":0,"window_ms":0,"cron":"*/5 * * * *","timezone":"UTC"}}));
     let asked = q.plan.clone().context("plan")?;
-    assert_eq!(timing::a_day(&asked), Some(288));
-    let hourly = AutomationPlan {
-        every_ms: 60_000,
-        cron: None,
-        timezone: None,
-        ..asked.clone()
-    };
-    assert_eq!(timing::a_day(&hourly), Some(24));
     let (_, pin) = timing::stored(&asked, "pin".into())?;
+    assert_eq!(timing::a_day(&asked, &pin), Some(288));
     change(&tx, "owner", "often", &q, 0, false, Some(pin))?;
     let decide = |ask: &str, act: A, expected: u64, now: u64| -> Result<()> {
         let mut q = command(json!({"action":ask,"expected":expected,"operation":"accept"}));
@@ -762,13 +796,54 @@ fn a_cron_plan_has_no_daily_limit_and_never_stands_still() -> Result<()> {
     }
     let runs: u64 = tx.query_row("SELECT count(*) FROM automation_runs", [], |r| r.get(0))?;
     assert_eq!(runs, 30);
-    timing::stop_timeless(&tx)?;
+    timing::stop_unseen(&tx)?;
     assert_eq!(row()?, (2, "active".into(), Some(31 * step)));
     tx.execute("UPDATE automations SET due=NULL", [])?;
-    timing::stop_timeless(&tx)?;
+    timing::stop_unseen(&tx)?;
     assert_eq!(row()?, (3, "paused".into(), None));
     decide("challenge_resume", A::Resume, 3, 40 * step)?;
     assert_eq!(row()?, (4, "active".into(), Some(41 * step)));
+    Ok(())
+}
+
+/// Staged here, approved by the release before, which shows neither the preset
+/// nor the limit and copies the binding unread, and then opened here again.
+#[test]
+fn an_approval_on_the_older_release_starts_nothing_until_it_is_seen_here() -> Result<()> {
+    for every in [0, 3_600_000] {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        install(&tx)?;
+        let q = command(json!({"action":"stage","id":"job","expected":0,"plan":{
+            "title":"Job","account":"one","project":"demo","machine":"local","text":"report",
+            "every_ms":every,"window_ms":0,"preset":"luna-6-low"}}));
+        let (_, pin) = timing::stored(q.plan.as_ref().context("plan")?, "pin".into())?;
+        change(&tx, "owner", "job", &q, 0, false, Some(pin))?;
+        // What an approval there writes.
+        let due = (every > 0).then_some(every);
+        tx.execute(
+            "UPDATE automations SET state='active',revision=2,due=?",
+            [due],
+        )?;
+        timing::stop_unseen(&tx)?;
+        let show = command(json!({"action":"show","id":"job"}));
+        let shown = read(&tx, "owner", &show, false)?;
+        let row = &shown.rows[0];
+        assert_eq!((row.state.as_str(), row.due), ("paused", None));
+        assert!(shown.paused_why.is_some_and(|why| why.contains("older")));
+        assert!(shown.runs_with.is_some_and(|runs| runs.contains("low")));
+        assert!(!schedule::enqueue(&tx, "owner", "job", 1, None)?);
+
+        let mut q = command(json!({"action":"challenge_resume","expected":3,"operation":"seen"}));
+        q.token = change(&tx, "owner", "job", &q, 10, true, None)?;
+        q.action = A::Resume;
+        change(&tx, "owner", "job", &q, 10, true, None)?;
+        timing::stop_unseen(&tx)?;
+        let shown = read(&tx, "owner", &show, false)?;
+        assert_eq!(shown.rows[0].state, "active");
+        assert_eq!(shown.rows[0].due, due.map(|at| at + 10));
+        assert!(schedule::enqueue(&tx, "owner", "job", 20, None)?);
+    }
     Ok(())
 }
 

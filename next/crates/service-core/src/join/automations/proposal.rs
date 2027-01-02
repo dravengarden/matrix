@@ -77,6 +77,7 @@ pub(super) fn decide(
     ensure!(tx.execute("UPDATE automations SET challenge=NULL WHERE owner=? AND id=? AND challenge=? AND operation=? AND expires>? AND expires<=?",(owner,id,token,&q.operation,now,now+120000))?==1,"expired challenge");
     if q.action == A::Approve {
         let p: AutomationPlan = serde_json::from_slice(&bytes)?;
+        let binding = timing::approve(&timing::plan(&bytes, &binding)?, &binding)?;
         let due = timing::first(p.every_ms, &binding, now)?;
         ensure!(tx.execute("UPDATE automations SET title=?,revision=?,account=?,plan=?,every_ms=?,window_ms=?,binding=?,
             due=CASE WHEN state='active' THEN ? ELSE NULL END WHERE owner=? AND id=? AND state IN ('active','paused')",
