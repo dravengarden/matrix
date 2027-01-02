@@ -1528,7 +1528,7 @@ impl Joined {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_command_waits_for_every_due_input() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
@@ -1590,7 +1590,7 @@ async fn the_dispatcher_never_waits_for_itself() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn relay_response_wakes_the_registered_account() -> Result<()> {
     use machine_link::{Execution, Line};
     use machine_wire::execution::{Control, Event, Frame, Response, RuntimeLocation};

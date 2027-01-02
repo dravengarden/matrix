@@ -97,7 +97,7 @@ async fn start(code: &str) -> Result<Harness> {
     Harness::start(Limits::default(), pack(code)).await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn rust_wasm_by_digest() -> Result<()> {
     let digest = "7a2429f4d8fc09f5e83fd8acf990f8cea76cdc427c321824595bc05b32d5cde1";
     let wasm = Pack {
@@ -129,7 +129,7 @@ async fn rust_wasm_by_digest() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn switch_and_return_between_inputs() -> Result<()> {
     let host = start("state='old'").await?;
     assert_eq!(host.turn(&input("first")).await?.state, "old");
@@ -140,7 +140,7 @@ async fn switch_and_return_between_inputs() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn failed_preflight_preserves_active_plugin() -> Result<()> {
     let host = start("state='old'").await?;
     host.install(pack("state='new'"), &samples()).await?;
@@ -170,7 +170,7 @@ async fn failed_preflight_preserves_active_plugin() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn unknown_effect_is_kept() -> Result<()> {
     let host = start("return {state, log:[],messages:[],timers:[],effects:[{effect_id:'id',kind:'other',class:'lookup',payload:'kept'}]}").await?;
     let err = host.turn(&input("live")).await.unwrap_err();
@@ -213,7 +213,7 @@ async fn limits_and_explicit_recovery() -> Result<()> {
     );
     host.restart().await?;
     assert!(
-        tokio::time::timeout(Duration::from_secs(2), host.turn(&input("slow")))
+        clock::timeout(Duration::from_secs(2), host.turn(&input("slow")))
             .await
             .expect("turn deadline was not enforced")
             .unwrap_err()
@@ -224,7 +224,7 @@ async fn limits_and_explicit_recovery() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn candidate_cannot_change_granted_class() -> Result<()> {
     let good = "return {state, log:[],messages:[],timers:[],effects:[{effect_id:'id',kind:'publish',class:'never_repeat',payload:'ok'}]}";
     let host = Harness::start(Limits::default(), pack(good)).await?;
@@ -245,7 +245,7 @@ async fn candidate_cannot_change_granted_class() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn nested_bounds_checked_on_live_answers() -> Result<()> {
     let host = start(r#"
         if(input.input_id==="count") return {state,log:Array(129).fill(""),messages:[],timers:[],effects:[]};
@@ -265,7 +265,7 @@ async fn nested_bounds_checked_on_live_answers() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn invalid_input_never_reaches_pack() -> Result<()> {
     let host = start("").await?;
     let bytes=br#"{"now_ms":9007199254740992,"input_id":"x","state":"","input":{"tag":"message","payload":"a"}}"#;
@@ -291,7 +291,7 @@ async fn invalid_input_never_reaches_pack() -> Result<()> {
 async fn cancelled_evaluation_leaves_an_isolate_available() -> Result<()> {
     let host = start("if(input.input_id==='cancel') while(true){}").await?;
     assert!(
-        tokio::time::timeout(Duration::from_millis(80), host.turn(&input("cancel")))
+        clock::timeout(Duration::from_millis(80), host.turn(&input("cancel")))
             .await
             .is_err()
     );
@@ -300,7 +300,7 @@ async fn cancelled_evaluation_leaves_an_isolate_available() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn replay_checks_the_answer_even_before_comparison() -> Result<()> {
     let host = start("state='current'").await?;
     let candidate = Pack {
@@ -314,7 +314,7 @@ async fn replay_checks_the_answer_even_before_comparison() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_pack_cannot_report_an_attempt_result() -> Result<()> {
     let host = start(r#"
         const input = {tag:"effect_result",attempt_id:"a1",outcome:{tag:"written"}};
@@ -326,7 +326,7 @@ async fn a_pack_cannot_report_an_attempt_result() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn messages_need_specific_targets() -> Result<()> {
     let host = start(
         r#"
@@ -343,7 +343,7 @@ async fn messages_need_specific_targets() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn small_reply_budget_still_admits_stop() -> Result<()> {
     let host = Harness::start(
         Limits {
@@ -358,7 +358,7 @@ async fn small_reply_budget_still_admits_stop() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn escaped_state_leaves_room_for_the_next_input() -> Result<()> {
     let host = start(r#"
         if (input.input_id==="old") state="a".repeat(1048400);
@@ -417,7 +417,7 @@ fn reject_long_text_before_acceptance() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn outbound_fetch_is_denied() -> Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let mut bundle = pack(&format!(
@@ -443,7 +443,7 @@ async fn outbound_fetch_is_denied() -> Result<()> {
     tokio::select! {
         biased;
         _=listener.accept()=>anyhow::bail!("Pack reached loopback"),
-        result=tokio::time::timeout(Duration::from_secs(2),attempt)=>result??,
+        result=clock::timeout(Duration::from_secs(2),attempt)=>result??,
     }
     Ok(())
 }

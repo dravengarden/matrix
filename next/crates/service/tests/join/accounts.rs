@@ -254,7 +254,7 @@ async fn full_queue_does_not_block_another_account() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn same_provider_never_falls_back_after_restart() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -280,11 +280,7 @@ async fn same_provider_never_falls_back_after_restart() -> Result<()> {
         serde_json::from_str::<Value>(&body)?["start"]["tag"],
         "held"
     );
-    let view = Command::new(BIN)
-        .arg("account")
-        .arg(&path)
-        .args(["--scope", "other", "status"])
-        .output()?;
+    let view = account_program(&path, &["--scope", "other", "status"]).await?;
     assert!(view.status.success());
     assert_eq!(
         serde_json::from_slice::<Value>(&view.stdout)?["login_confirmed"],

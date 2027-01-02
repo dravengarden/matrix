@@ -103,7 +103,7 @@ fn names_belong_to_configured_machines() {
     assert!(!fits(json!({}), json!({})));
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_question_without_a_place_is_not_sent() {
     let dir = tempfile::tempdir().unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

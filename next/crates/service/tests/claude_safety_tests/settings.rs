@@ -200,7 +200,7 @@ fn no_setting_sends_later_alone_or_together() {
 
 /// The same stored wish does send for another provider. So the settings of
 /// this fixture are really on, and the test above could fail.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_due_message_of_another_provider_is_sent() -> Result<()> {
     for (kind, sent) in [

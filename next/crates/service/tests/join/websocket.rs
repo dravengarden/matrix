@@ -1037,7 +1037,7 @@ async fn installed_behavior_allows_ready() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires staged session Pack"]
 async fn only_people_administer_the_live_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1120,11 +1120,7 @@ async fn only_people_administer_the_live_account() -> Result<()> {
         "completed"
     );
     assert_eq!(account_request(&host, brake).await?["brake_unseen"], false);
-    let local = Command::new(BIN)
-        .arg("account")
-        .arg(&cfg)
-        .arg("status")
-        .output()?;
+    let local = account_program(&cfg, &["status"]).await?;
     assert!(local.status.success(), "{:?}", local.stderr);
     assert_eq!(
         serde_json::from_slice::<Value>(&local.stdout)?,

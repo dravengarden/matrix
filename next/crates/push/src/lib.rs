@@ -296,7 +296,10 @@ impl Push {
         while !*stop.borrow() {
             tokio::select! {
                 _=stop.changed()=>break,
-                result=self.once(|r|async {Ok(self.sender.client.execute(r).await?.status().as_u16())})=>{
+                result=self.once(|r|async {
+                    let answer = self.sender.client.execute(r);
+                    Ok(clock::timeout(Duration::from_secs(5), answer).await??.status().as_u16())
+                })=>{
                     if matches!(result,Ok(true)){continue;}
                 }
             }

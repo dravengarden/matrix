@@ -364,13 +364,11 @@ async fn memory_requires_the_running_workers_grant() -> Result<()> {
 
 /// A memory backend which answers with what it was asked.
 async fn backend() -> Result<(
-    std::net::SocketAddr,
     tokio::sync::mpsc::UnboundedReceiver<(String, String, Value)>,
     tokio::task::JoinHandle<()>,
 )> {
     let (told, asked) = tokio::sync::mpsc::unbounded_channel();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let at = listener.local_addr()?;
+    let listener = net::sim::world()?;
     let app = axum::Router::new().fallback(
         move |uri: axum::http::Uri, headers: axum::http::HeaderMap, body: String| {
             let told = told.clone();
@@ -388,19 +386,19 @@ async fn backend() -> Result<(
     let run = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    Ok((at, asked, run))
+    Ok((asked, run))
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn memory_backend_on_this_host_needs_no_home_machine() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (at, mut asked, run) = backend().await?;
+    let (mut asked, run) = backend().await?;
     let file = root.path().join("memory-codex.json");
     let token = "b".repeat(40);
     fs::write(
         &file,
-        json!({"schema":1,"provider":"codex","endpoint":format!("http://{at}"),"token":token,
+        json!({"schema":1,"provider":"codex","endpoint":"http://127.0.0.1:1","token":token,
             "projects":[{"workspace":"demo","machine":"old-name","project":"shared-demo"}]})
         .to_string(),
     )?;

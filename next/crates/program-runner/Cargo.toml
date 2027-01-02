@@ -28,4 +28,5 @@ ids = { path = "../ids" }
 futures-util = "0.3"
 
 [dev-dependencies]
+tasks = { path = "../tasks", features = ["simulated"] }
 tempfile = "3"

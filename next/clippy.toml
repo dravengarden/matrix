@@ -1,5 +1,6 @@
 # Ports that a test replaces. clock is the only clock, ids the only source of
-# random bytes. tasks is where work starts that runs beside the present one.
+# random bytes. tasks is where work starts that runs beside the present one,
+# net where an HTTP client does.
 disallowed-methods = [
   { path = "std::time::Instant::now", replacement = "clock::Instant::now" },
   { path = "std::time::Instant::elapsed", replacement = "clock::Instant::elapsed" },

@@ -659,7 +659,7 @@ fn execution_offline_is_visible() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn only_a_person_can_dismiss_the_exact_unknown_tool_result() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Journal::create(&dir.path().join("ledger"), &dir.path().join("witness"))?;

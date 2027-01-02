@@ -1241,7 +1241,7 @@ async fn a_message_leaves_its_machine_only_from_a_named_one() -> Result<()> {
 /// The same requests as the recording of the old Matrix (444e09200a; the
 /// skills come from its catalog code), with
 /// its answers in control-answers.json. Every difference is named here.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn answers_are_those_of_the_old_matrix() -> Result<()> {
     let root = tempfile::tempdir()?;

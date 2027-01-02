@@ -8,7 +8,7 @@ fn mute(operation: &str, muted: bool) -> Value {
 }
 
 /// A muted session tells no device about its turns, also after a kill.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn mute_keeps_the_devices_quiet() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
