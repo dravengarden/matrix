@@ -65,6 +65,13 @@ export function localTransport(): void {
   });
 }
 
+/** The installed app asks the browser not to clear its copies when space runs
+ *  short. A page in a tab does not ask, because some browsers show a question. */
+export function keepStorage(): void {
+  if (globalThis.matchMedia?.("(display-mode: standalone)").matches)
+    navigator.storage?.persist?.().catch(() => undefined);
+}
+
 /** Starts the unchanged bundle. The shell's own recovery sees a failed load. */
 export function openMain(path: string | undefined, integrity?: string): void {
   if (path === undefined || path === "") throw new Error("Missing GUI entry.");

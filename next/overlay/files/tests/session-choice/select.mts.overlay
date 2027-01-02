@@ -5876,9 +5876,12 @@ const cases: Readonly<
   },
   async offline(context, url, phone) {
     const page = await opened(context, url, phone);
+    running = "n-second";
     await page.goto(url + "?session=n-second");
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     await type(page, phone, "half a thought");
+    await page.getByLabel("Running…").filter({ visible: true }).first().waitFor();
+    await until("the row stored as running", () => storedRow(page, "n-second", "busy"));
     await until("the stored shell", () => page.evaluate(async () => (await caches.match("/")) !== undefined));
     unreachable = true;
     for (const line of lines) line.destroy();
@@ -5887,6 +5890,10 @@ const cases: Readonly<
     await page.getByText(/Can't reach Matrix|Connecting|Offline/i).filter({ visible: true }).first().waitFor();
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     assert.equal(await read(page, phone), "half a thought");
+    // What ran is told as of the last contact, and its mark stands still.
+    const mark = page.getByLabel("Running at the last contact").filter({ visible: true }).first();
+    await mark.waitFor();
+    assert.equal(await mark.evaluate((ring) => ring.getAnimations({ subtree: true }).length), 0);
     commands = [];
     unreachable = false;
     sessions.set("n-meanwhile", []);
@@ -9099,6 +9106,23 @@ const runs = async (page: Page, dist: string): Promise<boolean> => {
   return (await page.content().then(build, () => "")) === wanted;
 };
 /** The earlier page, stored as after some days of use. */
+/** Whether the saved list has this session in this state. */
+function storedRow(page: Page, id: string, status: string): Promise<boolean> {
+  return page.evaluate(([id, status]) => new Promise<boolean>((resolve) => {
+    const request = indexedDB.open("shared-utils-sync");
+    request.onsuccess = () => {
+      const rows = request.result.transaction("clients").objectStore("clients").openCursor();
+      rows.onsuccess = () => {
+        const at = rows.result;
+        if (at === null) { request.result.close(); return resolve(false); }
+        if (!String(at.key).endsWith(":service:sessions")) return at.continue();
+        const { sessions } = at.value as { sessions: { id: string; status: string }[] };
+        request.result.close();
+        resolve(sessions.some((row) => row.id === id && row.status === status));
+      };
+    };
+  }), [id, status] as const);
+}
 /** Where this device still holds a title or a text that the service gave it. */
 function heldContent(page: Page): Promise<string[]> {
   return page.evaluate(async () => {
