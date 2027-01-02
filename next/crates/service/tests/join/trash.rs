@@ -41,7 +41,10 @@ pub(super) fn older(root: &Path) -> Result<String> {
             .run_to_completion(128, Duration::from_millis(5), None)
             .context("snapshot fixture ledger for rollback check")?;
     }
-    let run = std::process::Command::new(env!("CARGO_BIN_EXE_service"))
+    // Nextest knows where it is now, also outside the mount of tools/warm.py.
+    let program = std::env::var_os("NEXTEST_BIN_EXE_service")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_service").into());
+    let run = std::process::Command::new(program)
         .arg("--check-call-rollback")
         .arg(copy.path())
         .output()
