@@ -25,7 +25,7 @@ lane() {
   names+=("$name") pids+=($!)
 }
 typescript() (cd next && tools/check-ts && bun web/build.ts && bun test ./contract ./packs ./web)
-adapter() (cd next && bun test ./gui)
+adapter() (cd next && bun test --parallel=8 ./gui)
 rust() (cd next && nice python3 -B tools/native.py related "$base")
 page_inputs='^(web|components|contracts)/|^tools/provider-marks|^(bun\.lock|package\.json|tsconfig.*\.json)$'
 adapter_inputs='^next/(gui/|web/|install/|tools/rules\.mjs$|tools/check-page$|oxlint\.json$|tsconfig.*\.json$|package(-lock)?\.json$|(crates|contract)/.*\.(ts|cts|mts|tsp|json)$)|^tests/(session-choice/|visual/tsconfig\.json$|next-release/steps$)'

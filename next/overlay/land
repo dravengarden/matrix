@@ -14,9 +14,9 @@ say() { echo "[+${SECONDS}s] $*"; }
 remote=${LAND_REMOTE:-origin}
 root=/srv/storage/fast0/agent/worktrees/matrix
 [[ -d $root ]] || root=${XDG_STATE_HOME:-$HOME/.local/state}/matrix
-# Two checkouts that stay, so that the next run finds its builds warm.
+# Checkouts that stay, so that the next run finds its builds warm.
 home=${LAND_HOME:-$root/land}
-main_tree=$home/main work=$home/new
+main_tree=$home/main work=$home/new golden_tree=$home/golden
 
 pieces=() names=()
 for name; do
@@ -43,6 +43,21 @@ fetch
 git cat-file -e "$main:next/overlay/lib.sh" 2>/dev/null || no "$remote/main does not hold the new system yet"
 at "$main_tree" "$main"
 source "$main_tree/next/overlay/lib.sh" # goes to the checkout of main
+
+# What main holds now is the build that every other worktree starts from. Its
+# own checkout begins with what this landing built, and ends in the background,
+# so no landing waits for it. While one is made, a later landing makes none.
+golden() {
+  exec 8>"$home/golden.lock"
+  flock -n 8 || { say "the golden build of an earlier landing still runs"; return 0; }
+  at "$golden_tree" "$new" || return
+  (cd "$golden_tree" && python3 -B next/tools/warm.py seed "$work") || say "the golden build starts without that of this landing"
+  rm -rf "$home/tmp" && mkdir "$home/tmp" || return
+  TMPDIR=$home/tmp CARGO_BUILD_JOBS=3 setsid nohup nice -n 19 ionice -c 3 nix develop "git+file://$golden_tree" -c \
+    bash -c 'cd "$1/next" && just setup && time python3 -B tools/warm.py keep' - "$golden_tree" \
+    >"$home/logs/warm.log" 2>&1 </dev/null 9>&- &
+  say "the golden build goes on in the background, see $home/logs/warm.log"
+}
 
 tested=
 for round in 1 2 3; do
@@ -84,7 +99,7 @@ for round in 1 2 3; do
   sides=$(next/overlay/check "$main" | tail -1)
   [[ $sides == "sides: new" ]] || no "$commit is not a change of the new system alone ($sides)"
   if ((!push)); then say "ready, not pushed: $commit"; exit; fi
-  if git push -q "$remote" "$commit:refs/heads/main"; then say "on main: $commit"; exit; fi
+  if git push -q "$remote" "$commit:refs/heads/main"; then say "on main: $commit"; golden || say "no golden build"; exit; fi
   before_push=$main
   fetch
   [[ $main != "$before_push" ]] || no "the push failed and main did not move"
