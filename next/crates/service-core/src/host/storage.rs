@@ -758,6 +758,9 @@ fn choices(
     {
         list["call_stop"] = json!(true);
     }
+    list["delegated"] = json!(true);
+    // An answer may name the place of the question that the person saw.
+    list["answer_position"] = json!(true);
     if cfg.call_clear && cfg.call_view {
         list["call_clear"] = json!(true);
     }
