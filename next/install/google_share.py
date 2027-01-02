@@ -96,6 +96,9 @@ def native(before, scope, machine):
     return c
 
 
+PAIR = 8  # The places of the first two Machines together.
+
+
 def switch(cfg, scope, alias, machines, target, digest, floor):
     """Pure settings transformation. Caller must still run kit/check_places.py
     against the independent operator approval, worker guard and --check-config.
@@ -132,7 +135,7 @@ def switch(cfg, scope, alias, machines, target, digest, floor):
     # One account across both places. Service also checks the local
     # authenticated announcement before each start.
     for layer in ('policy', 'plugin'):
-        a[layer]['limits'].update(sessions_at_once=8, turns_at_once=8)
+        a[layer]['limits'].update(sessions_at_once=PAIR, turns_at_once=PAIR)
     a['policy']['places'] = [a['place'], other['place']]
     c['accounts'][alias] = {**copy.deepcopy(a), 'place': other['place'], 'cwd': other['cwd']}
     c['floors'][far] = {'path': str(floor), 'digest': hashlib.sha256(floor.read_bytes()).hexdigest()}
@@ -185,15 +188,21 @@ def add(cfg, scope, alias, place, cwd, generation, floor, seats):
 def remove(cfg, scope, alias, seats):
     """Pure. Takes one added Machine away again, the others notice nothing. The service then
     clears its copy. Keep the Machine enrolled until the account no longer waits for it.
+    `seats` is what each added Machine announces, by alias, so that a wrong number shows.
     """
     c = copy.deepcopy(cfg)
     rows = shared_rows(c, scope)
-    need(alias in rows and alias != scope and len(rows) > 2, 'not an added Machine')
+    need(alias in rows, 'not a Machine of this account')
+    first = rows[scope]['policy']['places'][:2]
+    need(rows[alias]['place'] not in first, 'the way back needs the first two Machines')
+    added = {k for k, a in rows.items() if a['place'] not in first}
+    need(seats.keys() == added and PAIR + sum(seats.values()) == rows[scope]['policy']['limits']['sessions_at_once'],
+         'seats of the added Machines')
     place = c['accounts'].pop(alias)['place']
     rows = shared_rows(c, scope)
     for row in rows.values():
         row['policy']['places'].remove(place)
-    seats_changed(rows, scope, -seats)
+    seats_changed(rows, scope, -seats[alias])
     left = [a for a in [c['account'], *c['accounts'].values()] if a['place']['machine'] == place['machine']]
     if not any(a.get('one_sign_in') and a['provider'] != 'codex' for a in left):
         c['shared_provider_machines'].remove(place['machine'])

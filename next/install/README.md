@@ -637,7 +637,11 @@ place in `approved-provider-machines.json`, the signed package and a network rul
 of its own. It then gets the stored sign-in, and nobody signs in again. The limit
 of the account is the sum of what its Machines announce. After `remove` keep the
 Machine enrolled until the account no longer waits for it, so that its copy is
-cleared. Remove every added Machine before `back`.
+cleared. The release kit refuses to drop its enrolment before that. Before `back`
+remove every added Machine, sign out and wait until no Machine is named any more;
+the kit refuses it otherwise. In an emergency `WITH_COPIES=1` in the
+environment of the kit lets it go back while signed in. The copies then stay until the shared settings are back and the
+person signs out.
 
 A hold for one usage group closes only the models of that group. A prompt sent
 during a hold waits in the queue without keeping the worker's place. A prompt

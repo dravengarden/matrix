@@ -85,15 +85,15 @@ class Sharing(unittest.TestCase):
         self.assertEqual((rows[2]['cwd'], rows[2]['generation'], rows[2]['one_sign_in']), ('/empty', 'head-worker', 'main'))
         four = self.add(three, 'zfourth', 'fourth', 1)
         self.assertEqual(four['accounts']['main']['policy']['limits']['sessions_at_once'], 11)
-        self.assertEqual(share.remove(four, 'main', 'zfourth', 1), three)
+        self.assertEqual(share.remove(four, 'main', 'zfourth', dict(third=2, zfourth=1)), three)
         # Any one of them can go, and the way back to the native sign-in is open again.
-        self.assertEqual([p['machine'] for p in share.remove(four, 'main', 'third', 2)['accounts']['main']['policy']['places']],
+        self.assertEqual([p['machine'] for p in share.remove(four, 'main', 'third', dict(third=2, zfourth=1))['accounts']['main']['policy']['places']],
                          ['near', 'far', 'fourth'])
-        self.assertEqual(share.remove(three, 'main', 'third', 2), two)
+        self.assertEqual(share.remove(three, 'main', 'third', dict(third=2)), two)
         args = ('main', 'second', ('near', 'far'), self.root, 'new', self.floor)
         with self.assertRaises(ValueError):
             share.back(three, self.cfg, *args)
-        share.back(share.remove(three, 'main', 'third', 2), self.cfg, *args)
+        share.back(share.remove(three, 'main', 'third', dict(third=2)), self.cfg, *args)
 
     def test_only_an_enrolled_machine_joins_once_and_only_a_shared_account(self):
         two = self.change()
@@ -102,9 +102,14 @@ class Sharing(unittest.TestCase):
                             (self.cfg, dict(machine='browser'))]:
             with self.assertRaises(ValueError):
                 self.add(cfg, **change)
-        for alias in ('main', 'second', 'other', 'absent'):
+        self.cfg['machines']['head'] = ''
+        three = self.add(self.change())
+        for alias in ('main', 'second'):
+            with self.assertRaisesRegex(ValueError, 'way back needs'):
+                share.remove(three, 'main', alias, dict(third=2))
+        for alias, seats in (('other', 2), ('absent', 2), ('third', 6), ('third', 1)):
             with self.assertRaises(ValueError):
-                share.remove(two, 'main', alias, 2)
+                share.remove(three, 'main', alias, dict(third=seats))
 
     def test_what_else_the_machine_serves_stays(self):
         two = self.change()
@@ -115,7 +120,7 @@ class Sharing(unittest.TestCase):
         two['floors']['head'] = dict(path=str(self.floor), digest=share.sha(b'test').removeprefix('sha256:'), anthropic=True)
         three = self.add(two)
         self.assertTrue(three['floors']['head']['anthropic'])
-        self.assertEqual(share.remove(three, 'main', 'third', 2), two)
+        self.assertEqual(share.remove(three, 'main', 'third', dict(third=2)), two)
         other = self.root / 'other'
         other.write_bytes(b'another rule')
         with self.assertRaisesRegex(ValueError, 'another floor'):
