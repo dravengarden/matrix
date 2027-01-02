@@ -72,13 +72,13 @@ struct Pressed {
 
 impl Pressed {
     fn by(auth: &SignIn, caller: &Caller, headers: HeaderMap) -> Result<Self> {
-        person(caller.clone())?;
+        let person = person(caller.clone())?;
         let until = auth.recent_browser(&headers)?;
         if until <= now() / 1000 + MARGIN {
             return Err(Code::PRECONDITION_REQUIRED);
         }
         Ok(Self {
-            approval: Approval::Browser(headers),
+            approval: Approval::Browser(person, headers),
             until_ms: until.saturating_mul(1000),
         })
     }

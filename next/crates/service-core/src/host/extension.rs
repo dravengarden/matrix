@@ -64,13 +64,14 @@ pub(super) struct Manager {
     machines: Arc<Machines>,
     service: String,
     releases: Vec<catalog::Release>,
-    plans: Mutex<BTreeMap<String, UninstallStep>>,
+    /// Each with the person it was made for. Nobody else can use it.
+    plans: Mutex<BTreeMap<String, (String, UninstallStep)>>,
 }
 
 /// Who asked for a change. It is checked again before the command leaves.
 enum Approval {
-    /// A person in a browser that signed in just now.
-    Browser(HeaderMap),
+    /// A person, by the subject, in a browser that signed in just now.
+    Browser(String, HeaderMap),
     /// A session of that person, for a removal only. Its receipt opens with
     /// the claim.
     Session(Box<crate::join::control::plugins::Right>),
@@ -78,16 +79,23 @@ enum Approval {
 
 impl Approval {
     /// The exclusive end in Unix seconds.
+    fn person(&self) -> Result<String> {
+        match self {
+            Self::Browser(person, _) => Ok(person.clone()),
+            Self::Session(right) => right.person().ok_or(Code::FORBIDDEN),
+        }
+    }
+
     fn deadline(&self, auth: &SignIn) -> Result<u64> {
         match self {
-            Self::Browser(headers) => auth.recent_browser(headers),
+            Self::Browser(_, headers) => auth.recent_browser(headers),
             Self::Session(right) => Ok(right.until_ms / 1000),
         }
     }
 
     fn claim(&self, db: &Journal, cmd: &Cmd) -> Result<()> {
         match self {
-            Self::Browser(_) => history::claim(db, cmd).map(drop),
+            Self::Browser(..) => history::claim(db, cmd).map(drop),
             Self::Session(right) => right
                 .begin(|tx| history::claim_in(tx, cmd))
                 .map_err(|_| STALE),
@@ -96,7 +104,7 @@ impl Approval {
 
     fn dispatches(&self, auth: &SignIn) -> Result<()> {
         match self {
-            Self::Browser(headers) => auth.recent_browser(headers).map(drop),
+            Self::Browser(_, headers) => auth.recent_browser(headers).map(drop),
             Self::Session(right) if now() < right.until_ms => Ok(()),
             Self::Session(_) => Err(STALE),
         }
@@ -196,11 +204,10 @@ pub(super) fn routes(
         .with_state(state)
         .merge(questions))
 }
-fn person(caller: Caller) -> Result<()> {
-    if matches!(caller, Caller::Person { .. }) {
-        Ok(())
-    } else {
-        Err(Code::FORBIDDEN)
+fn person(caller: Caller) -> Result<String> {
+    match caller {
+        Caller::Person { subject } => Ok(subject),
+        Caller::AgentSession { .. } => Err(Code::FORBIDDEN),
     }
 }
 async fn list(
@@ -396,9 +403,8 @@ async fn change(
     headers: HeaderMap,
     Json(req): Json<ExtensionAction>,
 ) -> Result<Response> {
-    person(caller)?;
     // A page that leaves during a long installation must not lose its receipt.
-    let approval = Approval::Browser(headers);
+    let approval = Approval::Browser(person(caller)?, headers);
     let done = tokio::spawn(apply(m, machine, plugin, action, approval, req))
         .await
         .map_err(|_| UNKNOWN)??;
@@ -427,7 +433,7 @@ async fn apply(
     .await
     .map_err(|_| UNKNOWN)??;
     let expires_at_ms = match &approval {
-        Approval::Browser(_) => now()
+        Approval::Browser(..) => now()
             .saturating_add(60_000)
             .min(deadline.saturating_mul(1000)),
         // The plan of an agent outlives the request that made it.
@@ -449,9 +455,10 @@ async fn apply(
     if digest(&target)? != req.target {
         return Err(STALE);
     }
+    let person = approval.person()?;
     let request_id = nonce()?;
     match (action.as_str(), req.install, req.removal) {
-        ("install", Some(ask), None) if matches!(approval, Approval::Browser(_)) => {
+        ("install", Some(ask), None) if matches!(approval, Approval::Browser(..)) => {
             if !(16..=128).contains(&ask.operation_id.len())
                 || !ask
                     .operation_id
@@ -519,15 +526,20 @@ async fn apply(
             m.confirm(step.operation_id, json!(receipt.outcome)).await?;
         }
         ("uninstall-plan", None, None) => {
-            return removal_plan(&m, machine, plugin, current, target, expires_at_ms);
+            return removal_plan(&m, person, (machine, plugin), current, target, expires_at_ms);
         }
         ("uninstall", None, Some(ask)) => {
-            let step = m
-                .plans
-                .lock()
-                .map_err(|_| UNKNOWN)?
-                .remove(&ask.plan_id)
-                .ok_or(STALE)?;
+            let step = {
+                let mut plans = m.plans.lock().map_err(|_| UNKNOWN)?;
+                // A wrong person does not use it up.
+                match plans.remove(&ask.plan_id).ok_or(STALE)? {
+                    (owner, step) if owner == person => step,
+                    other => {
+                        plans.insert(ask.plan_id, other);
+                        return Err(STALE);
+                    }
+                }
+            };
             let row = current.as_ref().ok_or(STALE)?;
             // As in the old Matrix no session ends with an extension, so there
             // is nothing to confirm. The Machine ends its own browsers.
@@ -565,8 +577,8 @@ async fn apply(
 
 fn removal_plan(
     m: &Manager,
-    machine: String,
-    plugin: String,
+    person: String,
+    (machine, plugin): (String, String),
     current: Option<PluginInventory>,
     target: InstallTarget,
     expires_at_ms: i64,
@@ -587,11 +599,11 @@ fn removal_plan(
         expires_at_ms,
     };
     let mut plans = m.plans.lock().map_err(|_| UNKNOWN)?;
-    plans.retain(|_, s| s.expires_at_ms > now() as i64);
+    plans.retain(|_, (_, s)| s.expires_at_ms > now() as i64);
     if plans.len() >= 128 {
         return Err(Code::TOO_MANY_REQUESTS);
     }
-    plans.insert(plan_id.clone(), step);
+    plans.insert(plan_id.clone(), (person, step));
     Ok(Some(
         json!({"machine_id":machine,"plugin_id":plugin,"plan_id":plan_id,"affected_sessions":[],"active_session_ids":[],"warning":format!("Remove {plugin} from {machine}?")}),
     ))

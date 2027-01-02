@@ -44,6 +44,14 @@ fn asks(
 }
 
 impl Right {
+    /// The subject of the person whose session it is.
+    pub(crate) fn person(&self) -> Option<String> {
+        match &self.sender.owner {
+            Principal::Person(subject) => Some(subject.clone()),
+            _ => None,
+        }
+    }
+
     /// Opens the receipt together with the claim of the operation. Nothing is
     /// stored if the session, its worker or its person changed since it asked.
     pub(crate) fn begin(&self, claim: impl FnOnce(&Transaction<'_>) -> Result<bool>) -> Result<()> {

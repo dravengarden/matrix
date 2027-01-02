@@ -159,7 +159,7 @@ impl Manager {
             Ok(Some(mut plan)) => {
                 let step = plan["plan_id"].as_str().and_then(|id| {
                     let plans = self.plans.lock().ok()?;
-                    plans.get(id).cloned()
+                    plans.get(id).map(|(_, step)| step.clone())
                 });
                 if let Some(step) = step {
                     plan["plugin_version"] = json!(step.plugin_version);
