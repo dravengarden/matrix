@@ -1,6 +1,7 @@
 //! The real program with the real sandbox. This test is its parent, as the
 //! Machine is in service. Needs the dev shell's MATRIX_AGENT_SANDBOX_* tools
 //! and a systemd user manager.
+#![allow(clippy::disallowed_methods)]
 use serde_json::{Value, json};
 use std::{
     io::{BufRead as _, BufReader, Write as _},

@@ -154,7 +154,7 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
     if name == "calls.cancel" && operation.as_deref() != query["call"].as_str() {
         return no("operation_must_be_call_id");
     }
-    let started = tokio::time::Instant::now();
+    let started = clock::Instant::now();
     let deadline = started + Duration::from_millis(wait);
     loop {
         let response = calls::invoke(

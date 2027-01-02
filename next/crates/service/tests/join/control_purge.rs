@@ -59,10 +59,9 @@ impl Rig {
         self.ws
             .send(Message::Text(frame.to_string().into()))
             .await?;
-        let begun = std::time::Instant::now();
         for _ in 0..120 {
             if let Err(error) = self.pump(250).await {
-                anyhow::bail!("{op} after {:?}: {error}", begun.elapsed());
+                anyhow::bail!("{op}: {error}");
             }
             if let Some(answer) = self.replies.remove(&id) {
                 return Ok(answer);
@@ -205,9 +204,8 @@ const HEARD: Duration = Duration::from_millis(7500);
 
 impl Rig {
     async fn in_time(&mut self, op: &str, args: Value) -> Result<Value> {
-        let begun = std::time::Instant::now();
-        let said = self.while_it_answers(op, args).await?;
-        ensure!(begun.elapsed() < HEARD, "{op} {:?} {said}", begun.elapsed());
+        let said = self.while_it_answers(op, args);
+        let said = within(HEARD, "the reason is there before the link gives up", said).await?;
         ensure!(said["state"] == "ok", "{op} {said}");
         Ok(said)
     }

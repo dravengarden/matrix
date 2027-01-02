@@ -1,8 +1,9 @@
 use super::*;
+use clock::Instant;
 use service::http::Backend;
 use std::{
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 async fn ask(s: &Joined, q: Value) -> String {
     match s

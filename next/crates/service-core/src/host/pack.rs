@@ -80,7 +80,7 @@ pub(super) async fn pack(response: Response) -> Response {
         if let Some(probe) = probe {
             (probe.0)();
         }
-        let since = std::time::Instant::now();
+        let since = clock::Instant::now();
         let packed = squeeze(&plain, version.as_ref())?;
         let cost = timings::Packed {
             raw: plain.len() as u64,
@@ -287,7 +287,7 @@ mod tests {
                     let probe = Probe(Arc::new(move || {
                         let (release, wait) = std::sync::mpsc::channel();
                         started.send((pool.clone(), release)).unwrap();
-                        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+                        clock::recv_timeout(&wait, Duration::from_secs(10)).unwrap();
                     }));
                     (Extension(probe), axum::Json("x".repeat(300_000)))
                 },
@@ -313,7 +313,7 @@ mod tests {
             for _ in 0..4 {
                 let request = tokio::spawn(read());
                 held.push(
-                    tokio::time::timeout(Duration::from_secs(5), jobs.recv())
+                    clock::timeout(Duration::from_secs(5), jobs.recv())
                         .await
                         .unwrap()
                         .unwrap(),
@@ -331,7 +331,7 @@ mod tests {
                 release.send(()).unwrap();
             }
             drop(
-                tokio::time::timeout(Duration::from_secs(5), pool.acquire_many(4))
+                clock::timeout(Duration::from_secs(5), pool.acquire_many(4))
                     .await
                     .unwrap()
                     .unwrap(),

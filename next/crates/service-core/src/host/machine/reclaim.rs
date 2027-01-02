@@ -5,7 +5,7 @@ use super::*;
 use crate::join::{Joined, Remains};
 use machine_wire::execution as ex;
 
-use std::time::Instant;
+use clock::Instant;
 
 const ANSWER: Duration = Duration::from_secs(60);
 const SOON: Duration = Duration::from_secs(300);

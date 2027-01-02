@@ -1,0 +1,323 @@
+# Which tests a changed file of the service reaches. Read by tools/native.py.
+#
+# source: paths below src/ of service-core and service-mcp, or below tests/ of
+# service as tests/PATH. join/calls is calls.rs, calls.sql and the folder calls.
+# The longest match wins. Its own quick tests are found by the same path.
+# host, joined: modules or tests of that program of crates/service/tests, as
+# they are written in its module tree, without the leading websocket:: of host.
+# A name that ends in ::* leaves out the modules below it.
+#
+# A landing runs quick tests and the fixed set. Tests of an area through the
+# service run only when somebody names the area at the desk, and at a release.
+# A file without an area belongs to the kernel: every quick test and the fixed
+# set. No change runs the full set. That belongs to a release candidate.
+
+# At most 40 tests through the whole service, for what only the whole can show.
+# A new one needs an old one to go. They run at each landing.
+[fixed]
+host = [
+  # Sent once, whatever is lost.
+  "dispatch_across_kill",
+  "waits::delivery_recovery::delivery_healthy",
+  "waits::delivery_recovery::delivery_ack_then_cut",
+  "waits::delivery_recovery::delivery_missing",
+  "waits::delivery_recovery::delivery_close_first",
+  "waits::idle_recovery::late_refusal_after_restart_cannot_repeat_the_prompt",
+  "waits::drafting::timer_survives_restart_once_and_can_be_cancelled",
+  "slow::slow_kill_in_the_middle_of_a_frame",
+  # Stop and pause.
+  "h1_controls_during_suspension",
+  "waits::pausing::pausing_after_a_stop",
+  "waits::pausing::pausing_holds_the_queue",
+  "waits::pausing::a_later_stop_or_pause_holds_a_late_text",
+  "waits::pausing::dp_socket_cuts_close_and_restart",
+  "projects::gateway::person_stop_names_the_original_call",
+  # End, sleep and wake.
+  "waits::hibernate::hibernate_survives_a_kill_at_each_step",
+  "waits::hibernate::reload_resumes_the_same_thread_once_after_proven_exit",
+  "waits::again::one_resume_ends_a_dead_worker_and_sends_what_waits_once",
+  "waits::lost_start_lost_again_after_answered_end",
+  # Restart and a lost line.
+  "waits::lost_start_end_queued_across_restart",
+  "waits::in_progress_until_disconnect",
+  "waits::idle_recovery::missing_after_kill",
+  "suspension_survives_restart_without_deleting_workers",
+  # Sign-in and rights.
+  "accounts::first_start_waits_for_login_and_continues_without_resume",
+  "one_signin::one_sign_in_serves_two_machines_and_ends_no_session",
+  "one_signin::newer_credential_restart_after_confirmation",
+  "session_login_checks_requester_and_release_across_restart",
+  "only_people_administer_the_live_account",
+  "browser::browsers_stay_with_their_person_and_account",
+  # Purge.
+  "waits::purge::a_deleted_session_leaves_only_its_reserved_id",
+  "waits::purge::an_unknown_outcome_keeps_a_session",
+  "waits::purge::work_that_is_open_keeps_a_session",
+  "waits::trash::trash_keeps_waiting_prompts",
+  # An agent's work and a timed one, from the start to the end.
+  "projects::gateway::managed_calls_use_the_grant_and_one_receipt",
+  "projects::gateway::shutdown_answers_a_pending_wait_before_closing_the_line",
+  "projects::gateway::notice_limits::person_passes_consecutive_notice_limit",
+  "automations::hold_after_start_never_replays_after_release",
+  "waits::fork::fork_is_off_and_needs_a_worktree",
+]
+# The way back needs the release that runs, so these run with ROLLBACK_SERVICE.
+rollback = [
+  "previous_service_reads_every_message",
+  "rollback_with_projects",
+  "waits::purge::way_back::the_release_that_runs_does_all_its_work_on_this_ledger",
+]
+
+# They start the release before this one, so they need the same.
+[way_back]
+host = [
+  "translation::the_companion_translates_keeps_and_forgets_a_document",
+]
+
+[area.sending]
+source = [
+  "join/actor", "join/again", "join/answers", "join/anyway", "join/body", "join/claim_isolation",
+  "join/commands", "join/content", "join/delivery", "join/delivery_policy", "join/direct",
+  "join/dismiss", "join/dispatch", "join/events", "join/explain", "join/form", "join/growing",
+  "join/link_tests", "join/machine", "join/observations", "join/obsolete", "join/order",
+  "join/person_send", "join/queue", "join/receipt", "join/recovery", "join/restored",
+  "join/resubmit", "join/resume", "join/steer", "join/steer_source", "join/uploads", "join/wait",
+  "host/deadlines", "host/transfers",
+  "tests/join/aside", "tests/join/command_outcomes", "tests/join/commands",
+  "tests/join/controls", "tests/join/delivery_probe", "tests/join/delivery_recovery",
+  "tests/join/dispatch", "tests/join/gap", "tests/join/idle_recovery", "tests/join/line",
+  "tests/join/obsolete", "tests/join/person_send", "tests/join/replacement",
+  "tests/join/restored", "tests/join/slow", "tests/join/steer", "tests/join/storage_full",
+  "tests/join/again", "tests/join/mute", "tests/join/uploads", "tests/join/worker_events",
+]
+host = [
+  "waits::*", "waits::again", "waits::commands", "waits::delivery_recovery", "waits::idle_recovery",
+  "waits::mute", "waits::restored", "slow",
+]
+joined = [
+  "aside", "command_outcomes", "delivery_probe", "dispatch", "gap", "idle", "line", "replacement",
+  "steer", "storage_full", "uploads",
+]
+
+[area.pausing]
+source = ["join/pause_mark", "join/pausing", "join/queue_lease", "tests/join/pausing"]
+host = ["waits::pausing"]
+
+[area.workers]
+source = [
+  "join/automatic", "join/end", "join/idle", "join/manage", "join/modes", "join/models",
+  "join/options", "join/placement", "join/provider", "join/provider_update", "join/reload",
+  "join/renewal", "join/renewed", "join/roll", "join/sleep", "join/states", "join/waking",
+  "join/wrap", "host/side", "join/side",
+  "tests/join/hibernate", "tests/join/idle", "tests/join/manage", "tests/join/modes",
+  "tests/join/options", "tests/join/refusals", "tests/join/reload_probes", "tests/join/renewal",
+  "tests/join/websocket_workers", "tests/join/checkpoint_probes",
+]
+host = ["waits::*", "waits::hibernate", "waits::idle_recovery", "waits::renewal", "workers"]
+joined = ["idle"]
+
+[area.drafts]
+source = [
+  "join/draft_move", "join/draft_order", "join/drafts", "join/timers",
+  "tests/join/draft_guards", "tests/join/drafting",
+]
+host = ["waits::drafting"]
+
+[area.conversation]
+source = [
+  "join/clearing", "join/fork", "join/handoff", "join/inheritance", "join/transfer",
+  "tests/join/clearing", "tests/join/copy_probes", "tests/join/fork", "tests/join/selection_probes",
+]
+host = ["waits::clearing", "waits::fork"]
+
+[area.calls]
+source = [
+  "join/agent_defaults", "join/call_presets", "join/call_visibility", "join/calls",
+  "join/calls_notice", "join/check_policy", "join/linked", "join/quota", "join/route_review",
+  "join/review", "host/call_stop", "host/checks", "host/reviews", "host/mcp/calls",
+  "host/mcp/review",
+  "tests/join/call_placement", "tests/join/call_upgrade", "tests/join/calls",
+  "tests/join/continuity", "tests/join/gateway", "tests/join/notice_limits",
+  "tests/join/notice_wakes", "tests/join/person_child", "tests/join/places", "tests/join/queue",
+  "tests/join/review", "tests/join/stuck_places", "tests/join/worker_review",
+]
+host = [
+  "projects::gateway::*", "projects::gateway::call_placement", "projects::gateway::notice_limits::*",
+  "projects::gateway::notice_limits::places", "projects::gateway::notice_limits::stuck_places",
+  "projects::gateway::notice_limits::upgrade", "projects::gateway::notice_limits::wakes",
+]
+joined = ["calls", "review"]
+
+[area.control]
+source = [
+  "join/apart", "join/control", "join/session_tools", "host/mcp/control", "host/mcp/sessions",
+  "tests/join/control", "tests/join/control_apart", "tests/join/control_create",
+  "tests/join/control_delegated", "tests/join/control_more", "tests/join/control_reset",
+  "tests/join/control_sessions",
+]
+host = ["projects::gateway::notice_limits::control"]
+
+[area.mcp]
+source = [
+  "host/mcp", "host/skills", "join/skills", "tests/join/live_controls", "tests/join/programs",
+]
+host = ["projects::gateway::*", "projects::live_controls", "projects::programs"]
+
+[area.automations]
+source = ["join/automations", "tests/join/automation_workers", "tests/join/automations"]
+host = ["automations"]
+
+[area.library]
+source = [
+  "join/documents", "join/image_cleanup", "join/library", "join/pins", "join/present",
+  "join/widgets", "host/mcp/cards", "host/mcp/documents", "host/mcp/widgets",
+  "tests/join/image_isolation", "tests/join/images",
+]
+host = ["image_isolation", "projects::gateway::*", "projects::gateway::images"]
+
+[area.accounts]
+source = [
+  "join/account", "join/agent_use", "join/paid_models", "join/profiles", "join/usage",
+  "join/usage_totals", "host/access", "host/account", "host/leaving", "host/limits",
+  "host/login", "host/proof", "host/protected", "host/trust",
+  "tests/join/account", "tests/join/accounts", "tests/join/login", "tests/join/one_signin",
+  "tests/join/policy", "tests/join/trusted",
+]
+host = ["*", "accounts", "one_signin", "trusted"]
+joined = ["line::login"]
+
+[area.page]
+source = [
+  "join/activity", "join/gui_read", "join/reads", "join/reply", "join/search", "join/sidebar",
+  "join/summary", "join/traces", "join/view", "host/activity", "host/browser", "host/page",
+  "host/mcp/query", "host/mcp/reads", "host/push", "host/updates", "host/vital",
+  "tests/join/browser",
+]
+host = ["browser", "waits::*", "waits::mute"]
+
+[area.translation]
+source = ["host/translation", "tests/join/translation"]
+host = ["translation"]
+
+[area.storage]
+source = ["host/flush", "host/storage", "host/everyday", "tests/join/everyday"]
+host = ["projects::gateway::notice_limits::everyday"]
+
+[area.extensions]
+source = ["host/extension", "tests/join/extension_start"]
+host = ["*"]
+
+[area.machines]
+source = [
+  "execution", "join/memory", "join/project", "host/checkout", "host/files", "host/link",
+  "host/machine", "host/pack", "host/placed",
+  "tests/join/checkout", "tests/join/files", "tests/join/floor", "tests/join/memory",
+  "tests/join/projects", "tests/join/suspension",
+]
+host = ["*", "checkout", "files", "projects::*", "projects::memory"]
+
+[area.purge]
+source = [
+  "join/folder_defaults", "join/folder_erase", "join/folder_trash", "join/folders",
+  "join/purge", "join/remains", "join/return_check", "join/shelved", "join/trash_family",
+  "join/trash_waits", "join/upgrade", "host/folders", "host/trash",
+  "tests/join/folders", "tests/join/purge", "tests/join/trash", "tests/join/way_back",
+]
+host = ["waits::folders", "waits::purge", "waits::trash"]
+
+# Since the split of 31 December service-core grew by 11,000 lines. From now on
+# it only shrinks: whoever takes lines out lowers the number. Lines of branches
+# that were open on 2 January 2027 are allowed on top, one row for each. A
+# landing removes its row, and adds what it used to the number.
+[size]
+service-core = 105447
+
+[size.open]
+mcp-depth-2 = 3708
+mcp-repairs = 2899
+install-request = 2485
+brain-hands = 2072
+google-head = 1632
+maintenance = 1356
+recovery-2 = 853
+ledger-nonblocking = 695
+small-gaps = 593
+open-faster-readers = 666
+idle-renewal = 665
+mcp-plugins = 359
+questions-bounded = 314
+review-worktree = 266
+continue-after-stop = 172
+accounts-resets = 142
+claim-bounded = 37
+
+# No test waits for real time: a test moves the clock. These are the old places
+# that still do, in all tests. The number only becomes smaller, and ends at zero.
+[time]
+places = 466
+
+# They wait 12 s and longer for real limits of the service. Until those limits
+# are short in the tests, only a release runs them, or somebody by name.
+[late]
+host = [
+  "automations::capacity::consecutive_expired_slots_end_before_an_ordinary_start",
+  "automations::capacity::same_due_time_survives_start_spacing",
+  "one_signin::newer_credential_requires_proof_for_this_account_and_attempt",
+  "projects::gateway::call_model_agrees_on_receipt_and_worker_start",
+  "projects::gateway::notice_limits::control::an_answer_can_wait_for_the_result",
+  "projects::gateway::notice_limits::control::an_interrupt_stops_its_turn_after_a_crash",
+  "projects::gateway::notice_limits::control::apart::a_running_session_that_cannot_be_read_is_shown",
+  "projects::gateway::notice_limits::control::apart::a_session_at_rest_that_cannot_be_read_is_shown",
+  "projects::gateway::notice_limits::control::apart::one_broken_session_holds_up_no_other_one",
+  "projects::gateway::notice_limits::control::a_watched_message_that_a_person_adds_to_a_turn_ends_with_it",
+  "projects::gateway::notice_limits::control::only_open_sessions_of_the_same_person_take_messages",
+  "projects::gateway::notice_limits::delivery_call_behind_a_starting_prompt",
+  "projects::gateway::notice_limits::everyday::the_idle_time_changes_while_running_and_a_bad_edit_changes_nothing",
+  "projects::gateway::notice_limits::running_child_waits_for_real_end",
+  "projects::gateway::notice_limits::stuck_places::a_call_can_be_stopped_while_its_worker_starts",
+  "projects::gateway::notice_limits::stuck_places::a_call_right_after_the_end_of_another_is_accepted",
+  "projects::gateway::notice_limits::stuck_places::a_call_waits_for_a_place_without_a_limit",
+  "projects::gateway::notice_limits::stuck_places::a_call_whose_turn_may_not_leave_says_why_and_ends",
+  "projects::gateway::notice_limits::stuck_places::a_failed_call_stays_failed_in_the_service_before",
+  "projects::gateway::notice_limits::stuck_places::one_stop_is_enough_before_the_turn_begins",
+  "projects::gateway::notice_limits::waiting_checkout_reports_one_bind_during_streaming_and_disconnect",
+  "projects::gateway::notice_limits::wakes::a_held_caller_is_not_started_again",
+  "projects::gateway::notice_limits::wakes::a_held_caller_is_not_tried_again",
+  "projects::gateway::notice_limits::wakes::a_notice_that_surely_was_not_sent_is_sent_again",
+  "projects::gateway::notice_limits::wakes::a_notice_waits_for_who_is_at_work_also_across_a_restart",
+  "projects::gateway::notice_limits::wakes::a_refused_person_wake_does_not_spend_the_rest_of_the_reserve",
+  "projects::gateway::notice_limits::wakes::a_refused_person_wake_retries_with_spacing_when_there_is_room",
+  "projects::gateway::notice_limits::wakes::a_start_that_surely_did_not_happen_is_tried_again",
+  "projects::gateway::notice_limits::wakes::a_start_tried_again_leaves_the_last_five_for_people",
+  "projects::gateway::notice_limits::worker_timings_follow_the_bound_prompt_without_text",
+  "slow::slow_machine_does_not_hold_up_another",
+  "waits::delivery_recovery::d4_acknowledged_but_lost",
+  "waits::delivery_recovery::d4_lost_end_on_live_line",
+  "waits::delivery_recovery::d4_lost_on_a_line_that_stays",
+  "waits::delivery_recovery::d4_quiet_then_idle",
+  "waits::delivery_recovery::d5_lost_background_on_return",
+  "waits::delivery_recovery::d5_lost_with_background_work",
+  "waits::delivery_recovery::delivery_slow_on_healthy_line",
+  "waits::drafting::overdue_drafts_keep_the_account_gap_across_restart",
+  "waits::fork::copy_probes::rv_handoff_race_and_kill",
+  "waits::hibernate::automatic_hold_and_background",
+  "waits::hibernate::refusals::page_refusals_do_not_stall_the_session",
+  "waits::hibernate::reload_probes::rv_reload_then_trash_and_kill_between",
+  "waits::idle_recovery::brake_covers_a_prompt_queued_during_hibernation",
+  "waits::idle_recovery::brake_expires_without_restart",
+  "waits::idle_recovery::brake_expiry_cannot_release_an_account_hold",
+  "waits::idle_recovery::brake_watch_without_a_machine",
+  "waits::pausing::pausing_survives_a_kill_at_each_step",
+  "waits::pausing::the_order_of_presses_holds_for_every_text",
+  "waits::purge::a_copy_keeps_its_beginning_and_a_checkout_its_work",
+  "waits::purge::a_copy_keeps_its_beginning_with_links_on",
+  "waits::purge::a_kill_during_the_deletion_leaves_all_or_nothing",
+  "waits::renewal::a_held_start_resumes_in_the_fresh_conversation",
+  "waits::renewal::a_long_conversation_holds_up_no_write",
+  "waits::renewal::a_renewal_survives_a_kill_at_each_step",
+  "waits::restored::a_release_of_the_ledger_alone_would_send_again",
+  "waits::restored::a_restored_queue_and_timer_wait_for_a_person",
+  "waits::trash::trash_survives_a_kill_at_each_step",
+]
+joined = [
+]

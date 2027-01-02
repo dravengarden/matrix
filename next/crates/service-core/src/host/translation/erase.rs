@@ -5,13 +5,14 @@
 use super::{Reading, blocking};
 use crate::join::Joined;
 use anyhow::Result;
+use clock::Instant;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::json;
 use std::{
     collections::HashMap,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, UNIX_EPOCH},
 };
-use tokio::{sync::watch, time::Instant};
+use tokio::sync::watch;
 
 type Erase = (i64, String, String);
 
@@ -180,7 +181,7 @@ impl Reading {
     }
 
     fn erased(&self, id: i64) -> Result<()> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+        let now = clock::wall().duration_since(UNIX_EPOCH)?.as_millis();
         let now = u64::try_from(now)?;
         self.db.write_with(|tx| {
             tx.execute(
@@ -215,7 +216,7 @@ impl Reading {
             }
             tokio::select! {
                 _ = stop.wait_for(|stopping| *stopping) => return,
-                () = tokio::time::sleep(pause.max(LOOK)) => {}
+                () = clock::sleep(pause.max(LOOK)) => {}
             }
         }
     }

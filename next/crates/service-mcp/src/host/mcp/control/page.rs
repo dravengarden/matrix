@@ -174,7 +174,7 @@ pub(super) async fn sessions(door: &Door) -> Result<Vec<Value>, Error> {
 }
 
 pub(super) fn now() -> u64 {
-    std::time::SystemTime::now()
+    clock::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX))
 }

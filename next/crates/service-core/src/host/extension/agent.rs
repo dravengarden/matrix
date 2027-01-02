@@ -83,7 +83,7 @@ impl Machines {
             wish,
             right,
         ));
-        match tokio::time::timeout(ANSWER, work).await {
+        match clock::timeout(ANSWER, work).await {
             Ok(done) => done.map_err(|_| why(UNKNOWN))?,
             Err(_) => Ok(()),
         }

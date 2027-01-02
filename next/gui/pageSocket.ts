@@ -307,7 +307,7 @@ export class Line extends EventTarget {
       this.#signed = signed;
       // The first line of a page leaves the way to the conversation it opens with.
       // Copies of the list mostly get the short answer that they still hold.
-      const asks = !this.#app.migrating && (this.#app.watchFirst || this.#app.firstSession == null || this.#app.firstSession === "" || this.#app.listings.size > 0);
+      const asks = !this.#app.migrating && (this.#app.watchFirst || this.#app.prepared !== undefined || this.#app.firstSession == null || this.#app.firstSession === "" || this.#app.listings.size > 0);
       const together = open || (!this.#app.migrating && !silent && this.#app.state === "away");
       if (!together) {
         if (asks && !silent) ask();

@@ -47,17 +47,23 @@ const network = async (input: RequestInfo | URL, init?: RequestInit): Promise<Re
   if (path === "/v1/me") return Response.json({ person: "p", expires_ms: Date.now() + 1_000_000 });
   if (path === "/v1/calls/stop") return new Response(null, { status: 202 });
   if (path === "/v1/projects") return Response.json({ accounts: [], projects: [] });
-  if (path === "/v1/watch")
+  if (path === "/v1/watch") {
+    let stop = () => {};
     return new Response(
       new ReadableStream<Uint8Array>({
         start(controller) {
-          drop = () => controller.error(new Error("cut"));
           const say = () => controller.enqueue(new TextEncoder().encode("{}\n"));
+          const beats = setInterval(() => controller.enqueue(new TextEncoder().encode('{"beat":true}\n')), 10_000);
+          const over = () => clearInterval(beats);
+          drop = () => { over(); controller.error(new Error("cut")); };
+          stop = over;
           if ((greeting !== 0 && !Number.isNaN(greeting))) setTimeout(say, greeting);
           else say();
         },
+        cancel: () => stop(),
       }),
     );
+  }
   if (path === "/v1/transcript") return Response.json({ events: [], first: 0, last: 0 });
   if (body.includes('"history"')) return Response.json({ tag: "record", items: [], summary: row("n-1") });
   if (path === "/v1/folders") return Response.json({ revision: 0, folders: [], places: [], sessions: [], rows: [] });

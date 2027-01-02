@@ -832,7 +832,7 @@ fn classify(error: &anyhow::Error) -> &'static str {
         _ if error.is::<serde_json::Error>() => "invalid_json",
         "review required" => "review_required",
         _ if error.is::<pack_host::Rejected>() => "pack_rejected",
-        _ if error.is::<tokio::time::error::Elapsed>() => "deadline",
+        _ if error.is::<clock::Elapsed>() => "deadline",
         _ if error.is::<std::io::Error>() => "io_error",
         _ => "backend_error",
     }

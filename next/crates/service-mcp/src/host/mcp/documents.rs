@@ -117,7 +117,7 @@ async fn present(
         // The request can overtake the last events of the worker.
         if late && tries < 8 {
             tries += 1;
-            tokio::time::sleep(std::time::Duration::from_millis(125)).await;
+            clock::sleep(std::time::Duration::from_millis(125)).await;
             continue;
         }
         match prepared? {

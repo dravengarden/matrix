@@ -13,10 +13,11 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response as Reply},
 };
+use clock::Instant;
 use futures_util::{StreamExt, stream};
 use tokio::{
     sync::{broadcast, watch},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// Frames that arrive within this time go in one line.
@@ -97,7 +98,7 @@ impl Growing {
                 self.due = self.rx.recv().await?.0 == self.session;
             }
             if let Some(last) = self.last {
-                tokio::time::sleep_until(last + TOGETHER).await;
+                clock::sleep_until(last + TOGETHER).await;
             }
             // From here on a notice is about something this read may miss.
             loop {

@@ -29,6 +29,8 @@ echo "tests chosen by main $chosen"
 git archive "$chosen" next/overlay | tar -x -C "$tool"
 # The shell of the tested commit. The Pack needs a Rust with the Wasm target, which that shell does not hold.
 export WASM_TOOLCHAIN=/nix/store/2yhb985pk1li9ixgd26kcybcj95m33is-rust-minimal-1.99.1
+# The full regression runs only for a named candidate, while the lock above is held. See tools/native.py.
+export NEXT_CANDIDATE; NEXT_CANDIDATE=$(git rev-parse "$rev^{commit}")
 # Each shell nests a folder in TMPDIR, and sockets need short paths.
 short=$(mktemp -d -p /srv/storage/fast0/agent/tmp t.XXXX)
 trap 'rm -rf "$tool" "$short"' EXIT

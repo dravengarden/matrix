@@ -1,8 +1,9 @@
 use super::*;
+use clock::Instant;
 use service::{http::Backend, join::ProviderKind};
 use std::{
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 fn person() -> Caller {

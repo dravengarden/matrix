@@ -300,7 +300,7 @@ async fn automatic_for_everyone_after_four_quiet_hours() -> Result<()> {
         )?)
     };
     let quiet_for = |l: &Lab, ms: u64| -> Result<()> {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+        let now = clock::wall().duration_since(std::time::UNIX_EPOCH)?;
         let at = u64::try_from(now.as_millis())? - ms;
         let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
         db.busy_timeout(Duration::from_secs(5))?;

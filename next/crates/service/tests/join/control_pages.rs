@@ -43,7 +43,7 @@ async fn diagnostics_show_codes_and_states_and_no_text() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut r = pair(root.path(), offered).await?;
     let now = u64::try_from(
-        std::time::SystemTime::now()
+        clock::wall()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis(),
     )?;

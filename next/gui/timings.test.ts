@@ -88,7 +88,7 @@ test("without the offer a request leaves as it is and nothing is kept", async ()
   page.dispatchEvent(new Event("visibilitychange"));
   expect(seen).toEqual(["/v1/transcript", init]);
   expect(seen[1]).toBe(init);
-  expect(store.size).toBe(0);
+  expect(store.has("matrix:timings")).toBe(false);
 });
 
 test("an address becomes a template and a body gives IDs only", () => {
@@ -174,7 +174,7 @@ test("a report waits for a person, gives way to one, and survives the page", asy
   expect(record(JSON.parse(store.get("matrix:timings") ?? "null"))).toBe(true);
   timings.clear();
   next.clear();
-  expect(store.size).toBe(0);
+  expect(store.has("matrix:timings")).toBe(false);
 });
 
 test("a service that is gone costs a bounded memory and few tries", async () => {

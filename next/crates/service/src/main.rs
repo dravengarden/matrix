@@ -12,6 +12,7 @@ enum Everyday {
 }
 
 fn main() -> Result<()> {
+    clock::start();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         // The unit allows 512 tasks. Further work waits instead of failing.

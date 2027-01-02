@@ -457,7 +457,7 @@ impl<'a> Search<'a> {
             limit,
             chars,
         } = self;
-        let started = std::time::Instant::now();
+        let started = clock::Instant::now();
         let mut matches = Vec::new();
         let mut scanned = 0;
         let mut cursor = before;

@@ -77,13 +77,13 @@ fn inside<'a>(path: &'a str, root: &str) -> Option<&'a str> {
 /// then counts as unreadable.
 async fn images(d: &Door, wanted: &Wanted) -> Files {
     const ALL: usize = 32 * 1024 * 1024;
-    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
+    let end = clock::Instant::now() + std::time::Duration::from_secs(6);
     let (mut images, mut total) = (BTreeMap::new(), 0);
     for path in &wanted.paths {
         let image = match inside(path, &wanted.place.root) {
             None => Err(OUTSIDE),
             Some(_) if total > ALL => Err(TOGETHER),
-            Some(path) => tokio::time::timeout_at(end, picture(d, &wanted.place, path))
+            Some(path) => clock::timeout_at(end, picture(d, &wanted.place, path))
                 .await
                 .unwrap_or(Err("the Machine took too long to send this image; retry")),
         };
