@@ -610,6 +610,7 @@ impl Machines {
             traces.machine(number, since.map_or(0, |at| now().saturating_sub(at)))
         });
         let mut ended = |why| {
+            eprintln!("DEBUG line ended {why}");
             if let Some(line) = &mut line {
                 line.end = why;
             }
