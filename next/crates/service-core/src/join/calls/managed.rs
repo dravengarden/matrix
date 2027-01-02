@@ -15,8 +15,114 @@ pub struct Start {
     pub reason: Option<String>,
     pub notify: bool,
 }
+
+/// The caller's work cannot be given to the child, so nothing starts.
+#[derive(Debug)]
+pub struct NoSource(pub &'static str);
+impl std::fmt::Display for NoSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for NoSource {}
+
+const NO_TREE: &str =
+    "a review needs a caller with its own Git worktree that is ready; nothing was started";
+const ELSEWHERE: &str = "no account of this provider on the Machine of your worktree can take the call, so the child could not read your change; nothing was started. Choose another provider";
+const STALE: &str = "a review child keeps the copy of your worktree from its start and cannot see later changes; nothing was started. Use a fresh review.start and put the earlier findings in focus";
+const KEPT: &str = "\n\nYour worktree is still the copy from the start of this conversation. Later changes of the caller are not in it.";
+
+/// What the child of a managed call reads. Only this value gives out the
+/// instruction, so its words and the worktree belong together.
+#[derive(Clone)]
+pub(super) enum Reads {
+    /// A worktree of its own that begins with the commits and the uncommitted
+    /// files of this tree of the caller. The Machine never writes the source.
+    Copy(String),
+    /// The worktree from the start of the conversation.
+    Kept,
+    /// The files which the Machine already copied for a picture.
+    Picture,
+    /// The fixed directory of an account without projects.
+    Folder,
+}
+impl Reads {
+    pub(super) fn of(root: &Joined, parent: &str, start: &Start) -> Result<Self> {
+        let review = start.purpose != "analysis";
+        if start.image.is_some() {
+            return Ok(Self::Picture);
+        }
+        if start.child.is_some() {
+            ensure!(!review, NoSource(STALE));
+            return Ok(Self::Kept);
+        }
+        if root.registration(parent)?.project().is_none() {
+            ensure!(!review, NoSource(NO_TREE));
+            return Ok(Self::Folder);
+        }
+        let tree = root.db.read_with(|tx| ready_tree(tx, parent))?;
+        Ok(Self::Copy(tree.context(NoSource(NO_TREE))?))
+    }
+    fn instruction(&self, start: &Start) -> String {
+        match self {
+            Self::Kept => format!("{}{KEPT}", start.instruction),
+            _ => start.instruction.clone(),
+        }
+    }
+    /// An account on the caller's Machine must take a call that copies.
+    pub(super) fn local(&self, found: bool) -> Result<()> {
+        ensure!(found || !matches!(self, Self::Copy(_)), NoSource(ELSEWHERE));
+        Ok(())
+    }
+    /// In the write that accepts the call, after the child has its place.
+    pub(super) fn check(&self, tx: &Transaction<'_>, caller: &str, child: &str) -> Result<()> {
+        if let Self::Copy(tree) = self {
+            same_repository(tx, caller, child).context(NoSource(ELSEWHERE))?;
+            ensure!(
+                ready_tree(tx, caller)?.as_ref() == Some(tree),
+                NoSource(NO_TREE)
+            );
+        }
+        Ok(())
+    }
+}
+
+/// One row by its key. The name of a ready tree never changes.
+fn ready_tree(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    Ok(tx
+        .query_row(
+            "SELECT name FROM service_projects JOIN service_worktrees USING(session)
+             WHERE session=? AND cwd IS NOT NULL",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// The tree of the caller with which the one of a managed child begins. One
+/// row by the index of the child. Without that tree it is an error, never
+/// another worktree.
+pub(in crate::join) fn copied_tree(tx: &Transaction<'_>, child: &str) -> Result<Option<String>> {
+    let caller: Option<String> = tx
+        .query_row(
+            "SELECT caller FROM agent_calls WHERE child=? AND instr(input_digest,':')>0 LIMIT 1",
+            [child],
+            |r| r.get(0),
+        )
+        .optional()?;
+    caller
+        .map(|caller| ready_tree(tx, &caller)?.context(NoSource(NO_TREE)))
+        .transpose()
+}
+
 impl Start {
-    pub(super) fn request(&self, root: &Joined, parent: &str, source: &str) -> Result<CallStart> {
+    pub(super) fn request(
+        &self,
+        root: &Joined,
+        parent: &str,
+        source: &str,
+        reads: &Reads,
+    ) -> Result<CallStart> {
         let review = self.purpose != "analysis" && self.image.is_none();
         let provider = if self.provider == "auto" && (!review || !root.review_routing) {
             root.preferred_target(parent)?
@@ -38,7 +144,7 @@ impl Start {
             } else {
                 CallPurpose::Task
             },
-            text: self.instruction.clone(),
+            text: reads.instruction(self),
             title: self.title.clone(),
             preset: self.preset.clone(),
             base: None,
@@ -96,7 +202,12 @@ impl Row {
                 "review"
             })
     }
-    pub(super) fn continuation(root: &Joined, parent: &str, start: &Start) -> Result<CallContinue> {
+    pub(super) fn continuation(
+        root: &Joined,
+        parent: &str,
+        start: &Start,
+        reads: &Reads,
+    ) -> Result<CallContinue> {
         let child = start.child.as_ref().context("missing child")?;
         let row = root.db.read_with(|tx| {
             Ok(tx.query_row(
@@ -119,7 +230,7 @@ impl Row {
         );
         Ok(CallContinue {
             call: row.id,
-            text: start.instruction.clone(),
+            text: reads.instruction(start),
         })
     }
     pub(super) fn summary(&self, root: &Joined) -> Result<Value> {
@@ -248,6 +359,34 @@ impl std::fmt::Display for TurnLimit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_child_copies_the_tree_of_its_caller_or_nothing() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE service_projects(session,machine,root,cwd);
+      CREATE TABLE service_worktrees(session,name);
+      CREATE TABLE agent_calls(caller,child,input_digest);
+      INSERT INTO service_projects VALUES('p','one','/source','/trees/p'),('c','one','/source',NULL);
+      INSERT INTO service_worktrees VALUES('p','p'),('c','c');
+      INSERT INTO agent_calls VALUES('p','c','silent:review:x'),('p','native','x');",
+        )?;
+        assert_eq!(copied_tree(&tx, "c")?.as_deref(), Some("p"));
+        // The older form pins its commits in its text.
+        assert_eq!(copied_tree(&tx, "native")?, None);
+        let reads = Reads::Copy("p".into());
+        reads.check(&tx, "p", "c")?;
+        let refused = |reads: &Reads| reads.check(&tx, "p", "c").unwrap_err().is::<NoSource>();
+        tx.execute(
+            "UPDATE service_projects SET machine='two' WHERE session='c'",
+            [],
+        )?;
+        assert!(refused(&reads));
+        tx.execute("UPDATE service_projects SET machine='one',cwd=NULL", [])?;
+        assert!(refused(&reads));
+        assert!(copied_tree(&tx, "c").is_err());
+        Ok(())
+    }
     #[test]
     fn only_a_delivered_owner_turn_reopens_the_budget() -> Result<()> {
         let mut db = rusqlite::Connection::open_in_memory()?;

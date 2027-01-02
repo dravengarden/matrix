@@ -108,6 +108,7 @@ pub(super) struct Record {
     cancel: Option<String>,
     selected: Option<selection::Plan>,
     mode: Option<&'static str>,
+    reads: Option<managed::Reads>,
 }
 #[derive(Clone)]
 enum Authority {
@@ -231,8 +232,11 @@ impl Record {
             )?,
             "children cannot call"
         );
-        if self.purpose == "review" {
+        if self.purpose == "review" && self.reads.is_none() {
             same_repository(tx, caller, child)?;
+        }
+        if let Some(reads) = &self.reads {
+            reads.check(tx, caller, child)?;
         }
         let count = |sql: &str| tx.query_row(sql, [caller], |r| r.get::<_, u32>(0));
         ensure!(
@@ -647,8 +651,13 @@ pub(super) const SIGNED_OUT: Unstarted = Unstarted {
     code: "authentication_required",
     text: "its account is signed out",
 };
+pub(super) const NO_COPY: Unstarted = Unstarted {
+    stop: "preparation-failed:",
+    code: "preparation_failed",
+    text: "the worktree of its caller could not be copied",
+};
 fn cause(operation: &str) -> Option<&'static Unstarted> {
-    [&LATE, &OFFLINE, &SIGNED_OUT]
+    [&LATE, &OFFLINE, &SIGNED_OUT, &NO_COPY]
         .into_iter()
         .find(|cause| operation.starts_with(cause.stop))
 }
@@ -715,6 +724,7 @@ impl Joined {
             cancel: Some(id.into()),
             selected: None,
             mode: None,
+            reads: None,
         };
         let _guard = self
             .entering(&by, &request)
@@ -882,6 +892,10 @@ async fn invoke_once(
     let mut requested_preset = None;
     let mut review = None;
     let fresh = action == "calls.start";
+    let reads = managed
+        .as_ref()
+        .map(|start| managed::Reads::of(root, &parent, start))
+        .transpose()?;
     let mut waits = false;
     let (request, account, title, purpose, text, cancel) = match action {
         "calls.cancel" => {
@@ -911,8 +925,8 @@ async fn invoke_once(
             )
         }
         "calls.start" => {
-            let mut q: CallStart = match &managed {
-                Some(input) => input.request(root, &parent, &reg.provider)?,
+            let mut q: CallStart = match managed.as_ref().zip(reads.as_ref()) {
+                Some((input, reads)) => input.request(root, &parent, &reg.provider, reads)?,
                 None => serde_json::from_value(args)?,
             };
             if q.purpose == CallPurpose::Task && q.preset.is_some() {
@@ -929,7 +943,6 @@ async fn invoke_once(
                 requested_preset = q.preset.take();
             }
             let (purpose, mut text) = if managed.is_some() && q.purpose == CallPurpose::Review {
-                ensure!(reg.project().is_some(), "review requires a project");
                 ("review", q.text.clone())
             } else {
                 instruction(&q, reg.project())?
@@ -960,6 +973,10 @@ async fn invoke_once(
                     q.account = Some(service.scope.clone());
                 }
             }
+            if let Some(reads) = &reads {
+                let one = root.members.is_empty() && !root.directory_root;
+                reads.local(one || q.account.is_some())?;
+            }
             let req = Request::Create(Create {
                 title: None,
                 sources: None,
@@ -984,8 +1001,8 @@ async fn invoke_once(
             )
         }
         "calls.continue" => {
-            let mut q: CallContinue = match &managed {
-                Some(input) => Row::continuation(root, &parent, input)?,
+            let mut q: CallContinue = match managed.as_ref().zip(reads.as_ref()) {
+                Some((input, reads)) => Row::continuation(root, &parent, input, reads)?,
                 None => serde_json::from_value(args)?,
             };
             let row = get(&q.call)?;
@@ -1089,6 +1106,7 @@ async fn invoke_once(
     let record = Record {
         image: managed.as_ref().and_then(|q| q.image.clone()),
         mode,
+        reads,
         policy,
         requested_preset,
         review,

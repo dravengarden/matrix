@@ -7,6 +7,9 @@ struct Rig {
     defer_start: bool,
     late: Vec<Value>,
     defer_checkout: bool,
+    /// The tree with which each checkout begins, and the reason to refuse them.
+    bases: BTreeMap<String, Value>,
+    no_checkout: Option<&'static str>,
     host: Process,
     ws: Socket,
     grants: BTreeMap<String, Value>,
@@ -74,6 +77,8 @@ impl Rig {
         let ws = trusted::connect(&host, &key, &enc, "0.1.0", &["/", "/source"]).await?;
         Ok(Self {
             defer_checkout: false,
+            bases: Default::default(),
+            no_checkout: None,
             defer_start: false,
             late: vec![],
             host,
@@ -140,6 +145,13 @@ impl Rig {
             match c["command"].as_str() {
                 Some("adapter_request") => {
                     let s = c["payload"]["session_id"].as_str().unwrap().to_owned();
+                    let base = c["payload"]["base_session_id"].clone();
+                    self.bases.insert(s.clone(), base);
+                    if let Some(why) = self.no_checkout {
+                        let no = json!({"type":"event","event":{"event":"adapter_response","request_id":c["request_id"],"accepted":false,"detail":why}});
+                        self.ws.send(Message::Text(no.to_string().into())).await?;
+                        continue;
+                    }
                     if self.defer_checkout && s != "n-a" {
                         continue;
                     }

@@ -808,6 +808,16 @@ impl Joined {
         })
     }
 
+    /// The Machine refused to copy the caller's tree for this managed child.
+    fn copy_failed(&self, child: &str) -> Result<bool> {
+        self.db.read_with(|tx| {
+            Ok(
+                matches!(Self::checkout_in(tx, child)?, project::Checkout::Failed(_))
+                    && calls::managed::copied_tree(tx, child)?.is_some(),
+            )
+        })
+    }
+
     /// Why this call fails now, with nothing of it sent and its start not sent
     /// either. A lost sign-in fails at once. A place or a permitted start comes
     /// some day, so waiting for one never does.
@@ -839,6 +849,8 @@ impl Joined {
         };
         let cause = if signed_out {
             &calls::SIGNED_OUT
+        } else if self.copy_failed(child)? {
+            &calls::NO_COPY
         } else {
             let free = matches!(
                 gate,
