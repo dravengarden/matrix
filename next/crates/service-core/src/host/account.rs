@@ -64,7 +64,7 @@ impl Route {
             && who
                 .strip_prefix("person:")
                 .is_none_or(|s| s.trim().is_empty())
-            && self.service.person_only_account(&a.provider)
+            && self.service.person_lifts_account(&a.provider)
         {
             return Err(Code::FORBIDDEN);
         }

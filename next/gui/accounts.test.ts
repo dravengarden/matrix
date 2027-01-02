@@ -83,7 +83,7 @@ test("a device code belongs to Codex alone", () => {
   expect(challenge("antigravity", login(device), 0)).toBeUndefined();
 });
 
-test("only a fresh Claude account with a Machine browser can sign in", () => {
+test("only a fresh Claude account can sign in", () => {
   expect(signsIn("claude-code", true)).toBe(true);
   expect((["codex", "antigravity", "claude-code"] as const).map((p) => signsIn(p))).toEqual([
     true,

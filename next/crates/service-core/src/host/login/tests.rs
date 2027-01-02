@@ -37,13 +37,11 @@ fn provider_fixture(root: &Path, provider: &str) -> Result<(Route, Journal)> {
     )?;
     if provider == "claude-code" {
         a.fresh_subscription = true;
-        a.admitted = false;
         a.service_signer = None;
-        a.policy = serde_json::from_str(include_str!(
-            "../../../../../host/accounts/claude-code.json"
-        ))?;
+        a.policy =
+            serde_json::from_str(include_str!("../../../../../host/accounts/claude-own.json"))?;
         a.policy.places.insert(settings::place());
-        protected::policy(&a.policy)?;
+        protected::policy(&a.policy, true)?;
         policy = a.effective()?;
     }
     let path = root.join("ledger");
@@ -1771,7 +1769,7 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
         "auth_contract_fingerprint":"native","admitted":true,"claude_handover":1,"provider":"claude-code",
         "provider_account_id":UUID,"provider_version":version,"provider_generation_digest":digest,
         "generation":"build","cwd":"/"}))?;
-    protected::policy(&a.policy)?;
+    protected::policy(&a.policy, false)?;
     a.policy = a.effective()?;
     let db = Journal::create(&root.path().join("ledger"), &root.path().join("witness"))?;
     let login = Login::open(&a, db.clone(), "scope");
@@ -2128,29 +2126,13 @@ fn fresh_subscription_requires_own_login_and_bound_browser_evidence() -> Result<
             .push(serde_json::to_value(frame).unwrap());
         true
     };
-    assert!(op(&route, begin(), &send).is_err());
+    // Nobody but the owner opens it, and only by the first sign-in.
     let account = route.account.as_ref().unwrap();
-    let (_keep, stop) = tokio::sync::watch::channel(false);
-    route.guard = Guard { stop };
-    let open = |who: &str, approval: &str| {
-        route.operate(
-            who,
-            serde_json::from_value(json!({"tag":"open","number":1,"approval":approval})).unwrap(),
-            false,
-            |_| unreachable!(),
-        )
-    };
-    assert!(open("local", "unrelated").is_err());
-    assert!(open("person:owner", &protected::approval(account)).is_err());
-    open("local", &protected::approval(account)).unwrap();
-    assert!(
-        op(
-            &route,
-            json!({"tag":"adopt","account_id":UUID,"generation":1,"request_id":"old"}),
-            &send
-        )
-        .is_err()
-    );
+    for who in ["local", "session:n-1", "person:"] {
+        assert!(protected::open(account, &route.authority, "scope", who).is_err());
+    }
+    let adopt = json!({"tag":"adopt","account_id":UUID,"generation":1,"request_id":"old"});
+    assert!(op(&route, adopt, &send).is_err());
     let reset = route.login().unwrap().resetting()?;
     assert!(op(&route, begin(), &send).is_err());
     drop(reset);
@@ -2184,6 +2166,7 @@ fn fresh_subscription_requires_own_login_and_bound_browser_evidence() -> Result<
     )?;
     assert_eq!(route.login().unwrap().current(), Some(1));
     let state = route.authority.state("scope").unwrap();
+    assert_eq!(state.admitted, Some(true), "the sign-in is enough");
     assert!(protected::moved(route.account.as_ref().unwrap(), &state));
     let account = Arc::make_mut(route.account.as_mut().unwrap());
     let machine = account.place.machine.clone();

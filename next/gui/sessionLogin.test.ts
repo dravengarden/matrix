@@ -166,9 +166,9 @@ test("only confirmed places of this account can start, with a safe primary-only 
   }
 });
 
-test("a fresh Claude challenge belongs only to its named Machine browser", async () => {
+test("a fresh Claude challenge belongs to its named account, with or without a browser of the Machine", async () => {
   const provider = "claude-code";
-  const account = { ...placement, provider, fresh_subscription:true, machine_browser:true };
+  const account = { ...placement, provider, fresh_subscription:true };
   const source = { session_login:true, accounts:[account, {...account,scope:"second"}] };
   const request = { ...start, method:"claude-subscription" };
   const auth = "/api/providers/claude-code/auth/request";
@@ -181,7 +181,7 @@ test("a fresh Claude challenge belongs only to its named Machine browser", async
     return Response.json({owner:"new",login_confirmed:false,brake_unseen:false,holds:[],
       login:{request_id:"request",state:"sent",generation:1,expires_at_ms:Date.now()+10000,verification_url:url,input_required:true}});
   });
-  for (const override of [{machine_browser:false},{fresh_subscription:false},{account:"another"}])
+  for (const override of [{fresh_subscription:false},{account:"another"}])
     expect(await read(path,request,{session_login:true,accounts:[{...account,...override}]})).toBeUndefined();
   expect(commands).toHaveLength(0);
   expect((await read(path,request,source))?.ok).toBe(true);

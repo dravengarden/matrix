@@ -25,7 +25,7 @@ pub(super) fn permitted(service: &Joined, reg: &Registration) -> Result<()> {
             && !service.person_only(&reg.provider, Some(&reg.digest))
             && matches!(
                 service.provider_kinds.get(&reg.digest),
-                Some(ProviderKind::Codex | ProviderKind::Antigravity)
+                Some(ProviderKind::Codex | ProviderKind::Antigravity | ProviderKind::Claude)
             ),
         "unavailable"
     );

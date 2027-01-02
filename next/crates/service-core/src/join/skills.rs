@@ -36,7 +36,7 @@ const SKILLS: [(&str, &str, &str); 5] = [
 /// What those texts name and this Matrix does not have. The only place for it:
 /// it goes beside the text in skills.load and into help("skills").
 pub(crate) const HERE: &str = "skill_md is the text of the first Matrix, unchanged. Different in this one: \
-(1) Providers are codex and antigravity. Claude, its presets and Fable cannot be called, reviewed with or delegated to, and there is no claude-code plugin. \
+(1) Providers are codex, antigravity and claude-code. Claude is called only where the person chose it as a target, with opus-default, or opus-high in a review tier that names it. Fable and opus-max cannot be called. \
 (2) routing_source is always skills. \
 (3) calls.capabilities shows no presets, round budgets, quota or tier routing yet; calls.start refuses a preset that is not allowed and names the allowed ones. \
 (4) For a review, give only the keys that help(\"review\") declares; root, base, task and files are refused where it does not name them. \
@@ -97,7 +97,7 @@ fn unique<T: Eq>(items: &[T]) -> bool {
 fn valid(c: &Configs) -> bool {
     let r = &c.review;
     let d = &c.delegation;
-    let supported = |p: &str| matches!(p, "codex" | "antigravity");
+    let supported = |p: &str| super::agent_defaults::supported(p);
     let check = |v: &Candidates, explicit: bool| {
         unique(v)
             && v.iter().all(|t| {
@@ -376,7 +376,7 @@ mod tests {
         assert_eq!(write(&tx, "owner", q.clone(), false)?, None);
         assert_eq!(snapshot(&tx, "owner")?.revision, 1);
         assert_eq!(snapshot(&tx, "other")?.configs.review.rounds.high_max, 3);
-        q.changes.review.as_mut().unwrap().tiers.high[0].provider = "claude-code".into();
+        q.changes.review.as_mut().unwrap().tiers.high[0].provider = "claude".into();
         assert_eq!(
             write(&tx, "owner", q.clone(), false)?,
             Some("operation_conflict")

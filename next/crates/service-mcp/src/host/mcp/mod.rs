@@ -85,7 +85,7 @@ enum Action {
 async fn enter(mut door: Door, raw: Value) -> Value {
     if !matches!(
         door.binding.launch.provider.as_str(),
-        "codex" | "antigravity"
+        "codex" | "antigravity" | "claude-code"
     ) || door.root.person_only_account(&door.binding.launch.provider)
     {
         return no("provider_refused");

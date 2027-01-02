@@ -23,6 +23,7 @@ export async function skillRequest(
     const families = {
       codex: ["default", "gpt-6.3-astra"],
       antigravity: ["default", "gemini-4-neon", "gemini-helium"],
+      "claude-code": ["default", "opus"],
     };
     return Response.json({
       ...data,

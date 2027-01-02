@@ -1150,18 +1150,16 @@ pub fn keeps_worker_alive_for_behavior(
         .is_some_and(|rule| rule.keep_worker_alive)
 }
 
+/// A prompt goes to a provider once. The signed Claude package still asks for a
+/// second try after an empty answer, but the first one may have counted.
 #[must_use]
-pub fn should_retry_without_visible_update(
-    behavior: &cowboy_provider_sdk::ProviderBehaviorContract,
-    detail: &str,
-    visible_update: bool,
-    retries: usize,
+pub const fn should_retry_without_visible_update(
+    _behavior: &cowboy_provider_sdk::ProviderBehaviorContract,
+    _detail: &str,
+    _visible_update: bool,
+    _retries: usize,
 ) -> bool {
-    !visible_update
-        && retries == 0
-        && behavior
-            .matching_error_rule(detail)
-            .is_some_and(|rule| rule.retry_once_without_visible_update)
+    false
 }
 
 #[must_use]

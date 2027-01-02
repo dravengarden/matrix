@@ -13,9 +13,13 @@ pub(super) fn admits(provider: &str) -> bool {
 }
 
 /// The reviewed policy in full. The host only adds the places of the account.
-pub(super) fn policy(policy: &ac::Policy) -> Result<()> {
-    let mut reviewed: ac::Policy =
-        serde_json::from_str(include_str!("../../../../host/accounts/claude-code.json"))?;
+/// An account of its own has the numbers of the previous Matrix.
+pub(super) fn policy(policy: &ac::Policy, own: bool) -> Result<()> {
+    let mut reviewed: ac::Policy = serde_json::from_str(if own {
+        include_str!("../../../../host/accounts/claude-own.json")
+    } else {
+        include_str!("../../../../host/accounts/claude-code.json")
+    })?;
     reviewed.places.clone_from(&policy.places);
     ensure!(*policy == reviewed, "changed account policy");
     ensure!(policy.places.len() == 1, "one account placement required");
@@ -40,6 +44,35 @@ pub(super) fn imported<'a>(a: &Account, state: &'a ac::State) -> Option<&'a ac::
 
 pub(super) fn approval(a: &Account) -> String {
     format!("fresh:{}:{}", a.uuid(), a.place.machine)
+}
+
+/// The first sign-in of the owner opens the account. The operator declared it
+/// in the configuration, and only an account without any history fits.
+pub(super) fn open(a: &Account, authority: &super::Authority, key: &str, who: &str) -> Result<()> {
+    let state = || (authority.state(key)).map_err(|_| anyhow::anyhow!("no account"));
+    let before = state()?;
+    if independent(a, &before) {
+        return Ok(());
+    }
+    ensure!(
+        a.fresh()
+            && who
+                .strip_prefix("person:")
+                .is_some_and(|s| !s.trim().is_empty())
+            && before.steps.is_empty()
+            && before.import_gate.is_none()
+            && before.imported.is_none(),
+        "independent subscription required"
+    );
+    let approval = approval(a);
+    let _ = authority
+        .handover(key, 1, ac::Step::OwnLogin { approval })
+        .map_err(|_| anyhow::anyhow!("account unavailable"))?;
+    ensure!(
+        independent(a, &state()?),
+        "independent subscription required"
+    );
+    Ok(())
 }
 
 /// A new subscription never inherits an imported receipt, even after reconfiguration.
@@ -294,18 +327,18 @@ mod tests {
         let mut good: ac::Policy =
             serde_json::from_str(include_str!("../../../../host/accounts/claude-code.json"))
                 .unwrap();
-        assert!(policy(&good).is_err(), "no place");
+        assert!(policy(&good, false).is_err(), "no place");
         good.places.insert(super::super::settings::place());
-        policy(&good).unwrap();
+        policy(&good, false).unwrap();
         let mut loose = good.clone();
         loose.own_login_allowed = true;
-        assert!(policy(&loose).is_err());
+        assert!(policy(&loose, false).is_err());
         let mut loose = good.clone();
         loose.limits.sessions_at_once = 2;
-        assert!(policy(&loose).is_err());
+        assert!(policy(&loose, false).is_err());
         let mut loose = good;
         loose.admission_needed = false;
-        assert!(policy(&loose).is_err());
+        assert!(policy(&loose, false).is_err());
     }
 
     #[test]

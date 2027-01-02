@@ -37,9 +37,9 @@ impl<'de> serde::Deserialize<'de> for AgentCatalog {
             enabled: Flag,
         }
         let wire: Wire = object(d)?;
-        if wire.policies.len() > 2 {
+        if wire.policies.len() > 3 {
             return Err(serde::de::Error::custom(format!(
-                "AgentCatalog.policies: expected length <= 2, got {:?}",
+                "AgentCatalog.policies: expected length <= 3, got {:?}",
                 wire.policies.len()
             )));
         }
@@ -121,6 +121,8 @@ pub struct CallDefaults {
     pub codex_preset: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub antigravity_preset: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_preset: Option<Id>,
     pub enabled: Flag,
     pub targets: Providers,
     pub preferred: Id,
@@ -136,6 +138,8 @@ impl<'de> serde::Deserialize<'de> for CallDefaults {
             codex_preset: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             antigravity_preset: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            claude_preset: Option<Id>,
             enabled: Flag,
             targets: Providers,
             preferred: Id,
@@ -173,10 +177,25 @@ impl<'de> serde::Deserialize<'de> for CallDefaults {
                 )));
             }
         }
+        for value in wire.claude_preset.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "CallDefaults.claude_preset: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
 
-        if wire.targets.len() > 2 {
+        if wire.targets.len() > 3 {
             return Err(serde::de::Error::custom(format!(
-                "CallDefaults.targets: expected length <= 2, got {:?}",
+                "CallDefaults.targets: expected length <= 3, got {:?}",
                 wire.targets.len()
             )));
         }
@@ -223,6 +242,7 @@ impl<'de> serde::Deserialize<'de> for CallDefaults {
         Ok(Self {
             codex_preset: wire.codex_preset,
             antigravity_preset: wire.antigravity_preset,
+            claude_preset: wire.claude_preset,
             enabled: wire.enabled,
             targets: wire.targets,
             preferred: wire.preferred,
@@ -1111,9 +1131,9 @@ impl<'de> serde::Deserialize<'de> for Review {
                 wire.explicit_only.len()
             )));
         }
-        if wire.availability_fallback_order.len() > 2 {
+        if wire.availability_fallback_order.len() > 3 {
             return Err(serde::de::Error::custom(format!(
-                "Review.availability_fallback_order: expected length <= 2, got {:?}",
+                "Review.availability_fallback_order: expected length <= 3, got {:?}",
                 wire.availability_fallback_order.len()
             )));
         }
@@ -1290,6 +1310,8 @@ pub struct SessionRules {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub antigravity_preset: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_preset: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_tools: Option<Flag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_recall: Option<Flag>,
@@ -1313,6 +1335,8 @@ impl<'de> serde::Deserialize<'de> for SessionRules {
             codex_preset: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             antigravity_preset: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            claude_preset: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             memory_tools: Option<Flag>,
             #[serde(default, deserialize_with = "present")]
@@ -1359,11 +1383,26 @@ impl<'de> serde::Deserialize<'de> for SessionRules {
                 )));
             }
         }
+        for value in wire.claude_preset.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "SessionRules.claude_preset: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
 
         for value in wire.targets.as_slice() {
-            if value.len() > 2 {
+            if value.len() > 3 {
                 return Err(serde::de::Error::custom(format!(
-                    "SessionRules.targets: expected length <= 2, got {:?}",
+                    "SessionRules.targets: expected length <= 3, got {:?}",
                     value.len()
                 )));
             }
@@ -1410,6 +1449,7 @@ impl<'de> serde::Deserialize<'de> for SessionRules {
         Ok(Self {
             codex_preset: wire.codex_preset,
             antigravity_preset: wire.antigravity_preset,
+            claude_preset: wire.claude_preset,
             memory_tools: wire.memory_tools,
             memory_recall: wire.memory_recall,
             enabled: wire.enabled,

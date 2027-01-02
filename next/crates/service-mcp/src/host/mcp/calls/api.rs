@@ -119,8 +119,10 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
         if input.purpose != "analysis" && mode != Mode::Reviews {
             return no("reviews_disabled");
         }
-        if !matches!(input.provider.as_str(), "auto" | "codex" | "antigravity")
-            || root.person_only_account(&input.provider)
+        if !matches!(
+            input.provider.as_str(),
+            "auto" | "codex" | "antigravity" | "claude-code"
+        ) || root.person_only_account(&input.provider)
         {
             return no("provider_refused");
         }

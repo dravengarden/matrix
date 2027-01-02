@@ -15,17 +15,21 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-fn supported(provider: &str) -> bool {
-    matches!(provider, "codex" | "antigravity")
+/// Whom an agent may call, and whose sessions may call.
+pub(crate) fn supported(provider: &str) -> bool {
+    matches!(provider, "codex" | "antigravity" | "claude-code")
 }
+
+/// Claude is called only after a person chose it as a target.
+const USUAL: [&str; 2] = ["codex", "antigravity"];
 
 fn valid(s: &CallDefaults) -> bool {
     super::route_review::valid(s)
         && (1..=3).contains(&s.concurrent)
         && matches!(s.per_turn, 4 | 8 | 16 | 32 | 64 | 128)
-        && s.targets.len() <= 2
+        && s.targets.len() <= 3
         && s.targets.iter().all(|v| supported(v))
-        && (s.targets.len() < 2 || s.targets[0] != s.targets[1])
+        && (s.targets.iter().enumerate()).all(|(n, v)| !s.targets[..n].contains(v))
         && (s.preferred == "auto" || s.targets.contains(&s.preferred))
 }
 
@@ -75,6 +79,7 @@ pub(crate) fn change(
     recent: bool,
 ) -> Result<std::result::Result<AgentPolicy, Refused>> {
     ensure!(supported(&row.provider), "invalid provider");
+    let usual = || offered.iter().filter(|p| USUAL.contains(*p));
     let before = memory.read(tx, owner, &row.provider)?;
     // A reset brings back the operator's values, so it can widen too.
     let after = memory.fill(owner, row.clone());
@@ -101,8 +106,9 @@ pub(crate) fn change(
     let default = CallDefaults {
         codex_preset: None,
         antigravity_preset: None,
+        claude_preset: None,
         enabled: true,
-        targets: offered.iter().map(|s| (*s).to_owned()).collect(),
+        targets: usual().map(|s| (*s).to_owned()).collect(),
         preferred: "auto".into(),
         concurrent: open.into(),
         per_turn: 32,
@@ -113,11 +119,12 @@ pub(crate) fn change(
         && ((next.enabled && !prior.enabled)
             || next.codex_preset != prior.codex_preset
             || next.antigravity_preset != prior.antigravity_preset
+            || next.claude_preset != prior.claude_preset
             || next.preferred != prior.preferred
             || next.targets != prior.targets
             || next.concurrent > prior.concurrent
             || next.per_turn > prior.per_turn
-            || (row.settings.is_none() && before.settings.is_some() && offered.len() != 2))
+            || (row.settings.is_none() && before.settings.is_some() && usual().count() != 2))
     {
         return Ok(Err(Refused::Recent));
     }
@@ -144,8 +151,9 @@ pub(crate) fn effective(
         .unwrap_or_else(|| CallDefaults {
             codex_preset: None,
             antigravity_preset: None,
+            claude_preset: None,
             enabled: true,
-            targets: vec!["codex".into(), "antigravity".into()],
+            targets: USUAL.map(Into::into).into(),
             preferred: "auto".into(),
             concurrent: open.into(),
             per_turn: 32,
@@ -259,6 +267,7 @@ mod tests {
         row.settings = Some(CallDefaults {
             codex_preset: None,
             antigravity_preset: None,
+            claude_preset: None,
             enabled: true,
             targets: vec!["antigravity".into()],
             preferred: "auto".into(),
@@ -373,6 +382,7 @@ mod tests {
         much.settings = Some(CallDefaults {
             codex_preset: None,
             antigravity_preset: None,
+            claude_preset: None,
             enabled: true,
             targets: vec!["antigravity".into()],
             preferred: "auto".into(),

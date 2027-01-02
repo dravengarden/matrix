@@ -39,7 +39,8 @@ impl Backend {
     pub(in crate::host) fn fits(&self, machines: &BTreeMap<String, String>) -> bool {
         !self.bindings.is_empty()
             && self.bindings.iter().all(|(provider, file)| {
-                matches!(provider.as_str(), "codex" | "antigravity") && file.is_absolute()
+                matches!(provider.as_str(), "codex" | "antigravity" | "claude-code")
+                    && file.is_absolute()
             })
             && self
                 .machines

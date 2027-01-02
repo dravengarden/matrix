@@ -17,10 +17,14 @@ function catalog(raw: unknown): T_AgentCatalog | undefined {
   const data = decodeAgentCatalog(raw["agent_catalog"]);
   if (data instanceof Refusal || data.open > 3 || data.enabled !== data.open > 0) return undefined;
   const ids = data.policies.map((p) => p.provider);
-  if (new Set(ids).size !== ids.length || ids.some((id) => !["codex", "antigravity"].includes(id)))
+  if (new Set(ids).size !== ids.length || ids.some((id) => !["codex", "antigravity", "claude-code"].includes(id)))
     return undefined;
   return data;
 }
+
+const pin = (saved: T_AgentPolicy["settings"], provider: string) =>
+  provider === "codex" ? saved?.codex_preset
+    : provider === "antigravity" ? saved?.antigravity_preset : saved?.claude_preset;
 
 /** Which memory switches count from the service configuration, not from the person. */
 function configured(raw: unknown, provider: string) {
@@ -37,10 +41,11 @@ function policy(data: T_AgentCatalog, row: T_AgentPolicy, raw: unknown) {
     ? (!origin.tools && row.memory_tools !== undefined) ||
       (!origin.recall && row.memory_recall !== undefined)
     : row.memory_tools === true || row.memory_recall === true;
+  // Claude is called only after a person chose it, as the service decides.
   const targets = data.policies
-    .filter((p) => saved === undefined || saved.targets.includes(p.provider))
+    .filter((p) => saved === undefined ? p.provider !== "claude-code" : saved.targets.includes(p.provider))
     .map((p) => {
-      const preset = p.provider === "codex" ? saved?.codex_preset : saved?.antigravity_preset;
+      const preset = pin(saved, p.provider);
       return { agent: p.provider, ...((preset != null && preset !== "") ? { preset } : {}) };
     });
   return {
@@ -112,8 +117,9 @@ function change(row: T_AgentPolicy, body: unknown, offered:boolean) {
   const pins: Record<string, unknown> = {};
   for (const item of calls["targets"]) {
     if (record(item) && item["preset"] !== undefined) {
-      if (item["agent"] !== "codex" && item["agent"] !== "antigravity") return undefined;
-      pins[item["agent"] + "_preset"] = item["preset"];
+      const agent = item["agent"] === "claude-code" ? "claude" : item["agent"];
+      if (agent !== "codex" && agent !== "antigravity" && agent !== "claude") return undefined;
+      pins[agent + "_preset"] = item["preset"];
     }
   }
   if (calls["self_calls"] !== targets.includes(row.provider)) return undefined;

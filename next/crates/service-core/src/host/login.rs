@@ -393,11 +393,10 @@ impl Login {
     ) -> Result<Option<LoginView>> {
         let fresh = route.account.as_ref().is_some_and(|a| a.fresh());
         let _opening = if fresh && matches!(cmd, Command::BeginLogin(_)) {
-            ensure!(
-                route.account.as_ref().is_some_and(|a| !a.admitted),
-                "close admission before sign-in"
-            );
-            Some(self.browser_change.try_lock()?)
+            let change = self.browser_change.try_lock()?;
+            let account = route.account.as_ref().context("no placement")?;
+            protected::open(account, &route.authority, &route.scope, who)?;
+            Some(change)
         } else {
             None
         };
@@ -797,9 +796,7 @@ impl Login {
                 let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&identity)?));
                 ensure!(
                     !protected::covers(&row.binding.provider)
-                        || (!account.admitted
-                            && !row.binding.adopted
-                            && protected::independent(account, &state))
+                        || (!row.binding.adopted && protected::independent(account, &state))
                         || old.is_some_and(|it| it.identity == hash),
                     "another identity"
                 );

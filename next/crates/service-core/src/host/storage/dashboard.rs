@@ -439,8 +439,7 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
         pending,
         uncertain,
         can_login: available
-            && ((a.fresh() && !a.admitted)
-                || matches!(a.provider.as_str(), "codex" | "antigravity" | "grok"))
+            && (a.fresh() || matches!(a.provider.as_str(), "codex" | "antigravity" | "grok"))
             && sign_in
             && (!signed_in
                 || pending

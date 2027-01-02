@@ -173,6 +173,11 @@ const OPEN_EFFORTS: &[&str] = &["low", "medium", "high", "default", "none", "min
 
 /// Retired models, and efforts that only a person may choose.
 fn allowed(choice: &Choice) -> Result<()> {
+    if choice.provider == "claude-code"
+        && (choice.model.as_deref()).is_some_and(|m| m.to_ascii_lowercase().contains("fable"))
+    {
+        return Err(No("fable_explicit_user_request_required", None).into());
+    }
     if choice.provider != "codex" {
         return Ok(());
     }
@@ -463,7 +468,9 @@ impl Joined {
         let matches_project =
             |p: &project::Project| p.machine == machine && (p.name == cwd || p.source_path == cwd);
         let choice = self.choice_here(owner, w, &matches_project)?;
-        if choice.provider.starts_with("claude") || self.person_only_account(&choice.provider) {
+        if (choice.provider.starts_with("claude") && choice.provider != "claude-code")
+            || self.person_only_account(&choice.provider)
+        {
             return Err(No(PERSON_ONLY, None).into());
         }
         allowed(&choice)?;

@@ -10,11 +10,11 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
 pub(super) struct Settings {
-    providers: [bool; 2],
+    providers: [bool; 3],
     open: u32,
     routing: bool,
 }
-const PROVIDERS: [&str; 2] = ["codex", "antigravity"];
+const PROVIDERS: [&str; 3] = ["codex", "antigravity", "claude-code"];
 
 pub(super) fn settings(cfg: &Config, routes: &BTreeMap<String, Route>) -> Option<Settings> {
     cfg.settings_agents.then(|| Settings {
@@ -111,7 +111,9 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
                     };
                     if !s.routing
                         && row.settings.as_ref().is_some_and(|v| {
-                            v.codex_preset.is_some() || v.antigravity_preset.is_some()
+                            v.codex_preset.is_some()
+                                || v.antigravity_preset.is_some()
+                                || v.claude_preset.is_some()
                         })
                     {
                         return Err((Code::UNPROCESSABLE_ENTITY, ""));

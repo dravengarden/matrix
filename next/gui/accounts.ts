@@ -107,11 +107,11 @@ export function challenge(
   provider: Account["provider"],
   login: T_LoginView | undefined,
   now: number,
-  freshBrowser = false,
+  own = false,
 ): Challenge | undefined {
   const url = login?.verification_url;
   if (
-    !signsIn(provider, freshBrowser) ||
+    !signsIn(provider, own) ||
     login?.state !== "sent" ||
     url === undefined ||
     !ADDRESS[provider].test(url) ||
@@ -129,8 +129,8 @@ export function challenge(
 }
 
 /** Moved subscriptions can only use the receipt of their handover. */
-export const signsIn = (provider: Account["provider"], freshBrowser = false): boolean =>
-  provider !== "claude-code" || freshBrowser;
+export const signsIn = (provider: Account["provider"], own = false): boolean =>
+  provider !== "claude-code" || own;
 
 export const pending = (login: T_LoginView | undefined): boolean =>
   login?.state === "sending" || login?.state === "sent";

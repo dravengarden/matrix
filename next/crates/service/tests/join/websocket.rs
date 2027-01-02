@@ -692,6 +692,9 @@ fn moved_account_config() -> Result<()> {
     assert_eq!(accepted(&cfg)?, cfg!(feature = "claude-open"));
     let mut pair = cfg.clone();
     pair["account"]["fresh_subscription"] = json!(true);
+    pair["account"]["policy"] =
+        serde_json::from_str(include_str!("../../../../host/accounts/claude-own.json"))?;
+    pair["account"]["policy"]["places"] = json!([place]);
     let mut other = pair["account"].clone();
     other["provider_account_id"] = json!(accounts::SECOND);
     pair["accounts"] = json!({"other":other});
@@ -708,14 +711,12 @@ fn moved_account_config() -> Result<()> {
         ("/accounts/other/provider_account_id", json!(UUID)),
         ("/machine_browsers/other", json!("code")),
         ("/session_login", json!(false)),
-        ("/account/admitted", json!(true)),
     ] {
         let mut bad = pair.clone();
         *bad.pointer_mut(path).unwrap() = value;
         assert!(!accepted(&bad)?, "{path}");
     }
     pair["account"]["admitted"] = json!(true);
-    pair["account"]["approved_generation"] = json!(1);
     assert_eq!(accepted(&pair)?, cfg!(feature = "claude-open"));
     pair["account"]["claude_handover"] = json!(1);
     assert!(!accepted(&pair)?, "mixed ownership");
@@ -834,6 +835,21 @@ fn head_config() -> Result<()> {
         change(&mut bad);
         assert!(!accepted(&bad)?, "{name}");
     }
+    // A Claude account of its own runs there, in an opened build only.
+    let place = json!(policy().places.first());
+    cfg["heads"]["fixture"]["providers"] = json!(["claude-code"]);
+    cfg["floors"] = json!({"fixture":{"path":"/floor","digest":"a".repeat(64),"anthropic":true}});
+    for switch in ["settings_providers", "settings_login", "session_login"] {
+        cfg[switch] = json!(true);
+    }
+    cfg["account"]["provider"] = json!("claude-code");
+    cfg["account"]["fresh_subscription"] = json!(true);
+    cfg["account"]["policy"] =
+        serde_json::from_str(include_str!("../../../../host/accounts/claude-own.json"))?;
+    cfg["account"]["policy"]["places"] = json!([place]);
+    assert_eq!(accepted(&cfg)?, cfg!(feature = "claude-open"));
+    cfg["account"]["fresh_subscription"] = json!(false);
+    assert!(!accepted(&cfg)?, "another service may still own it");
     Ok(())
 }
 

@@ -172,6 +172,7 @@ pub struct Joined {
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
     gateway_account: bool,
+    own_subscription: bool,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
     person_prompts: bool,
     session_options: bool,
@@ -399,6 +400,7 @@ impl Joined {
             roots: Default::default(),
             projects: None,
             gateway_account: false,
+            own_subscription: false,
             provider_kinds: Arc::default(),
             person_prompts: false,
             session_options: false,
@@ -724,6 +726,7 @@ impl Joined {
                 creation: op.into(),
                 idle_restart: !caller.automated()
                     && idle::permits_idle(&c.provider)
+                    && !self.person_only(&c.provider, Some(provider.digest()))
                     && self.idle_plugins.contains(provider.digest()),
             });
         }
