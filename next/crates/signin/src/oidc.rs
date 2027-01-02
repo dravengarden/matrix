@@ -34,6 +34,9 @@ const MAX_STARTS: usize = 4;
 /// The last place is for a browser with a session. A new sign-in is its only
 /// way to "sign out everywhere".
 const SIGNED_IN_STARTS: usize = 1;
+/// Of those for strangers one address never gets all, so that it cannot keep
+/// everybody else out. A person who fails once can try again.
+const ADDRESS_STARTS: usize = 2;
 const TOO_MANY: &str = "too many started, wait five minutes";
 /// A little longer than the issuer counts, because clocks differ.
 const START_WINDOW: u64 = 320;
@@ -56,7 +59,8 @@ struct Starts {
     approvals: HashMap<String, u64>,
     /// By digest of the browser's cookie. Lost in a restart: start again.
     pending: HashMap<String, Pending>,
-    recent: Vec<u64>,
+    /// When, and from which address.
+    recent: Vec<(u64, String)>,
     push: std::collections::HashSet<String>,
 }
 
@@ -126,18 +130,23 @@ impl Inner {
         self.starts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn begin(&self, origin: &str, signed_in: bool) -> Result<Response, Refusal> {
+    async fn begin(&self, origin: &str, signed_in: bool, from: &str) -> Result<Response, Refusal> {
         let now = (self.clock)();
         {
             let mut starts = self.starts();
             starts.pending.retain(|_, p| p.expires > now);
-            starts.recent.retain(|at| now.abs_diff(*at) < START_WINDOW);
+            starts
+                .recent
+                .retain(|(at, _)| now.abs_diff(*at) < START_WINDOW);
             let kept = if signed_in { 0 } else { SIGNED_IN_STARTS };
-            if starts.recent.len() >= MAX_STARTS - kept {
+            let of_address = starts.recent.iter().filter(|(_, by)| by == from).count();
+            if starts.recent.len() >= MAX_STARTS - kept
+                || !signed_in && of_address >= ADDRESS_STARTS
+            {
                 return Err(Refusal::Unavailable(TOO_MANY));
             }
             // Counted before the issuer is asked, and also if that fails.
-            starts.recent.push(now);
+            starts.recent.push((now, from.to_owned()));
         }
         let (address, started) = self.issuer.push(now, origin).await?;
         let secret = Secret::random().map_err(|_| Refusal::Unavailable("random numbers"))?;
@@ -298,6 +307,15 @@ fn opened(headers: &HeaderMap) -> bool {
         && all("sec-fetch-dest", |v| v == b"document")
 }
 
+/// The device that asks. The edge writes this header itself and drops what a
+/// client sent, so the last entry is the address that it saw. A program of this
+/// host that asks without the edge has none, and they all count as one.
+fn from(headers: &HeaderMap) -> &str {
+    let all = headers.get_all("x-forwarded-for").iter().next_back();
+    let all = all.and_then(|v| v.to_str().ok()).unwrap_or("");
+    all.rsplit(',').next().unwrap_or("").trim()
+}
+
 async fn begin(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Response, Refusal> {
     signin.origin(&headers)?;
     if !opened(&headers) {
@@ -307,7 +325,7 @@ async fn begin(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Respo
     let signed_in = matches!(person, Ok(crate::Who::Person { .. }));
     Ok(signin
         .0
-        .begin(signin.address(&headers)?, signed_in)
+        .begin(signin.address(&headers)?, signed_in, from(&headers))
         .await
         .unwrap_or_else(page))
 }

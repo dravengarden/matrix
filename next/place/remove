@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# remove gateway | node | host: takes away what `install` brought. The files under
-# /etc/matrix-place stay, they hold the keys. The way back is the way here in
+# remove gateway | node | host: takes away what `install` brought. With the node go
+# its copy and its keys: a new one gets new ones. The keys of the gateway and its
+# lines under /etc/matrix-place stay. The way back is the way here in
 # the other order: the gateway without the node, the node, its key at the main,
 # and last the role of the main. Only then an older release at the main.
 set -euo pipefail
@@ -13,7 +14,10 @@ case ${1:-} in
     rm -f /etc/systemd/system/matrix-place-node.service /opt/matrix-place/node /etc/matrix-place/node.json
     rm -rf /nix/var/nix/gcroots/matrix-place-node /var/lib/matrix-place-node /opt/matrix-place/app
     systemctl daemon-reload
-    echo "For good: credentials FILE revoke node NAME at the main, then delete main.json, node.key and the sign-in keys here." ;;
+    # What the key is for, never the key itself.
+    name=$(sed -nE 's/^node:([A-Za-z0-9_.:-]+)\.[^.]+$/\1/p' /etc/matrix-place/node.key 2>/dev/null || true)
+    rm -f /etc/matrix-place/{node.json.new,main.json,node.key,signin-key.json,signin-v1-seed}
+    echo "The copy and the keys of the node are gone here. Now at the main, or its key stays good: service credentials FILE revoke node ${name:-NAME}" ;;
   gateway)
     test ! -e /etc/systemd/system/matrix-place-node.service || { echo "first: remove node" >&2; exit 1; }
     units=(matrix-place-{gateway,watch,prefer}.service matrix-place-link@{a,b}-{calls,long}.service)
