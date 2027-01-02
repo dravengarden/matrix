@@ -72,8 +72,14 @@ fn now() -> u64 {
 }
 
 pub async fn initialize(cfg: &Config) -> Result<()> {
+    initialize_with(cfg, async { cfg.catalog().await.map(drop) }).await
+}
+/// The same with a check of its own for the Packs. A test that starts the
+/// service right after this has them checked there.
+#[doc(hidden)]
+pub async fn initialize_with(cfg: &Config, packs: impl Future<Output = Result<()>>) -> Result<()> {
     signin::SignIn::open(cfg.signin.clone())?;
-    cfg.catalog().await?;
+    packs.await?;
     let _journal = Journal::create(&cfg.ledger, &cfg.witness)?;
     trust::Keys::initialize(cfg)
 }

@@ -530,6 +530,10 @@ impl Joined {
             ensure!(self.db.next(actor, (self.now)())?.is_none(), BUSY);
             return Ok(());
         }
+        // A wake for nothing would repeat a pass that fails here without a pause.
+        if self.db.next(actor, (self.now)())?.is_none() {
+            return Ok(());
+        }
         self.wake_dispatch();
         let drain = async {
             let mut head = None;

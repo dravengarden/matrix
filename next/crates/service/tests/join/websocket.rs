@@ -1291,7 +1291,7 @@ mod slow_guest;
 #[path = "translation.rs"]
 mod translation;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn operational_settings_require_an_offer_and_a_person() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1331,7 +1331,13 @@ async fn operational_settings_require_an_offer_and_a_person() -> Result<()> {
     let (code, version) = host.request("/version", None, &browser).await?;
     assert_eq!(code, 200);
     let mut digest = Sha256::new();
-    std::io::copy(&mut fs::File::open(BIN)?, &mut digest)?;
+    // In simulated time the service is a part of this program.
+    let program = if stand::simulated() {
+        std::env::current_exe()?
+    } else {
+        BIN.into()
+    };
+    std::io::copy(&mut fs::File::open(program)?, &mut digest)?;
     assert_eq!(
         serde_json::from_str::<Value>(&version)?["version"],
         format!("{} {:x}", env!("CARGO_PKG_VERSION"), digest.finalize())

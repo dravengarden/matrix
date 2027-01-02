@@ -6,6 +6,8 @@ import { useDraftRoute } from "./documents/navigation";
 import { useEffect, useSyncExternalStore } from "react";
 import { persisted } from "@cowboy/state-store";
 import { createDualKeyStorage } from "./storageCompat";
+import type { SessionMeta } from "./protocol";
+import { openingSession } from "./sessionSelection";
 import { conn, useStoreSelector } from "./store";
 import {
   resolveWorkspaceBinding,
@@ -39,7 +41,12 @@ function notificationSessionDeepLink(): string | null {
   }
 }
 
-let activeSessionId = notificationSessionDeepLink() ?? activeSessionStore.get();
+const linkedSessionId = notificationSessionDeepLink();
+/** The loading row of the session this page was opened for. This device may
+ *  not know it yet; until the live list answers, no other session may take
+ *  its place. */
+export const linkedSession: SessionMeta | null = linkedSessionId === null ? null : openingSession(linkedSessionId);
+let activeSessionId = linkedSessionId ?? activeSessionStore.get();
 if (activeSessionId !== activeSessionStore.get()) activeSessionStore.set(activeSessionId);
 
 // Hash routes for workspace items that are not a Session.
@@ -91,7 +98,9 @@ export function useActiveWorkspaceBinding(): WorkspaceBinding | null {
   const draft = useDraftRoute();
   const doc = usePinnedDocRoute();
   return useStoreSelector(
-    (snapshot) => draft.active || doc ? null : resolveWorkspaceBinding(snapshot.sessions, selectedSessionId),
+    (snapshot) => draft.active || doc ? null : resolveWorkspaceBinding(
+      snapshot.sessions, selectedSessionId, snapshot.sessionsSource === "live" ? null : linkedSession,
+    ),
     (previous, next) =>
       previous?.sessionId === next?.sessionId &&
       previous?.cwd === next?.cwd &&

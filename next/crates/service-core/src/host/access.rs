@@ -114,7 +114,13 @@ pub fn protect(
     auth.protect(api, caller).merge(doors)
 }
 
-pub async fn credential(config: signin::Config, issue: bool, kind: &str, name: &str) -> Result<()> {
+/// The new secret, or none when it takes one back.
+pub async fn credential(
+    config: signin::Config,
+    issue: bool,
+    kind: &str,
+    name: &str,
+) -> Result<Option<signin::Secret>> {
     ensure!(crate::id("name", name).is_ok(), "invalid credential name");
     let key = match kind {
         "host" => format!("host:{name}"),
@@ -124,15 +130,13 @@ pub async fn credential(config: signin::Config, issue: bool, kind: &str, name: &
         _ => anyhow::bail!("expected host, node or session, host: and node: are reserved"),
     };
     ensure!(crate::id("name", &key).is_ok(), "credential name too long");
-    tasks::blocking(move || -> Result<()> {
+    tasks::blocking(move || {
         let auth = SignIn::open(config)?;
         if issue {
-            let secret = auth.credentials().issue(&key)?;
-            println!("{}", secret.expose());
-        } else {
-            auth.credentials().revoke(&key)?;
+            return Ok(Some(auth.credentials().issue(&key)?));
         }
-        Ok(())
+        auth.credentials().revoke(&key)?;
+        Ok(None)
     })
     .await?
 }
