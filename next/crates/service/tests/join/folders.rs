@@ -244,7 +244,7 @@ async fn return_with_all_offers() -> Result<()> {
     let prompt = pausing::sent(&mut l.ws, "active").await?;
     pausing::begins(&mut l.ws, "w", 5, &prompt).await?;
     let target = json!({"worker_epoch":"w","turn_id":prompt["command_id"]});
-    timeout(Duration::from_secs(6), async {
+    awaited(async {
         loop {
             let page = api_reading(
                 &l.host,
@@ -259,7 +259,7 @@ async fn return_with_all_offers() -> Result<()> {
         }
     })
     .await
-    .context("waiting for steer target")??;
+    .context("waiting for steer target")?;
     api(&l.host, &more("queued")).await?;
     let steer = json!({"tag":"steer","operation":"take","session":"n-a","prompt":"active",
         "text":"queued","target":target,"consume_source":{"kind":"queued","id":"queued"}});
