@@ -21,8 +21,9 @@ import type { ComposerWorkspaceProps } from "./composer/contracts";
 import {
   clearMobileKeyboardDismissed,
   dismissMobileSoftwareKeyboard,
+  endMobileWriting,
   noteMobileKeyboardDismissed,
-  releaseMobileComposerFocus,
+  personWritesOn,
   shouldPresentMobileKeyboardSurface,
 } from "./composer/mobileComposerFocus";
 import type {
@@ -201,7 +202,7 @@ export function ComposerWorkspace({
   // inline expand instead (composeFs is never set true there).
   const composeFs = surfaces.fullscreen;
   const dismissAfterMobileDelivery = useCallback((): void => {
-    if (desktop) return;
+    if (desktop || personWritesOn()) return;
 
     // Delivery ends this keyboard interaction even when WKWebView reports its
     // resized viewport for a few more frames. Keep the composer collapsed until
@@ -213,12 +214,8 @@ export function ComposerWorkspace({
     // button by the time the authoritative acknowledgement arrives. Clear both
     // possible owners. Modal/Popover teardown can restore the old Composer focus
     // on the following paint, so repeat once after that restoration opportunity.
-    dismissMobileSoftwareKeyboard();
-    releaseMobileComposerFocus();
-    globalThis.requestAnimationFrame(() => {
-      dismissMobileSoftwareKeyboard();
-      releaseMobileComposerFocus();
-    });
+    endMobileWriting();
+    globalThis.requestAnimationFrame(endMobileWriting);
   }, [desktop]);
   // Queue/Draft row taps are a fresh writing gesture. Delivery and hide-keyboard
   // latch the compact surface so a lagging visualViewport cannot resurrect the

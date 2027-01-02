@@ -30,8 +30,10 @@ import { shouldExpandInlineComposer } from "./mobileCompactEditorPolicy";
 import {
   didMobileSoftwareKeyboardClose,
   dismissMobileSoftwareKeyboard,
+  endMobileWriting,
   isMobileEditorFocusTransferPending,
   noteMobileKeyboardDismissed,
+  personWritesOn,
   releaseMobileComposerFocus,
 } from "./mobileComposerFocus";
 import type { ComposerEditorHandle } from "./PlatformComposerEditor";
@@ -89,10 +91,9 @@ export function useComposerContextActions({
       return;
     }
     if (timelineState.contextClearedSeq <= previous.seq) return;
-    if (touchInput) {
+    if (touchInput && !personWritesOn()) {
       setMobileInputResetBlocked(true);
-      dismissMobileSoftwareKeyboard();
-      releaseMobileComposerFocus();
+      endMobileWriting();
     }
   }, [sessionId, timelineState.contextClearedSeq, touchInput]);
   const compactContext = useCompactionContext({
@@ -131,14 +132,14 @@ export function useComposerContextActions({
       setImgSel(null);
       dismissMobileSoftwareKeyboard();
       releaseMobileComposerFocus();
-      globalThis.requestAnimationFrame(() => releaseMobileComposerFocus());
+      globalThis.requestAnimationFrame(endMobileWriting);
     }
     try {
       await runSessionAction(action, owner);
     } finally {
       if (action.kind === "reset") {
         surfaces.close("context");
-        if (touchInput) globalThis.requestAnimationFrame(() => releaseMobileComposerFocus());
+        if (touchInput) globalThis.requestAnimationFrame(endMobileWriting);
       }
     }
   }
