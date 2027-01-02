@@ -20,7 +20,7 @@ pub enum Status {
 /// Someone else has this claim. Found before the first write of this one, so
 /// this caller committed nothing and may send nothing.
 #[derive(Debug)]
-pub struct Claimed;
+pub struct Claimed {}
 
 impl std::fmt::Display for Claimed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -161,7 +161,7 @@ fn reserve(
     ensure!(
         !tx.prepare_cached("SELECT 1 FROM attempts WHERE attempt_id=?")?
             .exists([key])?,
-        Claimed
+        Claimed {}
     );
     let (payload, bound, item_id): (Vec<u8>, i64, String) = tx.query_row(
         "SELECT e.payload,e.item,d.input_id FROM dispatchable e JOIN log l USING(receipt)
