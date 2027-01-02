@@ -110,7 +110,7 @@ impl Journal {
             result
         });
         if result.is_ok() {
-            self.0.upkeep.cut(wait);
+            self.cut(wait);
         }
         result
     }

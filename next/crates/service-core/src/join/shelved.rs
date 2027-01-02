@@ -427,6 +427,10 @@ mod tests {
         (Adds, "/v1/pins/unpin", "join/pins.rs"),
         (Adds, "/v1/pins/repin", "join/pins.rs"),
         (Stays, "/v1/pins/remove", "join/pins.rs"),
+        // What a node asks for its copy. A page reaches none of them.
+        (Else, "/v1/node/next", "host/node/wire.rs"),
+        (Else, "/v1/node/compare", "host/node/wire.rs"),
+        (Else, "/v1/node/parts", "host/node/wire.rs"),
         (Else, "/v1/projects", "host/storage.rs"),
         (Reads, "/v1/pulls", "host/checkout.rs"),
         (Else, "/v1/push", "host/push.rs"),
@@ -539,11 +543,12 @@ mod tests {
     ];
     /// Parts of a path that a comparison uses, one of a test, and what the
     /// translator is asked, which is no route here.
-    const PARTS: [&str; 14] = [
+    const PARTS: [&str; 15] = [
         "/v1/",
         "/v1/../health",
         "/v1/account/",
         "/v1/account/{scope}",
+        "/v1/settings/",
         "/v1/settings/security",
         "/v1/settings/{way}/{label}",
         "/v1/{}",

@@ -601,7 +601,14 @@ impl Joined {
         self.db
             .read_with(|tx| steer_source::slots(tx, session))?
             .hide(&mut state);
-        let summary = self.summary(session, reg)?;
+        let summary = match &self.copied {
+            None => self.summary(session, reg)?,
+            Some(copied) => {
+                let mut summary = copied.fact(session)?.page.context("only the main knows")?;
+                self.db.read_with(|tx| summary::moving(tx, &mut summary))?;
+                summary
+            }
+        };
         let held = summary
             .issue
             .as_ref()
@@ -939,6 +946,70 @@ impl Joined {
         Ok(())
     }
 
+    pub(super) fn rows(
+        &self,
+        owner: &Principal,
+        directory: Vec<(u64, String, Option<Registration>)>,
+    ) -> Result<Vec<Summary>> {
+        let mut asleep = if matches!(owner, Principal::Person(_)) {
+            self.asleep(directory.iter().map(|(_, session, _)| session.as_str()))?
+        } else {
+            Default::default()
+        };
+        directory
+            .into_iter()
+            .map(|(_, session, reg)| {
+                let (_one, order) = self.notices.state(&session);
+                if let Some(copied) = &self.copied {
+                    let mut row = copied.fact(&session)?.list;
+                    self.db.read_with(|tx| summary::moving(tx, &mut row))?;
+                    row.order = Some(order);
+                    return Ok(row);
+                }
+                let Some(reg) = reg else {
+                    return self.broken_summary(&session, None, order);
+                };
+                let service = self.reader(&reg);
+                let mut summary = match service.read_summary(&session, &reg, owner.signed_in()) {
+                    Err(_) if self.unreadable(&session) => {
+                        return self.broken_summary(&session, Some(&reg), order);
+                    }
+                    other => other?,
+                };
+                summary.order = Some(order);
+                if !reg.owner.managed_by(owner) {
+                    summary.worktree = None;
+                    if let Some(call) = &mut summary.call {
+                        call.selection = None;
+                        call.preset = None;
+                    }
+                    summary.repository = None;
+                    summary.extensions = None;
+                    summary.pulls = None;
+                }
+                // Resume means something else for a dead worker which still
+                // holds its place than for one that has stopped.
+                if matches!(owner, Principal::Person(_))
+                    && (summary.again.is_some()
+                        || matches!(summary.start, Start::Unknown(_))
+                        || summary.issue.as_ref().is_some_and(|i| {
+                            i.input_id.starts_with("worker:returned:")
+                                || i.input_id.starts_with("worker:late:")
+                        }))
+                {
+                    summary.worker = service.shown_worker(&session)?;
+                } else if summary.activity == Activity::Idle && summary.queued == 0 {
+                    // A sleeping session reads right before anybody opens it.
+                    // Work which is still open is for the detail read to judge.
+                    summary.worker = asleep.remove(&session);
+                }
+                service.describe_handoff(owner, &reg, &mut summary)?;
+                Self::private_issue(owner, &mut summary);
+                Ok(summary)
+            })
+            .collect()
+    }
+
     fn listing(&self, owner: &Principal, after: u64) -> Result<Response> {
         // A page can start with the most recently created sessions. Mirror
         // rowids to keep the existing increasing, JS-safe keyset cursor.
@@ -989,62 +1060,34 @@ impl Joined {
             }
         });
         directory.truncate(limit);
-        let mut asleep = if matches!(owner, Principal::Person(_)) {
-            self.asleep(directory.iter().map(|(_, session, _)| session.as_str()))?
-        } else {
-            Default::default()
-        };
-        let sessions = directory
-            .into_iter()
-            .map(|(_, session, reg)| {
-                let (_one, order) = self.notices.state(&session);
-                let Some(reg) = reg else {
-                    return self.broken_summary(&session, None, order);
-                };
-                let service = self.reader(&reg);
-                let mut summary = match service.read_summary(&session, &reg, owner.signed_in()) {
-                    Err(_) if self.unreadable(&session) => {
-                        return self.broken_summary(&session, Some(&reg), order);
-                    }
-                    other => other?,
-                };
-                summary.order = Some(order);
-                if !reg.owner.managed_by(owner) {
-                    summary.worktree = None;
-                    if let Some(call) = &mut summary.call {
-                        call.selection = None;
-                        call.preset = None;
-                    }
-                    summary.repository = None;
-                    summary.extensions = None;
-                    summary.pulls = None;
-                }
-                // Resume means something else for a dead worker which still
-                // holds its place than for one that has stopped.
-                if matches!(owner, Principal::Person(_))
-                    && (summary.again.is_some()
-                        || matches!(summary.start, Start::Unknown(_))
-                        || summary.issue.as_ref().is_some_and(|i| {
-                            i.input_id.starts_with("worker:returned:")
-                                || i.input_id.starts_with("worker:late:")
-                        }))
-                {
-                    summary.worker = service.shown_worker(&session)?;
-                } else if summary.activity == Activity::Idle && summary.queued == 0 {
-                    // A sleeping session reads right before anybody opens it.
-                    // Work which is still open is for the detail read to judge.
-                    summary.worker = asleep.remove(&session);
-                }
-                service.describe_handoff(owner, &reg, &mut summary)?;
-                Self::private_issue(owner, &mut summary);
-                Ok(summary)
-            })
-            .collect::<Result<_>>()?;
+        let sessions = self.rows(owner, directory)?;
         Ok(Response::Listing(Listing {
             tag: ListingTag::Listing,
             sessions,
             next,
         }))
+    }
+
+    /// What only the person who opens it may use. A copy has it from the main.
+    pub(super) fn manage(
+        &self,
+        owner: &Principal,
+        reg: &Registration,
+        row: &mut Summary,
+    ) -> Result<()> {
+        if self.copied.is_some() {
+            return Ok(());
+        }
+        let session = row.session.clone();
+        if reg.owner == *owner && reg.provider == "codex" && !self.offers.selection.is_empty() {
+            row.review_model = route_review::preview(self, &session, reg).ok().flatten();
+        }
+        row.worker = self.shown_worker(&session)?;
+        if row.activity == Activity::Busy {
+            row.steer = self.steer_target(&session, reg)?;
+            row.wrap = self.wrap_target(&session, reg)?;
+        }
+        Ok(())
     }
 
     pub(super) fn read(&self, owner: &Principal, r: &Request) -> Result<Response> {
@@ -1156,10 +1199,7 @@ impl Joined {
             page.pause_mark = None;
         }
         if matches!(owner, Principal::Person(_)) && matches!(r, Request::History(_)) {
-            if reg.owner == *owner && reg.provider == "codex" && !self.offers.selection.is_empty() {
-                page.summary.review_model =
-                    route_review::preview(self, session, &reg).ok().flatten();
-            }
+            self.manage(owner, &reg, &mut page.summary)?;
             if self.offers.queue_lease
                 && let Some(queue) = page.queue.as_mut()
             {
@@ -1188,11 +1228,6 @@ impl Joined {
                         }
                     }
                 }
-            }
-            page.summary.worker = self.shown_worker(session)?;
-            if page.summary.activity == Activity::Busy {
-                page.summary.steer = self.steer_target(session, &reg)?;
-                page.summary.wrap = self.wrap_target(session, &reg)?;
             }
         }
         if !reg.owner.managed_by(owner) {

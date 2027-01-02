@@ -509,7 +509,10 @@ mod tests {
         let clock = now.clone();
         let member = Joined::new(db.clone(), Arc::default(), "of-codex".into());
         let root = Joined::new(db.clone(), Arc::default(), "of-codex".into())
-            .directory(BTreeMap::from([("of-codex".into(), ("codex".into(), member))]))
+            .directory(BTreeMap::from([(
+                "of-codex".into(),
+                ("codex".into(), member),
+            )]))
             .with_clock(move || clock.load(Relaxed));
         db.write_with(|tx| {
             control::install(tx)?;
@@ -520,7 +523,14 @@ mod tests {
                     "INSERT INTO service_sessions VALUES(?,?)",
                     (s, serde_json::to_vec(&reg)?),
                 )?;
-                add(tx, s, (&format!("apr-{s}"), "one"), State::Once, "none", decided)?;
+                add(
+                    tx,
+                    s,
+                    (&format!("apr-{s}"), "one"),
+                    State::Once,
+                    "none",
+                    decided,
+                )?;
             }
             Ok(())
         })?;
@@ -548,7 +558,8 @@ mod tests {
         tx.execute_batch("CREATE TABLE service_sessions(session TEXT PRIMARY KEY);")?;
         control::install(&tx)?;
         tx.execute_batch("INSERT INTO service_sessions VALUES('p');")?;
-        let add = |id: &str, op: &str, state, notice: &str| add(&tx, "p", (id, op), state, notice, 1);
+        let add =
+            |id: &str, op: &str, state, notice: &str| add(&tx, "p", (id, op), state, notice, 1);
         add("apr-1", "one", State::Once, "none")?;
         add("apr-2", "two", State::Once, "none")?;
         add("apr-3", "three", State::Waiting, "owed")?;

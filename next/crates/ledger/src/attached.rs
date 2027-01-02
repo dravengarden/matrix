@@ -131,7 +131,7 @@ impl Journal {
             result
         });
         // The next round of upkeep cuts the log, which holds the old pages.
-        self.0.upkeep.cut(Duration::ZERO);
+        self.cut(Duration::ZERO);
         result
     }
 

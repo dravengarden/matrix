@@ -1,12 +1,21 @@
 // No test waits for real time. Counts the real waits in the tests of the page
 // and compares them with test-time.json, the files from before this rule. A
 // file that is not listed may have none, and a listed number only goes down.
+// Tools that measure a real line are no tests. They are named here, and nothing
+// that runs by itself may start one.
 //   bun next/tools/test-time.ts             check, from the composed root
 //   bun next/tools/test-time.ts --update    take over lower numbers
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const LIST = new URL("test-time.json", import.meta.url);
 const WAITS = /\bBun\.sleep\(|\.waitForTimeout\(|\bsetTimeout\(|\bsetInterval\(|["'](?:node:)?timers\/promises["']/g;
+const MEASURING = ["tests/slow-line/measure.mts", "next/place/slow-line.mts"];
+/** The tools and the stand that starts them. */
+const STARTS = /slow-line\/(?:stand\.sh|measure\.mts|place\.mts)/;
+/** What a test run, a landing, a gate or a release reads to know what it runs. */
+const RUNS = ["justfile", "package.json", "web/package.json", "web/justfile", "next/justfile", "next/package.json",
+  "next/.config/**", "next/overlay/*", "next/release/**", "next/tools/*", "next/tests/**", "next/install/**", "next/default.nix",
+  "tests/next-release/**", ".github/**", "tools/*"];
 /** A test that takes `test` from here runs on the fake clock, and so do its timers. */
 const SIMULATED = /import \{[^}]*\btest\b[^}]*\} from\s"[^"]*fixture\/time\.ts"/;
 
@@ -30,7 +39,14 @@ if (import.meta.main) {
     .filter(file => !file.includes("node_modules/") && !file.includes("/dist/") && file !== "next/gui/fixture/time.ts" &&
       (/\.test\.tsx?$|\.isolated\.ts$|^tests\//.test(file) || file.startsWith("next/gui/fixture/"))).sort();
   if (files.length === 0) throw new Error("No tests found. Run this from the composed root.");
+  for (const file of MEASURING) if (!existsSync(file)) wrong.push(`${file}: named as a measuring tool, but not there.`);
+  const lists = RUNS.flatMap(at => [...new Bun.Glob(at).scanSync({ cwd: ".", dot: true })])
+    .filter(file => !file.includes("node_modules/") && !file.startsWith("next/tools/test-time."));
+  // The stand may start its own tools.
+  for (const file of new Set([...lists, ...files.filter(file => !file.startsWith("tests/slow-line/"))]))
+    if (STARTS.test(readFileSync(file, "utf8"))) wrong.push(`${file}: names a tool that measures a real line. Nothing that runs by itself may start one.`);
   for (const file of files) {
+    if (MEASURING.includes(file)) continue;
     const count = waits(readFileSync(file, "utf8"));
     if (count > 0) now[file] = count;
     if (count > (listed.get(file) ?? 0)) wrong.push(`${file}: ${String(count)} real waits, ${String(listed.get(file) ?? 0)} allowed. ` +

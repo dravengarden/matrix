@@ -12,7 +12,7 @@
 }
 
 https://service.invalid {
-	bind 10.9.1.1
+	bind {$EDGE_BIND}
 	tls {$STAND}/cert.pem {$STAND}/key.pem
 	@packed {
 		method GET
@@ -57,4 +57,11 @@ https://files.slow.test {
 		file_server
 	}
 	respond 404
+}
+
+# The made-up Cardea of issuer.mts.
+https://cardea.stormbird.xyz {
+	bind {$CARDEA_BIND:127.0.0.1}
+	tls {$STAND}/cardea.pem {$STAND}/cardea-key.pem
+	reverse_proxy 127.0.0.1:8090
 }

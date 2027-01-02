@@ -2479,6 +2479,7 @@ dependencies = [
  "tower",
  "tracing-subscriber",
  "transcript",
+ "zstd",
 ]
 
 [[package]]
