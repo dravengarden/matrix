@@ -4,7 +4,7 @@ use super::{
     calls::window::{arg_chars, arg_str, arg_u64, explicit_arg, only_keys, page_limit},
     help::Topic,
 };
-use crate::join::calls::images::Target;
+use crate::{host::account_names::Names, join::calls::images::Target};
 use machine_link::{Session, View};
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Value, json};
@@ -18,6 +18,7 @@ struct Reader<'a> {
     tx: &'a Transaction<'a>,
     machines: Vec<Value>,
     refresh: usage::Schedules,
+    given: Names,
 }
 fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Value {
     if ask.operation.is_some() {
@@ -58,6 +59,7 @@ fn answer(door: Door, ask: Ask, read: fn(&Reader, &str, &Value) -> Read) -> Valu
             owner: &owner,
             machines,
             refresh,
+            given: Names::read(tx)?,
             tx,
         };
         Ok(read(&reader, &ask.action, &ask.arguments))
@@ -165,6 +167,7 @@ impl Sources {
                             enabled: admitted && login.is_some(),
                             login,
                             primary: *id == cfg.scope,
+                            named: a.one_sign_in.clone().filter(|_| a.another_place(id)),
                         },
                     )
                 })

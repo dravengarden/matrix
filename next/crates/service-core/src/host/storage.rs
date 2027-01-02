@@ -42,7 +42,7 @@ pub(super) struct Account {
     /// One sign-in serves several Machines: the scope of the place where a
     /// person signs in, on every place of the account, itself included.
     #[serde(default)]
-    one_sign_in: Option<String>,
+    pub(super) one_sign_in: Option<String>,
     /// The one handover this operator approval is for.
     claude_handover: Option<u64>,
     /// Operator declaration for a new, independently owned subscription.
@@ -968,6 +968,9 @@ fn choices(
                     return Err(StatusCode::FORBIDDEN);
                 };
                 let person = person.clone();
+                db.read_with(super::account_names::Names::read)
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                    .over(&mut list);
                 // A Machine is offered once it has the credential of the account.
                 for (scope, login) in further {
                     if let Some(row) = list["accounts"]
