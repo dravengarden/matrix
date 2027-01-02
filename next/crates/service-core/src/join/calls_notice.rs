@@ -28,10 +28,19 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
     let cause = calls::unstarted(tx, id)?.filter(|_| state == "stopped");
     let state = if cause.is_some() { "failed" } else { state };
     let result = match (state, cause) {
-        (_, Some(why)) => format!(
-            "failed, error {}: {} and its prompt was not sent",
-            why.code, why.text
-        ),
+        (_, Some(why)) => {
+            let said = if why.code == calls::NO_COPY.code {
+                calls::copy_reason(tx, id)?.map(|said| format!(" ({said})"))
+            } else {
+                None
+            };
+            format!(
+                "failed, error {}: {}{} and its prompt was not sent",
+                why.code,
+                why.text,
+                said.unwrap_or_default()
+            )
+        }
         ("unclear", _) => "unclear, a person must look".into(),
         ("needs_person", _) => "a person must look".into(),
         (other, _) => other.into(),

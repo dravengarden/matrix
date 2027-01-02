@@ -10,6 +10,8 @@ struct Rig {
     /// The tree with which each checkout begins, and the reason to refuse them.
     bases: BTreeMap<String, Value>,
     no_checkout: Option<&'static str>,
+    /// The requests that `defer_checkout` left without an answer.
+    unanswered: Vec<(String, Value)>,
     host: Process,
     ws: Socket,
     grants: BTreeMap<String, Value>,
@@ -81,6 +83,7 @@ impl Rig {
             defer_checkout: false,
             bases: Default::default(),
             no_checkout: None,
+            unanswered: vec![],
             defer_start: false,
             late: vec![],
             host,
@@ -156,6 +159,7 @@ impl Rig {
                         continue;
                     }
                     if self.defer_checkout && s != "n-a" {
+                        self.unanswered.push((s, c["request_id"].clone()));
                         continue;
                     }
                     reply(

@@ -688,6 +688,49 @@ pub(super) fn unstarted(tx: &Transaction<'_>, id: &str) -> Result<Option<&'stati
     Ok(stop.as_deref().and_then(cause))
 }
 
+/// What the Machine said when it could not copy the tree of the caller.
+pub(super) fn copy_reason(tx: &Transaction<'_>, id: &str) -> Result<Option<String>> {
+    let said: Option<String> = tx
+        .query_row(
+            "SELECT failure FROM agent_calls JOIN service_projects ON session=child WHERE call=?",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(said
+        .as_deref()
+        .and_then(|said| said.strip_prefix(project::FAILED))
+        .map(without_places))
+}
+
+/// Names inside the tree are the caller's own. Absolute paths can name the
+/// project, another session or the Machine, so they are left out.
+fn without_places(text: &str) -> String {
+    let mut words = vec![];
+    let mut quote = None;
+    for word in text.split_whitespace() {
+        if let Some(q) = quote {
+            if word.contains(q) {
+                quote = None;
+            }
+            continue;
+        }
+        let Some((before, after)) = word.split_once('/').filter(|(before, _)| {
+            !before.ends_with(|c: char| c.is_alphanumeric() || "._-".contains(c))
+        }) else {
+            words.push(word);
+            continue;
+        };
+        words.push("[path hidden]");
+        quote = before
+            .chars()
+            .last()
+            .filter(|q| matches!(q, '\'' | '"' | '`') && !after.contains(*q));
+    }
+    words.join(" ")
+}
+
 /// A result that will never come, with the code of its cause.
 #[derive(Debug)]
 pub struct Failed(pub &'static Unstarted);

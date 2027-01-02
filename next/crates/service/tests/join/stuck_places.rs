@@ -343,6 +343,60 @@ async fn a_managed_child_reads_the_work_of_its_caller() -> Result<()> {
     r.host.stop().await
 }
 
+/// The Machine cannot copy one tree twice at the same time: the second copy
+/// would be refused. So it leaves only after the first has an answer, also a bad one.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn two_reviews_copy_the_tree_of_their_caller_one_after_the_other() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = ready(root.path(), |v| {
+        v["agent_calls"]["mode"] = json!("reviews");
+        v["reviews"] = json!(true);
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(5);
+        v["account"]["policy"]["limits"]["starts_per_hour"] = json!(30);
+    })
+    .await?;
+    r.defer_checkout = true;
+    let mut calls = BTreeMap::new();
+    for op in ["one", "two"] {
+        let a = r
+            .ask(
+                "n-a",
+                op,
+                "review.start",
+                json!({"provider":"codex","focus":op}),
+            )
+            .await?;
+        let child = a["value"]["child_session_id"].as_str();
+        let child = child.with_context(|| a.to_string())?.to_owned();
+        calls.insert(child, a["value"]["call_id"].clone());
+    }
+    r.until("no copy", |r| !r.unanswered.is_empty()).await?;
+    r.pump(2500).await?;
+    ensure!(r.unanswered.len() == 1, "{:?}", r.unanswered);
+    let (first, request) = r.unanswered.remove(0);
+    let why = "Unable to create '/home/me/my trees/n-a/.git/index.lock': File exists, see src/a.rs";
+    let no = json!({"type":"event","event":{"event":"adapter_response","request_id":request,"accepted":false,"detail":why}});
+    r.ws.send(Message::Text(no.to_string().into())).await?;
+    r.until("the second copy did not leave", |r| {
+        !r.unanswered.is_empty()
+    })
+    .await?;
+    let id = json!({"call_id":calls.remove(&first),"timeout_ms":5000});
+    let end = r.ask("n-a", "", "calls.wait", id).await?;
+    ensure!(
+        end["value"]["error"]
+            == json!({"code":"preparation_failed","detail":"Unable to create [path hidden] File exists, see src/a.rs"}),
+        "{end}"
+    );
+    let (second, request) = r.unanswered.remove(0);
+    ensure!(calls.contains_key(&second) && r.bases[&second] == "n-a");
+    reply(&mut r.ws, request, &format!("/worktrees/{second}"), true).await?;
+    r.until("no launch", |r| r.launched().contains(&second.as_str()))
+        .await?;
+    r.host.stop().await
+}
+
 /// A place comes some day, so waiting for one never fails a call, also not
 /// over a restart of the service.
 #[tokio::test]

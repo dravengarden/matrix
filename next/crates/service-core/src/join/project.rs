@@ -193,6 +193,10 @@ impl Joined {
     }
 }
 
+/// Before the reason of the Machine, for the person who can retry.
+pub(super) const FAILED: &str =
+    "Worktree preparation failed. Fix the cause and retry with the issue ID. ";
+
 pub(crate) fn finish(
     db: &Journal,
     s: &str,
@@ -223,7 +227,7 @@ pub(crate) fn finish(
             Err(reason) => (
                 None,
                 Some(
-                    format!("Worktree preparation failed. Fix the cause and retry with the issue ID. {}", reason.trim())
+                    format!("{FAILED}{}", reason.trim())
                         .chars()
                         .take(512)
                         .collect::<String>(),

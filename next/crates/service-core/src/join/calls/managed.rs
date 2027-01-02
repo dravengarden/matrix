@@ -32,6 +32,8 @@ const ELSEWHERE: &str = "no account of this provider on the Machine of your work
 const STALE: &str = "a review child keeps the copy of your worktree from its start and cannot see later changes; nothing was started. Use a fresh review.start and put the earlier findings in focus";
 const KEPT: &str = "\n\nYour worktree is still the copy from the start of this conversation. Later changes of the caller are not in it.";
 
+const MISSING: &str = "\n\nYour worktree is a copy of the caller's. It lacks ignored files, nested Git repositories and the contents of submodules, and Git LFS files are only pointers: do not report these as missing from the change, but name what you could not read.";
+
 /// What the child of a managed call reads. Only this value gives out the
 /// instruction, so its words and the worktree belong together.
 #[derive(Clone)]
@@ -66,6 +68,9 @@ impl Reads {
     fn instruction(&self, start: &Start) -> String {
         match self {
             Self::Kept => format!("{}{KEPT}", start.instruction),
+            Self::Copy(_) if start.purpose != "analysis" => {
+                format!("{}{MISSING}", start.instruction)
+            }
             _ => start.instruction.clone(),
         }
     }
@@ -259,6 +264,11 @@ impl Row {
         }
         if let Some(code) = view.get("error") {
             value["error"] = json!({"code":code});
+            if code == NO_COPY.code
+                && let Some(why) = root.db.read_with(|tx| copy_reason(tx, &self.id))?
+            {
+                value["error"]["detail"] = json!(why);
+            }
         }
         if images::is_image(self.managed_purpose()) {
             images::project(root, &self.id, &mut value)?;

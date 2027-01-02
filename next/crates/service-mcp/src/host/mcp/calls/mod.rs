@@ -50,7 +50,7 @@ pub(super) const TOPIC: Topic = Topic {
 };
 
 const START: &str = "// matrix_execute({action:'calls.start',operation,arguments:{provider?, preset?, purpose?:'analysis'|'review'|'design_review', instruction?, focus?, fresh?, child_session_id?, risk?, reason?, role?, category?, paths?, traits?, escalated_from?, escalation_trigger?, notify?:bool, title?}})\n\
-             // Ask: scoped reviews use focus, continued reviews and other asks use instruction.\n\
+             // Ask: reviews use focus, other asks use instruction. child_session_id continues an analysis. A review child cannot be continued: start a fresh review with the earlier findings in focus.\n\
              // risk:'high' needs reason. notify:true for long asks. See help(\"calls\") for owner choices and the older form with text.\n";
 const RESULT: &str = "// matrix_execute({action:'calls.result',arguments:{call_id,offset?,chars?,compact?}})\n\
              // chars default 1000, max 12000, auto-fitted to 16 KiB. compact defaults true.\n\
