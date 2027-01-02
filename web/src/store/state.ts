@@ -480,6 +480,8 @@ export function acknowledgeActionProbe(nonce: number): boolean {
 export const closingDeletes = new Set<string>();
 
 export const snapshotGapFills = new Map<string, number>();
+/** The last fill that ended. Until then the timeline can have a hole. */
+export const closedGaps = new Map<string, number>();
 
 export const inFlightLoadOlder = new Map<string, { epoch: number; controller: AbortController; promise: Promise<boolean> }>();
 
@@ -530,6 +532,10 @@ export function adoptSocket(ws: WebSocket): void {
 
 export const replica = createReplica(syncDatabase, {
   onError: (error) => console.warn("replica persistence failed", error),
+  onRoom: (gone) => {
+    rt.cachedTailSessions = new Set([...rt.cachedTailSessions].filter((id) => !gone.includes(id)));
+    for (const listener of cachedTailListeners) listener();
+  },
 });
 onKnownRowsChanged(() => replica.recordKnownRows());
 

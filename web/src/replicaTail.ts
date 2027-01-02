@@ -60,6 +60,11 @@ function fingerprint(event: Envelope): string {
   return `turn_end:${event.stop_reason}`;
 }
 
+export const sameEvent = (a: Envelope, b: Envelope): boolean => fingerprint(a) === fingerprint(b);
+
+export const eventsBytes = (events: readonly Envelope[]): number =>
+  events.reduce((sum, event) => sum + estimateBytes(event), 0);
+
 /**
  * Decide whether a cached tail and a freshly received run describe the same
  * transcript. Sequence numbers restart when a conversation is cleared, so a

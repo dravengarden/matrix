@@ -12,7 +12,7 @@ import {
   Typography,
   useTheme,
 } from "@mui/material";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { AiInstallationPicker, installationCapacity } from "../AiInstallationPicker";
 import { createDefaultsChanges, createDefaultsSummary } from "../createDefaultsSummary";
@@ -24,6 +24,7 @@ import { useBrowserRequest, CreateBrowserFields, useCreateBrowser } from "../sta
 import { desktopKeyIntent, installNativeCompositionTracker } from "../desktop/commands/keyIntent";
 import { isModalTextField } from "../desktop/commands/modalNavigation";
 import { CockpitTextField } from "../desktop/modalCockpitViews";
+import { receiveKeyboard } from "../keyboardClaim";
 import { Action } from "../ui/primitives/Action";
 import { CreateFormPane, CreateSessionDesktopForm, CreateSessionGrid } from "./CreateSessionDesktopForm";
 import { uiSize } from "../ui/tokens/designTokens";
@@ -172,6 +173,7 @@ export function CreateDialog({
     // otherwise survive and show the last-typed value.
     const [title, setTitle] = useState<string>("");
     const titleRef = useRef<HTMLInputElement>(null);
+    const attachTitle = useCallback((input: HTMLInputElement | null): void => receiveKeyboard(titleRef, input, !desktop), [desktop]);
     const createPaperRef = useRef<HTMLDivElement>(null);
     const titleFocusTimer = useRef<ReturnType<typeof globalThis.setTimeout> | undefined>(undefined);
     // Session count, captured in a ref so its default name is computed at open
@@ -496,8 +498,8 @@ export function CreateDialog({
                         autoComplete={variant === "session" ? undefined : "off"}
                         name={variant === "folder" ? "matrix-session-folder" : undefined}
                         disabled={creating}
-                        inputRef={titleRef}
-                        autoFocus
+                        inputRef={attachTitle}
+                        autoFocus={desktop}
                         onFocus={(e): void => {
                             // Select the whole default ("New session N") on EVERY focus, so
                             // tapping the field replaces it in one go. Deferred a frame — iOS
