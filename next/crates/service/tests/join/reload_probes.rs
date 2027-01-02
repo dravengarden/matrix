@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::FutureExt;
 
 fn rv_reload(op: &str) -> Value {
     let mut r = change("hibernate", op);
@@ -90,18 +91,18 @@ async fn rv_reload_then_trash_and_kill_between() -> Result<()> {
     quiet(&mut l.ws).await?;
     println!("RV trash cancels reload");
     // new: kill while the exit is known but the resume may be half done
-    for ms in [0u64, 5, 15, 40, 100] {
+    for steps in [0, 1, 16, 256, 2048] {
         let mut l = lab_with(600_000, false, true).await?;
         finish(&mut l).await?;
         soon(&l.host, &rv_reload("one")).await?;
         workers::next(&mut l.ws, "hibernate_session").await?;
         let gone = vec![slept(&l.start, 4)];
         send(&mut l.ws, json!({"type":"snapshot","worker":gone[0]})).await?;
-        clock::sleep(Duration::from_millis(ms)).await;
+        stand::steps(steps).await;
         // Did the start reach the wire before the kill?
-        let seen = timeout(Duration::from_millis(1), read(&mut l.ws)).await;
+        let seen = read(&mut l.ws).now_or_never();
         println!(
-            "RV reload kill at {ms}: before kill {:?}",
+            "RV reload kill at {steps}: before kill {:?}",
             seen.map(|f| f
                 .map(|f| f["frame"]["command"]["command"].clone())
                 .unwrap_or_default())

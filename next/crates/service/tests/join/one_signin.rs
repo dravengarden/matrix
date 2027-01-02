@@ -329,7 +329,7 @@ async fn one_sign_in_serves_two_machines_and_ends_no_session() -> Result<()> {
 
 /// The laptop sleeps through a sign-in and a restart. Nobody waits for it, and
 /// the message sent meanwhile reaches its worker once.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -347,6 +347,7 @@ async fn a_sleeping_laptop_holds_up_nobody_and_gets_its_message_once() -> Result
     let worker = snapshot(&start);
     send(&mut laptop, json!({"type":"snapshot","worker":worker})).await?;
     turn(&mut laptop, "n-far", 1, json!({"event":"ready"})).await?;
+    while read_any(&mut laptop).await?["frame"]["type"] != "ack" {}
 
     // The lid closes. The message waits; everything else goes on.
     drop(laptop);

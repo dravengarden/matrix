@@ -482,7 +482,7 @@ async fn what_came_after_the_question_stays() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn a_kill_during_the_deletion_leaves_all_or_nothing() -> Result<()> {
     let mut whole = 0;
-    for wait in [0, 1, 2, 4, 6, 9, 14, 40] {
+    for after in [0, 1, 2, 3, 5, 8] {
         let mut l = shelf().await?;
         two(&mut l).await?;
         rest(&mut l, 7, "still ending").await?;
@@ -496,7 +496,7 @@ async fn a_kill_during_the_deletion_leaves_all_or_nothing() -> Result<()> {
             ask.len()
         );
         stream.write_all(request.as_bytes()).await?;
-        clock::sleep(Duration::from_millis(wait)).await;
+        stand::steps(after).await;
         again(&mut l, vec![]).await?;
         let left = trash_api(&l.host, &json!({"tag":"gone","sessions":["n-a","n-b"]})).await?;
         if left.1["gone"] == json!([]) {
@@ -545,7 +545,8 @@ async fn a_kill_during_the_deletion_leaves_all_or_nothing() -> Result<()> {
         assert_eq!(history(&l.host, "n-b").await?["summary"]["drafts"], 1);
         l.host.stop().await?;
     }
-    eprintln!("{whole} of 8 kills came before the commit");
+    eprintln!("{whole} of 6 kills came before the commit");
+    assert!(whole > 0 && whole < 6);
     Ok(())
 }
 
