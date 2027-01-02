@@ -186,8 +186,12 @@ def sign():
         (home / ".claude/.credentials.json").unlink(missing_ok=True)
         return
     assert sys.argv[1:3] == ["auth", "login"], "unexpected call of the official program"
-    print("If the browser does not open, visit: https://claude.ai/oauth/authorize?code=true&state=fixture", flush=True)
-    assert sys.stdin.readline().strip() == "synthetic-code"
+    # What 2.1.354 printed in a place without a network. The code goes in as
+    # one line, with the "#" in its middle. The question has no line end.
+    print("Opening browser to sign in\u2026\nIf the browser didn't open, visit:\n"
+          "https://claude.ai/oauth/authorize?fixture-of-one-piece\nPaste code here if prompted > ", end="", flush=True)
+    line = sys.stdin.readline()
+    assert line == "synthetic-code#synthetic-state\n", "another code"
     (home / ".claude").mkdir(exist_ok=True)
     (home / ".claude/.credentials.json").write_text("{}")
     (home / ".claude/.credentials.json").chmod(0o600)

@@ -25,6 +25,7 @@ use records::{Records, Row};
 pub(in crate::host) use resets::{Order as ResetOrder, Spent, credit as reset_credit};
 use sha2::{Digest, Sha256};
 pub(in crate::host) use shared::{Shared, google_ready, usage_ready};
+use std::collections::BTreeMap;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -861,22 +862,24 @@ fn known_reason(detail: Option<&str>) -> &str {
 fn google_address(url: &str) -> bool {
     browser_address("antigravity", url)
 }
+/// The sign-in pages that the official programs name, host and path. The page
+/// reads the same list. Claude Code holds two: it printed the first one without
+/// a network, and names the second one as its address for subscriptions.
+static SIGN_IN: std::sync::LazyLock<BTreeMap<String, Vec<String>>> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../service/account/sign-in.json"))
+            .expect("a list of addresses")
+    });
 fn browser_address(provider: &str, url: &str) -> bool {
-    let addresses: &[&str] = match provider {
-        "antigravity" => &[
-            "https://accounts.google.com/o/oauth2/v2/auth?",
-            "https://accounts.google.com/o/oauth2/auth?",
-        ],
-        "claude-code" => &["https://claude.ai/oauth/authorize?"],
-        _ => return false,
+    let Some(addresses) = SIGN_IN.get(provider) else {
+        return false;
     };
     url.len() <= 8192
         && url
             .bytes()
             .all(|b| b.is_ascii_graphic() && !matches!(b, b'#' | b'\\'))
-        && addresses.iter().any(|prefix| {
-            url.strip_prefix(prefix)
-                .is_some_and(|query| !query.is_empty())
+        && url.split_once('?').is_some_and(|(page, query)| {
+            !query.is_empty() && addresses.iter().any(|known| known == page)
         })
 }
 

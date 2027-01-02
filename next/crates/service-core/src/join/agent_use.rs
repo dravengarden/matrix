@@ -6,13 +6,16 @@
 //! The choice lies in the table of the person's layout under a key that no
 //! person can have, so that the release before opens the same store. That
 //! release does not know the choice and lets agents start as it always did.
-use super::{Joined, Principal, Registration, command, control};
+use super::{Joined, Principal, Registration, agent_defaults, command, control};
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const DENIED: &str = "agent_initiated_use_denied";
+/// The owner did not tick this provider for agents.
+pub const UNTICKED: &str = "agent_target_not_allowed";
+type Refusal = (&'static str, String);
 /// More accounts than any configuration has.
 const MOST: usize = 256;
 
@@ -124,6 +127,16 @@ pub(crate) fn change(
     Ok(Ok(choices))
 }
 
+fn refused(refusal: Option<Refusal>) -> Result<()> {
+    match refusal {
+        Some((code, reason)) => Err(control::create::No(code, Some(reason)).into()),
+        None => Ok(()),
+    }
+}
+fn unticked(provider: &str) -> String {
+    format!("The owner has not ticked \"{provider}\" for agents, so nothing was started")
+}
+
 impl Joined {
     /// Whether a call of an agent may go to this provider at all.
     pub(super) fn callable(&self, choices: &Choices, provider: &str) -> bool {
@@ -136,14 +149,47 @@ impl Joined {
     /// Refuses a new session on this account that `starter` begins, which is
     /// another session or an automation. A person who starts one is not asked.
     pub(super) fn may_start(&self, starter: &Principal) -> Result<()> {
-        match self.db.read_with(|tx| self.refuses(tx, starter))? {
-            Some(reason) => Err(control::create::No(DENIED, Some(reason)).into()),
-            None => Ok(()),
+        refused(self.db.read_with(|tx| self.refuses(tx, starter))?)
+    }
+
+    /// The same, and whether the owner ticked the provider for the starter. A
+    /// call asks for the tick itself, together with its limits.
+    pub(super) fn may_begin(&self, starter: &Principal, provider: &str) -> Result<()> {
+        refused(
+            self.db
+                .read_with(|tx| self.refuses_session(tx, starter, provider))?,
+        )
+    }
+
+    pub(super) fn begins(tx: &Transaction<'_>, caller: &str) -> Result<agent_defaults::Begins> {
+        let person = super::purge::person_of(tx, caller)?;
+        let own = Self::registration_in(tx, caller)?.map(|reg| reg.provider);
+        agent_defaults::Begins::read(
+            tx,
+            person.as_deref(),
+            own.as_deref().unwrap_or_default(),
+            caller,
+        )
+    }
+
+    fn refuses_session(
+        &self,
+        tx: &Transaction<'_>,
+        starter: &Principal,
+        provider: &str,
+    ) -> Result<Option<Refusal>> {
+        if let Some(refusal) = self.refuses(tx, starter)? {
+            return Ok(Some(refusal));
         }
+        let Principal::Agent(caller) = starter else {
+            return Ok(None);
+        };
+        let open = Self::begins(tx, caller)?.with(provider);
+        Ok((!open).then(|| (UNTICKED, unticked(provider))))
     }
 
     /// Two rows by their keys and the short walk from a child to its person.
-    fn refuses(&self, tx: &Transaction<'_>, starter: &Principal) -> Result<Option<String>> {
+    fn refuses(&self, tx: &Transaction<'_>, starter: &Principal) -> Result<Option<Refusal>> {
         let person = match starter {
             Principal::Agent(session) => super::purge::person_of(tx, session)?,
             other => other.manager().map(str::to_owned),
@@ -154,7 +200,7 @@ impl Joined {
         };
         let account = self.account_scope();
         let denied = read(tx, &person)?.denies(&account);
-        Ok(denied.then(|| Self::only_owner(&account)))
+        Ok(denied.then(|| (DENIED, Self::only_owner(&account))))
     }
     fn only_owner(account: &str) -> String {
         format!("Account \"{account}\" is owner-started only")
@@ -164,6 +210,8 @@ impl Joined {
     pub(super) fn readable_proof(&self, proof: String) -> String {
         if proof == DENIED {
             Self::only_owner(&self.account_scope())
+        } else if proof == UNTICKED {
+            "The owner has not ticked this provider for agents".into()
         } else {
             proof
         }
@@ -178,7 +226,7 @@ impl Joined {
         tx: &Transaction<'_>,
         session: &str,
         reg: &Registration,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<Refusal>> {
         if tx
             .prepare("SELECT 1 FROM service_past_workers WHERE session=? LIMIT 1")?
             .exists([session])?
@@ -194,10 +242,12 @@ impl Joined {
         if starter.signed_in() {
             return Ok(None);
         }
-        self.refuses(tx, &starter)
+        self.refuses_session(tx, &starter, &reg.provider)
     }
 }
 
+#[cfg(test)]
+mod begins;
 #[cfg(test)]
 mod tests {
     use super::*;

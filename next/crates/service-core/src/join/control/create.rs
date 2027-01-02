@@ -324,18 +324,25 @@ impl Joined {
         if !self.agent_profiles {
             return Ok(Vec::new());
         }
-        let (agents, choices) = self
-            .db
-            .read_with(|tx| Ok((profiles::list(tx, &owner)?, agent_use::read(tx, &owner)?)))?;
+        let (agents, choices, begins) = self.db.read_with(|tx| {
+            Ok((
+                profiles::list(tx, &owner)?,
+                agent_use::read(tx, &owner)?,
+                Self::begins(tx, caller)?,
+            ))
+        })?;
         agents
             .iter()
             .filter(|agent| !agent.archived())
             .map(|agent| {
                 let mut row = serde_json::to_value(agent)?;
-                let account = agent.runs().1;
+                let (provider, account, ..) = agent.runs();
                 if choices.denies(&self.db.account(&account)) {
                     row["usable"] = json!(false);
                     row["unusable_reason"] = json!(agent_use::DENIED);
+                } else if !begins.with(&provider) {
+                    row["usable"] = json!(false);
+                    row["unusable_reason"] = json!(agent_use::UNTICKED);
                 }
                 Ok(row)
             })
@@ -402,11 +409,13 @@ impl Joined {
 
     fn choice_here(
         &self,
-        owner: &str,
+        (caller, owner): (&str, &str),
         w: &Wanted,
         matches_project: &impl Fn(&project::Project) -> bool,
     ) -> Result<Choice> {
-        let choices = self.db.read_with(|tx| agent_use::read(tx, owner))?;
+        let (choices, begins) = self
+            .db
+            .read_with(|tx| Ok((agent_use::read(tx, owner)?, Self::begins(tx, caller)?)))?;
         let eligible = |provider: &str, account: &str| {
             let runs = |service: &Joined| {
                 service.scope == account
@@ -416,7 +425,9 @@ impl Joined {
                         .as_ref()
                         .is_some_and(|projects| projects.values().any(&matches_project))
             };
-            if self.members.is_empty() {
+            if !begins.with(provider) {
+                false
+            } else if self.members.is_empty() {
                 self.catalog.pin(provider).is_ok() && runs(self)
             } else {
                 self.members.values().any(|(p, s)| p == provider && runs(s))
@@ -480,7 +491,7 @@ impl Joined {
         };
         let matches_project =
             |p: &project::Project| p.machine == machine && (p.name == cwd || p.source_path == cwd);
-        let choice = self.choice_here(owner, w, &matches_project)?;
+        let choice = self.choice_here((caller, owner), w, &matches_project)?;
         if (choice.provider.starts_with("claude") && choice.provider != "claude-code")
             || self.person_only_account(&choice.provider)
         {
@@ -547,7 +558,7 @@ impl Joined {
                 "this account does not run the project on this Machine",
             );
         };
-        service.may_start(&Principal::Agent(caller.to_owned()))?;
+        service.may_begin(&Principal::Agent(caller.to_owned()), &choice.provider)?;
         let title = w.title.as_deref().map(str::trim);
         if title == Some("") {
             return no("invalid_argument", "title must not be empty");

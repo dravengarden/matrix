@@ -712,9 +712,15 @@ impl Joined {
                 "person required"
             );
             match &control {
-                Some(order) => self.may_start(&Principal::Agent(order.caller.clone()))?,
-                None if !caller.signed_in() => self.may_start(&caller)?,
-                None => {}
+                Some(order) => {
+                    self.may_begin(&Principal::Agent(order.caller.clone()), &c.provider)?;
+                    if let Some(order) = &fork {
+                        self.copies_allowed_model(&order.q, &c.provider)?;
+                    }
+                }
+                None if caller.signed_in() => {}
+                None if call.is_some() => self.may_start(&caller)?,
+                None => self.may_begin(&caller, &c.provider)?,
             }
             if !(self.gateway_account && c.provider == "claude-deepseek") {
                 Self::check_name(&c.provider)?;
@@ -796,7 +802,7 @@ impl Joined {
             );
             self.check_provider(reg)?;
         }
-        self.check_command(reg, request)?;
+        self.check_command(reg, request, caller.signed_in() && control.is_none())?;
         ensure!(
             !matches!(request, Request::SendNow(_) | Request::Clear(_))
                 || self.offers.queue_control

@@ -68,6 +68,18 @@ impl Joined {
         })
     }
 
+    /// A copy without a model takes the one of its source. What only a person
+    /// chooses for Claude does not come along when a session makes the copy.
+    pub(in crate::join) fn copies_allowed_model(&self, q: &Fork, provider: &str) -> Result<()> {
+        if provider != "claude-code" || q.target.as_ref().is_some_and(|t| t.model.is_some()) {
+            return Ok(());
+        }
+        let options = self
+            .db
+            .read_with(|tx| options::desired(tx, &q.source, false, "service_options"))?;
+        create::admitted(provider, options.get("model").and_then(Value::as_str), None)
+    }
+
     /// An earlier copy of this source which begins at the same answer.
     pub fn same_copy(&self, earlier: &str, wish: &Fork) -> Result<bool> {
         self.db.read_with(|tx| {

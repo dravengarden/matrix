@@ -10,13 +10,22 @@ import time
 from kit.worker_guard import PORTABLE, need, registration, required, transition, verify
 
 
-def observe(host, embedded=None):
+def observe(host, embedded=None, user=None):
+    """USER: whose Machine it is, where that account has no login of its own."""
     need(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", host), "invalid worker host")
     cmd = [] if host == "local" else ["ssh", "-oBatchMode=yes", "-oConnectTimeout=10", host]
+    if user is not None:
+        need(re.fullmatch(r"[a-z][a-z0-9-]*", user) and host != "local", "invalid user of a Machine")
+        cmd.append(f"cd / && sudo -n -u {user} env XDG_RUNTIME_DIR=/run/user/$(id -u {user})")
     script = Path(__file__).with_name("resident_probe.py").read_bytes()
     data = ("EMBEDDED = " + repr(embedded or {}) + "\n").encode() + script
     return json.loads(subprocess.check_output([*cmd, "python3", "-IB", "-"], timeout=20,
                       input=data))
+
+
+def observed(route):
+    user = {"user": route["user"]} if "user" in route else {}
+    return observe(route["host"], route.get("embedded"), **user)
 
 
 def fixed(routes, candidates):
@@ -28,7 +37,7 @@ def collect(routes, candidates=None):
     routes = fixed(routes, candidates)
     proof = {"observed": time.time(), "machines": {}}
     for machine, route in routes.items():
-        actual, running = observe(route["host"], route.get("embedded"))
+        actual, running = observed(route)
         need(actual == machine, f"wrong Machine on {route['host']}")
         proof["machines"][machine] = dict(approved=route["approved"], running=running,
                                           candidate=(candidates or {}).get(machine, running))
@@ -65,7 +74,7 @@ def machine_change(routes, requests, candidates, *, override=None, keep=None):
     unavailable = None
     for machine, route in routes.items():
         try:
-            actual, running = observe(route["host"], route.get("embedded"))
+            actual, running = observed(route)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             # 75 is the explicit stopped-resident result. Unknown builds, bad
             # pins and identity mismatches are never transport failures.
@@ -83,8 +92,8 @@ def machine_change(routes, requests, candidates, *, override=None, keep=None):
         proof["machines"][machine] = dict(approved=route["approved"], running=running,
                                           candidate=candidates.get(machine, running))
     need(0 <= time.time() - proof["observed"] <= 60, "expired worker observations")
-    observed = {m: names for m, names in requests.items() if m != unavailable}
-    transition(observed, observed, proof["machines"])
+    seen = {m: names for m, names in requests.items() if m != unavailable}
+    transition(seen, seen, proof["machines"])
     if unavailable:
         record_override(keep, override, "machine-repair", candidates=candidates)
     return proof

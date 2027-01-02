@@ -199,7 +199,7 @@ impl Joined {
         let data: Value = serde_json::from_str(&p.effect.payload)?;
         let epoch = data["epoch"].as_u64().context("missing epoch")?;
         // The ledger takes a proof without spaces. `readable_proof` names it.
-        Ok(reason.map(|_| (epoch, agent_use::DENIED)))
+        Ok(reason.map(|(code, _)| (epoch, code)))
     }
 
     fn retire(&self, session: &str, p: &Pending) -> Result<bool> {
@@ -278,7 +278,7 @@ impl Joined {
         let (scope, attempt, _) = self.db.attempt(id)?.context("missing retirement")?;
         ensure!(attempt.session == session, "wrong session");
         ensure!(scope == self.scope, "wrong account");
-        let unstarted = proof == agent_use::DENIED;
+        let unstarted = matches!(proof.as_str(), agent_use::DENIED | agent_use::UNTICKED);
         let result = a::Outcome::NotWritten(a::NotWritten {
             tag: a::NotWrittenTag::NotWritten,
             proof,

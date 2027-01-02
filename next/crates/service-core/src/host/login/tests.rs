@@ -2146,15 +2146,23 @@ fn fresh_subscription_requires_own_login_and_bound_browser_evidence() -> Result<
     assert!(route.login().unwrap().resetting().is_err());
     assert_eq!(frames.borrow()[0]["command"], "begin_native_login");
     let challenge = |url: &str| json!({"event":"login_challenge","request_id":"first","provider":"claude-code","verification_url":url,"input_required":true,"secret_input":false,"expires_at_ms":now()+30000});
-    let code = json!({"tag":"submit_login_code","request_id":"first","code":"synthetic"});
+    let code = json!({"tag":"submit_login_code","request_id":"first","code":"synthetic#state"});
+    for other in [
+        "https://claude.ai.invalid/oauth/authorize?state=x",
+        "https://claude.com/oauth/authorize?state=x",
+        "https://platform.claude.com/oauth/authorize?state=x",
+        "https://claude.com/cai/oauth/authorize",
+    ] {
+        event(&route, challenge(other))?;
+        assert!(op(&route, code.clone(), &send).is_err(), "{other}");
+    }
+    assert!(browser_address(
+        "claude-code",
+        "https://claude.ai/oauth/authorize?state=x"
+    ));
     event(
         &route,
-        challenge("https://claude.ai.invalid/oauth/authorize?state=x"),
-    )?;
-    assert!(op(&route, code.clone(), &send).is_err());
-    event(
-        &route,
-        challenge("https://claude.ai/oauth/authorize?state=x"),
+        challenge("https://claude.com/cai/oauth/authorize?state=x"),
     )?;
     op(&route, code.clone(), &send)?;
     assert!(op(&route, code, &send).is_err());

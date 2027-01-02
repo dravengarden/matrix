@@ -172,7 +172,7 @@ test("a fresh Claude challenge belongs to its named account, with or without a b
   const source = { session_login:true, accounts:[account, {...account,scope:"second"}] };
   const request = { ...start, method:"claude-subscription" };
   const auth = "/api/providers/claude-code/auth/request";
-  const url = "https://claude.ai/oauth/authorize?state=fixture";
+  const url = "https://claude.com/cai/oauth/authorize?state=fixture";
   const commands:string[] = [];
   const read = make(async (target,init) => {
     if (target === "/v1/settings/providers") return Response.json({providers:[{...row,provider},{...row,provider,label:"second"}]});
@@ -187,7 +187,7 @@ test("a fresh Claude challenge belongs to its named account, with or without a b
   expect((await read(path,request,source))?.ok).toBe(true);
   expect((await read(path.replace("chosen","second"),request,source))?.ok).toBe(false);
   expect(await (await read(auth,undefined,source))?.json()).toMatchObject({events:[{verification_url:url,input_required:true}]});
-  expect((await read(auth,{code:"fixture"},source))?.status).toBe(202);
+  expect((await read(auth,{code:"fixture#state"},source))?.status).toBe(202);
   expect(commands.map(s=>readObject(s))).toEqual([{tag:"begin_login",operation:"request"},
-    {tag:"login_status",request_id:"request"},{tag:"submit_login_code",request_id:"request",code:"fixture"}]);
+    {tag:"login_status",request_id:"request"},{tag:"submit_login_code",request_id:"request",code:"fixture#state"}]);
 });

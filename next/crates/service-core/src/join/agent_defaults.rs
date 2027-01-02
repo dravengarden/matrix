@@ -167,6 +167,45 @@ pub(crate) fn effective(
     )
 }
 
+/// What the owner lets this caller do, which its own session can only narrow.
+fn granted(
+    tx: &Transaction<'_>,
+    owner: &str,
+    provider: &str,
+    caller: &str,
+    open: u32,
+) -> Result<Value> {
+    let mut settings = effective(tx, owner, provider, open)?;
+    super::session_tools::narrow(tx, caller, provider, &mut settings["calls"])?;
+    Ok(settings["calls"].take())
+}
+
+fn ticked(calls: &Value, target: &str) -> bool {
+    calls["enabled"] == true
+        && calls["targets"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|t| t["agent"] == target))
+}
+
+/// The providers with which a session may begin another one. A call is asked
+/// the same.
+pub(super) struct Begins(Value);
+impl Begins {
+    /// A caller without an owner or settings has the usual targets.
+    pub(super) fn read(
+        tx: &Transaction<'_>,
+        owner: Option<&str>,
+        provider: &str,
+        caller: &str,
+    ) -> Result<Self> {
+        granted(tx, owner.unwrap_or_default(), provider, caller, 1).map(Self)
+    }
+    /// A provider that nobody can tick is not asked about.
+    pub(super) fn with(&self, target: &str) -> bool {
+        !supported(target) || ticked(&self.0, target)
+    }
+}
+
 pub(super) fn admit(
     tx: &Transaction<'_>,
     owner: &str,
@@ -175,16 +214,9 @@ pub(super) fn admit(
     target: &str,
     open: u32,
 ) -> Result<()> {
-    let mut settings = effective(tx, owner, provider, open)?;
-    super::session_tools::narrow(tx, caller, provider, &mut settings["calls"])?;
-    let calls = &settings["calls"];
+    let calls = granted(tx, owner, provider, caller, open)?;
     ensure!(
-        supported(provider)
-            && supported(target)
-            && calls["enabled"] == true
-            && calls["targets"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|t| t["agent"] == target)),
+        supported(provider) && supported(target) && ticked(&calls, target),
         ToolLimit("target disabled")
     );
     let active: u64 = tx.query_row(

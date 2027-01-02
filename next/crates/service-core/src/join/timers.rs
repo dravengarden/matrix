@@ -79,6 +79,9 @@ impl Joined {
             );
             let text = q.text.clone().context("missing text")?;
             self.check_text(&reg, &text)?;
+            if order.is_some() {
+                self.check_agent_text(&reg, &text)?;
+            }
             let request = Request::SaveDraft(SaveDraft {
                 tag: SaveDraftTag::SaveDraft,
                 session: s.clone(),

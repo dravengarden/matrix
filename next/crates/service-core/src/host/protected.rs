@@ -47,7 +47,8 @@ pub(super) fn approval(a: &Account) -> String {
 }
 
 /// The first sign-in of the owner opens the account. The operator declared it
-/// in the configuration, and only an account without any history fits.
+/// in the configuration, and only an account without any history fits, or one
+/// whose history an older copy of the ledger made unknown.
 pub(super) fn open(a: &Account, authority: &super::Authority, key: &str, who: &str) -> Result<()> {
     let state = || (authority.state(key)).map_err(|_| anyhow::anyhow!("no account"));
     let before = state()?;
@@ -66,7 +67,11 @@ pub(super) fn open(a: &Account, authority: &super::Authority, key: &str, who: &s
     );
     let approval = approval(a);
     let _ = authority
-        .handover(key, 1, ac::Step::OwnLogin { approval })
+        .handover(
+            key,
+            before.handover.saturating_add(1),
+            ac::Step::OwnLogin { approval },
+        )
         .map_err(|_| anyhow::anyhow!("account unavailable"))?;
     ensure!(
         independent(a, &state()?),
@@ -248,6 +253,61 @@ mod tests {
         let own_state = state(vec![own.clone()], Some(good));
         assert!(!moved(&a, &own_state));
         assert!(!step(&a, &own_state, &own));
+    }
+
+    /// The person signs in again after a restore. Nothing else opens it, and the
+    /// sign-in of the lost service does not count.
+    #[test]
+    fn the_owner_opens_an_own_account_again_after_a_restore() -> Result<()> {
+        let mut a = account("claude-code");
+        a.claude_handover = None;
+        a.fresh_subscription = true;
+        let mut before = state(
+            vec![ac::Step::OwnLogin {
+                approval: approval(&a),
+            }],
+            None,
+        );
+        before.owner = ac::Owner::New;
+        before.import_gate = None;
+        before.logins.insert(
+            a.place.machine.clone(),
+            ac::SignedIn {
+                generation: 4,
+                usable: true,
+            },
+        );
+        assert!(independent(&a, &before));
+        let (_dir, db) = crate::join::restored::tests::returned("claude-code", &before)?;
+        let floor = db.older("scope")?.unwrap();
+        let authority = account_authority::Authority::new(db.clone(), super::super::Time::new());
+        let mut policy = a.policy.clone();
+        policy.own_login_allowed = true;
+        authority.open("scope", policy, &[], Some(floor)).unwrap();
+        let lost = authority.state("scope").unwrap();
+        assert!(!independent(&a, &lost));
+        for who in ["local", "session:n-1", "person:"] {
+            assert!(open(&a, &authority, "scope", who).is_err(), "{who}");
+        }
+        for _ in 0..2 {
+            open(&a, &authority, "scope", "person:me")?;
+        }
+        let again = authority.state("scope").unwrap();
+        assert!(independent(&a, &again));
+        assert_eq!(again.handover, lost.handover + 1);
+        assert!(again.logins.values().all(|login| !login.usable));
+        assert!(again.holds.iter().any(|h| h.reason == "older_copy"));
+        let mut login = ac::Login {
+            machine: a.place.machine.clone(),
+            generation: 5,
+        };
+        // Only a sign-in above every number of the lost service counts.
+        authority.logged_in("scope", login.clone()).unwrap();
+        assert!(!authority.state("scope").unwrap().logins[&login.machine].usable);
+        login.generation = floor + 1;
+        authority.logged_in("scope", login.clone()).unwrap();
+        assert!(authority.state("scope").unwrap().logins[&login.machine].usable);
+        Ok(())
     }
 
     /// The lost service could have given the account back, or lost it.

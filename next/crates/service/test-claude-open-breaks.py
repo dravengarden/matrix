@@ -68,7 +68,7 @@ BREAKS = [
      "    }).catch(() => this.#api.ask({ session, operation, worker, question })).catch(() => undefined);",
      None, PAGE, "claude_safety_tests: losing a side answer"),
     ("the worker sends an empty stream again", "../src/provider/mod.rs",
-     "    _retries: usize,\n) -> bool {\n    false\n", "    _retries: usize,\n) -> bool {\n    _retries == 0\n", None, WORKER, EMPTY),
+     ".is_some_and(|rule| rule.retry_once_without_visible_update)", ".is_some()", None, WORKER, EMPTY),
     ("the package of the program allows the resend", "../plugins/claude-code/provider.json",
      '"classification": "provider-empty-stream",\n          "keep_worker_alive": true,\n          "retry_once_without_visible_update": false',
      '"classification": "provider-empty-stream",\n          "keep_worker_alive": true,\n          "retry_once_without_visible_update": true',

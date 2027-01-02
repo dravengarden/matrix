@@ -8,6 +8,7 @@ import {
   type T_AccountView,
   type T_LoginView,
 } from "../crates/service/account/contract.generated.ts";
+import signIn from "../crates/service/account/sign-in.json";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
 import type { Call } from "./service.ts";
@@ -92,7 +93,6 @@ export interface Challenge {
 }
 /** The same addresses that the service lets through. */
 const ADDRESS = {
-  "claude-code": /^https:\/\/claude\.ai\/oauth\/authorize\?[!-~]+$/,
   grok: /^https:\/\/accounts\.x\.ai\/oauth2\/device$/,
   "matrix-pi-openai": /^https:\/\/platform\.openai\.com\/api-keys$/,
   "matrix-pi-deepseek": /^https:\/\/platform\.deepseek\.com\/api_keys$/,
@@ -100,8 +100,12 @@ const ADDRESS = {
   "deepseek-harness": /^https:\/\/platform\.deepseek\.com\/api_keys$/,
   "claude-deepseek": /^https:\/\/platform\.deepseek\.com\/api_keys$/,
   codex: /^https:\/\/auth\.openai\.com\/(codex\/)?device$/,
-  antigravity: /^https:\/\/accounts\.google\.com\/o\/oauth2\/(v2\/)?auth\?[!-~]+$/,
 } as const;
+/** A page with a query, from the list that the service reads too. */
+const official = (provider: keyof typeof signIn, url: string): boolean => {
+  const end = url.indexOf("?");
+  return end > 0 && signIn[provider].includes(url.slice(0, end)) && /^\?[!-~]+$/.test(url.slice(end));
+};
 
 export function challenge(
   provider: Account["provider"],
@@ -114,7 +118,9 @@ export function challenge(
     !signsIn(provider, own) ||
     login?.state !== "sent" ||
     url === undefined ||
-    !ADDRESS[provider].test(url) ||
+    !(provider === "claude-code" || provider === "antigravity"
+      ? official(provider, url)
+      : ADDRESS[provider].test(url)) ||
     /[#\\]/.test(url) ||
     login.expires_at_ms <= now ||
     (provider !== "codex" && provider !== "grok") !== (login.input_required === true) ||

@@ -67,8 +67,8 @@ class Claude(Heads):
         self.owner(tag="begin_login", operation=name)
         look = lambda: self.owner(tag="login_status", request_id=name)["login"]
         address = until(lambda: look().get("verification_url"), 30, look)
-        assert address.startswith("https://claude.ai/oauth/authorize?"), address
-        self.owner(tag="submit_login_code", request_id=name, code="synthetic-code")
+        assert address == "https://claude.ai/oauth/authorize?fixture-of-one-piece", address
+        self.owner(tag="submit_login_code", request_id=name, code="synthetic-code#synthetic-state")
         until(lambda: look()["state"] == "completed", 40, look)
         until(lambda: self.row()["signed_in"] and not self.row()["holds"], 20, self.row)
 
