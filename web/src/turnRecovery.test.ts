@@ -12,6 +12,7 @@ import {
   isRefusedInput,
   REFUSED_INPUT_HINT,
   TURN_CONTINUATION_PROMPT,
+  needsAnotherStep,
   turnFailureTelemetry,
 } from "./turnRecovery.ts";
 import { readTranscriptSource } from "./appSource.test.ts";
@@ -27,6 +28,15 @@ test("continuing is offered only where a worker survived the turn", () => {
   for (const dead of ["crashed", "exited", "interrupted", "starting"] as const) {
     assertEquals(canContinueFailedTurn(dead), false, dead);
   }
+});
+
+test("no transport continuation where the transport did not fail", () => {
+  for (const detail of [
+    "The answer was cut off at the model's length limit.",
+    "Internal error: turn failed: prompt is too long: 210000 tokens > 200000 maximum",
+  ]) assertEquals(needsAnotherStep(detail), true, detail);
+  for (const detail of [null, "runtime: broken pipe", "Internal error: turn failed: DeepSeek Messages stream ended before message_stop"])
+    assertEquals(needsAnotherStep(detail), false, String(detail));
 });
 
 test("the continuation states the one fact the agent cannot know", () => {
@@ -64,7 +74,7 @@ test("the failure is counted once per card, and never quotes the detail", () => 
 test("the card knows which session it is offering to continue", () => {
   assert(/sessionId=\{sessionId\}\s+status=\{status\}/.test(transcript));
   assert(
-    transcript.includes("const continuable = !refusedInput && !blocked && canContinueFailedTurn(status);"),
+    transcript.includes("const continuable = !refusedInput && !blocked && !limited && canContinueFailedTurn(status);"),
   );
 });
 
