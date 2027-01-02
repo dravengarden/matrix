@@ -1581,6 +1581,63 @@ fn a_reader_wakes_the_waiting_lease_without_an_interrupted_write() {
     assert_eq!(peer.commands().len(), 1);
 }
 
+/// Another session's frame is being stored when the start would leave. If that
+/// takes longer than the write limit, no byte of it left: it is not written,
+/// and the line goes on.
+#[test]
+fn a_start_that_only_waited_for_the_link_keeps_the_line() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "slow", vec![worker(0)]).unwrap();
+    let ended = event(1, json!({"event":"status","state":"exited"}));
+    peer.deliver(&link, c, &ended, 4).unwrap();
+    let mut next = session("n-a", None);
+    next.epoch = 3;
+    link.bind(next.clone()).unwrap();
+    let start = |id: &str| {
+        let attempt = Attempt {
+            number: 0,
+            attempt_id: id.into(),
+            session: "n-a".into(),
+            epoch: 3,
+        };
+        store.approve(Request {
+            attempt,
+            action: Action::Start,
+        })
+    };
+    let first = start("first");
+    let barrier = store.hold_one_page();
+    let (go, asked) = std::sync::mpsc::channel();
+    let held = barrier.clone();
+    store.at_guard(move || {
+        go.send(()).unwrap();
+        held.wait();
+    });
+    std::thread::scope(|scope| {
+        let (link, barrier) = (&link, &barrier);
+        scope.spawn(move || {
+            asked.recv().unwrap();
+            scope.spawn(move || run(link.follow("n-a", "")).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            barrier.wait();
+        });
+        let out = run(link.start(&first));
+        assert!(matches!(out, Outcome::NotWritten(_)), "{out:?}");
+    });
+    assert!(peer.commands().is_empty());
+    assert!(account(&store).sessions["n-a"].start.is_none());
+    let beat = json!({"type":"heartbeat","sent_at_ms":1}).to_string();
+    peer.deliver(&link, c, &beat, 5).unwrap();
+    // The same line takes the next start, once.
+    unknown(run(link.start(&start("second"))));
+    assert_eq!(peer.commands().len(), 1);
+    // The refused one keeps its outcome and is never sent.
+    let again = run(link.start(&first));
+    assert!(matches!(again, Outcome::NotWritten(_)), "{again:?}");
+    assert_eq!(peer.commands().len(), 1);
+}
+
 /// Nothing wakes the link when a person ends the worker. A prompt asks the
 /// ledger right before its first byte, also when another reader had the link.
 #[test]

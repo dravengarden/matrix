@@ -230,8 +230,13 @@ impl<L: Ledger> Link<L> {
                     break match sent {
                         Ok(sent) => sent,
                         // The stream reports a frame as soon as one byte of it
-                        // is out. Without one the worker never got this prompt.
-                        Err(_) if !writer.started && matches!(req.action, Action::Prompt(_)) => {
+                        // is out. Without one the Machine never got this prompt or
+                        // start. It may only have waited while another session's
+                        // frame was stored, so the line stays for all of them.
+                        Err(_)
+                            if !writer.started
+                                && matches!(req.action, Action::Prompt(_) | Action::Start) =>
+                        {
                             Sent::NotWritten(Reason::Expired.into())
                         }
                         Err(_) => Sent::Unknown("write deadline".into()),
