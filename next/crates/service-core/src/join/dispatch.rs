@@ -1064,7 +1064,9 @@ fn a_report_of_the_machine_wins_over_an_unknown_outcome() -> Result<()> {
     let written = Outcome::Written(a::Written {
         tag: a::WrittenTag::Written,
     });
-    let unknown: Outcome = serde_json::from_value(json!({"tag":"unknown"}))?;
+    let unknown = Outcome::Unknown(a::Unknown {
+        tag: a::UnknownTag::Unknown,
+    });
     for n in 0..300 {
         let (actor, id) = (format!("session:s{n}"), format!("e{n}"));
         let input = serde_json::from_value(json!({"tag":"message","payload":"x"}))?;
