@@ -137,5 +137,5 @@ test("a wrong file of the place is never used, the service itself is asked for i
   const repaired = await bundle("let part = 2;", "let part = 1;");
   expect(await repaired.ready).toBe("let part = 1;");
   const wrong = await bundle("let part = 2;", "let part = 2;");
-  expect(wrong.ready).rejects.toThrow("Invalid file");
+  await expect(wrong.ready).rejects.toThrow("Invalid file");
 });

@@ -9021,7 +9021,9 @@ const cases: Readonly<
       await until("the other page", () => runs(page, next), 60_000);
       await editorOf(page, phone).waitFor();
       await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
-      await pause(3000);
+      const wanted = build(await readFile(join(next, "index.html"), "utf8"));
+      await until("the stored page", () => page.evaluate(async (wanted) =>
+        (await (await caches.match("/"))?.text() ?? "").includes(wanted), wanted));
       assert.deepEqual(requests.filter((path) => held.includes(path)), [], "a stored file came again");
       console.log("held", held.length, "came", requests.filter((path) => path.startsWith("/assets/")).length);
     }
