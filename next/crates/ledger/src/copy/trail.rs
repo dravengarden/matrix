@@ -86,13 +86,26 @@ impl Commits {
         self.notes().is_some()
     }
 
+    /// Which log this is, for `Moved`. Ask while it cannot begin anew.
+    pub(crate) fn log(&self) -> Option<Salt> {
+        let notes = self.notes();
+        let (_, salt) = salt(&notes.as_ref()?.trail.path).ok()??;
+        Some(salt)
+    }
+
     /// Reads on in the log file. Before that may begin anew, so that nothing in
     /// it is lost, however seldom a copy asks.
     pub(crate) fn note(&self) {
+        self.note_moved(None);
+    }
+
+    /// The same, and all that was moved into the ledger file. SQLite shows a
+    /// commit before its hook counts it, so the count alone can be too low.
+    pub(crate) fn note_moved(&self, moved: Option<Moved>) {
         // Also the commit whose writer has not come back yet.
         let until = self.count.load(Ordering::SeqCst);
         if let Some(notes) = &mut *self.notes() {
-            if !matches!(notes.trail.read(until, &mut notes.pages), Ok(true)) {
+            if !matches!(notes.trail.read(until, moved, &mut notes.pages), Ok(true)) {
                 notes.lost = true;
             }
             // Something else than the writer wrote too: the count says nothing.
@@ -136,11 +149,20 @@ impl Commits {
     }
 }
 
+/// Two random numbers that change whenever the log begins anew.
+pub(crate) type Salt = [u8; 8];
+
+/// So many frames of this log are in the ledger file. They end with a commit.
+#[derive(Clone, Copy)]
+pub(crate) struct Moved {
+    pub(crate) log: Salt,
+    pub(crate) frames: u64,
+}
+
 /// How far the log file was read.
 struct Trail {
     path: PathBuf,
-    /// Two random numbers that change whenever the log begins anew.
-    salt: [u8; 8],
+    salt: Salt,
     frames: u64,
     count: u64,
 }
@@ -166,20 +188,23 @@ impl Trail {
         )
     }
 
-    /// The pages of all commits up to this one. False if the log began anew
-    /// before they were read: then nobody can say any more.
-    fn read(&mut self, until: u64, pages: &mut Wrote) -> Result<bool> {
-        if self.count >= until {
+    /// The pages of all commits up to this one, and of all that were moved.
+    /// False if the log began anew before they were read: then nobody can say
+    /// any more.
+    fn read(&mut self, until: u64, moved: Option<Moved>, pages: &mut Wrote) -> Result<bool> {
+        if self.count >= until && moved.is_none() {
             return Ok(true);
         }
         let Some((file, salt)) = salt(&self.path)? else {
-            return Ok(false);
+            return Ok(self.count >= until);
         };
         if salt != self.salt {
             self.salt = salt;
             self.frames = 0;
         }
-        while self.count < until {
+        // Of an earlier log everything was read before it ended.
+        let moved = moved.filter(|m| m.log == salt).map_or(0, |m| m.frames);
+        while self.count < until || self.frames < moved {
             let mut head = [0; 24];
             if file
                 .read_exact_at(&mut head, HEAD + self.frames * FRAME)
@@ -199,7 +224,7 @@ impl Trail {
     }
 }
 
-fn salt(path: &PathBuf) -> Result<Option<(File, [u8; 8])>> {
+fn salt(path: &PathBuf) -> Result<Option<(File, Salt)>> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
