@@ -12,11 +12,9 @@ import { screen } from "../install/prompt-guard.ts";
 import { untilOffered } from "./offers.ts";
 import { offered } from "./manage.ts";
 import { deviceRows } from "./off.ts";
-import { Alone } from "./alone.ts";
 import { saveLists } from "./listCopies.ts";
 import type { PageContext } from "./pageContext.ts";
 /** The ends of a line on which an answer was missing, not refused or cut. */
-const alone = new Alone();
 const SILENT = new Set(["no_answer", "slept", "silent_return", "silent", "probe_failed"]);
 
 export class Line extends EventTarget {
@@ -315,7 +313,7 @@ export class Line extends EventTarget {
       const greeting = first ?? watch.next();
       if (asks && (together || silent)) ask();
       this.#matrix.loginOwner = () => this.#app.descriptor?.["user_id"];
-      const offers = this.#offers()
+      const offers = this.#offers(signed)
         .catch(() => undefined)
         .then((list) => {
           if (this.#end.signal.aborted) return list;
@@ -357,8 +355,6 @@ export class Line extends EventTarget {
         this.#app.migrating ? undefined : watched,
       );
       this.#matrix.broken = () => this.#lost("new");
-      if (!this.#app.migrating)
-        this.#matrix.streamEnded = () => alone.ended(this.#end.signal, () => this.#finish(1012, false, "stream_ended"));
       this.#matrix.looking = screen;
       this.#matrix.grows = !this.#app.migrating && record(this.#app.choice) && this.#app.choice["transcript_follow"] === true;
       this.#connected();
@@ -375,7 +371,6 @@ export class Line extends EventTarget {
       if (this.#matrix.behind) this.#following.take("");
       for await (const session of watch) {
         this.#heard = Date.now();
-        alone.said();
         if (session === null || session === "beat") this.#both.receive("new", { type: "ping" });
         if (session === "library") {
           if (!this.#app.migrating) void draftsChanged().catch(error => globalThis.reportError(error));
@@ -388,7 +383,7 @@ export class Line extends EventTarget {
   }
 
   /** While the old server exists, it carries the page without these. */
-  async #offers(): Promise<unknown> {
+  async #offers(signed: Promise<boolean>): Promise<unknown> {
     if (this.#app.migrating) {
       const reply = await this.#app.projects(AbortSignal.any([this.#end.signal, AbortSignal.timeout(2500)]));
       return reply.ok ? await reply.json() : undefined;
@@ -402,12 +397,15 @@ export class Line extends EventTarget {
       },
       ends: (reply) => {
         if (reply.status === 401) this.#app.publish("signed-out");
-        else this.#same(reply);
         return reply.status === 401;
       },
     });
     this.#patience = 0;
-    if (good == null || this.#end.signal.aborted) return;
+    // They may come before the sign-in is confirmed and are used only behind it.
+    // Here alone: a line that is up has its sender, or it ends.
+    if (!await signed || good == null || this.#end.signal.aborted) return;
+    if (this.#app.state !== "ready") { this.#lost("new"); return; }
+    this.#same(good.reply);
     this.#app.enableDelivery(good.reply, good.list);
     return good.list;
   }

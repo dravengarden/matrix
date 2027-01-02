@@ -103,7 +103,6 @@ export abstract class Following extends Directory {
     })().catch(() => undefined).then(() => {
       if (!here()) return;
       this.grewUntil = performance.now() + this.restMs;
-      if (mine.covered > 0) this.streamEnded?.();
       // A notice may have been left to the stream, or be on its way.
       this.cut(true);
     }).catch(error => globalThis.reportError(error));

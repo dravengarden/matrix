@@ -24,7 +24,7 @@ test("a list begun behind the greeting of the watch is read once, any other one 
   ] as const) {
     const began = (at: number | undefined): Record<string, string> => at === undefined ? {} : { "matrix-began": String(at) };
     const call = async (path: string): Promise<Response> => {
-      if (path === "/v1/watch") return new Response(JSON.stringify({ order: greeting }) + "\n");
+      if (path === "/v1/watch") return new Response(JSON.stringify({ order: greeting, beat: true }) + "\n");
       if (path === "/v1/folders")
         return Response.json({ revision: 1, folders: [], places: [], sessions: [], rows: [] }, { headers: began(folders) });
       return Response.json({ tag: "listing", sessions: [row("n-a")] }, { headers: { "matrix-version": version, ...began(list) } });

@@ -974,7 +974,8 @@ async fn a_list_tells_which_changes_it_cannot_miss() -> Result<()> {
         Ok(list.headers()["matrix-began"].to_str()?.parse()?)
     };
     let greeting = async || -> Result<u64> {
-        let reply = ask("/v1/watch", "{}", "began").await?;
+        // As the page asks.
+        let reply = ask("/v1/watch", "{}", "order,began,beat").await?;
         let mut watch = reply.into_body().into_data_stream();
         let line: Value = serde_json::from_slice(&watch.next().await.unwrap()?)?;
         line["order"].as_u64().context("no order")

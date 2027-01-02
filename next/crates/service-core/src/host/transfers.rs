@@ -93,6 +93,9 @@ pub(super) fn limit(
     let follows = Arc::new(Semaphore::new(16));
     let searches = Arc::new(Semaphore::new(2));
     let commands = Arc::new(Semaphore::new(16));
+    // Pages of the session list wait for each other. A page names them before
+    // its body is read, so they never take a place of a send, stop or approval.
+    let lists = Arc::new(Semaphore::new(48));
     let receipts = Arc::new(Semaphore::new(2));
     router.layer(middleware::from_fn(move |mut req: Request, next: Next| {
         let upload =
@@ -104,6 +107,7 @@ pub(super) fn limit(
             "/v1/watch" => Some(&watches),
             "/v1/transcript/follow" => Some(&follows),
             "/v1/transcript/search" => Some(&searches),
+            crate::PATH if crate::http::reads(req.headers(), "recent") => Some(&lists),
             crate::PATH | "/v1/commands/retry" => Some(&commands),
             _ if upload => Some(&uploads),
             path if path.starts_with("/v1/uploads/") => Some(&objects),
@@ -114,7 +118,11 @@ pub(super) fn limit(
             let identity = identify(&req);
             signed_in = matches!(identity, Some(Who::Person { .. }));
             let (pool, total, reserve) = match identity {
-                Some(Who::Person { .. }) => (person, super::BODY, Some(receipts.clone())),
+                Some(Who::Person { .. }) => (
+                    person,
+                    super::BODY,
+                    Arc::ptr_eq(person, &commands).then(|| receipts.clone()),
+                ),
                 Some(Who::AgentSession { .. }) => (&agents, Duration::from_secs(3), None),
                 None => (&unsigned, Duration::from_secs(3), None),
             };
@@ -414,6 +422,23 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), 408);
         }
+    }
+
+    #[tokio::test]
+    async fn waiting_lists_leave_every_place_of_a_send() {
+        let app = limit(Router::new().fallback(|| async { "body" }), false, person);
+        let call = |reads: &str| {
+            let request = Request::post(crate::PATH).header("matrix-reads", reads);
+            app.clone().oneshot(request.body(Body::empty()).unwrap())
+        };
+        let mut held = Vec::new();
+        for (reads, count) in [("order,versions,recent", 48), ("order", 16)] {
+            for _ in 0..count {
+                held.push(call(reads).await.unwrap());
+                assert_eq!(held.last().unwrap().status(), 200);
+            }
+        }
+        assert_eq!(call("order,versions,recent").await.unwrap().status(), 429);
     }
 
     #[tokio::test]

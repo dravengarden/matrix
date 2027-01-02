@@ -454,7 +454,7 @@ let holdsTaken = true;
 /** A good list without a mark comes from a service before the marks, after a
  *  way back. The texts under the last mark still belong to it. */
 function enableDelivery(reply: Response, list?: unknown): void {
-  if (migrating || !reply.ok || (identity == null || identity === "") || state !== "ready") return;
+  if (migrating || !reply.ok || (identity == null || identity === "")) return;
   const named = ledger(reply);
   if (list !== undefined) holdsTaken = record(list) && list["prompt_holds"] === true;
   const mark = named ?? (list === undefined ? undefined : page.mark);
@@ -472,7 +472,7 @@ function enableDelivery(reply: Response, list?: unknown): void {
     sender.onDecision = decision => { if (outgoing === sender) present(decision); };
     sender.onRestore = () => {
       void direct("/v1/projects",{cache:"no-store",signal:AbortSignal.timeout(15000)}).then(fresh=>{
-        if (outgoing === sender && ledger(fresh) !== mark) enableDelivery(fresh);
+        if (outgoing === sender && state === "ready" && ledger(fresh) !== mark) enableDelivery(fresh);
       }).catch(()=>active?.tell("Reconnect to check messages from before the restore."));
     };
     outgoing = sender;

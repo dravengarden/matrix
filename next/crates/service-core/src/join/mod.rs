@@ -1343,7 +1343,12 @@ impl Joined {
             let recent = crate::http::RECENT
                 .try_with(Clone::clone)
                 .unwrap_or_default();
-            let place = LISTS.acquire().await?;
+            // Only these have places of their own (`transfers`). Any other list
+            // holds one that a send may need, and waits for nobody.
+            let place = match &recent {
+                Some(_) => Some(LISTS.acquire().await?),
+                None => None,
+            };
             tokio::task::spawn_blocking(timings::carry_call(move || {
                 let _place = place;
                 crate::http::RECENT.sync_scope(recent, || service.read(&owner, &request))

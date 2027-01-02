@@ -745,7 +745,8 @@ export class Service {
           // The first hint opens the watch. A list prefetched before
           // that greeting still needs the subsequent refresh.
           previousList = list && !greeting;
-          if (greeting && list) this.covered.greeting(row.order);
+          // It says the order as a beat to a page that knows the word.
+          if (greeting && row.session === undefined) this.covered.greeting(row.order);
           greeting = false;
           if (row.session !== undefined && row.order !== undefined)
             this.noticed.set(row.session, Math.max(row.order, this.noticed.get(row.session) ?? 0));
