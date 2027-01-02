@@ -27,7 +27,8 @@ class Native(unittest.TestCase):
                 package("cli", "service"), package("other")]
 
     def test_share_only_fresh_related(self):
-        with patch.object(native, "THREADS", "24"), patch.object(native.shutil, "which", return_value="bwrap"), \
+        with patch.object(native, "THREADS", "24"), patch.object(native, "CODEGEN", "cranelift"), \
+                patch.object(native.shutil, "which", return_value="bwrap"), \
                 patch.dict(os.environ, CARGO_TARGET_DIR=""), patch.object(Path, "is_dir", return_value=False) as warm:
             self.assertTrue(native.use_shared("related"))
             for mode in ("desk", "staged", "full"):
@@ -194,6 +195,7 @@ class Native(unittest.TestCase):
             with patch.object(native, "git", return_value=calls), \
                     patch.object(native, "output", return_value=json.dumps(dict(packages=packages))), \
                     patch.object(native, "clean_tree", return_value=None), patch.object(native, "run"), \
+                    patch.dict(os.environ, NEXT_CANDIDATE=""), \
                     patch.object(native, "staged_pack"), patch.object(native, "service_tests") as service, \
                     patch.object(native, "test_and_lint") as run:
                 native.check(mode, "base", {}, [], named)
