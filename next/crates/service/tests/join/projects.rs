@@ -46,7 +46,7 @@ async fn prepared(
     ws.send(Message::Text(body.to_string().into())).await?;
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn display_names_reach_the_page_beside_the_ids() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -65,7 +65,7 @@ async fn display_names_reach_the_page_beside_the_ids() -> Result<()> {
     assert_eq!(body["accounts"][0]["scope"], "fixture");
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn projects_bind_before_start() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -118,7 +118,7 @@ async fn projects_bind_before_start() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn refused_or_shared_checkout_never_launches() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -176,13 +176,13 @@ async fn refused_or_shared_checkout_never_launches() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn interrupted_checkout_is_held() -> Result<()> {
     interrupted(true).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn lost_line_cannot_launch_in_an_existing_tree() -> Result<()> {
     interrupted(false).await
@@ -266,7 +266,7 @@ async fn interrupted(kill: bool) -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn recover_worktree_before_launch_and_keep_it_across_end() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -348,7 +348,7 @@ async fn recover_worktree_before_launch_and_keep_it_across_end() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn two_sessions_never_share_a_worktree_even_when_replies_cross() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -372,7 +372,7 @@ async fn two_sessions_never_share_a_worktree_even_when_replies_cross() -> Result
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn enabling_projects_does_not_move_legacy_sessions() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -444,7 +444,7 @@ fn decision(action: &str, id: &str) -> Value {
     json!({"tag":"reevaluate","session":"n-a","operation":action,"input_id":format!("{action}:{id}")})
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn failed_fetch_can_be_retried_by_a_person() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -494,7 +494,7 @@ mod programs;
 #[path = "live_controls.rs"]
 mod live_controls;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn memory_relay_is_scoped_and_unavailability_does_not_block_work() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -579,7 +579,7 @@ async fn memory_relay_is_scoped_and_unavailability_does_not_block_work() -> Resu
 #[path = "memory.rs"]
 mod memory;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn completed_checkout_survives_lost_answer() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -604,7 +604,7 @@ async fn completed_checkout_survives_lost_answer() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn checkout_receipt_for_another_operation_is_not_a_launch() -> Result<()> {
     let root = tempfile::tempdir()?;

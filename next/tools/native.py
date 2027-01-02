@@ -184,7 +184,7 @@ def real_time():
         limit = TABLE["time"][what]
         print(f"real time: {count} {what}, {limit} allowed", flush=True)
         if count > limit:
-            raise SystemExit("A test runs on the real clock. Use tasks::simulated, see AGENTS.md. "
+            raise SystemExit("A test runs on the real clock. Use #[tasks::test], see AGENTS.md. "
                              "A limit that only ends a broken test is awaited() or NEVER")
         if count < limit - 50:
             raise SystemExit(f"Less runs on the real clock. Lower {what} in tools/areas.toml to {count}")

@@ -47,7 +47,7 @@ async fn no_prompt(ws: &mut Socket, seq: u64) -> Result<()> {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn modes_off() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -64,7 +64,7 @@ async fn modes_off() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn modes_hold_every_prompt_until_confirmed() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -197,7 +197,7 @@ async fn modes_hold_every_prompt_until_confirmed() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn modes_apply_to_every_new_worker() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -354,19 +354,19 @@ async fn answer_of_an_earlier_change(option: &str, first: &str, second: &str) ->
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn modes_answer_of_an_earlier_change() -> Result<()> {
     answer_of_an_earlier_change("mode", NAMES[0], NAMES[3]).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn modes_answer_of_an_earlier_model() -> Result<()> {
     answer_of_an_earlier_change("model", "small", "large").await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn modes_answer_of_an_earlier_effort() -> Result<()> {
     answer_of_an_earlier_change("effort", "low", "high").await
@@ -374,7 +374,7 @@ async fn modes_answer_of_an_earlier_effort() -> Result<()> {
 
 /// A change that is never answered does not close the session: its failure
 /// is an answer, and so is one to a later value that nothing else reports.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn modes_change_without_an_answer() -> Result<()> {
     for failed in [true, false] {
@@ -415,7 +415,7 @@ async fn modes_change_without_an_answer() -> Result<()> {
 }
 
 /// The first of three changes never reached the worker.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged session Pack"]
 async fn modes_lost_change_before_two_others() -> Result<()> {
     let root = tempfile::tempdir()?;

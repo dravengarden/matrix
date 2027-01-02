@@ -448,7 +448,7 @@ async fn ask(host: &Process, body: &Value) -> Result<Value> {
 }
 
 /// A small real ledger: SLOW_SESSIONS finished sessions of SLOW_PROMPTS prompts.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "slow line stand"]
 async fn seed() -> Result<()> {
     // Only for the stand. The other ignored tests run without it.
@@ -563,7 +563,7 @@ async fn seed() -> Result<()> {
 
 /// Serve the ledger until the file SLOW_ROOT/stop appears. The file
 /// SLOW_ROOT/restart asks for a new process and goes when that answers.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "slow line stand"]
 async fn serve() -> Result<()> {
     let Ok(root) = root() else { return Ok(()) };

@@ -225,7 +225,7 @@ async fn prompted(host: &Process, ws: &mut Socket, session: &str, text: &str) ->
     Ok(prompt["command_id"].clone())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn one_sign_in_serves_two_machines_and_ends_no_session() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -478,7 +478,7 @@ async fn unstarted_call(host: &Process, root: &Path) -> Result<()> {
     anyhow::bail!("the call still waits: {page}")
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_sign_out_reaches_a_machine_without_a_place() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -583,7 +583,7 @@ async fn asleep(ws: &mut Socket, w: &Value) -> Result<()> {
     send(ws, json!({"type":"snapshot","worker":gone})).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_worker_its_machine_replaced_sleeps_and_the_session_goes_on() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -690,7 +690,7 @@ async fn a_worker_its_machine_replaced_sleeps_and_the_session_goes_on() -> Resul
 
 /// Its Machine ends the workers of an account while it takes a credential. A
 /// prompt sent into that moment would come back unsent, for a person to decide.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_prompt_waits_while_its_machine_takes_a_credential() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -746,7 +746,7 @@ async fn a_prompt_waits_while_its_machine_takes_a_credential() -> Result<()> {
 
 /// The first worker of a session can meet that moment too. It ends before it
 /// said that it is ready, and the message goes on with the next one.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_start_its_machine_replaced_at_once_goes_on_with_its_message() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -867,7 +867,7 @@ async fn woken(
 }
 
 /// Whoever sleeps during a new sign-in wakes up with its own conversation.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_session_that_slept_through_a_sign_in_starts_again() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -917,7 +917,7 @@ async fn a_session_that_slept_through_a_sign_in_starts_again() -> Result<()> {
 }
 
 /// The shared sign-in ends no native one, the earlier ones included.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_session_of_an_earlier_native_sign_in_goes_on() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -968,7 +968,7 @@ async fn a_session_of_an_earlier_native_sign_in_goes_on() -> Result<()> {
 /// Another Machine refreshed the credential. This one replaces its workers
 /// when they are idle. Until then a running turn keeps its tools, and the
 /// person can still answer, add to and stop it. A sign-out ends that at once.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_refresh_leaves_a_running_turn_its_tools_and_controls() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1203,7 +1203,7 @@ async fn confirmed_places(host: &Process, expected: &str) -> Result<()> {
     );
     awaited(async {
         loop {
-            let mut stream = TcpStream::connect(host.addr).await?;
+            let mut stream = host.connect().await?;
             stream.write_all(request.as_bytes()).await?;
             let mut text = String::new();
             stream.read_to_string(&mut text).await?;
@@ -1224,7 +1224,7 @@ async fn confirmed_places(host: &Process, expected: &str) -> Result<()> {
     .await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn picker_orders_starts_rejects_other_identity_and_delivers_to_both() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1262,7 +1262,7 @@ async fn picker_orders_starts_rejects_other_identity_and_delivers_to_both() -> R
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn picker_keeps_challenge_and_cancel_bound_to_the_starting_line() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1297,7 +1297,7 @@ async fn picker_keeps_challenge_and_cancel_bound_to_the_starting_line() -> Resul
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn picker_removal_ends_the_open_request_across_restart() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1337,7 +1337,7 @@ async fn picker_removal_ends_the_open_request_across_restart() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn picker_confirms_the_sign_in_after_an_intervening_refresh() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1362,19 +1362,19 @@ async fn picker_confirms_the_sign_in_after_an_intervening_refresh() -> Result<()
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_recovers_plain_auth_failure() -> Result<()> {
     recover_auth(false, false, Cut::None).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_recovers_structured_auth_failure() -> Result<()> {
     recover_auth(true, false, Cut::None).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_clears_only_the_old_warning_before_the_next_message() -> Result<()> {
     recover_auth(true, true, Cut::None).await
@@ -1394,28 +1394,28 @@ enum Cut {
     Released,
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_after_restart_with_stored_refusal() -> Result<()> {
     recover_auth(true, false, Cut::Held).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_restart_before_refusal_replay() -> Result<()> {
     recover_auth(true, false, Cut::BeforeReplay).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_restart_after_confirmation() -> Result<()> {
     recover_auth(false, true, Cut::Confirmed).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_restart_after_release_before_exit_report() -> Result<()> {
     recover_auth(true, false, Cut::Released).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn newer_credential_requires_proof_for_this_account_and_attempt() -> Result<()> {
     for cut in [

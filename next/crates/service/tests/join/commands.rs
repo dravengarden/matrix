@@ -23,7 +23,7 @@ async fn after(host: &Process, before: &Value) -> Result<Value> {
     .await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn the_newest_command_list_is_named_and_sent_as_a_prompt() -> Result<()> {
     let mut l = lab_with(600_000, false, false).await?;

@@ -32,7 +32,7 @@ async fn wait_start(h: &Process, s: &str, tag: &str) -> Result<Value> {
     .await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn in_progress_until_disconnect() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -53,7 +53,7 @@ async fn in_progress_until_disconnect() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pacing_has_time() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -68,7 +68,7 @@ async fn pacing_has_time() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn upgrade_known_refusal_once() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -237,18 +237,18 @@ async fn sleep_worker(pressure: bool, terminal: bool) -> Result<()> {
     }
     host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn idle_timeout_resumes_thread() -> Result<()> {
     sleep_worker(false, false).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn idle_frees_place() -> Result<()> {
     sleep_worker(true, false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn terminal_before_hibernation_snapshot() -> Result<()> {
     sleep_worker(false, true).await
@@ -287,7 +287,7 @@ pub(super) use trash::{refused, soon};
 #[path = "delivery_recovery.rs"]
 mod delivery_recovery;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn lost_start_is_visible_until_the_original_worker_returns() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -355,13 +355,13 @@ async fn wait_for_issue(host: &Process, expected: &str) -> Result<Value> {
     .await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn lost_start_returns_after_end() -> Result<()> {
     answered_end(false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn lost_start_lost_again_after_answered_end() -> Result<()> {
     answered_end(true).await
@@ -436,19 +436,19 @@ async fn answered_end(lost_again: bool) -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn lost_start_end_queued_offline() -> Result<()> {
     queued_end(false, "n-a").await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn lost_start_end_queued_across_restart() -> Result<()> {
     queued_end(true, "n-a").await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn lost_start_end_frees_only_place() -> Result<()> {
     queued_end(false, "n-b").await
@@ -526,7 +526,7 @@ async fn queued_end(restart: bool, next_session: &str) -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn sidebar_line_closed_forgets_background() -> Result<()> {
     let pressure = true;
@@ -574,7 +574,7 @@ async fn sidebar_line_closed_forgets_background() -> Result<()> {
 
 /// Two places. A lost start has one, and the Machine has answered its End. An
 /// idle worker has the other one and gives it to the session that waits.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn answered_end_of_a_lost_start_lets_an_idle_worker_yield() -> Result<()> {
     let root = tempfile::tempdir()?;

@@ -13,7 +13,7 @@ fn written() -> Outcome {
     })
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn oldest_first_without_claiming() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -50,7 +50,7 @@ async fn oldest_first_without_claiming() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn start_is_not_prompt_evidence() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -79,7 +79,7 @@ async fn start_is_not_prompt_evidence() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn restored_directory_waits_for_person() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -135,7 +135,7 @@ async fn restored_directory_waits_for_person() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn one_wake_drains_more_than_one_page() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -175,7 +175,7 @@ async fn one_wake_drains_more_than_one_page() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn reopen_drains_every_page_without_a_link() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -223,7 +223,7 @@ async fn reopen_drains_every_page_without_a_link() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "needs the staged session pack"]
 async fn open_page_cannot_cross_signin_or_review() -> Result<()> {
     use tower::ServiceExt;

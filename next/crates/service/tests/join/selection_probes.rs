@@ -124,7 +124,7 @@ async fn rv_setup() -> Result<Rv> {
     Ok(r)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_selection_gate() -> Result<()> {
     let mut r = rv_setup().await?;
@@ -407,7 +407,7 @@ async fn rv_selection_gate() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_selection_turn_ends_or_killed_during_capture() -> Result<()> {
     for case in ["ends", "kill"] {

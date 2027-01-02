@@ -155,14 +155,14 @@ async fn comes_back(closed: bool) -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_restored_queue_and_timer_wait_for_a_person() -> Result<()> {
     comes_back(true).await
 }
 
 /// The test above would see a prompt that starts by itself.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_release_of_the_ledger_alone_would_send_again() -> Result<()> {
     comes_back(false).await
