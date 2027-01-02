@@ -55,7 +55,7 @@ fn build(text: &str) -> &str {
 }
 
 /// `now` is the moment the report reached the service.
-pub(crate) fn take(out: &ship::Sender, now: u64, body: &[u8]) -> StatusCode {
+pub(crate) fn take(out: &ship::Sender, now: u64, way: Option<&str>, body: &[u8]) -> StatusCode {
     if body.len() > LIMIT {
         return StatusCode::PAYLOAD_TOO_LARGE;
     }
@@ -72,6 +72,7 @@ pub(crate) fn take(out: &ship::Sender, now: u64, body: &[u8]) -> StatusCode {
         all.insert("build".into(), json!(build(batch.build.as_str())));
         all.insert("engine".into(), json!(batch.engine));
         all.insert("platform".into(), json!(batch.platform));
+        put(&mut all, "way", way);
         // A report that is repeated replaces the first one.
         all.insert("vela.key".into(), json!(format!("{}.{n}", batch.page)));
         if skew.abs() > 2000 {

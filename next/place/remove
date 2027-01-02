@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# remove gateway | link: takes away what `install` brought. The files under
-# /etc/matrix-place stay, they hold the keys. Pages go straight by themselves.
+# remove gateway | host: takes away what `install` brought. The files under
+# /etc/matrix-place stay, they hold the keys.
 set -euo pipefail
 case ${1:-} in
   gateway)
-    systemctl disable --now matrix-place-gateway.service || true
-    rm -f /etc/systemd/system/matrix-place-gateway.service /etc/ssh/sshd_config.d/30-matrix-place.conf /nix/var/nix/gcroots/matrix-place
+    units=(matrix-place-{gateway,watch,prefer}.service matrix-place-link@{a,b}-{calls,long}.service)
+    systemctl disable --now "${units[@]}" || true
+    rm -f /etc/systemd/system/matrix-place-{gateway,watch,prefer}.service /etc/systemd/system/matrix-place-link@.service /nix/var/nix/gcroots/matrix-place
     rm -rf /opt/matrix-place
-    sshd -t && systemctl reload ssh ;;
-  link)
-    systemctl disable --now matrix-place-link@7601.service matrix-place-link@7602.service || true
-    rm -f /etc/systemd/system/matrix-place-link@.service ;;
+    systemctl daemon-reload ;;
+  host)
+    rm -f /etc/ssh/sshd_config.d/30-matrix-place.conf
+    sshd -t
+    systemctl reload ssh
+    # Lines that are open know the old rules until they end.
+    pkill -u matrix-place-link sshd || true ;;
   *) sed -n 2,3p "$0" >&2; exit 2 ;;
 esac
-systemctl daemon-reload

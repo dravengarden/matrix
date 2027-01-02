@@ -9,10 +9,10 @@ StartLimitIntervalSec=0
 Type=notify
 User=matrix-place
 Group=matrix-place
+EnvironmentFile=/opt/matrix-place/lines.env
 EnvironmentFile=/etc/matrix-place/gateway.env
 Environment=XDG_DATA_HOME=/run/matrix-place XDG_CONFIG_HOME=/run/matrix-place
 Environment=PLACE_CERT=%d/cert.pem PLACE_KEY=%d/key.pem SERVICE_TRUST=
-Environment=LINE_A=127.0.0.1:7601 LINE_B=127.0.0.1:7602
 LoadCredential=cert.pem:/etc/matrix-place/tls/cert.pem
 LoadCredential=key.pem:/etc/matrix-place/tls/key.pem
 ExecStart=/opt/matrix-place/caddy/bin/caddy run --adapter caddyfile --config /opt/matrix-place/Caddyfile

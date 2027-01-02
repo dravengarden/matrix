@@ -1,7 +1,7 @@
 // A service, its real edge, a line that can be cut or stand still, and the gateway.
 // Everything is on loopback and made up.
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import * as http2 from "node:http2";
 import * as net from "node:net";
@@ -10,7 +10,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const here = dirname(fileURLToPath(import.meta.url));
-export const NAME = "gateway.test", SERVICE = "service.test", PAGE = `https://${SERVICE}`;
+/** The service has one name, here and there. */
+export const NAME = "service.test", PAGE = `https://${NAME}`;
 export const need = (name: string): string => {
   const value = process.env[name];
   if (value === undefined || value === "") throw new Error(`${name} is not set`);
@@ -37,6 +38,11 @@ export class Wire {
   readonly #server: net.Server;
   readonly #pairs = new Set<[net.Socket, net.Socket]>();
   #stuck = false;
+  /** Each way, in ms. */
+  delay = 0;
+  /** Bytes come back no faster than this, per second. */
+  rate: number | undefined;
+  #free = 0;
   #closed = false;
   opened = 0;
   /** Bytes towards the service since the last look. */
@@ -52,6 +58,14 @@ export class Wire {
       const pair: [net.Socket, net.Socket] = [near, far];
       this.#pairs.add(pair);
       const pass = (from: net.Socket, into: net.Socket, way: "up" | "down"): void => {
+        const late: { readonly data: Buffer; readonly due: number }[] = [];
+        const next = (): void => {
+          while (late[0] !== undefined && late[0].due <= Date.now()) {
+            const one = late.shift();
+            if (one !== undefined && !this.#stuck) into.write(one.data);
+          }
+          if (late[0] !== undefined) setTimeout(next, Math.max(1, late[0].due - Date.now()));
+        };
         from.on("data", (data: Buffer) => {
           if (this.#stuck) return;
           if (way === "up") this.up += data.length;
@@ -64,6 +78,14 @@ export class Wire {
               return;
             }
             this.limit = { ...this.limit, [way]: left - data.length };
+          }
+          if (this.delay > 0 || this.rate !== undefined || late.length > 0) {
+            const now = Date.now();
+            if (this.rate !== undefined) this.#free = Math.max(now, this.#free) + data.length * 1000 / this.rate;
+            // Never before what came first, also when the delay changes.
+            late.push({ data, due: Math.max(now + this.delay, this.#free, late.at(-1)?.due ?? 0) });
+            if (late.length === 1) setTimeout(next, this.delay);
+            return;
           }
           if (!into.write(data)) { from.pause(); into.once("drain", () => from.resume()); }
         });
@@ -106,27 +128,40 @@ export class Stand {
   #service: Server | undefined;
   readonly #children = new Map<string, ChildProcess>();
   #ports = { service: 0, edge: 0, gateway: 0 };
-  /** The line for calls, the one for streams and uploads, and the phone's. */
-  far!: Wire; long!: Wire; near!: Wire;
+  /** Two ways, each with a line for calls and a long one, and the phone's. */
+  aCalls!: Wire; aLong!: Wire; bCalls!: Wire; bLong!: Wire; near!: Wire;
   /** Where the gateway finds the lines, when they are not the wires. */
-  at: readonly [string, string] | undefined;
+  at: Record<"A_CALLS" | "A_LONG" | "B_CALLS" | "B_LONG", string> | undefined;
+  /** With the program that chooses the way. */
+  choose = false;
+  /** Where `watch.py` or a test listens. */
+  watch = "127.0.0.1:9";
+  readonly state = join(this.dir, "state");
+  readonly page = join(this.dir, "page");
   get edgePort(): number { return this.#ports.edge; }
   readonly #wires: Wire[] = [];
-  get lines(): Wire[] { return [this.far, this.long]; }
+  get a(): Wire[] { return [this.aCalls, this.aLong]; }
+  get b(): Wire[] { return [this.bCalls, this.bLong]; }
+  get lines(): Wire[] { return [...this.a, ...this.b]; }
+  get lineEnv(): Record<string, string> {
+    const at = (wire: Wire): string => `127.0.0.1:${wire.port}`;
+    return this.at ?? { A_CALLS: at(this.aCalls), A_LONG: at(this.aLong), B_CALLS: at(this.bCalls), B_LONG: at(this.bLong) };
+  }
+  /** Is b the better way now? */
+  get prefersB(): boolean { return existsSync(join(this.state, "prefer-b")); }
 
   async start(): Promise<this> {
-    for (const name of [NAME, SERVICE]) {
-      const file = join(this.dir, name);
-      execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
-        "-subj", `/CN=${name}`, "-addext", `subjectAltName=DNS:${name}`, "-keyout", `${file}.key`, "-out", `${file}.crt`], { stdio: "ignore" });
-    }
+    mkdirSync(this.state); mkdirSync(join(this.page, "assets"), { recursive: true });
+    const file = join(this.dir, NAME);
+    execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
+      "-subj", `/CN=${NAME}`, "-addext", `subjectAltName=DNS:${NAME}`, "-keyout", `${file}.key`, "-out", `${file}.crt`], { stdio: "ignore" });
     this.#ports = { service: await free(), edge: await free(), gateway: await free() };
-    this.far = await new Wire(() => this.#ports.edge).listen();
-    this.long = await new Wire(() => this.#ports.edge).listen();
+    for (const name of ["aCalls", "aLong", "bCalls", "bLong"] as const) this[name] = await new Wire(() => this.#ports.edge).listen();
     this.near = await new Wire(() => this.#ports.gateway).listen();
     this.#wires.push(...this.lines, this.near);
     await this.startService();
     await this.startEdge();
+    if (this.choose) this.startChoice();
     await this.startGateway();
     return this;
   }
@@ -180,20 +215,31 @@ export class Stand {
     const installed = readFileSync(join(here, "../install/Caddyfile"), "utf8")
       .replace("log default {", "admin off\n\tauto_https off\n\tpersist_config off\n\tlog default {")
       .replace("127.0.0.1:8081", `127.0.0.1:${this.#ports.service}`)
-      .replace("{$PUBLIC_NAME} {", `https://${SERVICE}:${this.#ports.edge} {\n\tbind 127.0.0.1\n\ttls ${this.dir}/${SERVICE}.crt ${this.dir}/${SERVICE}.key`);
+      .replace("{$PUBLIC_NAME} {", `https://${NAME}:${this.#ports.edge} {\n\tbind 127.0.0.1\n\ttls ${this.dir}/${NAME}.crt ${this.dir}/${NAME}.key`);
     writeFileSync(file, installed);
     await this.#run("edge", need("CADDY"), ["run", "--adapter", "caddyfile", "--config", file],
       { XDG_DATA_HOME: this.dir, XDG_CONFIG_HOME: this.dir }, this.#ports.edge);
   }
   async startGateway(): Promise<void> {
     await this.#run("gateway", need("CADDY"), ["run", "--adapter", "caddyfile", "--config", process.env["PLACE_CONFIG"] ?? join(here, "Caddyfile")], {
-      XDG_DATA_HOME: this.dir, XDG_CONFIG_HOME: this.dir, PAGE_ORIGIN: PAGE, SERVICE_NAME: SERVICE,
-      PLACE_ADDRESS: `https://${NAME}:${this.#ports.gateway}`, PLACE_BIND: "127.0.0.1", PLACE_CERT: join(this.dir, `${NAME}.crt`), PLACE_KEY: join(this.dir, `${NAME}.key`),
-      SERVICE_TRUST: `tls_trust_pool file ${join(this.dir, `${SERVICE}.crt`)}`, LINE_A: this.at?.[0] ?? `127.0.0.1:${this.far.port}`, LINE_B: this.at?.[1] ?? `127.0.0.1:${this.long.port}`,
+      XDG_DATA_HOME: this.dir, XDG_CONFIG_HOME: this.dir, ...this.lineEnv,
+      PLACE_NAME: NAME, PLACE_ADDRESS: `https://${NAME}:${this.#ports.gateway}`, PLACE_BIND: "127.0.0.1", PLACE_FROM: "127.0.0.1",
+      PLACE_CERT: join(this.dir, `${NAME}.crt`), PLACE_KEY: join(this.dir, `${NAME}.key`),
+      PLACE_STATE: this.state, PLACE_PAGE: this.page, PLACE_WATCH: this.watch,
+      SERVICE_TRUST: `tls_trust_pool file ${join(this.dir, `${NAME}.crt`)}`,
     }, this.#ports.gateway, true);
   }
+  /** `prefer.py`, as its unit starts it. */
+  startChoice(): void {
+    const child = spawn(need("PYTHON"), ["-I", "-B", join(here, "prefer.py")], { stdio: ["ignore", "pipe", "inherit"], env: {
+      ...process.env, ...this.lineEnv, PLACE_NAME: NAME, PLACE_CA: join(this.dir, `${NAME}.crt`), PLACE_STATE: this.state, PLACE_WATCH: this.watch } });
+    child.stdout.on("data", (data: Buffer) => { this.said += data.toString(); });
+    this.#children.set("choice", child);
+  }
+  /** What `prefer.py` wrote about its changes. */
+  said = "";
   pid(name: string): number { return this.#children.get(name)?.pid ?? 0; }
-  async stop(name: "edge" | "gateway", signal: NodeJS.Signals = "SIGKILL"): Promise<void> {
+  async stop(name: "edge" | "gateway" | "choice", signal: NodeJS.Signals = "SIGKILL"): Promise<void> {
     const child = this.#children.get(name);
     if (child === undefined) return;
     this.#children.delete(name);
@@ -204,10 +250,10 @@ export class Stand {
   }
   /** One phone: one HTTP/2 connection through the gateway, or straight to the edge. */
   phone(straight = false): Phone {
-    return new Phone(straight ? this.#ports.edge : this.near.port, straight ? SERVICE : NAME, readFileSync(join(this.dir, `${straight ? SERVICE : NAME}.crt`)));
+    return new Phone(straight ? this.#ports.edge : this.near.port, NAME, readFileSync(join(this.dir, `${NAME}.crt`)));
   }
   async end(): Promise<void> {
-    await this.stop("gateway"); await this.stop("edge"); await this.stopService();
+    await this.stop("choice"); await this.stop("gateway"); await this.stop("edge"); await this.stopService();
     for (const wire of this.#wires) wire.end();
     rmSync(this.dir, { recursive: true, force: true });
   }
@@ -217,13 +263,8 @@ export interface Reply { status: number; headers: http2.IncomingHttpHeaders; bod
 export class Phone {
   readonly session: http2.ClientHttp2Session;
   readonly #name: string;
-  readonly #straight: boolean;
-  readonly #host: string;
   constructor(port: number, name: string, ca: Buffer) {
     this.#name = name;
-    this.#straight = name === SERVICE;
-    // The edge of the service here goes by its name alone, as on its real port.
-    this.#host = name;
     this.session = http2.connect(`https://${name}:${port}`, { ca, servername: name, lookup: (_host, options, done) => {
       if (typeof options === "object" && options.all === true) (done as unknown as (e: null, a: object[]) => void)(null, [{ address: "127.0.0.1", family: 4 }]);
       else done(null, "127.0.0.1", 4);
@@ -232,8 +273,8 @@ export class Phone {
   }
   open(path: string, headers: Record<string, string> = {}, body?: string | null): http2.ClientHttp2Stream {
     const stream = this.session.request({
-      ":method": body === undefined ? "GET" : "POST", ":path": path, ":authority": this.#host,
-      origin: PAGE, cookie: this.#straight ? "__Host-session=very-secret" : "other=word; __Secure-place=very-secret", ...(body === undefined ? {} : { "content-type": "application/json", ...(typeof body === "string" ? { "content-length": String(Buffer.byteLength(body)) } : {}) }), ...headers,
+      ":method": body === undefined ? "GET" : "POST", ":path": path, ":authority": this.#name,
+      origin: PAGE, cookie: "__Host-session=very-secret", ...(body === undefined ? {} : { "content-type": "application/json", ...(typeof body === "string" ? { "content-length": String(Buffer.byteLength(body)) } : {}) }), ...headers,
     }, { endStream: body === undefined });
     stream.on("error", () => undefined);
     if (typeof body === "string") stream.end(body);

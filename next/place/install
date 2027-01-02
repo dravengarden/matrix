@@ -1,41 +1,59 @@
 #!/usr/bin/env bash
-# install gateway /nix/store/...-caddy-...   at the place, as root
-# install link                               at the host of the service, as root
+# install host                                 at the host of the service, as root
+# install gateway /nix/store/...-caddy-...     at the place, as root
+# install page DIR                             at the place: parts of the page beside the gateway
+# install watch on|off                         at the place: timings, apart from all others
 # The files under /etc/matrix-place come first; this names what is missing. It
 # changes no network setting and starts nothing that is not of the place.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 need() { for file; do test -s "$file" || { echo "missing: $file" >&2; exit 1; }; done; }
 user() { getent passwd "$1" >/dev/null || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$1"; }
+lines=(matrix-place-link@{a,b}-{calls,long}.service)
 case ${1:-} in
+  host)
+    need /etc/matrix-place/link.pub
+    user matrix-place-link
+    chown root:root /etc/matrix-place/link.pub; chmod 644 /etc/matrix-place/link.pub
+    install -m 644 "$here/sshd.conf" /etc/ssh/sshd_config.d/30-matrix-place.conf
+    sshd -t || { rm /etc/ssh/sshd_config.d/30-matrix-place.conf; exit 1; }
+    # A reload keeps every open login.
+    systemctl reload ssh
+    ;;
   gateway)
     caddy=${2:?the store path of Caddy}
-    need /etc/matrix-place/{gateway.env,link.pub,tls/cert.pem,tls/key.pem}
+    need /etc/matrix-place/{gateway.env,link.env,link.key,known_hosts,tls/cert.pem,tls/key.pem} /usr/bin/nc
     nix store verify --recursive --sigs-needed 1 "$caddy"
     user matrix-place; user matrix-place-link
-    install -d -m 755 /opt/matrix-place
+    install -d -m 755 /opt/matrix-place /opt/matrix-place/page
     # Also keeps the collector of the store away from it.
     ln -sfn "$caddy" /opt/matrix-place/caddy
     ln -sfn /opt/matrix-place/caddy /nix/var/nix/gcroots/matrix-place
-    install -m 644 "$here/Caddyfile" /opt/matrix-place/Caddyfile
-    chown root:root /etc/matrix-place/link.pub; chmod 644 /etc/matrix-place/link.pub
-    chmod 600 /etc/matrix-place/tls/*
-    install -m 644 "$here/sshd.conf" /etc/ssh/sshd_config.d/30-matrix-place.conf
-    sshd -t || { rm /etc/ssh/sshd_config.d/30-matrix-place.conf; exit 1; }
-    systemctl reload ssh
-    install -m 644 "$here/matrix-place-gateway.service" /etc/systemd/system/
+    install -m 644 "$here"/{Caddyfile,prefer.py,watch.py,lines.env,line-*.env} /opt/matrix-place/
+    chmod 600 /etc/matrix-place/tls/* /etc/matrix-place/link.key
+    chmod 644 /etc/matrix-place/{gateway.env,link.env,known_hosts}
+    install -m 644 "$here"/matrix-place-{gateway,prefer,watch}.service "$here/matrix-place-link@.service" /etc/systemd/system/
     systemctl daemon-reload
-    systemctl enable matrix-place-gateway.service
-    systemctl restart matrix-place-gateway.service
+    systemctl enable "${lines[@]}" matrix-place-prefer.service matrix-place-gateway.service
+    systemctl restart "${lines[@]}" matrix-place-prefer.service matrix-place-gateway.service
     ;;
-  link)
-    need /etc/matrix-place/{link.env,link.key,known_hosts}
-    user matrix-place-link
-    chmod 600 /etc/matrix-place/link.key; chmod 644 /etc/matrix-place/{link.env,known_hosts}
-    install -m 644 "$here/matrix-place-link@.service" /etc/systemd/system/
-    systemctl daemon-reload
-    systemctl enable matrix-place-link@7601.service matrix-place-link@7602.service
-    systemctl restart matrix-place-link@7601.service matrix-place-link@7602.service
+  page)
+    from=${2:?the directory with assets/}
+    need "$from/index.html"
+    # Parts of older pages stay, as at the service. Nothing else comes here.
+    install -d -m 755 /opt/matrix-place/page/assets
+    rsync -r --ignore-existing --chmod=D755,F644 --chown=root:root "$from/assets/" /opt/matrix-place/page/assets/
+    # Packed forms stand beside the plain ones.
+    if test -d "$from/packed"; then
+      rsync -r --ignore-existing --include='*.br' --exclude='*' --chmod=D755,F644 --chown=root:root "$from/packed/" /opt/matrix-place/page/assets/
+    fi
     ;;
-  *) sed -n 2,5p "$0" >&2; exit 2 ;;
+  watch)
+    case ${2:-} in
+      on) need /etc/matrix-place/exits.json; getent group matrix-timings >/dev/null || { echo "the collector comes first" >&2; exit 1; }; user matrix-place-watch; chmod 600 /etc/matrix-place/exits.json
+        systemctl enable --now matrix-place-watch.service ;;
+      off) systemctl disable --now matrix-place-watch.service ;;
+      *) echo "on or off" >&2; exit 2 ;;
+    esac ;;
+  *) sed -n 2,7p "$0" >&2; exit 2 ;;
 esac

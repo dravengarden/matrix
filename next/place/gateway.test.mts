@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { createServer as createNet } from "node:net";
+import { readFileSync, writeFileSync } from "node:fs";
+import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
 import { join } from "node:path";
 import { after, afterEach, before, test } from "node:test";
-import { answer, here, NAME, PAGE, type Phone, type Reply, sleep, Stand, until } from "./stand.mts";
+import { answer, free, here, NAME, type Phone, type Reply, sleep, Stand, until } from "./stand.mts";
 
 let stand: Stand;
 const phones: Phone[] = [];
@@ -22,12 +26,12 @@ const good = async (): Promise<void> => {
     return replies.every((reply) => reply.status < 300);
   });
 };
-before(async () => { stand = await new Stand().start(); await good(); });
+before(async () => { stand = new Stand(); stand.watch = `127.0.0.1:${await free()}`; await stand.start(); await good(); });
 afterEach(async () => {
   for (const line of stand.lines) line.release();
   for (const one of phones.splice(0)) one.end();
   stand.handle = undefined;
-  stand.near.limit = stand.far.limit = stand.long.limit = undefined;
+  for (const wire of [stand.near, ...stand.lines]) { wire.limit = undefined; wire.delay = 0; wire.rate = undefined; }
 });
 after(() => stand.end());
 
@@ -39,11 +43,11 @@ test("an answer is the same as without the gateway", async () => {
   const direct = await phone(true).ask("/v1/commands", { "matrix-reads": "order" }, write("same"));
   const through = await phone().ask("/v1/commands", { "matrix-reads": "order", "x-forwarded-for": "1.2.3.4" }, write("same"));
   assert.deepEqual(through.body, direct.body);
-  const added = /^(access-control-|timing-allow-origin|matrix-place$|set-cookie$|vary$|date$|alt-svc$|via$|server$)/;
+  const added = /^(matrix-place$|date$|alt-svc$|via$|server$)/;
   const plain = (headers: object): object => Object.fromEntries(Object.entries(headers).filter(([name]) => !added.test(name)));
   assert.deepEqual(plain(through.headers), plain(direct.headers));
-  // The place signs nobody in and nobody out.
-  assert.equal(through.headers["set-cookie"], undefined);
+  // A sign-in works here as it does there.
+  assert.deepEqual(through.headers["set-cookie"], ["a=b; Secure"]);
   const [a, b] = stand.seen.slice(-2);
   // What the service decides by is the same too: the host, the page, the person.
   for (const name of ["host", "origin", "cookie", "content-type", "matrix-reads", "content-length"])
@@ -53,7 +57,7 @@ test("an answer is the same as without the gateway", async () => {
 });
 
 test("connections stand before anyone asks, and an answer needs no new one", async () => {
-  await until("both lines", () => stand.lines.every((line) => line.open === 2));
+  await until("all lines", () => stand.lines.every((line) => line.open >= 2));
   const before = stand.lines.map((line) => line.opened);
   const one = phone();
   const replies = await Promise.all(Array.from({ length: 24 }, () => one.ask("/v1/commands", {}, '{"tag":"list"}')));
@@ -64,50 +68,48 @@ test("connections stand before anyone asks, and an answer needs no new one", asy
   assert.deepEqual(stand.lines.map((line) => line.opened), before);
 });
 
-test("only the page of the service passes, and only to its API", async () => {
-  const before = stand.seen.length;
+test("the page, the sign-in and the calls pass, and the ways of programs do not", async () => {
   const one = phone();
-  for (const [path, headers, status] of [
-    ["/v1/me", { origin: "https://evil.test" }, 403],
-    ["/", {}, 404], ["/auth/sign-in", {}, 404], ["/auth/sign-out", {}, 404], ["/healthz", {}, 404], ["/mcp", {}, 404], ["/api/machine/x", {}, 404], ["/v1/place", {}, 404], ["/v1/../auth/sign-in", {}, 404],
-  ] as const) {
-    const reply = await one.ask(path, headers);
-    assert.equal(reply.status, status, path);
+  for (const path of ["/", "/sw.js", "/auth/sign-in", "/auth/callback?code=x&state=y", "/v1/me", "/some/page", "/icon.png"]) {
+    const reply = await one.ask(path);
+    assert.equal(reply.status, 200, path);
+    assert.equal(stand.seen.at(-1)?.path, path);
+    assert.equal(stand.seen.at(-1)?.headers["matrix-place"], "gz");
+    assert.equal(reply.headers["matrix-place"], "gz");
+  }
+  const before = stand.seen.length;
+  for (const path of ["/mcp", "/mcp/x", "/api/machine/connect", "/accounts/a/v1/me", "/healthz", "/v1/link-report", "/v1/../mcp", "//mcp", "/%6dcp"]) {
+    const reply = await one.ask(path);
+    assert.equal(reply.status, 404, path);
     assert.ok(ours(reply), path);
   }
   assert.equal(stand.seen.length, before);
+  // The service decides who asks: another origin and a token of a program reach it, or not.
+  await one.ask("/v1/me", { origin: "https://evil.test", authorization: "Bearer very-secret" });
+  assert.equal(stand.seen.at(-1)?.headers.origin, "https://evil.test");
+  assert.equal(stand.seen.at(-1)?.headers.authorization, undefined);
 });
 
-test("the question of another name is answered here, also without the service", async () => {
-  await stand.stopService();
-  try {
-    const reply = await phone().ask("/v1/commands", { ":method": "OPTIONS", "access-control-request-method": "POST", "access-control-request-headers": "content-type,matrix-reads,traceparent" });
-    assert.equal(reply.status, 204);
-    assert.equal(reply.headers["access-control-allow-origin"], PAGE);
-    assert.equal(reply.headers["access-control-allow-credentials"], "true");
-    assert.equal(reply.headers["access-control-allow-headers"], "content-type,matrix-reads,traceparent");
-    assert.equal(reply.headers["access-control-max-age"], "7200");
-    const evil = await phone().ask("/v1/commands", { ":method": "OPTIONS", origin: "https://evil.test" });
-    assert.equal(evil.status, 403);
-  } finally { await stand.startService(); await good(); }
-});
-
-test("the page can read every header that it looks for", async () => {
-  const { headers } = await phone().ask("/v1/me");
-  const shown = String(headers["access-control-expose-headers"]).split(", ");
-  const read = new Set<string>();
-  const look = (dir: string, depth = 0): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.isDirectory() && depth < 6 && !/node_modules|fixture|tests?$/.test(entry.name)) look(join(dir, entry.name), depth + 1);
-      if (entry.isFile() && /\.(ts|tsx)(\.overlay)?$/.test(entry.name) && !entry.name.includes(".test."))
-        for (const [, name] of readFileSync(join(dir, entry.name), "utf8").matchAll(/headers\.(?:get|has)\(\s*"((?:x-)?matrix-[^"]+|etag|retry-after)"/gi))
-          if (name !== undefined) read.add(name.toLowerCase());
-    }
-  };
-  look(join(here, "../gui")); look(join(here, "../../web/src"));
-  assert.ok(read.size >= 10, String(read.size));
-  // Questions of the page and answers of the Machine stream, not of these calls.
-  for (const name of read) assert.ok(shown.includes(name), `not shown to the page: ${name}`);
+test("parts of the page come from here, and from the service when they are missing", async () => {
+  const text = "let part = 1;\n".repeat(400);
+  writeFileSync(join(stand.page, "assets/part-12345678.js"), text);
+  writeFileSync(join(stand.page, "assets/part-12345678.js.br"), brotliCompressSync(text));
+  writeFileSync(join(stand.page, "outside.txt"), "x");
+  const before = stand.seen.length;
+  const one = phone();
+  const plain = await one.ask("/assets/part-12345678.js");
+  assert.equal(plain.body.toString(), text);
+  assert.match(String(plain.headers["content-type"]), /javascript/);
+  assert.equal(plain.headers["cache-control"], "public, max-age=31536000, immutable");
+  assert.equal(plain.headers["x-content-type-options"], "nosniff");
+  const packed = await one.ask("/assets/part-12345678.js", { "accept-encoding": "br" });
+  assert.equal(packed.headers["content-encoding"], "br");
+  assert.equal(brotliDecompressSync(packed.body).toString(), text);
+  assert.equal(stand.seen.length, before);
+  for (const path of ["/assets/other-12345678.js", "/assets/../outside.txt", "/assets/", "/outside.txt"]) {
+    await one.ask(path);
+    assert.notEqual(stand.seen.length, before, path);
+  }
 });
 
 test("live text comes line by line", async () => {
@@ -204,7 +206,7 @@ test("an upload that is cut is not complete, and a whole one is byte for byte", 
     got = "";
     const one = phone();
     await one.ask("/v1/me"); got = "";
-    (leg === "far" ? stand.long : stand.near).limit = { up: 1_000_000 };
+    (leg === "far" ? stand.aLong : stand.near).limit = { up: 1_000_000 };
     const reply = await one.ask("/v1/uploads/abc", {}, bytes);
     assert.ok(!reply.whole || ours(reply));
     assert.equal(got, "");
@@ -232,7 +234,7 @@ test("a stream ends when a leg is cut, without a clean end", async () => {
 test("a large upload on a standing line holds up no call of the same phone", async () => {
   const one = phone();
   await one.ask("/v1/me");
-  stand.long.stick();
+  stand.aLong.stick();
   try {
     const upload = one.open("/v1/uploads/abc", {}, "u".repeat(8_000_000));
     await sleep(1500);
@@ -241,11 +243,11 @@ test("a large upload on a standing line holds up no call of the same phone", asy
     assert.ok(replies.every((reply) => reply.status === 200));
     assert.ok(Date.now() - from < 500, `${Date.now() - from} ms`);
     upload.close(8);
-  } finally { stand.long.restore(); await good(); }
+  } finally { stand.aLong.restore(); await good(); }
 });
 
 test("a line that refuses never saw the write, so the other one takes it at once", async () => {
-  stand.far.close();
+  stand.aCalls.close();
   // Both lines have been good for a while.
   await sleep(2500);
   const from = Date.now();
@@ -255,7 +257,7 @@ test("a line that refuses never saw the write, so the other one takes it at once
   assert.ok(Date.now() - from < 1000);
   await until("the other line has it", async () => (await phone().ask("/v1/commands", {}, write("refused-2"))).status === 200, 2000);
   assert.ok(count("refused") <= 1);
-  stand.far.restore();
+  stand.aCalls.restore();
   await good();
 });
 
@@ -264,7 +266,7 @@ test("a line that stands still is replaced by the other, and nothing on it is se
   // A line that failed in the last two seconds is not the first choice.
   await sleep(2500);
   await one.ask("/v1/me");
-  stand.far.stick();
+  stand.aCalls.stick();
   const stuck = one.ask("/v1/commands", { "idempotency-key": "stuck" }, write("stuck"));
   const from = Date.now();
   // Each answer may hang, so each question has its own end, as in the page.
@@ -277,7 +279,7 @@ test("a line that stands still is replaced by the other, and nothing on it is se
   await until("calls take the other line", answers, 20_000);
   const moved = Date.now() - from;
   assert.equal(count("stuck"), 0);
-  stand.long.stick();
+  stand.bCalls.stick();
   await until("without a line it says so at once", async () => {
     const stream = one.open("/v1/me");
     const reply = await Promise.race([answer(stream), sleep(400).then(() => undefined)]);
@@ -288,7 +290,7 @@ test("a line that stands still is replaced by the other, and nothing on it is se
   cutLines();
   const end = await stuck;
   assert.ok(!end.whole || ours(end));
-  stand.far.restore(); stand.long.restore();
+  stand.aCalls.restore(); stand.bCalls.restore();
   const back = await until("it comes back", answers);
   assert.ok(back < 8000, `back after ${back} ms`);
   await sleep(500);
@@ -334,21 +336,92 @@ test("phones that do not read cost little, and the others go on", async () => {
   console.log(`  ${before.toFixed(0)} MiB before, ${held.toFixed(0)} MiB with 12 slow readers`);
 });
 
-test("the log tells route, times and sizes, and nothing of a person", async () => {
-  await sleep(300);
-  stand.log = "";
+// The timings: real datagrams to the real program, and a made-up collector.
+type Row = Record<string, string | number> & { event: string };
+class Collector {
+  readonly rows: Row[] = [];
+  raw = "";
+  readonly path = join(stand.dir, "ingest.sock");
+  readonly #server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (part: Buffer) => { body += part.toString(); });
+    request.on("end", () => {
+      this.raw += body;
+      const report = JSON.parse(body) as { resourceLogs: { scopeLogs: { logRecords: { eventName: string; traceId?: string; spanId?: string; attributes: { key: string; value: Record<string, string | number> }[] }[] }[] }[] };
+      for (const record of report.resourceLogs[0]?.scopeLogs[0]?.logRecords ?? [])
+        this.rows.push({ event: record.eventName, trace: record.traceId ?? "", span: record.spanId ?? "", ...Object.fromEntries(record.attributes.map(({ key, value }) => {
+          const [kind, one = ""] = Object.entries(value)[0] ?? [];
+          return [key, kind === "stringValue" ? one : Number(one)];
+        })) });
+      response.writeHead(200).end("{}");
+    });
+  });
+  async open(): Promise<this> { await new Promise<void>((done) => this.#server.listen(this.path, done)); return this; }
+  async close(): Promise<void> { this.#server.closeAllConnections(); await new Promise((done) => this.#server.close(done)); }
+}
+const startWatch = (collector: string): ChildProcess => spawn(process.env["PYTHON"] ?? "python3", ["-I", "-B", join(here, "watch.py")],
+  { stdio: "inherit", env: { ...process.env, ...stand.lineEnv, PLACE_WATCH: stand.watch, PLACE_COLLECTOR: collector } });
+
+test("a request is measured in its parts, with its trace, and tells nothing of a person", async () => {
+  const collector = await new Collector().open();
+  const watch = startWatch(collector.path);
+  try {
+    await sleep(700);
+    const one = phone();
+    const trace = "0af7651916cd43dd8448eb211c80319c", span = "b7ad6b7169203331";
+    for (const line of stand.lines) line.delay = 60;
+    stand.handle = (_request, response) => { setTimeout(() => { response.writeHead(200, { "set-cookie": "__Host-session=new-secret" }).end("w".repeat(5000)); }, 100); };
+    await one.ask("/v1/commands", { "user-agent": "agent-words (iPhone; x)", traceparent: `00-${trace}-${span}-01` }, write("op-in-log"));
+    for (const line of stand.lines) line.delay = 0;
+    stand.handle = undefined;
+    await one.ask("/v1/uploads/digest-in-path?token=in-query", { traceparent: "00-in-header" }, "text-in-body");
+    await one.ask("/auth/callback?code=in-code&state=in-state");
+    await one.ask("/v1/settings/name-in-path");
+    await one.ask("/name-in-page?q=in-query");
+    stand.handle = () => undefined;
+    const left = one.open("/v1/transcript/follow", {}, "{}");
+    await sleep(200); left.close(8); await sleep(100);
+    // An answer that breaks is an error of the line.
+    stand.handle = (_request, response) => response.destroy();
+    await one.ask("/v1/file?path=private-file");
+    const asked = (): Row[] => collector.rows.filter((row) => row.event === "gateway.request");
+    await until("seven rows", () => asked().length >= 7);
+    assert.deepEqual(asked().map((row) => [row["http.route"], row["outcome"], row["line"]]), [
+      ["/v1/commands", "ok", "a_calls"], ["/v1/uploads", "ok", "a_long"], ["/auth/callback", "ok", "a_calls"], ["/v1/settings", "ok", "a_calls"],
+      ["other", "ok", "a_calls"], ["/v1/transcript/follow", "aborted", "a_long"], ["/v1/file", "failed", "a_long"]]);
+    const [first] = asked();
+    assert.ok(first);
+    assert.equal(first["trace"], trace); assert.equal(first["span"], span); assert.equal(first["device"], "iphone"); assert.equal(first["bytes"], 5000);
+    // Two times 60 ms of line and 100 ms of service.
+    for (const name of ["first_byte_ms", "duration_ms"]) assert.ok(Number(first[name]) >= 215 && Number(first[name]) < 600, `${name} ${first[name]}`);
+    for (const name of ["phone_ms", "line_wait_ms"]) assert.ok(Number(first[name]) >= 0 && Number(first[name]) < 50, `${name} ${first[name]}`);
+    for (const secret of ["secret", "op-in-log", "digest-in-path", "in-query", "in-code", "in-state", "in-header", "text-in-body", "agent-words", "name-in-", "private-file"])
+      for (const [where, text] of [["rows", collector.raw], ["log", stand.log]] as const) assert.ok(!text.includes(secret), `${secret} in ${where}`);
+    for (const address of ["127.0.0.1", NAME]) assert.ok(!collector.raw.includes(address), address);
+  } finally { watch.kill("SIGKILL"); await collector.close(); }
+});
+
+test("without timings, and with a program or collector that stands still, calls are as fast", async () => {
   const one = phone();
-  await one.ask("/v1/commands", { "user-agent": "agent-words" }, write("op-in-log"));
-  await one.ask("/v1/uploads/digest-in-path?token=in-query", {}, "text-in-body");
-  await one.ask("/auth/way/enter?ticket=in-ticket");
-  await one.ask("/v1/settings/name-in-path");
-  // An answer that breaks is an error of the gateway, with a line of its own.
-  stand.handle = (_request, response) => response.destroy();
-  await one.ask("/v1/file?path=private-file");
-  const rows = (): Record<string, unknown>[] => stand.log.split("\n").filter((line) => line.includes('"http.log.access')).map((line) => JSON.parse(line) as Record<string, unknown>);
-  await until("five lines", () => rows().length >= 5);
-  assert.deepEqual(rows().map((row) => row["route"]), ["/v1/commands", "/v1/uploads", "other", "other", "/v1/file"]);
-  for (const name of ["status", "duration", "size"]) assert.equal(typeof rows()[0]?.[name], "number", name);
-  for (const secret of ["very-secret", "op-in-log", "digest-in-path", "in-query", "in-ticket", "text-in-body", "agent-words", "name-in-path", "private-file", "remote_ip", NAME])
-    assert.ok(!stand.log.includes(secret), secret);
+  const quick = async (): Promise<number> => {
+    const took: number[] = [];
+    for (let i = 0; i < 300; i++) { const from = performance.now(); assert.equal((await one.ask("/v1/me")).status, 200); took.push(performance.now() - from); }
+    return took.toSorted((a, b) => a - b)[285] ?? 0;
+  };
+  // The port is closed; then the program is there and reads nothing; then the collector answers nothing.
+  const off = await quick();
+  const watch = startWatch(join(stand.dir, "nobody.sock"));
+  await sleep(700);
+  const away = await quick();
+  watch.kill("SIGSTOP");
+  const stuck = await quick();
+  watch.kill("SIGCONT"); watch.kill("SIGKILL");
+  const silent = createNet(() => undefined);
+  await new Promise<void>((done) => silent.listen(join(stand.dir, "silent.sock"), done));
+  const other = startWatch(join(stand.dir, "silent.sock"));
+  await sleep(700);
+  const mute = await quick();
+  other.kill("SIGKILL"); silent.close();
+  console.log(`  95 % of calls within ${[off, away, stuck, mute].map((ms) => ms.toFixed(1)).join(", ")} ms: off, no collector, program stands still, collector silent`);
+  for (const ms of [off, away, stuck, mute]) assert.ok(ms < 50, String(ms));
 });

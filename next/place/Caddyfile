@@ -1,6 +1,7 @@
-# The place near the person. It ends TLS and passes every call of the page on to
-# the service, over two standing lines that the service's host opened. It keeps
-# nothing, decides nothing and never sends a request a second time.
+# The place near the person. It serves one name as if the service stood here:
+# page, sign-in and calls. Two ways lead to the service, a and b, each over a
+# proxy exit of its own, and each has one line for calls and one for what is
+# large or lasts. It decides nothing and never sends a request a second time.
 {
 	# No certificate authority, no control port, no copy of this file.
 	admin off
@@ -36,22 +37,21 @@
 	health_timeout 4s
 	health_fails 2
 	health_headers {
-		Host {$SERVICE_NAME}
+		Host {$PLACE_NAME}
 	}
 	# A browser has one connection for everything. A body that waits for the long
 	# leg would fill it, and every other call behind it would stand still. So a
 	# body is taken whole, and a half one never leaves. The service allows 16 MiB.
 	request_buffers 17MiB
 	flush_interval -1
-	header_up Host {$SERVICE_NAME}
+	header_up Host {$PLACE_NAME}
+	header_up Matrix-Place gz
+	# Agents and Machines do not come this way.
 	header_up -Authorization
-	# The session of the place is the session of the service. No other cookie passes.
-	header_up Cookie "__Host-session={http.request.cookie.__Secure-place}"
 	header_up -X-Forwarded-For
 	header_up -X-Forwarded-Host
 	header_up -X-Forwarded-Proto
 	header_up -Via
-	header_down -Set-Cookie
 	header_down -Alt-Svc
 	header_down -Via
 	header_down -Server
@@ -59,22 +59,44 @@
 		dial_timeout 2s
 		versions 2
 		tls
-		tls_server_name {$SERVICE_NAME}
+		tls_server_name {$PLACE_NAME}
 		{$SERVICE_TRUST}
 	}
 }
 
-# On every answer, also on our own.
-(answers) {
-	header {
-		defer
-		Access-Control-Allow-Origin {$PAGE_ORIGIN}
-		Access-Control-Allow-Credentials true
-		Access-Control-Expose-Headers "content-encoding, etag, retry-after, server-timing, matrix-place, matrix-ledger, matrix-creation-receipt, matrix-creation-final, matrix-order, matrix-orders, matrix-pause-mark, matrix-provider, matrix-receipt-only, matrix-version, x-matrix-account, x-matrix-login-confirmed, x-matrix-login-machine, x-matrix-revoked, x-matrix-translation-retry, x-matrix-unresolved"
-		Timing-Allow-Origin {$PAGE_ORIGIN}
-		+Vary Origin
-		Matrix-Place gz
-		-Server
+# `prefer.py` leaves this file while way b is the better one. Without that
+# program a is the first, and b still replaces it. Nothing under way is moved.
+(calls) {
+	@b file {
+		root {$PLACE_STATE}
+		try_files /prefer-b
+	}
+	handle @b {
+		reverse_proxy {$B_CALLS} {$A_CALLS} {
+			import line
+		}
+	}
+	handle {
+		reverse_proxy {$A_CALLS} {$B_CALLS} {
+			import line
+		}
+	}
+}
+
+(long) {
+	@b file {
+		root {$PLACE_STATE}
+		try_files /prefer-b
+	}
+	handle @b {
+		reverse_proxy {$B_LONG} {$A_LONG} {
+			import line
+		}
+	}
+	handle {
+		reverse_proxy {$A_LONG} {$B_LONG} {
+			import line
+		}
 	}
 }
 
@@ -82,67 +104,87 @@
 	bind {$PLACE_BIND}
 	tls {$PLACE_CERT} {$PLACE_KEY}
 
-	# Route, status, size and time. No address, no header, no person.
+	# Route, status, size, times and the two IDs of the trace, for `watch.py`. No
+	# address, no header, no person. A datagram never waits for its reader.
 	map {path} {route} {
-		~^/v1/uploads/ /v1/uploads
-		~^(/v1/(?:commands|watch|transcript|transcript/follow|projects|me|timings|files|file|tree|changes|diff))$ ${1}
+		~^(/v1/(?:transcript/follow|transcript/search|commands/retry|push/presence))$ ${1}
+		~^(/v1/[a-z-]{1,32})(?:/.*)?$ ${1}
+		~^(/auth/[a-z-]{1,32})(?:/.*)?$ ${1}
+		~^/assets/ /assets
+		~^/$ /
+		~^/sw\.js$ /sw.js
 		default other
 	}
-	# Before the answer, so that a broken one has its route too.
+	map {header.User-Agent} {device} {
+		~iPhone iphone
+		~iPad ipad
+		~Macintosh mac
+		~Android android
+		default other
+	}
+	# Before the answer, so that a broken one has them too.
 	log_append <route {route}
+	log_append <device {device}
+	log_append <parent {header.Traceparent}
 	log_append line {http.reverse_proxy.upstream.hostport}
+	log_append first {http.reverse_proxy.upstream.latency_ms}
+	log_append upstream {http.reverse_proxy.upstream.duration_ms}
+	log_append proxy {http.reverse_proxy.duration_ms}
+	log_append retries {http.reverse_proxy.retries}
 	log {
-		output stdout
+		output net udp/{$PLACE_WATCH}
 		format filter {
 			wrap json
 			fields {
 				request delete
 				resp_headers delete
 				user_id delete
-				bytes_read delete
 			}
 		}
 	}
 
-	import answers
+	header {
+		defer
+		Matrix-Place gz
+		-Server
+	}
 
-	@foreign not header Origin {$PAGE_ORIGIN}
-	handle @foreign {
-		respond 403
-	}
-	# The sign-in and its proof stay with the service itself.
-	@own {
-		not path /v1/*
-	}
-	handle @own {
+	@outside not remote_ip {$PLACE_FROM:100.64.0.0/10 fd7a:115c:a1e0::/48}
+	abort @outside
+
+	# Programs have their own way to the service.
+	@programs path /mcp /mcp/* /api/* /accounts/* /healthz /v1/link-report
+	handle @programs {
 		respond 404
 	}
-	@signin path /v1/place /v1/link-report
-	handle @signin {
-		respond 404
-	}
-	@ask method OPTIONS
-	handle @ask {
-		header Access-Control-Allow-Methods "GET, HEAD, POST, PUT, PATCH, DELETE"
-		# Only the page comes this far, and it may send what it likes.
-		header Access-Control-Allow-Headers {http.request.header.Access-Control-Request-Headers}
-		header Access-Control-Max-Age 7200
-		respond 204
-	}
-	# What lasts long or is large leaves the calls alone.
-	@long path /v1/watch /v1/transcript/follow /v1/uploads/* /v1/drafts/library/* /v1/machine-browser/* /v1/translation/documents/*/events
-	handle @long {
-		reverse_proxy {$LINE_B} {$LINE_A} {
-			import line
+	# Parts of the page have their content in their name, and the page checks
+	# them. What is not here comes from the service.
+	@here {
+		method GET HEAD
+		path /assets/*
+		file {
+			root {$PLACE_PAGE}
 		}
+	}
+	handle @here {
+		header Cache-Control "public, max-age=31536000, immutable"
+		header X-Content-Type-Options nosniff
+		file_server {
+			root {$PLACE_PAGE}
+			precompressed br
+		}
+	}
+	# What is large or lasts long leaves the calls alone.
+	@long path / /assets/* /v1/watch /v1/transcript /v1/transcript/* /v1/file /v1/uploads/* /v1/drafts/library/* /v1/machine-browser/* /v1/translation/documents/*/events /sw.js *.html *.png *.json *.js *.css *.woff2
+	handle @long {
+		import long
 	}
 	handle {
-		reverse_proxy {$LINE_A} {$LINE_B} {
-			import line
-		}
+		import calls
 	}
 	handle_errors {
-		import answers
+		header Matrix-Place gz
+		header -Server
 		respond {err.status_code}
 	}
 }

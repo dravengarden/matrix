@@ -7,4 +7,5 @@ pinned() { nix build --no-link --print-out-paths --inputs-from "$here/../.." "ni
 export CADDY=${CADDY:-$(pinned caddy)/bin/caddy}
 ssh=${OPENSSH:-$(pinned openssh)}
 export SSH=$ssh/bin/ssh SSHD=$ssh/bin/sshd SSH_KEYGEN=$ssh/bin/ssh-keygen
+export PYTHON=${PYTHON:-$(pinned python3)/bin/python3} NC=${NC:-$(pinned netcat-openbsd)/bin/nc}
 exec node --test --test-concurrency=1 --test-timeout=120000 "$@" "$here"/*.test.mts
