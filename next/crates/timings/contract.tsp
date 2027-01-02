@@ -22,8 +22,6 @@ model Asked {
   tag: AskedTag; n: Count; at: Time; trace: Trace; span: Span; route: Route; kind?: Word;
   session?: Id; operation?: Id; attempt?: Count; waited?: Ms; stalled?: Ms; connecting?: Ms;
   first?: Ms; ms: Ms; bytes?: Bytes; status?: Status; outcome: Word; reason?: Word; purpose?: Word;
-  // By way of a place near the person, or straight. Absent where there is no place.
-  way?: Word;
 }
 alias ActionTag = "action";
 enum ActionName { app_open, line_open, session_switch, scrollback }

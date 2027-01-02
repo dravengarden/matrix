@@ -62,7 +62,7 @@ first way while a message leaves and checks that the Machine got it once,
 address, which is blocked until then. Measure every line and screen in a stand
 of its own there: work moves conversations in the phone's list, and a case that
 failed halfway leaves the ways as they were. The lines `quiet` and `busy` are the two
-evenings as measured. `PLACE_CC=bbr` sets how the gateway sends.
+evenings as measured. The gateway sends with BBR, as Guangzhou does; `PLACE_CC=cubic` is the other way.
 
 Every browser needs about 1 GB. Without that room it is killed, and a case then
 fails with "Target crashed".

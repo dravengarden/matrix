@@ -57,15 +57,13 @@ pkgs.testers.runNixOSTest {
     networking.interfaces.eth1.ipv4.addresses = pkgs.lib.mkForce [ { address = "100.64.0.9"; prefixLength = 10; } ];
     networking.hosts."100.64.0.9" = [ name ];
     security.pki.certificateFiles = [ "${tls}/cert.pem" ];
-    environment.systemPackages = [ pkgs.python3 pkgs.e2fsprogs pkgs.curl ];
+    environment.systemPackages = [ pkgs.python3 pkgs.e2fsprogs pkgs.curl pkgs.rsync ];
     virtualisation.additionalPaths = [ pkgs.caddy place collector binary keys tls ];
     systemd.tmpfiles.rules = [
       "L+ /usr/bin/python3 - - - - ${pkgs.python3}/bin/python3"
       "L+ /usr/bin/ssh - - - - ${pkgs.openssh}/bin/ssh"
       "L+ /usr/bin/nc - - - - ${pkgs.netcat-openbsd}/bin/nc"
     ];
-    users.users = pkgs.lib.genAttrs [ "matrix-place" "matrix-place-link" "matrix-place-watch" ] (group: { isSystemUser = true; inherit group; });
-    users.groups = pkgs.lib.genAttrs [ "matrix-place" "matrix-place-link" "matrix-place-watch" ] (_: { });
     # In place of Stormbird: a door to each exit, and the memory of its program.
     systemd.services = {
       door-a = { wantedBy = [ "multi-user.target" ]; serviceConfig.ExecStart = "${pkgs.microsocks}/bin/microsocks -i 127.0.0.1 -p 7601"; };
@@ -82,11 +80,12 @@ pkgs.testers.runNixOSTest {
     networking.hosts."100.64.0.9" = [ name ];
     security.pki.certificateFiles = [ "${tls}/cert.pem" ];
     environment.systemPackages = [ pkgs.curl pkgs.nghttp2 ];
-    users.users.matrix-place-link = { isSystemUser = true; group = "matrix-place-link"; shell = pkgs.shadow; };
-    users.groups.matrix-place-link = { };
-    # A copy: sshd takes no key from a directory a group can write to, as the store is.
-    environment.etc."matrix-place/link.pub" = { source = "${keys}/user.pub"; mode = "0644"; };
-    services.openssh = { enable = true; extraConfig = builtins.readFile ./sshd.conf; };
+    virtualisation.additionalPaths = [ place keys ];
+    # sshd lets nobody in whose shell is missing. Ubuntu has it there.
+    systemd.tmpfiles.rules = [ "L+ /usr/sbin/nologin - - - - ${pkgs.shadow}/bin/nologin" ];
+    # Ubuntu's sshd reads that directory, and its unit has the other name.
+    services.openssh = { enable = true; extraConfig = "Include /etc/ssh/sshd_config.d/*.conf"; };
+    systemd.services.sshd = { aliases = [ "ssh.service" ]; serviceConfig.ExecReload = pkgs.lib.mkForce "${pkgs.coreutils}/bin/kill -HUP $MAINPID"; };
     systemd.services.edge = {
       wantedBy = [ "multi-user.target" ];
       serviceConfig.ExecStart = "${pkgs.caddy}/bin/caddy run --adapter caddyfile --config ${edge}";
@@ -107,27 +106,28 @@ pkgs.testers.runNixOSTest {
         "sysctl -w vm.panic_on_oom=0; mkdir -p /opt",
     )
     place.succeed(
-        "install -d -m 755 /etc/matrix-place /etc/matrix-place/tls /opt/matrix-place /opt/matrix-place/page/assets",
-        "ln -s ${pkgs.caddy} /opt/matrix-place/caddy",
-        "install -m 644 ${place}/{Caddyfile,prefer.py,watch.py,lines.env,line-*.env} /opt/matrix-place/",
-        "install -m 644 ${place}/matrix-place-*.service /etc/systemd/system/",
-        "install -m 644 ${place}/gateway.env.example /etc/matrix-place/gateway.env",
-        "sed -i 's/^PLACE_BIND=.*/PLACE_BIND=100.64.0.9/' /etc/matrix-place/gateway.env",
-        "printf 'HOST=100.64.0.2\\nEDGE=100.64.0.2:443\\n' > /etc/matrix-place/link.env",
-        "install -m 600 ${keys}/user /etc/matrix-place/link.key",
-        "(printf 'matrix-service '; cat ${keys}/host.pub) > /etc/matrix-place/known_hosts",
-        "install -m 600 ${tls}/cert.pem ${tls}/key.pem /etc/matrix-place/tls/",
-        "echo '{}' > /etc/matrix-place/exits.json; chmod 600 /etc/matrix-place/exits.json",
+        # As a careful hand leaves them: `install` sets the modes.
+        "umask 077; mkdir -p /etc/matrix-place/tls",
+        "umask 077; sed 's/^PLACE_BIND=.*/PLACE_BIND=100.64.0.9/' ${place}/gateway.env.example > /etc/matrix-place/gateway.env",
+        "umask 077; printf 'HOST=100.64.0.2\\nEDGE=100.64.0.2:443\\n' > /etc/matrix-place/link.env",
+        "umask 077; cat ${keys}/user > /etc/matrix-place/link.key",
+        "umask 077; (printf 'matrix-service '; cat ${keys}/host.pub) > /etc/matrix-place/known_hosts",
+        "umask 077; cat ${tls}/cert.pem > /etc/matrix-place/tls/cert.pem; cat ${tls}/key.pem > /etc/matrix-place/tls/key.pem",
+        "umask 077; echo '{}' > /etc/matrix-place/exits.json",
         # A unit finds the programs of Ubuntu by itself, those of NixOS not.
         "mkdir /etc/systemd/system/matrix-place-gateway.service.d",
         "printf '[Service]\\nEnvironment=PATH=/run/current-system/sw/bin\\n' > /etc/systemd/system/matrix-place-gateway.service.d/path.conf",
-        "systemctl daemon-reload",
+        # The signature that the real package has from cache.nixos.org.
+        "nix-store --generate-binary-cache-key vm /root/sign.key /root/sign.pub",
+        "nix --extra-experimental-features nix-command store sign -r -k /root/sign.key ${pkgs.caddy}",
     )
     service.succeed(
         "install -m 600 ${keys}/host /etc/ssh/ssh_host_ed25519_key; install -m 644 ${keys}/host.pub /etc/ssh/ssh_host_ed25519_key.pub",
         "systemctl restart sshd",
+        "umask 077; mkdir -p /etc/matrix-place /etc/ssh/sshd_config.d; cat ${keys}/user.pub > /etc/matrix-place/link.pub",
     )
     lines = " ".join(f"matrix-place-link@{line}" for line in ("a-calls", "a-long", "b-calls", "b-long"))
+    signed = "NIX_CONFIG=\"$(printf 'experimental-features = nix-command\\ntrusted-public-keys = %s' \"$(cat /root/sign.pub)\")\" bash"
     gateway, watch = "matrix-place-gateway", "matrix-place-watch"
     units = ["engine", "matrix-timings", "matrix-timings-lines", watch, "matrix-place-prefer", gateway,
              *lines.split()]
@@ -144,11 +144,24 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the units start as they are and answer"):
         bare = free()
-        place.succeed(f"systemctl start {lines} matrix-place-prefer {gateway}")
+        phone = place.succeed("sed -n 's/^PLACE_FROM=//p' /etc/matrix-place/gateway.env").strip()
+        # Without the phones that may connect nothing is installed.
+        place.succeed("sed -i 's/^PLACE_FROM=.*/PLACE_FROM=/' /etc/matrix-place/gateway.env")
+        place.fail(f"{signed} ${place}/install gateway ${pkgs.caddy}")
+        place.succeed(f"sed -i 's/^PLACE_FROM=.*/PLACE_FROM={phone}/' /etc/matrix-place/gateway.env")
+        # An open login stays when the rule comes.
+        sshd = service.succeed("systemctl show -P MainPID sshd")
+        service.succeed("bash ${place}/install host")
+        assert sshd == service.succeed("systemctl show -P MainPID sshd")
+        print(place.succeed(f"{signed} ${place}/install gateway ${pkgs.caddy} 2>&1"))
+        # Only the named phones: this host as the service is none of them, so
+        # it takes the address of the phone for its questions.
+        service.wait_until_succeeds("curl -s -m 3 https://${name}/v1/me; test $? = 52 -o $? = 56 -o $? = 92", timeout=60)
+        service.succeed("ip addr add 100.64.0.3/32 dev eth1", "ip route replace 100.64.0.9/32 dev eth1 src 100.64.0.3")
         service.wait_until_succeeds(f"test $({ask}) = 200", timeout=60)
         # Its check opens a line to the edge, so the gateway comes first.
         print(place.succeed("python3 ${collector}/timings.py install ${binary} --machine tencent --apply 2>&1"))
-        place.succeed(f"systemctl start {watch}")
+        place.succeed("bash ${place}/install watch on")
         place.sleep(5)
         for unit in units:
             place.succeed(f"systemctl is-active {unit}")
@@ -187,8 +200,22 @@ pkgs.testers.runNixOSTest {
 
     with subtest("timings off, and everything else goes on"):
         first = pid(gateway)
-        place.succeed(f"systemctl stop {watch} matrix-timings matrix-timings-lines")
+        place.succeed("bash ${place}/install watch off", "systemctl stop matrix-timings matrix-timings-lines")
         service.succeed(f"test $({ask}) = 200")
         assert pid(gateway) == first
+
+    with subtest("a page, a stop for good, and everything away again"):
+        place.succeed("mkdir -p /root/new/assets; echo one > /root/new/index.html; echo part > /root/new/assets/a-12345678.js",
+                      "bash ${place}/install page /root/new")
+        service.succeed("test $(curl -sS -m 10 https://${name}/assets/a-12345678.js) = part")
+        place.succeed(f"systemctl disable --now {gateway}")
+        service.succeed(f"code=0; {ask} || code=$?; test $code = 7")
+        assert "disabled" in place.execute(f"systemctl is-enabled {gateway}")[1]
+        # The line of the place is open until `remove host` ends it.
+        service.succeed("pgrep -u matrix-place-link")
+        service.succeed("bash ${place}/remove host", "! pgrep -u matrix-place-link", "test ! -e /etc/ssh/sshd_config.d/30-matrix-place.conf")
+        place.succeed("bash ${place}/remove gateway", "test ! -e /opt/matrix-place", "test -s /etc/matrix-place/link.key",
+                      "test -z \"$(ls /etc/systemd/system | grep matrix-place- | grep -v '[.]d$')\"")
+        place.fail("pgrep -u matrix-place-link")
   '';
 }

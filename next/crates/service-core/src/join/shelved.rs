@@ -428,7 +428,6 @@ mod tests {
         (Else, "/v1/push", "host/push.rs"),
         (Else, "/v1/push/presence", "host/push.rs"),
         (Adds, "/v1/queue/lease", "join/queue_lease.rs"),
-        (Else, "/v1/place", "../../signin/src/place.rs"),
         (Reads, "/v1/repository/commit", "host/checkout.rs"),
         (Reads, "/v1/repository/explain", "join/explain.rs"),
         (Reads, "/v1/repository/file-blob", "host/checkout.rs"),

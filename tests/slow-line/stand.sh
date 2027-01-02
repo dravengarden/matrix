@@ -88,7 +88,7 @@ unshare -Urnm --kill-child bash -c '
     done
     # As on the real hosts: the far end sends with BBR, the place as it is set.
     echo bbr >/proc/sys/net/ipv4/tcp_congestion_control
-    at sh -c "echo ${PLACE_CC:-cubic} >/proc/sys/net/ipv4/tcp_congestion_control"
+    at sh -c "echo ${PLACE_CC:-bbr} >/proc/sys/net/ipv4/tcp_congestion_control"
     export GATE=$gate
     # The phone reaches the place and the sign-in, neither the service nor the other host of the page.
     ip addr add 10.9.2.3/24 dev s2

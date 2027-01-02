@@ -19,7 +19,6 @@
 mod generated;
 mod issuer;
 mod oidc;
-mod place;
 mod store;
 
 use axum::{
@@ -32,7 +31,6 @@ use axum::{
 use serde::Deserialize;
 use std::{fmt, path::PathBuf, sync::Arc};
 
-pub use place::PLACE;
 pub use store::{Credentials, Secret};
 
 /// Starts a sign-in when the browser opens it.

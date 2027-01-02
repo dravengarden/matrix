@@ -151,7 +151,8 @@
 		-Server
 	}
 
-	@outside not remote_ip {$PLACE_FROM:100.64.0.0/10 fd7a:115c:a1e0::/48}
+	# The phones that are named, and nobody else of the overlay.
+	@outside not remote_ip {$PLACE_FROM}
 	abort @outside
 
 	# Programs have their own way to the service.
