@@ -78,6 +78,9 @@ impl<'a> Reader<'a> {
             .ok()??;
         Some(Self { door, owner })
     }
+    pub fn account_names(&self) -> Result<crate::host::account_names::Names> {
+        self.read(crate::host::account_names::Names::read)
+    }
     pub fn owner(&self) -> &str {
         &self.owner
     }
