@@ -219,6 +219,15 @@ http://:{$PLACE_MAIN_PORT:7603} {
 	handle @programs {
 		respond 404
 	}
+	# What only a node and its main say to each other. A phone never does, and here
+	# is the one place where every request comes by. The node learns from here
+	# which device asks.
+	request_header -Matrix-Node
+	request_header -Matrix-State
+	request_header -Matrix-Answer
+	request_header -Matrix-Read
+	request_header -Matrix-Place
+	request_header Matrix-Device {http.request.remote.host}
 	# Parts of the page have their content in their name, and the page checks
 	# them. What is not here comes from the service.
 	@here {

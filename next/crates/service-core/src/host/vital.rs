@@ -1,7 +1,13 @@
 //! The health answer. Anybody may ask for it without signing in, so it never
-//! waits for the ledger: it tells from memory what was seen last.
+//! waits for the ledger: it tells from memory what was seen last. Who comes
+//! over the edge hears whether all is well. The rest is for programs of this
+//! host, which ask the loopback address themselves.
 use crate::join::Joined;
-use axum::{Json, Router, http::StatusCode, routing::get};
+use axum::{
+    Json, Router,
+    http::{HeaderMap, StatusCode},
+    routing::get,
+};
 use clock::Instant;
 use ledger::Journal;
 use std::{collections::BTreeMap, time::Duration};
@@ -66,13 +72,17 @@ pub(super) fn route(
     away: impl Fn() -> BTreeMap<String, Option<u64>> + Clone + Send + Sync + 'static,
     low: impl Fn() -> bool + Clone + Send + Sync + 'static,
 ) -> Router {
-    let health = move || async move {
+    let health = move |headers: HeaderMap| async move {
         let (blocked, backup) = vital.now();
         let status = if blocked || backup.is_err() {
             StatusCode::SERVICE_UNAVAILABLE
         } else {
             StatusCode::OK
         };
+        // The edge adds this to every request and nobody can take it off.
+        if headers.contains_key("x-forwarded-for") {
+            return (status, Json(serde_json::json!({"blocked": blocked})));
+        }
         let mut body = serde_json::json!({
             "blocked": blocked,
             "machine_away_since_ms": away(),
@@ -143,7 +153,7 @@ mod tests {
         let _release = hold(&db)?;
         let began = clock::Instant::now();
         let ask = axum::http::Request::get("/healthz").body(axum::body::Body::empty())?;
-        let answer = app.oneshot(ask).await?;
+        let answer = app.clone().oneshot(ask).await?;
         assert_eq!(answer.status(), StatusCode::OK);
         let body = axum::body::to_bytes(answer.into_body(), 4096).await?;
         let took = began.elapsed();
@@ -153,6 +163,11 @@ mod tests {
         assert_eq!(health["blocked"], false);
         assert!(health["ledger"]["over_limit"].is_u64(), "{health}");
         assert_eq!(health["records_checked"], false);
+        let ask = axum::http::Request::get("/healthz").header("x-forwarded-for", "100.64.0.7");
+        let answer = app.oneshot(ask.body(axum::body::Body::empty())?).await?;
+        assert_eq!(answer.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(answer.into_body(), 4096).await?;
+        assert_eq!(&body[..], br#"{"blocked":false}"#);
         Ok(())
     }
 

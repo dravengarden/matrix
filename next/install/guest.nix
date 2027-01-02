@@ -49,7 +49,9 @@ pkgs.testers.runNixOSTest {
     assert expected.startswith("svc-") and len(expected) == 36
     assert guest.succeed(enroll + " | jq -r .service_id").strip() == expected
     guest.fail(enroll)
-    health = get + "/healthz"
+    # Through the edge it only says that the service is well.
+    health = get.replace(":8080", ":8081") + "/healthz"
+    guest.wait_until_succeeds(get + "/healthz | grep -qxF '{\"blocked\":false}'")
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false and .last_backup_ms != null'")
     print("Service peak before pressure test:", guest.succeed("systemctl show matrix-next -p MemoryPeak"))
     initial = int(guest.succeed(health + " | jq .last_backup_ms"))
