@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """warm.py run CMD...: run CMD with the build of this worktree, warm from the start.
+warm.py seed CHECKOUT: begin with the build of that checkout (landing).
 warm.py keep: build this checkout of main and make it the golden one (landing).
 warm.py show: golden builds, worktrees and their own space.
 
@@ -113,7 +114,7 @@ def copy(golden, target):
         try:
             subprocess.run(["cp", "-a", "--reflink=always", f"{golden}/.", str(made)], check=True)
             about = json.loads((golden / "warm.json").read_text())
-            (made / "warm.json").write_text(json.dumps({**about, "golden": golden.name, "copied": time.time()}))
+            (made / "warm.json").write_text(json.dumps({"golden": golden.name, **about, "copied": time.time()}))
             old = target.with_name(f".warm-old-{os.getpid()}")
             if target.exists():
                 target.rename(old)
@@ -142,7 +143,7 @@ def prepare(home, top):
             try:
                 copy(golden, target)
                 print(f"warm: build of main {golden.name.split('-')[1]} in {time.monotonic() - start:.1f} s", file=sys.stderr)
-            except (OSError, subprocess.SubprocessError) as error:
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
                 print(f"warm: no copy ({error}), this build starts as it is", file=sys.stderr)
             finally:
                 os.close(held)
@@ -235,15 +236,21 @@ def usable(top):
     return (ours and not os.environ.get("NEXT_WARM") and shutil.which("bwrap")
             # LLVM builds the release gate. It keeps its own directory.
             and os.environ.get("CARGO_PROFILE_DEV_CODEGEN_BACKEND", "cranelift") == "cranelift"
-            and not os.environ.get("CARGO_TARGET_DIR") and (top / "next/.cargo/config.toml").is_file())
+            and not os.environ.get("CARGO_TARGET_DIR") and (top / "next/.cargo/config.toml").is_file()
+            # Some sandboxes allow no mount.
+            and subprocess.run(["bwrap", "--dev-bind", "/", "/", "true"], capture_output=True).returncode == 0)
 
 
 def run(cmd):
     top = Path(git(".", "rev-parse", "--show-toplevel") or "/")
-    home = home_for(top) if usable(top) else None
-    if home is None:
+    home = held = None
+    try:
+        if usable(top) and (home := home_for(top)):
+            held = prepare(home, top)
+    except Exception as error:
+        print(f"warm: {error!r}, an ordinary build", file=sys.stderr)
+    if held is None:
         os.execvp(cmd[0], cmd)
-    held = prepare(home, top)
     stamp = home / "swept"
     if not stamp.exists() or time.time() - stamp.stat().st_mtime > SWEEP:
         stamp.touch()
@@ -310,6 +317,14 @@ def old(target, units):
             yield state
 
 
+def seed(source):
+    top = Path(git(".", "rev-parse", "--show-toplevel"))
+    build(top).parent.mkdir(exist_ok=True)
+    held = lock(build(top).with_name(".warm.lock"), fcntl.LOCK_EX)
+    copy(build(Path(source)), build(top))
+    os.close(held)
+
+
 def keep():
     top = Path(git(".", "rev-parse", "--show-toplevel"))
     home, target = home_for(top), build(top)
@@ -353,6 +368,8 @@ if __name__ == "__main__":
         run(rest)
     elif what in ("keep", "show"):
         globals()[what]()
+    elif what == "seed" and rest:
+        seed(rest[0])
     elif what == "sweep" and rest:
         sweep(Path(rest[0]))
     else:

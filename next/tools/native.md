@@ -92,8 +92,9 @@ Select both libraries together even when only the gateway changes.
 The pinned shell puts `tools/bin/cargo` before Cargo. In next/ it gives the
 worktree a reflink copy of the build of main (`next/target/warm`, one second,
 no space until something changes) and runs Cargo with the worktree mounted at
-one fixed path. So an unchanged crate is never built again. A landing makes
-the next build of main with `python3 -B tools/warm.py keep`. After a merge of
+one fixed path. So an unchanged crate is never built again. After a landing
+`tools/warm.py keep` makes the next build of main, in the background. Without
+one, or with a broken one, Cargo builds as usual. After a merge of
 main the next command takes the newer one. tools/warm.py says why it works.
 
 - The build goes with its worktree. A worktree that wrote more than 15 GB, or
@@ -107,4 +108,4 @@ main the next command takes the newer one. tools/warm.py says why it works.
   all this.
 - .cargo/config.toml gives a dependency the features of the whole workspace,
   whatever packages are named. A crate that forgets to ask for a feature is
-  therefore noticed by the release build, not here.
+  therefore noticed by the release build, not here. It names that crate.
