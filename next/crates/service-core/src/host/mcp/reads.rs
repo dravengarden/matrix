@@ -83,7 +83,7 @@ pub struct Sources {
     layout_accounts: Vec<String>,
     pub drafts: bool,
     about: bool,
-    code: bool,
+    pub code: bool,
     pub projects: Vec<Value>,
     service: Value,
     everyday: crate::host::everyday::Everyday,
@@ -104,6 +104,21 @@ impl Sources {
     #[cfg(feature = "mcp-fixture")]
     pub fn reload(&self, change: &matrix_config::Report) -> bool {
         self.everyday.handle().reload(change).is_some()
+    }
+
+    /// The persisted Service file with its revision.
+    pub fn service_file(&self) -> anyhow::Result<Value> {
+        self.everyday.saved()
+    }
+
+    /// Change it. Both may wait for a file lock and belong on a blocking thread.
+    pub fn change_service_file(
+        &self,
+        expected: &str,
+        changes: &Value,
+        allowed: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        self.everyday.save(expected, changes, allowed)
     }
 
     fn image_login(
@@ -211,6 +226,7 @@ macro_rules! family {
 // Families
 pub mod accounts;
 pub mod automations;
+pub mod calls;
 pub mod configuration;
 pub mod docs;
 pub mod documents;

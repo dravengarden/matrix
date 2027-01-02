@@ -144,6 +144,10 @@ impl Delegation {
 }
 
 impl Ready {
+    pub(super) fn parts(&self) -> (&Create, &str, &str) {
+        (&self.request, &self.account, &self.machine)
+    }
+
     pub fn provider(&self) -> &str {
         &self.request.provider
     }
@@ -194,6 +198,15 @@ fn allowed(choice: &Choice) -> Result<()> {
         return Err(No("astra_max_approval_required", None).into());
     }
     Ok(())
+}
+
+pub(super) fn admitted(provider: &str, model: Option<&str>, effort: Option<&str>) -> Result<()> {
+    allowed(&Choice {
+        provider: provider.into(),
+        model: model.map(str::to_owned),
+        effort: effort.map(str::to_owned),
+        ..Choice::default()
+    })
 }
 
 /// The same for an option that a session sets for another one. A session on a
@@ -457,15 +470,6 @@ impl Joined {
         else {
             return Err(No(ELSEWHERE, None).into());
         };
-        if w.runtime
-            .as_ref()
-            .is_some_and(|runtime| *runtime != machine)
-        {
-            return no(
-                "runtime_policy",
-                "an agent runs on the Machine of its checkout here; omit runtime_machine_id",
-            );
-        }
         let Some(cwd) = w.project.as_deref().or_else(|| reg.project()) else {
             return no("unknown_workspace", "give cwd, the name of a project");
         };
@@ -499,6 +503,23 @@ impl Joined {
         if of.is_empty() {
             return Err(No("provider_not_installed", None).into());
         }
+        let all: Vec<_> = of.iter().map(|(_, s, _)| *s).collect();
+        let fitting: Vec<_> = match w.runtime.as_deref() {
+            Some(runtime) => (all.iter().copied())
+                .filter(|s| s.head.as_deref().unwrap_or(&machine) == runtime)
+                .collect(),
+            None if choice.account.is_some() => all,
+            None => Self::nearest(all),
+        };
+        if fitting.is_empty() {
+            return no(
+                "runtime_policy",
+                "this agent does not run there for this project; omit runtime_machine_id",
+            );
+        }
+        let of: Vec<_> = (of.into_iter())
+            .filter(|(_, s, _)| fitting.iter().any(|f| f.scope == s.scope))
+            .collect();
         let wanted = choice.account.as_deref().or_else(|| {
             let own = reg.account().unwrap_or(&self.original);
             of.iter().any(|(_, s, _)| s.scope == own).then_some(own)
@@ -580,7 +601,7 @@ impl Joined {
 }
 
 /// Short, because it names a checkout too.
-fn session_id(operation: &str) -> String {
+pub(super) fn session_id(operation: &str) -> String {
     let id = operation.strip_prefix(PREFIX).unwrap_or(operation);
     format!("n-{}", id.get(..32).unwrap_or(id))
 }

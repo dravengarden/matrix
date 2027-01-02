@@ -1,5 +1,6 @@
 import { readObject, objects } from "./fixture/inspect.ts";
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { record } from "../crates/service/contract.generated.ts";
 import { Delivery, type Entry, type SlowMessage } from "./dispatch.ts";
 import { Memory, locks } from "./fixture/journal.ts";
@@ -17,7 +18,7 @@ const reply = (body: unknown, status = 200): Response =>
 const until = async (done: () => boolean): Promise<void> => {
   for (let n = 0; !done(); n++) {
     if (n > 2000) throw new Error("timed out");
-    await Bun.sleep(1);
+    await sleep(1);
   }
 };
 
@@ -68,7 +69,7 @@ for (const files of [0, 1]) for (const reloads of ["same page", "second tab", "r
     const page = async () => {
       const at = { live: true, said: new Array<string>(), results: objects([]) };
       const out = new Delivery("me", mark, journal, service, () => at.live, (t) => at.said.push(t), lock,
-        () => Bun.sleep(1), 5);
+        () => sleep(1), 5);
       out.onSlow = (_: string, item?: SlowMessage) => { if (item != null) at.said.push(item.reason); };
       const line = new Matrix(new Service((path, init) => out.call(path, init)), receipts, 1);
       line.ledger = () => mark;

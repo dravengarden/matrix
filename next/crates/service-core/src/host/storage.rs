@@ -16,14 +16,12 @@ use super::{Config, machine::Machines, now};
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
 use account_authority::{self as ac, Clock};
 use anyhow::{Result, ensure};
+use clock::Instant;
 use ledger::Journal;
 use machine_link::{Action, Admission, Error, Gate, Request, Session};
 use machine_wire::StartSession;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 #[derive(serde::Deserialize, Clone)]
@@ -60,7 +58,7 @@ pub(super) struct Account {
 }
 // Preserve the stop obligation across restarts, including workers whose
 // first authenticated snapshot arrives after the refusal.
-const END_WORKERS: &str = "end_account_workers";
+pub(super) const END_WORKERS: &str = "end_account_workers";
 impl Account {
     pub(super) fn fresh(&self) -> bool {
         self.fresh_subscription
@@ -75,11 +73,18 @@ impl Account {
     pub(super) fn uses_relay(&self, target: &crate::execution::Target) -> bool {
         target.routes(&self.place.machine, &self.provider)
     }
+    pub(super) fn place(&self) -> &ac::Place {
+        &self.place
+    }
     /// This scope is a further place of the account that another one names.
     pub(super) fn another_place(&self, scope: &str) -> bool {
         self.one_sign_in
             .as_deref()
             .is_some_and(|name| name != scope)
+    }
+    /// Whether `scope` is this account or one of its further places.
+    pub(super) fn part_of(&self, scope: &str, account: &str) -> bool {
+        scope == account || self.one_sign_in.as_deref() == Some(account)
     }
     /// The login of the authority is the one that this place works with. Where
     /// one sign-in serves several Machines it may be an earlier one.
@@ -195,7 +200,8 @@ impl Account {
             );
             protected::policy(&self.policy)?;
             ensure!(
-                cfg.execution.as_ref().is_some_and(|t| self.uses_relay(t)),
+                cfg.is_head(&self.place.machine)
+                    || cfg.execution.as_ref().is_some_and(|t| self.uses_relay(t)),
                 "Execution route required"
             );
         }
@@ -621,6 +627,10 @@ fn choices(
         .filter_map(|r| {
             let a = r.account.as_ref()?;
             let mut row = json!({"scope":r.scope,"provider":a.provider,"machine":r.machine});
+            // Its projects are on these Machines, never on its own.
+            if let Some(head) = cfg.heads.get(&r.machine) {
+                row["hands"] = json!(head.hands.keys().collect::<Vec<_>>());
+            }
             if a.another_place(&r.scope) {
                 row["account"] = json!(a.one_sign_in);
                 further.extend(a.native.clone().map(|login| (r.scope.clone(), login)));
@@ -1156,6 +1166,14 @@ pub(super) fn connect(
     // Worker and code connections must share one router, including on a
     // Machine with no local account routes.
     let mut execution = None;
+    let heads = if cfg.heads.is_empty() || db.needs_review() {
+        None
+    } else {
+        let network =
+            crate::execution::Network::heads(db.clone(), cfg.head_targets(), cfg.scope.clone())?;
+        execution = Some(Arc::new(network));
+        execution.clone()
+    };
     let limits = cfg.everyday.account().limits;
     for (scope, a) in configured {
         let provider = a.provider.clone();
@@ -1202,7 +1220,11 @@ pub(super) fn connect(
         };
         let places = preview.clone();
         let clock = time.clone();
-        let service = Joined::new(db.clone(), catalog, scope.clone())
+        let mut service = Joined::new(db.clone(), catalog, scope.clone());
+        if let Some(network) = heads.as_ref().filter(|_| cfg.is_head(&machine)) {
+            service = service.with_head(network, &machine)?;
+        }
+        let service = service
             .with_traces(traces.clone())
             .with_profiles(cfg.agent_profiles)
             .with_steer(cfg.steer)
@@ -1382,6 +1404,9 @@ pub(super) fn connect(
         .with_modes(cfg.access_modes)
         .with_offers(cfg.offers())
         .directory(members);
+    if let Some(network) = &execution {
+        service = service.with_relay(network);
+    }
     service.memory_defaults = memory_defaults;
     if !db.needs_review()
         && !db.read_with(|tx| {
@@ -1469,7 +1494,7 @@ pub(super) fn connect(
         controls = controls.merge(translation);
     }
     if let Some(quotas) = &quotas {
-        tokio::spawn(quotas.clone().run(stop.clone()));
+        tasks::spawn(quotas.clone().run(stop.clone()));
     }
     controls = controls.merge(dashboard::routes(
         cfg,
@@ -1482,10 +1507,10 @@ pub(super) fn connect(
     for one in shared {
         let mut stop = stop.clone();
         let machines = machines.clone();
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             loop {
                 let (machines, account) = (machines.clone(), one.clone());
-                let _ = tokio::task::spawn_blocking(move || machines.deliver(&account)).await;
+                let _ = tasks::blocking(move || machines.deliver(&account)).await;
                 tokio::select! {
                     _ = stop.changed() => return,
                     () = one.due() => {}
@@ -1493,7 +1518,7 @@ pub(super) fn connect(
             }
         });
     }
-    tokio::spawn(follow_limits(
+    tasks::spawn(follow_limits(
         cfg.everyday.clone(),
         limits,
         routes.values().cloned().collect(),
@@ -1534,7 +1559,7 @@ pub(super) fn connect(
         if let Some(a) = account {
             let peers = machines.clone();
             let joined = service.clone();
-            tasks.push(tokio::spawn(async move {
+            tasks.push(tasks::spawn(async move {
                 let link = peers.link(&a.place.machine);
                 let bind = |request: &Request| {
                     if request.action == Action::StopSession
@@ -1560,13 +1585,13 @@ pub(super) fn connect(
                     .is_err()
                 {
                     eprintln!("Machine recovery pending");
-                    tokio::select! {_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_secs(1))=>{}}
+                    tokio::select! {_=stop.changed()=>break,_=clock::sleep(Duration::from_secs(1))=>{}}
                 }
 
             }));
         }
     }
-    tokio::spawn(close_last(tasks, stop, move || {
+    tasks::spawn(close_last(tasks, stop, move || {
         if authority.close().is_err() {
             eprintln!("account close incomplete")
         }
@@ -1590,7 +1615,7 @@ async fn close_last(
     let done = tokio::select! {
         () = &mut all => true,
         _ = held.changed() => {
-            tokio::time::timeout(Duration::from_secs(8), all).await.is_ok()
+            clock::timeout(Duration::from_secs(8), all).await.is_ok()
         }
     };
     if !done {
@@ -1606,7 +1631,7 @@ async fn a_planned_stop_closes_the_accounts_before_the_exit() {
     for stuck in [false, true] {
         let (signal, stop) = watch::channel(false);
         let mut own = stop.clone();
-        let task = tokio::spawn(async move {
+        let task = tasks::spawn(async move {
             let _ = own.changed().await;
             drop(own);
             if stuck {
@@ -1614,11 +1639,11 @@ async fn a_planned_stop_closes_the_accounts_before_the_exit() {
             }
         });
         let (closed, seen) = tokio::sync::oneshot::channel();
-        tokio::spawn(close_last(vec![task], stop, move || {
+        tasks::spawn(close_last(vec![task], stop, move || {
             let _ = closed.send(());
         }));
         tokio::task::yield_now().await;
-        let start = tokio::time::Instant::now();
+        let start = clock::Instant::now();
         super::drain(signal).await;
         assert!(start.elapsed() < Duration::from_secs(10));
         let mut seen = seen;
@@ -1640,7 +1665,7 @@ async fn follow_limits(
             again = false;
             for route in routes.iter().filter(|r| r.account.is_some()) {
                 let r = route.clone();
-                let done = tokio::task::spawn_blocking(move || {
+                let done = tasks::blocking(move || {
                     let a = r.account.as_ref()?;
                     r.authority.configure(&r.scope, &a.extras()).ok()
                 });
@@ -1652,7 +1677,7 @@ async fn follow_limits(
         }
         tokio::select! {
             _ = stop.changed() => return,
-            _ = tokio::time::sleep(Duration::from_secs(1)), if again => {},
+            _ = clock::sleep(Duration::from_secs(1)), if again => {},
             edit = edits.changed() => if edit.is_err() { return },
         }
     }

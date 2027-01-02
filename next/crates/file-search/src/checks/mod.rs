@@ -3,6 +3,7 @@
 mod format;
 mod runner;
 use anyhow::{Context, Result, ensure};
+use clock::Instant;
 use format::Check;
 pub(crate) use runner::unit;
 use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
@@ -16,7 +17,7 @@ use std::{
     os::unix::{fs::MetadataExt, net::UnixStream},
     path::Path,
     sync::{LazyLock, Mutex},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, UNIX_EPOCH},
 };
 
 #[derive(Deserialize)]
@@ -52,11 +53,11 @@ static BOOK: LazyLock<Mutex<Book>> = LazyLock::new(Default::default);
 static BOOT: LazyLock<String> = LazyLock::new(|| nonce().expect("check runner entropy"));
 fn nonce() -> Result<String> {
     let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("entropy unavailable"))?;
+    ids::fill(&mut bytes).map_err(|_| anyhow::anyhow!("entropy unavailable"))?;
     Ok(format!("{:032x}", u128::from_ne_bytes(bytes)))
 }
 fn now() -> u64 {
-    SystemTime::now()
+    clock::wall()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
@@ -246,12 +247,11 @@ pub(crate) fn handle(stream: &UnixStream, root: &Path, s: &str, action: &Action)
     let root = root.to_owned();
     let done = key.clone();
     let accepted = row.clone();
-    if std::thread::Builder::new()
-        .spawn(move || {
-            let result = runner::run(&root, &command, &epoch, &key, row);
-            finish(&key, result);
-        })
-        .is_err()
+    if tasks::named("check", move || {
+        let result = runner::run(&root, &command, &epoch, &key, row);
+        finish(&key, result);
+    })
+    .is_err()
     {
         finish(&done, Err(anyhow::anyhow!("start failed")))
     }

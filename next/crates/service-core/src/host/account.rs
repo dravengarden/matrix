@@ -18,6 +18,49 @@ use tokio::{
     net::{UnixListener, UnixStream},
 };
 
+/// The accounts that the old service could close. The others have no controls.
+fn controlled(provider: &str) -> bool {
+    matches!(provider, "antigravity" | "claude-code")
+}
+
+impl Machines {
+    /// Every place of an account with controls.
+    fn controlled_places(&self, account: &str) -> Vec<&Route> {
+        self.all_routes()
+            .filter(|route| {
+                route
+                    .account
+                    .as_ref()
+                    .is_some_and(|a| controlled(&a.provider) && a.part_of(&route.scope, account))
+            })
+            .collect()
+    }
+
+    /// Whether the account is closed by [`Self::block_account`] or by a
+    /// suspension. `None` without such an account.
+    pub fn account_blocked(&self, account: &str) -> anyhow::Result<Option<bool>> {
+        let mut blocked = None;
+        for route in self.controlled_places(account) {
+            let state = (route.authority.state(&route.scope))
+                .map_err(|_| anyhow::anyhow!("unavailable"))?;
+            let held = (state.holds.iter()).any(|h| h.reason == super::END_WORKERS);
+            blocked = Some(blocked == Some(true) || held);
+        }
+        Ok(blocked)
+    }
+
+    /// The old kill switch: closes the account first, and then ends each of
+    /// its workers. Only a person opens it again.
+    pub fn block_account(&self, account: &str) -> anyhow::Result<()> {
+        for route in self.controlled_places(account) {
+            (route.authority.hold(&route.scope, super::END_WORKERS))
+                .map_err(|_| anyhow::anyhow!("not stored"))?;
+            route.service.wake_dispatch();
+        }
+        Ok(())
+    }
+}
+
 fn checked(result: Result<ac::Answer, ac::Failed>) -> Result<(), Code> {
     match result {
         Ok(ac::Answer::Done | ac::Answer::Same) => Ok(()),
@@ -221,7 +264,7 @@ impl Route {
         who: String,
         cmd: Command,
     ) -> Result<AccountView, Code> {
-        tokio::task::spawn_blocking(move || self.apply_now(&machines, &who, cmd))
+        tasks::blocking(move || self.apply_now(&machines, &who, cmd))
             .await
             .map_err(|_| Code::SERVICE_UNAVAILABLE)?
     }
@@ -363,7 +406,7 @@ pub(super) fn routes(
         let operator = route.clone();
         let peers = machines.clone();
         let mut stop = operator.guard.stop.clone();
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             loop {
                 tokio::select! {
                     _ = stop.changed() => return,
@@ -371,7 +414,7 @@ pub(super) fn routes(
                         let Ok((stream, _)) = accepted else { return };
                         if stream.peer_cred().is_ok_and(|c| c.uid() == uid) {
                             let request = local(stream, operator.clone(),peers.clone());
-                            let _ = tokio::time::timeout(Duration::from_secs(5), request).await;
+                            let _ = clock::timeout(Duration::from_secs(5), request).await;
                         }
                     }
                 }
@@ -429,7 +472,7 @@ pub(super) fn routes(
             }
             let scoped = target.is_some();
             // The route lookup and the delivery receipts read durable state too.
-            tokio::task::spawn_blocking(move || {
+            tasks::blocking(move || {
                 let (route, recorded) = login_route(route, &machines, &cmd, &headers)?;
                 // List and event snapshots never ask a Machine for an observation.
                 let mut view = if headers.contains_key("x-matrix-login-snapshot") {

@@ -18,10 +18,14 @@ cat > floor.toml <<POLICY
 version = 1
 enrollment_key_sha256 = "$pin"
 deny_vendors = []
-[vendor.anthropic]
+POLICY
+for vendor in ${VENDORS:-anthropic}; do
+  cat >> floor.toml <<POLICY
+[vendor.$vendor]
 ipv4_egress = "192.0.2.10"
 require_network = "ipv4_only_v1"
 POLICY
+done
 # The Machine reads an immutable key-pinned file. Separately verify the
 # fixture issuer's detached signature before installing that exact file.
 ssh-keygen -q -t ed25519 -N '' -f issuer

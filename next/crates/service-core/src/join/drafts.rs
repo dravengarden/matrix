@@ -96,7 +96,7 @@ pub(super) fn holds(tx: &Transaction<'_>, session: &str, prompt: &str) -> Result
 }
 
 impl Joined {
-    fn draft_person(&self, caller: &Principal, session: &str) -> Result<()> {
+    pub(super) fn draft_person(&self, caller: &Principal, session: &str) -> Result<()> {
         self.check_person(caller, session)?;
         ensure!(self.offers.drafts, OFF);
         Ok(())
@@ -107,6 +107,7 @@ impl Joined {
         caller: &Principal,
         q: &SaveDraft,
         request: &Request,
+        order: Option<&control::Order>,
     ) -> Result<Response> {
         self.draft_person(caller, &q.session)?;
         let body = self.prepare_more(caller, request)?.unwrap_or(More {
@@ -114,19 +115,32 @@ impl Joined {
             content: None,
         });
         let own = ("save_draft", &q.operation, &q.session);
-        self.store_once(caller, own, q, |tx| match &q.draft {
-            Some(mark) => change(tx, &q.session, mark, Some(&body)),
-            None => {
-                body.present(tx)?;
-                keep(tx, &q.session, &q.operation, &body)
-            }
+        let by = order.map(control::Order::by);
+        self.store_once(by.as_ref().unwrap_or(caller), own, q, |tx| {
+            match &q.draft {
+                Some(mark) => change(tx, &q.session, mark, Some(&body)),
+                None => {
+                    body.present(tx)?;
+                    keep(tx, &q.session, &q.operation, &body)
+                }
+            }?;
+            control::Order::also(order, tx, self, &q.session)
         })
     }
 
-    pub(super) fn drop_draft(&self, caller: &Principal, q: &DropDraft) -> Result<Response> {
+    pub(super) fn drop_draft(
+        &self,
+        caller: &Principal,
+        q: &DropDraft,
+        order: Option<&control::Order>,
+    ) -> Result<Response> {
         self.draft_person(caller, &q.session)?;
         let own = ("drop_draft", &q.operation, &q.session);
-        self.store_once(caller, own, q, |tx| take(tx, &q.session, &q.draft))
+        let by = order.map(control::Order::by);
+        self.store_once(by.as_ref().unwrap_or(caller), own, q, |tx| {
+            take(tx, &q.session, &q.draft)?;
+            control::Order::also(order, tx, self, &q.session)
+        })
     }
 
     /// The Pack's own receipt does not name the draft.

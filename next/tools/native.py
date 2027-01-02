@@ -46,7 +46,7 @@ def select(packages, files, desk):
     # A removed edge or member need not exist in the current graph.
     global_change = any(
         f.startswith(("next/contract/", "next/Cargo.", "next/.cargo/", ".cargo/",
-                      "flake.", "rust-toolchain", ".config/nextest", "next/.config/nextest"))
+                      "flake.", "rust-toolchain", "next/clippy.toml", ".config/nextest", "next/.config/nextest"))
         or (f.startswith("next/crates/") and (f.endswith("/Cargo.toml")
             or not f.startswith(tuple(homes.values())))) for f in files)
     if global_change:
@@ -109,19 +109,33 @@ def program(binary, names):
     return f"(binary(={binary}) & test(/{start}({'|'.join(pattern(n) for n in names)})/))"
 
 
-def through_service(reached, fixed):
-    """Tests through the whole service for these areas, and the fixed set."""
+# More tests through the whole service in one run are a regression run.
+MOST = 60
+
+
+def staged_filter():
+    """What only its own harness can run, and what only a release can. One list for all."""
+    text = Path(__file__).resolve().with_name("staged-filter").read_text().splitlines()
+    return " ".join(line for line in text if not line.startswith("#")), \
+        " | ".join(line.removeprefix("# release: ") for line in text if line.startswith("# release: "))
+
+
+def through_service(named, fixed):
+    """Tests through the whole service: the fixed set, and areas that somebody named."""
     late, parts = TABLE["late"], []
     for binary in ("host", "joined"):
-        names = sorted({n for area in reached for n in TABLE["area"][area].get(binary, [])})
+        names = sorted({n for area in named for n in TABLE["area"][area].get(binary, [])})
         if names:
             parts.append(f"({program(binary, names)} - {program(binary, late[binary])})")
+    installed = bool(os.environ.get("ROLLBACK_INSTALL"))
     if fixed:
-        names = TABLE["fixed"]["host"] + (TABLE["fixed"]["rollback"] if os.environ.get("ROLLBACK_INSTALL") else [])
-        parts.append(program("host", names))
-    chosen = " | ".join(parts)
-    if chosen and not os.environ.get("ROLLBACK_INSTALL"):
-        chosen = f"({chosen}) - {program('host', TABLE['fixed']['rollback'] + TABLE['way_back']['host'])}"
+        parts.append(program("host", TABLE["fixed"]["host"] + (TABLE["fixed"]["rollback"] if installed else [])))
+    if not parts:
+        return ""
+    able, release = staged_filter()
+    chosen = f"({' | '.join(parts)}) & {able} - ({release})"
+    if not installed:
+        chosen += f" - {program('host', TABLE['fixed']['rollback'] + TABLE['way_back']['host'])}"
     return chosen
 
 
@@ -143,6 +157,32 @@ def size():
         raise SystemExit("service-core only shrinks. Put the new code into the crate of its area. See tools/areas.toml")
     if lines < limit - 1000:
         raise SystemExit(f"service-core has shrunk. Lower its number in tools/areas.toml to {lines}")
+
+
+# A wait or a clock of its own in a test. Those of product code are refused by Clippy.
+REAL = re.compile(r"\b(?:sleep|sleep_until|timeout|timeout_at|interval|interval_at|recv_timeout|park_timeout|block|"
+                  r"wait_timeout\w*)\(|\bInstant::now\(|\bSystemTime::now\(")
+
+
+def real_time():
+    """No test waits for real time. The old places only become fewer."""
+    places = 0
+    for file in Path("crates").rglob("*.rs"):
+        if "clock" in file.parts[1:2] or "target" in file.parts:
+            continue
+        text = file.read_text()
+        if file.parts[2] != "tests" and not file.stem.endswith("tests") and "tests" not in file.parts:
+            # Below the product code of a file stand its tests.
+            at = text.find("#[cfg(test)]\nmod ")
+            text = text[at:] if at >= 0 else ""
+        places += len(REAL.findall(text))
+    limit = TABLE["time"]["places"]
+    print(f"real time in tests: {places} places, {limit} allowed", flush=True)
+    if places > limit:
+        raise SystemExit("A test waits for real time. Move the clock instead, see crates/clock. "
+                         "A limit that only ends a broken test is awaited() or NEVER")
+    if places < limit - 50:
+        raise SystemExit(f"Fewer places wait for real time. Lower the number in tools/areas.toml to {places}")
 
 
 def release_only(mode):
@@ -199,12 +239,28 @@ def translator(lines, reached):
         os.environ["TRANSLATOR_FIXTURE"] = str(Path("translator/.test").resolve())
 
 
-def service_tests(lines, test, flags, chosen, reached):
+def service_tests(lines, test, flags, chosen, named):
     """Only these tests start the whole service."""
     staged_pack(lines)
-    translator(lines, reached)
-    run(lines, *test, *flags, "--test", "host", "--test", "joined", "--run-ignored", "only",
-        "--no-tests", "pass", "-E", chosen)
+    translator(lines, named)
+    which = [*flags, "--test", "host", "--test", "joined", "--run-ignored", "only", "-E", chosen]
+    found = output("bash", "tools/with-c-cache", "cargo", "nextest", "list", "--locked",
+                   "--message-format", "json", *which)
+    count = matches(found)
+    print(f"Tests through the whole service: {count} chosen, at most {MOST}", flush=True)
+    if count > MOST:
+        raise SystemExit(f"refused: {count} tests through the whole service are a regression run, which only a "
+                         f"release candidate makes. Name fewer areas, or single tests with cargo nextest. "
+                         "See tools/native.md")
+    run(lines, *test, "--no-tests", "pass", *which)
+
+
+def matches(listed):
+    """with-c-cache adds its own lines, also right behind the last brace."""
+    listed, _ = json.JSONDecoder().raw_decode(listed, listed.index('{"'))
+    return sum(case["filter-match"]["status"] == "matches"
+               for suite in listed["rust-suites"].values()
+               for case in suite["testcases"].values())
 
 
 def key(tree, selection):
@@ -342,7 +398,7 @@ def test_and_lint(lines, record, test, flags, then=None):
         lint.result()
 
 
-def check(mode, base, record, lines):
+def check(mode, base, record, lines, named=()):
     if mode in ("staged", "full"):
         release_only(mode)
     # Its tests refuse a long run that nobody chose. See tests/join/awaited.rs.
@@ -367,11 +423,12 @@ def check(mode, base, record, lines):
     print(f"{mode}: {sorted(picked)}, areas={sorted(reached)}, reused={reused}", flush=True)
     for file in kernel:
         print(f"  kernel: {file}", flush=True)
-    if mode in ("desk", "related") and picked & SERVICE:
+    if mode in ("desk", "related") and picked:
         size()
+        real_time()
     # The fixed set runs at a landing, or for what every area stands on.
     whole = bool(picked & SERVICE) and (bool(kernel) or not reached)
-    if whole:
+    if whole or named:
         picked.update(SERVICE)
     flags = [arg for name in sorted(picked) for arg in ("-p", name)]
     test = ["cargo", "nextest", "run", "--locked", "--timings", "--test-threads", THREADS,
@@ -382,8 +439,7 @@ def check(mode, base, record, lines):
         record["build_s"] = round(time.monotonic() - record["start"], 3)
 
     if mode == "staged":
-        expression = " ".join(line for line in Path(__file__).with_name("staged-filter").read_text().splitlines()
-                              if not line.startswith("#"))
+        expression, _ = staged_filter()
         # One of them runs the translator beside the service.
         run(lines, "translator/build.sh")
         os.environ["TRANSLATOR_FIXTURE"] = str(Path("translator/.test").resolve())
@@ -406,29 +462,26 @@ def check(mode, base, record, lines):
         return
     # The release runs every test through the service itself, after related.
     chosen = "" if os.environ.get("NEXT_CANDIDATE") or not picked & SERVICE else \
-        through_service(reached, whole or not desk)
-    then = (lambda: service_tests(lines, test, flags, chosen, reached)) if chosen else None
+        through_service(named, whole or not desk)
+    then = (lambda: service_tests(lines, test, flags, chosen, named)) if chosen else None
     quick_test = test + [*flags, "--no-tests", "pass"]
     if desk and picked <= SERVICE and not whole:
-        # One build and one run for an edit inside an area.
         staged_pack(lines)
         translator(lines, reached)
         quick_test = [*test, *(f for name in sorted(SERVICE) for f in ("-p", name)), "--lib",
-                      "--test", "host", "--test", "joined", "--run-ignored", "all",
-                      "-E", f"(kind(lib) & ({quick(reached)})) | {chosen or 'none()'}"]
-        then = None
+                      "--no-tests", "pass", "--run-ignored", "all", "-E", quick(reached)]
     test_and_lint(lines, record, quick_test, flags, then)
     if token and tree == clean_tree():
         green(token, save=True)
 
 
-def main(mode, base):
+def main(mode, base, named=()):
     record = dict(mode=mode, codegen=CODEGEN, commit=git("rev-parse", "HEAD"), start=time.monotonic(),
                   load=os.getloadavg()[0], threads=int(THREADS), result=1)
     lines = []
     try:
         with scratch() as record["scratch"]:
-            check(mode, base, record, lines)
+            check(mode, base, record, lines, named)
         record["result"] = 0
     finally:
         record["seconds"] = round(time.monotonic() - record.pop("start"), 3)
@@ -562,7 +615,9 @@ def use_shared(mode):
 
 
 if __name__ == "__main__":
-    mode, base = sys.argv[1:]
+    mode, base, *named = sys.argv[1:]
+    if named and (mode != "desk" or not set(named) <= set(TABLE["area"])):
+        sys.exit("only desk takes areas, and only these: " + " ".join(sorted(TABLE["area"])))
     if mode == "inside":
         main("related", base)
         sys.exit(0)
@@ -574,4 +629,4 @@ if __name__ == "__main__":
             print(f"Local target ({error.strerror or error})", flush=True)
     if mode not in ("desk", "related", "staged", "full"):
         sys.exit("expected desk, related, staged or full and a base revision")
-    main(mode, base)
+    main(mode, base, named)

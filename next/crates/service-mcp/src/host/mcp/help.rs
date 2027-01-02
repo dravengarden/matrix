@@ -4,10 +4,10 @@
 //! declares an operation is only shown while that operation is registered,
 //! so a family that joins needs no change here.
 use super::{
-    Door, FAMILIES,
+    Door, FAMILIES, absent,
     answer::{no, ok, refused},
     calls::{self, Mode},
-    control, documents, own,
+    control, documents, evidence, manifest, own,
     programs::Program,
     query, review, sessions,
 };
@@ -16,7 +16,7 @@ pub(super) use service_core::host::mcp::help::Topic;
 use sha2::{Digest as _, Sha256};
 
 /// Model-facing API identity of the old Matrix.
-const API_VERSION: &str = "cowboy-ts-v1";
+pub(super) const API_VERSION: &str = "cowboy-ts-v1";
 const PROFILE: &str = "v2_compact";
 
 /// Every read of the old Matrix, in its order, without the code queries:
@@ -244,7 +244,7 @@ const TOPICS: &[Topic] = &[
     super::reads::usage::OFFERED,
     super::reads::models::TOPIC,
     super::reads::skills::TOPIC,
-    super::reads::accounts::TOPIC,
+    control::ACCOUNT_TOPIC,
     super::resources::AUTOMATION_TOPIC,
     super::reads::machines::TOPIC,
     calls::TOPIC,
@@ -264,6 +264,19 @@ fn operations(door: &Door) -> Vec<&'static str> {
         .copied()
         .filter(|op| door.policy.mode != Mode::List || *op == "calls.list")
         .collect()
+}
+
+/// Also the literal reads and the receipts, which no family has.
+pub(super) fn offered(door: &Door) -> Vec<&'static str> {
+    let mut all = operations(door);
+    if (super::reads::skills::TOPIC.open)(door) {
+        all.push("skills.load");
+    }
+    if door.programs {
+        all.push("api.help");
+    }
+    all.push("receipts.get");
+    all
 }
 
 pub(super) fn works(door: &Door, operation: &str) -> bool {
@@ -298,7 +311,18 @@ pub(super) fn known_before(name: &str) -> bool {
         || HELP_TOPICS.contains(&namespace)
 }
 
+#[cfg(test)]
+pub(super) fn old_operations() -> impl Iterator<Item = &'static str> {
+    READ_OPERATIONS.iter().chain(INVOKE_OPERATIONS).copied()
+}
+
 pub(super) fn missing(name: &str) -> Value {
+    if let Some(reason) = absent::reason(name) {
+        return refused(
+            "capability_disabled",
+            &format!("{name} is not available in the new Matrix. {reason}"),
+        );
+    }
     refused(
         "capability_disabled",
         &format!(
@@ -412,6 +436,9 @@ fn single(door: &Door, name: &str, revision: &str) -> Result<Value, Value> {
     {
         return Err(missing(name));
     }
+    if name.starts_with("models.") && name != "models.resolve" {
+        return evidence::card(name).ok_or_else(|| no("unknown_topic"));
+    }
     let card = TOPICS
         .iter()
         .flat_map(|topic| topic.cards)
@@ -424,6 +451,7 @@ fn single(door: &Door, name: &str, revision: &str) -> Result<Value, Value> {
         let namespace = name.split('.').next().unwrap_or(name);
         let topic = match namespace {
             "docs" | "skills" => namespace,
+            "browsers" => "accounts",
             _ if INVOKE_OPERATIONS.contains(&name) => "actions",
             _ => namespace,
         };
@@ -431,13 +459,19 @@ fn single(door: &Door, name: &str, revision: &str) -> Result<Value, Value> {
             "index" => index(door),
             "actions" | "receipts" => json!({"types":actions(door)}),
             "read" | "api" => json!({"types":read_types(door)}),
+            "blitz" | "manifest" if name == topic => manifest::topic(door, revision),
             _ => match TOPICS.iter().find(|t| t.name == topic) {
                 Some(found) if (found.open)(door) => (found.value)(door),
-                _ if known_before(topic) => return Err(missing(name)),
+                _ if known_before(topic) || absent::reason(name).is_some() => {
+                    return Err(missing(name));
+                }
                 _ => return Err(no("invalid_help")),
             },
         }
     };
+    if name == "models" {
+        evidence::add(&mut value);
+    }
     value["api"] = json!(API_VERSION);
     value["profile"] = json!(PROFILE);
     value["revision"] = json!(revision);
@@ -452,7 +486,7 @@ fn index(door: &Door) -> Value {
     let skills = (super::reads::skills::TOPIC.open)(door).then_some("skills.load");
     let help: Vec<_> = open(door)
         .map(|topic| topic.name)
-        .chain(["read", "actions"])
+        .chain(["read", "actions", "blitz"])
         .collect();
     let working = operations(door);
     if !door.programs {
@@ -471,7 +505,7 @@ fn index(door: &Door) -> Value {
         .iter()
         .filter(|op| !READ_OPERATIONS.contains(op) || INVOKE_OPERATIONS.contains(op))
         .collect();
-    let mut value = json!({"read":read,"actions":actions,"help":help});
+    let mut value = json!({"read":read,"actions":actions,"help":help,"left_out":absent::NAMES});
     if working.contains(&"sessions.list") {
         value["example"] = json!(EXAMPLE);
     }
@@ -498,7 +532,7 @@ fn actions(door: &Door) -> String {
 }
 
 /// The SDK of the operations that work, in one piece as in the old Matrix.
-fn read_types(door: &Door) -> String {
+pub(super) fn read_types(door: &Door) -> String {
     let skills = (super::reads::skills::TOPIC.open)(door);
     if !door.programs {
         return NO_PROGRAMS.to_owned()
@@ -540,7 +574,7 @@ fn read_types(door: &Door) -> String {
 }
 
 /// Changes with everything that this session can read in the help.
-fn revision(door: &Door) -> String {
+pub(super) fn revision(door: &Door) -> String {
     let mut hash = Sha256::new();
     hash.update(index(door).to_string());
     hash.update(actions(door));

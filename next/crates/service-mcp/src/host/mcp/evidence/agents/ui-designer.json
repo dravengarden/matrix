@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "id": "ui-designer",
+  "description": "Design usable and accessible interfaces",
+  "version": "1",
+  "purposes": [
+    "delegate"
+  ],
+  "skills": [
+    {
+      "id": "ui-designer",
+      "name": "ui-designer",
+      "description": "Design usable and accessible interfaces",
+      "tags": [
+        "delegate"
+      ],
+      "examples": [
+        "Design usable and accessible interfaces"
+      ]
+    }
+  ],
+  "requires": [],
+  "avoid": [
+    {
+      "trait": "security",
+      "behaviour": "security_topic_interruptions"
+    },
+    {
+      "vendor": "openai"
+    }
+  ],
+  "default_class": "routine",
+  "outcome": "Deliver the role contract with verifiable evidence",
+  "output_contract": "STATUS and EVIDENCE"
+}

@@ -41,7 +41,7 @@ pub struct CursorKey(Vec<u8>);
 impl CursorKey {
     pub fn generate() -> Self {
         let mut key = vec![0; 32];
-        getrandom::fill(&mut key).expect("system random");
+        ids::fill(&mut key).expect("system random");
         Self(key)
     }
     fn mac(&self, bytes: &[u8]) -> Hmac<Sha256> {

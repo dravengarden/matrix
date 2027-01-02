@@ -11,12 +11,10 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response as Reply},
 };
+use clock::Instant;
 use rusqlite::Transaction;
 use serde::Deserialize;
-use std::{
-    borrow::Cow,
-    time::{Duration, Instant},
-};
+use std::{borrow::Cow, time::Duration};
 
 const FOUND: usize = 30;
 /// Frames of one read, and how long one question may take.
@@ -339,7 +337,7 @@ impl Joined {
         let Ok(q) = serde_json::from_slice::<TranscriptSearch>(&body) else {
             return refused(StatusCode::UNPROCESSABLE_ENTITY, "invalid search");
         };
-        let result = tokio::task::spawn_blocking(move || {
+        let result = tasks::blocking(move || {
             let _slot = slot;
             let start = Instant::now();
             let mut search = Search::new(&q);

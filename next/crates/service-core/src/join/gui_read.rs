@@ -210,7 +210,7 @@ async fn live_and_late() -> Result<()> {
         })?;
         s.follow("n-0", epoch, n + 1).await?;
         assert_eq!(
-            tokio::time::timeout(std::time::Duration::from_secs(1), lines.next())
+            clock::timeout(std::time::Duration::from_secs(1), lines.next())
                 .await?
                 .unwrap()?,
             "{\"session\":\"n-0\"}\n"
@@ -441,7 +441,7 @@ async fn slow_prior_input_refuses_before_admission() -> Result<()> {
     };
     let mut pending = Vec::new();
     for n in 0..16 {
-        pending.push(tokio::spawn(send(json!({"tag":"prompt","session":"n-0","operation":format!("second-{n}"),"text":"private"}))));
+        pending.push(tasks::spawn(send(json!({"tag":"prompt","session":"n-0","operation":format!("second-{n}"),"text":"private"}))));
     }
     s.dispatch.notified().await;
     let lookup = |n| json!({"tag":"lookup","session":"n-0","operation":format!("second-{n}")});
@@ -471,7 +471,7 @@ async fn receipt_guard_survives_a_panicking_holder() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let service = s.clone();
     assert!(
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             let _guard = service.active.lock().unwrap();
             panic!("scripted registry failure")
         })
@@ -831,7 +831,7 @@ async fn an_open_conversation_is_sent_as_it_grows() -> Result<()> {
     assert_eq!(r.status(), 200);
     let mut lines = r.into_body().into_data_stream();
     let mut line = async || -> Result<Followed> {
-        let next = tokio::time::timeout(std::time::Duration::from_secs(2), lines.next()).await?;
+        let next = clock::timeout(std::time::Duration::from_secs(2), lines.next()).await?;
         let bytes = next.context("ended")??;
         assert_eq!(bytes.last(), Some(&b'\n'));
         Ok(serde_json::from_slice(&bytes)?)
@@ -855,11 +855,7 @@ async fn an_open_conversation_is_sent_as_it_grows() -> Result<()> {
     // With the real follow stream caught up, only its idle deadline
     // should end this read. A closed stream is not a quiet one.
     tokio::time::pause();
-    assert!(
-        line()
-            .await
-            .is_err_and(|e| e.is::<tokio::time::error::Elapsed>())
-    );
+    assert!(line().await.is_err_and(|e| e.is::<clock::Elapsed>()));
     tokio::time::resume();
     // A missed notice ends the stream.
     for _ in 0..300 {
@@ -1274,8 +1270,16 @@ async fn a_deep_event_beside_a_picture_an_inline_answer_and_a_link() -> Result<(
         json!({"document":{"schema":"cowboy.widget/1","title":"t","root":
             {"type":"image","alt":"a","src":{"kind":"event","seq":seq}}}})
     };
-    let publish =
-        |op, seq| s.write_widget("n-0", op, "widgets.publish", &picture(seq), |_| Ok(true));
+    let publish = |op, seq| {
+        s.write_widget(
+            "n-0",
+            op,
+            "widgets.publish",
+            &picture(seq),
+            &Default::default(),
+            |_| Ok(true),
+        )
+    };
     assert_eq!(publish("one", 1)?["state"], "ok");
     assert_eq!(publish("two", 3)?["error"]["code"], "invalid_widget");
     let source = serde_json::from_value(json!({"session":"n-0","before":4,"available":true}))?;
@@ -1292,7 +1296,14 @@ async fn a_widget_is_sent_at_its_first_and_latest_position() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let document = |n: u64| json!({"schema":"cowboy.widget/1","title":format!("step {n}"),"root":{"type":"text","text":"x".repeat(4000)}});
     let write = |n: u64, action, args| -> Result<()> {
-        let done = s.write_widget("n-0", &format!("op{n}"), action, &args, |_| Ok(true))?;
+        let done = s.write_widget(
+            "n-0",
+            &format!("op{n}"),
+            action,
+            &args,
+            &Default::default(),
+            |_| Ok(true),
+        )?;
         assert_eq!(done["state"], "ok", "{done}");
         Ok(())
     };
@@ -1646,7 +1657,7 @@ async fn old_reports_do_not_make_the_daemons_dearer() -> Result<()> {
             )?;
             Ok(())
         })?;
-        let begun = std::time::Instant::now();
+        let begun = clock::Instant::now();
         steps.push(s.db.read_with(|tx| {
             let mut q = tx.prepare(states::REPORTED)?;
             assert!(q.query(("n-0", states::REPORTS))?.next()?.is_none());

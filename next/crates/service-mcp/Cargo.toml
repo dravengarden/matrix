@@ -8,11 +8,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+aside = { path = "../aside" }
+tasks = { path = "../tasks" }
+clock = { path = "../clock" }
 service-wire = { path = "../service-wire" }
 service-core = { path = "../service-core" }
 anyhow = { version = "1" }
 hmac = "0.12"
-getrandom = "0.4"
+ids = { path = "../ids" }
 base64 = { version = "0.22" }
 futures-util = { version = "0.3" }
 machine-link = { path = "../machine-link" }

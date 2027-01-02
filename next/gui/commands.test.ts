@@ -1,5 +1,6 @@
 import { fieldAt, readObject, objects } from "./fixture/inspect.ts";
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { commands, completionUpdate } from "./commands.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
@@ -107,7 +108,7 @@ function conversation(position: () => number | undefined) {
       shown((objects(view?.["messages"])).find((m) => m["type"] === "session_updated")),
     async answer() {
       open.shift()?.();
-      await Bun.sleep(1);
+      await sleep(1);
     },
   };
 }

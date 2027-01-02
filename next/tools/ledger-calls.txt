@@ -1,0 +1,61 @@
+# What tools/ledger_calls.py finds and why it may stay. Name the upper bound.
+
+held crates/ledger/src/backup.rs publish_copy  the lock admits one copy at a time and is only tried; no change of the ledger needs it
+held crates/service-core/src/execution/network.rs place  one workspace's state and its row change together; one short commit, only calls of workspaces wait
+held crates/service-core/src/execution/network.rs state  one workspace's state and its row change together; one short commit, only calls of workspaces wait
+held crates/service-core/src/execution/network/reconnect.rs acknowledge  one workspace's state and its row change together; one short commit, only calls of workspaces wait
+held crates/service-core/src/execution/network/recover.rs recover_workspace  one workspace's state and its row change together; one short commit, only calls of workspaces wait
+held crates/service-core/src/host/login/shared.rs take  the shared sign-in and its row change together; one short commit
+held crates/service-core/src/host/trust.rs add  one enrolment at a time writes the file of trusted keys; readers take no lock
+held crates/service-mcp/src/host/mcp/calls/images.rs start  a lock of tokio for one image call at a time; only a second image call waits
+lock crates/ledger/src/snapshots.rs next_number  a number in memory, never held across work
+lock crates/service-core/src/join/anyway.rs end_issue  a value in memory, held for a few statements without I/O
+lock crates/service-core/src/join/anyway.rs recovery_end  a value in memory, held for a few statements without I/O
+lock crates/service-core/src/join/memory.rs memory_notice  a value in memory, held for a few statements without I/O
+lock crates/service-core/src/join/summary.rs describe  a value in memory, held for a few statements without I/O
+lock crates/service-core/src/join/wait.rs defer_end  a value in memory, held for a few statements without I/O
+open crates/ledger/src/backup.rs publish_copy  the ledger itself: its own connection, a copy or a closed file
+open crates/ledger/src/database.rs check_image  the ledger itself: its own connection, a copy or a closed file
+open crates/ledger/src/database.rs connect  the ledger itself: its own connection, a copy or a closed file
+open crates/ledger/src/growth.rs record  the ledger itself: its own connection, a copy or a closed file
+open crates/ledger/src/packed.rs open  the ledger itself: its own connection, a copy or a closed file
+open crates/ledger/src/packed.rs pack  the ledger itself: its own connection, a copy or a closed file
+open crates/ledger/src/readers.rs beside  the ledger itself: its own connection, a copy or a closed file
+open crates/ledger/src/upkeep.rs start  the ledger itself: its own connection, a copy or a closed file
+open crates/service-core/src/host/limits.rs used  three header pragmas, read-only, only when the file is over its limit
+open crates/service-core/src/host/machine/floor.rs open  another database: the Machine's floor
+open crates/service-core/src/host/storage/ui_history.rs open  another database: the history of the page's storage
+open crates/service-core/src/join/return_check/mod.rs check  a copy, in the check before a return
+open crates/service-core/src/join/return_check/mod.rs reference  a copy, in the check before a return
+open crates/service/src/main.rs check_call_rollback  the stopped service's ledger, in a command of its own
+whole-table crates/ledger/src/backup.rs publish_copy  the one row of home
+whole-table crates/ledger/src/database.rs release_with  the one row of home
+whole-table crates/ledger/src/packed.rs decode  parts of a packed copy, one at a time, not the ledger
+whole-table crates/ledger/src/snapshots.rs highest  one row for each account
+whole-table crates/ledger/src/snapshots.rs restrict  one row for each account, at a restore
+whole-table crates/push/src/lib.rs edit  at most the allowed devices
+whole-table crates/service-core/src/execution/network.rs open  at start, before anyone is served
+whole-table crates/service-core/src/host/storage/dashboard.rs routes  VIOLATION of a read only: counts every frame for the storage page, in a snapshot of its own
+whole-table crates/service-core/src/host/translation/settings.rs view  one row
+whole-table crates/service-core/src/join/again.rs start_again  starts that wait, at most one for each session
+whole-table crates/service-core/src/join/calls_notice.rs -  a view; each use names a caller or child
+whole-table crates/service-core/src/join/control/acts.rs gone  sessions in Trash
+whole-table crates/service-core/src/join/folders.rs apply  one row for each folder and placed session
+whole-table crates/service-core/src/join/folders.rs read  one row for each folder and placed session
+whole-table crates/service-core/src/join/options.rs valid  each use names the session
+whole-table crates/service-core/src/join/pausing.rs all  one row for each session
+whole-table crates/service-core/src/join/person_send.rs unproven_work  one row for each session
+whole-table crates/service-core/src/join/provider_update.rs updates_ready  updates that run, at most one for each session
+whole-table crates/service-core/src/join/reload.rs reload_ready  reloads that wait, at most one for each session
+whole-table crates/service-core/src/join/return_check/mod.rs actor_records  a copy, in the check before a return
+whole-table crates/service-core/src/join/return_check/mod.rs contents  a copy, in the check before a return
+whole-table crates/service-core/src/join/return_check/mod.rs decode_state_columns  a copy, in the check before a return
+whole-table crates/service-core/src/join/return_check/mod.rs extra  a copy, in the check before a return
+whole-table crates/service-core/src/join/return_check/mod.rs records  a copy, in the check before a return
+whole-table crates/service-core/src/join/sidebar.rs detach  detached sessions, short rows
+whole-table crates/service-core/src/join/sidebar.rs list  detached sessions, short rows
+whole-table crates/service-core/src/join/skills.rs dataset  one row
+whole-table crates/service-core/src/join/trash_waits.rs rows  one row for each folder, draft and session in Trash
+whole-table crates/service-core/src/join/upgrade.rs upgrade_workspace  the rows of the Machine links, at start
+whole-table crates/service-core/src/join/waking.rs wake_queues  queues that wait, at most one for each session
+whole-table crates/service/src/main.rs check_call_rollback  the stopped service's ledger, in a command of its own

@@ -195,6 +195,15 @@ impl Joined {
         }
         let (read, write) = (self.clone(), self.clone());
         let (get_all, put_all) = (self.db.clone(), self.db.clone());
+        let choose = move |Extension(who): Extension<Caller>, Json(q): Json<Choice>| {
+            answer(move || {
+                if !write.own_session(&who, &q.session)? {
+                    return Ok((Code::NOT_FOUND, Value::Null));
+                }
+                let code = write.choose_renewal(&q)?;
+                Ok((code, write.cache_view(&q.session, 1)?["renewal"].take()))
+            })
+        };
         let sessions = Router::new()
             .route(
                 "/v1/cache",
@@ -212,17 +221,8 @@ impl Joined {
             )
             .route(
                 "/v1/cache/choice",
-                put(
-                    move |Extension(who): Extension<Caller>, Json(q): Json<Choice>| {
-                        answer(move || {
-                            if !write.own_session(&who, &q.session)? {
-                                return Ok((Code::NOT_FOUND, Value::Null));
-                            }
-                            let code = write.choose_renewal(&q)?;
-                            Ok((code, write.cache_view(&q.session, 1)?["renewal"].take()))
-                        })
-                    },
-                ),
+                // A session asks for it in the name of its owner with a POST.
+                put(choose.clone()).post(choose),
             );
         sessions.route(
             "/v1/settings/cache",
@@ -251,7 +251,7 @@ impl Joined {
 async fn answer(
     work: impl FnOnce() -> Result<(Code, Value)> + Send + 'static,
 ) -> axum::response::Response {
-    match tokio::task::spawn_blocking(work).await {
+    match tasks::blocking(work).await {
         Ok(Ok((code, body))) => {
             (code, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
         }

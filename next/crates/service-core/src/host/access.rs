@@ -25,9 +25,9 @@ pub(super) struct Access(pub(super) Arc<dyn Fn() -> bool + Send + Sync>);
 impl Access {
     pub(super) async fn revoked(self) {
         loop {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            clock::sleep(Duration::from_secs(1)).await;
             let check = self.0.clone();
-            if !matches!(tokio::task::spawn_blocking(move || check()).await, Ok(true)) {
+            if !matches!(tasks::blocking(move || check()).await, Ok(true)) {
                 return;
             }
         }
@@ -113,7 +113,7 @@ pub async fn credential(config: signin::Config, issue: bool, kind: &str, name: &
         _ => anyhow::bail!("expected host or session, host: is reserved"),
     };
     ensure!(crate::id("name", &key).is_ok(), "credential name too long");
-    tokio::task::spawn_blocking(move || -> Result<()> {
+    tasks::blocking(move || -> Result<()> {
         let auth = SignIn::open(config)?;
         if issue {
             let secret = auth.credentials().issue(&key)?;
@@ -133,11 +133,7 @@ mod tests {
     use axum::{Extension, http::Request as HttpRequest, routing::get};
     use futures_util::stream;
     use sha2::{Digest, Sha256};
-    use std::{
-        fs,
-        os::unix::fs::PermissionsExt,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::{fs, os::unix::fs::PermissionsExt, time::UNIX_EPOCH};
     use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
     use tower::ServiceExt;
 
@@ -216,12 +212,11 @@ mod tests {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let addr = listener.local_addr()?;
         let router = app.clone();
-        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let server = tasks::spawn(async move { axum::serve(listener, router).await });
         let admin = auth.clone();
-        let agent =
-            tokio::task::spawn_blocking(move || admin.credentials().issue("agent")).await??;
+        let agent = tasks::blocking(move || admin.credentials().issue("agent")).await??;
         // Synthetic browser session in the library's on-disk format. No issuer contact.
-        let expires = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 300;
+        let expires = clock::wall().duration_since(UNIX_EPOCH)?.as_secs() + 300;
         fs::write(
             root.join("auth/persons")
                 .join(format!("{:x}", Sha256::digest(b"synthetic"))),
@@ -276,7 +271,7 @@ mod tests {
                 assert_eq!(app.clone().oneshot(end).await?.status(), 204);
                 assert_eq!(ended(), 1, "what waited is not sent for them");
                 assert!(
-                    tokio::time::timeout(Duration::from_secs(3), async {
+                    clock::timeout(Duration::from_secs(3), async {
                         idle_tick().await;
                         lines.next().await
                     })
@@ -285,13 +280,10 @@ mod tests {
                 );
             } else {
                 let admin = auth.clone();
-                assert!(
-                    tokio::task::spawn_blocking(move || admin.credentials().revoke("agent"))
-                        .await??
-                );
+                assert!(tasks::blocking(move || admin.credentials().revoke("agent")).await??);
             }
             assert!(matches!(
-                tokio::time::timeout(Duration::from_secs(3), async {
+                clock::timeout(Duration::from_secs(3), async {
                     if name == "agent" {
                         idle_tick().await;
                     }
@@ -301,7 +293,7 @@ mod tests {
                 None | Some(Err(_)) | Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)))
             ));
             assert!(
-                tokio::time::timeout(Duration::from_secs(3), stream.next())
+                clock::timeout(Duration::from_secs(3), stream.next())
                     .await?
                     .is_none()
             );

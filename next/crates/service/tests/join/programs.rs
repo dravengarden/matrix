@@ -389,6 +389,7 @@ async fn deep_event_reply_is_a_small_error_and_the_program_continues() -> Result
         }}),
     )
     .await?;
+    super::live_controls::wait_for_position(&host, "n-a", 2).await?;
     read(
         &mut ws,
         &g,

@@ -3,6 +3,7 @@
 use crate::{Limits, Pack, Sample, check_input, contract, wire};
 use actor_contract::{EffectClass, Proposal};
 use anyhow::{Context, Result, ensure};
+use clock::timeout;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::{
@@ -23,7 +24,6 @@ use tokio::{
     process::{Child, Command},
     runtime::Handle,
     sync::oneshot,
-    time::timeout,
 };
 
 pub(crate) const MAX_BUNDLE: usize = 16 << 20;
@@ -40,14 +40,12 @@ struct Launch {
 
 fn launcher() -> std::io::Result<mpsc::Sender<Launch>> {
     let (tx, rx) = mpsc::channel::<Launch>();
-    std::thread::Builder::new()
-        .name("pack-launch".into())
-        .spawn(move || {
-            for mut job in rx {
-                let _guard = job.handle.enter();
-                let _ = job.reply.send(job.command.spawn());
-            }
-        })?;
+    tasks::named("pack-launch", move || {
+        for mut job in rx {
+            let _guard = job.handle.enter();
+            let _ = job.reply.send(job.command.spawn());
+        }
+    })?;
     Ok(tx)
 }
 
@@ -365,16 +363,16 @@ mod tests {
             .enable_all()
             .build()?;
         runtime.block_on(async {
-            let (h, thread) = tokio::spawn(async {
+            let (h, thread) = tasks::spawn(async {
                 let h = host().await?;
                 let thread = Path::new("/proc").join(fs::read_link("/proc/thread-self")?);
                 // Force another thread to take over the scheduler before returning.
                 tokio::task::block_in_place(|| {
                     let (tx, rx) = std::sync::mpsc::channel();
-                    tokio::spawn(async move {
+                    tasks::spawn(async move {
                         let _ = tx.send(());
                     });
-                    rx.recv_timeout(Duration::from_secs(3))
+                    clock::recv_timeout(&rx, Duration::from_secs(3))
                 })?;
                 Ok::<_, anyhow::Error>((h, thread))
             })
@@ -382,7 +380,7 @@ mod tests {
             let pid = h.idle.lock().unwrap()[0].child.id().unwrap();
             timeout(Duration::from_secs(3), async {
                 while thread.exists() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    clock::sleep(Duration::from_millis(10)).await;
                 }
             })
             .await
@@ -445,12 +443,12 @@ mod tests {
         )?;
         let (pack, sample) = plain();
         let limits = Limits::default();
-        let boot = tokio::spawn(async move {
+        let boot = tasks::spawn(async move {
             Host::start(runtime, limits, pack, &[sample])
                 .await
                 .map(drop)
         });
-        tokio::time::sleep(limits.deadline + Duration::from_millis(100)).await;
+        clock::sleep(limits.deadline + Duration::from_millis(100)).await;
         assert!(!boot.is_finished(), "{:?}", boot.await?);
         fs::write(gate, "")?;
         boot.await?
@@ -470,13 +468,13 @@ mod tests {
             ),
         )?;
         let (pack, sample) = plain();
-        let boot = tokio::spawn(async move {
+        let boot = tasks::spawn(async move {
             Host::start(runtime, Limits::default(), pack, &[sample])
                 .await
                 .map(drop)
         });
         while !began.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            clock::sleep(Duration::from_millis(5)).await;
         }
         // From here only the limits are left to wait for: the clock jumps to them.
         tokio::time::pause();
@@ -547,7 +545,7 @@ mod tests {
                 {
                     return Ok::<_, anyhow::Error>(id);
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                clock::sleep(Duration::from_millis(10)).await;
             }
         })
         .await??;
@@ -560,7 +558,7 @@ mod tests {
         parent.kill().await?;
         timeout(Duration::from_secs(2), async {
             while state() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                clock::sleep(Duration::from_millis(10)).await;
             }
         })
         .await

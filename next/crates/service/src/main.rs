@@ -12,11 +12,7 @@ enum Everyday {
 }
 
 fn main() -> Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        // The unit allows 512 tasks. Further work waits instead of failing.
-        .max_blocking_threads(256)
-        .build()?;
+    let runtime = service::host::runtime()?;
     let result = runtime.block_on(run());
     // A blocking task cannot extend the HTTP drain indefinitely.
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
@@ -63,6 +59,13 @@ async fn run() -> Result<()> {
         };
         return credential(Config::read(Path::new(file))?.signin, issue, kind, name).await;
     }
+    if let [cmd, file, step, plan] = args.as_slice()
+        && cmd == "carry"
+    {
+        let said = service::host::carry(&Config::read(Path::new(file))?, step, Path::new(plan))?;
+        println!("{}", said.join("\n"));
+        return Ok(());
+    }
     // With a Machine: whether that one holds nothing, the account may go on.
     if let [cmd, file, scope, machine @ ..] = args.as_slice()
         && cmd == "--check-signed-out"
@@ -78,7 +81,7 @@ async fn run() -> Result<()> {
     }
     let [mode, file] = &args[..] else {
         bail!(
-            "usage: service --config|--check-config|--init|--restore|--release-restored FILE or --check-signed-out FILE SCOPE [MACHINE] or credentials FILE issue|revoke host|session NAME or account FILE [--scope SCOPE] ACTION"
+            "usage: service --config|--check-config|--init|--restore|--release-restored FILE or --check-signed-out FILE SCOPE [MACHINE] or credentials FILE issue|revoke host|session NAME or account FILE [--scope SCOPE] ACTION or carry FILE check|apply|back PLAN"
         )
     };
     match mode.as_str() {

@@ -81,6 +81,7 @@ pub(crate) struct Offers {
     pub agent_create: bool,
 }
 
+#[derive(Clone, Debug)]
 pub struct Place {
     pub machine: String,
     pub root: String,
@@ -325,7 +326,9 @@ impl Joined {
         if machines.is_empty() {
             return Ok(None);
         }
-        let project::Checkout::Ready(root) = Self::checkout_in(tx, session)? else {
+        let (project::Checkout::Ready(root) | project::Checkout::Remote(Some(root))) =
+            Self::checkout_in(tx, session)?
+        else {
             return Ok(None);
         };
         let machine: String = tx.kept_row(
@@ -430,10 +433,10 @@ impl Joined {
         order: Option<&control::Order>,
     ) -> Result<Response> {
         if let Some(policy) = &q.automatic {
-            return self.set_auto(caller, q, policy);
+            return self.set_auto(caller, q, policy, order);
         }
         if let Some(wish) = &q.update {
-            return self.request_update(caller, q, wish);
+            return self.request_update(caller, q, wish, order);
         }
         let s = &q.session;
         self.check_person(caller, s)?;

@@ -279,7 +279,7 @@ impl Joined {
             "/v1/delegated",
             post(
                 move |Extension(who): Extension<Caller>, Json(ask): Json<DelegatedAsk>| async move {
-                    let answer = tokio::task::spawn_blocking(move || root.delegated(who, &ask))
+                    let answer = tasks::blocking(move || root.delegated(who, &ask))
                         .await
                         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
                         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?

@@ -7,6 +7,8 @@
 # they are written in its module tree, without the leading websocket:: of host.
 # A name that ends in ::* leaves out the modules below it.
 #
+# A landing runs quick tests and the fixed set. Tests of an area through the
+# service run only when somebody names the area at the desk, and at a release.
 # A file without an area belongs to the kernel: every quick test and the fixed
 # set. No change runs the full set. That belongs to a release candidate.
 
@@ -228,17 +230,15 @@ host = ["waits::folders", "waits::purge", "waits::trash"]
 # that were open on 2 January 2027 are allowed on top, one row for each. A
 # landing removes its row, and adds what it used to the number.
 [size]
-service-core = 105447
+service-core = 108223
 
 [size.open]
 mcp-depth-2 = 3708
 mcp-repairs = 2899
 install-request = 2485
-brain-hands = 2072
 google-head = 1632
 maintenance = 1356
 recovery-2 = 853
-ledger-nonblocking = 695
 small-gaps = 593
 open-faster-readers = 666
 idle-renewal = 665
@@ -248,6 +248,11 @@ review-worktree = 266
 continue-after-stop = 172
 accounts-resets = 142
 claim-bounded = 37
+
+# No test waits for real time: a test moves the clock. These are the old places
+# that still do, in all tests. The number only becomes smaller, and ends at zero.
+[time]
+places = 466
 
 # They wait 12 s and longer for real limits of the service. Until those limits
 # are short in the tests, only a release runs them, or somebody by name.

@@ -86,7 +86,7 @@ const RESUMED: &str =
     "not accepted: The queue was resumed. Nothing was sent. Check the queue before sending.";
 
 /// Idle hibernation also stops the cursor, but no person asked for that.
-fn stands(state: &Value) -> bool {
+pub(super) fn stands(state: &Value) -> bool {
     state["cursor"]["stopped"] == true && state["normal_idle"] != true
 }
 
@@ -135,7 +135,7 @@ impl Order {
     }
 }
 
-fn queue(state: &Value) -> &[Value] {
+pub(super) fn queue(state: &Value) -> &[Value] {
     state["cursor"]["queue"]
         .as_array()
         .map_or(&[], Vec::as_slice)
@@ -147,7 +147,7 @@ pub(super) fn others(state: &Value) -> bool {
 }
 
 /// Held by the pause alone. A Stop keeps its own decision.
-fn released(state: &Value) -> bool {
+pub(super) fn released(state: &Value) -> bool {
     state["cursor"]["stopped"] == true
         && state["paused_by_stop"] != true
         && match state["cursor"]["phase"].as_str() {
@@ -266,7 +266,7 @@ impl Intake {
     }
 }
 
-fn unpause(session: &str, operation: &str) -> Pause {
+pub(super) fn unpause(session: &str, operation: &str) -> Pause {
     Pause {
         pause_mark: None,
         tag: PauseTag::Pause,

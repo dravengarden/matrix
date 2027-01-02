@@ -2,11 +2,11 @@
 //! Fails closed whenever the tools are missing or fail their startup checks;
 //! there is no unsandboxed fallback.
 use crate::blitz::{BlitzConfig, BlitzPool, default_run_root};
+use clock::Instant;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
-use tokio::time::Instant;
 
 /// Concurrent programs of one Machine.
 pub(crate) const GLOBAL_SLOTS: usize = 6;
@@ -109,8 +109,8 @@ impl<T: Send + Sync + 'static> RetryablePool<T> {
                     *guard = PoolState::Starting(rx.clone());
                     let state = Arc::clone(&self.state);
                     let backoff = self.backoff;
-                    tokio::spawn(async move {
-                        let outcome = tokio::task::spawn_blocking(init).await;
+                    tasks::spawn(async move {
+                        let outcome = tasks::blocking(init).await;
                         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
                         match outcome {
                             Ok(Ok(val)) => {
@@ -147,8 +147,7 @@ impl<T: Send + Sync + 'static> RetryablePool<T> {
         };
 
         let waited =
-            tokio::time::timeout(timeout, rx.wait_for(|o| !matches!(o, PoolOutcome::Pending)))
-                .await;
+            clock::timeout(timeout, rx.wait_for(|o| !matches!(o, PoolOutcome::Pending))).await;
         match waited {
             Ok(Ok(guard)) => match &*guard {
                 PoolOutcome::Ready(pool) => Ok(Arc::clone(pool)),
@@ -177,7 +176,7 @@ mod tests {
         let first = ok_pool
             .get_or_start(Duration::from_millis(25), move || {
                 s1.fetch_add(1, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(120));
+                clock::block(Duration::from_millis(120));
                 Ok(42)
             })
             .await;
@@ -202,13 +201,13 @@ mod tests {
         let err1 = fail_pool
             .get_or_start(Duration::from_millis(20), move || {
                 f1.fetch_add(1, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(80));
+                clock::block(Duration::from_millis(80));
                 Err("probe failed".into())
             })
             .await;
         assert_eq!(err1, Err("timeout"));
 
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        clock::sleep(Duration::from_millis(100)).await;
         let f2 = Arc::clone(&fail_starts);
         let err2 = fail_pool
             .get_or_start(Duration::from_secs(1), move || {
@@ -220,7 +219,7 @@ mod tests {
         assert_eq!(fail_starts.load(Ordering::SeqCst), 1);
 
         // After backoff expires, next caller retries and succeeds.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        clock::sleep(Duration::from_millis(200)).await;
         let f3 = Arc::clone(&fail_starts);
         let ok3 = fail_pool
             .get_or_start(Duration::from_secs(1), move || {

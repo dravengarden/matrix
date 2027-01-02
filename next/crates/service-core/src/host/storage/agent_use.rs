@@ -62,13 +62,12 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
             let Caller::Person { subject } = caller else {
                 return Err(Code::FORBIDDEN);
             };
-            let choices = tokio::task::spawn_blocking(move || {
-                reader.read_with(|tx| agent_use::read(tx, &subject))
-            })
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .ok_or(Code::SERVICE_UNAVAILABLE)?;
+            let choices =
+                tasks::blocking(move || reader.read_with(|tx| agent_use::read(tx, &subject)))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .ok_or(Code::SERVICE_UNAVAILABLE)?;
             Ok(answer(Code::OK, shown(&listed, &choices)))
         })
         .put(
@@ -87,7 +86,7 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
                     Some(true) => {}
                 }
                 // The old service asks for the person here, not for a fresh sign-in.
-                let result = tokio::task::spawn_blocking(move || {
+                let result = tasks::blocking(move || {
                     auth.browser_edit(&headers, &subject, |_| {
                         db.write_with(|tx| agent_use::change(tx, &subject, &edit))
                     })

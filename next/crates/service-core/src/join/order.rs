@@ -4,11 +4,12 @@
 //! with a higher number than a notice has seen what the notice is about.
 //! Nothing of this is stored. The count begins at the time of the start, so it
 //! goes on over a restart.
+use aside::Mutex;
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -32,7 +33,7 @@ pub(crate) struct Notices {
 
 impl Notices {
     pub(crate) fn new() -> Self {
-        let now = std::time::SystemTime::now()
+        let now = clock::wall()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64)
             // Room for a thousand changes in each millisecond, and far

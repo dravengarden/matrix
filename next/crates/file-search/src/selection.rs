@@ -480,7 +480,7 @@ mod tests {
         let (_d, home, repo, tree) = rv_tree()?;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (s2, t2) = (stop.clone(), tree.clone());
-        let h = std::thread::spawn(move || {
+        let h = tasks::thread(move || {
             let mut i = 0u64;
             while !s2.load(std::sync::atomic::Ordering::Relaxed) {
                 i += 1;
@@ -490,7 +490,7 @@ mod tests {
                     let _ = fs::remove_file(t2.join("b"));
                 }
                 let _ = fs::write(t2.join("b"), format!("v{i}"));
-                std::thread::sleep(std::time::Duration::from_millis(i % 40));
+                clock::block(std::time::Duration::from_millis(i % 40));
             }
         });
         fs::write(tree.join("id_rsa"), "PRIVATE")?;

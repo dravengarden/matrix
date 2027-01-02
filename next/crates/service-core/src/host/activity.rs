@@ -35,7 +35,7 @@ pub(super) fn routes(cfg: &Config, root: Joined, machines: Arc<Machines>) -> Rou
                     } else {
                         Code::CONFLICT
                     };
-                    tokio::task::spawn_blocking(move || {
+                    tasks::blocking(move || {
                         let machine = read_machine(&reader, who, &q.session)?;
                         let worker = peers
                             .active_link(&machine)
@@ -63,7 +63,7 @@ pub(super) fn routes(cfg: &Config, root: Joined, machines: Arc<Machines>) -> Rou
         "/v1/activity/stop",
         post(
             move |Extension(who): Extension<Caller>, Json(q): Json<WorkStop>| async move {
-                tokio::task::spawn_blocking(move || {
+                tasks::blocking(move || {
                     let machine = root
                         .worker_machine(who, &q.session)
                         .map_err(|_| Code::FORBIDDEN)?;

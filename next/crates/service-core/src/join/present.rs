@@ -5,6 +5,8 @@ use machine_link::Session;
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
+mod message;
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
@@ -13,6 +15,8 @@ struct Document {
     summary: Option<String>,
     #[serde(default)]
     request_feedback: bool,
+    /// Present again under the same document ID.
+    update_doc_id: Option<String>,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,11 +24,21 @@ struct Source {
     kind: String,
     path: Option<String>,
     change_id: Option<String>,
+    uri: Option<String>,
+    message_id: Option<String>,
     revision_label: Option<String>,
 }
 
+pub enum Origin {
+    /// A file, which only the Machine can read.
+    Checkout(manage::Place),
+    /// A message, already read from the transcript, and whether anything
+    /// follows it there. If not, more of it may be on its way.
+    Transcript(String, bool),
+}
+
 pub struct Capture {
-    pub place: manage::Place,
+    pub origin: Origin,
 
     binding: Session,
     operation: String,
@@ -48,7 +62,26 @@ pub enum Prepared {
     Read(Box<Capture>),
 }
 
+/// An earlier version of a document has its row under `<pin>/<position>`.
+/// Of its text only the digest stays, and its card shows the newest version.
+pub(super) const EARLIER: &str = "sha256:";
+
+/// The document that `update_doc_id` names, if this session has it.
+fn updated(tx: &Transaction<'_>, s: &str, id: Option<&str>) -> Result<Option<PinMeta>> {
+    let Some(id) = id else { return Ok(None) };
+    let raw: Option<String> = tx
+        .query_row(
+            "SELECT metadata FROM message_pins WHERE id=? AND session=?",
+            (id, s),
+            |r| r.get(0),
+        )
+        .optional()?;
+    let raw = raw.ok_or(Failure("not_found", MISSING))?;
+    Ok(Some(serde_json::from_str(&raw)?))
+}
+
 fn reply(id: &str) -> Value {
+    let id = id.split('/').next().unwrap_or(id);
     json!({"schema":1,"state":"ok","value":{"status":"committed","doc_id":id,"card":"committed"}})
 }
 
@@ -74,7 +107,7 @@ fn prior(tx: &Transaction<'_>, s: &str, op: &str, expected: Option<&str>) -> Res
 }
 
 impl Joined {
-    fn document_place(&self, tx: &Transaction<'_>, binding: &Session) -> Result<manage::Place> {
+    fn document_open(tx: &Transaction<'_>, binding: &Session) -> Result<()> {
         let s = &binding.launch.session_id;
         let view = machine::view(tx, s)?.context("worker unavailable")?;
         ensure!(
@@ -96,8 +129,16 @@ impl Joined {
                 && !clearing::waits(tx, s)?,
             "session unavailable"
         );
-        shelved::open(tx, s)?;
-        Self::place_in(tx, s, &self.offers.tree)?.context("checkout unavailable")
+        shelved::open(tx, s)
+    }
+
+    /// The checkout whose files this session may read, if its Machine shows them.
+    pub(crate) fn document_place(
+        &self,
+        tx: &Transaction<'_>,
+        s: &str,
+    ) -> Result<Option<manage::Place>> {
+        Self::place_in(tx, s, &self.offers.tree)
     }
 
     pub fn prepare_document(
@@ -105,14 +146,15 @@ impl Joined {
         binding: Session,
         operation: String,
         args: Option<Value>,
+        again: bool,
     ) -> Result<Prepared> {
         ensure!(
             crate::id("operation", &operation).is_ok() && !self.db.needs_review(),
             "invalid operation"
         );
         let s = &binding.launch.session_id;
-        self.db.read_with(|tx| {
-            let place = self.document_place(tx, &binding)?;
+        let prepared = self.db.read_with(|tx| {
+            Self::document_open(tx, &binding)?;
             let Some(args) = args else {
                 let value = match prior(tx, s, &operation, None)? {
                     Some(result) => json!({
@@ -130,35 +172,61 @@ impl Joined {
                 return Ok(Prepared::Found(done));
             }
             ensure!(!(self.full)(), NoRoom);
-            let doc: Document = serde_json::from_value(args).map_err(|_| {
+            let mut doc: Document = serde_json::from_value(args).map_err(|_| {
                 Failure::invalid(
                     "Use the docs.present source and presentation fields from help:docs",
                 )
             })?;
+            doc.locate()?;
             doc.validate()?;
+            updated(tx, s, doc.update_doc_id.as_deref())?;
+            let origin = match &doc.source.message_id {
+                // Read below, in slices.
+                Some(_) => Origin::Transcript(String::new(), false),
+                None => Origin::Checkout(
+                    self.document_place(tx, s)?
+                        .context("checkout unavailable")?,
+                ),
+            };
             Ok(Prepared::Read(Box::new(Capture {
-                place,
+                origin,
                 binding: binding.clone(),
                 operation,
                 digest,
                 doc,
             })))
-        })
+        })?;
+        let Prepared::Read(mut capture) = prepared else {
+            return Ok(prepared);
+        };
+        if let Some(id) = &capture.doc.source.message_id {
+            let found = self.said_in_message(s, id, again)?;
+            let (text, ended) = found.ok_or(Failure("not_found", MISSING))?;
+            capture.origin = Origin::Transcript(text, ended);
+        }
+        Ok(Prepared::Read(capture))
     }
 
     pub fn save_document(&self, c: Capture, text: String) -> Result<Value> {
         let s = &c.binding.launch.session_id;
-        let path = c.doc.source.path.context("unresolved source")?;
+        let message = c.doc.source.message_id.as_ref();
+        let path = match (message, c.doc.source.path) {
+            (Some(id), _) => format!("{MESSAGE}{id}"),
+            (None, path) => path.context("unresolved source")?,
+        };
         ensure!(
             !self.db.needs_review() && !text.trim().is_empty() && text.chars().count() <= 262144,
             "invalid document"
         );
         let result = self.db.write_with(|tx| {
-            let place = self.document_place(tx, &c.binding)?;
-            ensure!(
-                place.root == c.place.root && place.machine == c.place.machine,
-                "checkout changed"
-            );
+            Self::document_open(tx, &c.binding)?;
+            if let Origin::Checkout(read) = &c.origin {
+                let place = self.document_place(tx, s)?.context("checkout unavailable")?;
+                ensure!(
+                    place.root == read.root && place.machine == read.machine,
+                    "checkout changed"
+                );
+            }
             if let Some(done) = prior(tx, s, &c.operation, Some(&c.digest))? {
                 return Ok(done);
             }
@@ -170,26 +238,42 @@ impl Joined {
                 [s],
                 |r| r.get(0),
             )?;
-            ensure!(count < 128, "pin limit reached");
+            let old = updated(tx, s, c.doc.update_doc_id.as_deref())?;
+            ensure!(
+                count < 128 || old.as_ref().is_some_and(|d| d.unpinned != Some(true)),
+                Failure("limit_reached", "This session already has 128 pinned documents")
+            );
             let position: u64 = tx.query_row(
                 "SELECT coalesce(max(position),0)+1 FROM service_frames WHERE session=?",
                 [s],
                 |r| r.get(0),
             )?;
-            let mut bytes = [0; 16];
-            getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("pin unavailable"))?;
-            let id = format!("n-pin-{:032x}", u128::from_le_bytes(bytes));
+            let id = match &old {
+                Some(doc) => doc.id.clone(),
+                None => {
+                    let mut bytes = [0; 16];
+                    ids::fill(&mut bytes).map_err(|_| anyhow::anyhow!("pin unavailable"))?;
+                    format!("n-pin-{:032x}", u128::from_le_bytes(bytes))
+                }
+            };
             let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
-            let title = c
-                .doc
-                .title
-                .clone()
-                .unwrap_or_else(|| path.chars().take(256).collect());
+            let title = c.doc.title.clone().unwrap_or_else(|| {
+                let name = match message {
+                    Some(_) => text
+                        .lines()
+                        .find_map(|line| line.strip_prefix("# ").map(str::trim))
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or("Assistant message"),
+                    None => path.rsplit('/').next().unwrap_or(&path),
+                };
+                name.chars().filter(|c| !c.is_control()).take(256).collect()
+            });
+            let now = (self.now)();
             let doc = PinMeta {
                 session: s.clone(),
                 first: position,
                 last: position,
-                created: (self.now)(),
+                created: old.as_ref().map_or(now, |d| d.created),
                 id: id.clone(),
                 title,
                 unpinned: None,
@@ -202,13 +286,22 @@ impl Joined {
                         .doc
                         .source
                         .revision_label
-                        .unwrap_or_else(|| format!("Snapshot {}", &digest[..12])),
+                        .unwrap_or_else(|| {
+                            if message.is_some() { "Message" } else { "Working tree" }.into()
+                        }),
                 }),
                 digest,
             };
+            if let Some(old) = &old {
+                tx.execute(
+                    "UPDATE presented_files SET id=id||'/'||position,content=? WHERE session=? AND id=?",
+                    (format!("{EARLIER}{}", old.digest), s, &id),
+                )?;
+            }
             // NULL ranges cannot collide with or be selected as reply pins.
             tx.execute(
-                "INSERT INTO message_pins VALUES(?,?,NULL,NULL,?)",
+                "INSERT INTO message_pins VALUES(?1,?2,NULL,NULL,?3)
+                 ON CONFLICT(id) DO UPDATE SET first=NULL,last=NULL,metadata=?3",
                 (&id, s, serde_json::to_string(&doc)?),
             )?;
             tx.execute(
@@ -217,7 +310,7 @@ impl Joined {
             )?;
             tx.execute(
                 "INSERT INTO service_frames VALUES(?,?,'',?,?,'presentation')",
-                (s, position, position, doc.created),
+                (s, position, position, now),
             )?;
             Ok(reply(&id))
         })?;
@@ -225,6 +318,10 @@ impl Joined {
         Ok(result)
     }
 }
+
+const MISSING: &str = "Pinned doc, Session or source not found";
+/// The path of a presented message. No path in a checkout has a colon.
+pub(crate) const MESSAGE: &str = "message:";
 
 // The same source contract as pinned_docs/source and spec_review at 444e09200a.
 #[derive(Debug)]
@@ -247,6 +344,11 @@ fn valid_change_id(id: &str) -> bool {
                 .bytes()
                 .all(|ch| b"0123456789abcdefghjkmnpqrstvwxyz".contains(&ch))
     })
+}
+
+/// The change whose specification has this path.
+pub(crate) fn change_of(path: &str) -> Option<&str> {
+    change_id(change_dir(path)?)
 }
 
 // Same directory identity as Vasco's contract, not a fuzzy substring match.
@@ -283,11 +385,65 @@ fn clean_path(path: &str) -> bool {
 }
 
 impl Document {
+    /// A resource is the specification of a change or a file.
+    fn locate(&mut self) -> Result<()> {
+        let source = &mut self.source;
+        if source.kind != "resource" {
+            return Ok(());
+        }
+        let uri = match (
+            &source.uri,
+            &source.path,
+            &source.change_id,
+            &source.message_id,
+        ) {
+            (Some(uri), None, None, None) => uri.trim().to_owned(),
+            _ => {
+                return Err(Failure::invalid(
+                    "Supply only uri (and optional revision_label) for kind=resource",
+                )
+                .into());
+            }
+        };
+        ensure!(
+            uri.len() <= 1024 && clean_path(&uri),
+            Failure::invalid(
+                "Resource URI does not match any active review driver or workspace path"
+            )
+        );
+        let spec = match change_dir(&uri) {
+            Some(dir) => (uri == format!("{dir}/spec.md")).then(|| uri.clone()),
+            None => change_id(&uri).map(|_| format!("{uri}/spec.md")),
+        };
+        source.kind = if spec.is_some() {
+            "vasco_spec"
+        } else {
+            "workspace_file"
+        }
+        .into();
+        source.path = Some(spec.unwrap_or(uri));
+        source.uri = None;
+        Ok(())
+    }
+
     fn validate(&self) -> Result<()> {
         let source = &self.source;
-        match source.kind.as_str() {
-            "workspace_file" if source.path.is_some() && source.change_id.is_none() => {}
-            "vasco_spec" if source.path.is_some() || source.change_id.is_some() => {}
+        let (path, change) = (source.path.is_some(), source.change_id.is_some());
+        match (source.kind.as_str(), &source.message_id) {
+            _ if source.uri.is_some() => {
+                return Err(Failure::invalid(
+                    "Supply only the source fields for the selected kind",
+                )
+                .into());
+            }
+            ("workspace_file", None) if path && !change => {}
+            ("vasco_spec", None) if path || change => {}
+            ("session_message", Some(id)) if !path && !change => {
+                ensure!(
+                    !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control),
+                    Failure::invalid("Invalid message ID")
+                );
+            }
             _ => {
                 return Err(Failure::invalid(
                     "Supply only the source fields for the selected kind",
@@ -305,7 +461,7 @@ impl Document {
                     && path.split('/').all(|p| !matches!(p, "" | "." | "..")),
                 "invalid path"
             );
-        } else {
+        } else if source.kind == "vasco_spec" {
             if let Some(path) = &source.path {
                 ensure!(
                     clean_path(path),
@@ -343,6 +499,18 @@ impl Document {
                 }
             }
         }
+        ensure!(
+            self.update_doc_id.as_deref().is_none_or(|id| {
+                id.strip_prefix("n-pin-").is_some_and(|tail| {
+                    !tail.is_empty()
+                        && tail.len() <= 64
+                        && tail
+                            .bytes()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                })
+            }),
+            Failure::invalid("Invalid pinned doc ID")
+        );
         let label = |t: &str, max| {
             !t.trim().is_empty() && t.len() <= max && !t.chars().any(char::is_control)
         };
@@ -375,10 +543,7 @@ fn resolve(id: &str, tree: Tree) -> Result<String> {
         .filter(|e| e.directory)
         .map(|e| format!("specs/changes/{}", e.name))
         .filter(|dir| change_id(dir) == Some(id));
-    let dir = matched.next().ok_or(Failure(
-        "not_found",
-        "Pinned doc, Session or source not found",
-    ))?;
+    let dir = matched.next().ok_or(Failure("not_found", MISSING))?;
     ensure!(
         matched.next().is_none(),
         Failure(
@@ -420,6 +585,39 @@ mod tests {
                 .err()
                 .map_or_else(|| "ok".into(), |e| e.to_string());
             assert_eq!(answer, expected, "{source}");
+        }
+        Ok(())
+    }
+    #[test]
+    fn resources_are_specifications_or_files() -> Result<()> {
+        let dir = "specs/changes/chg-01abcd-add";
+        for (uri, found) in [
+            (
+                dir.to_owned(),
+                Some(("vasco_spec", format!("{dir}/spec.md"))),
+            ),
+            (
+                format!("{dir}/spec.md"),
+                Some(("vasco_spec", format!("{dir}/spec.md"))),
+            ),
+            (
+                format!("{dir}/tasks.md"),
+                Some(("workspace_file", format!("{dir}/tasks.md"))),
+            ),
+            (
+                "docs/a.md".into(),
+                Some(("workspace_file", "docs/a.md".into())),
+            ),
+            ("https://example.com/a".into(), None),
+            ("../a.md".into(), None),
+        ] {
+            let mut doc: Document =
+                serde_json::from_value(json!({"source":{"kind":"resource","uri":uri}}))?;
+            let done = doc.locate().and_then(|()| doc.validate());
+            assert_eq!(done.is_ok(), found.is_some(), "{uri}");
+            if let Some((kind, path)) = found {
+                assert_eq!((&*doc.source.kind, doc.source.path), (kind, Some(path)));
+            }
         }
         Ok(())
     }

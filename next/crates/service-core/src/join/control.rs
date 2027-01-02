@@ -7,14 +7,20 @@ use std::collections::BTreeSet;
 
 pub mod acts;
 pub mod content;
+pub mod copies;
 pub mod create;
 pub(super) mod delegated;
+pub mod edits;
 mod goal;
+pub mod gone;
 pub mod inline;
+pub mod plugins;
 pub(crate) mod routes;
+pub mod served;
 mod wave;
 pub(super) use goal::Progress;
 pub mod past;
+mod rows;
 
 /// A watch older than this stops silently; the sender can still read state.
 const MAX_WATCH_MS: u64 = 24 * 60 * 60 * 1000;
@@ -134,6 +140,10 @@ pub struct Order {
     pub route: Option<routes::Pin>,
     /// It only helps a message forward that is stored with its own receipt.
     pub helps: bool,
+    /// Refused while nobody knows whether a prompt there was sent.
+    pub certain: bool,
+    /// It repeats what was read in this state of the session.
+    pub seen: Option<rows::Seen>,
 }
 
 /// Whether a session, or the root of a child of a call, is one of `owner`.
@@ -165,6 +175,8 @@ impl Order {
             watch: None,
             turn: None,
             asleep: None,
+            certain: false,
+            seen: None,
             place: None,
             route: None,
         }
@@ -183,6 +195,11 @@ impl Order {
         let sender = self.sender(tx, service)?;
         let reg = Joined::registration_in(tx, target)?.context("unknown session")?;
         ensure!(sender.owner == reg.owner, "not the owner");
+        if self.certain
+            && let Some(doubt) = service.doubt(tx, target, &past::state(tx, target)?)?
+        {
+            bail!(doubt);
+        }
         Ok(sender)
     }
 
@@ -221,6 +238,18 @@ impl Order {
         Ok(())
     }
 
+    /// The receipt of a change that the page has too, in the same write.
+    pub(super) fn also(
+        order: Option<&Self>,
+        tx: &Transaction<'_>,
+        service: &Joined,
+        target: &str,
+    ) -> Result<()> {
+        let Some(order) = order else { return Ok(()) };
+        order.check(tx, service, target)?;
+        order.receipt(tx, (service.now)())
+    }
+
     /// Whether the target takes this now. Asked again in the commit.
     fn admits(&self, tx: &Transaction<'_>, service: &Joined, target: &str) -> Result<()> {
         let sender = self.check(tx, service, target)?;
@@ -248,6 +277,9 @@ impl Order {
         self.admits(tx, service, target)?;
         if self.helps {
             return Ok(());
+        }
+        if let Some(seen) = &self.seen {
+            seen.holds(tx, target, prompt)?;
         }
         self.receipt(tx, now)?;
         if let Some(pin) = &self.route {
@@ -468,6 +500,18 @@ impl Joined {
         Ok(self.registration(caller)?.owner.signed_in())
     }
 
+    /// The signed-in person whose session this is.
+    pub fn person(&self, caller: &str) -> Result<String> {
+        match self.registration(caller)?.owner {
+            Principal::Person(subject) => Ok(subject),
+            _ => bail!("person required"),
+        }
+    }
+
+    pub fn machine_at(&self, session: &str) -> Result<Option<String>> {
+        self.db.read_with(|tx| placed(tx, session))
+    }
+
     pub fn message_target(&self, caller: &str, target: &str) -> Result<Target> {
         let owner = self.registration(caller)?.owner;
         self.db.read_with(|tx| {
@@ -512,10 +556,31 @@ impl Joined {
         self.offers.agent_sessions
     }
 
+    /// Whether a long rest renews a context here. Only then its numbers exist.
+    pub fn renews_contexts(&self) -> bool {
+        self.offers.renewal
+    }
+
     /// Whether this session works on a Machine whose sessions reach all.
     pub fn reaches_all(&self, caller: &str) -> Result<bool> {
         let own = self.db.read_with(|tx| placed(tx, caller))?;
         Ok(own.is_some_and(|own| self.offers.reach.contains(&own)))
+    }
+
+    /// Whether this session may act on that Machine.
+    pub fn reaches(&self, caller: &str, machine: &str) -> Result<bool> {
+        let own = self.db.read_with(|tx| placed(tx, caller))?;
+        Ok(reaches(&self.offers.reach, own.as_deref(), Some(machine)))
+    }
+
+    /// The project and the Machine of a session.
+    pub fn place_of(&self, session: &str) -> Result<(Option<String>, String)> {
+        let reg = self.registration(session)?;
+        let machine = self.db.read_with(|tx| placed(tx, session))?;
+        Ok((
+            reg.project().map(str::to_owned),
+            machine.unwrap_or_default(),
+        ))
     }
 
     pub fn is_antigravity(&self, session: &str) -> bool {
@@ -548,8 +613,10 @@ impl Joined {
             if let Some(receipt) = receipt.as_object_mut() {
                 receipt.remove("past");
             }
-            if receipt["status"] == "pending" && receipt["delivery"] != "interrupt" {
-                // An addition to a turn is settled by the worker, later.
+            let message = receipt["delivery"].as_str();
+            if receipt["status"] == "pending" && message.is_some_and(|way| way != "interrupt") {
+                // An addition to a turn is settled by the worker, later. An open
+                // receipt of anything else stays pending, as in the old Matrix.
                 let state: Option<String> = tx
                     .query_row(
                         "SELECT state FROM service_steers WHERE session=? AND operation=?",
@@ -636,7 +703,7 @@ impl Joined {
         }
         let (front, past) = match way {
             Way::Past(turn) => {
-                let before = self.before(session, prompt, turn.as_ref())?;
+                let before = self.lane(session)?.before(session, prompt, turn.as_ref())?;
                 order.receipt["past"] = serde_json::to_value(&before)?;
                 order.turn = turn;
                 (true, Some(before))
@@ -652,7 +719,7 @@ impl Joined {
         }
         let (content, added) = self.attach(session, message)?;
         let service = match self
-            .deliver(session, prompt, text, content, front, &order)
+            .deliver(session, prompt, (text, content), front, None, &order)
             .await
         {
             Ok(service) => service,
@@ -672,9 +739,9 @@ impl Joined {
         &self,
         session: &str,
         prompt: &str,
-        text: &str,
-        content: Option<Attachments>,
+        (text, content): (&str, Option<Attachments>),
         front: bool,
+        draft: Option<DraftMark>,
         order: &Order,
     ) -> Result<Self> {
         let by = Principal::Agent(order.caller.clone());
@@ -690,7 +757,7 @@ impl Joined {
             text: text.into(),
             after_stop: None,
             front: front.then_some(true),
-            draft: None,
+            draft,
         });
         ensure!(request.validate().is_ok(), INVALID);
         let service = self.select_account(&request)?;
@@ -700,7 +767,7 @@ impl Joined {
         let admit =
             || service.accept_all(by.clone(), &request, None, None, None, Some(order.clone()));
         if service.recovered.is_some() {
-            service.admit_prompt(session, admit).await?;
+            service.admit(session, admit).await?;
         } else {
             admit().await?;
         }
@@ -821,13 +888,13 @@ impl Joined {
         let s = &w.child;
         // A person may have put it into the running turn. Then that turn is
         // its own, once the worker took it. Until then nobody knows.
-        let steered = self.db.read_with(|tx| steered_into(tx, s, &w.prompt))?;
-        let id = match steered {
-            Some((state, turn)) if state == "taken" => command(&turn),
-            Some(_) => return Ok(None),
-            None => command(&w.prompt),
-        };
-        let (attempt, dropped, drafted, end) = self.db.read_with(|tx| {
+        // All from one state: it can also be put there just now.
+        let found = self.db.read_with(|tx| {
+            let id = match steered_into(tx, s, &w.prompt)? {
+                Some((state, turn)) if state == "taken" => command(&turn),
+                Some(_) => return Ok(None),
+                None => command(&w.prompt),
+            };
             let attempt: Option<String> = tx.query_row(
                 "SELECT attempt FROM service_ops WHERE session=? AND id=?",
                 (s, &id),
@@ -853,8 +920,11 @@ impl Joined {
                     |r| r.get(0),
                 )
                 .optional()?;
-            Ok((attempt, dropped, drafted, end))
+            Ok(Some((id, attempt, dropped, drafted, end)))
         })?;
+        let Some((id, attempt, dropped, drafted, end)) = found else {
+            return Ok(None);
+        };
         if dropped {
             return Ok(Some(if drafted {
                 Outcome::Drafted

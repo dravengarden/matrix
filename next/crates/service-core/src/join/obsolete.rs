@@ -61,7 +61,27 @@ impl Joined {
         })
     }
 
+    /// A pass that no longer meets a failure ends it, also when the session
+    /// has nothing left to send. Without this one lost race holds it for ever.
+    pub(super) fn heal_dispatch(&self, held: &[String]) -> Result<()> {
+        let stored = self.db.read_with(|tx| {
+            let mut q = tx.prepare("SELECT session FROM service_dispatch_errors LIMIT 1000")?;
+            Ok(q.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        for session in stored {
+            if !held.contains(&session) && !self.failed_now(&session) && self.owns(&session)? {
+                self.dispatch_status(&session, false)?;
+                self.changed(&session);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn dispatch_status(&self, session: &str, failed: bool) -> Result<()> {
+        if failed {
+            self.fails_now(session);
+        }
         let stored = self.db.read_with(|tx| {
             Ok(tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM service_dispatch_errors WHERE session=?)",

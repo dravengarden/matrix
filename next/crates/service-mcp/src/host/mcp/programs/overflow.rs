@@ -2,12 +2,10 @@
 //! gateway authorizes every request; the store additionally binds each entry
 //! to the exact launch that produced it. No persistent data or new credential.
 use super::finish::{MAX_RESULT_BYTES, largest_fields};
+use aside::Mutex;
+use clock::Instant;
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    sync::{LazyLock, Mutex},
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
 const OVERFLOW_ROOT: &str = "cowboy://overflow/";
 const READ_PREFIX: &str = "// cowboy:mcp-overflow-read ";
@@ -67,7 +65,7 @@ impl Store {
         let text = json!({"content":[],"structuredContent":value,"isError":false}).to_string();
         let size = text.len();
         let mut random = [0; 16];
-        getrandom::fill(&mut random).ok()?;
+        ids::fill(&mut random).ok()?;
         // Version 4, variant 1: the shim accepts only a UUID.
         random[6] = random[6] & 0x0f | 0x40;
         random[8] = random[8] & 0x3f | 0x80;

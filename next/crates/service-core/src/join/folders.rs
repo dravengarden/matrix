@@ -4,6 +4,7 @@
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 
 const FOLDERS: usize = 256;
 const PLACES: usize = 4096;
@@ -260,34 +261,85 @@ fn apply(tx: &Transaction<'_>, ask: &FolderAsk, service: &Joined, caller: &Calle
                 "not accepted: there are too many sessions in folders"
             );
         }
-        // What was directly inside goes to the top, nothing else is removed.
+        // What was directly inside goes one level up, behind what is there and
+        // in its order, as in the old Matrix. Nothing else is removed.
         FolderChange::FolderRemove(q) => {
             exists(tx, Some(&q.id))?;
+            let parent: Option<Id> = tx.query_row(
+                "SELECT parent FROM service_folders WHERE id=?",
+                [&q.id],
+                |r| r.get(0),
+            )?;
             let inside: Vec<Id> = tx
                 .prepare("SELECT id FROM service_folders WHERE parent=? ORDER BY position,id")?
                 .query_map([&q.id], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             for id in inside {
                 tx.execute(
-                    "UPDATE service_folders SET parent=NULL,position=? WHERE id=?",
-                    (next(tx, None)?, id),
+                    "UPDATE service_folders SET parent=?,position=? WHERE id=?",
+                    (&parent, next(tx, parent.as_ref())?, id),
                 )?;
             }
             tx.execute(
                 "UPDATE service_places SET folder=? WHERE folder=?",
-                (TOP, &q.id),
+                (parent.as_deref().unwrap_or(TOP), &q.id),
             )?;
-            library::unfile(tx, &q.id)?;
+            library::unfile(tx, &q.id, parent.as_ref())?;
             tx.execute(
                 "DELETE FROM service_folder_defaults WHERE folder=?",
                 [&q.id],
             )?;
             tx.execute("DELETE FROM service_folders WHERE id=?", [&q.id])?;
         }
+        FolderChange::SortSessions(q) if q.named == Some(true) => {
+            let now = order(tx, "sessions")?;
+            sort(tx, "sessions", &exchanged(now, &q.order))?;
+        }
         FolderChange::SortSessions(q) => sort(tx, "sessions", &q.order)?,
+        FolderChange::SortRows(q) if q.named == Some(true) => {
+            let now = order(tx, "rows")?;
+            sort(tx, "rows", &first(now, &q.order))?;
+        }
         FolderChange::SortRows(q) => sort(tx, "rows", &q.order)?,
     }
     Ok(())
+}
+
+/// The most keys that one order holds, as in the contract.
+const KEYS: usize = 4096;
+
+/// The named ones change places among themselves, new ones go to the end.
+fn exchanged(mut now: Vec<String>, named: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let named = named.iter().filter(|key| seen.insert((*key).clone()));
+    let known: HashSet<_> = now.iter().cloned().collect();
+    let (old, new): (Vec<_>, Vec<_>) = named.cloned().partition(|key| known.contains(key));
+    let mut old = old.into_iter();
+    for key in now.iter_mut().filter(|key| seen.contains(*key)) {
+        if let Some(next) = old.next() {
+            *key = next;
+        }
+    }
+    now.extend(new);
+    now.truncate(KEYS);
+    now
+}
+
+/// The named ones go first, the others keep their order behind them.
+fn first(now: Vec<String>, named: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let all = named.iter().cloned().chain(now);
+    all.filter(|key| seen.insert(key.clone()))
+        .take(KEYS)
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn an_order_of_some_keeps_the_rest() {
+    let all = |text: &str| text.split(' ').map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(exchanged(all("a b c d"), &all("d x b d")), all("a d c b x"));
+    assert_eq!(first(all("a b c d"), &all("d x b d")), all("d x b a c"));
 }
 
 fn sort(tx: &Transaction<'_>, name: &str, keys: &[String]) -> Result<()> {
@@ -416,6 +468,53 @@ impl Joined {
             (&q.operation, &intent),
         )?;
         Ok(())
+    }
+
+    /// The Review folder that one folder gives its sessions. `expected` is the
+    /// override that the caller saw, and `change` the one to set, or none to
+    /// inherit again. Answers the present override when it is another one.
+    pub(crate) fn review_folder(
+        &self,
+        tx: &Transaction<'_>,
+        owner: &str,
+        operation: &str,
+        folder: &str,
+        expected: &Option<Option<String>>,
+        change: Option<Option<String>>,
+    ) -> Result<std::result::Result<(), Option<Option<String>>>> {
+        exists(tx, Some(&folder.to_owned()))?;
+        let now = folder_defaults::read(tx, folder)?
+            .unwrap_or_default()
+            .iter()
+            .find(|s| s.field == DefaultField::ReviewDirectory)
+            .map(|s| s.value.as_deref().map(str::to_owned));
+        if now != *expected {
+            return Ok(Err(now));
+        }
+        let (values, inherit) = match change {
+            Some(value) => (
+                vec![FolderSetting {
+                    field: DefaultField::ReviewDirectory,
+                    value,
+                }],
+                vec![],
+            ),
+            None => (vec![], vec![DefaultField::ReviewDirectory]),
+        };
+        let q = FolderAsk {
+            operation: operation.into(),
+            change: FolderChange::FolderDefaults(FolderDefaults {
+                tag: FolderDefaultsTag::Defaults,
+                id: folder.into(),
+                values,
+                inherit,
+            }),
+        };
+        let caller = Caller::Person {
+            subject: owner.into(),
+        };
+        self.arrange_in(tx, &caller, &q)?;
+        Ok(Ok(()))
     }
 
     /// The receipt and the change are one write. The same operation with the

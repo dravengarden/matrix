@@ -174,24 +174,41 @@ impl Joined {
         })
     }
 
+    /// The worker may report while this is decided. Nothing is stored then,
+    /// and it is decided again on what is true now.
     pub(super) fn end_worker(&self, owner: &Principal, q: &EndWorker) -> Result<Response> {
         ensure!(matches!(owner, Principal::Person(_)), "person required");
+        let now = || self.db.read_with(|tx| machine::view(tx, &q.session));
+        for _ in 0..8 {
+            let seen = now()?;
+            match self.end_once(owner, q) {
+                Err(e) if !e.to_string().starts_with("not accepted") && now()? != seen => {}
+                done => return done,
+            }
+        }
+        anyhow::bail!("not accepted: the worker changed meanwhile, end it again")
+    }
+
+    fn end_once(&self, owner: &Principal, q: &EndWorker) -> Result<Response> {
         let s = &q.session;
         let reg = self.registration(s)?;
         let principal = receipt::Control::EndWorker.encode(owner)?;
-        let receipt = Response::Accepted(Accepted {
-            tag: AcceptedTag::Accepted,
-            session: s.clone(),
-            operation: q.operation.clone(),
-            start: None,
-        });
+        let receipt = || {
+            Response::Accepted(Accepted {
+                tag: AcceptedTag::Accepted,
+                stopping: self.told_stopping(s),
+                session: s.clone(),
+                operation: q.operation.clone(),
+                start: None,
+            })
+        };
         if let Some((id, by)) = self.db.read_with(|tx| {
             Ok(tx.query_row(
             "SELECT input_id,principal FROM service_reviews WHERE session=? AND operation=?",
             (s,&q.operation),|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).optional()?)
         })? {
             ensure!(id == q.attempt_id && by == principal, "operation conflict");
-            return Ok(receipt);
+            return Ok(receipt());
         }
         ensure!(!self.db.needs_review(), "review required");
         let current = self.db.read(&key(s), None)?.context("unknown session")?;
@@ -217,7 +234,7 @@ impl Joined {
                 "INSERT INTO service_reviews VALUES(?,?,?,?)",
                 (s, &q.operation, &q.attempt_id, principal),
             )?;
-            Ok(())
+            crate::execution::wish(tx, s)
         };
         // A new personal decision may acknowledge an existing control, including
         // one created by account protection. Never authorize a different sequence
@@ -243,6 +260,7 @@ impl Joined {
                     "End changed"
                 );
                 record(tx)?;
+                crate::execution::review(tx, s, &v.end_epoch(), n)?;
                 let mut granted = v.clone();
                 granted.drain_ack = Some((id, n));
                 machine::save(tx, Some(&v), &granted)
@@ -251,7 +269,7 @@ impl Joined {
         } else {
             self.enqueue_end(q, &v, command(&q.operation), record)?;
         }
-        Ok(receipt)
+        Ok(receipt())
     }
 
     pub(super) fn enqueue_end(
@@ -302,8 +320,22 @@ impl Joined {
                 payload: input,
             }),
             |tx| {
-                ensure!(machine::view(tx, s)?.as_ref() == Some(v), "worker changed");
+                let now = machine::view(tx, s)?.context("worker changed")?;
+                // More output of the same turn does not change what a person decided.
+                let mut more = v.clone();
+                if personal {
+                    more.position = now.position;
+                }
+                ensure!(now == more, "worker changed");
+                let v = &now;
                 check(tx)?;
+                if id.starts_with("end:idle:") {
+                    tx.execute(
+                        "INSERT INTO service_idle_ends VALUES(?,?,?) ON CONFLICT(session)
+                         DO UPDATE SET effect=excluded.effect,at_ms=excluded.at_ms",
+                        (s, &id, (self.now)()),
+                    )?;
+                }
                 // Repoint only after the prior control has a durable attempt.
                 // Its receipt remains available under the original operation.
                 ensure!(tx.execute(
@@ -314,6 +346,7 @@ impl Joined {
                     (s, v.binding.epoch, worker, &q.attempt_id, &id, v.exited),
                 )?==1, "worker not resolved");
                 if personal && let Some(n)=v.uncertain_sequence {
+                    crate::execution::review(tx, s, &v.end_epoch(), n)?;
                     let mut granted=v.clone();
                     granted.drain_ack=Some((id.clone(),n));
                     machine::save(tx,Some(v),&granted)?;
@@ -375,7 +408,7 @@ impl Joined {
                     )?,
                 "suspension changed"
             );
-            Ok(())
+            crate::execution::wish(tx, s)
         })
     }
 
