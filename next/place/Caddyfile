@@ -127,9 +127,12 @@
 				method GET HEAD
 				path / /assets/* /v1/*
 			}
-			fail_duration 2s
+			# So that the second try takes the other one. Longer, and a node that is
+			# back would stay unused, which matters while no way is there.
+			fail_duration 500ms
+			# For a node that takes connections and says nothing.
 			health_uri /healthz
-			health_interval 5s
+			health_interval 2s
 			health_timeout 4s
 			health_fails 2
 			health_headers {

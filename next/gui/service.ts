@@ -770,16 +770,8 @@ export class Service {
           // Yield the last member so the handler sees the whole group's order.
           if (this.#link != null && row.session !== undefined && batch[index + 1]?.session === row.session) continue;
           saw(row.order);
-          if (row.beat === true) {
-            this.ageMs = row.age_ms ?? 0;
-            yield "beat";
-            continue;
-          }
-          if (row.library === true) {
-            yield "library";
-            continue;
-          }
-          yield row.session ?? null;
+          if (row.beat === true) this.ageMs = row.age_ms ?? 0;
+          yield row.beat === true ? "beat" : row.library === true ? "library" : row.session ?? null;
         }
       }
     } finally {

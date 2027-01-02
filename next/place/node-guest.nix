@@ -203,10 +203,15 @@ pkgs.testers.runNixOSTest {
         assert told() == (before, True)
         place.succeed(f"systemctl restart {node}")
         place.wait_until_succeeds("curl -sf -m 3 -H 'Host: ${name}' http://127.0.0.1:7604/healthz", timeout=30)
+        place.sleep(3)
         assert told() == (before, True)
         place.succeed("systemctl start door-a door-b")
 
     with subtest("the process of the node is down: every answer the long way, and a change goes once"):
+        # The lines need some seconds to come back.
+        place.wait_until_succeeds("curl -sf -m 3 http://127.0.0.1:7603/healthz", timeout=60)
+        # The gateway looks at both every 2 s.
+        place.sleep(5)
         place.succeed(f"systemctl stop {node}")
         same(False)
         for path in ("/", "/v1/me", "/assets/"):
@@ -215,6 +220,11 @@ pkgs.testers.runNixOSTest {
         change = json.dumps({"tag": "rename", "session": "n-t0000000", "operation": "r-1", "title": "By the long way"})
         print(main.succeed(f"curl -sS -m 20 {head} -d '{change}' https://${name}/v1/commands"))
         assert "By the long way" in json.dumps(told()[0])
+        # Without a way either, a phone is refused and takes the other address.
+        place.succeed("systemctl stop door-a door-b")
+        main.wait_until_succeeds("code=0; curl -s -m 3 https://${name}/ || code=$?; test $code = 7", timeout=40)
+        place.succeed("systemctl start door-a door-b")
+        main.wait_until_succeeds("curl -sf -m 5 https://${name}/ >/dev/null", timeout=40)
         place.succeed(f"systemctl start {node}")
         copied()
         place.sleep(8)

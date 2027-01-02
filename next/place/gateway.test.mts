@@ -420,7 +420,6 @@ test("without the node beside it the service answers, and nothing is sent twice"
     assert.equal(count("half"), 0);
     assert.deepEqual(took.slice(before), ["POST /v1/commands"]);
     // A read has nothing to repeat.
-    await sleep(2500);
     assert.equal((await one.ask("/v1/me")).status, 200);
   } finally {
     node.closeAllConnections(); node.close();

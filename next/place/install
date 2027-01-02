@@ -70,6 +70,10 @@ settings.update(
     role={"node": {"main": "http://127.0.0.1:7603", "credential": f"{keys}/node.key"}},
     listen="127.0.0.1:7604", page="/opt/matrix-place/app",
     ledger=f"{state}/ledger", backup=f"{state}/backup", witness=f"{state}/witness/generation")
+# A node loads the same Packs, and some of them lie beside the store.
+missing = [one[key] for one in settings["plugins"] for key in ("directory", "replay") if key in one and not os.path.exists(one[key])]
+if missing:
+    sys.exit("missing: " + " ".join(missing))
 signin = settings["signin"]
 signin["state_dir"] = f"{state}/signin"
 for name in ("client_secret_file", "v1_seed_file"):

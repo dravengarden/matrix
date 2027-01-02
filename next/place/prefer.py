@@ -157,7 +157,7 @@ def main():
     shut = state / "no-way"
     mark.unlink(missing_ok=True)
     shut.unlink(missing_ok=True)
-    choice, ended = Choice(), None
+    choice, ended, node_seen = Choice(), None, -GONE
     node = os.environ.get("PLACE_NODE")
     for key, way in choice.ways.items():
         threading.Thread(target=ask, args=(way, os.environ[f"{key.upper()}_CALLS"], name, context), daemon=True).start()
@@ -173,7 +173,11 @@ def main():
                 mark.unlink(missing_ok=True)
             print(f"way {choice.now}: the other one is {why}", flush=True)
             tell(event="gateway.change", way=choice.now, reason=why)
-        if (choice.open(at) or there(node)) == shut.exists():
+        leads = choice.open(at)
+        if node and (leads or there(node)):
+            node_seen = at
+        # A restart of the node is no reason to close.
+        if (leads or at - node_seen < LOST) == shut.exists():
             if shut.exists():
                 shut.unlink()
             else:
