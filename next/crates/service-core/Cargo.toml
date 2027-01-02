@@ -71,6 +71,7 @@ server = [
 ]
 
 [dev-dependencies]
+tasks = { path = "../tasks", features = ["simulated"] }
 tokio = { version = "1", features = ["test-util"] }
 futures-util = {version="0.3",features=["sink"]}
 tower = { version = "0.5", features = ["util"] }

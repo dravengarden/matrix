@@ -19,7 +19,7 @@ import { sessionActionSnapshot } from "../sessionActionWait";
 import { type OrderList, type TitleMap } from "../sessionDerivation";
 import { EMPTY_SESSION_FOLDERS, type SessionFoldersValue, sessionFolderMutators } from "../sessionFolders";
 import { mergeEvents } from "../storeTimeline";
-import { type SyncStatus, type SyncStatusInput, deriveSyncStatus, SYNC_DEGRADED_SILENCE_MS } from "../syncStatus";
+import { type SyncStatus, type SyncStatusInput, deriveSyncStatus, SYNC_BEHIND_MS } from "../syncStatus";
 import { editorHoldsUpdate } from "../updateIdleGate";
 import { type ArgsOf, type ClientSnapshot, type LocalPersistence, type Mutators, replicatedStore, snapshotPatch } from "@cowboy/state-sync";
 import { IdbPersistenceError } from "@cowboy/state-sync-idb";
@@ -431,8 +431,9 @@ function syncStatusInput(): SyncStatusInput {
   const open = rt.socket !== undefined && rt.socket.readyState === WebSocket.OPEN;
   const capacity = rt.state.activeCapacity;
   const silenceMs = open && liveness.lastMessageAt > 0 ? Math.max(0, Date.now() - liveness.lastMessageAt) : 0;
-  const ageMs = open && rt.stateAgeMs > SYNC_DEGRADED_SILENCE_MS ? rt.stateAgeMs + silenceMs : 0;
-  const lastLiveAt = ageMs > 0 ? Date.now() - ageMs : outage.lastLiveAt;
+  // Of the last ping alone: the silence of this device's own line is another thing.
+  const behindMs = open ? rt.stateAgeMs : 0;
+  const lastLiveAt = behindMs > SYNC_BEHIND_MS ? liveness.lastMessageAt - behindMs : outage.lastLiveAt;
   return {
     connected: rt.state.connected,
     socket: rt.socket === undefined ? "none" : open ? "open" : "connecting",
@@ -443,7 +444,8 @@ function syncStatusInput(): SyncStatusInput {
     ...(capacity?.position !== undefined && capacity.position !== null ? { position: capacity.position } : {}),
     pausedForAuth: rt.productSessionPausedForAuth,
     fenced: rt.datasetFenced,
-    silenceMs: Math.max(silenceMs, ageMs),
+    silenceMs,
+    behindMs,
     ...(lastLiveAt !== undefined ? { lastLiveAt } : {}),
     outbox: outboxSummary(),
     updateReady: false,

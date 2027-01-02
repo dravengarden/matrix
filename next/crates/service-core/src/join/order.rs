@@ -40,6 +40,8 @@ pub(crate) struct Notices {
 
 /// What a stream can miss before it has to begin anew.
 const KEPT: usize = 256;
+/// A copy that heard nothing for so long says so. The page has the same limit.
+pub(crate) const OLD_MS: u64 = 12_000;
 
 fn now_ms() -> u64 {
     clock::wall()
@@ -160,6 +162,19 @@ impl Notices {
         let heard = self.shared.heard.load(Ordering::SeqCst);
         (self.shared.copied).then(|| now_ms().saturating_sub(heard))
     }
+    /// Until the state here becomes old, or `old` is over. Never where it is
+    /// always the one of now. The main says something every 5 s, so a copy whose
+    /// line is only slow is not old.
+    pub(crate) async fn turned(&self, old: bool) {
+        while let Some(age) = self.age_ms() {
+            if (age > OLD_MS) != old {
+                return;
+            }
+            let wait = if old { 1000 } else { OLD_MS - age + 1 };
+            clock::sleep(std::time::Duration::from_millis(wait)).await;
+        }
+        std::future::pending().await
+    }
     /// The copy now has the state of this number. `None` when nobody knows
     /// what changed: then every stream ends, and the page reads anew.
     pub(crate) fn reached(&self, order: u64, changed: Option<Vec<(String, u64)>>) {
@@ -198,5 +213,34 @@ impl Notices {
             .unwrap_or_else(|e| e.into_inner());
         let order = self.next();
         (guard, order)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Answers that come late are no reason to warn, silence is after 12 s.
+    #[test]
+    fn a_copy_says_when_its_state_is_old() {
+        tasks::run(|_| async {
+            let notices = Notices::copied(1);
+            notices.heard(now_ms());
+            for late in [5, 7, 11, 9] {
+                let wait = Duration::from_secs(late);
+                assert!(clock::timeout(wait, notices.turned(false)).await.is_err());
+                notices.heard(now_ms());
+            }
+            let since = clock::Instant::now();
+            notices.turned(false).await;
+            let took = since.elapsed();
+            assert!(took > Duration::from_secs(12) && took < Duration::from_secs(13));
+            notices.heard(now_ms());
+            assert!(clock::timeout(Duration::from_secs(2), notices.turned(true)).await.is_ok());
+            // The main is never old.
+            let day = Duration::from_secs(86_400);
+            assert!(clock::timeout(day, Notices::new().turned(false)).await.is_err());
+        });
     }
 }
