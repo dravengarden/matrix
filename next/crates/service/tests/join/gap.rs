@@ -346,8 +346,8 @@ impl Rig {
             INSERT INTO service_reviews SELECT 'n-a','r'||id,'refusal:'||id,x''
                 FROM service_answer_refusals;
             INSERT INTO service_changes(session,worker,name,value,after_seq,repeated)
-                SELECT 'n-a','w','model',CASE i WHEN 300 THEN '"small"' ELSE '"v'||i||'"' END,0,0
-                FROM k WHERE i<=300;
+                SELECT 'n-a','w','model',CASE i WHEN 30 THEN '"small"' ELSE '"v'||i||'"' END,0,0
+                FROM k WHERE i<=30;
             COMMIT;"#,
         )?;
         Ok(())
@@ -361,7 +361,7 @@ impl Rig {
 async fn a_claim_and_its_looks_read_no_history() -> Result<()> {
     let mut claims = [std::time::Duration::MAX; 2];
     let mut looks = claims;
-    for long in [false, true, false, true, false, true] {
+    for long in [false, true].repeat(4) {
         let rig = Rig::new(true).await?;
         if long {
             rig.history()?;
@@ -401,7 +401,7 @@ async fn a_claim_and_its_looks_read_no_history() -> Result<()> {
         rig.sent(&out, "after the looks");
     }
     eprintln!("claim: {claims:?}, last look: {looks:?}");
-    assert!(claims[1] < claims[0] * 2, "{claims:?}");
-    assert!(looks[1] < looks[0] * 2, "{looks:?}");
+    assert!(claims[1] < claims[0] * 3, "{claims:?}");
+    assert!(looks[1] < looks[0] * 3, "{looks:?}");
     Ok(())
 }

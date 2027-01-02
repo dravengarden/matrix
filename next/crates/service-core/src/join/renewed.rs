@@ -353,6 +353,7 @@ pub(super) fn completed(tx: &Transaction<'_>, s: &str, pos: &events::Position) -
 fn unbound_waits_without_writes_and_only_success_restores_release() -> Result<()> {
     let mut conn = rusqlite::Connection::open_in_memory()?;
     let tx = conn.transaction()?;
+    tx.execute_batch("CREATE TABLE attempts(destination TEXT,outcome BLOB)")?;
     manage::install(&tx)?;
     machine::install(&tx)?;
     tx.execute_batch(
