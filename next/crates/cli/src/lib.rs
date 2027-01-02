@@ -353,25 +353,28 @@ impl Cli {
     }
 }
 
+/// A whole exchange takes no longer.
+const LIMIT: Duration = Duration::from_secs(10);
+
 async fn send(
     destination: &Destination,
     request: &Request,
 ) -> Result<Response, Box<dyn std::error::Error>> {
-    let client = reqwest::Client::builder()
+    let client = net::client(None)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .timeout(Duration::from_secs(10))
         .build()?;
     let body = serde_json::to_vec(request)?;
     let mut delays = [50, 150].into_iter();
     loop {
-        let mut response = destination
+        let asked = clock::Instant::now();
+        let sent = destination
             .post(&client)
             .header("content-type", "application/json")
             .body(body.clone())
-            .send()
-            .await?;
+            .send();
+        let mut response = clock::timeout_at(asked + LIMIT, sent).await??;
         let status = response.status();
         let refused =
             status.is_client_error() || status == reqwest::StatusCode::INSUFFICIENT_STORAGE;
@@ -379,7 +382,7 @@ async fn send(
             return Err(format!("unexpected HTTP status {status}").into());
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
+        while let Some(chunk) = clock::timeout_at(asked + LIMIT, response.chunk()).await?? {
             if chunk.len() > MAX_RESPONSE - bytes.len() {
                 return Err("response exceeds size limit".into());
             }
