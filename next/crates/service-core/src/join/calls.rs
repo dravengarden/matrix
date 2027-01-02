@@ -4,6 +4,7 @@ pub mod images;
 pub mod managed;
 pub mod selection;
 
+#[derive(Clone)]
 enum Plan {
     Native(Option<Box<selection::Plan>>),
     Managed(Box<managed::Start>, String),
@@ -31,6 +32,18 @@ impl std::fmt::Display for ToolLimit {
     }
 }
 impl std::error::Error for ToolLimit {}
+
+/// An account moved between its check and the admission. The transaction that
+/// would have stored the call did not run or was undone, and no receipt exists.
+#[derive(Debug)]
+pub struct Changed(&'static str);
+
+impl std::fmt::Display for Changed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Changed {}
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -117,7 +130,7 @@ enum Authority {
 
 impl Authority {
     fn check(&self, tx: &Transaction<'_>, parent: &str) -> Result<()> {
-        ensure!(self.current(tx, parent)?, "caller changed");
+        ensure!(self.current(tx, parent)?, Changed("caller changed"));
         Ok(())
     }
 
@@ -221,7 +234,7 @@ impl Record {
         }
         ensure!(
             self.fence.as_ref().context("no account")?.holds(tx)?,
-            "account changed"
+            Changed("account changed")
         );
         ensure!(
             !tx.query_row(
@@ -735,14 +748,35 @@ async fn invoke_as(
     plan: Plan,
 ) -> Result<Value> {
     let mut sent = false;
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
     if action != "calls.cancel" {
-        return invoke_once(root, who, action, args, operation, limits, plan, &mut sent).await;
+        // A sibling can move the account at any moment. The same operation
+        // looks again from its receipt on, so it never starts a second call.
+        loop {
+            let result = invoke_once(
+                root,
+                who.clone(),
+                action,
+                args.clone(),
+                operation.clone(),
+                limits,
+                plan.clone(),
+                &mut sent,
+            )
+            .await;
+            if !matches!(action, "calls.start" | "calls.continue")
+                || !matches!(&result, Err(e) if e.is::<Changed>())
+                || tokio::time::Instant::now() >= until
+            {
+                return result;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     }
     // While a worker starts, the prompt moves from the queue to its turn. A
     // stop that met this moment was refused and changed nothing, so it looks
     // again. A refusal of a try after its turn began is the answer.
     let call = args["call"].as_str().unwrap_or_default().to_owned();
-    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
         sent = false;
         let last = tokio::time::Instant::now() >= until
@@ -809,7 +843,7 @@ async fn invoke_once(
         if root.db.read_with(|tx| authority.current(tx, &parent))? {
             break (reg, authority);
         }
-        ensure!(retries > 0, "caller changed");
+        ensure!(retries > 0, Changed("caller changed"));
         retries -= 1;
     };
     let get = |id: &str| lookup(root, &parent, id)?.context("unknown call");

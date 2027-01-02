@@ -1254,6 +1254,53 @@ async fn calls_snapshot_change() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_start_while_the_account_moves() -> Result<()> {
+    use service::join::{StartGate, calls::Changed};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let s = fixture_service(db.clone(), catalog_for("codex").await?, "fixture".into());
+    parent(&s, "n-a").await?;
+    let all = Limits::default();
+    let calls = || {
+        db.read_with(|tx| {
+            Ok(tx.query_row("SELECT count(*) FROM agent_calls", [], |r| {
+                r.get::<_, u64>(0)
+            })?)
+        })
+    };
+    let moves = Arc::new(AtomicUsize::new(1));
+    let (left, writer, peer) = (moves.clone(), db.clone(), s.clone());
+    let moving = s.clone().with_admission(move |_| {
+        let more = |n: usize| n.checked_sub(1);
+        if left
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, more)
+            .is_ok()
+        {
+            drop(account::adapter(
+                writer.clone(),
+                peer.clone(),
+                Store::default(),
+            ));
+        }
+        StartGate::Open
+    });
+    // One move is passed over. Endless moves refuse the call and store nothing.
+    ask(&moving, "n-a", "calls.start", task("a"), "once", all).await?;
+    assert_eq!(calls()?, 1);
+    moves.store(usize::MAX, Ordering::SeqCst);
+    let refused = ask(&moving, "n-a", "calls.start", task("b"), "churn", all).await;
+    assert!(refused.unwrap_err().is::<Changed>());
+    assert_eq!(calls()?, 1);
+    moves.store(0, Ordering::SeqCst);
+    ask(&moving, "n-a", "calls.start", task("b"), "churn", all).await?;
+    assert_eq!(calls()?, 2);
+    Ok(())
+}
+
 /// A call whose start has not left, under a gate and a line that the test moves.
 struct Waiting {
     db: Journal,

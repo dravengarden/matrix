@@ -9,7 +9,7 @@ pub mod join {
         Reservation, StartGate, account_policy, account_refusal, return_check,
     };
     pub mod calls {
-        pub use service_core::join::calls::{Limits, invoke};
+        pub use service_core::join::calls::{Changed, Limits, invoke};
     }
 }
 #[cfg(feature = "server")]
