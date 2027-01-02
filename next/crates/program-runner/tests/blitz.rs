@@ -161,7 +161,7 @@ impl Host for TestHost {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn blitz_pool_production_containment_and_cowboy_broker_invariants() {
     let Some(cfg) = resolve_blitz_config() else {
         eprintln!("skipping: set COWBOY_BLITZ_TESTS=1 with blitz tools");

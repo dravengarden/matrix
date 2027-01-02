@@ -283,7 +283,7 @@ mod tests {
     use super::*;
     use axum::response::IntoResponse;
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_refused_edit_says_which_rule_refused_it() -> Result<()> {
         let row = |rules: Value| -> SessionPolicy {
             serde_json::from_value(

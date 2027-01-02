@@ -387,7 +387,7 @@ pub(super) async fn deliver(d: &Door, mut value: Value, operation: Option<&str>)
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn image_round_delivery_belongs_to_this_call_and_replay_returns_only_references()
 -> anyhow::Result<()> {
     use crate::host::mcp::sessions::tests::{fixture_of, frame_of};

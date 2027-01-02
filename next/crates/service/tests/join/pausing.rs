@@ -635,7 +635,7 @@ async fn dp_socket_cuts_close_and_restart() -> Result<()> {
                     more(&op)
                 }
                 .to_string();
-                let delay = draw() % 30;
+                let delay = u32::try_from(draw() % 30)?;
                 let cut = draw() % 3;
                 let packet = format!(
                     "POST {} HTTP/1.1\r\nHost: {NAME}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -644,7 +644,8 @@ async fn dp_socket_cuts_close_and_restart() -> Result<()> {
                 );
                 let address = l.host.address();
                 requests.spawn(async move {
-                    clock::sleep(Duration::from_millis(delay)).await;
+                    // In steps, or each request would be over before the next.
+                    stand::steps(delay).await;
                     let mut stream = address.connect().await?;
                     if cut == 0 && copy > 1 {
                         stream

@@ -141,7 +141,7 @@ mod tests {
     use super::*;
     use std::io::Read;
 
-    #[tokio::test]
+    #[tasks::test]
     async fn packs_large_json_only_and_blurs_its_length() {
         let text = format!(
             r#"{{"items":[{}]}}"#,
@@ -196,7 +196,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn packs_the_stream_of_the_guard_and_refuses_one_cut_short() {
         for (named, status) in [(3000, 200), (4000, 500)] {
             let pieces = [
@@ -249,7 +249,7 @@ mod tests {
         assert!(!wanted(&Method::GET, crate::PATH, &with("gzip")));
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn changing_only_the_read_order_keeps_the_version_padding() {
         for tag in ["listing", "record"] {
             let mut pads = std::collections::BTreeSet::new();
@@ -443,7 +443,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn only_three_reads_round_trip_and_an_edit_never_shares_the_stream() {
         use crate::{generated as wire, http};
         use axum::{Extension, Json, routing::post};
@@ -557,7 +557,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn ledger_response_without_a_decision_stays_plain() {
         let response = Response::builder()
             .header(LEDGER_HEADER, "ledger")
@@ -572,7 +572,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn sign_out_before_delivery_withholds_the_packed_bytes() {
         use std::sync::{
             Arc,

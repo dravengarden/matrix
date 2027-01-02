@@ -120,17 +120,7 @@ impl Lab {
             connection: asked.1["challenge_id"].as_str().context("id")?.into(),
         };
         let roots = ["/", "/source"];
-        let mut ws = prove_to(
-            &host,
-            asked,
-            &key,
-            &encryption,
-            false,
-            "fixture",
-            "test",
-            &roots,
-        )
-        .await?;
+        let mut ws = prove_to(asked, &key, &encryption, false, "fixture", "test", &roots).await?;
         let welcome = frame_of(&mut ws, Some(&floor)).await?;
         assert_eq!(welcome["type"], "welcome");
         frame_of(&mut ws, Some(&floor)).await?;

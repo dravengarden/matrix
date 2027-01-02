@@ -6,9 +6,12 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import tomllib
 
 def run(binary, name, root, cut):
-    env = dict(os.environ, JOIN_TEST_ROOT=str(root), JOIN_CUT=str(cut))
+    # No cargo starts it, so it gets the stack for a test from here.
+    stack = tomllib.loads(Path(".cargo/config.toml").read_text())["env"]["RUST_MIN_STACK"]
+    env = dict(os.environ, JOIN_TEST_ROOT=str(root), JOIN_CUT=str(cut), RUST_MIN_STACK=stack)
     child = subprocess.Popen([binary, "--ignored", "--exact", name, "--nocapture"],
                              env=env, start_new_session=True, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT)

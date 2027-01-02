@@ -798,7 +798,7 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
 
 // The timer and two open pages share one question. A lost answer keeps the old
 // figures, says so, and is asked again after the interval, also by a new start.
-#[tokio::test]
+#[tasks::test]
 async fn limits_are_read_at_start_and_again_after_a_lost_answer() -> Result<()> {
     use super::super::dashboard::quotas::{Answer as Read, Quotas};
     use crate::account_contract::Quota;
