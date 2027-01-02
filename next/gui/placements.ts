@@ -136,10 +136,6 @@ export function accountProvider(raw: unknown, scope: unknown): string | undefine
   return offer(raw).accounts.find(a => a.scope === scope)?.provider;
 }
 
-/** The scope in which a project can use an account. */
-export const placeIn = (raw: unknown, account: string, project: unknown): string =>
-  placeOf(raw, account, offer(raw).projects.find((p) => p.name === project)?.machine);
-
 /** Whether an account can work in the projects of a Machine: on the Machine
  *  itself, or from elsewhere where the Machine has no ready account of it. */
 const serves = (accounts: readonly Account[], a: Account, machine: string): boolean =>
@@ -147,6 +143,14 @@ const serves = (accounts: readonly Account[], a: Account, machine: string): bool
     ? a.machine === machine
     : a.hands.includes(machine) &&
       !accounts.some((b) => b.hands === undefined && b.provider === a.provider && b.machine === machine);
+
+/** The scope in which a project can use an account, as `choices` has it. */
+export function placeIn(raw: unknown, account: string, project: unknown): string {
+  const { accounts, projects } = offer(raw);
+  const machine = projects.find((p) => p.name === project)?.machine;
+  return accounts.find((a) => a.of === account && machine !== undefined && serves(accounts, a, machine))?.scope ??
+    placeOf(raw, account, machine);
+}
 
 /** Every pair of an account and a project that it can work in. */
 export function choices(raw: unknown, provider: string): Choice[] {

@@ -360,3 +360,25 @@ test("an account whose Machine holds no project serves the projects of its hands
   expect(JSON.stringify(sent)).toContain('"project":"alpha"');
   expect(JSON.stringify(sent)).toContain("far");
 });
+
+test("one Google sign-in for every Machine keeps the work beside its files and has the head only as a reserve", () => {
+  const google = { provider: "antigravity", account: "google" };
+  const shared = [
+    { provider: "antigravity", machine: "one", scope: "google" },
+    { ...google, machine: "two", scope: "google-two" },
+    { ...google, machine: "head", scope: "google-head", hands: ["one", "two"] },
+  ];
+  const at = (accounts: readonly unknown[]) =>
+    choices({ projects, accounts }, "antigravity").map((c) => [c.project, c.runtime ?? c.machine]);
+  expect(at(shared)).toEqual([["alpha", "one"], ["third", "one"], ["beta", "two"]]);
+  // One account for the person, wherever it runs.
+  expect(agents({ projects, accounts: shared })).toHaveLength(1);
+  const out = shared.map((a) => (a.scope === "google-two" ? { ...a, ready: false } : a));
+  expect(at(out)).toEqual([["alpha", "one"], ["third", "one"], ["beta", "head"]]);
+  const ask = (accounts: readonly unknown[]) => placement({ projects, accounts }, JSON.stringify({
+    agent_id: "service:antigravity:google", agent_revision: 1, cwd: "beta", machine_id: "two" }));
+  expect(ask(shared)).toMatchObject({ ready: true, runtime_machine_id: "two" });
+  expect(ask(out)).toMatchObject({ ready: true, machine_id: "two", runtime_machine_id: "head" });
+  expect(placeIn({ projects, accounts: shared }, "google", "beta")).toBe("google-two");
+  expect(placeIn({ projects, accounts: out }, "google", "beta")).toBe("google-head");
+});
