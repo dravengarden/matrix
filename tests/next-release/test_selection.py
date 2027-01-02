@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from release import require_green, run
-from browser import complete, groups
+from browser import complete, drift, groups
 from selection import CASES, CORE, LAYOUTS, plan_for, select, version_only
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "next/crates/service"))
@@ -45,6 +45,11 @@ class Selection(unittest.TestCase):
                     self.assertTrue({"gate", "joined", "websocket", "rollback", "long-conversation"} <= set(plan.checks))
                 if tier == "b":
                     self.assertTrue({"stories", "exchange", "replay"} <= set(plan.checks))
+
+    def test_a_case_is_in_the_list_and_in_the_harness(self):
+        self.assertEqual(drift(CASES), "")
+        self.assertEqual(drift(CASES | {"newCase"}), "not in cases.txt: newCase")
+        self.assertEqual(drift(CASES - {"reload"}), "in no harness: reload")
 
     def test_real_component_inputs(self):
         self.assertEqual(select([EXAMPLES["a"]], [EXAMPLES["a"]]).components, ("web", "page"))

@@ -1,5 +1,6 @@
 access
 answers
+apiKey
 arrivalReleased
 attachmentSteer
 automaticUpdates
@@ -22,6 +23,7 @@ bundle-swapped
 bundle-unlisted
 callRows
 callRowsAnchor
+callWaits
 calls
 callsReload
 changes
@@ -58,6 +60,7 @@ earlyCutReload
 earlyCutStay
 earlyReload
 earlyStay
+editingRail
 emptiedOpen
 empties
 emptyExperiments
@@ -68,6 +71,7 @@ evaluate
 expired
 explain
 extensionManagement
+farQuestion
 finishedDialog
 firstVisitSlow
 fleetRelease
@@ -140,6 +144,7 @@ info
 inheritedTools
 inspectorResult
 interruptedSteer
+keySession
 largeRefusal
 lateApproval
 lateFrozen
@@ -167,6 +172,7 @@ liveOccupancy
 livePages
 liveQuota
 loginPicker
+longAway
 longCreateTitle
 lostProcess
 lostRow
@@ -218,10 +224,12 @@ purge
 purgeSeen
 queuedEnd
 quickTarget
+quotaLayout
 reconnectReload
 recoverMissing
 recoverPaidDraft
 recoverPaidSend
+releaseSmoke
 reload
 removedCard
 removedDraft
@@ -261,6 +269,7 @@ reviews
 rvLateIdentity
 rvReadyTabOut
 rvReloads
+savedTail
 sendPause
 sendingLabel
 sessionLogin
@@ -269,6 +278,7 @@ sessionToolsOpening
 sessionUpdate
 settings
 sharedCodex
+shortTail
 shorterTrash
 sideQuestion
 signInDevice
@@ -290,6 +300,7 @@ startOwner
 startSlow
 startupPress
 steerWait
+stopRace
 switched
 tabs
 takeBackAfterHandoff
@@ -313,6 +324,7 @@ trashWrite
 trashedTarget
 typeAfterSend
 unanswered
+unchangedShell
 undo
 undoAtOnce
 undoClock
