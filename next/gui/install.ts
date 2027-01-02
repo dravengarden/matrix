@@ -678,8 +678,10 @@ function prepare(): void {
   preparedProjects = projects(AbortSignal.timeout(ANSWER_MS));
   preparedProjects.catch(() => undefined);
   loadLists(saved, listings);
-  if ((firstSession != null && firstSession !== "")) return;
+  // With copies on this device the conversation shows before any answer.
+  if (firstSession != null && firstSession !== "" && returning) return;
   prepared = new Service(network, undefined, undefined, listings, firstSession, priority, tailScope);
+  if (firstSession != null && newSession(firstSession)) prepared.earlyConversation(firstSession);
   prepared.earlyList(0);
   prepared.earlyFolders();
 }
