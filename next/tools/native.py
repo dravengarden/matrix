@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import pwd
 import re
 import resource
 import shutil
@@ -18,6 +17,7 @@ import time
 import tomllib
 
 import build_log
+import warm
 
 SOURCE = ["every_table_is_named_once", "every_table_of_the_service_is_known",
           "every_route_says_what_it_does_in_the_trash",
@@ -499,142 +499,13 @@ def main(mode, base, named=()):
         build_log.publish(record, lines)
 
 
-# Use a stable path for Cargo's incremental units, never a shared test result.
-# The caller's Git checkout and its tests see the same files inside this mount.
-# Only Cranelift builds use it. v1 holds what LLVM built before.
-POOL = Path("/srv/storage/fast0/agent/cache/next-related-v2")
-LIMIT = 12 * 1024**3
-
-
-def mirror(source, dest, previous, workspace=False, verify=False):
-    """Preserve timestamps only on byte-identical inputs, even across old checkouts."""
-    dest.mkdir(exist_ok=True, parents=True)
-    skip = {"target", "node_modules"} if workspace else set()
-    old = {p.name for p in dest.iterdir()} - skip
-    reset = False
-    for path in source.iterdir():
-        if path.name in skip:
-            continue
-        copy = dest / path.name
-        old.discard(path.name)
-        if path.is_symlink() or copy.is_symlink():
-            raise OSError("unsupported source link")
-        if path.is_dir():
-            reset |= mirror(path, copy, previous, verify=verify)
-            continue
-        if not path.is_file():
-            raise OSError("unsupported input")
-        data = path.read_bytes()
-        if copy.exists() and copy.read_bytes() == data and copy.stat().st_mode == path.stat().st_mode:
-            continue
-        if verify:
-            sys.exit("Inputs changed while testing")
-        reset |= not copy.exists() or path.name in ("Cargo.toml", "Cargo.lock", "build.rs")
-        copy.write_bytes(data)
-        shutil.copymode(path, copy)
-        reset |= copy.stat().st_mtime_ns <= previous
-    if verify and old:
-        sys.exit("Inputs removed while testing")
-    for name in old:
-        path = dest / name
-        if path.is_dir():
-            shutil.rmtree(path)
-        else:
-            path.unlink()
-    return reset or bool(old)
-
-
-def trim(target, limit=LIMIT):
-    if target.exists() and int(output("du", "-sb", str(target)).split()[0]) > limit:
-        shutil.rmtree(target)
-
-
-def shared(base, directory=POOL):
-    import fcntl
-    start = time.monotonic()
-    directory.mkdir(mode=0o700, exist_ok=True)
-    with (directory / "lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        done = directory / "complete"
-        previous = done.stat().st_mtime_ns if done.exists() else 0
-        done.unlink(missing_ok=True)
-        slot = directory / "work"
-        slot.mkdir(exist_ok=True)
-        inputs = directory / "inputs"
-        target = directory / "target"
-        reset = mirror(Path.cwd(), inputs / "next", previous, workspace=True)
-        reset |= mirror(Path("../components/config"), inputs / "config", previous)
-        if target.exists() and (reset or not previous):
-            shutil.rmtree(target)
-        target.mkdir(exist_ok=True)
-        (inputs / "next/target").mkdir(exist_ok=True)
-        args = ["bwrap", "--die-with-parent", "--dev-bind", "/", "/",
-                "--bind", Path.cwd().parent, slot,
-                "--ro-bind", inputs / "next", slot / "next",
-                "--ro-bind", inputs / "config", slot / "components/config",
-                "--bind", target, slot / "next/target"]
-        if Path("node_modules").is_dir():
-            (inputs / "next/node_modules").mkdir(exist_ok=True)
-            args += ["--ro-bind", Path.cwd() / "node_modules", slot / "next/node_modules"]
-        print(f"Shared target ready in {time.monotonic() - start:.3f}s", flush=True)
-        code = subprocess.call([*args, "--chdir", slot / "next",
-                                "--setenv", "CARGO_BUILD_BUILD_DIR", "{workspace-root}/target",
-                                "--setenv", "GIT_OPTIONAL_LOCKS", "0",
-                                # The slot serves every caller too. A caller that
-                                # finds it busy keeps its own Cargo home.
-                                *(["--setenv", "CARGO_HOME", home] if (home := account_registry()) else []),
-                                sys.executable, "-B", "tools/native.py", "inside", base],
-                               pass_fds=(lock.fileno(),))
-        # Never retry a failed check as a cache miss.
-        try:
-            trim(target)
-            if not code:
-                mirror(Path.cwd(), inputs / "next", previous, workspace=True, verify=True)
-                mirror(Path("../components/config"), inputs / "config", previous, verify=True)
-                done.touch()
-        except OSError as error:
-            sys.exit(f"Cannot verify shared inputs: {error}")
-        raise SystemExit(code)
-
-
-# Checkouts that land and release keep warm for every caller.
-KEPT = Path("/srv/storage/fast0/agent/worktrees/matrix")
-
-
-def account_registry():
-    account = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cargo"
-    return str(account) if os.access(account / "registry/src", os.W_OK) else None
-
-
-def one_registry(checkout):
-    """Registry paths are part of Cargo's freshness. A session with its own HOME
-    or CARGO_HOME made a kept build stale for itself and for the next caller."""
-    if any(checkout.is_relative_to(KEPT / name) for name in ("land", "release-tests")):
-        if home := account_registry():
-            os.environ["CARGO_HOME"] = home
-
-
-def use_shared(mode):
-    # Keep existing warm checkouts (including the landing checkout) on
-    # their own incremental history. A shared run writes timings only in
-    # the mount, so a new checkout continues to use the same slot.
-    return (mode == "related" and THREADS == "24" and CODEGEN != "llvm" and not os.environ.get("CARGO_TARGET_DIR")
-            and not Path("target/cargo-timings").is_dir() and shutil.which("bwrap"))
-
-
 if __name__ == "__main__":
     mode, base, *named = sys.argv[1:]
     if named and (mode != "desk" or not set(named) <= set(TABLE["area"])):
         sys.exit("only desk takes areas, and only these: " + " ".join(sorted(TABLE["area"])))
-    if mode == "inside":
-        main("related", base)
-        sys.exit(0)
-    one_registry(Path.cwd())
-    if use_shared(mode):
-        try:
-            shared(base)
-        except OSError as error:
-            print(f"Local target ({error.strerror or error})", flush=True)
     if mode not in ("desk", "related", "staged", "full"):
         sys.exit("expected desk, related, staged or full and a base revision")
+    # The whole run stands in the mount, so that its paths are those of Cargo.
+    if "NEXT_WARM" not in os.environ and warm.usable(Path.cwd().parent):
+        warm.run([sys.executable, "-B", "tools/native.py", *sys.argv[1:]])
     main(mode, base, named)
