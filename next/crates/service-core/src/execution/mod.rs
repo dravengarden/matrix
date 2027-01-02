@@ -13,8 +13,6 @@ use std::{collections::HashMap, time::Duration};
 
 mod storage;
 pub(crate) use storage::{SCHEMA, Stopped, closed, go_on, review, stopping, wish};
-#[cfg(test)]
-mod tests;
 
 mod network;
 pub use machine_link::Line;
@@ -638,3 +636,6 @@ pub(crate) fn reserved_in(tx: &rusqlite::Transaction<'_>, s: &str) -> Result<boo
         .prepare_cached("SELECT 1 FROM execution_routes WHERE session=?")?
         .exists([s])?)
 }
+
+#[cfg(test)]
+mod tests;

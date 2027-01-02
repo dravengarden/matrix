@@ -1519,7 +1519,7 @@ impl Joined {
         if kept.is_empty() || kept.iter().any(|k| k.reason != CLOSES) {
             return Ok(false);
         }
-        let end = std::time::Instant::now() + wait;
+        let end = clock::Instant::now() + wait;
         loop {
             let (mut closed, mut offline) = (true, false);
             for item in kept {
@@ -1527,10 +1527,10 @@ impl Joined {
                 closed &= now == Closing::Done;
                 offline |= now == Closing::Offline;
             }
-            if closed || offline || std::time::Instant::now() >= end {
+            if closed || offline || clock::Instant::now() >= end {
                 return Ok(closed);
             }
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            clock::block(std::time::Duration::from_millis(200));
         }
     }
 
