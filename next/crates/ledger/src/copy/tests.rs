@@ -23,6 +23,10 @@ struct Node {
     copy: Option<Copy>,
     /// On the line, and not there yet.
     late: Vec<Increment>,
+    /// An earlier file `position`.
+    position: Option<Vec<u8>>,
+    /// Which commit of the main it showed last.
+    shown: usize,
 }
 
 impl Node {
@@ -32,6 +36,8 @@ impl Node {
             dir,
             copy: None,
             late: Vec::new(),
+            position: None,
+            shown: 0,
         })
     }
 
@@ -99,9 +105,35 @@ impl Node {
             Answer::Nothing => {}
             Answer::Many { .. } | Answer::Unknown => self.compare(feed, dice)?,
         }
-        if dice.roll(30) == 0 {
-            self.copy = Copy::open(&self.dir)?;
+        Ok(())
+    }
+
+    /// What the service does when the ledger is another one than before.
+    fn step_or_anew(&mut self, feed: &Feed, dice: &mut Dice) -> Result<()> {
+        match self.step(feed, dice) {
+            Err(e) if lost(&e) => {
+                self.copy = None;
+                self.late.clear();
+                Copy::forget(&self.dir)
+            }
+            done => done,
         }
+    }
+
+    /// It stops at any point and comes back, also with a position from before
+    /// its last increment.
+    fn restart(&mut self, dice: &mut Dice) -> Result<()> {
+        let side = self.dir.join("position");
+        let before = std::fs::read(&side).ok();
+        if dice.roll(2) == 0 {
+            self.position = before;
+        } else if let Some(old) = &self.position
+            && self.copy.is_some()
+        {
+            std::fs::write(&side, old)?;
+        }
+        self.copy = None;
+        self.copy = Copy::open(&self.dir)?;
         Ok(())
     }
 
@@ -119,7 +151,7 @@ impl Node {
                 ensure!(checked == "ok", "{checked}");
                 return ensure_same(&all(main)?, &all(&copy.journal())?);
             }
-            self.step(feed, dice)?;
+            self.step_or_anew(feed, dice)?;
         }
         anyhow::bail!("never equal")
     }
@@ -140,10 +172,10 @@ fn all(db: &Journal) -> Result<Vec<(i64, Vec<u8>)>> {
 }
 
 fn change(db: &Journal, dice: &mut Dice) -> Result<()> {
-    let (kind, id) = (dice.roll(12), dice.roll(4000) as i64);
-    let size = [20, 300, 5000, 60_000][dice.roll(4) as usize];
+    let (kind, id) = (dice.roll(13), dice.roll(300) as i64);
+    let size = [20, 300, 2000, 20_000][dice.roll(4) as usize];
     let many = if dice.roll(25) == 0 {
-        400
+        150
     } else {
         1 + dice.roll(4) as i64
     };
@@ -172,7 +204,12 @@ fn change(db: &Journal, dice: &mut Dice) -> Result<()> {
                     (id, id + many * 2),
                 )?;
             }
-            _ => tx.execute_batch("CREATE INDEX IF NOT EXISTS sizes ON things(length(body))")?,
+            11 => tx.execute_batch("CREATE INDEX IF NOT EXISTS sizes ON things(length(body))")?,
+            _ => tx.execute_batch(&format!(
+                "CREATE TABLE IF NOT EXISTS t{0}(a TEXT UNIQUE);
+                 INSERT INTO t{0} VALUES(hex(randomblob(900)))",
+                id % 4
+            ))?,
         }
         Ok(())
     };
@@ -183,37 +220,144 @@ fn change(db: &Journal, dice: &mut Dice) -> Result<()> {
     }
 }
 
+/// Every byte that counts, read as the service reads. SQLite counts its own
+/// commits in the first page, on each host for itself.
+fn bytes(db: &Journal) -> Result<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    db.read_with(|tx| {
+        let mut all = Sha256::new();
+        let mut pages = tx.prepare("SELECT data FROM sqlite_dbpage ORDER BY pgno")?;
+        let mut rows = pages.query([])?;
+        let mut first = true;
+        while let Some(row) = rows.next()? {
+            let mut page: Vec<u8> = row.get(0)?;
+            if std::mem::take(&mut first) {
+                page[24..28].fill(0);
+                page[92..100].fill(0);
+            }
+            all.update(page);
+        }
+        Ok(all.finalize().to_vec())
+    })
+}
+
+/// The ledger that decides, and how it was after each commit.
+struct Main {
+    root: PathBuf,
+    open: Option<(Journal, Feed)>,
+    states: Vec<Vec<u8>>,
+    /// An earlier ledger with its witness is there, to be restored.
+    kept: bool,
+}
+
+impl Main {
+    fn open(&self) -> &(Journal, Feed) {
+        self.open.as_ref().expect("open")
+    }
+
+    fn start(&mut self) -> Result<()> {
+        let db = Journal::open(&self.root.join("main"), &self.root.join("stamp-dir/stamp"))?;
+        let feed = db.feed()?;
+        self.states.push(bytes(&db)?);
+        self.open = Some((db, feed));
+        Ok(())
+    }
+
+    fn copy(&self, from: &str, to: &str) -> Result<()> {
+        let to = self.root.join(to);
+        let _ = std::fs::remove_dir_all(&to);
+        std::fs::create_dir_all(&to)?;
+        for file in std::fs::read_dir(self.root.join(from))? {
+            let file = file?;
+            if file.file_type()?.is_file() {
+                std::fs::copy(file.path(), to.join(file.file_name()))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Stops, and comes back as it was or with an earlier ledger.
+    fn restart(&mut self, dice: &mut Dice) -> Result<()> {
+        self.open = None;
+        let restore = self.kept && dice.roll(3) == 0;
+        if restore {
+            self.copy("kept", "main")?;
+            self.copy("kept-stamp", "stamp-dir")?;
+        } else if dice.roll(2) == 0 {
+            self.copy("main", "kept")?;
+            self.copy("stamp-dir", "kept-stamp")?;
+            self.kept = true;
+        }
+        // Another release may change the tables, or even make the file smaller.
+        let change = match dice.roll(6) {
+            0 => "DROP TABLE IF EXISTS t1; DROP INDEX IF EXISTS sizes;",
+            1 => {
+                "CREATE TABLE IF NOT EXISTS t2(a TEXT UNIQUE); ALTER TABLE t2 ADD COLUMN b TEXT DEFAULT 'x'; ALTER TABLE t2 RENAME COLUMN b TO c; ALTER TABLE t2 DROP COLUMN c;"
+            }
+            2 => "VACUUM;",
+            _ => "",
+        };
+        rusqlite::Connection::open(self.root.join("main/ledger.sqlite"))?.execute_batch(change)?;
+        self.start()?;
+        Ok(())
+    }
+}
+
+/// After each step a copy shows one committed state of the main, byte for byte,
+/// and never one from before what it showed. Or it does not serve.
 fn history(seed: u64, root: &Path) -> Result<()> {
     let mut dice = Dice(seed);
-    let at = root.join("main");
-    let stamp = root.join("stamp");
-    let mut db = Some(Journal::create(&at, &stamp)?);
-    let main = |db: &Option<Journal>| db.clone().context("open");
-    let mut feed = main(&db)?.feed()?;
+    std::fs::create_dir(root.join("stamp-dir"))?;
+    let stamp = root.join("stamp-dir/stamp");
+    drop(Journal::create(&root.join("main"), &stamp)?);
+    let mut main = Main {
+        root: root.to_owned(),
+        open: None,
+        states: Vec::new(),
+        kept: false,
+    };
+    main.start()?;
     let mut nodes = [Node::new(root.join("one"))?, Node::new(root.join("two"))?];
-    change(&main(&db)?, &mut dice)?;
-    for _ in 0..120 {
-        for _ in 0..dice.roll(6) {
-            change(&main(&db)?, &mut dice)?;
+    for step in 0..150 {
+        for _ in 0..dice.roll(4) {
+            change(&main.open().0, &mut dice)?;
+            main.states.push(bytes(&main.open().0)?);
+        }
+        if dice.roll(12) == 0 {
+            main.restart(&mut dice)?;
         }
         // The second one is away for most of the time.
-        let who = usize::from(dice.roll(6) == 0);
-        nodes[who].step(&feed, &mut dice)?;
-        if dice.roll(40) == 0 {
-            drop((feed, db.take()));
-            db = Some(Journal::open(&at, &stamp).context("open again")?);
-            feed = main(&db)?.feed()?;
+        let node = &mut nodes[usize::from(dice.roll(6) == 0)];
+        if dice.roll(6) == 0 {
+            node.restart(&mut dice)?;
+        }
+        node.step_or_anew(&main.open().1, &mut dice)?;
+        for node in &mut nodes {
+            let Some(copy) = node.copy.as_ref().filter(|copy| copy.at() > 0) else {
+                continue;
+            };
+            let here = bytes(&copy.journal())?;
+            let commit = main.states.iter().rposition(|state| *state == here);
+            let commit = commit.with_context(|| format!("step {step}: no state of the main"))?;
+            ensure!(commit >= node.shown, "step {step}: an earlier state");
+            node.shown = commit;
         }
     }
     for node in &mut nodes {
-        node.same(&feed, &main(&db)?, &mut dice)?;
+        let (db, feed) = main.open();
+        node.same(feed, db, &mut dice)?;
+        let copy = node.copy.as_ref().context("copy")?;
+        ensure!(
+            bytes(db)? == bytes(&copy.journal())?,
+            "not equal at the end"
+        );
     }
     Ok(())
 }
 
 #[test]
-fn two_copies_become_equal_whatever_the_line_does() -> Result<()> {
-    let many = std::env::var("COPY_HISTORIES").map_or(1, |n| n.parse().expect("number"));
+fn a_copy_shows_a_committed_state_or_nothing_whatever_happens() -> Result<()> {
+    let many = std::env::var("COPY_HISTORIES").map_or(2, |n| n.parse().expect("number"));
     let first = std::env::var("COPY_SEED").map_or(1, |n| n.parse().expect("number"));
     for seed in first..first + many {
         let tmp = tempfile::tempdir()?;
