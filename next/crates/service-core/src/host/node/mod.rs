@@ -5,16 +5,24 @@
 //! The main knows of no node: each asks for what came after the state it has.
 //! So any number of them may ask, and one that is slow or gone holds up nobody.
 //!
-//! `feed` is the main's side, `follow` keeps the copy, `passing` is the way to
-//! the main, and `serve` decides which of both answers a request.
+//! `feed` is the main's side, `follow` keeps the copy, `node_wire::passing` is
+//! the way to the main, and `serve` decides which of both answers a request.
+//! `check` looks whether both still say the same.
+mod check;
 pub(super) mod feed;
 mod follow;
-mod passing;
 pub(super) mod serve;
-mod wire;
 
+use node_wire as wire;
 use serde::Deserialize;
 use std::path::PathBuf;
+
+// What a node asks the main.
+const NEXT: &str = "/v1/node/next";
+const COMPARE: &str = "/v1/node/compare";
+const PARTS: &str = "/v1/node/parts";
+const CHECK: &str = "/v1/node/check";
+const READ_AT: &str = "/v1/node/read";
 
 /// What this process is for its service. Read once, at the start.
 #[derive(Deserialize)]
@@ -42,4 +50,8 @@ pub(super) struct Main {
     pub(super) main: String,
     /// A file with what `credentials FILE issue node NAME` printed.
     pub(super) credential: PathBuf,
+    /// Compares its answers with those of the main one after the other, as
+    /// after an installation, and not one in a minute.
+    #[serde(default)]
+    pub(super) shadow: bool,
 }

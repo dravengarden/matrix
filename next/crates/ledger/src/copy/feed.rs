@@ -8,6 +8,7 @@ use anyhow::{Result, bail, ensure};
 use clock::Instant;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::Location;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError, TryLockError};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -17,11 +18,13 @@ const HELD: Duration = Duration::from_millis(80);
 const IMAGES: usize = 16 << 20;
 /// Pages in one increment. A message of a person changes about thirty.
 const PAGES: usize = 256;
+/// Pages that are read again in one go.
+pub(super) const CHECKED: u32 = 256;
 
 pub struct Feed {
     journal: Journal,
     /// The position of the commit with the number 0.
-    began: u64,
+    began: AtomicU64,
     state: Mutex<State>,
 }
 
@@ -79,7 +82,7 @@ impl Journal {
         let began = u64::try_from(now.as_millis())? * 1024;
         Ok(Feed {
             journal: self.clone(),
-            began,
+            began: AtomicU64::new(began),
             state: Mutex::new(State {
                 follows: false,
                 floor: 0,
@@ -126,14 +129,18 @@ impl State {
 }
 
 impl Feed {
+    fn began(&self) -> u64 {
+        self.began.load(Ordering::SeqCst)
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether there is anything after this position, now or within that time.
     pub fn wait(&self, after: u64, most: Duration) -> bool {
-        let count = after.saturating_sub(self.began);
-        after < self.began || self.journal.0.commits.after(count, most)
+        let count = after.saturating_sub(self.began());
+        after < self.began() || self.journal.0.commits.after(count, most)
     }
 
     /// Brings all that is known here to the last commit.
@@ -144,13 +151,13 @@ impl Feed {
                 clock::block(Duration::from_millis(1));
             }
             let last = commits.last();
-            let at = self.began + last.count;
+            let at = self.began() + last.count;
             if !state.follows {
                 let log = crate::upkeep::log_file(self.journal.0.readers.path());
                 state.everything();
                 if let Some(count) = commits.follow(log)? {
                     state.follows = true;
-                    state.floor = self.began + count;
+                    state.floor = self.began() + count;
                 }
                 continue;
             }
@@ -161,8 +168,8 @@ impl Feed {
             // Some can be of a commit after `last`, whose turn is the next one.
             for (number, (first, then)) in wrote {
                 if number <= state.size() {
-                    state.changed[index(number)] = self.began + then;
-                    state.images.end(number, self.began + first);
+                    state.changed[index(number)] = self.began() + then;
+                    state.images.end(number, self.began() + first);
                     state.stale.insert(number);
                 }
             }
@@ -341,6 +348,56 @@ impl Feed {
             size: state.size(),
             groups: all,
         })
+    }
+
+    /// Where the ledger is now.
+    pub fn at(&self) -> u64 {
+        self.began() + self.journal.0.commits.last().count
+    }
+
+    /// Whether the file still is what the copies were told. Every page is read
+    /// again, a few in one state and with pauses, so nobody waits for it. If
+    /// not, no position is known from here on, and each copy compares.
+    pub fn check(&self) -> Result<bool> {
+        let (mut next, mut tries) = (1, 0);
+        loop {
+            let mut state = self.state();
+            self.advance(&mut state)?;
+            let last = self.journal.0.commits.last();
+            let same = self.journal.look(Location::caller(), |tx, _| {
+                if self.began() + last.count != state.at
+                    || crate::database::generation(tx)? != last.mark
+                    || !self.journal.0.commits.is(&last)
+                {
+                    return Ok(None);
+                }
+                let size = state.size();
+                let end = size.min(next + CHECKED - 1);
+                for number in next..=end {
+                    if pages::sum(number, &pages::read(tx, number)?) != state.sums[index(number)] {
+                        return Ok(Some((false, true)));
+                    }
+                }
+                Ok(Some((pages::count(tx)? == size, end == size)))
+            })?;
+            match same {
+                // The writer was faster.
+                None => {
+                    tries += 1;
+                    ensure!(tries < 2000, "the ledger changes too fast to check");
+                }
+                Some((false, _)) => {
+                    // A copy with the number of now has something else.
+                    self.began.fetch_add(1, Ordering::SeqCst);
+                    state.follows = false;
+                    return Ok(false);
+                }
+                Some((true, true)) => return Ok(true),
+                Some((true, false)) => next += CHECKED,
+            }
+            drop(state);
+            clock::block(Duration::from_millis(5));
+        }
     }
 
     /// Single pages for a copy that lacks many.

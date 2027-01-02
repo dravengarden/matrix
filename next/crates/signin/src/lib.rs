@@ -344,6 +344,17 @@ impl SignIn {
         self.0.persons.copy(name, text)
     }
 
+    /// On such a host: the sessions that ended here and that the service which
+    /// decides must still hear of, by their names in `grants`.
+    pub fn left(&self) -> std::io::Result<Vec<String>> {
+        self.0.persons.left(self.0.now())
+    }
+
+    /// At that service.
+    pub fn end_left(&self, names: &[String]) -> std::io::Result<()> {
+        self.0.persons.end(names)
+    }
+
     /// Issue and revoke credentials of agents and the CLI.
     pub fn credentials(&self) -> &Credentials {
         &self.0.credentials

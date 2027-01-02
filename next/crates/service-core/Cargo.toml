@@ -33,6 +33,7 @@ rustix = { version = "1", features = ["fs"], optional = true }
 tempfile = { version = "3", optional = true }
 zstd = { version = "0.13", default-features = false, optional = true }
 ids = { path = "../ids", optional = true }
+node-wire = { path = "../node-wire", optional = true }
 actor-contract = { workspace = true, optional = true }
 ledger = { path = "../ledger", optional = true }
 rusqlite = { version = "0.42", features = ["bundled","fallible_uint"], optional = true }
@@ -65,7 +66,7 @@ server = [
     "dep:flate2", "dep:session-push", "dep:machine-floor", "dep:provider-plugins",
     "dep:provider-signals", "dep:hyper", "dep:hyper-util", "dep:tokio-tungstenite",
     "dep:signin", "dep:futures-util", "dep:machine-wire", "dep:base64",
-    "dep:sha2", "dep:rustix", "dep:tempfile", "dep:ids",
+    "dep:sha2", "dep:rustix", "dep:tempfile", "dep:ids", "dep:node-wire",
     "dep:axum", "dep:clock", "dep:cron", "dep:net", "dep:tasks", "dep:tokio", "dep:actor-contract", "dep:anyhow",
     "dep:pack-host", "dep:account-authority", "dep:account-vault", "dep:machine-link",
     "dep:ledger", "dep:transcript", "dep:timings", "dep:rusqlite",

@@ -1701,6 +1701,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "node-wire"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "clock",
+ "futures-util",
+ "hyper",
+ "hyper-util",
+ "net",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tasks",
+ "tokio",
+ "zstd",
+]
+
+[[package]]
 name = "nucleo-matcher"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2528,6 +2549,7 @@ dependencies = [
  "machine-wire",
  "matrix-config",
  "net",
+ "node-wire",
  "pack-host",
  "png",
  "provider-plugins",
