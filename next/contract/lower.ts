@@ -4,6 +4,7 @@ import { check, identifier, validate, type Descriptor, type Shape } from "./ir.t
 
 const reserved = new Set([
   "NonBlankText",
+  "SecretText",
   "Text",
   "Json",
   "Finite",
@@ -60,6 +61,10 @@ function alias(n: Node): Shape {
     case "NonBlankText":
       arity(1);
       return { kind: "text", max: number(args[0]), nonblank: true };
+    // Text that no debug output may show.
+    case "SecretText":
+      arity(1);
+      return { kind: "text", max: number(args[0]), secret: true };
     case "Text":
       arity(1);
       return { kind: "text", max: number(args[0]) };

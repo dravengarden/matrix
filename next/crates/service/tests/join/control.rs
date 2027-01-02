@@ -5,8 +5,12 @@ use super::*;
 mod apart;
 #[path = "control_create.rs"]
 mod created;
+#[path = "control_delegated.rs"]
+mod delegated;
 #[path = "control_more.rs"]
 mod more;
+#[path = "control_reset.rs"]
+mod reset;
 #[path = "control_sessions.rs"]
 mod sessions;
 
@@ -242,6 +246,23 @@ async fn a_message_arrives_once_when_its_answer_is_lost() -> Result<()> {
             )),
         "{told}"
     );
+    // Nobody can take it for a message of the person, and it stays so when
+    // the other session is gone.
+    let items = r.hist("n-a").await?["items"].clone();
+    let notice = items
+        .as_array()
+        .and_then(|i| i.last())
+        .context("no notice")?;
+    let name = notice["prompt"].as_str().context("no name")?;
+    assert_eq!(notice["text"], json!(told));
+    assert_eq!(
+        notice["origin"],
+        json!({"call":name.strip_prefix("notice:"),"child":TARGET})
+    );
+    let forged = r
+        .person(json!({"tag":"prompt","session":"n-a","operation":"notice:mine","text":"x"}))
+        .await;
+    ensure!(forged.is_err_and(|e| e.to_string().contains("reserved operation")));
     r.finish("n-a", "EndTurn").await?;
     r.restart("").await?;
     r.pump(1500).await?;

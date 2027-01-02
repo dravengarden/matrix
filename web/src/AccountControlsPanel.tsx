@@ -89,6 +89,7 @@ export function AccountControlsPanel({ control, observation, disabled, onChange 
       control={<Switch size="small" checked={control.admitted} onChange={(event) => void run(event.target.checked ? "admit" : "unadmit")} />}
       label={<Typography variant="caption">{control.admitted ? "Admitted" : "Not admitted"}</Typography>} />}
     <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+      {control.actions?.pending && <Typography variant="caption" color="text.secondary">Finish or cancel the sign-in under Sign in…</Typography>}
       {actions.clear && <Button size="small" disabled={off} onClick={() => void run("clear")}
         title={reason}>Clear state</Button>}
       {actions.block && <Button size="small" color="error" disabled={off} onClick={() => setConfirming("block")}>Block…</Button>}

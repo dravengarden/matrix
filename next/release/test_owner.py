@@ -51,7 +51,8 @@ class Owner(unittest.TestCase):
             for action, changes in actions.items():
                 for rolling in (True,False):
                     with self.subTest(action=action, rolling=rolling), patch.object(page,"back") as back, \
-                            patch.object(page.subprocess,"run",run), patch.object(page,"counts",lambda:sessions(db)):
+                            patch.object(page.subprocess,"run",run), patch.object(page,"counts",lambda:sessions(db)), \
+                            patch.object(page,"log",lambda _:[]):
                         for sql in changes:
                             db.execute(sql)
                         if action in ("lost row","unexplained disappearance"):

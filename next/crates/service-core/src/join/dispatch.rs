@@ -456,6 +456,7 @@ impl Joined {
                     "grok"
                         | "codex-deepseek"
                         | "deepseek-harness"
+                        | "matrix-pi-deepseek"
                         | "claude-deepseek"
                         | "matrix-pi-openai"
                 )
@@ -573,6 +574,20 @@ impl Joined {
             if !person {
                 return Ok(None);
             }
+        }
+        if effect.kind == "start_worker" && self.call_withdrawn(session)? {
+            // It no longer asks anyone for a place.
+            if self
+                .runtime
+                .lock()
+                .unwrap()
+                .waiting
+                .remove(session)
+                .is_some()
+            {
+                self.changed(session);
+            }
+            return Ok(None);
         }
         if effect.kind == "start_worker" {
             let gate = (self.gate)(session);
@@ -954,8 +969,11 @@ impl Joined {
                 let pending = pending?;
                 self.recovered();
                 // A timeout can finish More without another incoming frame.
-                link.flush_reports()
-                    .map_err(|_| anyhow::anyhow!("account reports pending"))?;
+                let reports = link
+                    .flush_reports()
+                    .map_err(|_| anyhow::anyhow!("account reports pending"));
+                self.whole("reports", &reports);
+                reports?;
                 self.whole("edits", &self.expire_edits().await);
                 self.whole("wake", &self.wake_queues().await);
                 if self.offers.automations {
@@ -967,20 +985,24 @@ impl Joined {
                 self.whole("refresh", &self.after_refresh());
                 self.whole("again", &self.start_again().await);
                 self.whole("reload", &self.reload_ready().await);
-                let sessions = self.pending_sessions()?;
+                let sessions = self.pending_sessions();
+                self.whole("sessions", &sessions);
+                let sessions = sessions?;
                 let mut waiting = Vec::new();
                 for session in sessions {
                     if *stop.borrow() || stop.has_changed().is_err() {
                         return Ok(());
                     }
                     let held = pending.binary_search(&session).is_ok();
-                    match self.dispatch_one(link, &session, held, &bind).await {
-                        Ok(()) if !held => {
-                            self.dispatch_status(&session, false)?;
-                            waiting.push(session);
-                        }
-                        Ok(()) => {}
-                        Err(_) => self.dispatch_status(&session, true)?,
+                    let failed = match self.dispatch_one(link, &session, held, &bind).await {
+                        Ok(()) if held => continue,
+                        done => done.is_err(),
+                    };
+                    let told = self.dispatch_status(&session, failed);
+                    self.whole("status", &told);
+                    told?;
+                    if !failed {
+                        waiting.push(session);
                     }
                 }
                 self.sleep_workers(link, &waiting);

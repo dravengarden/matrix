@@ -37,6 +37,19 @@ fn sign_in(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// SLOW_PROVIDER, or the one that the other measurements use.
+fn provider() -> String {
+    std::env::var("SLOW_PROVIDER").unwrap_or_else(|_| "codex".into())
+}
+/// SLOW_USED: how full a context is after each turn. Nine tenths of it were
+/// read from the cache.
+fn used(turns: u64) -> u64 {
+    std::env::var("SLOW_USED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20_000 + turns)
+}
+
 struct Worker {
     launch: Value,
     epoch: String,
@@ -44,6 +57,8 @@ struct Worker {
     log: Vec<(u64, Value)>,
     /// The open turn, its question, and how often its text was replaced.
     turn: Option<(Value, Option<String>)>,
+    /// Work that goes on after the turn.
+    background: usize,
 }
 /// What the Machine still has to say, by time.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -63,8 +78,10 @@ impl Peer {
         let w = &self.workers[id];
         let mut v = snapshot(&json!({"session":w.launch}));
         v["worker_epoch"] = json!(w.epoch);
+        v["generation"] = w.launch["generation"].clone();
         v["last_runtime_seq"] = json!(w.seq);
         v["state"] = json!(state);
+        v["background_tasks"] = json!(w.background);
         v
     }
     async fn tell(&mut self, ws: &mut Socket, id: &str, body: Value) -> Result<()> {
@@ -129,6 +146,34 @@ impl Peer {
             return self.say(id, 300, &json!({"event":"permission_request","request_id":ask,"tool_call":{"toolCallId":t,"title":"cargo test","kind":"execute"},
                 "options":[{"optionId":"allow","name":"Allow once","kind":"allow_once"},{"optionId":"deny","name":"Reject","kind":"reject_once"}]}));
         }
+        // It works until a person stops it.
+        if words.contains("keep working") {
+            return self.say(id, 300, &Self::text("Still at it. "));
+        }
+        // The worker goes away in the middle of this turn.
+        if words.contains("die at work") {
+            self.say(id, 300, &Self::text("It breaks off "));
+            return self.say(
+                id,
+                600,
+                &json!({"event":"status","state":"exited","detail":"killed"}),
+            );
+        }
+        // A server that stays, and with "and wait" also work with an end.
+        if words.contains("serve a page") {
+            let task = |n: u32, kind: &str| json!({"entity_type":"terminal","task_id":n.to_string(),"status":"running","title":kind,"task_kind":kind});
+            let mut tasks = vec![task(1, "daemon")];
+            if words.contains("and wait") {
+                tasks.push(task(2, "command"));
+            }
+            self.workers.get_mut(id).unwrap().background = tasks.len();
+            self.say(
+                id,
+                100,
+                &json!({"event":"update","update":{"sessionUpdate":"cowboy_worker_task_report",
+                "report":{"source":"native_acp","owner":id,"fresh":true,"tasks":tasks}}}),
+            );
+        }
         let mut at = 300;
         if words.contains("work on") {
             for n in 0..12 {
@@ -170,12 +215,14 @@ impl Peer {
         self.say(
             id,
             at,
-            &json!({"event":"context_usage","used":20000 + self.turns,"size":258_400}),
+            &json!({"event":"context_usage","used":used(self.turns),"size":258_400}),
         );
         self.say(
             id,
             at,
-            &json!({"event":"turn_ended","turn_id":t,"stop_reason":"EndTurn"}),
+            &json!({"event":"turn_ended","turn_id":t,"stop_reason":"EndTurn","usage":{
+                "total_tokens":used(self.turns) + 40,"input_tokens":used(self.turns),
+                "output_tokens":40,"cached_input_tokens":used(self.turns) / 10 * 9}}),
         );
     }
     async fn hear(&mut self, ws: &mut Socket, msg: &Value) -> Result<()> {
@@ -210,6 +257,32 @@ impl Peer {
                 let known = self.workers.contains_key(&id);
                 println!("MACHINE {} {id} {}", millis(), cmd["command"]);
                 match cmd["command"].as_str() {
+                    // SLOW_NEVER names, by number, the one that cannot start.
+                    Some("ensure_session")
+                        if std::env::var("SLOW_NEVER")
+                            .is_ok_and(|n| id == format!("n-t{n:0>7}")) =>
+                    {
+                        self.count += 1;
+                        let worker = Worker {
+                            launch: cmd["session"].clone(),
+                            epoch: format!("w{}-{}", millis(), self.count),
+                            seq: 0,
+                            log: vec![],
+                            turn: None,
+                            background: 0,
+                        };
+                        self.workers.insert(id.clone(), worker);
+                        let v = self.state(&id, "starting");
+                        send(ws, json!({"type":"snapshot","worker":v})).await?;
+                        self.tell(
+                            ws,
+                            &id,
+                            json!({"event":"status","state":"crashed","detail":"no login"}),
+                        )
+                        .await?;
+                        let v = self.state(&id, "crashed");
+                        send(ws, json!({"type":"snapshot","worker":v})).await?;
+                    }
                     Some("ensure_session") => {
                         self.count += 1;
                         let epoch = format!("w{}-{}", millis(), self.count);
@@ -221,6 +294,7 @@ impl Peer {
                                 seq: 0,
                                 log: vec![],
                                 turn: None,
+                                background: 0,
                             },
                         );
                         send(
@@ -295,6 +369,11 @@ impl Peer {
                         let msg = serde_json::from_str(&t)?;
                         self.hear(ws, &msg).await?;
                     }
+                    Some(Ok(Message::Ping(bytes))) => {
+                        if let Some(facts) = crate::floor::reply(&bytes)? {
+                            ws.send(Message::Text(facts.into())).await?;
+                        }
+                    }
                     Some(Ok(_)) => {}
                     _ => return Ok(false),
                 },
@@ -315,10 +394,16 @@ impl Peer {
                     continue;
                 }
                 let body: Value = serde_json::from_str(&body)?;
-                if body["event"] == "turn_ended" {
+                let ends = body["event"] == "turn_ended";
+                let exits = body["event"] == "status" && body["state"] == "exited";
+                if ends || exits {
                     self.workers.get_mut(&id).unwrap().turn = None;
                 }
                 self.tell(ws, &id, body).await?;
+                if exits || (ends && self.workers[&id].background > 0) {
+                    let v = self.state(&id, if exits { "exited" } else { "running" });
+                    send(ws, json!({"type":"snapshot","worker":v})).await?;
+                }
             }
         }
         Ok(true)
@@ -370,9 +455,13 @@ async fn seed() -> Result<()> {
     let Ok(root) = root() else { return Ok(()) };
     fs::create_dir_all(&root)?;
     let session = PathBuf::from(std::env::var("SESSION_FIXTURE")?).canonicalize()?;
-    let cfg = initialize_account(&root, "codex", true, &binary(), &session)?;
+    let provider = provider();
+    let cfg = initialize_account(&root, &provider, true, &binary(), &session)?;
     let mut config: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     config["signin"]["session_seconds"] = json!(43200);
+    if provider == "antigravity" {
+        config["floors"] = json!({"fixture":crate::floor::set(&root)?});
+    }
     if let Ok(more) = std::env::var("SLOW_OFFERS") {
         let offers: serde_json::Map<String, Value> = serde_json::from_slice(&fs::read(more)?)?;
         config.as_object_mut().unwrap().extend(offers);
@@ -397,9 +486,25 @@ async fn seed() -> Result<()> {
             .unwrap_or(other)
     };
     let minute = Duration::from_secs(60);
+    // SLOW_FAMILY: the later sessions carry out tasks of the first one.
+    let family = |s: u64| {
+        if s > 0 && std::env::var("SLOW_FAMILY").is_ok() {
+            format!(
+                "\n\n[Matrix delegation] task t{s}-demo from n-t0000000 (\"Plan\"); owned paths: as stated below\n\nDo it."
+            )
+        } else {
+            String::new()
+        }
+    };
     for s in 0..count("SLOW_SESSIONS", 5) {
         let id = format!("n-t{s:07}");
-        ask(&host, &json!({"tag":"create","session":id,"operation":format!("c-{s:07}"),"provider":"codex","first":format!("Please work on module {s} and repair the failing test.")})).await?;
+        ask(&host, &json!({"tag":"create","session":id,"operation":format!("c-{s:07}"),"provider":provider,"first":format!("Please work on module {s} and repair the failing test.{}", family(s))})).await?;
+        if std::env::var("SLOW_NEVER").is_ok_and(|n| n == s.to_string()) {
+            let until = Instant::now() + Duration::from_secs(2);
+            peer.run(&mut ws, minute, |_| Instant::now() > until)
+                .await?;
+            continue;
+        }
         // Every fifth is as long as a day of work.
         for n in 0..count("SLOW_PROMPTS", if s % 5 == 4 { 28 } else { 15 }) {
             if n > 0 {
@@ -421,7 +526,13 @@ async fn seed() -> Result<()> {
                 break;
             }
             if worker["state"] == "available" {
-                let _ = ask(&host, &json!({"tag":"end_worker","operation":format!("end-{s}-{n}"),"session":id,"attempt_id":worker["attempt_id"]})).await;
+                // A conversation that a prompt alone wakes again was put to sleep.
+                let end = if std::env::var_os("SLOW_USED").is_some() {
+                    json!({"tag":"hibernate","operation":format!("end-{s}-{n}"),"session":id})
+                } else {
+                    json!({"tag":"end_worker","operation":format!("end-{s}-{n}"),"session":id,"attempt_id":worker["attempt_id"]})
+                };
+                let _ = ask(&host, &end).await;
             }
             let until = Instant::now() + Duration::from_millis(100);
             peer.run(&mut ws, minute, |_| Instant::now() > until)
@@ -459,7 +570,8 @@ async fn serve() -> Result<()> {
     let cfg = root.join("settings.json");
     let mut config: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     config["page"] = json!(std::env::var("SLOW_PAGE")?);
-    config["listen"] = json!("127.0.0.1:8081");
+    config["listen"] =
+        json!(std::env::var("SLOW_LISTEN").unwrap_or_else(|_| "127.0.0.1:8081".into()));
     if let Ok(more) = std::env::var("SLOW_CONFIG") {
         let more: serde_json::Map<String, Value> = serde_json::from_str(&more)?;
         config.as_object_mut().unwrap().extend(more);
@@ -469,23 +581,30 @@ async fn serve() -> Result<()> {
     let machine: Value = serde_json::from_slice(&fs::read(root.join("machine"))?)?;
     let key = PathBuf::from(machine["key"].as_str().unwrap());
     let enc = machine["encryption"].as_str().unwrap().to_owned();
+    if config["floors"].is_object() {
+        crate::floor::set(&root)?;
+    }
     let mut host = Process::start_with(&cfg, &binary()).await?;
     let mut peer = Peer::default();
     let mut ws = peer.dial(&host, &key, &enc).await?;
     // The person measures in the first session, so its agent runs again.
-    let id = "n-t0000000";
-    println!(
-        "{}",
-        ask(
-            &host,
-            &json!({"tag":"resume","operation":format!("r-{}",millis()),"session":id})
-        )
-        .await?
-    );
-    peer.run(&mut ws, Duration::from_secs(20), |p| {
-        p.workers.contains_key(id)
-    })
-    .await?;
+    // SLOW_RESUME names more sessions, by number.
+    let more = std::env::var("SLOW_RESUME").unwrap_or_default();
+    for n in std::iter::once("0").chain(more.split_whitespace()) {
+        let id = format!("n-t{n:0>7}");
+        println!(
+            "{}",
+            ask(
+                &host,
+                &json!({"tag":"resume","operation":format!("r-{n}-{}",millis()),"session":id})
+            )
+            .await?
+        );
+        peer.run(&mut ws, Duration::from_secs(20), |p| {
+            p.workers.contains_key(&id)
+        })
+        .await?;
+    }
     fs::write(root.join("ready"), "")?;
     let stop = root.join("stop");
     let day = Duration::from_secs(86_400);

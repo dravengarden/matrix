@@ -1,5 +1,14 @@
 use super::*;
 
+/// A run is read together with its session.
+fn install(tx: &Transaction<'_>) -> Result<()> {
+    super::install(tx)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS service_sessions(session TEXT PRIMARY KEY, registration BLOB NOT NULL)",
+    )?;
+    Ok(())
+}
+
 fn command(value: Value) -> AutomationCommand {
     serde_json::from_value(value).unwrap()
 }
@@ -639,6 +648,9 @@ async fn a_run_or_a_schedule_that_cannot_be_read_holds_up_no_other_one() -> Resu
         "{states:?}"
     );
     let faults = service.dispatch_faults().context("not shown")?;
-    assert_eq!(faults, json!({"sessions":1,"steps":["automations"]}));
+    // The run that cannot be read, and the schedule with an impossible interval.
+    assert_eq!(faults["sessions"], 2, "{faults}");
+    assert_eq!(faults["steps"], json!(["automations"]));
+    assert_eq!(faults["whole"], json!([]));
     Ok(())
 }

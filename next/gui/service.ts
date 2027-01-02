@@ -89,7 +89,7 @@ export const TRASHED = "This session is in Trash. Restore it to continue.";
 const clear = (reason: string): string => (reason === IN_TRASH ? TRASHED : reason);
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes,call_rounds,order,review_model,senders,planner,sidebar,began";
+const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes,call_rounds,order,review_model,senders,planner,sidebar,found_by,child_states,began";
 const post = (body: unknown, patience: number | AbortSignal = 15000, reads = READS): RequestInit => ({
   method: "POST",
   signal: typeof patience === "number" ? AbortSignal.timeout(patience) : patience,
@@ -773,8 +773,6 @@ export function newSession(id: string): boolean {
   return id.startsWith("n-") && id.length > 2;
 }
 
-// A continued child can have a different current call. Use the stable
-// parent-scoped receipt even on a cold page, without a prior list entry.
 export class CallChildren {
   observe({ parent, call, session }: T_Summary): boolean {
     return (
@@ -784,18 +782,5 @@ export class CallChildren {
       newSession(session) &&
       parent !== session
     );
-  }
-  link(parent: string, child: string): string | undefined {
-    if (
-      !newSession(parent) ||
-      parent === child ||
-      !/^n-[a-zA-Z0-9_-]{1,126}$/.test(child) ||
-      typeof location === "undefined" ||
-      location.protocol !== "https:"
-    )
-      return undefined;
-    const url = new URL("/", location.origin);
-    url.searchParams.set("session", child);
-    return url.href;
   }
 }

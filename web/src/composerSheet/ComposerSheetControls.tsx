@@ -72,7 +72,7 @@ export function SessionActionConfirmDialog({
               <Box
                 component="code"
                 sx={{
-                  fontFamily: "ui-monospace, monospace",
+                  fontFamily: "ui-monospace, SFMono-Regular, monospace",
                   px: 0.5,
                   py: 0.125,
                   borderRadius: 0.75,

@@ -250,10 +250,10 @@ async function runSurface(surface: "mobile" | "desktop", observe?: (surface: str
     check(lifecycleWrites.length === 0, "reopening native sign-in never automatically starts another login");
     dialogButton("Check status")!.click();
     await until(() => Boolean(document.querySelector("[data-subscription-authorization] [data-link-browser-unavailable]")));
-    check(!dialogButton("Copy sign-in link") && !document.querySelector('a[href^="https://claude.ai/oauth/"]') &&
+    check(Boolean(dialogButton("Copy link") && dialogButton("Open sign-in on this device")) && !document.querySelector('a[href^="https://claude.ai/oauth/"]') &&
       ![...document.querySelectorAll("input")].some((node) => node.value.includes("state=private")) &&
       !document.body.textContent!.includes("state=private"),
-      "native sign-in neither shows, copies nor opens its link on this device; without its Machine browser it explains why");
+      "device actions are available without exposing the private address");
     check(!sessionStorage.getItem(loginKey)!.includes("private"), "authorization link stays out of persisted recovery metadata");
     await observe?.(surface, "login");
     await until(() => Boolean(dialogButton("Cancel sign-in") && !dialogButton("Cancel sign-in")!.disabled));

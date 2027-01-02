@@ -1,6 +1,6 @@
 //! Agent API calls use the same account checks, child and receipt transaction
 //! as the installed gateway. The wire request cannot supply a parent.
-use super::*;
+use super::{super::agent_use, *};
 
 #[derive(Debug)]
 pub struct Start {
@@ -134,6 +134,7 @@ impl Row {
             })?;
         let state = match self.state.as_str() {
             "open" if view["approval_waiting"] == true => "waiting_input",
+            "open" if view["reason"].is_string() => "queued",
             "open" => "running",
             "finished" => "completed",
             "stopped" => "cancelled",
@@ -142,6 +143,12 @@ impl Row {
         };
         let mut value = json!({"call_id":self.id,"request_id":op,"child_session_id":self.child,"state":state,"purpose":self.managed_purpose(),
       "provider":root.registration(&self.child)?.provider,"created_at_ms":created,"updated_at_ms":ended.unwrap_or(created),"finished_at_ms":ended});
+        if state == "queued" {
+            value["waiting"] = json!({"reason":view["reason"],"since_ms":created});
+        }
+        if let Some(code) = view.get("error") {
+            value["error"] = json!({"code":code});
+        }
         if images::is_image(self.managed_purpose()) {
             images::project(root, &self.id, &mut value)?;
         }
@@ -215,14 +222,14 @@ pub(super) fn capabilities(
         let mut settings = agent_defaults::effective(tx, owner, &reg.provider, limits.open.min(3))?;
         session_tools::narrow(tx, parent, &reg.provider, &mut settings["calls"])?;
         let mut policy = settings["calls"].take();
+        let choices = agent_use::read(tx, owner)?;
         policy["targets"]
             .as_array_mut()
             .context("missing targets")?
             .retain(|v| {
-                v["agent"].as_str().is_some_and(|p| {
-                    !root.person_only_account(p)
-                        && root.members.values().any(|(provider, _)| provider == p)
-                })
+                v["agent"]
+                    .as_str()
+                    .is_some_and(|p| root.callable(&choices, p))
             });
         Ok(policy)
     })

@@ -128,12 +128,11 @@ const live = `globalThis.matrixNewAccess === "ready" && globalThis.slowLive === 
 const settled = `!/Saving…|Sending…|Delivery unconfirmed/.test(document.body.innerText)`;
 const rowShown = `[...document.querySelectorAll('[data-desktop-item^="n-"], [data-session-id^="n-"], [data-session-row]')].some(node => node.getClientRects().length)`;
 
-async function start(kind: Kind, dir: string): Promise<{ context: BrowserContext; page: Page; watched: Watched }> {
+async function start(kind: Kind, dir: string, engine = kind === "webkit" ? webkit : chromium): Promise<{ context: BrowserContext; page: Page; watched: Watched }> {
   const phone = kind !== "desktop";
-  const engine = kind === "webkit" ? webkit : chromium;
   const context = await engine.launchPersistentContext(dir, {
-    args: kind === "webkit" ? [] : ["--no-sandbox", `--ignore-certificate-errors-spki-list=${SPKI}`],
-    ...(kind === "webkit" ? { ignoreHTTPSErrors: true } : {}),
+    args: engine === webkit ? [] : ["--no-sandbox", `--ignore-certificate-errors-spki-list=${SPKI}`],
+    ...(engine === webkit ? { ignoreHTTPSErrors: true } : {}),
     bypassCSP: true, isMobile: phone, hasTouch: phone,
     viewport: phone ? { width: 390, height: 844 } : { width: 1400, height: 920 },
   });
@@ -487,8 +486,81 @@ async function queueRows(): Promise<void> {
   }
 }
 
+/** A prompt to a conversation that rested longer than its cache lives, for
+ * each screen with a conversation of its own. See README.md. */
+async function renewal(): Promise<void> {
+  const line = pick(Object.keys(lines) as Line[], ["evening"])[0] ?? "evening";
+  for (const [n, kind, engine] of [[0, "desktop", "chromium"], [1, "phone", "chromium"], [2, "webkit", "webkit"], [3, "desktop", "webkit"]] as const) {
+    const id = session(n + 1);
+    const phone = kind !== "desktop";
+    shape(line);
+    const { context, page } = await start(kind, mkdtempSync(join(tmpdir(), "renewal-")), engine === "webkit" ? webkit : chromium);
+    try {
+      await page.goto(url + "?session=" + id, { waitUntil: "commit" });
+      const has = (text: string, after = "") => page.waitForFunction(([id, text, after]) =>
+        [...document.querySelectorAll<HTMLElement>(`[data-transcript-session="${id}"]`)].some((node) =>
+          node.getClientRects().length > 0 && node.innerText.split(after || "no such words").at(-1)?.includes(text ?? "")), [id, text, after] as const);
+      const words = () => page.evaluate(() => document.body.innerText);
+      await has("begins");
+      await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready" && Reflect.get(globalThis, "slowLive") === true);
+      assert(!(await words()).includes("Fresh context"));
+      // Asked by the page, whose session no other client renews or ends.
+      const view = () => page.evaluate(async (session) => {
+        const headers = { "content-type": "application/json" };
+        const answer = await fetch("/v1/cache", { method: "POST", headers, body: JSON.stringify({ session }) });
+        return await answer.json();
+      }, id);
+      const before = await view();
+      assert.equal(before.renewal.due, true, JSON.stringify(before.renewal));
+      assert.equal(before.metrics.totals.renewed_turns, 0);
+      const cue = page.locator("[data-composer-action=cache-glance]").filter({ visible: true }).first();
+      if (!phone) {
+        await cue.waitFor();
+        assert.equal(await cue.getAttribute("data-cache-glance-status"), "Cold");
+      }
+      const mark = `mark${++count}`;
+      await type(page, phone, `${mark} say something`);
+      await page.screenshot({ path: join(OUT, `renewal-${engine}-${kind}-before.png`) });
+      if (phone) await press(page, phone);
+      else {
+        await page.getByRole("button", { name: /Choose delivery mode/ }).first().click();
+        await page.locator("[role=menuitem][data-delivery-command=next]").click();
+      }
+      await has("Fresh context");
+      await has("word39", mark);
+      await page.waitForFunction(() => !/Saving…|Sending…|Delivery unconfirmed/.test(document.body.innerText));
+      const text = await words();
+      assert(!text.includes("system-reminder") && !text.includes("Context renewed"), "the digest is not for the person");
+// The list draws its rows anew while it grows. Two of them would stay.
+      await page.waitForFunction((words) => document.body.innerText.split(words).length === 2, mark + " say something");
+      if (!phone) await page.waitForFunction(() => document.querySelector("[data-composer-action=cache-glance]")?.getAttribute("data-cache-glance-status") !== "Cold");
+      await page.reload({ waitUntil: "commit" });
+      await has("Fresh context");
+      await page.screenshot({ path: join(OUT, `renewal-${engine}-${kind}-after.png`) });
+      let after = await view();
+      // The end of the turn follows its last word.
+      for (let n = 0; n < 40 && after.metrics.totals.renewed_turns === 0; n++) {
+        await pause(250);
+        after = await view();
+      }
+      assert.deepEqual([after.renewal.due, after.metrics.totals.renewed_turns], [false, 1]);
+      const log = readFileSync(join(OUT, "service.log"), "utf8").split("\n").filter((text) => text.includes(` ${id} `));
+      assert.equal(log.filter((text) => text.includes('"prompt"')).length, 1, "sent once");
+      console.log("ok", line, engine, kind);
+    } catch (error) {
+      await page.screenshot({ path: join(OUT, `failed-renewal-${engine}-${kind}.png`) }).catch(() => undefined);
+      console.log("FAILED", line, engine, kind, String(error).split("\n")[0], error instanceof Error ? error.stack?.match(/measure.mts:\d+/g)?.join(" ") : "");
+      process.exitCode = 1;
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 if (chosen.includes("queueRows")) {
   await queueRows();
+} else if (chosen.includes("renewal")) {
+  await renewal();
 } else {
   for (const line of pick(Object.keys(lines) as Line[], ["200", "400", "800"]))
     for (let round = 1; round <= rounds; round++)

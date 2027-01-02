@@ -672,6 +672,73 @@ async fn a_whole_conversation_is_searched() -> Result<()> {
     Ok(())
 }
 
+/// What a person did not write is never told as theirs.
+#[tokio::test]
+async fn a_search_names_who_wrote_a_message() -> Result<()> {
+    let (_root, mut s) = fixture(1)?;
+    s.offers.transcript_search = true;
+    for (seq, op) in [(1, "mine"), (2, "agent-1"), (3, "notice:w")] {
+        let text = said(seq, chunk("user_message_chunk", op, "a pelican"));
+        s.db.write_with(|tx| {
+            let text = text.replace(r#""cmid":"attempt""#, &format!(r#""cmid":"{op}""#));
+            transcript::Stream::new("n-0", "z")?.receive(tx, text)?;
+            tx.execute(
+                "INSERT INTO service_ops VALUES('n-0',?,?,?)",
+                (format!("command:{op}"), b"{}".to_vec(), op),
+            )?;
+            tx.execute("INSERT INTO service_begin VALUES(?,'n-0','z',?)", (op, seq))?;
+            Ok(())
+        })?;
+        s.follow("n-0", "z", seq + 1).await?;
+    }
+    let ask = |reads: &'static str| {
+        let s = s.clone();
+        async move {
+            let r = s
+                .read_routes()
+                .layer(Extension(Caller::Person {
+                    subject: "reader".into(),
+                }))
+                .oneshot(
+                    HttpRequest::post("/v1/transcript/search")
+                        .header("content-type", "application/json")
+                        .header("matrix-reads", reads)
+                        .body(Body::from(
+                            json!({"session":"n-0","text":"pelican"}).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let found: Value = serde_json::from_slice(&to_bytes(r.into_body(), 1 << 20).await?)?;
+            let hits = found["found"].as_array().context("no hits")?.clone();
+            anyhow::Ok(
+                hits.iter()
+                    .map(|h| (h["person"] == true, h["by"].clone()))
+                    .collect::<Vec<_>>(),
+            )
+        }
+    };
+    assert_eq!(
+        ask("found_by").await?,
+        [
+            (false, json!("notice")),
+            (false, json!("session")),
+            (true, Value::Null)
+        ]
+    );
+    // An older page refuses a field it does not know.
+    assert_eq!(
+        ask("files").await?,
+        [
+            (false, Value::Null),
+            (false, Value::Null),
+            (true, Value::Null)
+        ]
+    );
+    Ok(())
+}
+
 /// The clear between two reads of one question.
 #[tokio::test]
 async fn a_clear_during_a_search_takes_back_what_was_found() -> Result<()> {
@@ -1496,5 +1563,119 @@ async fn reply_boundary_packed_tail_matches_service_37() -> Result<()> {
     let next = page(&s, json!({"session":"n-0","limit":32})).await;
     let appended = serde_json::to_string(&next.events[3..])?;
     assert!(std::str::from_utf8(&delta)?.contains(&format!("\"events\":{appended}")));
+    Ok(())
+}
+
+/// A report replaces the tasks of its owner, and a daemon is no reason to wait.
+#[tokio::test]
+async fn daemons_are_counted_apart_from_other_work() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let report = |seq: u64, owner: &str, tasks: &[(&str, &str)]| {
+        let mut frame: Value = serde_json::from_str(&raw("z", 1)).unwrap();
+        frame["frame"]["runtime_seq"] = json!(seq);
+        let tasks: Vec<_> = tasks
+            .iter()
+            .map(|(kind, status)| json!({"entity_type":"terminal","task_id":"1","status":status,"title":"t","task_kind":kind}))
+            .collect();
+        frame["frame"]["event"]["update"] = json!({"sessionUpdate":"cowboy_worker_task_report",
+            "report":{"source":"native_acp","owner":owner,"fresh":true,"tasks":tasks}});
+        frame.to_string()
+    };
+    let add = |seq: u64, text: String| {
+        s.db.write_with(|tx| {
+            event(tx, seq, text)?;
+            reads::index(tx, "n-0", "z", seq, 1)
+        })
+    };
+    let count = || s.db.read_with(|tx| states::daemons(tx, "n-0", 2));
+    s.db.write_with(|tx| {
+        tx.execute(
+            "INSERT INTO service_runs(session,revision,epoch,worker) VALUES('n-0',1,1,'z')",
+            [],
+        )?;
+        Ok(())
+    })?;
+    assert_eq!(count()?, None);
+    add(
+        1,
+        report(
+            1,
+            "a",
+            &[
+                ("daemon", "running"),
+                ("command", "running"),
+                ("daemon", "done"),
+            ],
+        ),
+    )?;
+    assert_eq!(count()?, Some(1));
+    add(
+        2,
+        report(2, "b", &[("daemon", "running"), ("daemon", "starting")]),
+    )?;
+    // Never more than the worker counts.
+    assert_eq!(count()?, Some(2));
+    add(3, report(3, "b", &[]))?;
+    assert_eq!(count()?, Some(1));
+    // The tasks of an earlier worker are gone with it.
+    s.db.write_with(|tx| {
+        tx.execute("UPDATE service_runs SET worker='y'", [])?;
+        Ok(())
+    })?;
+    assert_eq!(count()?, None);
+    Ok(())
+}
+
+/// The reports of earlier workers are never searched for those of this one.
+#[tokio::test]
+async fn old_reports_do_not_make_the_daemons_dearer() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    s.db.write_with(|tx| {
+        tx.execute_batch(
+            "INSERT INTO service_runs(session,revision,epoch,worker) VALUES('n-0',1,1,'now')",
+        )?;
+        Ok(())
+    })?;
+    let mut steps = Vec::new();
+    for (from, to) in [(1, 100), (101, 100_000)] {
+        s.db.write_with(|tx| {
+            tx.execute(
+                "WITH RECURSIVE n(i) AS (SELECT ?1 UNION ALL SELECT i+1 FROM n WHERE i<?2)
+                 INSERT INTO service_frames SELECT 'n-0',i,'old',i,0,'worker_tasks' FROM n",
+                (from, to),
+            )?;
+            Ok(())
+        })?;
+        let begun = std::time::Instant::now();
+        steps.push(s.db.read_with(|tx| {
+            let mut q = tx.prepare(states::REPORTED)?;
+            assert!(q.query(("n-0", states::REPORTS))?.next()?.is_none());
+            Ok(q.get_status(rusqlite::StatementStatus::VmStep))
+        })?);
+        println!("{to} reports: {steps:?} steps, {:?}", begun.elapsed());
+    }
+    assert_eq!(steps[0], steps[1]);
+    Ok(())
+}
+
+/// Nothing was ever begun: the child never started. A call has its own row.
+#[tokio::test]
+async fn a_child_that_never_worked_failed_to_start() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let mut row = s.summary("n-0", &s.registration("n-0")?)?;
+    row.start = serde_json::from_value(json!({"tag":"refused","reason":"no place"}))?;
+    let broken = |row: &Summary| -> Result<Option<Broken>> {
+        let mut row = row.clone();
+        s.describe_states(&mut row, None)?;
+        Ok(row.broken)
+    };
+    assert!(broken(&row)?.is_none(), "a person's own session");
+    row.parent = Some("n-9".into());
+    assert!(matches!(broken(&row)?, Some(Broken::FailedStart)));
+    s.db.write_with(|tx| {
+        tx.execute("INSERT INTO service_begin VALUES('t','n-0','z',1)", [])?;
+        Ok(())
+    })?;
+    assert!(broken(&row)?.is_none(), "it has worked before");
     Ok(())
 }
