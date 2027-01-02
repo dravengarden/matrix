@@ -249,8 +249,10 @@ async fn a_sign_in_is_observed_and_cancelled() -> Result<()> {
         .act("stop", "accounts.login_cancel_request", named)
         .await?;
     assert_eq!(said["value"]["status"], "cancellation_requested", "{said}");
-    r.until("no cancellation", |r| r.commands("cancel_login_request") == 1)
-        .await?;
+    r.until("no cancellation", |r| {
+        r.commands("cancel_login_request") == 1
+    })
+    .await?;
     assert_eq!(r.commands("begin_native_login"), 1);
     r.host.stop().await
 }
