@@ -171,7 +171,7 @@ function CallApprovalCard(props: DesktopAttentionRequestCardProps & { request: C
 
 function InstallCard(props: DesktopAttentionRequestCardProps & { request: InstallAttention }) {
   const { card, subject } = props.request;
-  const { busy, failure, answer } = useInstallAnswer(card);
+  const { busy, failure, signIn, answer } = useInstallAnswer(card);
   return (
     <DesktopApprovalDockView
       {...commonProps(props)}
@@ -201,7 +201,7 @@ function InstallCard(props: DesktopAttentionRequestCardProps & { request: Instal
       noticeTone="error"
     >
       <WidgetEvidence>
-        <InstallRequestFacts card={card} />
+        <InstallRequestFacts card={card} signIn={signIn} />
       </WidgetEvidence>
     </DesktopApprovalDockView>
   );

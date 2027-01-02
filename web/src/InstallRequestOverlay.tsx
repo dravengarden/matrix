@@ -3,6 +3,7 @@ import { Box, Button, Stack, Typography } from "@mui/material";
 import ExtensionOutlined from "@mui/icons-material/ExtensionOutlined";
 import { approvalButtonSx } from "./approvalCardStyle";
 import { useArrivalPressGuard } from "./arrivalPressGuard";
+import { ExternalSignInButton } from "./auth/ExternalSignInButton";
 import { frostedPanel, frostedPill } from "./frostedGlass";
 import { haptic } from "./haptic";
 import { type InstallRequest, installFacts, installTitle, useInstallAnswer } from "./installRequest";
@@ -12,7 +13,13 @@ import { cssTint, tokenVar } from "./ui/themes/variables";
 
 /** The same facts on the phone and in the desktop card. Only the reason is of
  * the agent, and it says so. */
-export function InstallRequestFacts({ card }: { card: InstallRequest }): React.JSX.Element {
+export function InstallRequestFacts({
+  card,
+  signIn,
+}: {
+  card: InstallRequest;
+  signIn: boolean;
+}): React.JSX.Element {
   return (
     <Box data-install-facts sx={{ fontSize: "0.8125rem", overflowWrap: "anywhere" }}>
       <Box component="dl" sx={{ m: 0 }}>
@@ -40,6 +47,11 @@ export function InstallRequestFacts({ card }: { card: InstallRequest }): React.J
       <Box component="blockquote" sx={{ m: 0, pl: 1, borderLeft: 2, borderColor: "divider" }}>
         {card.reason}
       </Box>
+      {signIn && (
+        <Box sx={{ mt: 1 }}>
+          <ExternalSignInButton href="/auth/sign-in">Continue to Cardea</ExternalSignInButton>
+        </Box>
+      )}
     </Box>
   );
 }
@@ -58,7 +70,7 @@ export function InstallRequestOverlay({
 }): React.JSX.Element {
   const sticky = useSticky(card.session);
   const expanded = sticky || desktop !== undefined;
-  const { busy, failure, answer } = useInstallAnswer(card);
+  const { busy, failure, signIn, answer } = useInstallAnswer(card);
   const pressGuard = useArrivalPressGuard(`${card.session}:${card.binding}:${String(expanded)}`);
   const title = installTitle(card);
   const choices = [
@@ -126,7 +138,7 @@ export function InstallRequestOverlay({
               {title}
             </Typography>
           </Stack>
-          <InstallRequestFacts card={card} />
+          <InstallRequestFacts card={card} signIn={signIn} />
           <Stack spacing={1} sx={{ mt: 1.5 }}>
             {choices.map(({ label, install, run }, index) => (
               <Button

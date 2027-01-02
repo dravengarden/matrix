@@ -96,15 +96,14 @@ async fn an_agent_removes_an_extension_once_and_only_from_a_machine_that_reaches
         })
         .await?;
         r.has().await?;
-        let plan = "plugins.uninstall_plan";
-        let plan_of = plan;
+        let ask_plan = "plugins.uninstall_plan";
         if reach == json!([]) {
-            let far = r.plugin("far", plan, "demo", Value::Null).await?;
+            let far = r.plugin("far", ask_plan, "demo", Value::Null).await?;
             assert_eq!(far["error"]["code"], "machine_scope_denied", "{far}");
             r.host.stop().await?;
             continue;
         }
-        let own = r.plugin("own", plan, "codex", Value::Null).await?;
+        let own = r.plugin("own", ask_plan, "codex", Value::Null).await?;
         assert_eq!(own["error"]["code"], "provider_refused", "{own}");
         let input =
             json!({"machine":"fixture","plugin":"demo","version":"1","digest":generation()});
@@ -112,7 +111,7 @@ async fn an_agent_removes_an_extension_once_and_only_from_a_machine_that_reaches
         let install = r.apply("install", install).await?;
         assert_eq!(install["error"]["code"], "capability_disabled", "{install}");
 
-        let plan = r.plugin("plan", plan, "demo", Value::Null).await?;
+        let plan = r.plugin("plan", ask_plan, "demo", Value::Null).await?;
         let id = plan["value"]["result"]["plan_id"].clone();
         ensure!(id.is_string(), "{plan}");
         // The Machine gets the command and its answer is lost with the service.
@@ -142,7 +141,7 @@ async fn an_agent_removes_an_extension_once_and_only_from_a_machine_that_reaches
         assert_eq!(rows["operations"][0]["operation_id"], id, "{rows}");
         assert_eq!(rows["operations"][0]["phase"], "needs_attention", "{rows}");
         // Nothing else happens to it before the end of the first is known.
-        let next = r.plugin("next", plan_of, "demo", Value::Null).await?;
+        let next = r.plugin("next", ask_plan, "demo", Value::Null).await?;
         let body = json!({"plan_id":next["value"]["result"]["plan_id"]});
         let early = r.plugin("early", "plugins.uninstall", "demo", body).await?;
         assert_eq!(early["error"]["code"], "conflict", "{early}");
@@ -154,7 +153,7 @@ async fn an_agent_removes_an_extension_once_and_only_from_a_machine_that_reaches
         assert_eq!(rows["operations"][0]["phase"], "aborted", "{rows}");
         assert_eq!(rows["requires_reconciliation"], false, "{rows}");
         ensure!(r.other.iter().filter(|c| **c == sent).count() == 1);
-        let next = r.plugin("last", plan_of, "demo", Value::Null).await?;
+        let next = r.plugin("last", ask_plan, "demo", Value::Null).await?;
         let body = json!({"plan_id":next["value"]["result"]["plan_id"]});
         let done = r.plugin("done", "plugins.uninstall", "demo", body).await?;
         assert_eq!(done["value"]["status"], "accepted", "{done}");

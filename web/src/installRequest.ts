@@ -29,6 +29,9 @@ export interface InstallRequest {
   until_ms: number;
 }
 
+/** The question stays. The page comes back to its session after the sign-in. */
+const SIGN_IN =
+  "Installing needs a sign-in from the last five minutes. Sign in again. You come back to this question and choose Install once more.";
 const ADDRESS = "/api/extension-requests";
 /** A card can change without a change of the list, such as its sessions. */
 const LOOK_AGAIN_MS = 30_000;
@@ -110,7 +113,9 @@ async function answerCard(card: InstallRequest, install: boolean): Promise<void>
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ session, operation, binding, install }),
   });
-  if (!response.ok) {
+  if (response.status === 428) {
+    notices.set(same(card), SIGN_IN);
+  } else if (!response.ok) {
     const told = (await response.json().catch(() => null)) as { reason?: string } | null;
     notices.set(same(card), told?.reason ?? "The answer is not confirmed. Look at the card again.");
   } else {
@@ -130,6 +135,7 @@ async function answerCard(card: InstallRequest, install: boolean): Promise<void>
 export function useInstallAnswer(card: InstallRequest): {
   busy: "install" | "refuse" | null;
   failure: string | null;
+  signIn: boolean;
   answer: (install: boolean) => void;
 } {
   const [busy, setBusy] = useState<"install" | "refuse" | null>(null);
@@ -151,7 +157,7 @@ export function useInstallAnswer(card: InstallRequest): {
     },
     [busy, card],
   );
-  return { busy, failure, answer };
+  return { busy, failure, signIn: failure === SIGN_IN, answer };
 }
 
 export function installTitle(card: InstallRequest): string {

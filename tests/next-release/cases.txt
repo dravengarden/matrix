@@ -71,6 +71,7 @@ evaluate
 expired
 explain
 extensionManagement
+extensionRequest
 farQuestion
 finishedDialog
 firstVisitSlow

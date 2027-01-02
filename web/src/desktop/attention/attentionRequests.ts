@@ -205,7 +205,7 @@ export function installAttention(owner: AttentionOwner, card: InstallRequest): I
     owner,
     kind: "install",
     card,
-    title: "Extension requested",
+    title: installTitle(card),
     subject: installTitle(card),
     risk: "write",
     count: 1,
