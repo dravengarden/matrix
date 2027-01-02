@@ -4,8 +4,9 @@
 //! unsent, and only the same kind of act by a person opens it again. No queue
 //! ever forms.
 use super::*;
+use clock::Instant;
 use machine_link::Action;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Enough for the start spacing and for the workspace on the code Machine.
 pub(super) const WINDOW: Duration = Duration::from_secs(300);
@@ -82,6 +83,9 @@ impl Joined {
 
     pub(super) fn only_person(&self, reg: &Registration) -> bool {
         // Person-only callers for other providers do not imply a Claude handover.
+        if !self.person_only(&reg.provider, Some(&reg.digest)) {
+            return false;
+        }
         (provider::protected(&reg.provider) && !self.gateway_key(reg))
             || self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Claude)
     }
@@ -96,7 +100,7 @@ impl Joined {
             "not accepted: Machine route not confirmed"
         );
         ensure!(
-            self.execution.as_ref().is_none_or(|r| r.lines().1),
+            (self.execution.as_ref()).is_none_or(|r| r.both_online(session)),
             "not accepted: Machine offline"
         );
         let now = Instant::now();
@@ -238,9 +242,9 @@ impl Joined {
         let notices = self.notices.clone();
         let window = self.person_window;
         let session = session.to_owned();
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             loop {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                clock::sleep(Duration::from_secs(1)).await;
                 let Some(runtime) = runtime.upgrade() else {
                     return;
                 };
@@ -274,7 +278,7 @@ impl Joined {
     }
 
     fn line_changes(&self) -> u64 {
-        self.execution.as_ref().map_or(0, |r| r.lines().0)
+        self.execution.as_ref().map_or(0, |r| r.changes())
     }
 
     /// The person signed out. What still waits here is not sent for them.

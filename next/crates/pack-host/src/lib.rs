@@ -153,14 +153,15 @@ impl Host {
         let unseen = |error| (Cause::NotEvaluated, error);
         let id = check_input(input).map_err(unseen)?;
         let (_place, _worker, mut isolate) = self.checkout().await.map_err(unseen)?;
-        let deadline = tokio::time::Instant::now() + self.limits.deadline;
-        let stream = tokio::time::timeout_at(deadline, isolate.connect())
+        let _busy = clock::Clock::current().busy();
+        let deadline = clock::Instant::now() + self.limits.deadline;
+        let stream = clock::timeout_at(deadline, isolate.connect())
             .await
             .context("Pack connect timeout")
             .map_err(unseen)?
             .map_err(unseen)?;
         let failed = |error| (Cause::Failed, error);
-        let bytes = tokio::time::timeout_at(
+        let bytes = clock::timeout_at(
             deadline,
             Isolate::send(stream, "/transition", input, self.limits.bytes),
         )

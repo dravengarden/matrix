@@ -37,13 +37,11 @@ fn provider_fixture(root: &Path, provider: &str) -> Result<(Route, Journal)> {
     )?;
     if provider == "claude-code" {
         a.fresh_subscription = true;
-        a.admitted = false;
         a.service_signer = None;
-        a.policy = serde_json::from_str(include_str!(
-            "../../../../../host/accounts/claude-code.json"
-        ))?;
+        a.policy =
+            serde_json::from_str(include_str!("../../../../../host/accounts/claude-own.json"))?;
         a.policy.places.insert(settings::place());
-        protected::policy(&a.policy)?;
+        protected::policy(&a.policy, true)?;
         policy = a.effective()?;
     }
     let path = root.join("ledger");
@@ -270,6 +268,7 @@ fn lost_line_queries_once_per_reconnect_and_requires_bound_evidence() -> Result<
     plugins[0].contract_fingerprint.push('0');
     assert!(!login.image_ready(machine, &launch, &plugins));
     login.live.lock().unwrap().installed = true;
+    login.installed.store(true, Ordering::Release);
     let view = op(
         &route,
         json!({"tag":"begin_login","operation":"second"}),
@@ -797,7 +796,7 @@ fn google_limits_need_the_proven_profile_and_never_repeat() -> Result<()> {
 
 // The timer and two open pages share one question. A lost answer keeps the old
 // figures, says so, and is asked again after the interval, also by a new start.
-#[tokio::test]
+#[tasks::test]
 async fn limits_are_read_at_start_and_again_after_a_lost_answer() -> Result<()> {
     use super::super::dashboard::quotas::{Answer as Read, Quotas};
     use crate::account_contract::Quota;
@@ -836,7 +835,7 @@ async fn limits_are_read_at_start_and_again_after_a_lost_answer() -> Result<()> 
             if let Some(answer) = open.lock().unwrap().pop() {
                 return answer;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            clock::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("nobody asked")
     };
@@ -847,7 +846,7 @@ async fn limits_are_read_at_start_and_again_after_a_lost_answer() -> Result<()> 
 
     let quotas = start();
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    let timer = tokio::spawn(quotas.clone().run(stopped));
+    let timer = tasks::spawn(quotas.clone().run(stopped));
     let answer = asked().await;
     assert!(quotas.state("scope")?.unwrap().busy);
     // Two pages press while the question of the timer is open.
@@ -859,7 +858,7 @@ async fn limits_are_read_at_start_and_again_after_a_lost_answer() -> Result<()> 
         if !quotas.state("scope")?.unwrap().busy {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        clock::sleep(std::time::Duration::from_millis(10)).await;
     }
     let state = quotas.state("scope")?.unwrap();
     assert_eq!(state.failed.as_deref(), Some("no_reading"));
@@ -876,7 +875,7 @@ async fn limits_are_read_at_start_and_again_after_a_lost_answer() -> Result<()> 
         tx.execute("UPDATE settings_quota SET attempted=attempted-300000", [])?;
         Ok(())
     })?;
-    let press = tokio::spawn({
+    let press = tasks::spawn({
         let quotas = quotas.clone();
         async move { quotas.refresh("scope").await }
     });
@@ -998,14 +997,14 @@ fn a_failed_question_for_limits_does_not_block_recovery() {
     peer.cut_next();
     let (told, ended) = std::sync::mpsc::channel();
     let (failing, accounts) = (link.clone(), store.authority());
-    std::thread::spawn(move || {
+    tasks::thread(move || {
         let profile = Box::new(google_profile("antigravity", "google-subscription"));
         let result = failing.read_limits(conn, "read".into(), profile, |send| {
             accounts.unheld(&account, send).unwrap()
         });
         told.send(result).unwrap();
     });
-    let result = ended.recv_timeout(std::time::Duration::from_secs(10));
+    let result = clock::recv_timeout(&ended, std::time::Duration::from_secs(10));
     assert_eq!(
         result.expect("recovery hangs"),
         Err(machine_link::Error::Closed)
@@ -1771,7 +1770,7 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
         "auth_contract_fingerprint":"native","admitted":true,"claude_handover":1,"provider":"claude-code",
         "provider_account_id":UUID,"provider_version":version,"provider_generation_digest":digest,
         "generation":"build","cwd":"/"}))?;
-    protected::policy(&a.policy)?;
+    protected::policy(&a.policy, false)?;
     a.policy = a.effective()?;
     let db = Journal::create(&root.path().join("ledger"), &root.path().join("witness"))?;
     let login = Login::open(&a, db.clone(), "scope");
@@ -2128,29 +2127,13 @@ fn fresh_subscription_requires_own_login_and_bound_browser_evidence() -> Result<
             .push(serde_json::to_value(frame).unwrap());
         true
     };
-    assert!(op(&route, begin(), &send).is_err());
+    // Nobody but the owner opens it, and only by the first sign-in.
     let account = route.account.as_ref().unwrap();
-    let (_keep, stop) = tokio::sync::watch::channel(false);
-    route.guard = Guard { stop };
-    let open = |who: &str, approval: &str| {
-        route.operate(
-            who,
-            serde_json::from_value(json!({"tag":"open","number":1,"approval":approval})).unwrap(),
-            false,
-            |_| unreachable!(),
-        )
-    };
-    assert!(open("local", "unrelated").is_err());
-    assert!(open("person:owner", &protected::approval(account)).is_err());
-    open("local", &protected::approval(account)).unwrap();
-    assert!(
-        op(
-            &route,
-            json!({"tag":"adopt","account_id":UUID,"generation":1,"request_id":"old"}),
-            &send
-        )
-        .is_err()
-    );
+    for who in ["local", "session:n-1", "person:"] {
+        assert!(protected::open(account, &route.authority, "scope", who).is_err());
+    }
+    let adopt = json!({"tag":"adopt","account_id":UUID,"generation":1,"request_id":"old"});
+    assert!(op(&route, adopt, &send).is_err());
     let reset = route.login().unwrap().resetting()?;
     assert!(op(&route, begin(), &send).is_err());
     drop(reset);
@@ -2163,15 +2146,23 @@ fn fresh_subscription_requires_own_login_and_bound_browser_evidence() -> Result<
     assert!(route.login().unwrap().resetting().is_err());
     assert_eq!(frames.borrow()[0]["command"], "begin_native_login");
     let challenge = |url: &str| json!({"event":"login_challenge","request_id":"first","provider":"claude-code","verification_url":url,"input_required":true,"secret_input":false,"expires_at_ms":now()+30000});
-    let code = json!({"tag":"submit_login_code","request_id":"first","code":"synthetic"});
+    let code = json!({"tag":"submit_login_code","request_id":"first","code":"synthetic#state"});
+    for other in [
+        "https://claude.ai.invalid/oauth/authorize?state=x",
+        "https://claude.com/oauth/authorize?state=x",
+        "https://platform.claude.com/oauth/authorize?state=x",
+        "https://claude.com/cai/oauth/authorize",
+    ] {
+        event(&route, challenge(other))?;
+        assert!(op(&route, code.clone(), &send).is_err(), "{other}");
+    }
+    assert!(browser_address(
+        "claude-code",
+        "https://claude.ai/oauth/authorize?state=x"
+    ));
     event(
         &route,
-        challenge("https://claude.ai.invalid/oauth/authorize?state=x"),
-    )?;
-    assert!(op(&route, code.clone(), &send).is_err());
-    event(
-        &route,
-        challenge("https://claude.ai/oauth/authorize?state=x"),
+        challenge("https://claude.com/cai/oauth/authorize?state=x"),
     )?;
     op(&route, code.clone(), &send)?;
     assert!(op(&route, code, &send).is_err());
@@ -2184,6 +2175,7 @@ fn fresh_subscription_requires_own_login_and_bound_browser_evidence() -> Result<
     )?;
     assert_eq!(route.login().unwrap().current(), Some(1));
     let state = route.authority.state("scope").unwrap();
+    assert_eq!(state.admitted, Some(true), "the sign-in is enough");
     assert!(protected::moved(route.account.as_ref().unwrap(), &state));
     let account = Arc::make_mut(route.account.as_mut().unwrap());
     let machine = account.place.machine.clone();

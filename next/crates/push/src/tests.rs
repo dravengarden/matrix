@@ -91,7 +91,7 @@ fn subscription_replay_and_removal() -> Result<()> {
     assert!(p.take()?.is_some());
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 async fn claim_survives_loss_and_payload_is_minimal() -> Result<()> {
     let (root, db, cfg) = fixture()?;
     let p = Push::open(db, &cfg, "scope")?;
@@ -131,7 +131,7 @@ async fn claim_survives_loss_and_payload_is_minimal() -> Result<()> {
     assert!(p.take()?.is_none());
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 async fn failed_and_stalled_delivery_never_lock_the_journal_or_retry() -> Result<()> {
     let (_root, db, cfg) = fixture()?;
     let p = Push::open(db, &cfg, "scope")?;
@@ -139,7 +139,7 @@ async fn failed_and_stalled_delivery_never_lock_the_journal_or_retry() -> Result
     record(&p, "first", None)?;
     let (started, ready) = tokio::sync::oneshot::channel();
     let worker = p.clone();
-    let task = tokio::spawn(async move {
+    let task = tasks::spawn(async move {
         worker
             .once(|_| async move {
                 started.send(()).unwrap();
@@ -161,7 +161,7 @@ async fn failed_and_stalled_delivery_never_lock_the_journal_or_retry() -> Result
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn expired_device_does_not_remove_a_replacement() -> Result<()> {
     let (_root, db, cfg) = fixture()?;
     let p = Push::open(db, &cfg, "scope")?;

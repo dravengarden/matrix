@@ -2,6 +2,7 @@
 //! at 38ca607887ced36f5b2d875107a5973736addc23. Only public identities live here.
 use super::{Config, access::Access, proof::challenge_proof_v3};
 use anyhow::{Context, Result, ensure};
+use aside::Mutex;
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
@@ -15,7 +16,7 @@ use std::{
     fs::{self, File},
     io::Write,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 use tempfile::NamedTempFile;
 

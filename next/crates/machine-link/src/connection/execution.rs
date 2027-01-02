@@ -5,8 +5,8 @@ use machine_wire::execution::{
     Frame as Packet, Refusal, Response, Runtime,
     protocol::{RuntimeReply, Scope},
 };
-use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::time::Duration;
+use tasks::{Next, Signal};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Line {
@@ -16,7 +16,7 @@ pub struct Line {
 
 pub trait Execution: Send + Sync {
     fn code_only(&self, machine: &str) -> bool;
-    fn online(&self, line: Line, wake: SyncSender<()>) -> Result<(), Error>;
+    fn online(&self, line: Line, wake: Signal) -> Result<(), Error>;
     fn offline(&self, line: &Line);
     fn accept(&self, line: &Line, frame: Packet) -> Result<(), Error>;
     /// `Error::Busy` from `send` means the line is behind: keep the frame.
@@ -30,6 +30,9 @@ pub trait Execution: Send + Sync {
     /// for a journal write while the account authority is held.
     fn first_byte(&self, session: &str, start: bool, write: &mut dyn FnMut()) -> Result<(), Error>;
     fn allowed(&self, session: &str, start: bool) -> bool;
+    /// The newest effect of an earlier worker that a person looked at. Its
+    /// record stays in the session and every later worker reports it again.
+    fn reviewed(&self, session: &str, worker: &str) -> Option<u64>;
 }
 
 impl<L: Ledger> Link<L> {
@@ -41,21 +44,29 @@ impl<L: Ledger> Link<L> {
             return Ok(());
         }
         let weak = Arc::downgrade(&self.0);
-        let (tx, rx) = sync_channel(1);
-        std::thread::Builder::new()
-            .name("execution-writer".into())
-            .spawn(move || {
-                while !matches!(
-                    rx.recv_timeout(Duration::from_secs(1)),
-                    Err(RecvTimeoutError::Disconnected)
-                ) {
-                    let Some(link) = weak.upgrade() else { break };
-                    let _ = link.with(|i| i.flush_execution());
-                }
-            })
-            .map_err(|_| Error::Closed)?;
-        i.execution_wake = Some(tx);
+        let second = Next::After(Duration::from_secs(1));
+        let wake = tasks::watch("execution-writer", second, move || {
+            let Some(link) = weak.upgrade() else {
+                return Next::Never;
+            };
+            let _ = link.with(|i| i.flush_execution());
+            second
+        })
+        .map_err(|_| Error::Closed)?;
+        i.execution_wake = Some(wake);
         Ok(())
+    }
+}
+
+/// Drop an uncertain effect that a person acknowledged with an earlier End.
+pub(super) fn forget_reviewed(ledger: &impl Ledger, w: &mut WorkerSnapshot) {
+    if let Some(effect) = &w.uncertain_effect
+        && let Some(router) = ledger.execution()
+        && router
+            .reviewed(&w.session_id, &w.worker_epoch)
+            .is_some_and(|n| n >= effect.sequence.max(1))
+    {
+        w.uncertain_effect = None;
     }
 }
 

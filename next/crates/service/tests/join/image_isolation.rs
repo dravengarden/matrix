@@ -1,18 +1,18 @@
 use super::*;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn picture_isolation_disabled_while_queued() -> Result<()> {
     picture(false, false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn picture_isolation_finished_prompt() -> Result<()> {
     picture(true, false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn picture_isolation_access_mode() -> Result<()> {
     picture(true, true).await
@@ -20,8 +20,8 @@ async fn picture_isolation_access_mode() -> Result<()> {
 
 // Refusing this child must not close the socket or send a second prompt.
 async fn stays_online(ws: &mut Socket) -> Result<()> {
-    let until = tokio::time::Instant::now() + Duration::from_secs(2);
-    while let Ok(frame) = tokio::time::timeout_at(until, read_any(ws)).await {
+    let until = clock::Instant::now() + Duration::from_secs(2);
+    while let Ok(frame) = clock::timeout_at(until, read_any(ws)).await {
         let frame = frame?;
         let cmd = &frame["frame"]["command"];
         assert_ne!(cmd["session"]["session_id"], "n-a");
@@ -122,7 +122,7 @@ async fn picture(allowed: bool, mode: bool) -> Result<()> {
     };
     awaited(async {
         while state()? != "finished" {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            clock::sleep(Duration::from_millis(50)).await;
         }
         Ok::<_, anyhow::Error>(())
     })

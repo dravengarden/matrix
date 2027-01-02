@@ -38,6 +38,11 @@ impl Joined {
     // Independent of the temporary cutover gate. A host-approved digest
     // can identify Claude even when the plugin uses a different name.
     pub(crate) fn person_only(&self, provider: &str, digest: Option<&str>) -> bool {
+        !self.own_claude(provider, digest) && self.person_lifts(provider, digest)
+    }
+
+    /// Every Claude account, also one with a subscription of its own.
+    fn person_lifts(&self, provider: &str, digest: Option<&str>) -> bool {
         matches!(
             provider,
             "grok" | "codex-deepseek" | "deepseek-harness" | "matrix-pi-deepseek"
@@ -59,9 +64,37 @@ impl Joined {
         )
     }
 
+    /// No agent and no automation lifts a hold of such an account.
+    pub(crate) fn person_lifts_account(&self, provider: &str) -> bool {
+        let pin = self.catalog.pin(provider).ok();
+        self.person_lifts(provider, pin.as_ref().map(|p| p.digest()))
+    }
+
     pub fn person_only_account(&self, provider: &str) -> bool {
         let pin = self.catalog.pin(provider).ok();
         self.person_only(provider, pin.as_ref().map(|p| p.digest()))
+    }
+
+    // Set only by the host, for an account that never belonged to another
+    // service. An imported account keeps every rule of its handover.
+    pub(crate) fn with_own_subscription(mut self, checked: bool) -> Self {
+        self.own_subscription = checked;
+        self
+    }
+
+    /// The root answers for its accounts: one imported account closes all.
+    pub(super) fn own_claude(&self, provider: &str, digest: Option<&str>) -> bool {
+        provider == "claude-code"
+            && digest.is_none_or(|d| self.provider_kinds.get(d) == Some(&ProviderKind::Claude))
+            && if self.members.is_empty() {
+                self.own_subscription
+            } else {
+                let mut all = (self.members.values())
+                    .filter(|(name, _)| name == provider)
+                    .map(|(_, service)| service.own_subscription)
+                    .peekable();
+                all.peek().is_some() && all.all(|own| own)
+            }
     }
 
     pub(super) fn check_name(id: &str) -> Result<()> {
@@ -473,7 +506,7 @@ impl Joined {
         let reg = self.registration(id)?;
         self.check_provider(&reg)?;
         Ok(!self.db.needs_review()
-            && self.execution.is_none()
+            && !self.dedicated_relay()
             && reg.owner.signed_in()
             && reg.provider == binding.launch.provider
             && !self.person_only(&reg.provider, Some(&reg.digest))

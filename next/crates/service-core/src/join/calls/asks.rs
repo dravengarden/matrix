@@ -2,6 +2,10 @@
 //! may allow, for this one call. The limits and words are of the old system.
 //! Every query here finds its rows by the key of one caller or of one ask, or
 //! by an index with the open ones only.
+//!
+//! An ask stands among the receipts of its caller, under a name with a slash,
+//! which no operation has. So the release before starts on the ledger: it
+//! passes over these rows, and deletes them with the caller.
 use super::{managed::Start, *};
 
 /// An ask that the agent did not repeat and nobody answered.
@@ -27,42 +31,89 @@ pub enum Gate {
     Conflict(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Waiting,
+    Once,
+    Declined,
+}
+
+/// From the ask to the end of its start. A call that was accepted has its own
+/// row in agent_calls.
+#[derive(Serialize, Deserialize)]
 struct Ask {
-    id: String,
+    call: String,
+    operation: String,
     digest: String,
+    start: Start,
+    provider: String,
+    purpose: String,
     preset: String,
-    state: String,
-    settled: bool,
+    summary: String,
     seen: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     decided: Option<u64>,
+    revision: u64,
+    state: State,
+    /// Nothing is left to start.
+    settled: bool,
+    /// As in `agent_calls`: none, owed, queued or dropped.
+    notice: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notice_text: Option<String>,
 }
 impl Ask {
+    /// Those of one caller, or of one index, in the order of their rows.
+    fn all(
+        tx: &Transaction<'_>,
+        which: &str,
+        of: impl rusqlite::Params,
+    ) -> Result<Vec<(String, Self)>> {
+        let mut query = tx.prepare(&format!(
+            "SELECT caller,receipt FROM agent_operations WHERE operation GLOB 'ask/*' AND {which}"
+        ))?;
+        let rows = query.query_map(of, |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+        rows.map(|row| {
+            let (caller, raw) = row?;
+            Ok((caller, serde_json::from_str(&raw)?))
+        })
+        .collect()
+    }
+    fn find(tx: &Transaction<'_>, caller: &str, id: &str) -> Result<Option<Self>> {
+        let found = Self::all(tx, "caller=? AND operation='ask/'||?", (caller, id))?;
+        Ok(found.into_iter().next().map(|(_, ask)| ask))
+    }
+    /// The newest one of this operation.
+    fn of(tx: &Transaction<'_>, caller: &str, op: &str) -> Result<Option<Self>> {
+        let found = Self::all(
+            tx,
+            "caller=? AND json_extract(receipt,'$.operation')=? ORDER BY rowid DESC LIMIT 1",
+            (caller, op),
+        )?;
+        Ok(found.into_iter().next().map(|(_, ask)| ask))
+    }
     /// The newest one of this operation that still counts.
     fn live(tx: &Transaction<'_>, caller: &str, op: &str, now: u64) -> Result<Option<Self>> {
-        let row = tx
-            .query_row(
-                "SELECT call,digest,preset,state,settled,seen_ms,decided_ms FROM agent_call_asks
-                 WHERE caller=? AND operation=? ORDER BY rowid DESC LIMIT 1",
-                (caller, op),
-                |r| {
-                    Ok(Self {
-                        id: r.get(0)?,
-                        digest: r.get(1)?,
-                        preset: r.get(2)?,
-                        state: r.get(3)?,
-                        settled: r.get(4)?,
-                        seen: r.get(5)?,
-                        decided: r.get(6)?,
-                    })
-                },
-            )
-            .optional()?;
-        Ok(row.filter(|row| match row.state.as_str() {
-            "waiting" => now.saturating_sub(row.seen) < WAITING_MS,
+        Ok(Self::of(tx, caller, op)?.filter(|ask| match ask.state {
+            State::Waiting => ask.waits(now),
             // A start that failed has used its answer.
-            "once" => !row.settled,
-            _ => now.saturating_sub(row.decided.unwrap_or(0)) < DECIDED_MS,
+            State::Once => !ask.settled,
+            State::Declined => now.saturating_sub(ask.decided.unwrap_or(0)) < DECIDED_MS,
         }))
+    }
+    fn waits(&self, now: u64) -> bool {
+        self.state == State::Waiting && now.saturating_sub(self.seen) < WAITING_MS
+    }
+    fn save(&self, tx: &Transaction<'_>, caller: &str) -> Result<()> {
+        ensure!(
+            tx.execute(
+                "UPDATE agent_operations SET receipt=? WHERE caller=? AND operation='ask/'||?",
+                (serde_json::to_string(self)?, caller, &self.call),
+            )? == 1,
+            "unknown ask"
+        );
+        Ok(())
     }
 }
 
@@ -94,25 +145,22 @@ pub fn gate(
     }
     let digest = start.digest(action, args)?;
     let provider = start.provider.clone();
-    let stored = serde_json::to_vec(start)?;
     let now = (root.now)();
     let gate = root.db.write_with(|tx| {
         live(tx, parent, false)?;
-        if let Some(row) = Ask::live(tx, parent, op, now)? {
+        if let Some(mut row) = Ask::live(tx, parent, op, now)? {
             if row.digest != digest || row.preset != preset.id {
-                return Ok(Gate::Conflict(row.id));
+                return Ok(Gate::Conflict(row.call));
             }
-            return Ok(match row.state.as_str() {
-                "once" => Gate::Open,
-                "waiting" if start.ask => {
-                    tx.execute(
-                        "UPDATE agent_call_asks SET seen_ms=? WHERE call=?",
-                        (now, &row.id),
-                    )?;
-                    Gate::Pending(Some(row.id))
+            return Ok(match row.state {
+                State::Once => Gate::Open,
+                State::Waiting if start.ask => {
+                    row.seen = now;
+                    row.save(tx, parent)?;
+                    Gate::Pending(Some(row.call))
                 }
-                "waiting" => Gate::Unasked,
-                _ => Gate::Declined,
+                State::Waiting => Gate::Unasked,
+                State::Declined => Gate::Declined,
             });
         }
         if !start.ask {
@@ -125,24 +173,27 @@ pub fn gate(
             "apr-{}",
             &super::digest((parent, op, preset.id, now))?[..24]
         );
-        // Its caller is told, so it is in the place of a child as well.
+        let ask = Ask {
+            call: id.clone(),
+            operation: op.into(),
+            digest: digest.clone(),
+            start: start.clone(),
+            provider,
+            purpose: start.purpose.clone(),
+            preset: preset.id.into(),
+            summary: start.about.clone(),
+            seen: now,
+            decided: None,
+            revision: next(tx, parent)?,
+            state: State::Waiting,
+            settled: false,
+            notice: "none".into(),
+            notice_text: None,
+        };
         tx.execute(
-            "INSERT INTO agent_call_asks(call,caller,child,operation,digest,start,provider,
-             purpose,preset,summary,created_ms,seen_ms,revision)
-             VALUES(?1,?2,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11)",
-            rusqlite::params![
-                id,
-                parent,
-                op,
-                digest,
-                stored,
-                provider,
-                start.purpose,
-                preset.id,
-                start.about,
-                now,
-                next(tx, parent)?
-            ],
+            "INSERT INTO agent_operations(caller,operation,digest,created_ms,receipt)
+             VALUES(?,'ask/'||?,?,?,?)",
+            (parent, &id, digest, now, serde_json::to_string(&ask)?),
         )?;
         Ok(Gate::Pending(Some(id)))
     })?;
@@ -156,32 +207,21 @@ pub fn gate(
 /// its question from a newer one.
 fn next(tx: &Transaction<'_>, caller: &str) -> Result<u64> {
     Ok(tx.query_row(
-        "SELECT coalesce(max(revision),0)+1 FROM agent_call_asks WHERE caller=?",
+        "SELECT coalesce(max(json_extract(receipt,'$.revision')),0)+1 FROM agent_operations
+         WHERE caller=? AND operation GLOB 'ask/*'",
         [caller],
         |r| r.get(0),
     )?)
 }
 
-/// At most `MOST_WAITING`, because no more are written.
-fn waiting(tx: &Transaction<'_>, caller: &str, now: u64) -> Result<Vec<(CallAsk, u64)>> {
-    let mut query = tx.prepare(
-        "SELECT call,provider,purpose,summary,preset,seen_ms FROM agent_call_asks
-         WHERE caller=? AND state='waiting' AND seen_ms>? ORDER BY rowid",
-    )?;
-    Ok(query
-        .query_map((caller, now.saturating_sub(WAITING_MS)), |r| {
-            Ok((
-                CallAsk {
-                    id: r.get(0)?,
-                    agent: r.get(1)?,
-                    purpose: r.get(2)?,
-                    summary: r.get(3)?,
-                    preset: r.get(4)?,
-                },
-                r.get(5)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<_>>()?)
+/// At most `MOST_WAITING` still count, because no more are written.
+fn waiting(tx: &Transaction<'_>, caller: &str, now: u64) -> Result<Vec<Ask>> {
+    let which = "caller=? AND json_extract(receipt,'$.state')='waiting' ORDER BY rowid";
+    Ok(Ask::all(tx, which, [caller])?
+        .into_iter()
+        .map(|(_, ask)| ask)
+        .filter(|ask| ask.waits(now))
+        .collect())
 }
 
 /// What the owner is asked now, for the page.
@@ -191,14 +231,23 @@ pub(in crate::join) fn describe(
     now: u64,
 ) -> Result<Option<CallAsks>> {
     let mut rows = waiting(tx, session, now)?;
-    let Some(last) = rows.iter().map(|(_, seen)| *seen).max() else {
+    let Some(last) = rows.iter().map(|ask| ask.seen).max() else {
         return Ok(None);
     };
-    let ids = rows.iter().map(|(ask, _)| ask.id.clone()).collect();
+    let ids = rows.iter().map(|ask| ask.call.clone()).collect();
     rows.truncate(MOST_SHOWN);
     Ok(Some(CallAsks {
         ids,
-        items: rows.into_iter().map(|(ask, _)| ask).collect(),
+        items: rows
+            .into_iter()
+            .map(|ask| CallAsk {
+                id: ask.call,
+                agent: ask.provider,
+                purpose: ask.purpose,
+                summary: ask.summary,
+                preset: ask.preset,
+            })
+            .collect(),
         revision: next(tx, session)? - 1,
         until_ms: last + WAITING_MS,
     }))
@@ -212,15 +261,16 @@ pub(super) fn spend(
     digest: &str,
     preset: Option<&str>,
 ) -> Result<()> {
+    let mut ask = Ask::of(tx, caller, op)?.context(PresetDenied)?;
     ensure!(
-        tx.execute(
-            "UPDATE agent_call_asks SET settled=1 WHERE caller=? AND operation=? AND digest=?
-             AND preset=? AND state='once' AND settled=0",
-            (caller, op, digest, preset),
-        )? == 1,
+        ask.state == State::Once
+            && !ask.settled
+            && ask.digest == digest
+            && Some(ask.preset.as_str()) == preset,
         PresetDenied
     );
-    Ok(())
+    ask.settled = true;
+    ask.save(tx, caller)
 }
 
 fn titled(start: &Start) -> &str {
@@ -229,16 +279,6 @@ fn titled(start: &Start) -> &str {
     } else {
         &start.title
     }
-}
-
-/// An approved call whose start is still to come.
-struct Due {
-    id: String,
-    caller: String,
-    operation: String,
-    digest: String,
-    start: Start,
-    decided: u64,
 }
 
 impl Joined {
@@ -256,35 +296,27 @@ impl Joined {
             let revision = next(tx, &q.session)?;
             let mut any = false;
             for id in &q.presented {
-                let found: Option<(String, String, Vec<u8>)> = tx
-                    .query_row(
-                        "SELECT operation,preset,start FROM agent_call_asks
-                         WHERE call=? AND caller=? AND state='waiting' AND seen_ms>?",
-                        (id, &q.session, now.saturating_sub(WAITING_MS)),
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                    )
-                    .optional()?;
-                let Some((op, preset, start)) = found else {
+                let Some(mut ask) = Ask::find(tx, &q.session, id)?.filter(|ask| ask.waits(now))
+                else {
                     continue;
                 };
                 any = true;
+                ask.decided = Some(now);
+                ask.revision = revision;
                 if once {
-                    tx.execute(
-                        "UPDATE agent_call_asks SET state='once',decided_ms=?,revision=? WHERE call=?",
-                        (now, revision, id),
-                    )?;
-                    continue;
+                    ask.state = State::Once;
+                } else {
+                    let (op, preset) = (&ask.operation, &ask.preset);
+                    let text = format!(
+                        "[Matrix] Owner declined {preset} approval for operation {op} ({}). Fall back to automatic routing (omit preset) instead of retrying {preset}.",
+                        titled(&ask.start)
+                    );
+                    ask.state = State::Declined;
+                    ask.settled = true;
+                    ask.notice = "owed".into();
+                    ask.notice_text = Some(text);
                 }
-                let start: Start = serde_json::from_slice(&start)?;
-                let text = format!(
-                    "[Matrix] Owner declined {preset} approval for operation {op} ({}). Fall back to automatic routing (omit preset) instead of retrying {preset}.",
-                    titled(&start)
-                );
-                tx.execute(
-                    "UPDATE agent_call_asks SET state='declined',decided_ms=?,revision=?,settled=1,
-                     notice='owed',notice_text=? WHERE call=?",
-                    (now, revision, text, id),
-                )?;
+                ask.save(tx, &q.session)?;
             }
             Ok(any)
         })?;
@@ -303,55 +335,38 @@ impl Joined {
             return Ok(());
         }
         let due = self.db.read_with(|tx| {
-            let mut query = tx.prepare(
-                "SELECT call,caller,operation,digest,start,decided_ms FROM agent_call_asks
-                 WHERE state='once' AND settled=0 ORDER BY rowid LIMIT ?",
-            )?;
-            let rows = query.query_map([TOGETHER], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get::<_, Vec<u8>>(4)?,
-                    r.get(5)?,
-                ))
-            })?;
-            rows.map(|row| {
-                let (id, caller, operation, digest, start, decided) = row?;
-                Ok(Due {
-                    id,
-                    caller,
-                    operation,
-                    digest,
-                    start: serde_json::from_slice(&start)?,
-                    decided,
-                })
-            })
-            .collect::<Result<Vec<_>>>()
+            Ask::all(
+                tx,
+                "json_extract(receipt,'$.state')='once' AND json_extract(receipt,'$.settled')=0
+                 ORDER BY rowid LIMIT ?",
+                [TOGETHER],
+            )
         })?;
-        for due in due {
-            self.start_one(due, limits).await?;
+        for (caller, ask) in due {
+            self.start_one(caller, ask, limits).await?;
         }
         Ok(())
     }
 
-    async fn start_one(&self, due: Due, limits: Limits) -> Result<()> {
-        let (id, preset) = (due.id, due.start.preset.clone().unwrap_or_default());
+    async fn start_one(&self, caller: String, due: Ask, limits: Limits) -> Result<()> {
+        let late = (self.now)().saturating_sub(due.decided.unwrap_or(0)) >= DECIDED_MS;
         let gone = self
             .db
-            .read_with(|tx| Ok(manage::trashed(tx, &due.caller)?.is_some()))?;
+            .read_with(|tx| Ok(manage::trashed(tx, &caller)?.is_some()))?;
         // Its Machine may still be on its way after a restart. A call that
         // starts without it fails at once.
-        let away = !gone && route(self, &self.registration(&due.caller)?)?.offline();
+        let away = !gone && route(self, &self.registration(&caller)?)?.offline();
+        // An answer of long ago starts nothing, also after a way back.
         let result = if gone {
             Ok(Value::Null)
+        } else if late {
+            Err(anyhow::anyhow!("the answer is too old"))
         } else if away {
             Err(anyhow::anyhow!("its Machine is away"))
         } else {
             managed::launch(
                 self,
-                &due.caller,
+                &caller,
                 due.start,
                 due.digest,
                 due.operation.clone(),
@@ -365,26 +380,30 @@ impl Joined {
             Ok(_) => None,
             Err(error) => match refusal(error) {
                 Some(code) => Some(code),
-                None if (self.now)().saturating_sub(due.decided) < DECIDED_MS => return Ok(()),
+                None if !late => return Ok(()),
                 None => Some("unavailable"),
             },
         };
         let text = detail.map(|detail| {
             format!(
-                "[Matrix] Owner approved {preset} for operation {}, but the call could not start ({detail}).",
-                due.operation
+                "[Matrix] Owner approved {} for operation {}, but the call could not start ({detail}).",
+                due.preset, due.operation
             )
         });
         self.db.write_with(|tx| {
-            tx.execute(
-                "UPDATE agent_call_asks SET settled=1,notice_text=?2,
-                 notice=CASE WHEN ?2 IS NULL THEN 'none' ELSE 'owed' END
-                 WHERE call=?1 AND settled=0",
-                (&id, &text),
-            )?;
-            Ok(())
+            // The write that accepted the call has settled it already.
+            let Some(mut ask) = Ask::find(tx, &caller, &due.call)?.filter(|ask| !ask.settled)
+            else {
+                return Ok(());
+            };
+            ask.settled = true;
+            if text.is_some() {
+                ask.notice = "owed".into();
+                ask.notice_text = text;
+            }
+            ask.save(tx, &caller)
         })?;
-        self.changed(&due.caller);
+        self.changed(&caller);
         self.wake_dispatch();
         Ok(())
     }
@@ -406,10 +425,16 @@ fn refusal(error: &anyhow::Error) -> Option<&'static str> {
 
 /// In a copy of a lost service nothing starts by itself.
 pub(in crate::join) fn park(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute(
-        "UPDATE agent_call_asks SET settled=1,state=CASE state WHEN 'waiting' THEN 'declined' ELSE state END,
-         decided_ms=coalesce(decided_ms,seen_ms),notice=CASE notice WHEN 'owed' THEN 'dropped' ELSE notice END",
-        [],
-    )?;
+    for (caller, mut ask) in Ask::all(tx, "TRUE", [])? {
+        ask.settled = true;
+        if ask.state == State::Waiting {
+            ask.state = State::Declined;
+            ask.decided = Some(ask.seen);
+        }
+        if ask.notice == "owed" {
+            ask.notice = "dropped".into();
+        }
+        ask.save(tx, &caller)?;
+    }
     Ok(())
 }

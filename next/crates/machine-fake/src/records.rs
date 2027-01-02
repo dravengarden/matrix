@@ -297,18 +297,22 @@ impl Ledger for Store {
             .filter(|r| r.claimed)
             .map(Row::receipt))
     }
-    fn unsent(&self, req: &Request) -> Result<Option<View>, Error> {
-        let d = self.0.lock().unwrap();
+    fn unsent(&self, req: &Request) -> Result<Option<(View, machine_link::Hold)>, Error> {
+        let mut d = self.0.lock().unwrap();
         if d.ended {
             return Ok(None);
         }
+        d.held.get_or_insert_default();
         let rows = &d.records;
         let open = rows
             .attempts
             .get(&req.attempt.attempt_id)
             .is_some_and(|r| r.claimed && !r.reviewed && matches!(r.outcome, Outcome::Unknown(_)));
         let view = rows.views.get(&req.attempt.session).cloned();
-        Ok(view.filter(|_| open))
+        Ok(view.filter(|_| open).map(|v| {
+            *d.held.get_or_insert_default() += 1;
+            (v, Box::new(Held(self.clone())) as machine_link::Hold)
+        }))
     }
     fn start_for(&self, binding: &Session) -> Result<Option<Receipt>, Error> {
         Ok(self

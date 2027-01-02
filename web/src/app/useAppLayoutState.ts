@@ -2,7 +2,7 @@ import { useMediaQuery, useTheme } from "@mui/material";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { sameAppChromeSessions, sameDesktopLayoutSessions } from "../sessionIdentity";
 import { useClientUpdateSettings } from "../clientUpdatePreferences";
-import { getActiveSessionId, setActiveSessionId, useActiveSessionId } from "../controlPlane";
+import { getActiveSessionId, linkedSession, setActiveSessionId, useActiveSessionId } from "../controlPlane";
 import { useOptionalDesktopWorkspaceLayout } from "../desktop/DesktopWorkspaceController";
 import { DESKTOP_COMPACT_WIDTH_QUERY } from "../desktopLayout";
 import type { DraftFlush } from "../documents/DraftEditor";
@@ -163,7 +163,7 @@ function useAppMobileDrawerShell(args: {
     if (mobile) claimKeyboard();
     setDialogOpen(true);
   }, [mobile]);
-  const [pendingCreatedSession, setPendingCreatedSession] = useState<SessionMeta | null>(null);
+  const [pendingCreatedSession, setPendingCreatedSession] = useState<SessionMeta | null>(linkedSession);
   const settingsControllerRef = useRef<SettingsControllerHandle>(null);
   useMobileDrawerSurface({
     mobile,

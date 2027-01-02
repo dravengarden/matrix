@@ -45,7 +45,7 @@ fn owners(table: &str) -> Option<String> {
                 .collect::<Vec<_>>()
                 .join(" UNION ALL "),
         ),
-        Rule::Where(_, whose) | Rule::Apart(whose) => Some(whose.to_owned()),
+        Rule::One(_, whose) | Rule::Where(_, whose) | Rule::Apart(whose) => Some(whose.to_owned()),
         Rule::Not => None,
     }
 }
@@ -102,19 +102,23 @@ fn watch(tables: &[ledger::Table]) -> String {
 }
 
 pub(super) fn install(db: &Journal) -> Result<()> {
-    db.watch(watch)
+    db.watch(watch, Some("service_content"))
 }
 
 /// What the session holds now, as one number. None: nobody can say.
 pub(super) fn version(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
+    // A read has a connection of its own, without the table.
+    if let Some(known) = ledger::mark(s) {
+        return Ok(known);
+    }
     if !tx
-        .prepare("SELECT 1 FROM sqlite_temp_schema WHERE name='service_content'")?
+        .prepare_cached("SELECT 1 FROM sqlite_temp_schema WHERE name='service_content'")?
         .exists([])?
     {
         return Ok(None);
     }
     Ok(tx
-        .query_row(
+        .kept_row(
             "SELECT version FROM service_content WHERE session=?",
             [s],
             |r| r.get(0),
@@ -137,7 +141,7 @@ mod tests {
             ("service_invalid_events", "issue") => "1",
             ("push_queue", "body") => "CAST('{\"session\":\"a\"}' AS BLOB)",
             ("link_private", "raw") => "'{\"frame\":{\"session_id\":\"a\"}}'",
-            ("hidden_calls" | "agent_image_rounds" | "agent_read_rounds", "call") => "'call'",
+            ("hidden_calls" | "agent_image_rounds", "call") => "'call'",
             ("agent_call_wait", "attempt")
             | ("link_targets", "id")
             | ("service_reasked", "answer")
@@ -146,7 +150,9 @@ mod tests {
         };
         let own = match TABLES.iter().find(|(name, _)| *name == table) {
             Some((_, Rule::Own(columns))) => columns.first() == Some(&column),
-            Some((_, Rule::Where(..) | Rule::Apart(_))) => ["session", "parent"].contains(&column),
+            Some((_, Rule::One(..) | Rule::Where(..) | Rule::Apart(_))) => {
+                ["session", "parent"].contains(&column)
+            }
             _ => table == "attempts" && column == "destination",
         };
         match kind {
@@ -248,7 +254,7 @@ mod tests {
             if let Some((_, rule)) = TABLES.iter().find(|(known, _)| known == name) {
                 let find = match rule {
                     Rule::Own(columns) => format!("{}=?1", columns[0]),
-                    Rule::Where(sql, _) => (*sql).to_owned(),
+                    Rule::One(sql, _) | Rule::Where(sql, _) => (*sql).to_owned(),
                     _ => "?1 IS NOT NULL".into(),
                 };
                 let found: u64 = db.query_row(

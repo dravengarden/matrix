@@ -15,11 +15,14 @@ mod logins;
 mod looks;
 mod more;
 mod page;
+mod plugins;
 mod purge;
 mod queue;
 mod reads;
 mod select;
 mod sessions;
+mod sync;
+mod troubles;
 mod wide;
 
 use super::{
@@ -28,16 +31,13 @@ use super::{
     help::{Topic, declared, missing},
 };
 use crate::join::control::{Order, busy, domain_operation, past::ON_ITS_WAY};
+use aside::Mutex;
 use errors::Error;
 pub(super) use inline::{LIMIT_MS as WAIT_LIMIT_MS, handed_over};
 pub(super) use logins::{ACCOUNTS, LOGINS, PROMOTIONS, TOPIC as ACCOUNT_TOPIC};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeSet,
-    sync::{Mutex, PoisonError},
-    time::Duration,
-};
+use std::{collections::BTreeSet, sync::PoisonError, time::Duration};
 
 /// One name of the old catalogue, with its old input text.
 struct Operation {
@@ -60,6 +60,7 @@ const PARTS: &[Part] = &[
     sessions::PART,
     more::PART,
     wide::PART,
+    sync::PART,
     copies::PART,
     create::PART,
     delegate::PART,
@@ -67,6 +68,7 @@ const PARTS: &[Part] = &[
     purge::PART,
     configured::PART,
     cache::PART,
+    plugins::PART,
 ];
 
 pub(super) const FAMILY: Family = Family {
@@ -91,7 +93,7 @@ struct Write {
     /// The number of this operation at whatever it acts on.
     domain: String,
     /// Until then the answer waits for the result of the message.
-    until: Option<tokio::time::Instant>,
+    until: Option<clock::Instant>,
 }
 
 impl Write {
@@ -107,7 +109,7 @@ impl Write {
         if waits {
             let left = self
                 .until
-                .map(|until| until.saturating_duration_since(tokio::time::Instant::now()));
+                .map(|until| until.saturating_duration_since(clock::Instant::now()));
             order.receipt["waited_ms"] = json!(left.map_or(0, |left| left.as_millis() as u64));
             order.receipt["wait_limit_ms"] = json!(WAIT_LIMIT_MS);
         }
@@ -189,7 +191,7 @@ async fn patient<F: Future<Output = anyhow::Result<()>>>(
             Err(error) if busy(&error.to_string()) || error.to_string() == ON_ITS_WAY => {}
             done => return done,
         }
-        tokio::time::sleep(Duration::from_millis(pause)).await;
+        clock::sleep(Duration::from_millis(pause)).await;
     }
     attempt().await
 }
@@ -241,7 +243,7 @@ async fn apply(door: Door, ask: Ask) -> Value {
     let (door, operation, until) = (write.door.clone(), write.operation.clone(), write.until);
     // A caller that goes away must not cut an effect from its receipt.
     let work = (part.answer)(write);
-    let answer = tokio::spawn(async move {
+    let answer = tasks::spawn(async move {
         let _running = running;
         work.await
     })

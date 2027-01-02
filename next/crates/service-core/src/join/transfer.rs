@@ -14,7 +14,9 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS service_link_uploads(
       person TEXT, session TEXT, digest TEXT, bytes INTEGER NOT NULL,
-      PRIMARY KEY(person,session,digest)) STRICT, WITHOUT ROWID;",
+      PRIMARY KEY(person,session,digest)) STRICT, WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS link_uploads_digest ON service_link_uploads(digest);
+         CREATE INDEX IF NOT EXISTS link_uploads_session ON service_link_uploads(session);",
     )?;
     Ok(())
 }

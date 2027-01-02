@@ -67,7 +67,7 @@ pub(super) fn routes(cfg: &Config, root: Joined) -> Router {
                     let result = q.result.is_some();
                     let notes = crate::http::reads(&headers, "call_notes");
                     let rounds = crate::http::reads(&headers, "call_rounds");
-                    tokio::task::spawn_blocking(move || {
+                    tasks::blocking(move || {
                         if !reader.owns_session(who, &q.session) {
                             return Err(Code::FORBIDDEN);
                         }

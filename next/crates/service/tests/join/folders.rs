@@ -40,7 +40,7 @@ fn names(now: &Value) -> Vec<(&str, Option<&str>)> {
 }
 
 /// Every change is there once, also after a kill and when it is asked again.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn folders_are_kept_once() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -166,23 +166,36 @@ async fn folders_are_kept_once() -> Result<()> {
     again(&mut l, true, alive.clone()).await?;
     assert_eq!(ask(&l.host, None, &person).await?, (200, before.clone()));
 
-    // What was inside goes to the top, the rest of the tree stays.
-    let out = stored(&l.host, "out", json!({"tag":"remove","id":"f1"})).await?;
-    assert_eq!(names(&out), [("f4", None), ("f3", None), ("f2", None)]);
-    assert_eq!(out["places"], before["places"]);
-    let top = stored(&l.host, "top", json!({"tag":"remove","id":"f2"})).await?;
+    // What was inside goes one level up behind the others, in its order.
+    for (operation, id) in [("five", "f6"), ("six", "f5")] {
+        let inside = json!({"tag":"create","id":id,"name":id,"parent":"f2"});
+        stored(&l.host, operation, inside).await?;
+    }
+    let out = stored(&l.host, "out", json!({"tag":"remove","id":"f2"})).await?;
+    let up = [
+        ("f4", None),
+        ("f3", None),
+        ("f6", Some("f1")),
+        ("f1", None),
+        ("f5", Some("f1")),
+    ];
+    assert_eq!(names(&out), up);
+    assert_eq!(out["places"], json!([{"session":"n-a","folder":"f1"}]));
+    let top = stored(&l.host, "top", json!({"tag":"remove","id":"f1"})).await?;
+    let up = [("f4", None), ("f3", None), ("f6", None), ("f5", None)];
+    assert_eq!(names(&top), up);
     assert_eq!(top["places"], json!([{"session":"n-a"}]));
     again(&mut l, true, alive).await?;
     // Late copies of earlier changes bring nothing back.
     assert_eq!(stored(&l.host, "one", one).await?, top);
-    assert_eq!(top["revision"], 10);
+    assert_eq!(top["revision"], 12);
     assert_eq!(older(l.root())?, "");
     l.host.stop().await
 }
 
 /// Exercise the installed predecessor on the stopped host's own output.
 /// Pick up new boolean offers automatically. Closed provider gates stay closed.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn return_with_all_offers() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -255,7 +268,7 @@ async fn return_with_all_offers() -> Result<()> {
             if page["summary"]["steer"]["target"] == target {
                 return anyhow::Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
@@ -332,7 +345,7 @@ async fn return_with_all_offers() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn folder_defaults_are_atomic() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -372,7 +385,7 @@ async fn folder_defaults_are_atomic() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn detached_is_a_sidebar_preference() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -411,7 +424,7 @@ async fn detached_is_a_sidebar_preference() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn folder_trash_restores_the_remaining_batch_only() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -494,7 +507,7 @@ async fn folder_trash_restores_the_remaining_batch_only() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn folder_trash_only_undo_and_whole_restore_survive_restart() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -576,7 +589,7 @@ async fn folder_trash_only_undo_and_whole_restore_survive_restart() -> Result<()
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn folder_trash_refuses_a_running_member_atomically() -> Result<()> {
     let l = configured_lab(600_000, false, true, true).await?;

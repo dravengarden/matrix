@@ -117,7 +117,7 @@ pub(super) fn policy(
     }
     ensure!(
         reg.owner == Principal::Person(owner.into())
-            && matches!(reg.provider.as_str(), "codex" | "antigravity")
+            && agent_defaults::supported(&reg.provider)
             && !manage::resting(tx, session)?,
         "session unavailable"
     );
@@ -144,11 +144,10 @@ pub(super) fn policy(
     );
     if let Some(r) = &next.rules {
         let allowed = |target: &str| {
-            matches!(target, "codex" | "antigravity")
-                && base
-                    .settings
-                    .as_ref()
-                    .is_none_or(|s| s.targets.iter().any(|v| v == target))
+            agent_defaults::supported(target)
+                && base.settings.as_ref().map_or(target != "claude-code", |s| {
+                    s.targets.iter().any(|v| v == target)
+                })
         };
         ensure!(
             r.enabled != Some(true)
@@ -156,9 +155,10 @@ pub(super) fn policy(
                 && r.per_turn
                     .is_none_or(|v| matches!(v, 4 | 8 | 16 | 32 | 64 | 128)
                         && v <= base.settings.as_ref().map_or(8, |s| s.per_turn))
-                && r.targets.as_ref().is_none_or(
-                    |ts| ts.iter().all(|s| allowed(s)) && (ts.len() < 2 || ts[0] != ts[1])
-                )
+                && r.targets
+                    .as_ref()
+                    .is_none_or(|ts| (ts.iter().enumerate())
+                        .all(|(n, s)| allowed(s) && !ts[..n].contains(s)))
                 && r.preferred.as_deref().is_none_or(|v| v == "auto"
                     || (allowed(v)
                         && r.targets
@@ -204,7 +204,7 @@ impl Joined {
                     let Caller::Person { subject } = w else {
                         return Err(shelved::Refused::from(Code::FORBIDDEN));
                     };
-                    let data = tokio::task::spawn_blocking(move || {
+                    let data = tasks::blocking(move || {
                         ensure!(!root.db.needs_review(), "review required");
                         if q.change.is_some() {
                             auth.browser_edit(&headers, &subject, |recent| {
@@ -283,7 +283,7 @@ mod tests {
     use super::*;
     use axum::response::IntoResponse;
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_refused_edit_says_which_rule_refused_it() -> Result<()> {
         let row = |rules: Value| -> SessionPolicy {
             serde_json::from_value(

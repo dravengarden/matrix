@@ -15,7 +15,7 @@ fn clock() -> (Duration, Duration) {
     (Duration::ZERO, SPENT.get())
 }
 fn database(ms: u64) {
-    std::thread::sleep(Duration::from_millis(ms));
+    clock::block(Duration::from_millis(ms));
     SPENT.set(SPENT.get() + Duration::from_millis(ms));
 }
 
@@ -67,7 +67,7 @@ fn ask(path: &str) -> Request {
         .unwrap()
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_request_is_reported_with_its_template_database_and_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -77,10 +77,10 @@ async fn a_request_is_reported_with_its_template_database_and_bytes() {
             "/v1/items/{id}",
             get(|| async {
                 // As the service does: a task of its own, and blocking work in it.
-                tokio::spawn(carry(async {
+                tasks::spawn(carry(async {
                     assert_eq!(runtime::current_trace().as_deref(), Some(TRACE));
                     database(20);
-                    tokio::task::spawn_blocking(carry_call(|| {
+                    tasks::blocking(carry_call(|| {
                         assert_eq!(runtime::current_trace().as_deref(), Some(TRACE));
                         database(30)
                     }))
@@ -116,7 +116,7 @@ async fn a_request_is_reported_with_its_template_database_and_bytes() {
     assert!(!log.to_string().contains("secret") && !log.to_string().contains("words"));
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_request_behind_a_held_thread_says_how_long_it_may_have_waited() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -130,9 +130,9 @@ async fn a_request_behind_a_held_thread_says_how_long_it_may_have_waited() {
     };
     let app = Router::new().route("/stream", get(stream));
     let app = Timings::start(socket, clock).watch(app);
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    clock::sleep(Duration::from_millis(20)).await;
     app.clone().oneshot(ask("/stream")).await.unwrap();
-    std::thread::sleep(Duration::from_millis(400));
+    clock::block(Duration::from_millis(400));
     let reply = app.oneshot(ask("/stream")).await.unwrap();
     let mut body = reply.into_body().into_data_stream();
     assert_eq!(
@@ -151,7 +151,7 @@ async fn a_request_behind_a_held_thread_says_how_long_it_may_have_waited() {
     assert_eq!(field(&logs[1], "outcome"), "ok");
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_client_that_leaves_is_reported_as_aborted() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -165,7 +165,7 @@ async fn a_client_that_leaves_is_reported_as_aborted() {
             get(|| async { StatusCode::BAD_GATEWAY.into_response() }),
         );
     let app = Timings::start(socket, clock).watch(app);
-    let waiting = tokio::time::timeout(
+    let waiting = clock::timeout(
         Duration::from_millis(10),
         app.clone().oneshot(ask("/v1/never")),
     );
@@ -205,7 +205,7 @@ async fn a_dead_or_silent_collector_costs_a_request_nothing() {
     for socket in [dir.path().join("absent.sock"), silent] {
         let app =
             Timings::start(socket, clock).watch(Router::new().route("/", get(|| async { "text" })));
-        let start = tokio::time::Instant::now();
+        let start = clock::Instant::now();
         // Many more than the queue holds.
         for _ in 0..5000 {
             let reply = app.clone().oneshot(ask("/")).await.unwrap();
@@ -216,7 +216,7 @@ async fn a_dead_or_silent_collector_costs_a_request_nothing() {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn what_was_lost_is_counted_once_the_collector_is_back() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -243,7 +243,7 @@ fn report(extra: Value) -> Vec<u8> {
     .into_bytes()
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_page_reports_ids_and_numbers_but_no_text() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -287,7 +287,7 @@ fn attribute(log: &Value, name: &str) -> Option<Value> {
 }
 
 /// A forged report of the signed-in person. Its numbers stay, its words do not.
-#[tokio::test]
+#[tasks::test]
 async fn an_id_field_keeps_only_what_the_page_and_the_service_make() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -353,7 +353,7 @@ async fn an_id_field_keeps_only_what_the_page_and_the_service_make() {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn the_build_of_a_page_is_the_one_of_its_file() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -373,7 +373,7 @@ async fn the_build_of_a_page_is_the_one_of_its_file() {
 }
 
 /// The way of a report on a slow line, its body above all, is not in the rows.
-#[tokio::test]
+#[tasks::test]
 async fn a_slow_body_does_not_move_what_the_page_measured() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -387,7 +387,7 @@ async fn a_slow_body_does_not_move_what_the_page_measured() {
     };
     let app = timings.watch(Router::new().route(PATH, axum::routing::post(take)));
     let slow = futures_util::stream::once(async {
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        clock::sleep(Duration::from_millis(400)).await;
         Ok::<_, std::io::Error>(report(json!({})))
     });
     let before = now_ms();
@@ -399,7 +399,7 @@ async fn a_slow_body_does_not_move_what_the_page_measured() {
     assert!(late < 200, "{late} ms late");
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn an_account_and_a_free_method_are_not_in_the_records() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -440,7 +440,7 @@ async fn an_account_and_a_free_method_are_not_in_the_records() {
 }
 
 /// Without a collector the rows wait in memory, whoever sent them.
-#[tokio::test]
+#[tasks::test]
 async fn what_waits_has_a_limit_in_bytes_and_so_has_each_text() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -480,7 +480,7 @@ async fn what_waits_has_a_limit_in_bytes_and_so_has_each_text() {
     assert!(lost > 500.0, "{lost} of 2000 lost");
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn runtime_rows_join_by_trace_and_exclude_free_text() {
     use runtime::{Measurement, ResultCode, Stage};
     let temp = tempfile::tempdir().unwrap();
@@ -497,7 +497,7 @@ async fn runtime_rows_join_by_trace_and_exclude_free_text() {
         at_ms: now_ms(),
         duration: Duration::from_millis(23),
     });
-    let rows = tokio::time::timeout(Duration::from_secs(3), collected(&listener))
+    let rows = clock::timeout(Duration::from_secs(3), collected(&listener))
         .await
         .unwrap();
     let r = &rows[0];
@@ -508,7 +508,7 @@ async fn runtime_rows_join_by_trace_and_exclude_free_text() {
     assert!(!r.to_string().contains("private"));
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn faults_and_smoothness_of_a_page_arrive_without_any_text() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -543,13 +543,13 @@ async fn faults_and_smoothness_of_a_page_arrive_without_any_text() {
     assert_eq!(number(&logs[1], "late_frames"), 4.0);
     // The sender reads the answer of the collector first.
     while timings.status()["arrived"] == 0 {
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        clock::sleep(Duration::from_millis(5)).await;
     }
     assert_eq!(timings.status()["arrived"], 2);
     assert_eq!(timings.status()["lost"], 0);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_compressed_answer_tells_its_size_before_and_the_time_it_took() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -582,7 +582,7 @@ async fn the_service_samples_itself_once_a_minute() {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_packed_report_is_read_and_cannot_grow_past_the_limit() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -606,4 +606,37 @@ async fn a_packed_report_is_read_and_cannot_grow_past_the_limit() {
     assert_eq!(timings.report(None, &of("gzip"), b"plain"), 400);
     assert_eq!(timings.report(None, &of("br"), b"plain"), 415);
     assert_eq!(collected(&listener).await.len(), 1);
+}
+
+#[tasks::test]
+async fn what_came_by_a_place_says_so_and_a_free_word_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("in.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let timings = Timings::start(socket, clock);
+    let app = timings.watch(Router::new().route("/v1/me", get(|| async { "ok" })));
+    for word in [Some("gz"), Some("A title"), None] {
+        let mut request = ask("/v1/me");
+        let mut headers = HeaderMap::new();
+        if let Some(word) = word {
+            request
+                .headers_mut()
+                .insert("matrix-place", word.parse().unwrap());
+            headers.insert("matrix-place", word.parse().unwrap());
+        }
+        app.clone().oneshot(request).await.unwrap();
+        assert_eq!(timings.report(None, &headers, &report(json!({}))), 204);
+    }
+    let mut logs = Vec::new();
+    while logs.len() < 6 {
+        logs.extend(collected(&listener).await);
+    }
+    for event in ["http.server.request", "network.http_completed"] {
+        let ways: Vec<_> = logs
+            .iter()
+            .filter(|log| log["eventName"] == event)
+            .map(|log| attribute(log, "way"))
+            .collect();
+        assert_eq!(ways, [Some(json!("gz")), None, None], "{event}");
+    }
 }

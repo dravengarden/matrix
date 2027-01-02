@@ -392,7 +392,7 @@ async fn answer(
     asked: HeaderMap,
 ) -> Result<axum::response::Response, StatusCode> {
     let wanted = file.packed.is_some() && reads_packed(&asked);
-    let (bytes, packed, policy) = tokio::task::spawn_blocking(move || {
+    let (bytes, packed, policy) = tasks::blocking(move || {
         if wanted && let Some(bytes) = file.read_packed(&path) {
             return Ok((bytes, true, None));
         }
@@ -489,7 +489,7 @@ impl Pages {
         path: std::path::PathBuf,
         archive: std::path::PathBuf,
     ) -> Result<()> {
-        let files = tokio::task::spawn_blocking(move || -> Result<_> {
+        let files = tasks::blocking(move || -> Result<_> {
             let index = index(&path)?;
             policy(&index.files["index.html"].read(&index.root.join("index.html"))?)?;
             let mut next = BTreeMap::new();
@@ -541,7 +541,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn direct_asset_reads_require_the_release_digest() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
@@ -595,7 +595,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_program_file_goes_out_as_it_was_packed() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
@@ -650,7 +650,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_page_the_browser_holds_costs_no_bytes() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
@@ -699,7 +699,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn every_html_answer_carries_the_policy_of_its_own_scripts() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();

@@ -64,6 +64,11 @@ fn purpose(args: &Value) -> Option<&'static str> {
 pub(super) fn requested(args: &Value) -> bool {
     purpose(args).is_some()
 }
+/// The entry of the pictures in calls.capabilities.
+pub(super) fn entry(d: &Door) -> Value {
+    json!({"id":"image","tasks":["image.generate","image.edit"],"enabled":target(d).is_ok(),
+        "providers":target(d).map_or(vec![],|_|vec!["codex"])})
+}
 pub(super) fn capability(d: &Door, args: &Value) -> Value {
     if args.as_object().is_none_or(|o| {
         o.keys()
@@ -169,7 +174,7 @@ async fn collect(d: &Door, child: &str, op: &str) -> Result<(), Value> {
     Ok(())
 }
 async fn prepare(d: &Door, target: &Target, ask: images::Ask<'_>) -> Result<ex::ImageRound, Value> {
-    let until = tokio::time::Instant::now() + REST;
+    let until = clock::Instant::now() + REST;
     loop {
         match images::prepare(&d.root, &d.binding, &d.machine, target, &ask) {
             Ok(Preparation::Round(round)) => return Ok(*round),
@@ -179,8 +184,8 @@ async fn prepare(d: &Door, target: &Target, ask: images::Ask<'_>) -> Result<ex::
                     "This child cannot continue. Start a new image call and name the picture in files.",
                 ));
             }
-            Ok(Preparation::Resting) if tokio::time::Instant::now() < until => {
-                tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok(Preparation::Resting) if clock::Instant::now() < until => {
+                clock::sleep(Duration::from_millis(200)).await;
             }
             Ok(Preparation::Resting) => {
                 return Err(refused(
@@ -382,7 +387,7 @@ pub(super) async fn deliver(d: &Door, mut value: Value, operation: Option<&str>)
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn image_round_delivery_belongs_to_this_call_and_replay_returns_only_references()
 -> anyhow::Result<()> {
     use crate::host::mcp::sessions::tests::{fixture_of, frame_of};

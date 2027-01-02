@@ -236,7 +236,7 @@ fn folder_made(tx: &Transaction<'_>, owner: &str, p: &Place, make: bool) -> Resu
             Some(id) => id,
             None => {
                 let mut random = [0u8; 8];
-                getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("no random source"))?;
+                ids::fill(&mut random).map_err(|_| anyhow::anyhow!("no random source"))?;
                 let id = random
                     .iter()
                     .fold("f-".to_owned(), |id, b| id + &format!("{b:02x}"));

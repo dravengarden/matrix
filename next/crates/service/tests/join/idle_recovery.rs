@@ -1,8 +1,8 @@
 use super::*;
 pub(in crate::websocket) async fn frames(ws: &mut Socket, ms: u64) -> Result<Vec<Value>> {
-    let end = tokio::time::Instant::now() + Duration::from_millis(ms);
+    let end = clock::Instant::now() + Duration::from_millis(ms);
     let mut out = vec![];
-    while let Ok(f) = tokio::time::timeout_at(end, read(ws)).await {
+    while let Ok(f) = clock::timeout_at(end, read(ws)).await {
         let f = f?;
         if f["frame"]["type"] == "core_command" {
             out.push(f["frame"]["command"].clone());
@@ -161,7 +161,7 @@ pub(super) async fn lab_of(
             [id.as_str().context("missing first prompt attempt")?],
             |r| r.get::<_, bool>(0),
         )? {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
         anyhow::Ok(())
     })
@@ -202,7 +202,7 @@ pub(super) async fn quiet(ws: &mut Socket) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn refusal_returns_the_worker_without_repeating_end() -> Result<()> {
     let mut l = lab(100).await?;
@@ -216,9 +216,18 @@ async fn refusal_returns_the_worker_without_repeating_end() -> Result<()> {
     l.host.stop().await
 }
 
+/// The Machine lists the worker after it was asked to end it. It is asked
+/// again, and answers that the worker works.
+async fn still_works(ws: &mut Socket, end: &Value) -> Result<Value> {
+    let again = workers::next(ws, "hibernate_session").await?;
+    assert_eq!(&again, end);
+    send(ws, json!({"type":"command_ack","session_id":"n-a","command_id":end["command_id"],"accepted":false,"reason":"session is busy"})).await?;
+    workers::next(ws, "prompt").await
+}
+
 async fn interrupted(alive: Option<bool>) -> Result<()> {
     let mut l = lab(100).await?;
-    workers::next(&mut l.ws, "hibernate_session").await?;
+    let end = workers::next(&mut l.ws, "hibernate_session").await?;
     l.host.child.kill().await?;
     drop(l.ws);
     let host = Process::start(&l.cfg).await?;
@@ -232,13 +241,24 @@ async fn interrupted(alive: Option<bool>) -> Result<()> {
     };
     let mut ws = line(&host, &l.key, &l.enc, inv).await?;
     let prompt = match alive {
-        Some(true) => workers::next(&mut ws, "prompt").await?,
-        Some(false) => {
+        _ if alive.is_some() => {
+            // The Machine may still be stopping the worker that it lists. Its
+            // exit was no planned one before, and the prompt stayed here.
+            if alive == Some(true) {
+                assert_eq!(workers::next(&mut ws, "hibernate_session").await?, end);
+                event(&mut ws, 5, json!({"event":"status","state":"exited"})).await?;
+                quiet(&mut ws).await?;
+                send(
+                    &mut ws,
+                    json!({"type":"snapshot","worker":slept(&l.start,5)}),
+                )
+                .await?;
+            }
             let start = workers::next(&mut ws, "ensure_session").await?;
             assert_eq!(start["session"]["agent_session_id"], "thread");
             workers::ready(&mut ws, &start, "w2").await?
         }
-        None => {
+        _ => {
             quiet(&mut ws).await?;
             let page = history(&host, "n-a").await?;
             assert!(
@@ -252,7 +272,7 @@ async fn interrupted(alive: Option<bool>) -> Result<()> {
                 json!({"type":"snapshot","worker":worker(&l.start,4)}),
             )
             .await?;
-            workers::next(&mut ws, "prompt").await?
+            still_works(&mut ws, &end).await?
         }
     };
     assert_eq!(prompt["content"][0]["text"], "later");
@@ -260,29 +280,29 @@ async fn interrupted(alive: Option<bool>) -> Result<()> {
     quiet(&mut ws).await?;
     host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn alive_after_kill() -> Result<()> {
     interrupted(Some(true)).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn hibernated_after_kill() -> Result<()> {
     interrupted(Some(false)).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn missing_after_kill() -> Result<()> {
     interrupted(None).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn brake_expires_without_restart() -> Result<()> {
     brake_wake(false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn brake_covers_a_prompt_queued_during_hibernation() -> Result<()> {
     brake_wake(true).await
@@ -299,7 +319,7 @@ pub(super) async fn confirmed_sleep(root: &Path) -> Result<()> {
             [],
             |r| r.get::<_, bool>(0),
         )? {
-            tokio::time::sleep(Duration::from_millis(15)).await;
+            clock::sleep(Duration::from_millis(15)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -400,7 +420,7 @@ async fn brake_wake(deferred: bool) -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn line_loss_keeps_edited_queue_until_same_worker_returns() -> Result<()> {
     let mut l = lab(100).await?;
@@ -412,6 +432,9 @@ async fn line_loss_keeps_edited_queue_until_same_worker_returns() -> Result<()> 
         &json!({"tag":"withdraw","session":"n-a","operation":"remove","prompt":"withdrawn"}),
     )
     .await?;
+    let issue =
+        async |host: &Process| anyhow::Ok(history(host, "n-a").await?["summary"]["issue"].clone());
+    assert_eq!(issue(&l.host).await?["state"], "waiting");
     // An ambiguous reply, a refusal for the wrong attempt, and a pre-End
     // snapshot on the same line cannot undo this request.
     for (id, reason) in [
@@ -426,15 +449,28 @@ async fn line_loss_keeps_edited_queue_until_same_worker_returns() -> Result<()> 
     )
     .await?;
     quiet(&mut l.ws).await?;
+    let mut changes = watch(&l.host).await?;
     drop(l.ws);
+    awaited(async {
+        while !issue(&l.host).await?["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("disconnected"))
+        {
+            use tokio::io::AsyncBufReadExt;
+            changes.read_line(&mut String::new()).await?;
+        }
+        anyhow::Ok(())
+    })
+    .await?;
     let mut ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 4)]).await?;
-    let prompt = workers::next(&mut ws, "prompt").await?;
+    let prompt = still_works(&mut ws, &end).await?;
     assert_eq!(prompt["content"][0]["text"], "later");
+    assert!(issue(&l.host).await?.is_null());
     quiet(&mut ws).await?;
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn late_refusal_after_restart_cannot_repeat_the_prompt() -> Result<()> {
     let mut l = lab(100).await?;
@@ -451,7 +487,7 @@ async fn late_refusal_after_restart_cannot_repeat_the_prompt() -> Result<()> {
     )
     .await?;
     assert_eq!(
-        workers::next(&mut ws, "prompt").await?["content"][0]["text"],
+        still_works(&mut ws, &end).await?["content"][0]["text"],
         "later"
     );
     send(&mut ws,json!({"type":"command_ack","session_id":"n-a","command_id":end["command_id"],"accepted":false,"reason":"session is busy"})).await?;
@@ -459,7 +495,7 @@ async fn late_refusal_after_restart_cannot_repeat_the_prompt() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn brake_expiry_cannot_release_an_account_hold() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -515,14 +551,14 @@ async fn brake_expiry_cannot_release_an_account_hold() -> Result<()> {
 
 /// Another session waits for the only place. The stopped one gives it away
 /// and starts again with the person's next prompt, never by itself.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_stopped_session_keeps_no_place_from_another_one() -> Result<()> {
     let mut l = lab_with(600_000, false, false).await?;
     let stop = json!({"tag":"stop","session":"n-a","operation":"halt","prompt":"first"});
     awaited(async {
         while api(&l.host, &stop).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(15)).await;
+            clock::sleep(Duration::from_millis(15)).await;
         }
     })
     .await;
@@ -549,13 +585,13 @@ async fn a_stopped_session_keeps_no_place_from_another_one() -> Result<()> {
 
 /// A prompt sent during the hold stays in the queue. The worker can still give
 /// its place away, and the release starts it again for this prompt, once.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_held_prompt_keeps_no_place_and_runs_after_the_release() -> Result<()> {
     held_wake(false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_held_prompt_after_confirmed_sleep_runs_after_release() -> Result<()> {
     held_wake(true).await
@@ -579,7 +615,7 @@ async fn held_wake(asleep: bool) -> Result<()> {
     // The hold comes before the end of the refused turn is recorded.
     awaited(async {
         while history(&l.host, "n-a").await?["items"][0]["state"]["tag"] == "running" {
-            tokio::time::sleep(Duration::from_millis(15)).await;
+            clock::sleep(Duration::from_millis(15)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -617,7 +653,7 @@ async fn held_wake(asleep: bool) -> Result<()> {
 }
 
 // Hold the test host between the durable idle decision and the first claim.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn before_claim_live_inventory_withdraws_unsent_idle_end() -> Result<()> {
     let mut l = lab(750).await?;
@@ -632,7 +668,7 @@ async fn before_claim_live_inventory_withdraws_unsent_idle_end() -> Result<()> {
             [],
             |r| r.get::<_, bool>(0),
         )? {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
@@ -652,13 +688,13 @@ async fn before_claim_live_inventory_withdraws_unsent_idle_end() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn exit_event_alone_does_not_restart_the_worker() -> Result<()> {
     resume_after_confirmation(lab(100).await?).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn child_wakes_for_person_after_confirmed_idle() -> Result<()> {
     resume_after_confirmation(lab_owned(100, true).await?).await
@@ -666,7 +702,7 @@ async fn child_wakes_for_person_after_confirmed_idle() -> Result<()> {
 
 /// The report was sent while the line was down. The worker may still be
 /// stopping in the first inventory.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn lost_hibernation_report_is_proven_by_the_next_inventory() -> Result<()> {
     for stopping in [false, true] {
@@ -696,6 +732,45 @@ async fn lost_hibernation_report_is_proven_by_the_next_inventory() -> Result<()>
     Ok(())
 }
 
+/// Service or Machine went away during the hibernation, and the worker is in
+/// no inventory. Its own exit may still come. Nobody reports the hibernation,
+/// and the prompt waited until a person did something.
+#[test]
+#[ignore = "staged Pack"]
+fn a_worker_that_stays_away_after_its_hibernation_sleeps() -> Result<()> {
+    for exits in [false, true] {
+        tasks::simulated(async move {
+            let mut l = lab(100).await?;
+            workers::next(&mut l.ws, "hibernate_session").await?;
+            api(&l.host, &more("later")).await?;
+            l.host.child.kill().await?;
+            l.host = Process::start(&l.cfg).await?;
+            l.ws = line(&l.host, &l.key, &l.enc, vec![]).await?;
+            if exits {
+                let mut gone = worker(&l.start, 5);
+                gone["state"] = json!("exited");
+                send(&mut l.ws, json!({"type":"snapshot","worker":gone})).await?;
+                event(&mut l.ws, 5, json!({"event":"status","state":"exited"})).await?;
+            }
+            // A worker that outlived its Machine comes back within a minute.
+            let beat = json!({"type":"heartbeat","sent_at_ms":1}).to_string();
+            for _ in 0..5 {
+                l.ws.send(Message::Text(beat.clone().into())).await?;
+                ensure!(frames(&mut l.ws, 11_000).await?.is_empty(), "{exits}");
+            }
+            clock::sleep(Duration::from_secs(6)).await;
+            l.ws.send(Message::Text(beat.into())).await?;
+            let next = workers::next(&mut l.ws, "ensure_session").await?;
+            assert_eq!(next["session"]["agent_session_id"], "thread");
+            let prompt = workers::ready(&mut l.ws, &next, "w2").await?;
+            assert_eq!(prompt["content"][0]["text"], "later");
+            quiet(&mut l.ws).await?;
+            l.host.stop().await
+        })?;
+    }
+    Ok(())
+}
+
 async fn resume_after_confirmation(mut l: Lab) -> Result<()> {
     workers::next(&mut l.ws, "hibernate_session").await?;
     api(&l.host, &more("later")).await?;
@@ -715,10 +790,10 @@ async fn resume_after_confirmation(mut l: Lab) -> Result<()> {
     quiet(&mut l.ws).await?;
     l.host.stop().await
 }
-type Web = tokio::io::BufReader<TcpStream>;
+type Web = tokio::io::BufReader<Wire>;
 async fn watch(h: &Process) -> Result<Web> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-    let mut s = TcpStream::connect(h.addr).await?;
+    let mut s = h.connect().await?;
     s.write_all(format!("POST /v1/watch HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}").as_bytes()).await?;
     let mut r = tokio::io::BufReader::new(s);
     let mut line = String::new();
@@ -732,11 +807,11 @@ async fn watch(h: &Process) -> Result<Web> {
 }
 async fn heard(r: &mut Web, ms: u64) -> Vec<String> {
     use tokio::io::AsyncBufReadExt;
-    let end = tokio::time::Instant::now() + Duration::from_millis(ms);
+    let end = clock::Instant::now() + Duration::from_millis(ms);
     let mut out = vec![];
     loop {
         let mut l = String::new();
-        match tokio::time::timeout_at(end, r.read_line(&mut l)).await {
+        match clock::timeout_at(end, r.read_line(&mut l)).await {
             Ok(Ok(n)) if n > 0 => {
                 if l.starts_with('{') {
                     out.push(l.trim().to_owned())
@@ -756,7 +831,7 @@ fn ended(turn: &Value) -> Value {
 fn begun(turn: &Value) -> Value {
     json!({"event":"turn_started","command_id":turn,"turn_id":turn})
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn watch_closes_on_shutdown() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -773,7 +848,7 @@ async fn watch_closes_on_shutdown() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn watch_line_and_inventory() -> Result<()> {
     let l = lab(0).await?;
@@ -793,7 +868,7 @@ async fn watch_line_and_inventory() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn refused_idle_can_sleep_again() -> Result<()> {
     let mut l = lab(100).await?;
@@ -819,7 +894,7 @@ async fn refused_idle_can_sleep_again() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn brake_watch_without_a_machine() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -843,7 +918,7 @@ async fn brake_watch_without_a_machine() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn two_idle_refusals_wake_distinct_prompts_on_one_epoch() -> Result<()> {
     let mut l = lab(100).await?;
@@ -866,72 +941,6 @@ async fn two_idle_refusals_wake_distinct_prompts_on_one_epoch() -> Result<()> {
         event(&mut l.ws, seq + 1, ended(&prompt["command_id"])).await?;
     }
     l.host.stop().await
-}
-
-#[tokio::test]
-#[ignore = "staged Pack"]
-async fn checkpoint_is_not_downgraded_before_the_worker_offers_it() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let cfg = config(root.path(), Some(600_000), 1)?;
-    let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
-    for flag in ["steer", "delivery_steer", "checkpoint"] {
-        settings[flag] = json!(true);
-    }
-    fs::write(&cfg, settings.to_string())?;
-    let host = Process::start(&cfg).await?;
-    let (key, enc) = enroll(&host, root.path()).await?;
-    let mut ws = online(&host, &key, &enc).await?;
-    api(&host, &create("n-a")).await?;
-    let start = workers::next(&mut ws, "ensure_session").await?;
-    let prompt = workers::ready(&mut ws, &start, "w").await?;
-    let id = &prompt["command_id"];
-    event(
-        &mut ws,
-        2,
-        json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
-    )
-    .await?;
-    event(
-        &mut ws,
-        3,
-        json!({"event":"turn_started","command_id":id,"turn_id":id}),
-    )
-    .await?;
-    let target = json!({"worker_epoch":"w","turn_id":id});
-    let ask = json!({"tag":"steer","operation":"one","session":"n-a","text":"more","prompt":"first","checkpoint":true,"target":target});
-    let wait = async |offered: bool| {
-        awaited(async {
-            loop {
-                let page =
-                    api_reading(&host, &json!({"tag":"history","session":"n-a"}), "delivery")
-                        .await?;
-                let steer = &page["summary"]["steer"];
-                if steer["target"] == target && (steer["checkpoint"] == true) == offered {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            Ok::<_, anyhow::Error>(())
-        })
-        .await?;
-        Ok::<_, anyhow::Error>(())
-    };
-    wait(false).await?;
-    assert!(api(&host, &ask).await.is_err());
-    let mut w = worker(&start, 3);
-    w["current_turn_id"] = id.clone();
-    w["delivery_controls"]["next_checkpoint"] = json!(true);
-    send(&mut ws, json!({"type":"snapshot","worker":w})).await?;
-    wait(true).await?;
-    assert_eq!(api(&host, &ask).await?["tag"], "accepted");
-    let command = workers::next(&mut ws, "steer").await?;
-    assert_eq!(command["turn_id"], *id);
-    assert_eq!(command["next_checkpoint"], true);
-    assert_eq!(api(&host, &ask).await?["tag"], "accepted");
-    let mut changed = ask;
-    changed["checkpoint"] = json!(false);
-    assert!(api(&host, &changed).await.is_err());
-    host.stop().await
 }
 
 #[path = "checkpoint_probes.rs"]

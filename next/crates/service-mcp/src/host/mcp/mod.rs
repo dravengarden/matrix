@@ -8,7 +8,9 @@ mod calls;
 mod commands;
 mod control;
 mod documents;
+mod evidence;
 mod help;
+mod manifest;
 mod own;
 mod programs;
 mod query;
@@ -89,7 +91,7 @@ enum Action {
 async fn enter(mut door: Door, raw: Value) -> Value {
     if !matches!(
         door.binding.launch.provider.as_str(),
-        "codex" | "antigravity"
+        "codex" | "antigravity" | "claude-code"
     ) || door.root.person_only_account(&door.binding.launch.provider)
     {
         return no("provider_refused");
@@ -106,11 +108,9 @@ async fn enter(mut door: Door, raw: Value) -> Value {
         });
     };
     match action {
-        Action::AgentStatus {} => {
-            let mode = door.policy.mode;
-            json!({"schema":1,"state":"ok","actions":true,"calls":true,"list_only":mode==Mode::List,"reviews":mode==Mode::Reviews,
-                "peer_wait_limit_ms":control::WAIT_LIMIT_MS})
-        }
+        Action::AgentStatus {} => tasks::blocking(move || manifest::status(door))
+            .await
+            .unwrap_or_else(|_| no("unavailable")),
         Action::AgentRead {
             code,
             language,

@@ -308,6 +308,10 @@ pub struct Config {
     #[serde(default)]
     pub(super) floors: BTreeMap<String, FloorPolicy>,
     pub(super) execution: Option<crate::execution::Target>,
+    /// Machines which run the programs of some providers for projects on other
+    /// Machines. They hold no project and are never offered as a place for one.
+    #[serde(default)]
+    pub(super) heads: BTreeMap<String, Head>,
     #[serde(default)]
     pub(super) accounts: BTreeMap<String, super::storage::Account>,
     pub machines: BTreeMap<String, String>,
@@ -319,6 +323,97 @@ pub struct Config {
     plugins: Vec<Plugin>,
     #[serde(default)]
     provider_kinds: BTreeMap<String, ConfiguredKind>,
+}
+
+/// What a worker Machine without files serves, and where its commands run.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Head {
+    pub(super) providers: BTreeSet<String>,
+    /// The executor digest of each Machine with files.
+    pub(super) hands: BTreeMap<String, String>,
+}
+
+/// The name that `workspaces.py` gives a source on its Machine.
+fn workspace_id(source: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let hash = format!("{:x}", Sha256::digest(source.as_bytes()));
+    format!("root-{}", &hash[..24])
+}
+
+impl Config {
+    /// Every project on a Machine with files, once for each worker Machine.
+    pub(super) fn head_targets(&self) -> Vec<crate::execution::Target> {
+        self.heads
+            .iter()
+            .flat_map(|(worker, head)| {
+                self.projects.iter().filter_map(move |p| {
+                    Some(crate::execution::Target {
+                        service: self.service_id.clone(),
+                        worker: worker.clone(),
+                        code: p.machine.clone(),
+                        workspace: workspace_id(&p.source_path),
+                        source_path: p.source_path.clone(),
+                        executor_digest: head.hands.get(&p.machine)?.clone(),
+                        worker_service: None,
+                    })
+                })
+            })
+            .collect()
+    }
+
+    fn check_heads(&self) -> Result<()> {
+        if self.heads.is_empty() {
+            return Ok(());
+        }
+        ensure!(
+            self.execution.is_none(),
+            "heads and a dedicated execution Machine exclude each other"
+        );
+        for (worker, head) in &self.heads {
+            ensure!(
+                self.machines.contains_key(worker)
+                    && !head.providers.is_empty()
+                    && head
+                        .providers
+                        .iter()
+                        .all(|p| matches!(p.as_str(), "codex" | "antigravity" | "claude-code")),
+                "a head needs a configured Machine and supported providers"
+            );
+            ensure!(
+                !head.hands.is_empty()
+                    && head
+                        .hands
+                        .keys()
+                        .all(|m| { self.machines.contains_key(m) && !self.heads.contains_key(m) }),
+                "hands need configured Machines that are no head"
+            );
+            ensure!(
+                self.projects.iter().all(|p| p.machine != *worker),
+                "a head holds no project"
+            );
+            // Anything else there would run beside no files at all.
+            ensure!(
+                self.account
+                    .iter()
+                    .chain(self.accounts.values())
+                    .filter(|a| a.place().machine == *worker)
+                    .all(|a| head.providers.contains(a.public_state().0)),
+                "a head runs only the accounts of its providers"
+            );
+        }
+        let targets = self.head_targets();
+        ensure!(
+            !targets.is_empty() && targets.iter().all(crate::execution::Target::valid),
+            "invalid head placement"
+        );
+        Ok(())
+    }
+
+    /// Whether the program of this account runs away from its files.
+    pub(super) fn is_head(&self, machine: &str) -> bool {
+        self.heads.contains_key(machine)
+    }
 }
 
 #[derive(Clone, Default, Deserialize, serde::Serialize)]
@@ -614,7 +709,7 @@ impl Config {
             cfg.memory_defaults.is_empty()
                 || cfg.session_memory
                     && (cfg.memory_defaults.keys())
-                        .all(|p| matches!(p.as_str(), "codex" | "antigravity")),
+                        .all(|p| matches!(p.as_str(), "codex" | "antigravity" | "claude-code")),
             "memory defaults need memory and a provider that has it"
         );
         for (id, token) in &cfg.machines {
@@ -696,6 +791,7 @@ impl Config {
                 "invalid execution route"
             );
         }
+        cfg.check_heads()?;
         ensure!(
             !cfg.accounts.contains_key(&cfg.scope),
             "duplicate account scope"
@@ -721,16 +817,16 @@ impl Config {
             if account.fresh() {
                 ensure!(
                     cfg.offers().session_login
-                        && cfg
-                            .execution
-                            .as_ref()
-                            .is_some_and(|t| t.worker_service.is_none())
+                        && (cfg.is_head(&account.place.machine)
+                            || (cfg.execution.as_ref())
+                                .is_some_and(|t| t.worker_service.is_none()))
                         && !scope.is_empty()
-                        && cfg
-                            .machine_browsers
-                            .get(scope)
-                            .is_some_and(|machine| machine == &account.place.machine),
-                    "fresh subscription requires a named account and its own service Machine with a browser"
+                        && (cfg.machine_browsers.get(scope)).is_none_or(|machine| {
+                            // A head has no screen of its own: the operator
+                            // names the browser Machine of the same host.
+                            machine == &account.place.machine || cfg.is_head(&account.place.machine)
+                        }),
+                    "fresh subscription requires a named account and its own service Machine"
                 );
             }
             ensure!(

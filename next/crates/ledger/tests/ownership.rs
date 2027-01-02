@@ -1,4 +1,5 @@
 //! Exercise the real authority against the journal, using its fake clock and policy.
+#![allow(clippy::disallowed_methods)]
 #[path = "../../account-authority/tests/common/mod.rs"]
 mod common;
 use account_authority::{Authority, Owner, Store};

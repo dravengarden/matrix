@@ -6,7 +6,6 @@ use std::{
     path::PathBuf,
     process::{Command, Stdio},
     sync::mpsc,
-    thread,
 };
 const SYSTEM: &str = "/run/current-system/sw/bin/systemd-run";
 const MAX: u64 = 8 * 1024 * 1024;
@@ -76,7 +75,7 @@ pub(super) fn run(
 ) -> Result<Value> {
     let mut worker = lifetime(&key.0)?;
     while !live(key).context("lease expired")? {
-        thread::sleep(TICK)
+        clock::block(TICK)
     }
     let meta = root.metadata()?;
     ensure!(declarations(root)?.1 == epoch && available(), "changed");
@@ -129,7 +128,7 @@ pub(super) fn run(
     let mut pipe = child.stdin.take().unwrap();
     let result = child.stdout.take().unwrap();
     let output =
-        thread::spawn(move || serde_json::from_reader::<_, Value>(result.take(2 * 1024 * 1024)));
+        tasks::thread(move || serde_json::from_reader::<_, Value>(result.take(2 * 1024 * 1024)));
     let until = Instant::now() + command.timeout() + Duration::from_secs(10);
     let payload = serde_json::to_vec(&(root, meta.dev(), meta.ino(), command))?;
     let ready = populated(&mut worker)
@@ -156,7 +155,7 @@ pub(super) fn run(
         {
             open = None
         }
-        thread::sleep(TICK);
+        clock::block(TICK);
     }
     let value = output
         .join()
@@ -192,7 +191,7 @@ pub(crate) fn unit() -> Result<()> {
     let dir = std::fs::metadata(".")?;
     ensure!((dir.dev(), dir.ino()) == (dev, ino), "checkout replaced");
     let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
+    tasks::thread(move || {
         for byte in std::io::stdin().lock().bytes() {
             if byte.ok() != Some(b'.') || tx.send(Instant::now()).is_err() {
                 break;
@@ -203,9 +202,9 @@ pub(crate) fn unit() -> Result<()> {
     // Preparing mounts can span several renewals. Only a heartbeat
     // received after preparation can authorize starting the command.
     let ready = Instant::now();
-    let mut last = rx.recv_timeout(Duration::from_secs(1))?;
+    let mut last = clock::recv_timeout(&rx, Duration::from_secs(1))?;
     while last < ready {
-        last = rx.recv_timeout(Duration::from_secs(1))?;
+        last = clock::recv_timeout(&rx, Duration::from_secs(1))?;
     }
     let mut child = command
         .stdin(Stdio::null())
@@ -215,8 +214,8 @@ pub(crate) fn unit() -> Result<()> {
     drop(mounts);
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
-    let out = thread::spawn(move || capture(stdout));
-    let err = thread::spawn(move || capture(stderr));
+    let out = tasks::thread(move || capture(stdout));
+    let err = tasks::thread(move || capture(stderr));
     let until = Instant::now() + check.timeout();
     let mut timed = false;
     let status = loop {
@@ -228,7 +227,7 @@ pub(crate) fn unit() -> Result<()> {
             let _ = child.kill();
             break child.wait()?;
         }
-        match rx.recv_timeout(TICK) {
+        match clock::recv_timeout(&rx, TICK) {
             Ok(at) => last = at,
             Err(mpsc::RecvTimeoutError::Timeout) if last.elapsed() < Duration::from_secs(1) => {}
             _ => {

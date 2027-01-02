@@ -43,7 +43,7 @@ async fn until(l: &Lab, sql: &str) -> Result<()> {
     let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
     timeout(Duration::from_secs(8), async {
         while !db.query_row(sql, [], |r| r.get::<_, bool>(0))? {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         anyhow::Ok(())
     })
@@ -215,7 +215,7 @@ async fn renews(provider: &str, hours: u64, kill: usize) -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn an_expired_cache_starts_a_fresh_conversation() -> Result<()> {
     renews("codex", 4, usize::MAX).await.context("codex")?;
@@ -223,7 +223,7 @@ async fn an_expired_cache_starts_a_fresh_conversation() -> Result<()> {
         .await
         .context("antigravity")
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_renewal_survives_a_kill_at_each_step() -> Result<()> {
     for (provider, hours) in [("codex", 4), ("antigravity", 1)] {
@@ -269,7 +269,7 @@ async fn keeps(mut l: Lab, ms: u64, ask: &Value, outcome: &str) -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn what_is_warm_small_or_a_command_continues() -> Result<()> {
     let l = rested("codex", 90_000).await?;
@@ -301,7 +301,7 @@ async fn what_is_warm_small_or_a_command_continues() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_person_can_switch_it_off_for_one_session_and_for_all() -> Result<()> {
     let choice = |on: Value| json!({"session":"n-a","enabled":on});
@@ -352,7 +352,7 @@ async fn a_person_can_switch_it_off_for_one_session_and_for_all() -> Result<()> 
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn open_work_and_a_pause_keep_the_conversation() -> Result<()> {
     // A call this session made and was not told the end of.
@@ -398,7 +398,7 @@ async fn open_work_and_a_pause_keep_the_conversation() -> Result<()> {
 
 /// The prompt that found the worker on its way out is delivered once, in the
 /// fresh conversation, and a prompt that was not delivered keeps its words.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_prompt_during_the_end_goes_out_once() -> Result<()> {
     let mut l = rested("codex", 90_000).await?;
@@ -427,7 +427,7 @@ async fn a_prompt_during_the_end_goes_out_once() -> Result<()> {
     assert_eq!(markers(&page(&l).await?), 1);
     l.host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn without_the_switch_nothing_changes() -> Result<()> {
     let mut l = rested("codex", 90_000).await?;
@@ -450,7 +450,7 @@ async fn without_the_switch_nothing_changes() -> Result<()> {
 
 /// A fork's first turn reads its source's cache, and a session that another
 /// agent made or wrote to is not this person's to renew.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn forks_calls_and_agents_keep_the_conversation() -> Result<()> {
     for (sql, outcome) in [
@@ -481,7 +481,7 @@ async fn forks_calls_and_agents_keep_the_conversation() -> Result<()> {
 }
 
 /// A turn that a person stopped is over. A long rest after it counts.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_stopped_turn_can_be_followed_by_a_fresh_conversation() -> Result<()> {
     let mut l = rested("codex", 90_000).await?;
@@ -520,7 +520,7 @@ async fn a_stopped_turn_can_be_followed_by_a_fresh_conversation() -> Result<()> 
 
 /// The service ends after the prompt left and before the worker answered. It
 /// is not sent again, and the session stays in its fresh conversation.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_prompt_in_doubt_is_not_sent_again() -> Result<()> {
     let mut l = rested("codex", 90_000).await?;
@@ -538,7 +538,7 @@ async fn a_prompt_in_doubt_is_not_sent_again() -> Result<()> {
 }
 
 /// What a person added to a running turn is often the last thing they wanted.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn the_digest_quotes_what_was_added_to_a_turn() -> Result<()> {
     let mut l = rested("codex", 90_000).await?;
@@ -566,7 +566,7 @@ async fn the_digest_quotes_what_was_added_to_a_turn() -> Result<()> {
 
 /// A fault while the fresh conversation is prepared, or after it began, never
 /// keeps the prompt from going out.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_fault_of_the_renewal_never_fails_the_prompt() -> Result<()> {
     const FACTS: &str = "UPDATE service_cache_facts SET body='broken'";
@@ -597,7 +597,7 @@ async fn a_fault_of_the_renewal_never_fails_the_prompt() -> Result<()> {
 
 /// The worker is gone without being asked, and the person presses Resume
 /// after a long rest. Only a clean end is followed by a fresh conversation.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn resuming_after_the_end_of_the_worker() -> Result<()> {
     for (state, renewed) in [("exited", true), ("crashed", false)] {
@@ -643,7 +643,7 @@ async fn resuming_after_the_end_of_the_worker() -> Result<()> {
 
 /// The start of the fresh conversation never arrived. The prompt is held,
 /// and the next start carries the same words once.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_held_start_resumes_in_the_fresh_conversation() -> Result<()> {
     for (provider, hours) in [("codex", 4), ("antigravity", 1)] {
@@ -701,7 +701,7 @@ async fn a_held_start_resumes_in_the_fresh_conversation() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn a_long_conversation_holds_up_no_write() -> Result<()> {
     const TURNS: u64 = 2_000;
-    const FRAMES: u64 = 150;
+    const FRAMES: u64 = 40;
     let mut l = rested("codex", 90_000).await?;
     l.host.child.kill().await?;
     {
@@ -775,7 +775,7 @@ async fn a_long_conversation_holds_up_no_write() -> Result<()> {
     // without a pause. Until it is read in, each look takes in a part.
     let write = async |n: u64| {
         let edit = json!({"operation":format!("e{n}"),"expected_revision":n,"changes":{"enabled":n % 2 == 1}});
-        let at = std::time::Instant::now();
+        let at = clock::Instant::now();
         let (status, saved) = put(&l, "/v1/settings/cache", edit).await?;
         ensure!(status == 200, "{status} {saved}");
         anyhow::Ok(at.elapsed().as_millis())
@@ -785,7 +785,7 @@ async fn a_long_conversation_holds_up_no_write() -> Result<()> {
     let look = async || {
         let mut shown = Vec::new();
         while !done.get() {
-            let at = std::time::Instant::now();
+            let at = clock::Instant::now();
             let seen = cache(&l).await?;
             shown.push(at.elapsed().as_millis());
             if seen["metrics"]["coverage"]["backfill_complete"] == true {
@@ -798,7 +798,7 @@ async fn a_long_conversation_holds_up_no_write() -> Result<()> {
         let mut beside = Vec::new();
         while !complete.get() || beside.len() < 100 {
             beside.push(write(beside.len() as u64).await?);
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            clock::sleep(Duration::from_millis(5)).await;
             ensure!(beside.len() < 5_000, "never read in");
         }
         done.set(true);

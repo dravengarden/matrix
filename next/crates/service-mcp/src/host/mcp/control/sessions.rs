@@ -4,7 +4,7 @@ use super::{
     errors::{self, Error, argument, only_keys, text},
     patient, protected,
 };
-use crate::join::control::{INVALID, Target, acts, again, past::NEEDS_PERSON};
+use crate::join::control::{INVALID, Target, acts, again, create::No, past::NEEDS_PERSON};
 use serde_json::{Value, json};
 
 pub(super) const PART: Part = Part {
@@ -39,6 +39,11 @@ pub(super) const PART: Part = Part {
             name: "sessions.configure",
             write: true,
             input: "{session_id:string,config_id:'model'|'effort'|'reasoning_effort'|'thought_level',value:string}; from the next prompt on. The access mode is for a person",
+        },
+        Operation {
+            name: "sessions.config_revert_restore",
+            write: true,
+            input: "{session_id:string}; Back: sets the model and the effort of sessions.config_revert back, together; refused once a message was sent. The access mode stays as it is, for a person",
         },
         Operation {
             name: "sessions.cancel",
@@ -105,6 +110,7 @@ enum Act {
     Resume,
     Rename(String),
     Configure(String, Value),
+    Restore,
 }
 
 /// Codes of the old Matrix that leave the operation unused.
@@ -152,6 +158,7 @@ fn act(write: &Write) -> Result<Act, Error> {
             }
             Act::Configure(option.into(), input["value"].clone())
         }
+        "sessions.config_revert_restore" => Act::Restore,
         "sessions.hibernate" => Act::Sleep { reload: false },
         "sessions.cancel" => Act::Cancel,
         _ => Act::Wake,
@@ -209,6 +216,7 @@ async fn single(write: Write) -> Value {
             Act::Pause => root.pause_now(session, id, order),
             Act::Resume => root.resume_now(session, id, order).await,
             Act::Rename(title) => root.rename_now(session, id, order, title),
+            Act::Restore => root.restore_now(session, id, order),
             Act::Configure(option, value) => {
                 root.choose_now(session, id, order, (option.as_str(), value))
             }
@@ -226,6 +234,16 @@ async fn single(write: Write) -> Value {
 pub(super) fn settle(write: &Write, done: anyhow::Result<()>, no: impl Fn(&str) -> Value) -> Value {
     let Err(error) = done else {
         return write.settled(None);
+    };
+    // A rule about what sessions may begin. It has a code and a reason.
+    let error = match error.downcast::<No>() {
+        Ok(No(code, detail)) => {
+            return write.refused(Error {
+                code: code.into(),
+                detail,
+            });
+        }
+        Err(error) => error,
     };
     let said = error.to_string();
     // The request itself was wrong, and stays so.

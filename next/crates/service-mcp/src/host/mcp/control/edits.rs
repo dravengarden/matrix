@@ -25,7 +25,7 @@ pub(super) const QUEUE: Part = Part {
     operations: &[
         write(
             "queue.edit",
-            "{session_id:string,id:string,text:string,content:unknown[]}; replaces the text of a message that waits. Its attachments stay; content takes text blocks only",
+            "{session_id:string,id:string,text:string,content:unknown[]}; replaces the text of a message that waits. Its attachments stay; content takes text blocks only. To change attachments use queue.to_draft, drafts.edit and drafts.activate, which loses its place in the queue",
         ),
         write("queue.clear", "{session_id:string}"),
         write(
@@ -188,7 +188,7 @@ async fn queue(write: Write) -> Value {
                 let message = message(input, true)?;
                 if !message.only_text() {
                     return Err(argument(
-                        "a waiting message takes text blocks only; take it back to the drafts to change its attachments",
+                        "attachments of a waiting message cannot be replaced here yet, and nothing was changed. Use queue.to_draft, then drafts.edit, then drafts.activate; the message loses its place in the queue",
                     ));
                 }
                 QueueEdit::Replace {

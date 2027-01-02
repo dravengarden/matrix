@@ -25,7 +25,7 @@ impl Progress {
         // One last write can consume two samples. Keep both below 100 ms.
         loop {
             self.0.store(false, Ordering::Relaxed);
-            if tokio::time::timeout(Duration::from_millis(40), response.as_mut())
+            if clock::timeout(Duration::from_millis(40), response.as_mut())
                 .await
                 .is_ok()
                 || !self.0.load(Ordering::Relaxed)

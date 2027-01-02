@@ -8,7 +8,10 @@ use super::{
     page::{self, Answer, Ask, Read, limit, query, read},
     through,
 };
-use crate::host::mcp::reads::{configuration, usage};
+use crate::{
+    host::mcp::reads::{configuration, usage},
+    join::calls::managed,
+};
 use serde_json::{Value, json};
 use service_core::host::mcp::reads::machines;
 use service_wire::preferences::ToolRead;
@@ -31,7 +34,7 @@ pub(super) const READS: &[(Operation, Read)] = &[
     ),
     looks!(
         "sessions.config_revert",
-        "{session_id:string}; values: what the worker still uses of the settings that were changed since the last sent message; empty once a message is sent. sessions.configure sets a value back",
+        "{session_id:string}; values: what the worker still uses of the settings that were changed since the last sent message; empty once a message is sent. sessions.config_revert_restore sets them back",
         replaced
     ),
     looks!(
@@ -56,7 +59,7 @@ pub(super) const READS: &[(Operation, Read)] = &[
     ),
     looks!(
         "sessions.calls",
-        "{session_id:string}; the child sessions of its calls and reviews with their state. Their text is in sessions.history(child)",
+        "{session_id:string,query?:{before?:string}}; its calls and reviews, newest first, 100 on a page, with the state, preset and usage of each. before is next_before of the page before. Their text is in sessions.history(child)",
         calls
     ),
     looks!("sessions.call", "{session_id:string,call:string}", call),
@@ -96,6 +99,11 @@ pub(super) const READS: &[(Operation, Read)] = &[
         components
     ),
     looks!("folders.list", "{}", folders),
+    looks!(
+        "sync.read",
+        "{state:'title'|'order'|'workspace-order'|'folders'}; the titles, one of the orders or the folders as sync.apply changes them. The queue of a session is in sessions.queue",
+        super::sync::read
+    ),
     looks!("folders.defaults", "{folder:string}", folder),
     looks!(
         "machines.health",
@@ -125,12 +133,12 @@ pub(super) const READS: &[(Operation, Read)] = &[
     ),
     looks!(
         "usage.activity",
-        "{account:string}; what the sessions of the account used, as in usage.read(account,{section:'activity'})",
+        "{account:string,query?:{window?:string,model?:string,agent?:string,from_ms?:number,to_ms?:number}}; what the turns of the account used since its present sign-in. window 1h..30d, default 24h, or an exact range of at most 30 days; by hour up to a day, else by day. agent is a comma-separated filter and accepts the Agent of the account. The model of a turn is not recorded for an account, so a model filter is refused. latest has the last report and the fixed windows, as usage.read(account,{section:'activity'})",
         activity
     ),
     looks!(
         "usage.logs",
-        "{}; the last and the next read of the limits of each account, and whether it failed",
+        "{}; the last and the next read of the limits of each account, and whether it failed. Earlier reads and the resets of an account are not kept as a log",
         logs
     ),
     looks!(
@@ -305,28 +313,49 @@ async fn question(door: &Door, input: &Value) -> Result<Value, Error> {
 }
 
 async fn calls(door: &Door, input: &Value) -> Result<Value, Error> {
-    only_keys(input, &["session_id"])?;
+    only_keys(input, &["session_id", "query"])?;
+    let query = input.get("query").cloned().unwrap_or_else(|| json!({}));
+    only_keys(&query, &["before"])?;
+    let before = query.get("before").map(|_| text(&query, "before"));
+    let before = before.transpose()?.map(str::to_owned);
     let (row, all) = named(door, input).await?;
-    let calls: Vec<_> = all
-        .iter()
-        .filter(|s| s["parent"] == row["session"] && s["call"].is_object())
-        .map(|s| {
-            json!({"call_id":s["call"]["id"],"child_session_id":s["session"],
-                "purpose":s["call"]["purpose"],"state":s["call"]["state"],
-                "notice":s["call"]["notice"],"provider":s["provider"],"title":s["title"],
-                "created_at_ms":s["created_ms"]})
-        })
-        .collect();
-    Ok(json!({"calls":calls}))
+    let (root, parent) = (
+        door.root.clone(),
+        row["session"].as_str().unwrap_or_default().to_owned(),
+    );
+    let page = move || managed::page(&root, &parent, before.as_deref(), 100);
+    let page = tasks::blocking(page).await;
+    let mut page = page.map_err(|_| "unavailable")?.map_err(|_| "not_found")?;
+    for call in page["calls"].as_array_mut().into_iter().flatten() {
+        let child = all
+            .iter()
+            .find(|s| s["session"] == call["child_session_id"]);
+        call["title"] = child.map_or(Value::Null, |s| s["title"].clone());
+        call["notice_delivery"] = child.map_or(Value::Null, |s| s["call"]["notice"].clone());
+    }
+    page["schema"] = json!(1);
+    Ok(page)
 }
 
 async fn call(door: &Door, input: &Value) -> Result<Value, Error> {
     only_keys(input, &["session_id", "call"])?;
-    let id = text(input, "call")?;
-    let all = calls(door, &json!({"session_id":input["session_id"]})).await?;
-    let found = all["calls"].as_array().into_iter().flatten();
-    let mut found = found.filter(|call| call["call_id"] == id);
-    found.next().cloned().ok_or_else(|| "not_found".into())
+    let id = text(input, "call")?.to_owned();
+    let (row, all) = named(door, input).await?;
+    let (root, parent) = (
+        door.root.clone(),
+        row["session"].as_str().unwrap_or_default().to_owned(),
+    );
+    let read = move || managed::summary(&root, &parent, &id);
+    let mut call = tasks::blocking(read)
+        .await
+        .map_err(|_| "unavailable")?
+        .map_err(|_| "not_found")?;
+    let child = all
+        .iter()
+        .find(|s| s["session"] == call["child_session_id"]);
+    call["title"] = child.map_or(Value::Null, |s| s["title"].clone());
+    let notice = child.map_or(Value::Null, |s| s["call"]["notice"].clone());
+    Ok(json!({"schema":1,"call":call,"notice_delivery":notice}))
 }
 
 async fn sol(door: &Door, input: &Value) -> Result<Value, Error> {
@@ -547,7 +576,7 @@ async fn service(door: &Door, input: &Value) -> Result<Value, Error> {
     let ask = json!({"scope":"service","path":"/fields","limit":200});
     let now = through(door, &configuration::FAMILY, "configuration.read", ask).await?;
     let sources = door.sources.clone();
-    let file = tokio::task::spawn_blocking(move || sources.service_file())
+    let file = tasks::blocking(move || sources.service_file())
         .await
         .ok()
         .and_then(Result::ok)
@@ -556,10 +585,44 @@ async fn service(door: &Door, input: &Value) -> Result<Value, Error> {
 }
 
 async fn activity(door: &Door, input: &Value) -> Result<Value, Error> {
-    only_keys(input, &["account"])?;
-    let ask = json!({"account":text(input, "account")?,"section":"activity",
-        "path":"","limit":200});
-    through(door, &usage::FAMILY, "usage.read", ask).await
+    only_keys(input, &["account", "query"])?;
+    let account = text(input, "account")?;
+    let nothing = json!({});
+    let q = match &input["query"] {
+        Value::Null => &nothing,
+        q => q,
+    };
+    only_keys(q, &["window", "model", "agent", "from_ms", "to_ms"])?;
+    let known = door.sources.accounts.get(account).ok_or("not_found")?;
+    let agents = page::filter(q, "agent", &[known.provider.as_str()])?;
+    if page::filter(q, "model", &[])?.is_some() {
+        return Err(argument(
+            "the model of a turn is not recorded for an account; sessions.cache_metrics has by_model for one session",
+        ));
+    }
+    let time = page::span(q, "24h", 60, 30 * 1440)?;
+    let ask = json!({"account":account,"section":"activity","path":"","limit":200});
+    let latest = through(door, &usage::FAMILY, "usage.read", ask).await?;
+    let mut all = used(door, account, &time).await?;
+    all["account"] = json!(account);
+    all["window"] = time.window;
+    all["filters"] = json!({"agents":agents.unwrap_or_default(),"models":[]});
+    all["latest"] = latest["page"]["data"].clone();
+    Ok(all)
+}
+
+/// What the turns of an account used within a time.
+pub(super) async fn used(door: &Door, account: &str, time: &page::Span) -> Result<Value, Error> {
+    let asked = Ask {
+        path: "/v1/settings/usage-range".into(),
+        body: None,
+        reads: "",
+        headers: vec![
+            (service_core::http::READS, account.to_owned()),
+            ("matrix-range", format!("{}-{}", time.from, time.to)),
+        ],
+    };
+    page::with(door, asked).await
 }
 
 async fn logs(door: &Door, input: &Value) -> Result<Value, Error> {

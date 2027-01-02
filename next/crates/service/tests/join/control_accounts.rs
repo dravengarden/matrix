@@ -62,7 +62,7 @@ impl Rig {
 }
 
 /// The old Matrix left these to a person, and says so before anything else.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn only_a_person_gives_an_account_more() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -171,7 +171,7 @@ async fn only_a_person_gives_an_account_more() -> Result<()> {
 
 /// A person began it. A session sees how it stands, never its address, and may
 /// cancel it.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_sign_in_is_observed_and_cancelled() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -258,7 +258,7 @@ async fn a_sign_in_is_observed_and_cancelled() -> Result<()> {
 }
 
 /// The Machine is slow or refuses: then nobody knows what became of it.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_machine_browser_is_opened_and_stopped() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -301,15 +301,15 @@ async fn a_machine_browser_is_opened_and_stopped() -> Result<()> {
 }
 
 /// The account is closed until a person opens it again.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_account_is_blocked_at_once() -> Result<()> {
     for all in [false, true] {
         let root = tempfile::tempdir()?;
         let mut r = rig(root.path(), "antigravity", all).await?;
-        let block = |sure: bool| of("other", "control", json!({"action":"block","confirm":sure}));
+        let blocked = |sure: bool| of("other", "control", json!({"action":"block","confirm":sure}));
         if !all {
-            let said = r.apply("no", block(true)).await?;
+            let said = r.apply("no", blocked(true)).await?;
             assert_eq!(code(&said), "machine_scope_denied", "{said}");
             let size = json!({"width":720,"height":1280,"scale":1});
             let said = r.apply("no", of("fixture", "browser_open", size)).await?;
@@ -338,13 +338,13 @@ async fn an_account_is_blocked_at_once() -> Result<()> {
                 .find(|h| h["reason"] == "end_account_workers")
         };
         ensure!(held(&before).is_none(), "{before}");
-        let done = r.apply("block", block(true)).await?;
+        let done = r.apply("block", blocked(true)).await?;
         assert_eq!(code(&done), "accepted", "{done}");
         assert_eq!(done["value"]["result"]["account"]["state"], "blocked");
         let after = accounts::other(&r.host, status.clone()).await?;
         let hold = held(&after).context("not blocked")?;
         // Once more changes nothing, and only a person opens it again.
-        assert_eq!(code(&r.apply("again", block(true)).await?), "accepted");
+        assert_eq!(code(&r.apply("again", blocked(true)).await?), "accepted");
         let units = of("other", "control", json!({"action":"stop_units"}));
         assert_eq!(code(&r.apply("more", units).await?), "accepted");
         assert_eq!(
@@ -354,7 +354,7 @@ async fn an_account_is_blocked_at_once() -> Result<()> {
         let free = json!({"tag":"release","id":hold["id"],"reason":hold["reason"]});
         ensure!(held(&accounts::other(&r.host, free).await?).is_none());
         // The receipt of the first one does not close it again.
-        assert_eq!(r.apply("block", block(true)).await?, done);
+        assert_eq!(r.apply("block", blocked(true)).await?, done);
         let end = accounts::other(&r.host, json!({"tag":"status"})).await?;
         ensure!(held(&end).is_none(), "{end}");
         r.host.stop().await?;

@@ -8,14 +8,15 @@
 //! refusal names its scope and a retry delay, and is logged with the current
 //! holders so a saturated Controller can be diagnosed afterwards.
 
+use aside::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use clock::Instant;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
-use tokio::time::Instant;
 
 /// Concurrent programs across the Controller.
 pub(super) const GLOBAL_SLOTS: usize = 6;
@@ -119,18 +120,14 @@ impl Admission {
                 ticket.session = Some(session.to_owned());
                 break;
             }
-            if Instant::now() >= deadline
-                || tokio::time::timeout_at(deadline, notified).await.is_err()
-            {
+            if Instant::now() >= deadline || clock::timeout_at(deadline, notified).await.is_err() {
                 return Err(Scope::Session);
             }
         }
         let global = match Arc::clone(&self.global).try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
-                match tokio::time::timeout_at(deadline, Arc::clone(&self.global).acquire_owned())
-                    .await
-                {
+                match clock::timeout_at(deadline, Arc::clone(&self.global).acquire_owned()).await {
                     // A late wake can deliver a permit after the deadline passed.
                     Ok(Ok(permit)) if Instant::now() <= deadline => permit,
                     _ => return Err(Scope::Controller),
@@ -210,7 +207,7 @@ impl Admission {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_session_cannot_hold_every_slot() {
         let admission = Admission::new(3, 2, 4);
         let a = admission.acquire("s1", Duration::ZERO).await.unwrap();
@@ -232,7 +229,7 @@ mod tests {
         assert!(admission.holders().is_empty());
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_refused_global_wait_returns_the_session_share() {
         let admission = Admission::new(1, 2, 4);
         let held = admission.acquire("s1", Duration::ZERO).await.unwrap();
@@ -247,13 +244,13 @@ mod tests {
         drop(held);
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_waiter_is_admitted_when_a_slot_frees() {
         let admission = Arc::new(Admission::new(1, 1, 4));
         let held = admission.acquire("s1", Duration::ZERO).await.unwrap();
         let waiter = {
             let admission = Arc::clone(&admission);
-            tokio::spawn(async move {
+            tasks::spawn(async move {
                 admission
                     .acquire("s1", Duration::from_secs(5))
                     .await
@@ -261,7 +258,7 @@ mod tests {
                     .is_ok()
             })
         };
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        clock::sleep(Duration::from_millis(30)).await;
         drop(held);
         assert!(waiter.await.unwrap());
         assert!(admission.holders().is_empty());
@@ -288,14 +285,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn a_cancelled_waiter_returns_its_session_share() {
         let admission = Admission::new(1, 2, 4);
         let held = admission.acquire("s1", Duration::ZERO).await.unwrap();
         for _ in 0..3 {
             let pending = admission.acquire("s2", Duration::from_secs(5));
             assert!(
-                tokio::time::timeout(Duration::from_millis(10), pending)
+                clock::timeout(Duration::from_millis(10), pending)
                     .await
                     .is_err()
             );
@@ -306,20 +303,20 @@ mod tests {
         assert!(admission.acquire("s2", Duration::ZERO).await.is_ok());
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn the_queue_is_bounded() {
         let admission = Arc::new(Admission::new(1, 8, 1));
         let held = admission.acquire("s1", Duration::ZERO).await.unwrap();
         let queued = {
             let admission = Arc::clone(&admission);
-            tokio::spawn(async move {
+            tasks::spawn(async move {
                 admission
                     .acquire("s2", Duration::from_secs(5))
                     .await
                     .is_ok()
             })
         };
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        clock::sleep(Duration::from_millis(20)).await;
         // Running + queued is full: refused at once, without waiting.
         let started = Instant::now();
         assert_eq!(

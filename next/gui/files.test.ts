@@ -1,6 +1,7 @@
 import { readObject } from "./fixture/inspect.ts";
 import { decodeSummary, Refusal } from "../crates/service/contract.generated.ts";
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { Actions } from "./actions.ts";
 import { Matrix } from "./line.ts";
 import { inspect } from "./paths.ts";
@@ -68,12 +69,12 @@ test("one search runs, then only the newest text", async () => {
   );
   await line.connect(() => undefined);
   const first = line.files(SESSION, "m");
-  await Bun.sleep(0);
+  await sleep(0);
   const all = [first, line.files(SESSION, "ma"), line.files(SESSION, "mai")];
-  await Bun.sleep(0);
+  await sleep(0);
   expect(asked).toEqual(["m"]);
   open[0]?.(Response.json({ files: ["m"] }));
-  await Bun.sleep(0);
+  await sleep(0);
   expect(asked).toEqual(["m", "mai"]);
   open[1]?.(Response.json({ files: ["main"] }));
   expect(await Promise.all(all)).toEqual([{ files: ["m"] }, { files: [] }, { files: ["main"] }]);

@@ -23,7 +23,7 @@ impl Rig {
 }
 
 /// Without its setting nothing of this is there.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn acting_on_sessions_is_closed_without_its_setting() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -46,7 +46,7 @@ async fn acting_on_sessions_is_closed_without_its_setting() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_cancel_ends_the_turn_once_and_the_queue_goes_on() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -84,7 +84,7 @@ async fn a_cancel_ends_the_turn_once_and_the_queue_goes_on() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_session_is_sent_to_sleep_and_woken_without_a_prompt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -146,7 +146,7 @@ async fn a_session_is_sent_to_sleep_and_woken_without_a_prompt() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_wake_keeps_to_the_places_of_a_full_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -181,7 +181,7 @@ async fn a_wake_keeps_to_the_places_of_a_full_account() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn all_named_sessions_go_to_the_trash_or_none() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -259,7 +259,7 @@ async fn all_named_sessions_go_to_the_trash_or_none() -> Result<()> {
 }
 
 /// A folder can hold a child whose root is of nobody, or of someone else.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_folder_with_a_session_of_someone_else_stays() -> Result<()> {
     let root = tempfile::tempdir()?;

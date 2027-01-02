@@ -107,7 +107,7 @@ impl Route {
             && who
                 .strip_prefix("person:")
                 .is_none_or(|s| s.trim().is_empty())
-            && self.service.person_only_account(&a.provider)
+            && self.service.person_lifts_account(&a.provider)
         {
             return Err(Code::FORBIDDEN);
         }
@@ -264,7 +264,7 @@ impl Route {
         who: String,
         cmd: Command,
     ) -> Result<AccountView, Code> {
-        tokio::task::spawn_blocking(move || self.apply_now(&machines, &who, cmd))
+        tasks::blocking(move || self.apply_now(&machines, &who, cmd))
             .await
             .map_err(|_| Code::SERVICE_UNAVAILABLE)?
     }
@@ -406,7 +406,7 @@ pub(super) fn routes(
         let operator = route.clone();
         let peers = machines.clone();
         let mut stop = operator.guard.stop.clone();
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             loop {
                 tokio::select! {
                     _ = stop.changed() => return,
@@ -414,7 +414,7 @@ pub(super) fn routes(
                         let Ok((stream, _)) = accepted else { return };
                         if stream.peer_cred().is_ok_and(|c| c.uid() == uid) {
                             let request = local(stream, operator.clone(),peers.clone());
-                            let _ = tokio::time::timeout(Duration::from_secs(5), request).await;
+                            let _ = clock::timeout(Duration::from_secs(5), request).await;
                         }
                     }
                 }
@@ -472,7 +472,7 @@ pub(super) fn routes(
             }
             let scoped = target.is_some();
             // The route lookup and the delivery receipts read durable state too.
-            tokio::task::spawn_blocking(move || {
+            tasks::blocking(move || {
                 let (route, recorded) = login_route(route, &machines, &cmd, &headers)?;
                 // List and event snapshots never ask a Machine for an observation.
                 let mut view = if headers.contains_key("x-matrix-login-snapshot") {

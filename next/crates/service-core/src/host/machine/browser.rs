@@ -2,17 +2,15 @@
 //! Taken over from the browser coordinator of the old service. Nothing of it
 //! is stored: a new line starts from nothing and is asked again.
 use super::{Connection, Machines, Peer};
+use aside::Mutex;
 use axum::extract::ws::WebSocket;
+use clock::Instant;
 use machine_link::Error;
 use machine_wire::{
     BrowserCapability, BrowserNetwork, MachineEvent,
     browser::{Command, Event, InstanceRef, State, StateEvent},
 };
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::{oneshot, watch};
 
 const TOKEN: Duration = Duration::from_secs(30);
@@ -337,7 +335,7 @@ impl Machines {
             known.waiting.insert(id.clone(), tx);
         }
         peer.browser_send(line, &id, command).await.ok()?;
-        tokio::time::timeout(patience, answer).await.ok()?.ok()?
+        clock::timeout(patience, answer).await.ok()?.ok()?
     }
 
     /// A renewal has no answer. The next one follows in ten seconds.
@@ -371,12 +369,12 @@ impl Peer {
         let end = Instant::now() + BUSY;
         loop {
             let (peer, id, command) = (self.clone(), id.to_owned(), command.clone());
-            let sent = tokio::task::spawn_blocking(move || peer.link.browser(line, id, command))
+            let sent = tasks::blocking(move || peer.link.browser(line, id, command))
                 .await
                 .map_err(|_| Error::Closed)?;
             match sent {
                 Err(Error::Busy) if Instant::now() < end => {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    clock::sleep(Duration::from_millis(50)).await;
                 }
                 sent => return sent,
             }
@@ -387,6 +385,6 @@ impl Peer {
 /// 128 bits, in letters that a Machine takes for a token and for a name.
 pub(in crate::host) fn random() -> Option<String> {
     let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).ok()?;
+    ids::fill(&mut bytes).ok()?;
     Some(format!("{:032x}", u128::from_be_bytes(bytes)))
 }

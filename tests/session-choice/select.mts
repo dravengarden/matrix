@@ -84,6 +84,8 @@ let loseFork = false;
 const forkReceipts = new Map<string, string>();
 let arranged = new Arrangement();
 const chosenModes = new Map<string, string>();
+/** Sessions whose program runs on another Machine than their files. */
+const distant = new Set<string>();
 const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
 /** Texts kept with a session for every device. */
@@ -221,6 +223,12 @@ let hanging = false;
 let dropped = false;
 const cuts: Json[] = [];
 let beats: ReturnType<typeof setInterval> | undefined;
+/** As the service does on every open watch. */
+function beat(ms: number): void {
+  beats = setInterval(() => {
+    for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
+  }, ms);
+}
 let issuer: "approve" | "cancel" = "approve";
 /** Changes of this device's push address. */
 let devices: Json[] = [];
@@ -250,7 +258,8 @@ function summary(id: string): Json {
     ...(offers.has("quota") ? { login_scope:"fixture", context:{used:29621,size:258400,observed_at_ms:at} } : {}),
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
-    provider: unsent.has(id) ? "claude-code" : offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : offers.has("apiKey") ? "matrix-pi-deepseek" : gapProvider(),
+    ...(distant.has(id) ? { split_place: { runtime: "far", files: "fixture" } } : {}),
+    provider: distant.has(id) ? "antigravity" : unsent.has(id) ? "claude-code" : offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : offers.has("apiKey") ? "matrix-pi-deepseek" : gapProvider(),
     ...(offers.has("unplaced") ? {} : { project: "demo" }),
     created_ms: at + (offers.has("replaced:" + id) ? 1000 : 0) + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
@@ -532,6 +541,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
     if (typeof asked["title"] === "string") titles.set(id, asked["title"]);
     await createAnswer?.promise;
     if (typeof asked["mode"] === "string") chosenModes.set(id, asked["mode"]);
+    if (asked["provider"] === "antigravity" && offers.has("head")) distant.add(id);
   }
   if (asked["tag"] === "fork") {
     if (!copies.has(id)) {
@@ -829,6 +839,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     const asked = JSON.parse(body);
     assert.equal(asked.target, installedExtension ? "active" : "vacant");
     if (path.endsWith("/uninstall-plan")) return json({plan_id:"one",machine_id:"fixture",plugin_id:"tools",affected_sessions:[]});
+    if (path.endsWith("/install") && offers.delete("staleSignIn")) return json({}, 428);
     if (path.endsWith("/install")) {
       assert.equal(asked.install.version, "1.0.0");
       assert.equal(asked.install.digest, digest);
@@ -1006,7 +1017,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (offers.has("session_tools") && path === "/v1/session-tools") {
     const cmd:unknown=JSON.parse(body); assert(record(cmd));
-    if(record(cmd["change"])) { commands.push(cmd); return json({...cmd["change"],revision:1}); }
+    if(record(cmd["change"])) {
+      commands.push(cmd);
+      if (offers.delete("staleTools")) return json({},428);
+      return json({...cmd["change"],revision:1});
+    }
     return json({session:cmd["session"],provider:"codex",base:0,revision:0});
   }
   if (path === "/v1/linked") return json({ sources: [], claimed: false });
@@ -1053,6 +1068,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           ...(offers.has("mode") ? { access_modes: modes } : {}),
           ...later(),
         },
+        // Its program runs beside no project. Its files are on the other Machine.
+        ...(offers.has("head") ? [{machine:"far",provider:"antigravity",scope:"distant",hands:["fixture"]}] : []),
         ...(offers.has("picker") ? [{machine:"remote",provider:signIn.provider,account:"fixture",scope:"second",version:"1",digest:"release"}] : []),
         ...(moved.size > 0 || unsent.size > 0 ? [{ machine: "fixture", provider: "claude-code", scope: "moved" }] : []),
       ],
@@ -1068,6 +1085,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("create_context") ? { create_context:true } : {}),
       ...(offers.has("cache") ? { cache_renewal:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("head") ? { display_names: { machines: { fixture: "hawk", far: "ovh-us" } } } : {}),
       ...(offers.has("namedMachine") ? { display_names: { machines: { fixture: "Studio" } } } : {}),
       ...(offers.has("noHolds") ? {} : { prompt_holds: true }),
       ...(offers.has("translation") ? { settings_translation: true } : {}),
@@ -1857,9 +1875,7 @@ async function reviewPost(context: BrowserContext, url: string, phone: boolean,
   forkCut = cut;
   // Keep the replacement watch healthy between the copies, as for ordinary
   // Send. Only the POST connection is cut.
-  beats = setInterval(() => {
-    for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
-  }, 8000);
+  beat(8000);
   try {
     await page.locator(phone ? "[data-review-ask-review]" : "[data-review-delegate]").filter({visible:true}).first().click();
     await until("fork question posted", () => prompts().length > 0);
@@ -2013,9 +2029,7 @@ async function commandOutcome(
   const seen = (text:string) => page.getByText(text).filter({visible:true}).first();
   await seen(history("n-second")).waitFor();
   commandFailure = fault;
-  beats = setInterval(() => {
-    for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
-  }, 8000);
+  beat(8000);
   commands = [];
   const text = "command " + fault;
   await type(page, phone, text);
@@ -2393,6 +2407,32 @@ async function lateCreate(context: BrowserContext, url: string, phone: boolean, 
     createAnswer.resolve();
     createAnswer = undefined;
   }
+}
+
+/** A person chooses a project and an agent. Where the program runs is said. */
+async function headCreate(context: BrowserContext, url: string, phone: boolean) {
+  const page = await opened(context, url, phone, ["head", "rename"]);
+  const form = await creation(page, phone);
+  // The Machine without files is no place for a project.
+  assert(!(await form.innerText()).includes("ovh-us"));
+  await form.getByText("Colocated · Workspace hawk · Runtime hawk").waitFor();
+  await form.getByRole("combobox", { name: "Agent" }).click();
+  await page.getByRole("option", { name: /Antigravity/ }).click();
+  await form.getByText("Split · Workspace hawk · Runtime ovh-us").waitFor();
+  await pictures(page, phone, "head-create");
+  await form.getByRole("textbox", { name: "Title", exact: true }).fill("Far program");
+  await form.getByRole("button", { name: START }).click();
+  const creates = () => commands.filter(row => row["tag"] === "create");
+  await until("one creation", () => creates().length === 1 && sessions.has(String(creates()[0]?.["session"])));
+  assert.equal(creates()[0]?.["provider"], "antigravity");
+  assert.equal(creates()[0]?.["project"], "demo");
+  assert(requests.includes("/accounts/distant/v1/commands"), "another account was asked");
+  const id = String(creates()[0]?.["session"]);
+  await destination(page, phone, id, "Far program");
+  await settle(page, phone, id, "Far program");
+  if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+  await page.getByText(/ovh-us → hawk/).filter({ visible: true }).first().waitFor();
+  await pictures(page, phone, "head-session");
 }
 
 async function reloadCreate(context: BrowserContext, url: string, phone: boolean, immediate: boolean) {
@@ -3345,6 +3385,52 @@ const cases: Readonly<
     assert.equal(requests.filter(p => p.endsWith("/tools/install")).length,1);
     assert.equal(requests.filter(p => p.endsWith("/tools/uninstall")).length,1);
   },
+  /** An old sign-in leads to a new one and back to the same place. Nothing is sent again. */
+  async freshSignIn(context, url, phone) {
+    const page = await openWorkSession(context, url, ["manageExtensions", "tree", "changes", "session_tools", "staleSignIn", "staleTools"]);
+    const button = (name: string) => page.getByRole("button", { name, exact: true }).filter({ visible: true }).first();
+    const again = async (shot: string) => {
+      await page.getByText("Verify with Cardea", { exact: true }).filter({ visible: true }).waitFor();
+      await pictures(page, phone, shot);
+      await page.locator('a[href="/auth/sign-in"]').filter({ visible: true }).click();
+      issuer = "approve";
+      await page.getByRole("link", { name: "Continue", exact: true }).click();
+      await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor({ state: "attached" });
+    };
+    await settings(page, phone);
+    const allowed = page.locator("[data-session-tools] input[aria-label='Allow agent calls']").filter({ visible: true }).first();
+    await settledControl(allowed);
+    await allowed.click();
+    const changes = () => commands.filter((c) => record(c["change"])).length;
+    await again("fresh-sign-in-tools");
+    await settledControl(allowed);
+    assert(await allowed.isChecked());
+    assert.equal(changes(), 1);
+    await allowed.click();
+    await until("the change of the tools", () => changes() === 2);
+    await page.goto(url + "?session=n-second");
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    if (phone) {
+      await button("Open code").click();
+      await button("Git changes").click();
+      await page.getByText("fresh.txt").filter({ visible: true }).first().waitFor();
+      await button("More review actions").click();
+      await button("Open extensions").click();
+    } else {
+      await page.getByRole("button", { name: /Open the Desktop leader/ }).click();
+      await page.keyboard.press("x");
+    }
+    await button("Manage extensions").click();
+    const installs = () => requests.filter((p) => p.endsWith("/tools/install")).length;
+    await button("Install").click();
+    await again("fresh-sign-in-extension");
+    await button("Install").waitFor();
+    await pictures(page, phone, "fresh-sign-in-back");
+    assert.equal(installs(), 1);
+    await button("Install").click();
+    await page.getByText("1.0.0 · active", { exact: true }).first().waitFor();
+    assert.equal(installs(), 2);
+  },
   async emptyExperiments(context, url, _phone) {
     const page = await openWorkSession(context, url, ["experiments"]);
     await page.evaluate(() => {
@@ -3370,13 +3456,18 @@ const cases: Readonly<
     await page.getByText(/Sessions with a held/).filter({ visible: true }).first().waitFor();
     assert(requests.includes("/v1/settings/evals"));
   },
-  async observeSessions(context, url, _phone) {
+  async observeSessions(context, url, phone) {
     const page = await openWorkSession(context, url, ["observe"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "logs" } }));
     });
     await page.getByText(/Last session update/).filter({ visible: true }).first().waitFor();
     assert(requests.includes("/v1/settings/observability"));
+    // The logs of the page are kept. Only their size, age and limits are unknown.
+    await page.getByRole("tab", { name: /Storage & Health/ }).click();
+    await page.getByText("Size, age and limits are not reported.").waitFor();
+    assert.equal(await page.getByText("Available", { exact: true }).count(), 1);
+    await pictures(page, phone, "observe-storage");
   },
   async maintain(context, url, phone) {
     const page = await openWorkSession(context, url, ["maintain"]);
@@ -4005,6 +4096,8 @@ const cases: Readonly<
   },
   async offlineTakeBack(context,url,phone) {
     const page = await openWorkSession(context,url,["holdMarks","slowReceipt"]);
+    // On a new phone the field follows the text. Without it there is nothing to type in.
+    await editorOf(page,phone).waitFor();
     await context.setOffline(true);
     for (const line of lines) line.destroy();
     await pause(1500);
@@ -4021,6 +4114,8 @@ const cases: Readonly<
   },
   async slowTakeBack(context,url,phone) {
     const page=await openWorkSession(context,url,["slowReceipt","spaceShort"]);
+    // Without beats the page rightly opens a new watch.
+    beat(10_000);
     await page.evaluate(()=>{
       Object.defineProperty(navigator,"clipboard",{value:{writeText:async (value:string)=>{sessionStorage.setItem("copied",value);}}});
     });
@@ -4596,6 +4691,7 @@ const cases: Readonly<
   createLateReloadMarked: (context, url, phone) => lateCreate(context, url, phone, "reload", true),
   createLateTabMarked: (context, url, phone) => lateCreate(context, url, phone, "tab", true),
   createLateAloneMarked: (context, url, phone) => lateCreate(context, url, phone, "alone", true),
+  headCreate,
   createImmediate: (context, url, phone) => reloadCreate(context, url, phone, true),
   createReload: (context, url, phone) => reloadCreate(context, url, phone, false),
   async create(context, url, phone) {
@@ -4923,7 +5019,7 @@ const cases: Readonly<
     running = "n-first";
     const page = context.pages()[0] ?? await context.newPage();
     await page.goto(url + "?session=n-first");
-    await page.getByText(/Wait for this Steer/).filter({visible:true}).first().waitFor({timeout:10000});
+    await page.getByText(/Waiting for the previous Steer/).filter({visible:true}).first().waitFor({timeout:10000});
     assert.doesNotMatch(await page.locator("body").innerText(), /Steer · taken/);
   },
   async holderTitle(context, url, _phone) {
@@ -5122,8 +5218,47 @@ const cases: Readonly<
     sessions.set(id, []);
     listGate = Promise.withResolvers<void>();
     commands = [];
+    // Someone types and presses Enter in the very first frame with an editor.
+    await page.addInitScript((editor) => {
+      const seen: (string | undefined)[] = [];
+      let pressedOn: string | undefined;
+      Reflect.set(globalThis, "linkSeen", () => ({ seen, pressedOn }));
+      const look = (): void => {
+        requestAnimationFrame(look);
+        const visible = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)].find((el) => el.getClientRects().length > 0);
+        const shown = visible("[data-transcript-session]")?.dataset["transcriptSession"];
+        if (shown !== undefined && shown !== seen.at(-1)) seen.push(shown);
+        const input = visible(editor);
+        if (pressedOn !== undefined || shown === undefined || input === undefined) return;
+        pressedOn = shown;
+        input.focus();
+        const press = (key: string, code: string, keyCode: number, ctrlKey = false) =>
+          input.dispatchEvent(new KeyboardEvent("keydown", { key, code, keyCode, ctrlKey, bubbles: true, cancelable: true }));
+        // The desktop editor opens for commands, where this key starts typing.
+        if (input.isContentEditable) press("i", "KeyI", 73);
+        document.execCommand("insertText", false, "too early");
+        press("Enter", "Enter", 13);
+        press("Enter", "Enter", 13, true);
+        visible("button:is([aria-label='send' i],[aria-label='Choose delivery'],[aria-label='Enqueue message'])")?.click();
+      };
+      requestAnimationFrame(look);
+    }, phone ? "textarea[data-mobile-native-textarea]" : "[data-desktop-region='prompt.composer'] [contenteditable=true]");
     await page.goto(url + "?session=" + id);
-    await settle(page, phone, id);
+    const early = () => page.evaluate(() => Reflect.get(globalThis, "linkSeen")());
+    await until("pressed early", async () => (await early()).pressedOn !== undefined);
+    await until("the linked conversation", async () => (await early()).seen.at(-1) === id);
+    assert(await sendControl(page, phone).isDisabled(), "Send is on before the live list");
+    listGate.resolve();
+    listGate = undefined;
+    await destination(page, phone, id);
+    await until("Send enabled", () => sendControl(page, phone).isEnabled());
+    assert.deepEqual(await early(), { seen: [id], pressedOn: id });
+    assert.deepEqual(prompts(), [], "sent by the early Enter");
+    const kept = (await read(page, phone))?.trim();
+    assert.equal(kept, "too early");
+    await send(page, phone, 5000);
+    await until("prompt", () => prompts().length > 0);
+    assert.deepEqual(prompts().map((row) => [row["session"], String(row["text"]).trim()]), [[id, "too early"]]);
   },
   // The queue pauses, then the text follows it, also when the line then
   // takes longer to read the session than the page waits for the pause.
@@ -9038,9 +9173,7 @@ async function early(
   let answers = 0;
   slow = () => (++answers % 3 === 0 ? 4000 : 300);
   dropped = cut;
-  beats = setInterval(() => {
-    for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
-  }, 10_000);
+  beat(10_000);
   commands = [];
   await page.goto(url + "?session=n-second");
   const text = "early text";
@@ -9427,6 +9560,7 @@ function start(offered: readonly string[]): void {
   installedExtension = false;
   Object.assign(signIn, { provider: offers.has("google") ? "antigravity" : offers.has("apiKey") ? "matrix-pi-deepseek" : "codex", id: "", state: "", code: "", until: 0, slow: 0, polls: 0, verdict: "" });
   chosenModes.clear();
+  distant.clear();
   titles.clear();
   trashed.clear();
   contents.clear();

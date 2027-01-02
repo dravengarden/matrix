@@ -1,9 +1,10 @@
 //! A launch the Machine refused, or of which it has no worker, is settled
 //! without a person. Its prompt waits and goes out once with the next start.
 use super::*;
+use clock::Instant;
 use std::{
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const LATER: u64 = 60_000;
@@ -237,7 +238,7 @@ impl Lost {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn refused_program_settles_at_once_and_delivers_once() -> Result<()> {
     for provider in ["codex", "antigravity"] {
@@ -248,7 +249,7 @@ async fn refused_program_settles_at_once_and_delivers_once() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn another_refusal_settles_only_after_a_quiet_minute() -> Result<()> {
     let (it, c) = Lost::new("antigravity").await?;
@@ -262,7 +263,7 @@ async fn another_refusal_settles_only_after_a_quiet_minute() -> Result<()> {
     it.delivers_once().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn cut_start_settles_only_with_the_machine_there() -> Result<()> {
     let (it, c) = Lost::new("antigravity").await?;
@@ -284,7 +285,7 @@ async fn cut_start_settles_only_with_the_machine_there() -> Result<()> {
     it.delivers_once().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn worker_or_launch_on_the_machine_keeps_the_start_open() -> Result<()> {
     let (it, c) = Lost::new("antigravity").await?;
@@ -330,7 +331,7 @@ async fn worker_or_launch_on_the_machine_keeps_the_start_open() -> Result<()> {
 }
 
 /// The line is older than a minute while the start still waits for a byte.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn start_being_written_is_not_settled() -> Result<()> {
     let (it, c, start) = Lost::unsent("antigravity").await?;
@@ -367,7 +368,7 @@ async fn start_being_written_is_not_settled() -> Result<()> {
 
 /// The state of the session found on 2027-01-01: refused, line cut, End
 /// pressed and answered, service updated.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn stored_end_of_a_refused_start_heals() -> Result<()> {
     let (it, c) = Lost::new("antigravity").await?;
@@ -459,7 +460,7 @@ impl Lost {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn late_worker_is_shown_and_ends_before_one_delivery() -> Result<()> {
     for provider in ["codex", "antigravity"] {
@@ -499,7 +500,7 @@ async fn late_worker_is_shown_and_ends_before_one_delivery() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn late_worker_that_is_gone_again_leaves_the_session_usable() -> Result<()> {
     for asked in [false, true] {

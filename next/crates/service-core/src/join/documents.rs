@@ -54,7 +54,7 @@ impl Joined {
             "/v1/documents",
             post(
                 move |Extension(w): Extension<Caller>, Json(q): Json<DocumentRead>| async move {
-                    tokio::task::spawn_blocking(move || reader.documents(w, q))
+                    tasks::blocking(move || reader.documents(w, q))
                         .await
                         .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
                         .map(Json)

@@ -1,12 +1,10 @@
 //! Resolve both enrollment and live request authority from the ledger.
 //! A disable takes effect immediately. Enabling needs a fresh worker descriptor.
 use super::*;
+use aside::Mutex;
 use machine_wire::{MemoryIdentity, SessionExtensions};
 use rusqlite::Transaction;
-use std::sync::{
-    Mutex,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What the operator set for the owner's sessions of a provider. It counts
 /// only until the owner chooses in the page, and is never stored as a choice.
@@ -122,7 +120,7 @@ impl Joined {
         if self.memory.is_none()
             || self.memory_defaults.owner != *owner
             || reg.project().is_none()
-            || !matches!(reg.provider.as_str(), "codex" | "antigravity")
+            || !agent_defaults::supported(&reg.provider)
             || reg.account().unwrap_or(&self.original) != self.scope
             || manage::resting(tx, s)?
         {

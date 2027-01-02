@@ -26,6 +26,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use clock::timeout;
 use futures_util::StreamExt;
 use kept::{Kept, Profile};
 use machine_link::Connection;
@@ -44,7 +45,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{sync::watch, time::timeout};
+use tokio::sync::watch;
 
 const PROTOCOL: &str = "cowboy-browser-v1";
 const SIGN_IN_AGAIN: u16 = 4001;
@@ -118,12 +119,15 @@ pub(super) fn routes(
             } else {
                 cfg.accounts.get(scope)
             };
+            let subscription = configured.is_some_and(|a| a.fresh());
             let place = Place {
                 scope: scope.into(),
-                subscription: configured.is_some_and(|a| a.fresh()),
+                subscription,
                 machine: machine.to_owned(),
                 account: account.clone(),
-                guarded: !cfg.floors.get(machine).is_some_and(|f| f.anthropic),
+                // The browser of a subscription opens its own vendor's sites,
+                // after the network check of the account's Machine.
+                guarded: !subscription && !cfg.floors.get(machine).is_some_and(|f| f.anthropic),
             };
             (scope.to_owned(), place)
         })
@@ -207,10 +211,11 @@ impl Door {
 
     fn variant(&self, place: &Place) -> Result<Option<PolicyVariant>, Refused> {
         if place.subscription {
-            self.machines
-                .browser_login(&place.machine, &place.account)
+            let (route, _) = self
+                .machines
+                .subscription(&place.account)
                 .ok_or("account_unavailable")?;
-            self.machines.link(&place.machine).floor_reader()(machine_link::Vendor::Anthropic)
+            self.machines.link(&route.machine).floor_reader()(machine_link::Vendor::Anthropic)
                 .map_err(|_| "browser_host_requirements")?;
         }
         let capability = self.machines.browser_ready(&place.machine)?;
@@ -553,7 +558,7 @@ async fn act(
     if action == "reset" {
         // A lost HTTP client must not abandon the reset or its receipt.
         return respond(
-            tokio::spawn(async move { door.act(&caller, &account, &action, &text).await })
+            tasks::spawn(async move { door.act(&caller, &account, &action, &text).await })
                 .await
                 .unwrap_or(Err("browser_command_failed")),
         );
@@ -594,8 +599,9 @@ impl Door {
                 let _reset = if place.subscription {
                     Some(
                         self.machines
-                            .browser_login(&place.machine, &place.account)
+                            .subscription(&place.account)
                             .ok_or("account_unavailable")?
+                            .1
                             .resetting()
                             .map_err(|_| "browser_busy")?,
                     )
@@ -620,8 +626,9 @@ impl Door {
                         return Err("browser_command_failed");
                     }
                     self.machines
-                        .browser_login(&place.machine, &place.account)
+                        .subscription(&place.account)
                         .ok_or("account_unavailable")?
+                        .1
                         .reset_confirmed()
                         .map_err(|_| "browser_busy")?;
                 }
@@ -791,7 +798,7 @@ impl Drop for Taken {
             attachment_id: self.attachment.clone(),
         };
         // Another viewer that took over has an attachment of its own.
-        if let Ok(here) = tokio::runtime::Handle::try_current() {
+        if let Some(here) = tasks::Runtime::try_current() {
             here.spawn(async move {
                 let _ = machines
                     .browser_command(&machine, Some(line), detach, QUERY)
@@ -841,7 +848,7 @@ impl View {
         };
         // The person may have left between the two halves.
         let check = self.access.0.clone();
-        if !matches!(tokio::task::spawn_blocking(move || check()).await, Ok(true)) {
+        if !matches!(tasks::blocking(move || check()).await, Ok(true)) {
             return End::SignIn;
         }
         if let Some(first) = self.first.take() {
@@ -850,7 +857,7 @@ impl View {
                 return End::Over;
             }
         }
-        let mut heartbeat = tokio::time::interval(HEARTBEAT);
+        let mut heartbeat = clock::interval(HEARTBEAT);
         heartbeat.tick().await;
         loop {
             tokio::select! {

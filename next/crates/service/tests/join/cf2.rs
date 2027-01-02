@@ -2,10 +2,11 @@
 //! Adapt only the session, launch and generated command IDs to this Lab.
 //! Keep event positions, retransmissions, worker epochs and replies intact.
 use super::*;
+use clock::Instant;
 use service::http::Backend;
 use std::{
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 fn adapt(w: &mut Value) {
@@ -162,22 +163,22 @@ async fn replay(raw: &str, inventory: Option<&str>) -> Result<()> {
     assert_eq!(peer.commands().len(), 3);
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn idle() -> Result<()> {
     replay(include_str!("cf2/idle.jsonl"), None).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn busy() -> Result<()> {
     replay(include_str!("cf2/busy.jsonl"), None).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn local_gap() -> Result<()> {
     replay(include_str!("cf2/local-gap.jsonl"), None).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn uncertain() -> Result<()> {
     replay(

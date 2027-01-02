@@ -3,18 +3,17 @@
 //! is refused.
 use super::{Settings, answer::Events};
 use anyhow::{Result, ensure};
+use aside::Mutex;
 use axum::{
     body::{Body, Bytes},
     http::{Method, StatusCode as Code, header},
 };
+use clock::{Instant, timeout, timeout_at};
 use std::{
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, MutexGuard, PoisonError},
     time::Duration,
 };
-use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
-    time::{Instant, timeout, timeout_at},
-};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 const CONNECT: Duration = Duration::from_secs(3);
 /// For a whole answer, and for a stream to begin.
@@ -126,14 +125,13 @@ pub(super) enum Work {
 
 impl Client {
     pub(super) fn open(cfg: &Settings, stop: watch::Receiver<bool>) -> Result<Self> {
-        let http = reqwest::Client::builder()
+        let http = net::client(Some(CONNECT))
             .no_proxy()
             .http1_only()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .referer(false)
             .unix_socket(cfg.socket.as_path())
-            .connect_timeout(CONNECT)
             // Requests are rare. A kept connection would only be a stale one.
             .pool_max_idle_per_host(0)
             .build()?;
@@ -298,14 +296,14 @@ impl Client {
         }
         let (tx, rx) = mpsc::channel(1);
         let client = self.clone();
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             let _room = room;
             let mut stop = client.0.stop.clone();
             let fault = tokio::select! {
                 biased;
                 _ = stop.wait_for(|stopping| *stopping) => None,
                 () = tx.closed() => None,
-                () = tokio::time::sleep(LIFETIME) => None,
+                () = clock::sleep(LIFETIME) => None,
                 () = client.unwanted(wanted) => None,
                 fault = pump(reply, &tx) => fault,
             };
@@ -325,7 +323,7 @@ impl Client {
     /// Ends when the person turned translation off or a pause began.
     async fn unwanted(&self, wanted: impl Fn() -> bool) {
         loop {
-            tokio::time::sleep(LOOK).await;
+            clock::sleep(LOOK).await;
             if !wanted() || self.health().paused() {
                 return;
             }

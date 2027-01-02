@@ -2,6 +2,7 @@
 // Derived from the first-party Blitz supervisor; Apache-2.0 (see LICENSE-APACHE).
 use crate::b64;
 use crate::supervisor::{MAX_HORIZON, ToolClosure, monotonic_ns};
+use clock::Instant;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Supervisor replies carry base64 of at most max_output; bound records.
 const MAX_SUPERVISOR_REPLY: u64 = 24 << 20;
@@ -67,7 +68,7 @@ impl SupervisorLink {
         let mut input = child.stdin.take().ok_or("supervisor_stdin")?;
         let output = child.stdout.take().ok_or("supervisor_stdout")?;
         let (requests, rx) = mpsc::sync_channel::<String>(4);
-        std::thread::spawn(move || {
+        tasks::thread(move || {
             for r in rx {
                 if writeln!(input, "{r}").and_then(|_| input.flush()).is_err() {
                     break;
@@ -76,7 +77,7 @@ impl SupervisorLink {
         });
         // At most one reply is ever queued; the reader blocks otherwise.
         let (tx, replies) = mpsc::sync_channel(1);
-        std::thread::spawn(move || {
+        tasks::thread(move || {
             let mut reader = BufReader::new(output);
             loop {
                 let mut line = Vec::new();
@@ -111,7 +112,7 @@ impl SupervisorLink {
     fn detach(&mut self) {
         self.requests = None;
         if let Some(mut child) = self.child.take() {
-            std::thread::spawn(move || {
+            tasks::thread(move || {
                 let _ = child.wait();
             });
         }
@@ -138,7 +139,7 @@ impl SupervisorLink {
         cancel: Option<&AtomicBool>,
     ) -> Value {
         let Some(flag) = cancel else {
-            return match self.replies.recv_timeout(timeout) {
+            return match clock::recv_timeout(&self.replies, timeout) {
                 Ok(Some(line)) => match serde_json::from_slice::<Value>(&line) {
                     Ok(v) if id.is_none_or(|i| v["id"].as_u64() == Some(i)) => v,
                     _ => self.lose(),
@@ -160,7 +161,7 @@ impl SupervisorLink {
                 return self.lose();
             }
             let step = remaining.min(Duration::from_millis(10));
-            match self.replies.recv_timeout(step) {
+            match clock::recv_timeout(&self.replies, step) {
                 Ok(Some(line)) => {
                     return match serde_json::from_slice::<Value>(&line) {
                         Ok(v) if id.is_none_or(|i| v["id"].as_u64() == Some(i)) => v,

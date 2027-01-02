@@ -27,7 +27,7 @@ pub(super) fn dead(v: &View) -> bool {
 }
 
 pub(super) fn ending(tx: &Transaction<'_>, s: &str, v: &View) -> Result<bool> {
-    Ok(tx.query_row(
+    Ok(tx.kept_row(
         "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
         (s, v.binding.epoch),
         |r| r.get(0),
@@ -35,7 +35,7 @@ pub(super) fn ending(tx: &Transaction<'_>, s: &str, v: &View) -> Result<bool> {
 }
 
 pub(super) fn wished(tx: &Transaction<'_>, s: &str) -> Result<bool> {
-    Ok(tx.query_row(
+    Ok(tx.kept_row(
         "SELECT EXISTS(SELECT 1 FROM service_again WHERE session=?)",
         [s],
         |r| r.get(0),
@@ -266,7 +266,7 @@ impl Joined {
             if !dead(&v) {
                 return Ok(false);
             }
-            self.end_worker(
+            let ended = self.end_worker(
                 &caller,
                 &EndWorker {
                     tag: EndWorkerTag::EndWorker,
@@ -274,7 +274,14 @@ impl Joined {
                     session: s.into(),
                     attempt_id: self.latest_target(s, &v)?,
                 },
-            )?;
+            );
+            // The Machine can report in between. Then the wish stays and the
+            // next pass looks at what is true now.
+            if ended.is_err() && self.db.read_with(|tx| machine::view(tx, s))?.as_ref() != Some(&v)
+            {
+                bail!(CHANGED);
+            }
+            ended?;
             return Ok(true);
         }
         if self.finishing_end(s)? || !matches!(gate, StartGate::Open) {
@@ -313,7 +320,7 @@ impl Joined {
         };
         self.enqueue_end(&q, &v, operation, |tx| {
             ensure!(!ending(tx, s, &v)?, "worker changed");
-            Ok(())
+            crate::execution::wish(tx, s)
         })?;
         Ok(true)
     }

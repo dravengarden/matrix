@@ -151,7 +151,7 @@ async fn access(
     let Caller::Person { subject } = caller else {
         return Err(Code::FORBIDDEN);
     };
-    let (status, body) = tokio::task::spawn_blocking(move || {
+    let (status, body) = tasks::blocking(move || {
         if edit.is_some() {
             db.write_with(|tx| layout(tx, &subject, edit))
         } else {

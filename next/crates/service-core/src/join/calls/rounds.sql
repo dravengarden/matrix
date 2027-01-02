@@ -1,16 +1,6 @@
--- What the child of a managed call reads. One row for each call whose files
--- the Machine copies afresh, and for each review that is bound to a base.
-CREATE TABLE IF NOT EXISTS agent_read_rounds(
- call TEXT PRIMARY KEY REFERENCES agent_calls(call),
- input BLOB NOT NULL,
- worktree INTEGER NOT NULL CHECK(worktree IN (0,1)),
- revision TEXT, identity TEXT UNIQUE, refusal TEXT, outcome TEXT,
- reused TEXT
-) STRICT;
-
--- Children that never read again. Their Machine removes the copy.
-CREATE TABLE IF NOT EXISTS agent_read_ends(
- child TEXT PRIMARY KEY REFERENCES service_sessions(session),
- removed INTEGER NOT NULL CHECK(removed IN (0,1))
-) STRICT;
-CREATE INDEX IF NOT EXISTS agent_read_left ON agent_read_ends(child) WHERE removed=0;
+-- What the children of managed calls read, among the receipts of their callers.
+-- The copies that one Machine still has to remove, and the reviews of one input.
+CREATE INDEX IF NOT EXISTS agent_reads_left ON agent_operations(caller)
+ WHERE operation='reads/ended' AND json_extract(receipt,'$.removed')=0;
+CREATE INDEX IF NOT EXISTS agent_round_identity ON agent_operations(json_extract(receipt,'$.identity'))
+ WHERE operation GLOB 'round/*';

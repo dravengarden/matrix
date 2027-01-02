@@ -1,12 +1,13 @@
 //! Git as a reader of one checkout. It runs under a private directory with an
 //! empty configuration, so nothing a repository names can start a program: no
 //! hook, filter, external diff, text conversion, monitor or transport.
+use clock::Instant;
 use std::{
     fs,
     io::{Read as _, Write as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result, ensure};
@@ -278,9 +279,9 @@ fn finish(
         .context(BROKEN)?;
     let (mut to, from) = (child.stdin.take(), child.stdout.take());
     let (input, from) = (input.to_owned(), from.context(BROKEN)?);
-    std::thread::spawn(move || to.take().map(|mut to| to.write_all(&input)));
+    tasks::thread(move || to.take().map(|mut to| to.write_all(&input)));
     // The pipe closes with the thread, which also ends a Git that writes on.
-    let reader = std::thread::spawn(move || {
+    let reader = tasks::thread(move || {
         let mut data = Vec::new();
         from.take(limit as u64 + 1)
             .read_to_end(&mut data)
@@ -295,7 +296,7 @@ fn finish(
             let _ = child.wait();
             break None;
         }
-        std::thread::sleep(Duration::from_millis(3));
+        clock::block(Duration::from_millis(3));
     };
     let status = status.context(SLOW)?;
     let mut data = reader.join().map_err(|_| anyhow::anyhow!(BROKEN))??;

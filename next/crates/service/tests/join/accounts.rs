@@ -70,7 +70,7 @@ pub(super) async fn scoped(host: &Process, uuid: &str, command: &Value) -> Resul
             && problem.rule == "not accepted: session busy, retry with the same operation ID"
             && asked.next().is_some()
         {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            clock::sleep(Duration::from_millis(50)).await;
             continue;
         }
         ensure!(status == 200, "{status} {body}");
@@ -109,7 +109,7 @@ pub(super) async fn adopt(host: &Process, ws: &mut Socket, wrong: bool) -> Resul
     let cmd = json!({"tag":"adopt","account_id":SECOND,"generation":7,"request_id":"login"});
     awaited(async {
         while other(host, cmd.clone()).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(20)).await
+            clock::sleep(Duration::from_millis(20)).await
         }
     })
     .await;
@@ -124,19 +124,19 @@ pub(super) async fn adopt(host: &Process, ws: &mut Socket, wrong: bool) -> Resul
         "auth_contract_fingerprint":"native","identity":{"authority":"example","subject":"synthetic"}}}});
     ws.send(Message::Text(reply.to_string().into())).await?;
     if wrong {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        clock::sleep(Duration::from_millis(100)).await;
         assert_eq!(other(host, status).await?["login_confirmed"], false);
     } else {
         awaited(async {
             while other(host, status.clone()).await.unwrap()["login_confirmed"] != true {
-                tokio::time::sleep(Duration::from_millis(20)).await
+                clock::sleep(Duration::from_millis(20)).await
             }
         })
         .await;
     }
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn shared_line_bad_receipt_and_suspension_are_local() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -183,7 +183,7 @@ async fn shared_line_bad_receipt_and_suspension_are_local() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn lost_second_line_does_not_recover_first_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -198,7 +198,7 @@ async fn lost_second_line_does_not_recover_first_account() -> Result<()> {
     drop(second);
     awaited(async {
         while host.health().await.unwrap()["machine_away_since_ms"]["second"].is_null() {
-            tokio::time::sleep(Duration::from_millis(10)).await
+            clock::sleep(Duration::from_millis(10)).await
         }
     })
     .await;
@@ -225,7 +225,7 @@ async fn lost_second_line_does_not_recover_first_account() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn full_queue_does_not_block_another_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -254,7 +254,7 @@ async fn full_queue_does_not_block_another_account() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn same_provider_never_falls_back_after_restart() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -280,11 +280,7 @@ async fn same_provider_never_falls_back_after_restart() -> Result<()> {
         serde_json::from_str::<Value>(&body)?["start"]["tag"],
         "held"
     );
-    let view = Command::new(BIN)
-        .arg("account")
-        .arg(&path)
-        .args(["--scope", "other", "status"])
-        .output()?;
+    let view = account_program(&path, &["--scope", "other", "status"]).await?;
     assert!(view.status.success());
     assert_eq!(
         serde_json::from_slice::<Value>(&view.stdout)?["login_confirmed"],
@@ -333,7 +329,7 @@ fn rejects_ambiguous_identity_and_bad_service_ids() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn damaged_stored_receipt_closes_only_its_placement() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -367,7 +363,7 @@ async fn damaged_stored_receipt_closes_only_its_placement() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn other_google_account_needs_its_machine_floor() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -433,18 +429,18 @@ async fn single_refusal(ack: bool) -> Result<()> {
     start(&host, &mut ws, "n-b", true, SECOND).await?;
     host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn refused_ack_holds_only_its_account() -> Result<()> {
     single_refusal(true).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn refused_snapshot_holds_only_its_account() -> Result<()> {
     single_refusal(false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn refused_welcome_holds_both_accounts() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -459,7 +455,7 @@ async fn refused_welcome_holds_both_accounts() -> Result<()> {
     drop(ws);
     awaited(async {
         while host.health().await.unwrap()["machine_away_since_ms"]["fixture"].is_null() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
@@ -491,7 +487,7 @@ fn registration(root: &Path, session: &str) -> Result<Vec<u8>> {
     })
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn original_registration_stays_byte_identical() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -603,7 +599,7 @@ pub(super) async fn second_again(host: &Process, root: &Path) -> Result<Socket> 
     Ok(second)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn relay_third_machine_keeps_its_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -658,7 +654,7 @@ fn relay_config(root: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn first_start_waits_for_login_and_continues_without_resume() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -711,7 +707,7 @@ fn named(value: &Value, all: &mut std::collections::BTreeSet<String>) {
 }
 
 #[cfg(feature = "test-fixture")]
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn no_recorded_route_holds_a_name_of_the_configuration() -> Result<()> {
     let root = tempfile::tempdir()?;

@@ -37,14 +37,14 @@ BREAKS = [
      "        if (tag === \"prompt\") row={...row,body:JSON.stringify({...q,operation:crypto.randomUUID()})};\n"
      "        try { result = await settleRefusal(call,row,", OPEN, NEON, HOP),
     ("a late copy in a ready session is a new message", JOIN + "mod.rs",
-     '        let (op, session) = request.key().context("expected command")?;\n        let mut registration',
+     '        let (op, session) = request.key().context("expected command")?;\n        // Everything else',
      '        let (op, session) = request.key().context("expected command")?;\n'
      '        let again = format!("{op}/again");\n'
      "        let op = if matches!(request, Request::Prompt(_))\n"
      "            && self.db.item(&key(session), &command(op))?.is_some()\n"
      "            && self.registration(session).and_then(|reg| self.check_person_send(session, &reg, request)).is_ok()\n"
      "        {\n            again.as_str()\n        } else {\n            op\n        };\n"
-     "        let mut registration",
+     "        // Everything else",
      OPEN, NEON, HOP),
     ("each copy is a new entry of a closed account", JOIN + "mod.rs",
      "let mut input_id = command(op);",
@@ -128,9 +128,9 @@ BREAKS = [
      "let fresh = self.fresh(session, source);", "let fresh = self.fresh(session, source) || true;",
      OPEN, LAB, "a_restart_before_the_start_sends_nothing"),
     ("a send survives the lost line", JOIN + "wait.rs",
-     "            old.person\n",
+     "            (old.person, rt.asleep",
      "            rt.person = old.person;\n"
-     "            rt.person.keys().map(|s| (s.clone(), ())).collect::<BTreeMap<_, _>>()\n",
+     "            (rt.person.keys().map(|s| (s.clone(), ())).collect::<BTreeMap<_, _>>(), rt.asleep",
      OPEN, LAB, "a_lost_line_ends_the_send"),
     ("a send survives the lost line of the code Machine", JOIN + "person_send.rs",
      "                    && sent.lines == lines\n", "", OPEN, LAB, "a_lost_line_of_either_machine"),
@@ -143,7 +143,7 @@ BREAKS = [
      "        self.changes.fetch_add(1, Ordering::SeqCst);\n        t.lines.0.insert", "        t.lines.0.insert",
      OPEN, UNITS, "every_line_that_comes_or_goes_counts"),
     ("a send while a Machine is away", JOIN + "person_send.rs",
-     "is_none_or(|r| r.lines().1)", "is_none_or(|_| true)", OPEN, LAB, "nothing_is_taken_while"),
+     "is_none_or(|r| r.both_online(session))", "is_none_or(|_| true)", OPEN, LAB, "nothing_is_taken_while"),
     ("a send survives the sign-out", JOIN + "person_send.rs",
      "std::mem::take(&mut service.runtime.lock().unwrap().person)",
      "service.runtime.lock().unwrap().person.keys().map(|k| (k.clone(), ())).collect::<BTreeMap<_, _>>()",
@@ -243,8 +243,8 @@ BREAKS = [
      "                || !protected::covers(&self.binding.provider)\n", "                || true\n", OPEN, LIB,
      "a_moved_account_opens_only"),
     ("a program lifts a restriction", HOST + "account.rs",
-     "            && self.service.person_only_account(&a.provider)\n",
-     "            && !self.service.person_only_account(&a.provider)\n", OPEN, LIB, "a_moved_account_opens_only"),
+     "            && self.service.person_lifts_account(&a.provider)\n",
+     "            && !self.service.person_lifts_account(&a.provider)\n", OPEN, LIB, "a_moved_account_opens_only"),
     ("a login of its own replaces the record", HOST + "account.rs",
      "                if protected::covers(&a.provider)\n                    && !a.gateway_account()",
      "                if false", OPEN, LIB, "a_moved_account_opens_only"),
@@ -255,7 +255,7 @@ BREAKS = [
      "if grant == &approval(a)", "if true", OPEN, LIB,
      "fresh_subscription_requires_own_login_and_bound_browser_evidence"),
     ("a looser policy", HOST + "storage.rs",
-     "            protected::policy(&self.policy)?;\n", "", OPEN, SETTINGS, "moved_account_config"),
+     "            protected::policy(&self.policy, self.fresh())?;\n", "", OPEN, SETTINGS, "moved_account_config"),
     ("work beside the project", HOST + "storage.rs",
      "cfg.execution.as_ref().is_some_and(|t| self.uses_relay(t)),", "true,", OPEN, SETTINGS,
      "moved_account_config"),

@@ -324,6 +324,20 @@ impl Joined {
                 reason,
             })
         });
+        let issue = match self.stopping(session)? {
+            None => issue,
+            Some(now) => Some(match issue {
+                Some(i) => InputIssue {
+                    reason: format!("{now} {}", i.reason).chars().take(512).collect(),
+                    ..i
+                },
+                None => InputIssue {
+                    input_id: "stopping".into(),
+                    state: IssueState::Waiting,
+                    reason: now,
+                },
+            }),
+        };
         let mut summary = Summary {
             trash_content: seen,
             agent: if self.agent_profiles {
@@ -338,6 +352,31 @@ impl Joined {
         self.describe(&mut summary, reg, listing)?;
         self.option_issue(&mut summary)?;
         Ok(summary)
+    }
+
+    /// Until the Machine with the files confirms it, no answer and no page may
+    /// let a person think that a command has ended.
+    pub(super) fn stopping(&self, session: &str) -> Result<Option<String>> {
+        if self.execution.is_none() {
+            return Ok(None);
+        }
+        Ok(
+            match self
+                .db
+                .read_with(|tx| crate::execution::stopping(tx, session))?
+            {
+                Some(crate::execution::Stopped::Asked(machine)) => Some(format!(
+                    "Stopping. Machine {machine} has not confirmed yet that the command has ended."
+                )),
+                _ => None,
+            },
+        )
+    }
+
+    /// For an answer that is given after its commit.
+    pub(super) fn told_stopping(&self, session: &str) -> Option<String> {
+        self.stopping(session)
+            .unwrap_or_else(|_| Some("Stopping. It is not confirmed yet.".into()))
     }
 
     pub(super) fn open_question(&self, session: &str, id: &str, d: &Value) -> Result<bool> {
@@ -378,9 +417,12 @@ impl Joined {
             Status::Waiting | Status::Evaluated(_) if state["cursor"]["stopped"] == true => {
                 unavailable(STOPPED)
             }
-            Status::Waiting | Status::Evaluated(_) => waiting(Wait::Queued(Queued {
-                tag: QueuedTag::Queued,
-            })),
+            Status::Waiting | Status::Evaluated(_) => match self.gap(session) {
+                Some(why) => unavailable(why),
+                None => waiting(Wait::Queued(Queued {
+                    tag: QueuedTag::Queued,
+                })),
+            },
             Status::Held(reason) => Visible::Held(Held {
                 tag: HeldTag::Held,
                 reason: reason.trim().chars().take(512).collect(),
@@ -654,7 +696,10 @@ impl Joined {
                     }))
                 }
                 (Start::Unknown(_), Status::Waiting)
-                    if matches!(summary.provider.as_str(), "codex" | "antigravity") =>
+                    if matches!(
+                        summary.provider.as_str(),
+                        "codex" | "antigravity" | "claude-code"
+                    ) =>
                 {
                     Visible::Held(Held {
                         tag: HeldTag::Held,
@@ -665,7 +710,10 @@ impl Joined {
                 // It goes out by itself with the next start. Never call it a
                 // draft, or a person sends it a second time.
                 (Start::Refused(r), Status::Waiting)
-                    if matches!(summary.provider.as_str(), "codex" | "antigravity") =>
+                    if matches!(
+                        summary.provider.as_str(),
+                        "codex" | "antigravity" | "claude-code"
+                    ) =>
                 {
                     waiting(Wait::Unavailable(Unavailable {
                         tag: UnavailableTag::Unavailable,
@@ -911,7 +959,7 @@ impl Joined {
             )
         };
         let mut directory = self.db.read_with(|tx| {
-            let mut stmt = tx.prepare(sql)?;
+            let mut stmt = tx.prepare_cached(sql)?;
             let mut rows = if let Some(focus) = focus {
                 stmt.query((start, focus))?
             } else {
@@ -1207,7 +1255,7 @@ impl Joined {
         }
         let page = serde_json::to_string(&sessions.collect::<Vec<_>>())?;
         self.db.read_with(|tx| {
-            let mut stmt = tx.prepare(ASLEEP)?;
+            let mut stmt = tx.prepare_cached(ASLEEP)?;
             let rows = stmt.query_map([page], |r| {
                 Ok((
                     r.get(0)?,
@@ -1258,7 +1306,7 @@ impl Joined {
                     }));
             };
             let end: Option<String> = tx
-                .query_row(
+                .kept_row(
                     "SELECT target FROM service_ends e JOIN service_runs USING(session,epoch)
                      WHERE session=? AND epoch=? AND e.worker=?",
                     (s, v.binding.epoch, w),
@@ -1266,7 +1314,7 @@ impl Joined {
                 )
                 .optional()?;
             if v.exited {
-                let confirmed = tx.query_row(
+                let confirmed = tx.kept_row(
                     "SELECT EXISTS(SELECT 1 FROM service_hibernated WHERE session=? AND worker=?)",
                     (s, w),
                     |r| r.get::<_, bool>(0),

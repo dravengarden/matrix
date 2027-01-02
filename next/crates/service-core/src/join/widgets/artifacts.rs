@@ -41,11 +41,59 @@ fn tool_call_id(payload: &Value) -> Option<&str> {
     }
 }
 
-struct Image {
+#[derive(Clone)]
+pub struct Image {
     name: String,
     media: String,
     bytes: Vec<u8>,
 }
+/// What the files that a document names hold, read before the write. A file
+/// that cannot be shown has the reason instead.
+#[derive(Default)]
+pub struct Files {
+    /// The checkout they were read from.
+    pub place: Option<manage::Place>,
+    pub images: std::collections::BTreeMap<String, Result<Image, &'static str>>,
+}
+
+/// The write stopped, nothing is stored: these files are to be read first.
+#[derive(Debug)]
+pub struct Wanted {
+    pub place: manage::Place,
+    pub paths: Vec<String>,
+}
+impl std::fmt::Display for Wanted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("files to read")
+    }
+}
+impl std::error::Error for Wanted {}
+
+impl Image {
+    /// From the format that the Machine found in the bytes.
+    pub fn of(media: &str, bytes: Vec<u8>) -> Option<Self> {
+        let ext = extension(media)?;
+        (!bytes.is_empty() && bytes.len() <= MAX).then(|| Self {
+            name: format!("{:x}.{ext}", Sha256::digest(&bytes)),
+            media: media.into(),
+            bytes,
+        })
+    }
+    pub fn size(&self) -> usize {
+        self.bytes.len()
+    }
+}
+
+fn extension(media: &str) -> Option<&'static str> {
+    Some(match media {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => return None,
+    })
+}
+
 fn block(event: &Value, index: usize) -> Option<Image> {
     let mut blocks = Vec::new();
     collect_image_blocks(event, &mut blocks);
@@ -63,22 +111,8 @@ fn block(event: &Value, index: usize) -> Option<Image> {
         .or_else(|| src.get("media_type"))
         .and_then(Value::as_str)
         .unwrap_or("image/png");
-    let ext = match media {
-        "image/png" => "png",
-        "image/jpeg" => "jpg",
-        "image/webp" => "webp",
-        "image/gif" => "gif",
-        _ => return None,
-    };
-    let bytes = STANDARD.decode(data).ok()?;
-    if bytes.is_empty() || bytes.len() > MAX {
-        return None;
-    }
-    Some(Image {
-        name: format!("{:x}.{ext}", Sha256::digest(&bytes)),
-        media: media.into(),
-        bytes,
-    })
+    extension(media)?;
+    Image::of(media, STANDARD.decode(data).ok()?)
 }
 
 fn event_image(tx: &Transaction<'_>, s: &str, seq: u64, index: usize) -> Result<Option<Image>> {
@@ -141,7 +175,16 @@ fn refusal(path: &str, message: &str) -> Option<Value> {
         json!({"schema":1,"state":"error","error":{"code":"invalid_widget","path":path,"message":message}}),
     )
 }
-pub(super) fn resolve(tx: &Transaction<'_>, s: &str, doc: &mut Value) -> Result<Option<Value>> {
+pub(super) fn resolve(
+    tx: &Transaction<'_>,
+    service: &Joined,
+    s: &str,
+    doc: &mut Value,
+    files: &Files,
+) -> Result<Option<Value>> {
+    if let Some(refusal) = all_read(tx, service, s, doc, files)? {
+        return Ok(Some(refusal));
+    }
     let mut images = std::collections::BTreeMap::new();
     let mut total = 0;
     let floor = clearing::position(tx, s)?;
@@ -165,14 +208,23 @@ pub(super) fn resolve(tx: &Transaction<'_>, s: &str, doc: &mut Value) -> Result<
                     });
                 }
             }
-            Some("event") => {
-                let seq = source["seq"].as_u64().unwrap_or_default();
-                let index = source["index"].as_u64().unwrap_or(0) as usize;
-                let Some(img) = event_image(tx, s, seq, index)? else {
-                    return Ok(refusal(
-                        &i.path,
-                        &format!("event {seq} of this session has no image {index}"),
-                    ));
+            Some(kind @ ("event" | "file")) => {
+                let img = if kind == "file" {
+                    let path = source["path"].as_str().unwrap_or_default();
+                    match files.images.get(path).context("file not read")? {
+                        Ok(img) => img.clone(),
+                        Err(why) => return Ok(refusal(&format!("{}.path", i.path), why)),
+                    }
+                } else {
+                    let seq = source["seq"].as_u64().unwrap_or_default();
+                    let index = source["index"].as_u64().unwrap_or(0) as usize;
+                    let Some(img) = event_image(tx, s, seq, index)? else {
+                        return Ok(refusal(
+                            &i.path,
+                            &format!("event {seq} of this session has no image {index}"),
+                        ));
+                    };
+                    img
                 };
                 *doc.pointer_mut(&i.pointer).context("image source")? =
                     json!({"kind":"artifact","url":format!("/api/artifacts/{}",img.name)});
@@ -198,6 +250,41 @@ pub(super) fn resolve(tx: &Transaction<'_>, s: &str, doc: &mut Value) -> Result<
     }
     Ok(None)
 }
+/// Every file that the document names was read from the checkout in which the
+/// session still is. Otherwise nothing is written and [`Wanted`] names them.
+fn all_read(
+    tx: &Transaction<'_>,
+    service: &Joined,
+    s: &str,
+    doc: &Value,
+    files: &Files,
+) -> Result<Option<Value>> {
+    let sources = rules::image_sources(doc);
+    let mut wanted = sources.iter().filter(|i| i.source["kind"] == "file");
+    let Some(first) = wanted.next() else {
+        return Ok(None);
+    };
+    let path = |source: &Value| source["path"].as_str().unwrap_or_default().to_owned();
+    let Some(place) = service.document_place(tx, s)? else {
+        return Ok(refusal(
+            &format!("{}.path", first.path),
+            "this session has no worktree to read files from",
+        ));
+    };
+    if let Some(read) = &files.place {
+        if (&read.machine, &read.root) != (&place.machine, &place.root) {
+            return Ok(refusal(
+                "document",
+                "the session's worktree changed while reading image files; retry",
+            ));
+        }
+        return Ok(None);
+    }
+    let mut paths: Vec<_> = wanted.chain([first]).map(|i| path(&i.source)).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    bail!(Wanted { place, paths })
+}
 impl Joined {
     pub(crate) fn artifact_routes(&self, enabled: bool) -> Router {
         if !enabled {
@@ -208,7 +295,7 @@ impl Joined {
             "/v1/images/{name}",
             get(
                 move |Extension(who): Extension<Caller>, Path(name): Path<String>| async move {
-                    tokio::task::spawn_blocking(move || service.image(who, &name))
+                    tasks::blocking(move || service.image(who, &name))
                         .await
                         .ok()
                         .and_then(Result::ok)

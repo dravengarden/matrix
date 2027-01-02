@@ -2,9 +2,10 @@
 //! waits for the ledger: it tells from memory what was seen last.
 use crate::join::Joined;
 use axum::{Json, Router, http::StatusCode, routing::get};
+use clock::Instant;
 use ledger::Journal;
 use std::{collections::BTreeMap, time::Duration};
-use tokio::{sync::watch, time::Instant};
+use tokio::sync::watch;
 
 const EVERY: Duration = Duration::from_secs(1);
 /// A ledger that nobody could ask for so long is no healthy one.
@@ -26,20 +27,21 @@ fn look(db: &Journal) -> Seen {
 }
 
 #[derive(Clone)]
-pub(super) struct Vital(watch::Receiver<Seen>);
+pub(super) struct Vital(watch::Receiver<Seen>, Journal);
 
 impl Vital {
     /// The first look is before anybody can ask.
     pub(super) fn watch(db: Journal, mut stop: watch::Receiver<bool>) -> Self {
         let (tell, seen) = watch::channel(look(&db));
-        tokio::spawn(async move {
+        let own = db.clone();
+        tasks::spawn(async move {
             loop {
                 tokio::select! {
                     _ = stop.changed() => return,
-                    _ = tokio::time::sleep(EVERY) => {},
+                    _ = clock::sleep(EVERY) => {},
                 }
                 let db = db.clone();
-                let Ok(now) = tokio::task::spawn_blocking(move || look(&db)).await else {
+                let Ok(now) = tasks::blocking(move || look(&db)).await else {
                     continue;
                 };
                 if tell.send(now).is_err() {
@@ -47,7 +49,7 @@ impl Vital {
                 }
             }
         });
-        Self(seen)
+        Self(seen, own)
     }
 
     /// Whether it is blocked, and the last copy.
@@ -74,7 +76,9 @@ pub(super) fn route(
         let mut body = serde_json::json!({
             "blocked": blocked,
             "machine_away_since_ms": away(),
-            "last_backup_ms": backup.ok().flatten()
+            "last_backup_ms": backup.ok().flatten(),
+            // From memory and the length of a file.
+            "ledger": super::strain::report(&vital.1)
         });
         if low() {
             body["storage_low"] = true.into();
@@ -107,10 +111,10 @@ mod tests {
         let (release, held) = mpsc::channel();
         let (holds, sure) = mpsc::channel();
         let db = db.clone();
-        std::thread::spawn(move || {
-            db.read_with(|_| {
+        tasks::thread(move || {
+            db.write_with(|_| {
                 holds.send(())?;
-                let _ = held.recv_timeout(Duration::from_secs(3));
+                let _ = clock::recv_timeout(&held, Duration::from_secs(3));
                 Ok(())
             })
         });
@@ -118,7 +122,7 @@ mod tests {
         Ok(release)
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn the_health_answer_does_not_wait_for_the_ledger() -> Result<()> {
         let root = tempfile::tempdir()?;
         let db = ledger(root.path())?;
@@ -137,7 +141,7 @@ mod tests {
         let vital = Vital::watch(db.clone(), stop);
         let app = route(vital, service, BTreeMap::new, || false);
         let _release = hold(&db)?;
-        let began = std::time::Instant::now();
+        let began = clock::Instant::now();
         let ask = axum::http::Request::get("/healthz").body(axum::body::Body::empty())?;
         let answer = app.oneshot(ask).await?;
         assert_eq!(answer.status(), StatusCode::OK);
@@ -147,6 +151,7 @@ mod tests {
         let health: serde_json::Value = serde_json::from_slice(&body)?;
         assert_eq!(health["dispatch_faults"]["sessions"], 1, "{health}");
         assert_eq!(health["blocked"], false);
+        assert!(health["ledger"]["over_limit"].is_u64(), "{health}");
         assert_eq!(health["records_checked"], false);
         Ok(())
     }

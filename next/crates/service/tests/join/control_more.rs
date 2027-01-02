@@ -32,7 +32,7 @@ impl Rig {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_waiting_message_is_taken_back_or_kept_as_a_draft() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -99,7 +99,7 @@ async fn a_waiting_message_is_taken_back_or_kept_as_a_draft() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_session_pauses_a_queue_and_lets_it_go_on() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -144,7 +144,7 @@ async fn a_session_pauses_a_queue_and_lets_it_go_on() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_session_gets_a_new_worker_a_title_and_its_model() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -242,15 +242,72 @@ async fn a_session_gets_a_new_worker_a_title_and_its_model() -> Result<()> {
         .apply("mode", on("sessions.configure", TARGET, mode))
         .await?;
     assert_eq!(mode["value"]["status"], "rejected", "{mode}");
+    // Back: both at once what the worker still has, and only once.
+    let options = json!([{"id":"model","currentValue":"gpt-6.3-astra"},
+        {"id":"reasoning_effort","currentValue":"medium"}]);
+    r.ev(TARGET, json!({"event":"config_options","options":options}))
+        .await?;
+    r.pump(300).await?;
+    let back = on("sessions.config_revert_restore", TARGET, json!({}));
+    let set = r.apply("back", back.clone()).await?;
+    assert_eq!(set["value"]["status"], "accepted", "{set}");
+    let now = &r.hist(TARGET).await?["summary"]["options"];
+    for option in now.as_array().context("options")? {
+        ensure!(option["currentValue"] == option["nextValue"], "{now}");
+    }
+    assert_eq!(r.apply("back", back.clone()).await?, set);
+    let none = r.apply("none-back", back).await?;
+    assert_eq!(none["value"]["status"], "rejected", "{none}");
     let acts = r.acts(TARGET)?;
+    let set = ["set_option"; 4];
     ensure!(
-        acts == ["hibernate", "rename", "resume", "set_option", "set_option"],
+        acts == [&["hibernate", "rename", "resume"][..], &set].concat(),
         "{acts:?}"
     );
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
+#[ignore = "staged service"]
+async fn settings_do_not_go_back_while_a_message_is_prepared() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = pair(root.path(), |v| {
+        for flag in ["agent_sessions", "session_options", "queue_control"] {
+            v[flag] = json!(true);
+        }
+    })
+    .await?;
+    let options = |model: &str, effort: &str| {
+        json!({"event":"config_options","options":[
+        {"id":"model","currentValue":model},{"id":"reasoning_effort","currentValue":effort}]})
+    };
+    r.ev(TARGET, options("gpt-6.3-astra", "medium")).await?;
+    r.finish(TARGET, "EndTurn").await?;
+    r.pump(800).await?;
+    for (id, value) in [("model", "gpt-6.3-luna"), ("reasoning_effort", "high")] {
+        let set = json!({"config_id":id,"value":value});
+        let set = r.apply(id, on("sessions.configure", TARGET, set)).await?;
+        assert_eq!(set["value"]["status"], "accepted", "{set}");
+    }
+    r.apply("msg", submit(TARGET, "hello", json!({}))).await?;
+    r.until("no option sent", |r| {
+        r.other.iter().any(|o| o.contains("set_config_option"))
+    })
+    .await?;
+    // The model went to the worker, the effort did not.
+    let back = on("sessions.config_revert_restore", TARGET, json!({}));
+    let back = r.apply("back", back).await?;
+    assert_eq!(back["value"]["status"], "rejected", "{back}");
+    let now = &r.hist(TARGET).await?["summary"]["options"];
+    let next: Vec<_> = now.as_array().context("options")?.iter().collect();
+    ensure!(
+        next[0]["nextValue"] == "gpt-6.3-luna" && next[1]["nextValue"] == "high",
+        "{now}"
+    );
+    r.host.stop().await
+}
+
+#[tasks::test]
 #[ignore = "staged service"]
 async fn what_went_to_the_trash_comes_back_asleep() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -310,7 +367,7 @@ async fn what_went_to_the_trash_comes_back_asleep() -> Result<()> {
 }
 
 /// The choices for a new session, with the names of the old Matrix.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn the_choices_for_a_new_session_are_read() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -383,7 +440,7 @@ async fn the_choices_for_a_new_session_are_read() -> Result<()> {
 
 /// Every name in the index, the help and the catalogue leads to something
 /// that answers. What is not there says so, and never an empty result.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn the_help_offers_only_what_answers() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -487,7 +544,7 @@ const OFFERED: &[&str] = &[
 
 /// The old Matrix and this one know nothing of each other. An ID of the old
 /// one is a session that does not exist, for reads, writes and receipts.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_id_of_the_old_matrix_leads_nowhere() -> Result<()> {
     const OLD: &str = "sess-hp1abcd4";
@@ -544,7 +601,7 @@ async fn an_id_of_the_old_matrix_leads_nowhere() -> Result<()> {
 
 /// A queue that a session held and let go on again goes on in the release
 /// before, and one that it holds stays held there.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_held_queue_survives_a_return_to_the_release_before() -> Result<()> {
     let before = std::env::var_os("RETURN_SERVICE").map(PathBuf::from);

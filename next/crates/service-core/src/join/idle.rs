@@ -5,7 +5,7 @@ use transcript::Stream;
 
 pub(super) fn permits_idle(id: &str) -> bool {
     // Only a provider already admitted to the host catalog can be selected.
-    matches!(id, "codex" | "antigravity")
+    matches!(id, "codex" | "antigravity" | "claude-code")
 }
 
 pub(super) fn provider_data(reg: &Registration) -> Value {
@@ -115,7 +115,7 @@ impl Joined {
     pub(super) fn run_revision(&self, session: &str) -> Result<u64> {
         self.db.read_with(|tx| {
             Ok(tx
-                .query_row(
+                .kept_row(
                     "SELECT revision FROM service_runs WHERE session=?",
                     [session],
                     |r| r.get(0),

@@ -59,9 +59,9 @@ pub(super) fn document(
     Ok(bytes.map(|b| serde_json::from_slice(&b)).transpose()?)
 }
 
-/// When a shared folder is removed its direct contents move to the root.
+/// When a shared folder is removed its direct contents move to its parent.
 /// Both copies advance together so stale move operations still conflict.
-pub(super) fn unfile(tx: &Transaction<'_>, folder: &str) -> Result<()> {
+pub(super) fn unfile(tx: &Transaction<'_>, folder: &str, parent: Option<&Id>) -> Result<()> {
     let mut stmt=tx.prepare("SELECT owner,id FROM library_documents WHERE json_extract(CAST(metadata AS TEXT),'$.parent_id')=?")?;
     let ids = stmt
         .query_map([folder], |r| {
@@ -70,7 +70,7 @@ pub(super) fn unfile(tx: &Transaction<'_>, folder: &str) -> Result<()> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (owner, id) in ids {
         let mut doc = document(tx, &owner, &id)?.context("missing draft")?;
-        doc.parent_id = None;
+        doc.parent_id = parent.cloned();
         doc.metadata_revision += 1;
         doc.revision += 1;
         save(tx, &owner, &doc)?;
@@ -347,7 +347,7 @@ async fn run(
     {
         return Code::FORBIDDEN.into_response();
     }
-    let result = tokio::task::spawn_blocking(move || -> Result<(Code, Value)> {
+    let result = tasks::blocking(move || -> Result<(Code, Value)> {
         let now = i64::try_from((service.now)())?;
         if matches!(q, Action::Change(_) | Action::Purge(_) | Action::Session(_)) {
             ensure!(!service.db.needs_review(), "review required");

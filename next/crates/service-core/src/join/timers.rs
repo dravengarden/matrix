@@ -25,7 +25,7 @@ pub(super) fn permitted(service: &Joined, reg: &Registration) -> Result<()> {
             && !service.person_only(&reg.provider, Some(&reg.digest))
             && matches!(
                 service.provider_kinds.get(&reg.digest),
-                Some(ProviderKind::Codex | ProviderKind::Antigravity)
+                Some(ProviderKind::Codex | ProviderKind::Antigravity | ProviderKind::Claude)
             ),
         "unavailable"
     );
@@ -79,6 +79,9 @@ impl Joined {
             );
             let text = q.text.clone().context("missing text")?;
             self.check_text(&reg, &text)?;
+            if order.is_some() {
+                self.check_agent_text(&reg, &text)?;
+            }
             let request = Request::SaveDraft(SaveDraft {
                 tag: SaveDraftTag::SaveDraft,
                 session: s.clone(),
@@ -119,7 +122,7 @@ impl Joined {
                     1
                 };
                 let mut bytes = [0; 16];
-                getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("timer unavailable"))?;
+                ids::fill(&mut bytes).map_err(|_| anyhow::anyhow!("timer unavailable"))?;
                 // A late arrival can have a deadline after this boot. Keep that
                 // distinction in the private timer number, also across a move.
                 let prefix = if plan.fire_at_ms <= (self.now)() {
@@ -165,7 +168,7 @@ impl Joined {
             "/v1/drafts/time",
             post(
                 move |Extension(w): Extension<Caller>, Json(q): Json<TimeDraft>| async move {
-                    tokio::task::spawn_blocking(move || service.time_draft(w, q, None))
+                    tasks::blocking(move || service.time_draft(w, q, None))
                         .await
                         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
                         .map(Json)
@@ -195,6 +198,7 @@ impl Joined {
                  WHERE account=?1 AND due BETWEEN ?2 AND ?3 AND body IS NOT NULL
                    AND (?5 OR NOT overdue)
                    AND NOT EXISTS(SELECT 1 FROM service_trash WHERE session=draft_timers.session)
+                   AND EXISTS(SELECT 1 FROM service_sessions WHERE session=draft_timers.session)
                  ORDER BY due,draft_timers.rowid LIMIT 32",
             )?;
             let rows = stmt.query_map((&self.scope, first, now, started, catch_up), |r| {

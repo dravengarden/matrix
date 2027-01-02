@@ -47,17 +47,15 @@ async fn search(
     let ask: FilesAsk = serde_json::from_slice(body)
         .map_err(|_| (StatusCode::UNPROCESSABLE_ENTITY, "invalid file search"))?;
     let session = ask.session.clone();
-    let place = tokio::task::spawn_blocking(move || {
-        service.place(caller, &session, |offers| &offers.files)
-    })
-    .await
-    .ok()
-    .and_then(Result::ok)
-    .ok_or(forbidden)?
-    .ok_or((
-        StatusCode::CONFLICT,
-        "File search is not available for this session",
-    ))?;
+    let place = tasks::blocking(move || service.place(caller, &session, |offers| &offers.files))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(forbidden)?
+        .ok_or((
+            StatusCode::CONFLICT,
+            "File search is not available for this session",
+        ))?;
     machines
         .search(place.machine, ask.session, place.root, ask.query)
         .await

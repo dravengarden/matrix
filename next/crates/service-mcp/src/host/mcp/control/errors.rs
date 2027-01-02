@@ -109,6 +109,12 @@ pub(super) fn hint(code: &str) -> String {
         "agent_initiated_use_denied" => {
             "this Account is owner-started only; choose an Agent on an allowed Account, or ask the owner to allow agent-initiated use in Settings > Accounts"
         }
+        "fable_explicit_user_request_required" => {
+            "only a person starts Fable; name another model, or ask the owner in chat"
+        }
+        "agent_target_not_allowed" => {
+            "choose a provider that the owner allows for agents, or ask the owner to tick this one in Settings > Agents; do not try another way to it"
+        }
         "invalid_preset" => {
             "give preset as provider/preset; see matrix.control.describe('sessions.delegate') and matrix_read({help:\"models\"}) for available presets"
         }

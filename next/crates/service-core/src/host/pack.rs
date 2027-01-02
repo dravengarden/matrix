@@ -73,14 +73,14 @@ pub(super) async fn pack(response: Response) -> Response {
     let version = parts.headers.get("matrix-version").cloned();
     #[cfg(test)]
     let probe = parts.extensions.remove::<Probe>();
-    let Ok(Some((packed, cost))) = tokio::task::spawn_blocking(move || {
+    let Ok(Some((packed, cost))) = tasks::blocking(move || {
         // Cancelling the HTTP future does not cancel blocking work.
         let _slot = slot;
         #[cfg(test)]
         if let Some(probe) = probe {
             (probe.0)();
         }
-        let since = std::time::Instant::now();
+        let since = clock::Instant::now();
         let packed = squeeze(&plain, version.as_ref())?;
         let cost = timings::Packed {
             raw: plain.len() as u64,
@@ -121,7 +121,7 @@ fn squeeze(plain: &[u8], version: Option<&HeaderValue>) -> Option<Vec<u8>> {
     static KEY: OnceLock<[u8; 32]> = OnceLock::new();
     if KEY.get().is_none() {
         let mut key = [0; 32];
-        getrandom::fill(&mut key).ok()?;
+        ids::fill(&mut key).ok()?;
         let _ = KEY.set(key);
     }
     let digest = Sha256::new()
@@ -141,7 +141,7 @@ mod tests {
     use super::*;
     use std::io::Read;
 
-    #[tokio::test]
+    #[tasks::test]
     async fn packs_large_json_only_and_blurs_its_length() {
         let text = format!(
             r#"{{"items":[{}]}}"#,
@@ -196,7 +196,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn packs_the_stream_of_the_guard_and_refuses_one_cut_short() {
         for (named, status) in [(3000, 200), (4000, 500)] {
             let pieces = [
@@ -249,7 +249,7 @@ mod tests {
         assert!(!wanted(&Method::GET, crate::PATH, &with("gzip")));
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn changing_only_the_read_order_keeps_the_version_padding() {
         for tag in ["listing", "record"] {
             let mut pads = std::collections::BTreeSet::new();
@@ -287,7 +287,7 @@ mod tests {
                     let probe = Probe(Arc::new(move || {
                         let (release, wait) = std::sync::mpsc::channel();
                         started.send((pool.clone(), release)).unwrap();
-                        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+                        clock::recv_timeout(&wait, Duration::from_secs(10)).unwrap();
                     }));
                     (Extension(probe), axum::Json("x".repeat(300_000)))
                 },
@@ -311,9 +311,9 @@ mod tests {
         for _ in 0..10 {
             let mut held = Vec::new();
             for _ in 0..4 {
-                let request = tokio::spawn(read());
+                let request = tasks::spawn(read());
                 held.push(
-                    tokio::time::timeout(Duration::from_secs(5), jobs.recv())
+                    clock::timeout(Duration::from_secs(5), jobs.recv())
                         .await
                         .unwrap()
                         .unwrap(),
@@ -331,7 +331,7 @@ mod tests {
                 release.send(()).unwrap();
             }
             drop(
-                tokio::time::timeout(Duration::from_secs(5), pool.acquire_many(4))
+                clock::timeout(Duration::from_secs(5), pool.acquire_many(4))
                     .await
                     .unwrap()
                     .unwrap(),
@@ -445,7 +445,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn only_three_reads_round_trip_and_an_edit_never_shares_the_stream() {
         use crate::{generated as wire, http};
         use axum::{Extension, Json, routing::post};
@@ -559,7 +559,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn ledger_response_without_a_decision_stays_plain() {
         let response = Response::builder()
             .header(LEDGER_HEADER, "ledger")
@@ -574,7 +574,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn sign_out_before_delivery_withholds_the_packed_bytes() {
         use std::sync::{
             Arc,

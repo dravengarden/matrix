@@ -29,16 +29,20 @@ export class Memory implements Journal {
 }
 
 export function locks(): LockManager {
-  const held = new Set<string>();
+  const held = new Map<string, Promise<void>>();
   const request = async <T>(name: string, options: LockOptions | LockGrantedCallback<T>, run?: LockGrantedCallback<T>) => {
-    if (held.has(name) && run != null && typeof options !== "function" && options.ifAvailable === true) return run(null);
-    while (held.has(name)) {
-      if (typeof options !== "function") options.signal?.throwIfAborted();
-      await Bun.sleep(1);
+    const { ifAvailable, signal }: LockOptions = typeof options === "function" ? {} : options;
+    if (held.has(name) && run != null && ifAvailable === true) return run(null);
+    const aborted = Promise.withResolvers<void>();
+    signal?.addEventListener("abort", () => { aborted.resolve(); }, {once:true});
+    for (let holder = held.get(name); holder !== undefined; holder = held.get(name)) {
+      signal?.throwIfAborted();
+      await Promise.race([holder, aborted.promise]);
     }
-    held.add(name);
+    const free = Promise.withResolvers<void>();
+    held.set(name, free.promise);
     try { return await Promise.resolve((typeof options === "function" ? options : run)?.({name,mode:"exclusive"})); }
-    finally { held.delete(name); }
+    finally { held.delete(name); free.resolve(); }
   };
   return {request, query: async()=>({})};
 }

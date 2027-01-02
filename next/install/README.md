@@ -16,12 +16,14 @@ the page, session Pack, replay data and Codex manifest, and contains no
 operator secrets. Test it with `import ./next/install/guest.nix { inherit pkgs installation; }`.
 Here `installation` is the assembled output. The guest uses synthetic data.
 
-`claudeOpen = true` needs a `package` built the same way. It is a separate,
-reviewed release and never an ordinary one. A moved account stays closed until
-its recorded handover is finished and the operator admits the account. For a
-new subscription see "Independent subscriptions" below. Rehearse it with
-`next/tests/claude/whole/run.sh` first. The Claude package itself is made from
-`next/plugins/claude-code/source.py`, which removes the automatic repeats.
+`claudeOpen = true` needs a `package` built the same way. Since the service
+runs Claude with a sign-in of its own, `next/release/package.nix` names it for
+every release. Without a Claude account in the private configuration such a
+release runs no Claude. An account of its own uses the signed package of the
+first Matrix unchanged, see "Independent subscriptions" below. A moved account
+stays closed until its recorded handover is finished and the operator admits
+it. It needs the package made from `next/plugins/claude-code/source.py` and a
+rehearsal with `next/tests/claude/whole/run.sh`.
 
 The service, the upload and the edge share `matrixnext.slice`. The
 service has a 1 GiB hard memory limit and restarts automatically after a cgroup
@@ -815,12 +817,41 @@ account there.
 `NEXT_EXECUTION` names the execution configuration in the store. Set it only on
 the Machine that serves files and commands for a worker on another Machine. The
 service names the digest of its executor in `execution.executor_digest`. Such a
-Machine serves no account, and the service refuses a configuration that places
-one there. On a host that already has a Machine use `matrix-next-code.service`
+Machine serves no account when `execution` names it, and the service refuses a
+configuration that places one there. On a host that already has a Machine use `matrix-next-code.service`
 with a private root of its own at `~/.config/matrix-next-code`. Generate its
 workspace file as above. `execution.workspace` is the name people choose as the
 project. A worker Machine that was enrolled by an earlier service keeps that
 service ID, and `execution.worker_service` names it.
+
+`heads` of the service is for a worker Machine without projects, whose
+sessions have their files on Machines that also run workers of their own. It
+excludes `execution`. Nobody is offered such a Machine as a place for a project:
+
+```json
+"heads": {
+  "ovh-next-01": {
+    "providers": ["antigravity"],
+    "hands": {"hawk-next-01": "sha256:<executor>", "falcon-next-01": "sha256:<executor>"}
+  }
+}
+```
+
+Place the accounts for these providers on the head, without a project. Every
+project of the named Machines can then be used with them. An account that is
+ready on the project's own Machine always comes first. The head needs its
+worker, its floor and its sign-in as any other, but no `NEXT_EXECUTION`. Each
+Machine under `hands` sets `NEXT_EXECUTION` beside its `NEXT_WORKER`, with the
+executor whose digest is named here. It gets no credential of the account.
+
+Before the service starts with it, `next/tests/heads/run.sh` must pass with the
+Machine and worker to be used, once per provider. To withdraw a head, close its
+accounts first, let its sessions finish, then remove `heads` together with
+those accounts. The sessions stay readable and take no prompt until the
+configuration is back. A service without this setting refuses to start with
+it, so remove it before going back to one. Deleting such a session for good
+first closes its workspace on the Machine with the files. While that Machine
+is away the session stays in the trash and the page says why.
 
 `NEXT_FLOOR` names the network rule of this Machine, a file directly in the
 Nix store. A Google provider cannot start without it. Build it for the public
@@ -949,29 +980,27 @@ unset. A worker enrolled by a different service cannot serve this mode.
 
 Enable `settings_providers`, `settings_login` and `session_login`. Give each
 subscription a distinct scope under `accounts`, a new named
-`provider_account_id`, and a `machine_browsers` entry for its own worker.
-Use the signed Claude package placement and its unchanged host policy with
-one place. Set `fresh_subscription` to true and `admitted` to false.
+`provider_account_id`. Add a `machine_browsers` entry for its own worker if
+the owner shall sign in through the browser of that Machine. Without it the
+page opens the official sign-in on the owner's device and takes the code.
+For an account on a head the entry may name the browser Machine of the same
+host instead. Only the sites of that account's vendor open there, and only while
+the network check of the head holds.
+Use the signed Claude package, `share/matrix-next/claude/account.json` as
+`plugin` and `share/matrix-next/claude/policy.json` with one place. Set
+`fresh_subscription` and `admitted` to true.
 Omit `one_sign_in`, `service_signer` and `claude_handover`.
 
-For each new scope the local operator sends one JSON request on the private
-`account-<scope>.sock` (the primary scope uses `account.sock`). Replace both
-placeholders with the configured account ID and Machine ID.
-
-```json
-{"tag":"open","number":1,"approval":"fresh:<provider_account_id>:<machine>"}
-```
-
-The owner starts sign-in from that account in Accounts and completes the
-official flow in its Machine browser. Check the receipt for that scope before
-setting `approved_generation` to its exact generation and `admitted` to true
-in the private configuration. Close admission and remove `approved_generation`
-before another login. A second scope cannot claim the
-same verified identity in this service. Check an uncertain operation by its
+The owner starts the sign-in from that account in Accounts. It opens the
+account, no command of an operator and no restart follows. Signing out and in
+again works the same way. Another person, an agent or the local socket cannot
+begin it, and an account with any history of an import is refused. A second
+scope cannot claim the same verified identity in this service. Check an uncertain operation by its
 original request ID. Do not retry automatically. Sign out only after all
 work has ended. Resetting a browser alone does not sign out the CLI.
 
-To withdraw access, close admission, end the work and confirm sign-out before
+To withdraw access, end the work and confirm sign-out, then set `admitted` to
+false before
 removing the browser as described above. Keep the ledger. Do not convert
 a scope between independent and imported ownership or reuse it for another
 subscription. An older release cannot parse the new field.

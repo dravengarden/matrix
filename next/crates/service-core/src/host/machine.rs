@@ -1,6 +1,7 @@
 use super::storage::{Adapter, Route, login::Shared};
 use super::{Config, now, trust::Keys};
 use anyhow::{Context, Result, ensure};
+use aside::Mutex;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Request, State},
@@ -8,6 +9,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
+use clock::timeout;
 use futures_util::{Sink, Stream};
 use futures_util::{SinkExt, StreamExt};
 use hyper_util::rt::TokioIo;
@@ -34,15 +36,11 @@ use machine_wire::{FromPeer, MAX_FRAME_BYTES, MachineEnrollResponse, MachineFram
 use std::{
     collections::BTreeMap,
     io,
-    sync::{Arc, Mutex},
+    sync::Arc,
     task::{Context as Task, Poll},
     time::Duration,
 };
-use tokio::{
-    sync::{oneshot, watch},
-    task::spawn_blocking,
-    time::timeout,
-};
+use tokio::sync::{oneshot, watch};
 
 const PROOF: Duration = Duration::from_secs(10);
 const CLOCK_SKEW: Duration = Duration::from_secs(10);
@@ -133,7 +131,7 @@ struct Presence {
     generation: Option<String>,
     maximum: Option<u32>,
     connected_since: u64,
-    stable_since: Option<std::time::Instant>,
+    stable_since: Option<clock::Instant>,
     preparing: workspace::Pending,
     searches: search::Searches,
     views: search::Searches,
@@ -152,7 +150,6 @@ struct Peer {
     presence: Mutex<Presence>,
 }
 pub struct Machines {
-    browser_owner: String,
     traces: Option<crate::join::traces::Traces>,
     service_id: String,
     memory: Arc<memory::Relay>,
@@ -169,6 +166,7 @@ pub struct Machines {
     copies: Arc<Mutex<std::collections::BTreeSet<String>>>,
     /// What the page reads and changes, for the sessions of its owner.
     pub(super) pages: std::sync::OnceLock<std::sync::Weak<super::pages::Pages>>,
+    pub(super) extensions: std::sync::OnceLock<std::sync::Weak<super::extension::Manager>>,
 }
 impl Machines {
     pub(super) fn new(
@@ -215,7 +213,6 @@ impl Machines {
             .collect();
         Ok(Arc::new(Self {
             traces,
-            browser_owner: cfg.signin.owner.clone(),
             service_id: cfg.service_id.clone(),
             memory: Arc::new(memory::Relay::new(
                 cfg.memory_backend.as_ref().filter(|_| cfg.session_memory),
@@ -231,6 +228,7 @@ impl Machines {
             reclaims: Default::default(),
             copies: Default::default(),
             pages: Default::default(),
+            extensions: Default::default(),
         }))
     }
 
@@ -255,17 +253,18 @@ impl Machines {
             })
     }
 
-    pub(super) fn browser_login(
+    /// An account with its own sign-in. Its browser may be on another Machine
+    /// of the same host; the sign-in is always where the account is.
+    pub(super) fn subscription(
         &self,
-        machine: &str,
         account: &machine_wire::ProviderAccountId,
-    ) -> Option<&super::storage::login::Login> {
-        self.peers
-            .get(machine)?
-            .routes
-            .iter()
-            .find(|r| r.subscription_id() == Some(account))?
-            .login()
+    ) -> Option<(&Route, &super::storage::login::Login)> {
+        let route = self
+            .peers
+            .values()
+            .flat_map(|p| &p.routes)
+            .find(|r| r.subscription_id() == Some(account))?;
+        Some((route, route.login()?))
     }
 
     pub(super) fn login(
@@ -283,31 +282,6 @@ impl Machines {
         use crate::account_client::generated::AccountCommand;
         let login = route.login().context("login unavailable")?;
         let subscription = route.subscription_id();
-        if let Some(account) = subscription {
-            if matches!(
-                cmd,
-                AccountCommand::BeginLogin(_) | AccountCommand::SubmitLoginCode(_)
-            ) {
-                ensure!(
-                    self.browser_ready(&route.machine).is_ok(),
-                    "browser unavailable"
-                );
-            }
-            if matches!(cmd, AccountCommand::SubmitLoginCode(_)) {
-                let seen = self
-                    .browser_seen(&route.machine, account.as_str())
-                    .context("account browser closed")?;
-                ensure!(seen.state.running(), "account browser closed");
-                super::browser::verify_instance(
-                    self,
-                    &self.browser_owner,
-                    &route.machine,
-                    account,
-                    &seen,
-                )
-                .map_err(anyhow::Error::msg)?;
-            }
-        }
         let vendor = if subscription.is_some() {
             Some(machine_link::Vendor::Anthropic)
         } else {
@@ -485,25 +459,25 @@ impl Machines {
     // Keep authorities and dispatch alive until admitted gateway requests
     // have sent their replies. Never wait indefinitely for a stuck program.
     pub(super) async fn drain_gateway(&self) {
-        let until = tokio::time::Instant::now() + Duration::from_secs(1);
+        let until = clock::Instant::now() + Duration::from_secs(1);
         while self.peers.values().any(|p| p.link.gateway_pending()) {
-            if tokio::time::Instant::now() >= until {
+            if clock::Instant::now() >= until {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            clock::sleep(Duration::from_millis(10)).await;
         }
     }
 
     async fn serve(self: &Arc<Self>, io: Socket) -> Result<()> {
-        let connecting = std::time::Instant::now();
+        let connecting = clock::Instant::now();
         let random = || -> Result<String> {
             let mut bytes = [0; 32];
-            getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;
+            ids::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;
             Ok(super::trust::digest(&format!("{bytes:?}")))
         };
         // Only the signed wall-clock expiry includes skew. The service
         // enforces the original proof budget with its monotonic clock.
-        let deadline = tokio::time::Instant::now() + PROOF;
+        let deadline = clock::Instant::now() + PROOF;
         let challenge = Challenge {
             id: random()?,
             nonce: random()?,
@@ -516,7 +490,7 @@ impl Machines {
             proof_version: 3,
         })
         .map_err(|_| anyhow::anyhow!("challenge"))?;
-        let (ws, text) = tokio::time::timeout_at(deadline, hello_frame(io, &sent)).await??;
+        let (ws, text) = clock::timeout_at(deadline, hello_frame(io, &sent)).await??;
         let (tx, mut rx) = oneshot::channel();
         let ws = Arc::new(Mutex::new(wire::Wire::new(ws)));
         let socket = ws.clone();
@@ -532,7 +506,7 @@ impl Machines {
             .context("unknown Machine")?
             .clone();
         let name: Arc<str> = hello.machine_id.as_str().into();
-        let (session, access) = spawn_blocking(move || {
+        let (session, access) = tasks::blocking(move || {
             // An unproven challenger must never evict the live connection.
             let (access, key) = keys.check(&challenge, &hello)?;
             ensure!(
@@ -541,7 +515,7 @@ impl Machines {
             );
             let mut state = peer.presence.lock().unwrap();
             ensure!(
-                tokio::time::Instant::now() < deadline && (now() as i64) < challenge.expires_at_ms,
+                clock::Instant::now() < deadline && (now() as i64) < challenge.expires_at_ms,
                 "expired challenge"
             );
             if let Some(old) = state.active.take() {
@@ -644,26 +618,26 @@ impl Machines {
         let mut refresh = session.refresh()?;
         let revoked = access.revoked();
         tokio::pin!(revoked);
-        let mut deadline = tokio::time::Instant::now() + SILENCE;
+        let mut deadline = clock::Instant::now() + SILENCE;
         // A live Machine sends heartbeats, so this is looked at often enough.
         while !ws.lock().unwrap().stuck(SILENCE) {
             tokio::select! {
                 biased;
                 _=&mut revoked=>{ended("revoked");break},
-                _=tokio::time::sleep_until(deadline)=>{ended("silent");break},
+                _=clock::sleep_until(deadline)=>{ended("silent");break},
                 _=&mut rx=>{ended("replaced");break},
-                _=async { if let Some(at)=refresh {tokio::time::sleep_until(at).await} else {std::future::pending::<()>().await} }=>{refresh=session.refresh()?},
+                _=async { if let Some(at)=refresh {clock::sleep_until(at).await} else {std::future::pending::<()>().await} }=>{refresh=session.refresh()?},
                 moved=poll_fn(|cx|ws.lock().unwrap().drain(cx))=>{if moved.is_err(){ended("broken");break}},
                 frame=poll_fn(|cx|ws.lock().unwrap().next(cx))=>{
                     match frame {
                         Some(Ok(Message::Text(text)))=>{
-                            deadline=tokio::time::Instant::now()+SILENCE;
+                            deadline=clock::Instant::now()+SILENCE;
                             let floor=text.starts_with(machine_link::FLOOR_PREFIX);
                             let peer=session.peer.clone();
                             let id=session.id;
                             let host=self.clone();let name=name.clone();
                             let relay=self.memory.clone();let home=self.memory_home.as_ref().and_then(|m|self.peers.get(m).cloned());
-                            spawn_blocking(move||{
+                            tasks::blocking(move||{
                                 let mut state=peer.presence.lock().unwrap();
                                 if state.active!=Some(id){return Err(Error::Stale)}
                                 peer.link.receive(id,&text,now() as i64)?;
@@ -691,7 +665,7 @@ impl Machines {
                                         traces.diagnostics(session_id,diagnostics);
                                     }
                                     if matches!(frame,machine_wire::Frame::Welcome{..}) {
-                                        if state.away.is_some(){state.connected_since=now();state.stable_since=Some(std::time::Instant::now());}
+                                        if state.away.is_some(){state.connected_since=now();state.stable_since=Some(clock::Instant::now());}
                                         state.away=None;
                                         for one in &host.shared {one.reconnected(&name);}
                                         for login in peer.routes.iter().filter_map(Route::login){
@@ -723,13 +697,13 @@ struct Session {
     id: Connection,
 }
 impl Session {
-    fn refresh(&self) -> Result<Option<tokio::time::Instant>> {
+    fn refresh(&self) -> Result<Option<clock::Instant>> {
         Ok(self
             .peer
             .link
             .refresh_floor(self.id)
             .map_err(|_| anyhow::anyhow!("floor channel closed"))?
-            .map(|d| tokio::time::Instant::now() + d))
+            .map(|d| clock::Instant::now() + d))
     }
 }
 impl Drop for Session {
@@ -757,7 +731,7 @@ async fn enroll(
     text: String,
 ) -> Result<Json<MachineEnrollResponse>, StatusCode> {
     let req = machine_wire::decode_enroll_request(&text).map_err(|_| StatusCode::BAD_REQUEST)?;
-    spawn_blocking(move || {
+    tasks::blocking(move || {
         if host.db.needs_review() || *host.stop.borrow() {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
@@ -832,7 +806,7 @@ async fn connect(State(host): State<Arc<Machines>>, mut request: Request) -> imp
         return StatusCode::BAD_REQUEST.into_response();
     };
     let upgrade = hyper::upgrade::on(&mut request);
-    tokio::spawn(async move {
+    tasks::spawn(async move {
         let mut stop = host.stop.clone();
         tokio::select! {
             _=stop.wait_for(|v|*v)=>{},

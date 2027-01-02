@@ -285,7 +285,7 @@ impl Cli {
                 serde_json::json!(reply),
             ));
         };
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+        let deadline = clock::Instant::now() + Duration::from_secs(seconds);
         let mut after = None;
         loop {
             let read = Self {
@@ -296,7 +296,7 @@ impl Cli {
                     session: session.clone(),
                 },
             };
-            let reply = tokio::time::timeout_at(deadline, read.execute()).await;
+            let reply = clock::timeout_at(deadline, read.execute()).await;
             let Ok(reply) = reply else {
                 return Ok((
                     3,
@@ -326,13 +326,11 @@ impl Cli {
                     return Ok((3, serde_json::json!(item)));
                 }
                 Visible::Running(_) | Visible::Sending(_) | Visible::Waiting(_) => {
-                    tokio::time::sleep_until(
-                        deadline.min(tokio::time::Instant::now() + Duration::from_secs(1)),
-                    )
-                    .await
+                    clock::sleep_until(deadline.min(clock::Instant::now() + Duration::from_secs(1)))
+                        .await
                 }
             }
-            if tokio::time::Instant::now() >= deadline {
+            if clock::Instant::now() >= deadline {
                 return Ok((3, serde_json::json!(item)));
             }
         }
@@ -406,7 +404,7 @@ async fn send(
             )
             && let Some(delay) = delays.next()
         {
-            tokio::time::sleep(Duration::from_millis(delay)).await;
+            clock::sleep(Duration::from_millis(delay)).await;
             continue;
         }
         return Ok(reply);

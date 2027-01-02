@@ -148,6 +148,7 @@ impl Joined {
             let reg = self.registration(&q.session)?;
             return Ok(Response::Accepted(Accepted {
                 tag: AcceptedTag::Accepted,
+                stopping: None,
                 session: q.session.clone(),
                 operation: q.operation.clone(),
                 start: Some(self.summary(&q.session, &reg)?.start),
@@ -465,7 +466,7 @@ pub(super) fn describe(tx: &Transaction<'_>, row: &mut Summary) -> Result<()> {
         return Ok(());
     }
     row.forked = tx
-        .query_row(
+        .kept_row(
             "SELECT source,before FROM service_forks WHERE session=?",
             [&row.session],
             |r| {

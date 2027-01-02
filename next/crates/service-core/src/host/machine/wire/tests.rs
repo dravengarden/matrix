@@ -25,7 +25,7 @@ async fn lease(wire: &Mutex<Wire<DuplexStream>>, text: &str) -> io::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn every_size_and_every_room_keeps_the_frame() {
     for size in [2, 3, 125, 126, 127, 65_535, 65_536, 200_000] {
         for room in [1, 2, 3, 9, 10, 11, 1000, 300_000] {
@@ -43,7 +43,7 @@ async fn every_size_and_every_room_keeps_the_frame() {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn nothing_left_is_told_as_nothing() {
     let (mut wire, mut far) = pair(8).await;
     // The first control fills the line, so the lease cannot begin.
@@ -61,7 +61,7 @@ async fn nothing_left_is_told_as_nothing() {
 }
 
 /// One attempt behind a slow reader leaves nothing for a later drain.
-#[tokio::test]
+#[tasks::test]
 async fn an_attempt_goes_now_or_never() {
     let (wire, far) = pair(8).await;
     let mut far = peer(far).await;
@@ -97,7 +97,7 @@ async fn an_attempt_goes_now_or_never() {
     assert_eq!(far.next().await.unwrap().unwrap().to_text().unwrap(), "now");
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn header_only_counts_as_begun() {
     let (mut wire, _far) = pair(1).await;
     assert!(matches!(
@@ -114,7 +114,7 @@ async fn header_only_counts_as_begun() {
 }
 
 /// Pings during an unfinished frame must be answered after it.
-#[tokio::test]
+#[tasks::test]
 async fn pong_waits_for_the_end_of_the_frame() {
     for queued in [false, true] {
         let (wire, far) = pair(100).await;
@@ -139,7 +139,7 @@ async fn pong_waits_for_the_end_of_the_frame() {
             ));
         }
         let server = wire.clone();
-        let serving = tokio::spawn(async move {
+        let serving = tasks::spawn(async move {
             loop {
                 tokio::select! {
                     r = poll_fn(|cx| server.lock().unwrap().drain(cx)) => r.unwrap(),
@@ -169,7 +169,7 @@ async fn pong_waits_for_the_end_of_the_frame() {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn queue_is_bounded_ordered_and_drained() {
     let (wire, far) = pair(1000).await;
     let wire = Arc::new(Mutex::new(wire));
@@ -189,7 +189,7 @@ async fn queue_is_bounded_ordered_and_drained() {
     assert!((15..=17).contains(&taken), "{taken}");
     assert!(wire.lock().unwrap().queue.len() <= QUEUE);
     let server = wire.clone();
-    let serving = tokio::spawn(async move {
+    let serving = tasks::spawn(async move {
         loop {
             poll_fn(|cx| server.lock().unwrap().drain(cx))
                 .await
@@ -216,7 +216,7 @@ async fn queue_is_bounded_ordered_and_drained() {
     serving.abort();
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_reader_that_takes_nothing_is_stuck() {
     let (mut wire, _far) = pair(10).await;
     assert!(!wire.stuck(Duration::ZERO));

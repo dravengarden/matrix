@@ -3,12 +3,14 @@ import { assertEquals } from "../../tools/test-assert.ts";
 import { defaultNewSessionWorkspace } from "./newSessionWorkspace.ts";
 import {
   continuationOf,
+  openingSession,
   resolveActiveSession,
   MACHINE_OFFLINE_NOTICE_MS,
   MACHINE_WAIT_NOTICE_MS,
   sessionOpenMachineWait,
   sessionOpenMachineWaitDelay,
 } from "./sessionSelection.ts";
+import { resolveWorkspaceBinding } from "./workspaceBinding.ts";
 import type { MachineSummary, SessionMeta } from "./protocol.ts";
 import {
   declarationSource,
@@ -131,6 +133,20 @@ test("new session stays selected before the sessions broadcast arrives", () => {
 
   assertEquals(resolveActiveSession([existing], pending.id, pending), pending);
   assertEquals(resolveActiveSession([pending, existing], pending.id, pending), pending);
+});
+
+test("a linked session this device does not know shows its own loading row, never the first session", () => {
+  const first: SessionMeta = { id: "first", provider: "codex", cwd: "/first", title: "First", status: "running" };
+  const linked = openingSession("linked");
+  const active = resolveActiveSession([first], "linked", linked);
+  assertEquals(active, linked);
+  assertEquals(active?.history_unavailable, "Opening conversation");
+  assertEquals(resolveWorkspaceBinding([first], "linked", linked), null);
+  // The real row replaces it, and another choice is not held up by it.
+  const real = { ...first, id: "linked" };
+  assertEquals(resolveActiveSession([first, real], "linked", linked), real);
+  assertEquals(resolveActiveSession([first, real], "first", linked), first);
+  assertEquals(resolveWorkspaceBinding([first], "gone", linked)?.sessionId, "first");
 });
 
 test("opening a session on a disconnected Machine keeps the selected history and reports its wait", () => {

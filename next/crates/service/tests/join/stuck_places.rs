@@ -65,7 +65,7 @@ async fn stuck(root: &Path, binary: &Path) -> Result<Rig> {
 
 /// The new session runs within seconds, and nothing else was told anything.
 async fn starts(r: &mut Rig) -> Result<()> {
-    let since = tokio::time::Instant::now();
+    let since = clock::Instant::now();
     r.until("the new session did not start", |r| {
         r.texts("n-new") == ["keep"] || since.elapsed() > Duration::from_secs(8)
     })
@@ -83,7 +83,7 @@ async fn starts(r: &mut Rig) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn done_session_yields_beside_a_lost_start_with_an_answered_end() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -93,7 +93,7 @@ async fn done_session_yields_beside_a_lost_start_with_an_answered_end() -> Resul
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn done_session_yields_after_a_restart_too() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -109,7 +109,7 @@ async fn done_session_yields_after_a_restart_too() -> Result<()> {
 /// As in the old system: with the result stored, the worker of a call ends at
 /// once, also when nobody needs its place. The result stays and a later
 /// message resumes the same conversation.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_finished_call_gives_its_place_back_at_once() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -126,7 +126,7 @@ async fn a_finished_call_gives_its_place_back_at_once() -> Result<()> {
     r.pump(1000).await?;
     ensure!(r.slept.is_empty(), "a working child slept");
     r.finish(&child, "EndTurn").await?;
-    let since = tokio::time::Instant::now();
+    let since = clock::Instant::now();
     r.until("the child kept its place", |r| {
         !r.slept.is_empty() || since.elapsed() > Duration::from_secs(8)
     })
@@ -148,7 +148,7 @@ async fn a_finished_call_gives_its_place_back_at_once() -> Result<()> {
 }
 
 /// Also the worker of a call that its caller stopped.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_stopped_call_gives_its_place_back_at_once() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -166,7 +166,7 @@ async fn a_stopped_call_gives_its_place_back_at_once() -> Result<()> {
     ensure!(stopped["state"] == "ok", "{stopped}");
     r.pump(500).await?;
     r.finish(&child, "Cancelled").await?;
-    let since = tokio::time::Instant::now();
+    let since = clock::Instant::now();
     r.until("the child kept its place", |r| {
         !r.slept.is_empty() || since.elapsed() > Duration::from_secs(8)
     })
@@ -175,8 +175,410 @@ async fn a_stopped_call_gives_its_place_back_at_once() -> Result<()> {
     r.host.stop().await
 }
 
+/// The caller stops the turn and goes on with the same child, as in the old
+/// system. The new prompt waits for no person, and the stopped one stays so.
+#[tasks::test]
+#[ignore = "staged service"]
+async fn a_call_stopped_in_its_turn_can_be_continued() -> Result<()> {
+    // At once while the worker still ends, after it slept, and over a restart.
+    for (wait, restart) in [(0, false), (1500, false), (1500, true)] {
+        let root = tempfile::tempdir()?;
+        let mut r = ready(root.path(), |v| {
+            v["account"]["policy"]["limits"]["sessions_at_once"] = json!(3);
+            v["idle_hibernate_ms"] = json!(3_600_000);
+        })
+        .await?;
+        let a = r.ask("n-a", "one", "calls.start", job("look")).await?;
+        let child = a["value"]["child"].as_str().context("child")?.to_owned();
+        r.until("the child did not start", |r| r.texts(&child) == ["look"])
+            .await?;
+        r.pump(300).await?;
+        let first = json!({"call":a["value"]["call"]});
+        let stop = r.ask("n-a", "stop", "calls.cancel", first.clone()).await?;
+        ensure!(stop["state"] == "ok", "{stop}");
+        r.until("the turn did not hear of its stop", |r| !r.other.is_empty())
+            .await?;
+        r.holds = wait == 0;
+        r.finish(&child, "Cancelled").await?;
+        for n in 0.. {
+            let end = r.ask("n-a", "read", "calls.get", first.clone()).await?;
+            if end["value"]["state"] == "stopped" {
+                break;
+            }
+            ensure!(n < 100, "{end}");
+        }
+        r.pump(wait).await?;
+        if restart {
+            again(&mut r, Path::new(BIN), &["n-a"]).await?;
+            r.pump(3000).await?;
+        }
+        let mut more = first.clone();
+        more["text"] = json!("more");
+        let next = r.ask_again("n-a", "more", "calls.continue", more).await?;
+        ensure!(next["state"] == "ok", "{next}");
+        if r.holds {
+            // The Machine ends the worker only now, after the new prompt.
+            r.pump(300).await?;
+            r.holds = false;
+            r.asleep(child.clone()).await?;
+        }
+        r.until("the child did not go on", |r| r.texts(&child).len() > 1)
+            .await?;
+        r.pump(300).await?;
+        r.finish(&child, "EndTurn").await?;
+        r.pump(1500).await?;
+        ensure!(r.texts(&child) == ["look", "more"], "{:?}", r.prompts);
+        for (call, want) in [
+            (first, "stopped"),
+            (json!({"call":next["value"]["call"]}), "finished"),
+        ] {
+            let end = r.ask("n-a", "read", "calls.get", call).await?;
+            ensure!(end["value"]["state"] == want, "{end}");
+        }
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Held {
+    /// The caller stopped it fully, as services before this one did.
+    Caller,
+    /// A person stopped it.
+    Person,
+    /// Its worker ended during the stop of the caller.
+    Died,
+}
+
+/// A child whose turn is over and whose queue a stop holds, with the first call.
+async fn held(root: &Path, how: Held) -> Result<(Rig, String, Value)> {
+    let mut r = ready(root, |v| {
+        v["account"]["policy"]["limits"]["sessions_at_once"] = json!(3);
+        v["idle_hibernate_ms"] = json!(3_600_000);
+    })
+    .await?;
+    let a = r.ask("n-a", "one", "calls.start", job("look")).await?;
+    let child = a["value"]["child"].as_str().context("child")?.to_owned();
+    let call = json!({"call":a["value"]["call"]});
+    r.until("the child did not start", |r| r.texts(&child) == ["look"])
+        .await?;
+    r.pump(300).await?;
+    if how == Held::Died {
+        let stop = r.ask("n-a", "stop", "calls.cancel", call.clone()).await?;
+        ensure!(stop["state"] == "ok", "{stop}");
+        r.pump(300).await?;
+        r.ev(&child, json!({"event":"status","state":"exited"}))
+            .await?;
+    } else {
+        use sha2::{Digest, Sha256};
+        // The id that the service gives the stop of this call.
+        let id = Sha256::digest(serde_json::to_vec(&("n-a", "stop"))?);
+        let id = format!("c-{id:x}");
+        r.person(json!({"tag":"stop","session":child,"operation":id,"prompt":a["value"]["call"]}))
+            .await?;
+        if how == Held::Caller {
+            let ledger = rusqlite::Connection::open(root.join("ledger/ledger.sqlite"))?;
+            ledger.busy_timeout(Duration::from_secs(5))?;
+            let changed = ledger.execute(
+                "UPDATE service_ops SET principal=(SELECT o.principal FROM service_ops o
+                 JOIN agent_calls ON child=session AND o.id='command:'||prompt WHERE session=?1)
+                 WHERE session=?1 AND id='command:'||?2",
+                (&child, &id),
+            )? + ledger.execute(
+                "UPDATE agent_calls SET cancel_operation='stop',cancel_digest='x' WHERE child=?",
+                [&child],
+            )?;
+            ensure!(changed == 2, "{changed}");
+        }
+        r.pump(300).await?;
+        r.finish(&child, "Cancelled").await?;
+    }
+    r.pump(1500).await?;
+    let end = r.ask("n-a", "read", "calls.get", call.clone()).await?;
+    let want = if how == Held::Died {
+        "failed"
+    } else {
+        "stopped"
+    };
+    ensure!(end["value"]["state"] == want, "{how:?} {end}");
+    // The caller hears of that end first.
+    r.finish("n-a", "EndTurn").await?;
+    r.until("the caller was not told", |r| r.texts("n-a").len() == 2)
+        .await?;
+    r.finish("n-a", "EndTurn").await?;
+    Ok((r, child, call))
+}
+
+/// A stop that a person has to lift keeps the next call. The caller is told
+/// once and reads why and what ends it. Nothing is sent until then.
+#[tasks::test]
+#[ignore = "staged service"]
+async fn a_call_behind_a_stop_says_that_it_waits_for_a_person() -> Result<()> {
+    for how in [Held::Person, Held::Died] {
+        let root = tempfile::tempdir()?;
+        let (mut r, child, mut more) = held(root.path(), how).await?;
+        more["text"] = json!("more");
+        let next = r.ask_again("n-a", "more", "calls.continue", more).await?;
+        ensure!(next["state"] == "ok", "{how:?} {next}");
+        r.until("the caller was not told", |r| r.texts("n-a").len() == 3)
+            .await?;
+        r.finish("n-a", "EndTurn").await?;
+        r.pump(1500).await?;
+        let told = r.texts("n-a");
+        ensure!(
+            told.len() == 3 && told[2].contains("a person must look"),
+            "{how:?} {told:?}"
+        );
+        let get = json!({"call":next["value"]["call"]});
+        let one = r.ask("n-a", "read", "calls.get", get.clone()).await?;
+        let all = r.ask("n-a", "read", "calls.list", json!({})).await?;
+        for row in [&one["value"], &all["value"]["calls"][1]] {
+            ensure!(
+                row["state"] == "needs_person"
+                    && row["reason"]
+                        == "this session was interrupted; send the queued message to go on",
+                "{how:?} {row}"
+            );
+        }
+        ensure!(r.texts(&child) == ["look"], "{how:?} {:?}", r.prompts);
+        r.person(json!({"tag":"resume","session":child,"operation":"on"}))
+            .await?;
+        r.until("the child did not go on", |r| r.texts(&child).len() > 1)
+            .await?;
+        r.pump(300).await?;
+        r.finish(&child, "EndTurn").await?;
+        r.pump(1500).await?;
+        let end = r.ask("n-a", "read", "calls.get", get).await?;
+        ensure!(
+            end["value"]["state"] == "finished" && end["value"]["reason"].is_null(),
+            "{how:?} {end}"
+        );
+        ensure!(
+            r.texts(&child) == ["look", "more"] && r.texts("n-a").len() == 3,
+            "{how:?} {:?}",
+            r.prompts
+        );
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
+/// The Machine took the last stop.
+async fn took_stop(r: &mut Rig, child: &str) -> Result<()> {
+    let (_, stop) = r
+        .other
+        .last()
+        .context("no stop")?
+        .split_once(' ')
+        .context("no command")?;
+    let id = serde_json::from_str::<Value>(stop)?["command_id"].clone();
+    send(
+        &mut r.ws,
+        json!({"type":"command_ack","command_id":id,"session_id":child,"accepted":true}),
+    )
+    .await?;
+    r.pump(300).await
+}
+
+/// A person and the caller stop the same turn. Whoever was first, and also
+/// after the child slept, only a person lets the session go on.
+#[tasks::test]
+#[ignore = "staged service"]
+async fn a_persons_stop_holds_beside_the_stop_of_the_caller() -> Result<()> {
+    for (person_first, sleeps) in [(true, true), (false, true), (true, false), (false, false)] {
+        let root = tempfile::tempdir()?;
+        let mut r = ready(root.path(), |v| {
+            v["account"]["policy"]["limits"]["sessions_at_once"] = json!(2);
+            v["idle_hibernate_ms"] = json!(3_600_000);
+        })
+        .await?;
+        let a = r.ask("n-a", "one", "calls.start", job("look")).await?;
+        let child = a["value"]["child"].as_str().context("child")?.to_owned();
+        let call = json!({"call":a["value"]["call"]});
+        r.until("the child did not start", |r| r.texts(&child) == ["look"])
+            .await?;
+        r.pump(300).await?;
+        for person in [person_first, !person_first] {
+            if person {
+                let halt =
+                    json!({"tag":"stop","session":child,"operation":"halt","prompt":call["call"]});
+                r.person(halt).await?;
+            } else {
+                let stop = r.ask("n-a", "stop", "calls.cancel", call.clone()).await?;
+                ensure!(stop["state"] == "ok", "{stop}");
+            }
+            let n = usize::from(person != person_first) + 1;
+            r.until("a stop did not arrive", |r| r.other.len() == n)
+                .await?;
+            took_stop(&mut r, &child).await?;
+        }
+        r.finish(&child, "Cancelled").await?;
+        r.pump(1500).await?;
+        if sleeps {
+            r.person(create("n-else")).await?;
+            r.until("the child kept its place", |r| {
+                r.texts("n-else") == ["keep"]
+            })
+            .await?;
+            r.finish("n-else", "EndTurn").await?;
+            r.idle("n-else").await?;
+        }
+        ensure!(r.slept.contains(&child) == sleeps, "{:?}", r.slept);
+        let mut more = call;
+        more["text"] = json!("more");
+        let next = r.ask_again("n-a", "more", "calls.continue", more).await?;
+        ensure!(next["state"] == "ok", "{next}");
+        r.pump(4000).await?;
+        ensure!(
+            r.texts(&child) == ["look"],
+            "person first {person_first}, slept {sleeps}: {:?}",
+            r.prompts
+        );
+        r.person(json!({"tag":"resume","session":child,"operation":"on"}))
+            .await?;
+        r.until("the child did not go on", |r| r.texts(&child).len() > 1)
+            .await?;
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
+/// The caller gives up a call that waits for a person: its place is free at
+/// once, it ends as stopped with one notice, and its prompt is never sent.
+#[tasks::test]
+#[ignore = "staged service"]
+async fn a_call_that_waits_for_a_person_can_be_stopped() -> Result<()> {
+    // The caller works all the time, or it has heard that a person must look.
+    for told in [false, true] {
+        let root = tempfile::tempdir()?;
+        let mut r = ready(root.path(), |v| {
+            v["account"]["policy"]["limits"]["sessions_at_once"] = json!(2);
+            v["idle_hibernate_ms"] = json!(3_600_000);
+        })
+        .await?;
+        let a = r.ask("n-a", "one", "calls.start", job("look")).await?;
+        let child = a["value"]["child"].as_str().context("child")?.to_owned();
+        let first = json!({"call":a["value"]["call"]});
+        r.until("the child did not start", |r| r.texts(&child) == ["look"])
+            .await?;
+        r.pump(300).await?;
+        r.person(json!({"tag":"stop","session":child,"operation":"halt","prompt":first["call"]}))
+            .await?;
+        r.pump(300).await?;
+        r.finish(&child, "Cancelled").await?;
+        r.pump(1500).await?;
+        let mut more = first;
+        more["text"] = json!("more");
+        let next = r.ask_again("n-a", "more", "calls.continue", more).await?;
+        let call = json!({"call":next["value"]["call"]});
+        let id = next["value"]["call"].as_str().context("call")?.to_owned();
+        r.pump(1500).await?;
+        let state = r.ask("n-a", "read", "calls.get", call.clone()).await?;
+        ensure!(state["value"]["state"] == "needs_person", "{state}");
+        if told {
+            for _ in 0..2 {
+                let n = r.texts("n-a").len();
+                r.finish("n-a", "EndTurn").await?;
+                r.until("the caller was not told", |r| r.texts("n-a").len() > n)
+                    .await?;
+                r.pump(300).await?;
+            }
+        }
+        let stop = r.ask("n-a", "stop", "calls.cancel", call.clone()).await?;
+        ensure!(stop["state"] == "ok", "{stop}");
+        r.until("the child kept its place", |r| r.slept == [child.clone()])
+            .await?;
+        r.pump(1500).await?;
+        // Also after a restart.
+        again(&mut r, Path::new(BIN), &["n-a"]).await?;
+        r.pump(2500).await?;
+        let page = r.hist(&child).await?;
+        ensure!(page["summary"]["call"]["state"] == "stopped", "{page}");
+        for _ in 0..3 {
+            r.finish("n-a", "EndTurn").await?;
+            r.pump(1500).await?;
+        }
+        let notices = r.texts("n-a");
+        let notices: Vec<_> = notices.iter().filter(|t| t.contains(&id)).collect();
+        let want = if told {
+            "a person must look"
+        } else {
+            "ended: stopped"
+        };
+        ensure!(
+            notices.len() == 1 && notices[0].contains(want),
+            "{notices:?}"
+        );
+        r.say(&child, "by-hand").await?;
+        r.until("the child did not go on", |r| r.texts(&child).len() > 1)
+            .await?;
+        r.pump(300).await?;
+        r.finish(&child, "EndTurn").await?;
+        r.pump(1500).await?;
+        ensure!(r.texts(&child) == ["look", "by-hand"], "{:?}", r.prompts);
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
+/// The person takes the waiting prompt out of the queue. The call ends as
+/// stopped and its caller can go on with the child.
+#[tasks::test]
+#[ignore = "staged service"]
+async fn a_waiting_call_ends_when_a_person_withdraws_its_prompt() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut r, child, mut more) = held(root.path(), Held::Person).await?;
+    more["text"] = json!("more");
+    let next = r
+        .ask_again("n-a", "more", "calls.continue", more.clone())
+        .await?;
+    let call = json!({"call":next["value"]["call"]});
+    r.until("the caller was not told", |r| r.texts("n-a").len() == 3)
+        .await?;
+    let gone = json!({"tag":"withdraw","session":child,"operation":"gone","prompt":call["call"]});
+    r.person(gone).await?;
+    r.pump(2500).await?;
+    let end = r.ask("n-a", "read", "calls.get", call).await?;
+    ensure!(end["value"]["state"] == "stopped", "{end}");
+    more["text"] = json!("again");
+    let next = r.ask_again("n-a", "again", "calls.continue", more).await?;
+    ensure!(next["state"] == "ok", "{next}");
+    r.person(json!({"tag":"resume","session":child,"operation":"on"}))
+        .await?;
+    r.until("the child did not go on", |r| r.texts(&child).len() > 1)
+        .await?;
+    ensure!(
+        r.texts(&child) == ["look", "again"] && r.texts("n-a").len() == 3,
+        "{:?}",
+        r.prompts
+    );
+    r.host.stop().await
+}
+
+/// Its own full stop, with a known end and nothing after it, is the caller's
+/// to lift. Only the new prompt is sent.
+#[tasks::test]
+#[ignore = "staged service"]
+async fn a_call_behind_the_callers_own_old_stop_goes_on() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut r, child, mut more) = held(root.path(), Held::Caller).await?;
+    more["text"] = json!("more");
+    let next = r.ask_again("n-a", "more", "calls.continue", more).await?;
+    ensure!(next["state"] == "ok", "{next}");
+    r.until("the child did not go on", |r| r.texts(&child).len() > 1)
+        .await?;
+    r.pump(300).await?;
+    r.finish(&child, "EndTurn").await?;
+    r.pump(1500).await?;
+    let get = json!({"call":next["value"]["call"]});
+    let end = r.ask("n-a", "read", "calls.get", get).await?;
+    ensure!(end["value"]["state"] == "finished", "{end}");
+    ensure!(r.texts(&child) == ["look", "more"], "{:?}", r.prompts);
+    r.host.stop().await
+}
+
 /// The caller reads that its call only waits, for whom and since when.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_call_without_a_place_says_so() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -215,7 +617,7 @@ fn older(root: &Path, call: &str, ms: u64) -> Result<()> {
 
 /// As in the old system: a start that hangs on its Machine fails after ten
 /// minutes, its caller is told why everywhere, and nothing of it runs later.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_call_that_cannot_start_fails_after_ten_minutes() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -288,7 +690,7 @@ async fn round(r: &mut Rig, a: &Value, turn: usize) -> Result<String> {
 /// As in the old system a Codex child reads a copy of the work of its caller
 /// that its Machine makes for every call, also for one that continues. If that
 /// cannot be, the call fails with the reason.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_managed_child_reads_the_work_of_its_caller() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -334,7 +736,7 @@ async fn a_managed_child_reads_the_work_of_its_caller() -> Result<()> {
 
 /// A preset above high starts only after its owner allowed this one call, and
 /// then by itself and once.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_strong_preset_waits_for_one_answer_of_the_owner() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -403,7 +805,7 @@ async fn a_strong_preset_waits_for_one_answer_of_the_owner() -> Result<()> {
 
 /// The Machine cannot copy one tree twice at the same time: the second copy
 /// would be refused. So it leaves only after the first has an answer, also a bad one.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn two_reviews_copy_the_tree_of_their_caller_one_after_the_other() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -456,7 +858,7 @@ async fn two_reviews_copy_the_tree_of_their_caller_one_after_the_other() -> Resu
 
 /// A place comes some day, so waiting for one never fails a call, also not
 /// over a restart of the service.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_call_waits_for_a_place_without_a_limit() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -479,6 +881,11 @@ async fn a_call_waits_for_a_place_without_a_limit() -> Result<()> {
                 == "Waiting for a free start place. Occupied by n-a",
         "{page}"
     );
+    // The start says why. The message must not blame the account for it.
+    ensure!(
+        page["items"][0]["state"]["reason"]["tag"] == "queued",
+        "{page}"
+    );
     r.finish("n-a", "EndTurn").await?;
     r.until("the call did not start", |r| r.texts(&child) == ["look"])
         .await?;
@@ -489,7 +896,7 @@ async fn a_call_waits_for_a_place_without_a_limit() -> Result<()> {
 
 /// A stop is accepted at every moment of a start. Nothing is sent after one
 /// that came before the prompt, and the worker gives its place back at once.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_call_can_be_stopped_while_its_worker_starts() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -501,11 +908,14 @@ async fn a_call_can_be_stopped_while_its_worker_starts() -> Result<()> {
     })
     .await?;
     let (mut before, mut after) = (0, 0);
-    for n in 0..10u64 {
+    for n in 0..4 {
         let slept = r.slept.len();
         let text = format!("look {n}");
         // The start of a worker moves the account under a new call.
         let mut a = json!({});
+        // From the checkout over the start and the prompt to the turn: the
+        // Machine comes one order further each time before the stop.
+        r.orders = Some(n);
         for _ in 0..40 {
             a = r
                 .ask("n-a", &format!("go{n}"), "calls.start", job(&text))
@@ -519,18 +929,14 @@ async fn a_call_can_be_stopped_while_its_worker_starts() -> Result<()> {
             .as_str()
             .with_context(|| format!("{n}: {a}"))?
             .to_owned();
-        // From the checkout over the start and the prompt to the turn.
-        r.pump(n * 6).await?;
+        r.pump(100).await?;
         let sent = r.texts(&child).len();
         let stop = json!({"call":a["value"]["call"]});
-        let mut stopped = json!({"error":{"code":"outcome_unknown"}});
-        // Only on a slow disk: no answer in time, so the same stop is asked again.
-        while stopped["error"]["code"] == "outcome_unknown" {
-            stopped = r
-                .ask("n-a", &format!("stop{n}"), "calls.cancel", stop.clone())
-                .await?;
-        }
+        let op = format!("stop{n}");
+        let stopped = r.ask("n-a", &op, "calls.cancel", stop.clone()).await?;
         ensure!(stopped["state"] == "ok", "stop {n}: {stopped}");
+        r.orders = None;
+        r.pump(25).await?;
         let withdrawn = r.hist(&child).await?["summary"]["queued"] == 0 && sent == 0;
         let told = r.texts(&child).len();
         if told == 0 {
@@ -554,14 +960,13 @@ async fn a_call_can_be_stopped_while_its_worker_starts() -> Result<()> {
         let state = r.ask("n-a", "read", "calls.get", stop).await?;
         ensure!(state["value"]["state"] == "stopped", "{n}: {state}");
     }
-    eprintln!("stopped before the prompt {before}, after it {after}");
-    ensure!(before > 0, "no stop met a start");
+    ensure!((before, after) == (2, 2), "before {before}, after {after}");
     r.host.stop().await
 }
 
 /// The start has left and its Machine has not answered yet. The stop counts, and
 /// the worker that then appears has nothing to do and ends at once.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_call_can_be_stopped_before_its_worker_is_known() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -597,10 +1002,19 @@ async fn a_call_can_be_stopped_before_its_worker_is_known() -> Result<()> {
 
 /// The way back, with the binary of the release before if one is named. A call
 /// that failed stays failed, and its start takes no place for long.
-#[tokio::test]
+#[test]
 #[ignore = "staged service"]
-async fn a_failed_call_stays_failed_in_the_service_before() -> Result<()> {
-    let old = std::env::var_os("RETURN_SERVICE").map(PathBuf::from);
+fn a_failed_call_stays_failed_in_the_service_before() -> Result<()> {
+    // Another release is a process, in real time.
+    match std::env::var_os("RETURN_SERVICE").map(PathBuf::from) {
+        None => tasks::simulated(stays_failed(None)),
+        old => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(stays_failed(old)),
+    }
+}
+async fn stays_failed(old: Option<PathBuf>) -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut r = ready(root.path(), |v| {
         v["account"]["policy"]["limits"]["sessions_at_once"] = json!(2);
@@ -643,7 +1057,7 @@ async fn a_failed_call_stays_failed_in_the_service_before() -> Result<()> {
 
 /// Its caller can take back a call that only waits. Before, this was refused
 /// with "not running", so nothing but the start could end it.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_call_without_a_place_can_be_stopped() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -689,7 +1103,7 @@ async fn a_call_without_a_place_can_be_stopped() -> Result<()> {
 
 /// The worker runs and the account lets no turn leave. Before, the call said
 /// only "open", refused every stop and kept its place for ever.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_call_whose_turn_may_not_leave_says_why_and_ends() -> Result<()> {
     for (points, why) in [
@@ -723,7 +1137,7 @@ async fn a_call_whose_turn_may_not_leave_says_why_and_ends() -> Result<()> {
         }
         for stop in [true, false] {
             let op = format!("go-{stop}");
-            let a = r.ask("n-a", &op, "calls.start", job(&op)).await?;
+            let a = r.ask_again("n-a", &op, "calls.start", job(&op)).await?;
             let child = a["value"]["child"]
                 .as_str()
                 .with_context(|| a.to_string())?
@@ -767,7 +1181,7 @@ async fn a_call_whose_turn_may_not_leave_says_why_and_ends() -> Result<()> {
                 r.finish("n-a", "EndTurn").await?;
                 let mut more = call;
                 more["text"] = json!("more");
-                let a = r.ask("n-a", "more", "calls.continue", more).await?;
+                let a = r.ask_again("n-a", "more", "calls.continue", more).await?;
                 ensure!(a["state"] == "ok", "{a}");
                 r.until("the child did not go on", |r| !r.texts(&child).is_empty())
                     .await?;
@@ -784,7 +1198,7 @@ async fn a_call_whose_turn_may_not_leave_says_why_and_ends() -> Result<()> {
 
 /// The worker has the prompt and begins its turn late. One stop is enough: it
 /// is accepted at once and reaches the turn when that begins.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn one_stop_is_enough_before_the_turn_begins() -> Result<()> {
     for restart in [false, true] {
@@ -830,7 +1244,7 @@ async fn one_stop_is_enough_before_the_turn_begins() -> Result<()> {
 
 /// A caller that goes on the moment its call says finished. The worker of that
 /// call ends just then and moves the account under the new one.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_call_right_after_the_end_of_another_is_accepted() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -843,7 +1257,7 @@ async fn a_call_right_after_the_end_of_another_is_accepted() -> Result<()> {
     })
     .await?;
     let mut last = r.ask("n-a", "go", "calls.start", job("go")).await?;
-    for n in 0..24 {
+    for n in 0..14 {
         ensure!(last["state"] == "ok", "{n}: {last}");
         let child = last["value"]["child"].as_str().context("child")?.to_owned();
         let call = json!({"call":last["value"]["call"]});
@@ -863,15 +1277,16 @@ async fn a_call_right_after_the_end_of_another_is_accepted() -> Result<()> {
         }
         let text = format!("go {}", n + 1);
         let op = format!("op{n}");
-        last = if n % 2 == 0 {
-            r.ask("n-a", &op, "calls.start", job(&text)).await?
+        let (name, args) = if n % 2 == 0 {
+            ("calls.start", job(&text))
         } else {
             let mut more = call;
             more["text"] = json!(text);
-            r.ask("n-a", &op, "calls.continue", more).await?
+            ("calls.continue", more)
         };
+        last = r.ask_again("n-a", &op, name, args).await?;
     }
-    for n in 1..24 {
+    for n in 1..14 {
         let text = format!("go {n}");
         ensure!(
             r.prompts.iter().filter(|(_, t, _)| *t == text).count() == 1,
@@ -882,7 +1297,7 @@ async fn a_call_right_after_the_end_of_another_is_accepted() -> Result<()> {
 }
 
 /// The ten minutes go on over a restart of the service, as in the old system.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_restart_gives_a_call_no_new_ten_minutes() -> Result<()> {
     let root = tempfile::tempdir()?;

@@ -177,7 +177,7 @@ export interface StoreCounters {
 
 export interface StoreHealth {
   available: boolean;
-  // Unavailable SQLite stores supply only the health counters.
+  // Unavailable and unmeasured stores supply only the health counters.
   bytes_used?: number;
   segment_count?: number;
   policy?: StorePolicy;
@@ -374,6 +374,9 @@ function storeHealth(value: unknown): boolean {
   )
     return false;
   if (!value.available) return true;
+  // A store may be there without its measurements. A part of them is an error.
+  const measured = ["bytes_used", "segment_count", "retention_limited", "oldest_record_ms", "policy"];
+  if (measured.every((key) => value[key] === undefined)) return true;
   return (
     numbers(value, ["bytes_used", "segment_count"]) &&
     booleans(value, ["retention_limited"]) &&

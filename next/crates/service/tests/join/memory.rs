@@ -69,7 +69,7 @@ fn memory_query(id: &str, s: &str, agent: Value, path: &str) -> Message {
 fn memory_response(id: &Value, body: &str) -> Message {
     Message::Text(json!({"type":"event","event":{"event":"memory_relay_response","request_id":id,"response":{"status":200,"body":body}}}).to_string().into())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn memory_scope_and_revocation() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -214,7 +214,7 @@ async fn memory_scope_and_revocation() -> Result<()> {
     assert!(!a.to_string().contains("SECRET"));
     host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn memory_flood_old_line_and_other_owner() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -319,7 +319,7 @@ async fn memory_flood_old_line_and_other_owner() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn memory_requires_the_running_workers_grant() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -364,13 +364,11 @@ async fn memory_requires_the_running_workers_grant() -> Result<()> {
 
 /// A memory backend which answers with what it was asked.
 async fn backend() -> Result<(
-    std::net::SocketAddr,
     tokio::sync::mpsc::UnboundedReceiver<(String, String, Value)>,
     tokio::task::JoinHandle<()>,
 )> {
     let (told, asked) = tokio::sync::mpsc::unbounded_channel();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let at = listener.local_addr()?;
+    let listener = net::sim::world()?;
     let app = axum::Router::new().fallback(
         move |uri: axum::http::Uri, headers: axum::http::HeaderMap, body: String| {
             let told = told.clone();
@@ -388,19 +386,19 @@ async fn backend() -> Result<(
     let run = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    Ok((at, asked, run))
+    Ok((asked, run))
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn memory_backend_on_this_host_needs_no_home_machine() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (at, mut asked, run) = backend().await?;
+    let (mut asked, run) = backend().await?;
     let file = root.path().join("memory-codex.json");
     let token = "b".repeat(40);
     fs::write(
         &file,
-        json!({"schema":1,"provider":"codex","endpoint":format!("http://{at}"),"token":token,
+        json!({"schema":1,"provider":"codex","endpoint":"http://127.0.0.1:1","token":token,
             "projects":[{"workspace":"demo","machine":"old-name","project":"shared-demo"}]})
         .to_string(),
     )?;
@@ -464,7 +462,7 @@ async fn memory_backend_on_this_host_needs_no_home_machine() -> Result<()> {
     // The backend goes away: an answer at once, and work goes on.
     run.abort();
     let _ = run.await;
-    let began = std::time::Instant::now();
+    let began = clock::Instant::now();
     ws.send(memory_query("gone", "n-a", json!(1), "/v1/context"))
         .await?;
     let a = gateway::control(&mut ws).await?;

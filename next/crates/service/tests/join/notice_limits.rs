@@ -3,6 +3,10 @@ use super::*;
 use std::collections::BTreeMap;
 
 struct Rig {
+    /// A slow Machine: it does this many orders, and the others wait in `held`.
+    /// It always reads the answers to its own calls.
+    orders: Option<usize>,
+    held: Vec<Value>,
     /// The start of a child stays unanswered in `late` while this is set.
     defer_start: bool,
     late: Vec<Value>,
@@ -29,7 +33,7 @@ struct Rig {
     epoch: BTreeMap<String, u64>,
     log: BTreeMap<String, Vec<(u64, Value)>>,
     /// A Machine that says nothing for 30 s loses its line.
-    beat: tokio::time::Instant,
+    beat: clock::Instant,
     lag: u64, // ms between a prompt and turn_started, MAX: the test sends it
     /// The worker has its prompt and does not begin the turn.
     mute: bool,
@@ -40,7 +44,7 @@ struct Rig {
     /// How the Machine answers the next notices and the next starts again.
     refuse: Vec<&'static str>,
     refuse_start: usize,
-    refused: Vec<(tokio::time::Instant, String)>,
+    refused: Vec<(clock::Instant, String)>,
     /// The Machine has no worker of this session and says nothing of its start.
     lost: Option<&'static str>,
     cfg: PathBuf,
@@ -83,6 +87,8 @@ impl Rig {
         // A tested build: its refusal of a start proves that nothing ran.
         let ws = trusted::connect(&host, &key, &enc, "0.1.0", &["/", "/source"]).await?;
         Ok(Self {
+            orders: None,
+            held: vec![],
             defer_checkout: false,
             bases: Default::default(),
             no_checkout: None,
@@ -103,7 +109,7 @@ impl Rig {
             n: 0,
             epoch: Default::default(),
             log: Default::default(),
-            beat: tokio::time::Instant::now(),
+            beat: clock::Instant::now(),
             lag: 0,
             mute: false,
             starts: vec![],
@@ -133,17 +139,19 @@ impl Rig {
     }
     // Handle everything that arrives within ms.
     async fn pump(&mut self, ms: u64) -> Result<()> {
-        let end = tokio::time::Instant::now() + Duration::from_millis(ms);
+        let end = clock::Instant::now() + Duration::from_millis(ms);
         loop {
             if self.beat.elapsed() > Duration::from_secs(5) {
-                self.beat = tokio::time::Instant::now();
+                self.beat = clock::Instant::now();
                 let beat = json!({"type":"heartbeat","sent_at_ms":Time.now().day_ms});
                 self.ws.send(Message::Text(beat.to_string().into())).await?;
             }
             let v = if !self.defer_start && !self.late.is_empty() {
                 self.late.remove(0)
+            } else if self.orders != Some(0) && !self.held.is_empty() {
+                self.held.remove(0)
             } else {
-                let m = match tokio::time::timeout_at(end, self.ws.next()).await {
+                let m = match clock::timeout_at(end, self.ws.next()).await {
                     Err(_) => return Ok(()),
                     Ok(m) => m.context("line closed")??,
                 };
@@ -153,6 +161,15 @@ impl Rig {
                 serde_json::from_str::<Value>(m.to_text()?)?
             };
             let c = &v["command"];
+            if let Some(left) = &mut self.orders
+                && c["command"] != "managed_call_reply"
+            {
+                let Some(less) = left.checked_sub(1) else {
+                    self.held.push(v);
+                    continue;
+                };
+                *left = less;
+            }
             match c["command"].as_str() {
                 Some("adapter_request") => {
                     let s = c["payload"]["session_id"].as_str().unwrap().to_owned();
@@ -205,6 +222,14 @@ impl Rig {
                     };
                     let ack = json!({"type":"event","event":{"event":"execution_response","request_id":c["request_id"],"response":response}});
                     self.ws.send(Message::Text(ack.to_string().into())).await?;
+                }
+                Some("observe_plugin_installation" | "uninstall_plugin_step") => {
+                    if let Some(event) = control::plugins::answer(c, &mut self.other) {
+                        let event = json!({"type":"event","event":event});
+                        self.ws
+                            .send(Message::Text(event.to_string().into()))
+                            .await?;
+                    }
                 }
                 Some("managed_call_reply") => {
                     self.replies.insert(
@@ -267,7 +292,7 @@ impl Rig {
                         }
                         if self.refuse_start > 0 && self.epoch.contains_key(&s) {
                             self.refuse_start -= 1;
-                            self.refused.push((tokio::time::Instant::now(), s.clone()));
+                            self.refused.push((clock::Instant::now(), s.clone()));
                             let cwd = c["session"]["cwd"].as_str().unwrap_or_default();
                             let reason = format!(
                                 "session workspace is outside this Machine's trusted roots: {cwd}"
@@ -307,8 +332,7 @@ impl Rig {
                             .unwrap_or_default();
                         if text.starts_with("Call ") && !self.refuse.is_empty() {
                             let reason = self.refuse.remove(0);
-                            self.refused
-                                .push((tokio::time::Instant::now(), text.to_owned()));
+                            self.refused.push((clock::Instant::now(), text.to_owned()));
                             self.refusal(&s, &id, reason).await?;
                             continue;
                         }
@@ -322,7 +346,7 @@ impl Rig {
                             continue;
                         }
                         if self.lag > 0 {
-                            tokio::time::sleep(Duration::from_millis(self.lag)).await;
+                            clock::sleep(Duration::from_millis(self.lag)).await;
                         }
                         if self.mute {
                             continue;
@@ -414,6 +438,21 @@ impl Rig {
         }
         self.raw(g, a).await
     }
+    /// A call beside the end of another, as an agent makes it. The service does
+    /// not try again by itself: it says that nothing was started, and the same
+    /// operation is accepted soon.
+    async fn ask_again(&mut self, s: &str, op: &str, name: &str, args: Value) -> Result<Value> {
+        let mut answer = self.ask(s, op, name, args.clone()).await?;
+        for _ in 0..40 {
+            if answer["error"]["code"] != "account_changed" {
+                break;
+            }
+            ensure!(answer["error"]["admission"] == "not_submitted", "{answer}");
+            self.pump(50).await?;
+            answer = self.ask(s, op, name, args.clone()).await?;
+        }
+        Ok(answer)
+    }
     async fn hist(&mut self, s: &str) -> Result<Value> {
         self.person(json!({"tag":"history","session":s})).await
     }
@@ -464,7 +503,7 @@ async fn blocked_by_notice(
         r.finish("n-a", "EndTurn").await?;
         r.idle("n-a").await?;
         let a = r
-            .ask(
+            .ask_again(
                 "n-a",
                 &format!("op{n}"),
                 "calls.start",
@@ -537,7 +576,7 @@ async fn person_after(mut r: Rig, last: String, retry: bool) -> Result<()> {
     }
     r.host.stop().await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn person_passes_consecutive_notice_limit() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -559,7 +598,7 @@ mod places;
 mod stuck_places;
 
 // When does the notice of a normally running child leave?
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn running_child_waits_for_real_end() -> Result<()> {
     for lag in [0, 50, 200, 1000] {
@@ -589,7 +628,7 @@ async fn running_child_waits_for_real_end() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn person_passes_spent_notice_points() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -600,7 +639,7 @@ async fn person_passes_spent_notice_points() -> Result<()> {
     person_after(r, last, false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn tool_limit_refuses_new_work_but_preserves_the_original_receipt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -645,7 +684,7 @@ async fn tool_limit_refuses_new_work_but_preserves_the_original_receipt() -> Res
     rig.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn folder_trash_refuses_an_idle_caller_while_its_child_runs() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -724,7 +763,7 @@ async fn folder_trash_refuses_an_idle_caller_while_its_child_runs() -> Result<()
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
     for lag in [0, 1000] {
@@ -753,7 +792,7 @@ async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
         r.finish("n-a", "EndTurn").await?;
         r.idle("n-a").await?;
         let b = r
-            .ask(
+            .ask_again(
                 "n-a",
                 "two",
                 "calls.continue",
@@ -816,7 +855,7 @@ mod upgrade;
 #[path = "control.rs"]
 mod control;
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn worker_timings_follow_the_bound_prompt_without_text() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -864,7 +903,7 @@ async fn worker_timings_follow_the_bound_prompt_without_text() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn waiting_checkout_reports_one_bind_during_streaming_and_disconnect() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -905,7 +944,7 @@ async fn waiting_checkout_reports_one_bind_during_streaming_and_disconnect() -> 
             r.pump(50).await?;
         }
         drop(r.ws);
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        clock::sleep(Duration::from_secs(2)).await;
         r.host.stop().await
     };
     tokio::select! {

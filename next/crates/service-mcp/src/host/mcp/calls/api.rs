@@ -10,6 +10,8 @@ use crate::join::{
 use machine_wire::execution as ex;
 use window::{arg_str, arg_u64, only_keys, page_limit};
 
+const CAPABILITIES: &str = "calls.capabilities";
+
 pub(super) fn handles(ask: &Ask) -> bool {
     let a = &ask.arguments;
     match ask.action.as_str() {
@@ -55,7 +57,7 @@ fn read(args: &Value, action: &str) -> Result<(&'static str, Value, u64), String
             if args.get("if_revision").is_some() {
                 return Err("invalid_argument".into());
             }
-            ("managed.capabilities", json!({}), 0)
+            (CAPABILITIES, json!({}), 0)
         }
         "calls.observe" => {
             only_keys(args, &["request_id"])?;
@@ -209,7 +211,7 @@ async fn preflight(door: &Door, op: &str, input: &Start) -> Option<Value> {
     let answer = peers.image_round(&door.machine, &door.binding, action);
     let Ok(Ok(ex::Response::ManagedRoundPreflight {
         refused: Some(detail),
-    })) = tokio::time::timeout(Duration::from_secs(3), answer).await
+    })) = clock::timeout(Duration::from_secs(3), answer).await
     else {
         return None;
     };
@@ -234,8 +236,10 @@ async fn start(
     if input.purpose != "analysis" && mode != Mode::Reviews {
         return no("reviews_disabled");
     }
-    if !matches!(input.provider.as_str(), "auto" | "codex" | "antigravity")
-        || root.person_only_account(&input.provider)
+    if !matches!(
+        input.provider.as_str(),
+        "auto" | "codex" | "antigravity" | "claude-code"
+    ) || root.person_only_account(&input.provider)
     {
         return no("provider_refused");
     }
@@ -303,10 +307,26 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
         Ok(q) => q,
         Err(message) => return invalid(&message),
     };
+    if name == CAPABILITIES {
+        let ask = Ask {
+            action,
+            arguments: query,
+            operation,
+        };
+        let (own, door) = (images::entry(&door), door);
+        let read = move || super::super::reads::calls::capabilities(door, ask);
+        let Ok(mut all) = tasks::blocking(read).await else {
+            return no("call_unavailable");
+        };
+        if let Some(list) = all["value"]["capabilities"].as_array_mut() {
+            list.push(own);
+        }
+        return all;
+    }
     if name == "calls.cancel" && operation.as_deref() != query["call"].as_str() {
         return no("operation_must_be_call_id");
     }
-    let started = tokio::time::Instant::now();
+    let started = clock::Instant::now();
     let deadline = started + Duration::from_millis(wait);
     loop {
         let response = calls::invoke(
@@ -328,14 +348,6 @@ pub(super) async fn answer(door: Door, ask: Ask) -> Value {
         };
         match name {
             "managed.list" => return ok(value),
-            "managed.capabilities" => {
-                value["purposes"] = if mode == Mode::Reviews {
-                    json!(["analysis", "review", "design_review"])
-                } else {
-                    json!(["analysis"])
-                };
-                return ok(value);
-            }
             "managed.result" => {
                 if value["state"] == "delivery_pending" {
                     return images::deliver(&door, value, operation.as_deref()).await;
@@ -411,6 +423,7 @@ pub(super) fn finish(door: &Door, result: anyhow::Result<Value>) -> Value {
             Some(No("agent_conflict", _)) => "agent_conflict",
             _ => agent_use::DENIED,
         }),
+        Err(e) if e.is::<calls::Moved>() => account_changed(),
         Err(_) => uncertain(),
     }
 }

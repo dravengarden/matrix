@@ -84,9 +84,6 @@ impl Lost {
                VALUES('open-{s}','{s}','o1','d','task','scope','{s}-child','p','t-{s}',1);
              INSERT INTO agent_calls VALUES('owed-{s}','{s}','o2','d',NULL,NULL,'task','scope','{s}-child','p2','u-{s}',1,'finished',2,'done','owed'),
                ('queued-{s}','{s}','o3','d',NULL,NULL,'task','scope','{s}-child','p3','v-{s}',1,'finished',2,'done','queued');
-             INSERT INTO agent_call_asks(call,caller,child,operation,digest,start,provider,purpose,preset,summary,created_ms,seen_ms,revision,state,decided_ms)
-               VALUES('asked-{s}','{s}','{s}','o4','d',x'7b7d','codex','review','p','',1,1,1,'waiting',NULL),
-               ('allowed-{s}','{s}','{s}','o5','d',x'7b7d','codex','review','p','',1,1,2,'once',1);
              INSERT INTO agent_watches VALUES('watch-{s}','{s}','{s}-child','p4',1,'open',NULL,'none'),
                ('watch-owed-{s}','{s}','{s}-child','p5',1,'ended','done','owed'),
                ('watch-queued-{s}','{s}','{s}-child','p6',1,'ended','done','queued');
@@ -206,11 +203,6 @@ const LEFT: &[(&str, &str, &str)] = &[
         "agent_calls",
         "SELECT call FROM agent_calls WHERE state='open' OR notice='owed'",
         "SELECT call FROM agent_calls WHERE (state='unclear' AND ended_ms=5000) OR notice IN ('dropped','queued')",
-    ),
-    (
-        "agent_call_asks",
-        "SELECT call FROM agent_call_asks WHERE state='waiting' OR settled=0 OR notice='owed'",
-        "SELECT call FROM agent_call_asks",
     ),
     (
         "agent_watches",
@@ -381,7 +373,8 @@ fn every_table_is_named_once() -> Result<()> {
         assert!(seen.insert(name), "{name} is named twice");
     }
     let (_dir, db) = super::super::return_check::reference()?;
-    let mut found = super::super::return_check::written()?;
+    let mut found: std::collections::BTreeSet<_> =
+        super::super::return_check::written()?.into_keys().collect();
     assert!(found.len() > 120, "{}", found.len());
     found.extend(tables(&db)?);
     let open: Vec<_> = found

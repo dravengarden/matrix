@@ -114,6 +114,7 @@ pub(super) fn closed(tx: &Transaction<'_>, s: &str, op: &str) -> Result<bool> {
 fn accepted(s: &str, op: &str, start: Option<Start>) -> Response {
     Response::Accepted(Accepted {
         tag: AcceptedTag::Accepted,
+        stopping: None,
         session: s.into(),
         operation: op.into(),
         start,
@@ -146,6 +147,7 @@ impl Joined {
             if received(tx, s, op)? {
                 return Ok(CloseResult::Accepted(Accepted {
                     tag: AcceptedTag::Accepted,
+                    stopping: None,
                     session: s.clone(),
                     operation: op.clone(),
                     start: None,

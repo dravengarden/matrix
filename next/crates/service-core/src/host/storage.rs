@@ -16,14 +16,12 @@ use super::{Config, machine::Machines, now};
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
 use account_authority::{self as ac, Clock};
 use anyhow::{Result, ensure};
+use clock::Instant;
 use ledger::Journal;
 use machine_link::{Action, Admission, Error, Gate, Request, Session};
 use machine_wire::StartSession;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 use tokio::sync::watch;
 
 #[derive(serde::Deserialize, Clone)]
@@ -50,7 +48,6 @@ pub(super) struct Account {
     /// Operator declaration for a new, independently owned subscription.
     #[serde(default)]
     fresh_subscription: bool,
-    approved_generation: Option<u64>,
     provider: String,
     provider_account_id: machine_wire::ProviderAccountId,
     provider_version: String,
@@ -74,6 +71,9 @@ impl Account {
     }
     pub(super) fn uses_relay(&self, target: &crate::execution::Target) -> bool {
         target.routes(&self.place.machine, &self.provider)
+    }
+    pub(super) fn place(&self) -> &ac::Place {
+        &self.place
     }
     /// This scope is a further place of the account that another one names.
     pub(super) fn another_place(&self, scope: &str) -> bool {
@@ -169,18 +169,6 @@ impl Account {
             !self.fresh_subscription || self.fresh(),
             "invalid fresh subscription"
         );
-        ensure!(
-            if self.fresh() {
-                if self.admitted {
-                    self.approved_generation.is_some_and(|n| n > 0)
-                } else {
-                    self.approved_generation.is_none()
-                }
-            } else {
-                self.approved_generation.is_none()
-            },
-            "invalid subscription admission"
-        );
         if self.provider == "claude-deepseek" {
             ensure!(
                 self.one_sign_in.is_some()
@@ -197,9 +185,10 @@ impl Account {
                 self.fresh() || !self.admitted || self.claude_handover.is_some_and(|n| n > 0),
                 "missing approved handover"
             );
-            protected::policy(&self.policy)?;
+            protected::policy(&self.policy, self.fresh())?;
             ensure!(
-                cfg.execution.as_ref().is_some_and(|t| self.uses_relay(t)),
+                cfg.is_head(&self.place.machine)
+                    || cfg.execution.as_ref().is_some_and(|t| self.uses_relay(t)),
                 "Execution route required"
             );
         }
@@ -467,7 +456,7 @@ impl MachineRoute for Route {
         {
             return Err(Error::Account);
         }
-        if protected::covers(&a.provider) && ticket.by() != ac::By::Person {
+        if protected::covers(&a.provider) && !a.fresh() && ticket.by() != ac::By::Person {
             return Err(Error::Busy);
         }
         Ok(Admission {
@@ -608,7 +597,7 @@ fn choices(
     routes: &std::collections::BTreeMap<String, Route>,
     translation: bool,
 ) -> axum::Router {
-    use axum::{Extension, Json, http::StatusCode, routing::get};
+    use axum::{Extension, http::StatusCode, routing::get};
     use serde_json::json;
     let projects: Vec<_> = cfg
         .projects
@@ -625,6 +614,10 @@ fn choices(
         .filter_map(|r| {
             let a = r.account.as_ref()?;
             let mut row = json!({"scope":r.scope,"provider":a.provider,"machine":r.machine});
+            // Its projects are on these Machines, never on its own.
+            if let Some(head) = cfg.heads.get(&r.machine) {
+                row["hands"] = json!(head.hands.keys().collect::<Vec<_>>());
+            }
             if a.another_place(&r.scope) {
                 row["account"] = json!(a.one_sign_in);
                 further.extend(a.native.clone().map(|login| (r.scope.clone(), login)));
@@ -635,9 +628,9 @@ fn choices(
             }
             if browsers && cfg.machine_browsers.contains_key(&r.scope) {
                 row["machine_browser"] = json!(true);
-                if a.fresh() {
-                    row["fresh_subscription"] = json!(true);
-                }
+            }
+            if a.fresh() {
+                row["fresh_subscription"] = json!(true);
             }
             if cfg.access_modes
                 && let Some(modes) = crate::join::modes::offer(&a.provider)
@@ -959,14 +952,22 @@ fn choices(
         }
     }
     let options = cfg.session_options;
+    let own: Vec<_> = (routes.values())
+        .filter_map(|r| {
+            let a = r.account.as_ref().filter(|a| a.fresh())?;
+            Some((r.scope.clone(), a.native.clone()?))
+        })
+        .collect();
     axum::Router::new().route(
         "/v1/projects",
         get(
-            move |Extension(caller): Extension<crate::http::Caller>| async move {
+            move |Extension(caller): Extension<crate::http::Caller>,
+                  headers: axum::http::HeaderMap| async move {
                 let mut list = list;
-                if !matches!(caller, crate::http::Caller::Person { .. }) {
+                let crate::http::Caller::Person { subject: person } = &caller else {
                     return Err(StatusCode::FORBIDDEN);
-                }
+                };
+                let person = person.clone();
                 // A Machine is offered once it has the credential of the account.
                 for (scope, login) in further {
                     if let Some(row) = list["accounts"]
@@ -1004,6 +1005,23 @@ fn choices(
                         }
                     }
                 }
+                for (scope, login) in own.iter().filter(|_| options) {
+                    let row = list["accounts"]
+                        .as_array_mut()
+                        .and_then(|rows| rows.iter_mut().find(|row| row["scope"] == *scope));
+                    if let Some(row) = row {
+                        let known = login.current().and_then(|generation| {
+                            crate::join::models::account_offer(
+                                &db,
+                                scope,
+                                "claude-code",
+                                generation,
+                            )
+                            .ok()?
+                        });
+                        row["models"] = known.unwrap_or_else(crate::join::models::claude_offer);
+                    }
+                }
                 if let Some(accounts) = list["accounts"].as_array_mut()
                     && options
                 {
@@ -1035,7 +1053,9 @@ fn choices(
                                     .into_iter()
                                     .flatten()
                                     .filter_map(|a| a["provider"].as_str())
-                                    .filter(|p| matches!(*p, "codex" | "antigravity"))
+                                    .filter(|p| {
+                                        matches!(*p, "codex" | "antigravity" | "claude-code")
+                                    })
                                     .map(str::to_owned)
                                     .collect();
                                 Ok(crate::join::route_review::catalog(
@@ -1056,10 +1076,34 @@ fn choices(
                         list["memory_configured"] = json!(origin);
                     }
                 }
-                Ok(Json(list))
+                Ok(unchanged(&person, list, &headers))
             },
         ),
     )
+}
+
+/// The list, or only that the one the page still has is the same. The mark
+/// names the person too. A page that does not know this gets the plain list.
+fn unchanged(
+    person: &str,
+    list: serde_json::Value,
+    headers: &axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::{Json, http::StatusCode, response::IntoResponse};
+    let mark = crate::http::reads(headers, "versions")
+        .then(|| crate::http::version(&(person, &list)))
+        .flatten()
+        .and_then(|v| axum::http::HeaderValue::from_str(&v).ok());
+    let Some(mark) = mark else {
+        return Json(list).into_response();
+    };
+    let mut answer = if headers.get("matrix-known") == Some(&mark) {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        Json(list).into_response()
+    };
+    answer.headers_mut().insert("matrix-version", mark);
+    answer
 }
 
 pub(super) fn connect(
@@ -1134,6 +1178,14 @@ pub(super) fn connect(
     // Worker and code connections must share one router, including on a
     // Machine with no local account routes.
     let mut execution = None;
+    let heads = if cfg.heads.is_empty() || db.needs_review() {
+        None
+    } else {
+        let network =
+            crate::execution::Network::heads(db.clone(), cfg.head_targets(), cfg.scope.clone())?;
+        execution = Some(Arc::new(network));
+        execution.clone()
+    };
     let limits = cfg.everyday.account().limits;
     for (scope, a) in configured {
         let provider = a.provider.clone();
@@ -1180,7 +1232,11 @@ pub(super) fn connect(
         };
         let places = preview.clone();
         let clock = time.clone();
-        let service = Joined::new(db.clone(), catalog, scope.clone())
+        let mut service = Joined::new(db.clone(), catalog, scope.clone());
+        if let Some(network) = heads.as_ref().filter(|_| cfg.is_head(&machine)) {
+            service = service.with_head(network, &machine)?;
+        }
+        let service = service
             .with_traces(traces.clone())
             .with_profiles(cfg.agent_profiles)
             .with_steer(cfg.steer)
@@ -1205,6 +1261,7 @@ pub(super) fn connect(
             })
             .with_provider_kinds(cfg.provider_kinds())
             .with_gateway_account(account.as_ref().is_some_and(|a| a.gateway_account()))
+            .with_own_subscription(account.as_ref().is_some_and(|a| a.fresh()))
             .with_clock(now)
             .hosted(&cfg.scope)
             .with_notice_gate(move |session| {
@@ -1298,7 +1355,7 @@ pub(super) fn connect(
             }
             service.installed_update = account
                 .as_ref()
-                .filter(|a| matches!(a.provider.as_str(), "codex" | "antigravity"))
+                .filter(|a| matches!(a.provider.as_str(), "codex" | "antigravity") || a.fresh())
                 .map(|a| {
                     (
                         a.provider_version.clone(),
@@ -1360,6 +1417,9 @@ pub(super) fn connect(
         .with_modes(cfg.access_modes)
         .with_offers(cfg.offers())
         .directory(members);
+    if let Some(network) = &execution {
+        service = service.with_relay(network);
+    }
     service.memory_defaults = memory_defaults;
     if !db.needs_review()
         && !db.read_with(|tx| {
@@ -1447,7 +1507,7 @@ pub(super) fn connect(
         controls = controls.merge(translation);
     }
     if let Some(quotas) = &quotas {
-        tokio::spawn(quotas.clone().run(stop.clone()));
+        tasks::spawn(quotas.clone().run(stop.clone()));
     }
     controls = controls.merge(dashboard::routes(
         cfg,
@@ -1460,10 +1520,10 @@ pub(super) fn connect(
     for one in shared {
         let mut stop = stop.clone();
         let machines = machines.clone();
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             loop {
                 let (machines, account) = (machines.clone(), one.clone());
-                let _ = tokio::task::spawn_blocking(move || machines.deliver(&account)).await;
+                let _ = tasks::blocking(move || machines.deliver(&account)).await;
                 tokio::select! {
                     _ = stop.changed() => return,
                     () = one.due() => {}
@@ -1471,7 +1531,7 @@ pub(super) fn connect(
             }
         });
     }
-    tokio::spawn(follow_limits(
+    tasks::spawn(follow_limits(
         cfg.everyday.clone(),
         limits,
         routes.values().cloned().collect(),
@@ -1512,7 +1572,7 @@ pub(super) fn connect(
         if let Some(a) = account {
             let peers = machines.clone();
             let joined = service.clone();
-            tasks.push(tokio::spawn(async move {
+            tasks.push(tasks::spawn(async move {
                 let link = peers.link(&a.place.machine);
                 let bind = |request: &Request| {
                     if request.action == Action::StopSession
@@ -1538,13 +1598,13 @@ pub(super) fn connect(
                     .is_err()
                 {
                     eprintln!("Machine recovery pending");
-                    tokio::select! {_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_secs(1))=>{}}
+                    tokio::select! {_=stop.changed()=>break,_=clock::sleep(Duration::from_secs(1))=>{}}
                 }
 
             }));
         }
     }
-    tokio::spawn(close_last(tasks, stop, move || {
+    tasks::spawn(close_last(tasks, stop, move || {
         if authority.close().is_err() {
             eprintln!("account close incomplete")
         }
@@ -1568,7 +1628,7 @@ async fn close_last(
     let done = tokio::select! {
         () = &mut all => true,
         _ = held.changed() => {
-            tokio::time::timeout(Duration::from_secs(8), all).await.is_ok()
+            clock::timeout(Duration::from_secs(8), all).await.is_ok()
         }
     };
     if !done {
@@ -1584,7 +1644,7 @@ async fn a_planned_stop_closes_the_accounts_before_the_exit() {
     for stuck in [false, true] {
         let (signal, stop) = watch::channel(false);
         let mut own = stop.clone();
-        let task = tokio::spawn(async move {
+        let task = tasks::spawn(async move {
             let _ = own.changed().await;
             drop(own);
             if stuck {
@@ -1592,11 +1652,11 @@ async fn a_planned_stop_closes_the_accounts_before_the_exit() {
             }
         });
         let (closed, seen) = tokio::sync::oneshot::channel();
-        tokio::spawn(close_last(vec![task], stop, move || {
+        tasks::spawn(close_last(vec![task], stop, move || {
             let _ = closed.send(());
         }));
         tokio::task::yield_now().await;
-        let start = tokio::time::Instant::now();
+        let start = clock::Instant::now();
         super::drain(signal).await;
         assert!(start.elapsed() < Duration::from_secs(10));
         let mut seen = seen;
@@ -1618,7 +1678,7 @@ async fn follow_limits(
             again = false;
             for route in routes.iter().filter(|r| r.account.is_some()) {
                 let r = route.clone();
-                let done = tokio::task::spawn_blocking(move || {
+                let done = tasks::blocking(move || {
                     let a = r.account.as_ref()?;
                     r.authority.configure(&r.scope, &a.extras()).ok()
                 });
@@ -1630,7 +1690,7 @@ async fn follow_limits(
         }
         tokio::select! {
             _ = stop.changed() => return,
-            _ = tokio::time::sleep(Duration::from_secs(1)), if again => {},
+            _ = clock::sleep(Duration::from_secs(1)), if again => {},
             edit = edits.changed() => if edit.is_err() { return },
         }
     }
@@ -1676,14 +1736,6 @@ fn prepare(
     );
     a.policy = a.effective()?;
     let login = login::Login::open(a, db.clone(), scope)?;
-    if a.fresh() && a.admitted {
-        ensure!(
-            login.current().is_some()
-                && login.current() == a.approved_generation
-                && matches!(login.status()?, (_, false, false)),
-            "unapproved subscription generation"
-        );
-    }
     ensure!(
         cfg.settings_logout.is_empty(),
         "Account logout is unavailable"
@@ -2043,7 +2095,7 @@ fn start_limit(global: u32, local: Option<u32>, remote: usize) -> u32 {
 // Each Machine serializes writes through one link. The authority checks
 // the unchanged global policy again across links when granting the lease.
 fn localize(a: &Account, state: &ac::State, announced: &AtomicU32, policy: &mut ac::Policy) {
-    if a.provider != "antigravity" {
+    if a.provider != "antigravity" && !a.fresh() {
         return;
     }
     let remote = state

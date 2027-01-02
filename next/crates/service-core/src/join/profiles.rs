@@ -81,7 +81,7 @@ fn slug(name: &str) -> String {
 }
 fn new(tx: &Transaction<'_>, owner: &str, draft: Draft) -> Result<Profile> {
     let mut random = [0u8; 10];
-    getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("no random source"))?;
+    ids::fill(&mut random).map_err(|_| anyhow::anyhow!("no random source"))?;
     let suffix: String = random
         .iter()
         .map(|b| b"0123456789abcdefghjkmnpqrstvwxyz"[(b & 31) as usize] as char)
@@ -175,6 +175,10 @@ fn read(tx: &Transaction<'_>, owner: &str, id: &str, revision: u64) -> Result<Pr
         "stale agent"
     );
     Ok(p)
+}
+/// The agent of the owner, if this is still its newest revision.
+pub(super) fn current(tx: &Transaction<'_>, owner: &str, agent: &AgentRef) -> Result<Profile> {
+    read(tx, owner, &agent.id, agent.revision)
 }
 pub(crate) fn list(tx: &Transaction<'_>, owner: &str) -> Result<Vec<Profile>> {
     let mut stmt = tx.prepare("SELECT body FROM service_agents WHERE owner=? ORDER BY rowid")?;

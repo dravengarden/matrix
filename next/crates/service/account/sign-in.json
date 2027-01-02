@@ -1,0 +1,10 @@
+{
+  "antigravity": [
+    "https://accounts.google.com/o/oauth2/v2/auth",
+    "https://accounts.google.com/o/oauth2/auth"
+  ],
+  "claude-code": [
+    "https://claude.ai/oauth/authorize",
+    "https://claude.com/cai/oauth/authorize"
+  ]
+}

@@ -2,7 +2,7 @@ use super::*;
 
 const PATH: &str = "/v1/automations";
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn held_automation_never_creates_a_session() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -77,7 +77,7 @@ async fn held_automation_never_creates_a_session() -> Result<()> {
             if data["runs"][0]["state"] == "blocked" {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            clock::sleep(Duration::from_millis(50)).await;
         }
     })
     .await?;
@@ -93,7 +93,7 @@ async fn held_automation_never_creates_a_session() -> Result<()> {
 }
 
 /// The run ends as refused. Nothing of it was submitted.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn no_automation_runs_on_an_account_closed_for_agents() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -138,7 +138,7 @@ async fn no_automation_runs_on_an_account_closed_for_agents() -> Result<()> {
                 None | Some("queued" | "waiting" | "starting" | "blocked") => {}
                 Some(other) => anyhow::bail!("{other}"),
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            clock::sleep(Duration::from_millis(50)).await;
         }
     })
     .await??;
@@ -257,7 +257,7 @@ async fn due(
     Ok((host, ws, session, cmd["request_id"].clone()))
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn no_call_gateway_for_a_scheduled_worker() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -272,7 +272,7 @@ async fn no_call_gateway_for_a_scheduled_worker() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn automation_launch_has_no_memory_or_extensions() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -309,7 +309,7 @@ async fn automation_launch_has_no_memory_or_extensions() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn no_extension_discovery_for_a_run() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -332,7 +332,7 @@ async fn no_extension_discovery_for_a_run() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_run_never_accepts_an_extra_person_prompt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -377,7 +377,7 @@ async fn failed_run(cause: &str, expected: &str) -> Result<()> {
         if state == expected {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        clock::sleep(Duration::from_millis(50)).await;
     }
     let page = api(&host, &json!({"tag":"history","session":s})).await?;
     assert_eq!(
@@ -389,23 +389,23 @@ async fn failed_run(cause: &str, expected: &str) -> Result<()> {
     assert_eq!(notices(root.path())?, 1, "{cause}");
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn checkout_failure_finishes_run() -> Result<()> {
     failed_run("checkout", "failed").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn launch_refusal_finishes_run() -> Result<()> {
     failed_run("refused", "failed").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn disconnect_finishes_uncertain_launch() -> Result<()> {
     failed_run("disconnect", "unknown").await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn unverified_refusal_finishes_as_unknown() -> Result<()> {
     failed_run("unverified", "unknown").await
@@ -421,7 +421,7 @@ async fn until(host: &Process, want: &str) -> Result<Value> {
         if last["runs"][0]["state"] == want {
             return Ok(last);
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        clock::sleep(Duration::from_millis(50)).await;
     }
     anyhow::bail!("never {want}: {last}")
 }
@@ -448,7 +448,7 @@ async fn offline(root: &Path) -> Result<(PathBuf, Process)> {
     let history = json!({"tag":"history","session":row["runs"][0]["session"]});
     awaited(async {
         while api(&host, &history).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
     })
     .await;
@@ -613,48 +613,48 @@ async fn offline_change(change: &str, expected: &str) -> Result<()> {
     }
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn offline_pause_prevents_start() -> Result<()> {
     offline_change("pause", "cancelled").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn offline_replace_prevents_start() -> Result<()> {
     offline_change("replace", "cancelled").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn offline_revision_prevents_start() -> Result<()> {
     offline_change("revision", "cancelled").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn offline_archive_prevents_start() -> Result<()> {
     offline_change("archive", "cancelled").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn offline_late_prevents_start() -> Result<()> {
     offline_change("late", "skipped").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn offline_package_prevents_start() -> Result<()> {
     offline_change("package", "blocked").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn offline_signin_prevents_start() -> Result<()> {
     offline_change("signin", "blocked").await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn offline_source_prevents_start() -> Result<()> {
     offline_change("source", "blocked").await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pause_after_start_before_prompt() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -677,7 +677,7 @@ async fn pause_after_start_before_prompt() -> Result<()> {
     host.stop().await
 }
 /// Another session of the account meets its usage limit while the worker of a run starts.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn hold_after_start_never_replays_after_release() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -724,7 +724,7 @@ async fn hold_after_start_never_replays_after_release() -> Result<()> {
     next_slot(root.path(), &s, "blocked").await
 }
 /// The service dies with the prompt on the wire, then the worker is gone for good.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn unknown_prompt_releases_only_after_exit() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -774,7 +774,7 @@ async fn unknown_prompt_releases_only_after_exit() -> Result<()> {
     next_slot(root.path(), &s, "ended").await
 }
 /// The old Matrix accepts only `EndTurn` as a run that worked.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_turn_that_ends_with_an_error_is_a_failed_run() -> Result<()> {
     for (reason, want) in [
@@ -814,7 +814,7 @@ async fn a_turn_that_ends_with_an_error_is_a_failed_run() -> Result<()> {
     Ok(())
 }
 /// Several definitions become due in one tick.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn several_definitions_share_account_limit() -> Result<()> {
     let root = tempfile::tempdir()?;

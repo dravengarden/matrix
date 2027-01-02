@@ -14,12 +14,14 @@ pub mod edits;
 mod goal;
 pub mod gone;
 pub mod inline;
+pub mod plugins;
 pub(crate) mod routes;
 pub mod served;
 mod wave;
 pub(super) use goal::Progress;
 pub mod past;
 mod rows;
+pub mod troubles;
 
 /// A watch older than this stops silently; the sender can still read state.
 const MAX_WATCH_MS: u64 = 24 * 60 * 60 * 1000;
@@ -59,6 +61,8 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
          CREATE INDEX IF NOT EXISTS agent_past ON agent_operations(caller) WHERE json_extract(receipt,'$.past') IS NOT NULL;
          CREATE INDEX IF NOT EXISTS agent_watch_due ON agent_watches(notice) WHERE notice='owed';",
     )?;
+    tx.execute_batch(include_str!("calls/rounds.sql"))?;
+    tx.execute_batch(include_str!("calls/asks.sql"))?;
     Ok(())
 }
 
@@ -72,7 +76,7 @@ pub(super) fn park(tx: &Transaction<'_>, _: u64) -> Result<()> {
         "UPDATE agent_operations SET receipt=json_remove(receipt,'$.past') WHERE json_extract(receipt,'$.past') IS NOT NULL",
         [],
     )?;
-    Ok(())
+    calls::asks::park(tx)
 }
 
 /// The number under which the target knows this operation of the caller.
@@ -612,8 +616,10 @@ impl Joined {
             if let Some(receipt) = receipt.as_object_mut() {
                 receipt.remove("past");
             }
-            if receipt["status"] == "pending" && receipt["delivery"] != "interrupt" {
-                // An addition to a turn is settled by the worker, later.
+            let message = receipt["delivery"].as_str();
+            if receipt["status"] == "pending" && message.is_some_and(|way| way != "interrupt") {
+                // An addition to a turn is settled by the worker, later. An open
+                // receipt of anything else stays pending, as in the old Matrix.
                 let state: Option<String> = tx
                     .query_row(
                         "SELECT state FROM service_steers WHERE session=? AND operation=?",
@@ -764,7 +770,7 @@ impl Joined {
         let admit =
             || service.accept_all(by.clone(), &request, None, None, None, Some(order.clone()));
         if service.recovered.is_some() {
-            service.admit_prompt(session, admit).await?;
+            service.admit(session, admit).await?;
         } else {
             admit().await?;
         }
@@ -885,13 +891,13 @@ impl Joined {
         let s = &w.child;
         // A person may have put it into the running turn. Then that turn is
         // its own, once the worker took it. Until then nobody knows.
-        let steered = self.db.read_with(|tx| steered_into(tx, s, &w.prompt))?;
-        let id = match steered {
-            Some((state, turn)) if state == "taken" => command(&turn),
-            Some(_) => return Ok(None),
-            None => command(&w.prompt),
-        };
-        let (attempt, dropped, drafted, end) = self.db.read_with(|tx| {
+        // All from one state: it can also be put there just now.
+        let found = self.db.read_with(|tx| {
+            let id = match steered_into(tx, s, &w.prompt)? {
+                Some((state, turn)) if state == "taken" => command(&turn),
+                Some(_) => return Ok(None),
+                None => command(&w.prompt),
+            };
             let attempt: Option<String> = tx.query_row(
                 "SELECT attempt FROM service_ops WHERE session=? AND id=?",
                 (s, &id),
@@ -917,8 +923,11 @@ impl Joined {
                     |r| r.get(0),
                 )
                 .optional()?;
-            Ok((attempt, dropped, drafted, end))
+            Ok(Some((id, attempt, dropped, drafted, end)))
         })?;
+        let Some((id, attempt, dropped, drafted, end)) = found else {
+            return Ok(None);
+        };
         if dropped {
             return Ok(Some(if drafted {
                 Outcome::Drafted

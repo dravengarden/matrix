@@ -2,6 +2,10 @@
 //! Machine makes a private copy for every call: the commits, staged, changed
 //! and new files of the caller. It never writes the tree of the caller.
 //! Every query here finds its rows by the key of one call or one child.
+//!
+//! What a call reads stands among the receipts of its caller, under a name with
+//! a slash, which no operation has. So the release before starts on the ledger:
+//! it passes over these rows, and deletes them with the caller.
 use super::*;
 use crate::host::mcp::sessions::recorded::{self, Recorded};
 use machine_wire::execution::{
@@ -25,6 +29,84 @@ pub(super) struct Input {
     /// The folder on the Machine of the caller.
     pub source: String,
     pub context: Context,
+}
+
+/// One for each call whose files the Machine copies afresh, and for each review
+/// that is bound to a base.
+#[derive(Serialize, Deserialize)]
+struct Round {
+    input: Input,
+    /// The child has a worktree of its own instead of a copy for each call.
+    worktree: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refusal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reused: Option<String>,
+}
+/// Every call `c` with its round `r`.
+const ROUNDS: &str =
+    "agent_calls c JOIN agent_operations r ON r.caller=c.caller AND r.operation='round/'||c.call";
+impl Round {
+    fn find(tx: &Transaction<'_>, call: &str) -> Result<Option<Self>> {
+        let raw: Option<String> = tx
+            .query_row(
+                &format!("SELECT r.receipt FROM {ROUNDS} WHERE c.call=?"),
+                [call],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw.as_deref().map(serde_json::from_str).transpose()?)
+    }
+    fn read(tx: &Transaction<'_>, call: &str) -> Result<Self> {
+        Self::find(tx, call)?.ok_or_else(|| anyhow::anyhow!("unknown round"))
+    }
+    fn save(&self, tx: &Transaction<'_>, call: &str) -> Result<()> {
+        ensure!(
+            tx.execute(
+                "UPDATE agent_operations SET receipt=?1 WHERE operation='round/'||?2
+                 AND caller=(SELECT caller FROM agent_calls WHERE call=?2)",
+                (serde_json::to_string(self)?, call),
+            )? == 1,
+            "unknown round"
+        );
+        Ok(())
+    }
+}
+
+/// A child that never reads again, and whether its Machine removed the files.
+/// It stands among the receipts of the child.
+pub(in crate::join) fn ended(tx: &Transaction<'_>, child: &str) -> Result<Option<bool>> {
+    Ok(tx
+        .query_row(
+            "SELECT json_extract(receipt,'$.removed') FROM agent_operations
+             WHERE caller=? AND operation='reads/ended'",
+            [child],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+fn end(tx: &Transaction<'_>, child: &str, now: u64) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO agent_operations(caller,operation,digest,created_ms,receipt)
+         VALUES(?,'reads/ended','',?,'{\"removed\":false}')",
+        (child, now),
+    )?;
+    Ok(())
+}
+/// The Machine has confirmed it. Nothing changes for any other session.
+pub(in crate::join) fn removed(tx: &Transaction<'_>, child: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE agent_operations SET receipt='{\"removed\":true}'
+         WHERE caller=? AND operation='reads/ended'",
+        [child],
+    )?;
+    Ok(())
 }
 
 /// How far the newest call of a child is.
@@ -52,26 +134,25 @@ const COMPLETE: &str = "complete";
 /// Whether the Machine copies for this child afresh.
 pub(in crate::join) fn reads(tx: &Transaction<'_>, child: &str) -> Result<bool> {
     Ok(tx
-        .prepare(
-            "SELECT 1 FROM agent_calls JOIN agent_read_rounds USING(call)
-             WHERE child=? AND worktree=0",
-        )?
+        .prepare(&format!(
+            "SELECT 1 FROM {ROUNDS} WHERE c.child=? AND json_extract(r.receipt,'$.worktree')=0"
+        ))?
         .exists([child])?)
 }
 
 pub(in crate::join) fn stage(tx: &Transaction<'_>, child: &str) -> Result<Option<Stage>> {
-    if tx
-        .prepare("SELECT 1 FROM agent_read_ends WHERE child=?")?
-        .exists([child])?
-    {
+    if ended(tx, child)?.is_some() {
         return Ok(Some(Stage::Failed(ENDED.into())));
     }
     let newest = tx
         .query_row(
-            "SELECT c.call,c.state='open' AND c.cancel_operation IS NULL,r.refusal,r.reused,
+            &format!(
+                "SELECT c.call,c.state='open' AND c.cancel_operation IS NULL,
+                    json_extract(r.receipt,'$.refusal'),json_extract(r.receipt,'$.reused'),
                     EXISTS(SELECT 1 FROM agent_image_rounds WHERE call=c.call)
-             FROM agent_calls c JOIN agent_read_rounds r USING(call)
-             WHERE c.child=? AND r.worktree=0 ORDER BY c.rowid DESC LIMIT 1",
+                 FROM {ROUNDS} WHERE c.child=? AND json_extract(r.receipt,'$.worktree')=0
+                 ORDER BY c.rowid DESC LIMIT 1"
+            ),
             [child],
             |r| {
                 Ok((
@@ -118,9 +199,19 @@ pub(super) fn save(
         // The Machine replaces the files. No worker may still read them.
         ensure!(rested(tx, child)?, managed::BUSY);
     }
+    let round = Round {
+        input: input.clone(),
+        worktree,
+        revision: None,
+        identity: None,
+        refusal: None,
+        outcome: None,
+        reused: None,
+    };
     tx.execute(
-        "INSERT INTO agent_read_rounds(call,input,worktree) VALUES(?,?,?)",
-        (call, serde_json::to_vec(input)?, worktree),
+        "INSERT INTO agent_operations(caller,operation,digest,created_ms,receipt)
+         SELECT caller,'round/'||call,input_digest,created_ms,?2 FROM agent_calls WHERE call=?1",
+        (call, serde_json::to_string(&round)?),
     )?;
     Ok(())
 }
@@ -157,15 +248,6 @@ pub(super) fn rest(root: &Joined, child: &str) -> Result<bool> {
         service.wake_dispatch();
     }
     Ok(ended)
-}
-
-fn input(tx: &Transaction<'_>, call: &str) -> Result<Input> {
-    let raw: Vec<u8> = tx.query_row(
-        "SELECT input FROM agent_read_rounds WHERE call=?",
-        [call],
-        |r| r.get(0),
-    )?;
-    Ok(serde_json::from_slice(&raw)?)
 }
 
 /// How to correct a call that the Machine refused before any agent ran. Fixed
@@ -256,30 +338,14 @@ pub(in crate::join) fn refusal(
     tx: &Transaction<'_>,
     call: &str,
 ) -> Result<Option<(&'static Unstarted, String)>> {
-    let code: Option<String> = tx
-        .query_row(
-            "SELECT refusal FROM agent_read_rounds WHERE call=?",
-            [call],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
+    let code = Round::find(tx, call)?.and_then(|round| round.refusal);
     Ok(code.map(|code| (category(&code), code)))
 }
 
 /// What the call read, in its summary.
 pub(super) fn describe(root: &Joined, row: &Row, value: &mut Value) -> Result<()> {
-    let revision: Option<String> = root.db.read_with(|tx| {
-        Ok(tx
-            .query_row(
-                "SELECT revision FROM agent_read_rounds WHERE call=?",
-                [&row.id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten())
-    })?;
-    if let Some(revision) = revision {
+    let round = root.db.read_with(|tx| Round::find(tx, &row.id))?;
+    if let Some(revision) = round.and_then(|round| round.revision) {
         value["input_revision"] = json!(revision);
     }
     if let Some(code) = root.fault(row)? {
@@ -309,15 +375,10 @@ pub(super) fn annotate(
     source: Option<&Row>,
     result: &mut Value,
 ) -> Result<()> {
-    let input = root.db.read_with(|tx| {
-        tx.prepare("SELECT 1 FROM agent_read_rounds WHERE call=?")?
-            .exists([&row.id])?
-            .then(|| input(tx, &row.id))
-            .transpose()
-    })?;
-    let Some(Input { context, .. }) = input else {
+    let Some(round) = root.db.read_with(|tx| Round::find(tx, &row.id))? else {
         return Ok(());
     };
+    let context = round.input.context;
     if let Some(base) = context.base {
         result["review_input"] = json!({"root":context.root,"base":base,"task":context.task});
         let said = source.unwrap_or(row);
@@ -360,13 +421,15 @@ fn caller_owner(root: &Joined, call: &str) -> Result<Option<String>> {
 
 /// Whether the call takes the complete result of an earlier one.
 pub(in crate::join) fn reused_whole(tx: &Transaction<'_>, call: &str) -> Result<bool> {
-    Ok(tx
-        .prepare(
-            "SELECT 1 FROM agent_read_rounds r JOIN agent_read_rounds o ON o.call=r.reused
-             JOIN agent_calls c ON c.call=r.reused
-             WHERE r.call=? AND c.state='finished' AND o.outcome=?",
-        )?
-        .exists([call, COMPLETE])?)
+    let Some(from) = Round::find(tx, call)?.and_then(|round| round.reused) else {
+        return Ok(false);
+    };
+    Ok(
+        Round::find(tx, &from)?.is_some_and(|round| round.outcome.as_deref() == Some(COMPLETE))
+            && tx
+                .prepare("SELECT 1 FROM agent_calls WHERE call=? AND state='finished'")?
+                .exists([from])?,
+    )
 }
 
 impl Joined {
@@ -380,7 +443,7 @@ impl Joined {
                 (call, child),
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )?;
-            Ok((input(tx, call)?, caller, root))
+            Ok((Round::read(tx, call)?.input, caller, root))
         })?;
         let sessions = &input.context.sessions;
         let documents = match caller_owner(self, call)? {
@@ -427,14 +490,18 @@ impl Joined {
     pub(crate) fn round_refused(&self, child: &str, call: &str, code: &str) -> Result<()> {
         ensure!(crate::id("code", code).is_ok(), "invalid code");
         self.db.write_with(|tx| {
-            if tx.execute(
-                "UPDATE agent_read_rounds SET refusal=? WHERE call=? AND revision IS NULL AND refusal IS NULL",
-                (code, call),
-            )? == 1
-                && images::pin(tx, child)?.is_none()
-            {
+            // It may have been deleted meanwhile.
+            let Some(mut round) = Round::find(tx, call)? else {
+                return Ok(());
+            };
+            if round.revision.is_some() || round.refusal.is_some() {
+                return Ok(());
+            }
+            round.refusal = Some(code.into());
+            round.save(tx, call)?;
+            if images::pin(tx, child)?.is_none() {
                 // Nothing can ever begin here, and the Machine may have begun its folder.
-                tx.execute("INSERT OR IGNORE INTO agent_read_ends VALUES(?,0)", [child])?;
+                end(tx, child, (self.now)())?;
             }
             Ok(())
         })
@@ -472,11 +539,11 @@ impl Joined {
             account: self.scope.clone(),
         };
         // An earlier review of the same input answers. Which one is found
-        // outside the write, and the unique identity decides a race.
+        // outside the write, and the write looks once more.
         let mut identity = self.identity(round, prepared)?;
         for _ in 0..MOST_ATTEMPTS {
             let owner = match &identity {
-                Some(key) => self.owner(key)?,
+                Some(key) => self.db.read_with(|tx| Self::owner(tx, key))?,
                 None => None,
             };
             let reused = match owner {
@@ -502,16 +569,15 @@ impl Joined {
                 }
                 let own = identity.as_ref().filter(|_| reused.is_none());
                 if let Some(key) = own
-                    && tx
-                        .prepare("SELECT 1 FROM agent_read_rounds WHERE identity=?")?
-                        .exists([key])?
+                    && Self::owner(tx, key)?.is_some()
                 {
                     return Ok(false);
                 }
-                tx.execute(
-                    "UPDATE agent_read_rounds SET revision=?,identity=?,reused=? WHERE call=?",
-                    (&prepared.input_revision, own, &reused, call),
-                )?;
+                let mut round = Round::read(tx, call)?;
+                round.revision = Some(prepared.input_revision.clone());
+                round.identity = own.cloned();
+                round.reused.clone_from(&reused);
+                round.save(tx, call)?;
                 tx.execute(
                     "INSERT INTO agent_image_rounds(call,binding) VALUES(?,?)",
                     (call, serde_json::to_vec(&pin)?),
@@ -529,7 +595,7 @@ impl Joined {
     fn identity(&self, round: &ImageRound, prepared: &PreparedImage) -> Result<Option<String>> {
         let reg = self.registration(&round.child_session_id)?;
         self.db.read_with(|tx| {
-            let input = input(tx, &round.call_id)?;
+            let input = Round::read(tx, &round.call_id)?.input;
             let (text, purpose): (String, String) = tx.query_row(
                 "SELECT text_digest,input_digest FROM agent_calls WHERE call=?",
                 [&round.call_id],
@@ -561,17 +627,18 @@ impl Joined {
         })
     }
 
-    fn owner(&self, identity: &str) -> Result<Option<Row>> {
-        self.db.read_with(|tx| {
-            Ok(tx
-                .query_row(
-                    "SELECT rowid,caller,call,input_digest,child,prompt,purpose,state,account
-                     FROM agent_calls JOIN agent_read_rounds USING(call) WHERE identity=?",
-                    [identity],
-                    Row::read,
-                )
-                .optional()?)
-        })
+    fn owner(tx: &Transaction<'_>, identity: &str) -> Result<Option<Row>> {
+        Ok(tx
+            .query_row(
+                &format!(
+                    "SELECT c.rowid,c.caller,c.call,input_digest,child,prompt,purpose,state,account
+                     FROM {ROUNDS} WHERE r.operation GLOB 'round/*'
+                     AND json_extract(r.receipt,'$.identity')=?"
+                ),
+                [identity],
+                Row::read,
+            )
+            .optional()?)
     }
 
     /// A new attempt after an unsuccessful one runs. One that already waited
@@ -597,34 +664,20 @@ impl Joined {
         if row.state != "finished" {
             return Ok(None);
         }
-        let known = self.db.read_with(|tx| {
-            Ok(tx
-                .query_row(
-                    "SELECT outcome,input FROM agent_read_rounds WHERE call=?",
-                    [&row.id],
-                    |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Vec<u8>>(1)?)),
-                )
-                .optional()?)
-        })?;
-        let Some((known, raw)) = known else {
+        let round = self.db.read_with(|tx| Round::find(tx, &row.id))?;
+        let Some(round) = round.filter(|round| round.input.context.base.is_some()) else {
             return Ok(None);
         };
-        let input: Input = serde_json::from_slice(&raw)?;
-        if input.context.base.is_none() {
-            return Ok(None);
-        }
-        let outcome = match known {
+        let outcome = match round.outcome {
             Some(outcome) => outcome,
             None => {
                 let Some(outcome) = self.judge(row)? else {
                     return Ok(None);
                 };
                 self.db.write_with(|tx| {
-                    tx.execute(
-                        "UPDATE agent_read_rounds SET outcome=? WHERE call=?",
-                        (outcome, &row.id),
-                    )?;
-                    Ok(())
+                    let mut round = Round::read(tx, &row.id)?;
+                    round.outcome = Some(outcome.into());
+                    round.save(tx, &row.id)
                 })?;
                 outcome.into()
             }
@@ -660,8 +713,12 @@ impl Joined {
         self.db.read_with(|tx| {
             Ok(tx
                 .query_row(
-                    "SELECT c.rowid,caller,c.call,input_digest,child,prompt,purpose,state,account
-                     FROM agent_read_rounds r JOIN agent_calls c ON c.call=r.reused WHERE r.call=?",
+                    &format!(
+                        "SELECT o.rowid,o.caller,o.call,o.input_digest,o.child,o.prompt,o.purpose,
+                                o.state,o.account
+                         FROM {ROUNDS} JOIN agent_calls o ON o.call=json_extract(r.receipt,'$.reused')
+                         WHERE c.call=?"
+                    ),
                     [&row.id],
                     Row::read,
                 )
@@ -709,7 +766,8 @@ impl Joined {
                      AND NOT EXISTS(SELECT 1 FROM agent_calls WHERE child=t.{column}
                         AND (state='open' OR ended_ms>?1))
                      AND NOT EXISTS(SELECT 1 FROM service_runs WHERE session=t.{column} AND exited=0)
-                     AND NOT EXISTS(SELECT 1 FROM agent_read_ends WHERE child=t.{column})
+                     AND NOT EXISTS(SELECT 1 FROM agent_operations
+                        WHERE caller=t.{column} AND operation='reads/ended')
                      LIMIT ?2"
                 ))?;
                 for child in query.query_map((before, TOGETHER), |r| r.get::<_, String>(0))? {
@@ -721,7 +779,7 @@ impl Joined {
         for child in &old {
             self.db.write_with(|tx| {
                 if rested(tx, child)? {
-                    tx.execute("INSERT OR IGNORE INTO agent_read_ends VALUES(?,0)", [child])?;
+                    end(tx, child, now)?;
                 }
                 Ok(())
             })?;

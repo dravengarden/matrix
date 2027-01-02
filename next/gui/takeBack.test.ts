@@ -1,7 +1,8 @@
 import { required, readCommand } from "./fixture/inspect.ts";
 import { isTruthy } from "./truth.ts";
 // Take back at every cut point, with a journal that copies rows as IndexedDB does.
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { Delivery, type Entry, type Journal, type SlowMessage } from "./dispatch.ts";
 import { Memory, locks } from "./fixture/journal.ts";
 const mark = "a".repeat(24),
@@ -9,25 +10,25 @@ const mark = "a".repeat(24),
   session = "n-test";
 class Copies extends Memory implements Journal {
   override async add(r: Entry) {
-    await Bun.sleep(0);
+    await sleep(0);
     this.rows.push(structuredClone(r));
   }
   override async first(l: string) {
-    await Bun.sleep(0);
+    await sleep(0);
     const r = this.rows.find((x) => x.lane === l);
     return isTruthy(r) ? structuredClone(r) : undefined;
   }
   override async pending(o: string) {
-    await Bun.sleep(0);
+    await sleep(0);
     return structuredClone(this.rows.filter((x) => x.owner === o));
   }
   override async update(r: Entry, accepted = false) {
-    await Bun.sleep(0);
+    await sleep(0);
     const c = structuredClone(r);
     await super.update(c,accepted);
   }
   override async remove(i: string) {
-    await Bun.sleep(0);
+    await sleep(0);
     this.rows = this.rows.filter((x) => x.id !== i);
   }
 }
@@ -80,7 +81,7 @@ function tab(
       notes.push(t);
     },
     lock,
-    () => Bun.sleep(2),
+    () => sleep(2),
     notice,
   );
   d.onSlow = (id, m) => {
@@ -92,7 +93,7 @@ function tab(
 const until = async (f: () => unknown, n = 400) => {
   for (let i = 0; i < n; i++) {
     if (isTruthy(f())) return;
-    await Bun.sleep(5);
+    await sleep(5);
   }
   throw Error("never");
 };
@@ -103,7 +104,7 @@ test("take back in one tab, that tab reloads while another tab waits for the sam
     s = new Server();
   let line = false;
   const call = async (_: string, i: RequestInit) => {
-    await Bun.sleep(1);
+    await sleep(1);
     if (!line) throw Error("offline");
     return s.take(readCommand(i.body));
   };
@@ -112,17 +113,17 @@ test("take back in one tab, that tab reloads while another tab waits for the sam
   await until(() => a.slow.size);
   const b = tab(j, lock, call);
   await b.d.resume();
-  await Bun.sleep(15);
+  await sleep(15);
   await required([...a.slow.values()][0]).stop();
   expect(j.rows[0]?.refusal).toBeDefined();
-  await Bun.sleep(15);
+  await sleep(15);
   a.live.on = false; // the person reloads tab A, still offline
   const c = tab(j, lock, call);
   await c.d.resume();
-  await Bun.sleep(40);
+  await sleep(40);
   line = true;
   await until(() => j.rows.length === 0);
-  await Bun.sleep(30);
+  await sleep(30);
   expect(s.log).toEqual(["close one"]);
   expect(s.ran).toEqual([]);
   expect([...b.notes, ...c.notes]).toEqual(["Taken back. It can never run."]);
@@ -158,10 +159,10 @@ for (const tabs of [1, 2])
           after = true;
         const k = calm ? 1 : r(),
           w = Math.floor(r() * 4);
-        await Bun.sleep(w);
+        await sleep(w);
         if (k < 0.25) throw Error("cut before");
         if (k < 0.45) {
-          late.push(Bun.sleep(Math.floor(r() * 40)).then(() => s.take(q)));
+          late.push(sleep(Math.floor(r() * 40)).then(() => s.take(q)));
           throw Error("cut, late copy");
         }
         const a = s.take(q);
@@ -172,7 +173,7 @@ for (const tabs of [1, 2])
       const all: Tab[] = [tab(j, lock, call, 3)];
       void required(all[0]).d.call(path, post("one")).catch(() => {});
       void required(all[0]).d.call(path, post("two")).catch(() => {});
-      await Bun.sleep(2);
+      await sleep(2);
       if (tabs === 2) {
         const t = tab(j, lock, call, 3);
         all.push(t);
@@ -192,12 +193,12 @@ for (const tabs of [1, 2])
           all.push(n);
           await n.d.resume();
         }
-        await Bun.sleep(Math.floor(r() * 4));
+        await sleep(Math.floor(r() * 4));
       }
       calm = true;
       await until(() => j.rows.length === 0);
       await Promise.all(late);
-      await Bun.sleep(4);
+      await sleep(4);
       const notes = all.flatMap((t) => t.notes),
         ran = s.ran.includes("one");
       const said = notes.some((t) => t.startsWith("Taken back")),
@@ -260,7 +261,7 @@ test("taking over a frozen prompt honors a Take back stored during the lock wait
   await entered.promise;
   await until(() => first.slow.size > 0);
   const second = new Delivery("me", mark, journal, async (_, init) =>
-    server.take(readCommand(init.body)), () => true, () => {}, lock, () => Bun.sleep(2), 10, 80);
+    server.take(readCommand(init.body)), () => true, () => {}, lock, () => sleep(2), 10, 80);
   try {
     await second.resume();
     // The pending lock request already saw the old copy.
@@ -290,7 +291,7 @@ for (const same of [true, false]) test(same
       throw Error("line down");
     }
     return server.take(q);
-  }, () => true, () => {}, lock, () => Bun.sleep(1), 5, 25);
+  }, () => true, () => {}, lock, () => sleep(1), 5, 25);
   const first = make();
   const button = Promise.withResolvers<SlowMessage>();
   first.onSlow = (_, item) => { if (item != null) button.resolve(item); };
@@ -300,7 +301,7 @@ for (const same of [true, false]) test(same
   try {
     await (same ? first : make()).resume();
     if (same) {
-      await Bun.sleep(100);
+      await sleep(100);
       expect(journal.rows[0]?.id).toBe(id);
       expect(sends).toBe(1);
     } else {

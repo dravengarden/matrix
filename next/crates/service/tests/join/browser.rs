@@ -69,13 +69,14 @@ async fn viewer(host: &Process, account: &str, shown: &Value, more: &str) -> Res
             "cowboy-browser-v1, cowboy-device.local",
         ),
     ];
-    let (socket, answer) = match connect_async(request(host, &path, &headers)?).await {
-        Err(tokio_tungstenite::tungstenite::Error::Http(no)) => {
-            let text = no.into_body().unwrap_or_default();
-            anyhow::bail!("{account} {more}: {}", String::from_utf8_lossy(&text))
-        }
-        answer => answer?,
-    };
+    let (socket, answer) =
+        match client_async(request(host, &path, &headers)?, host.connect().await?).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(no)) => {
+                let text = no.into_body().unwrap_or_default();
+                anyhow::bail!("{account} {more}: {}", String::from_utf8_lossy(&text))
+            }
+            answer => answer?,
+        };
     assert_eq!(
         answer.headers()["sec-websocket-protocol"],
         "cowboy-browser-v1"
@@ -84,11 +85,12 @@ async fn viewer(host: &Process, account: &str, shown: &Value, more: &str) -> Res
 }
 async fn display(host: &Process, token: &str) -> Result<Socket> {
     let headers = [("x-cowboy-browser-stream-token", token)];
-    Ok(
-        connect_async(request(host, "/api/machine/browser-stream", &headers)?)
-            .await?
-            .0,
+    Ok(client_async(
+        request(host, "/api/machine/browser-stream", &headers)?,
+        host.connect().await?,
     )
+    .await?
+    .0)
 }
 async fn open(host: &Process, ws: &mut Socket, account: &str, uuid: &str) -> Result<Value> {
     let size = json!({"width":720,"height":1280,"scale":1,"machine_id":"fixture"});
@@ -165,7 +167,7 @@ fn holds(path: &Path, text: &[u8]) -> bool {
     fs::read(path).is_ok_and(|all| all.windows(text.len()).any(|w| w == text))
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn browsers_stay_with_their_person_and_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -182,12 +184,7 @@ async fn browsers_stay_with_their_person_and_account() -> Result<()> {
     let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
     cfg["machine_browsers"] = json!({"fixture":"fixture","other":"fixture"});
     fs::write(&path, cfg.to_string())?;
-    let log = root.join("log");
-    let mut program = tokio::process::Command::new(BIN);
-    program
-        .env("RUST_LOG", "trace")
-        .stderr(fs::File::create(&log)?);
-    let host = Process::launch(&path, program).await?;
+    let host = Process::start(&path).await?;
     let list = host.request("/v1/projects", None, &person()).await?.1;
     assert_eq!(
         list.matches("\"machine_browser\":true").count(),
@@ -240,7 +237,7 @@ async fn browsers_stay_with_their_person_and_account() -> Result<()> {
         "browser_destination_guard_unavailable"
     );
     tell(&mut ws, capability(true)).await?;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    clock::sleep(Duration::from_millis(200)).await;
     let ((code, read), told) = tokio::join!(ask(&host, "bound-fixture", "", None), async {
         let (id, command) = next(&mut ws).await?;
         assert_eq!(command["kind"], "query");
@@ -361,7 +358,7 @@ async fn browsers_stay_with_their_person_and_account() -> Result<()> {
     // A sign-out ends the picture within a second or two.
     let mut ws = online(&host, &key, &encryption).await?;
     tell(&mut ws, capability(true)).await?;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    clock::sleep(Duration::from_millis(200)).await;
     let one = open(&host, &mut ws, "bound-fixture", UUID).await?;
     let (mut page, _half, _) = attach(&host, &mut ws, "bound-fixture", UUID, &one, "").await?;
     let session = root

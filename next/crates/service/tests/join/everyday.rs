@@ -10,7 +10,7 @@ pub(super) fn everyday(root: &Path, text: &str) -> Result<()> {
     Ok(fs::rename(new, dir.join("matrix-service.toml"))?)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn the_idle_time_changes_while_running_and_a_bad_edit_changes_nothing() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -33,7 +33,7 @@ async fn the_idle_time_changes_while_running_and_a_bad_edit_changes_nothing() ->
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn account_limits_change_while_running_and_never_above_the_reviewed_one() -> Result<()> {
     let root = tempfile::tempdir()?;

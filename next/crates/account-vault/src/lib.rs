@@ -34,7 +34,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
-    time::{SystemTime, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 use zeroize::Zeroizing;
 
@@ -602,7 +602,7 @@ impl Account {
 
     fn encrypt(&self, stored: &mut Stored, plain: &[u8]) -> Result<()> {
         let mut nonce = [0; 24];
-        getrandom::fill(&mut nonce).map_err(|_| anyhow!("randomness unavailable"))?;
+        ids::fill(&mut nonce).map_err(|_| anyhow!("randomness unavailable"))?;
         let sealed = XChaCha20Poly1305::new((&*self.key).into())
             .encrypt(
                 (&nonce).into(),
@@ -649,7 +649,7 @@ fn next(generation: u64) -> Result<u64> {
 }
 
 fn now() -> u64 {
-    SystemTime::now()
+    clock::wall()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |passed| passed.as_millis() as u64)
 }

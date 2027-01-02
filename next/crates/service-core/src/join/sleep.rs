@@ -1,11 +1,13 @@
 //! Only an idle, resumable worker can yield a place to another session.
 use super::*;
-use std::time::{Duration, Instant};
+use clock::Instant;
+use std::time::Duration;
 
 impl Joined {
     pub(super) fn idle_withdrawn(&self, session: &str) {
         let mut rt = self.runtime.lock().unwrap();
         rt.idle.remove(session);
+        rt.asleep.remove(session);
         // Even under place pressure, give the Machine time to report work
         // that caused the refusal before considering a fresh decision.
         rt.retry_idle
@@ -52,10 +54,15 @@ impl Joined {
             runtime
                 .sent
                 .retain(|_, (_, t)| t.elapsed() < super::wait::START_TIMEOUT);
-            let now = tokio::time::Instant::now();
+            let now = clock::Instant::now();
             let rt = &mut *runtime;
             for (session, flight) in rt.prompts.iter_mut().chain(&mut rt.ending) {
                 if flight.changed(now) {
+                    self.changed(session);
+                }
+            }
+            for (session, sleep) in &mut runtime.asleep {
+                if sleep.late(now) && !std::mem::replace(&mut sleep.told, true) {
                     self.changed(session);
                 }
             }

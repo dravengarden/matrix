@@ -30,12 +30,8 @@ test("session calls require a fresh owner revision and never retry a lost write"
 });
 
 test("a refused choice names its reason and leads to the fresh sign-in only when that is missing", async () => {
-  const asked: Array<{ title: string; text: string }> = [];
-  const went: string[] = [];
-  let press = false;
-  const before = { ask: globalThis.matrixAsk, window: globalThis.window };
-  globalThis.matrixAsk = async (question) => { asked.push(question); return press; };
-  Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { assign: (to: string) => went.push(to) } } });
+  const asked: unknown[] = [];
+  globalThis.matrixFreshSignIn = (where) => { asked.push(where); };
   try {
     const tools = new SessionTools();
     const session = "n-1";
@@ -54,22 +50,15 @@ test("a refused choice names its reason and leads to the fresh sign-in only when
       .then((reply) => reply.status, (e: Error) => e.message);
     expect((await tools.answer(new Request(url), session, call)).ok).toBe(true);
     expect(await save()).toBe("Tools were not saved. This choice needs a sign-in from the last five minutes. Sign in again, then choose it again.");
-    expect(asked).toHaveLength(1);
-    expect(asked[0]?.title).toBe("Verify with Cardea");
-    expect(went).toEqual([]);
-    press = true;
-    await save();
-    await Promise.resolve();
-    expect(went).toEqual(["/auth/sign-in"]);
+    expect(asked).toEqual([{ place: "tools", of: session }]);
     refusal = () => new Response("stale settings", { status: 409 });
     expect(await save()).toBe("Tools were not saved. They were changed elsewhere. Open these settings again.");
     refusal = () => new Response("<private>", { status: 409 });
     expect(await save()).toBe("Tools were not saved. Open these settings again and check them.");
-    expect(asked).toHaveLength(2);
-    expect(writes).toBe(4);
+    expect(asked).toHaveLength(1);
+    expect(writes).toBe(3);
   } finally {
-    globalThis.matrixAsk = before.ask;
-    Object.defineProperty(globalThis, "window", { configurable: true, value: before.window });
+    globalThis.matrixFreshSignIn = undefined;
   }
 });
 

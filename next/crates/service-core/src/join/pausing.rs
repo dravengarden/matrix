@@ -60,7 +60,7 @@ pub(super) fn all(tx: &Transaction<'_>, now: u64) -> Result<()> {
 
 pub(super) fn mark(tx: &Transaction<'_>, session: &str) -> Result<Option<Mark>> {
     Ok(tx
-        .query_row(
+        .kept_row(
             "SELECT next FROM service_paused WHERE session=?",
             [session],
             |r| Ok(Mark { next: r.get(0)? }),
@@ -86,7 +86,7 @@ const RESUMED: &str =
     "not accepted: The queue was resumed. Nothing was sent. Check the queue before sending.";
 
 /// Idle hibernation also stops the cursor, but no person asked for that.
-fn stands(state: &Value) -> bool {
+pub(super) fn stands(state: &Value) -> bool {
     state["cursor"]["stopped"] == true && state["normal_idle"] != true
 }
 
@@ -135,7 +135,7 @@ impl Order {
     }
 }
 
-fn queue(state: &Value) -> &[Value] {
+pub(super) fn queue(state: &Value) -> &[Value] {
     state["cursor"]["queue"]
         .as_array()
         .map_or(&[], Vec::as_slice)

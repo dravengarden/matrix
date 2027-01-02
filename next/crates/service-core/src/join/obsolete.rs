@@ -52,7 +52,7 @@ impl Joined {
         }
         self.db.read_with(|tx| {
             Ok(tx
-                .query_row(
+                .kept_row(
                     "SELECT session FROM service_dispatch_errors WHERE session=?",
                     [session],
                     |_| Ok(broken()),
@@ -61,7 +61,27 @@ impl Joined {
         })
     }
 
+    /// A pass that no longer meets a failure ends it, also when the session
+    /// has nothing left to send. Without this one lost race holds it for ever.
+    pub(super) fn heal_dispatch(&self, held: &[String]) -> Result<()> {
+        let stored = self.db.read_with(|tx| {
+            let mut q = tx.prepare("SELECT session FROM service_dispatch_errors LIMIT 1000")?;
+            Ok(q.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        for session in stored {
+            if !held.contains(&session) && !self.failed_now(&session) && self.owns(&session)? {
+                self.dispatch_status(&session, false)?;
+                self.changed(&session);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn dispatch_status(&self, session: &str, failed: bool) -> Result<()> {
+        if failed {
+            self.fails_now(session);
+        }
         let stored = self.db.read_with(|tx| {
             Ok(tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM service_dispatch_errors WHERE session=?)",
@@ -179,7 +199,7 @@ impl Joined {
         let data: Value = serde_json::from_str(&p.effect.payload)?;
         let epoch = data["epoch"].as_u64().context("missing epoch")?;
         // The ledger takes a proof without spaces. `readable_proof` names it.
-        Ok(reason.map(|_| (epoch, agent_use::DENIED)))
+        Ok(reason.map(|(code, _)| (epoch, code)))
     }
 
     fn retire(&self, session: &str, p: &Pending) -> Result<bool> {
@@ -258,7 +278,7 @@ impl Joined {
         let (scope, attempt, _) = self.db.attempt(id)?.context("missing retirement")?;
         ensure!(attempt.session == session, "wrong session");
         ensure!(scope == self.scope, "wrong account");
-        let unstarted = proof == agent_use::DENIED;
+        let unstarted = matches!(proof.as_str(), agent_use::DENIED | agent_use::UNTICKED);
         let result = a::Outcome::NotWritten(a::NotWritten {
             tag: a::NotWrittenTag::NotWritten,
             proof,

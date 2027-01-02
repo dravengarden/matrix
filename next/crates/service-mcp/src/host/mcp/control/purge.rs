@@ -116,15 +116,13 @@ async fn erase(
 ) -> anyhow::Result<Result<(), Vec<Kept>>> {
     let mut last = Ok(Ok(()));
     for (tried, pause) in TRIES.into_iter().enumerate() {
-        tokio::time::sleep(Duration::from_millis(pause)).await;
+        clock::sleep(Duration::from_millis(pause)).await;
         let mut order =
             write.order(json!({"status":"accepted","completion":"observe domain state"}));
         order.plain = true;
         let (root, id) = (write.door.root.clone(), write.domain.clone());
         let (sessions, folders) = (sessions.to_vec(), folders.to_vec());
-        last =
-            tokio::task::spawn_blocking(move || root.purge_all(&sessions, &folders, &id, &order))
-                .await?;
+        last = tasks::blocking(move || root.purge_all(&sessions, &folders, &id, &order)).await?;
         if !passes(&last, tried) {
             break;
         }
@@ -173,7 +171,7 @@ async fn move_away(
         write.order(json!({})),
     );
     let named = session.to_owned();
-    tokio::task::spawn_blocking(move || root.trash_alone(&named, &id, &order)).await
+    tasks::blocking(move || root.trash_alone(&named, &id, &order)).await
 }
 
 async fn delete(write: Write) -> Value {
@@ -194,7 +192,7 @@ async fn delete(write: Write) -> Value {
     if !trashed {
         let mut moved = move_away(&write, &session).await;
         if moved.as_ref().is_ok_and(Result::is_err) {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            clock::sleep(Duration::from_millis(500)).await;
             moved = move_away(&write, &session).await;
         }
         match moved {

@@ -57,7 +57,7 @@ fn with_tasks(v: &mut Value) {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_parent_sees_its_task_and_one_answer_counts() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -136,7 +136,7 @@ async fn a_parent_sees_its_task_and_one_answer_counts() -> Result<()> {
 /// The ID of a question says nothing about its content: each worker of a
 /// session counts from the start. The answer to "ls" never approves another
 /// command.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn an_answer_to_a_past_question_never_approves_the_next_one() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -231,7 +231,7 @@ async fn an_answer_to_a_past_question_never_approves_the_next_one() -> Result<()
 }
 
 /// A held result goes out two minutes after another child began to ask.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_long_question_of_one_child_releases_the_result_of_another() -> Result<()> {
     let root = tempfile::tempdir()?;

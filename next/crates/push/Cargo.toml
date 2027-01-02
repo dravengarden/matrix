@@ -8,6 +8,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+aside = { path = "../aside" }
+tasks = { path = "../tasks" }
+clock = { path = "../clock" }
+net = { path = "../net" }
 anyhow = "1"
 base64 = "0.22"
 ledger = { path = "../ledger" }
@@ -21,4 +25,6 @@ tokio = { version = "1", features = ["macros","rt","sync","time"] }
 web-push-native = { version = "0.5", default-features = false }
 
 [dev-dependencies]
+net = { path = "../net", features = ["simulated"] }
+tasks = { path = "../tasks", features = ["simulated"] }
 tempfile = "3"

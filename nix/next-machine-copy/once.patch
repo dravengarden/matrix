@@ -1,0 +1,15 @@
+--- a/src/provider/mod.rs
++++ b/src/provider/mod.rs
+@@ -1157,7 +1157,11 @@
+     visible_update: bool,
+     retries: usize,
+ ) -> bool {
+-    !visible_update
++    // A prompt goes to a provider once. The signed Claude package still asks for
++    // a second try after an empty answer, but the first one may have counted.
++    let second_try = false;
++    second_try
++        && !visible_update
+         && retries == 0
+         && behavior
+             .matching_error_rule(detail)

@@ -1,6 +1,6 @@
 use super::*;
 
-#[tokio::test]
+#[tasks::test]
 async fn rv_a_sign_in_approved_before_the_end_finishes_after_it() {
     let w = World::new();
     let other = w.start().await;
@@ -29,7 +29,7 @@ async fn rv_a_sign_in_approved_before_the_end_finishes_after_it() {
     assert_eq!(w.sessions(), 0);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn rv_one_unreadable_record() {
     let w = World::new();
     let old = w.sign_in().await;
@@ -73,7 +73,7 @@ async fn rv_one_unreadable_record() {
     assert!(r.headers().contains_key(header::SET_COOKIE));
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn rv_proof_edges() {
     let mut w = World::new();
     let end = |w: &World, t: &str, o: &str| {
@@ -106,7 +106,7 @@ async fn rv_proof_edges() {
     assert_eq!(w.sessions(), 2);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn rv_another_process_and_reopened_store_enforce_the_approval_cutoff() {
     let mut w = World::new();
     let current = w.sign_in().await;
@@ -140,7 +140,7 @@ async fn rv_another_process_and_reopened_store_enforce_the_approval_cutoff() {
     w.sign_in().await;
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn rv_end_while_the_issuer_answer_is_in_flight() {
     let mut w = World::new();
     let current = w.sign_in().await;
@@ -194,7 +194,7 @@ fn rv_end_has_priority_before_the_blocking_task_runs() {
             let w = World::new();
             let browser = w.sign_in().await;
             let (release, hold) = std::sync::mpsc::channel::<()>();
-            let busy = tokio::task::spawn_blocking(move || hold.recv());
+            let busy = tasks::blocking(move || hold.recv());
             let ask = Ask::default().session(&browser).origin(ORIGIN);
             let end = call(
                 w.signin.all_browsers(|| true),
@@ -238,7 +238,7 @@ fn rv_push_slots_are_bounded_and_released() {
     assert!(reserve(8).is_ok());
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn release_waits_for_a_browser_challenge_only_until_it_expires() {
     let w = World::new();
     assert!(!w.signin.pending_signin());
@@ -248,7 +248,7 @@ async fn release_waits_for_a_browser_challenge_only_until_it_expires() {
     assert!(!w.signin.pending_signin());
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn rv_sign_out_all_survives_switching_back_to_either_protocol() {
     use cardea_core::{installation::STANDARD_ISSUER, kernel_v4::machine};
 
@@ -322,7 +322,7 @@ async fn rv_sign_out_all_survives_switching_back_to_either_protocol() {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn rv_both_cutoffs_must_be_durable_before_removing_sessions() {
     let w = World::new();
     let old = w.sign_in().await;

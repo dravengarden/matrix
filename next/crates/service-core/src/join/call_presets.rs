@@ -53,10 +53,23 @@ pub(super) const HELIUM_LOW: Preset = Preset {
     effort: "low",
     ..HELIUM
 };
+/// As in the first Matrix. Fable and the maximum are never offered to agents.
+pub(super) const OPUS: Preset = Preset {
+    id: "opus-default",
+    model: "opus",
+    key: "reasoning_effort",
+    effort: "default",
+};
+pub(super) const OPUS_HIGH: Preset = Preset {
+    id: "opus-high",
+    effort: "high",
+    ..OPUS
+};
 pub(super) fn presets(provider: &str) -> &'static [Preset] {
     match provider {
         "codex" => &[MEDIUM, LOW, LUNA],
         "antigravity" => &[NEON, NEON_XHIGH, HELIUM, NEON_LOW, HELIUM_LOW],
+        "claude-code" => &[OPUS, OPUS_HIGH],
         _ => &[],
     }
 }
@@ -105,10 +118,10 @@ impl Preset {
         RESTRICTED.contains(&self)
     }
     fn kind(self) -> ProviderKind {
-        if self.key == "reasoning_effort" {
-            ProviderKind::Codex
-        } else {
-            ProviderKind::Antigravity
+        match self.key {
+            "reasoning_effort" if self.model == OPUS.model => ProviderKind::Claude,
+            "reasoning_effort" => ProviderKind::Codex,
+            _ => ProviderKind::Antigravity,
         }
     }
     pub(super) fn apply(self, map: &mut serde_json::Map<String, Value>) {
@@ -138,6 +151,7 @@ fn choice(r: Option<&SessionRules>, target: &str) -> Result<Option<Preset>> {
     let id = match target {
         "codex" => r.codex_preset.as_deref(),
         "antigravity" => r.antigravity_preset.as_deref(),
+        "claude-code" => r.claude_preset.as_deref(),
         _ => None,
     };
     id.map(|id| {
@@ -175,6 +189,7 @@ impl Policy {
         let global = settings.and_then(|s| match target {
             "codex" => s.codex_preset.as_deref(),
             "antigravity" => s.antigravity_preset.as_deref(),
+            "claude-code" => s.claude_preset.as_deref(),
             _ => None,
         });
         let pin = match local {
@@ -190,6 +205,7 @@ impl Policy {
         let chosen = pin.or(self.review).or(match target {
             "codex" if self.options => Some(MEDIUM),
             "antigravity" if self.options => Some(NEON),
+            "claude-code" if self.options => Some(OPUS),
             _ => None,
         });
         if request.is_some() && request != chosen.map(|p| p.id) {
@@ -234,7 +250,7 @@ impl Joined {
                 tiers: self.session_tiers,
                 options: self.session_options,
             };
-            for target in ["codex", "antigravity"] {
+            for target in ["codex", "antigravity", "claude-code"] {
                 if calls["enabled"] == true
                     && !self.person_only_account(target)
                     && calls["targets"]
@@ -270,7 +286,7 @@ pub(super) fn validate(
     on: bool,
     recent: bool,
 ) -> Result<()> {
-    for target in ["codex", "antigravity"] {
+    for target in ["codex", "antigravity", "claude-code"] {
         let preset = choice(after.rules.as_ref(), target)?;
         if preset.is_some() {
             ensure!(
@@ -332,6 +348,43 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_of_the_session_wins_over_that_of_the_owner() {
+        let all = [None, Some(MEDIUM), Some(LUNA)];
+        for review in [None, Some(MEDIUM)] {
+            let policy = Policy {
+                review,
+                named: None,
+                tiers: true,
+                options: true,
+            };
+            for global in all {
+                let settings = crate::preferences::CallDefaults {
+                    codex_preset: global.map(|preset| preset.id.into()),
+                    antigravity_preset: None,
+                    claude_preset: None,
+                    enabled: true,
+                    targets: vec!["codex".into()],
+                    preferred: "auto".into(),
+                    concurrent: 1,
+                    per_turn: 4,
+                };
+                for local in all {
+                    let chosen = local.or(global).unwrap_or(MEDIUM);
+                    let pick = |asked| {
+                        let preset = policy.resolve("codex", local, Some(&settings), asked);
+                        preset.ok().flatten().map(|preset| preset.id)
+                    };
+                    assert_eq!(pick(None), Some(chosen.id));
+                    for asked in [MEDIUM, LUNA] {
+                        let expected = (asked.id == chosen.id).then_some(chosen.id);
+                        assert_eq!(pick(Some(asked.id)), expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn explicit_tasks_recheck_owner_and_session_choices_together() -> Result<()> {
         let mut db = rusqlite::Connection::open_in_memory()?;
         let tx = db.transaction()?;
@@ -350,6 +403,7 @@ mod tests {
         row.settings = Some(crate::preferences::CallDefaults {
             codex_preset: Some(low.into()),
             antigravity_preset: None,
+            claude_preset: None,
             enabled: true,
             targets: vec!["codex".into()],
             preferred: "auto".into(),

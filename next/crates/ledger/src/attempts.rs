@@ -1,5 +1,6 @@
 //! Adapted from actor_ledger/effects.rs at 68e580ad7ad79c634f211474a3e522253b27a265.
 //! All classes use one reservation. Only native reconciliation can resolve it.
+use crate::Kept;
 use crate::{Journal, decode, encode, id};
 use actor_contract::{
     Attempt, AttemptRef, CommandAnswer, Effect, EffectResult, EffectResultTag, Input, Outcome,
@@ -7,6 +8,7 @@ use actor_contract::{
 };
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
+use std::panic::Location;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
@@ -41,7 +43,7 @@ pub(crate) fn lookup(
     key: &str,
 ) -> Result<Option<(String, Attempt, Option<Outcome>)>> {
     let row = db
-        .query_row(
+        .kept_row(
             "SELECT scope,destination,epoch,number,outcome FROM attempts WHERE attempt_id=?",
             [key],
             |r| {
@@ -68,19 +70,23 @@ pub(crate) fn lookup(
 
 impl Journal {
     /// An accepted item's text and one native disposition, independent of state.
+    #[track_caller]
     pub fn item(&self, actor: &str, input_id: &str) -> Result<Option<Item>> {
-        let db = self.lock()?;
-        item(&db, actor, input_id)
+        self.look(Location::caller(), |db, _| {
+            item(db, self.needs_review(), actor, input_id)
+        })
     }
 
     /// The lookup path never grants another write.
+    #[track_caller]
     pub fn attempt(&self, key: &str) -> Result<Option<(String, Attempt, Option<Outcome>)>> {
-        lookup(&self.lock()?.db, key)
+        self.look(Location::caller(), |db, _| lookup(db, key))
     }
 
     /// Called by the native dispatcher, with the authenticated scope and
     /// destination. The originating item can have been accepted in an earlier turn.
     /// Only the first successful caller receives the bytes and a new number.
+    #[track_caller]
     pub fn claim(
         &self,
         scope: &str,
@@ -93,6 +99,7 @@ impl Journal {
 
     /// SQL only. Never call an authority or re-enter the journal.
     /// Attach native target metadata to a fresh claim. Any error rolls back both.
+    #[track_caller]
     pub fn claim_with(
         &self,
         scope: &str,
@@ -103,17 +110,19 @@ impl Journal {
     ) -> Result<(Attempt, Effect)> {
         id(scope)?;
         encode(reference)?;
-        let mut db = self.lock()?;
-        let access = db.access.clone();
-        db.write(|tx| {
-            let number = self.next_number(tx, scope)?;
-            let (attempt, effect) = reserve(tx, scope, actor, item, reference, number)?;
-            access.extension(|| apply(tx, &attempt))?;
-            Ok((attempt, effect))
+        self.turn(Location::caller(), |db| {
+            let access = db.access.clone();
+            db.write(|tx| {
+                let number = self.next_number(tx, scope)?;
+                let (attempt, effect) = reserve(tx, scope, actor, item, reference, number)?;
+                access.extension(|| apply(tx, &attempt))?;
+                Ok((attempt, effect))
+            })
         })
     }
 
     /// Only matching evidence can turn an unknown result into a final result.
+    #[track_caller]
     pub fn settle(&self, scope: &str, attempt: &Attempt, outcome: &Outcome) -> Result<()> {
         self.settle_with(scope, attempt, outcome, |_, _| Ok(()))
     }
@@ -121,6 +130,7 @@ impl Journal {
     /// SQL only. Queue reports here and apply them outside the transaction.
     /// Attach matching evidence in the same transaction as the inbox result.
     /// The callback also runs for an identical outcome and must be repeatable.
+    #[track_caller]
     pub fn settle_with(
         &self,
         scope: &str,
@@ -129,21 +139,22 @@ impl Journal {
         apply: impl FnOnce(&rusqlite::Transaction, &Attempt) -> Result<()>,
     ) -> Result<()> {
         let bytes = encode(outcome)?;
-        let mut db = self.lock()?;
-        let access = db.access.clone();
-        db.write(|tx| {
-            let (owner, stored, prior) = lookup(tx, &attempt.attempt_id)?
-                .ok_or_else(|| anyhow::anyhow!("unknown attempt"))?;
-            ensure!(owner == scope && stored == *attempt, "attempt mismatch");
-            if prior.as_ref() == Some(outcome) {
-                return access.extension(|| apply(tx, attempt));
-            }
-            ensure!(
-                matches!(prior, None | Some(Outcome::Unknown(_))),
-                "already settled"
-            );
-            report(tx, &attempt.attempt_id, outcome, &bytes)?;
-            access.extension(|| apply(tx, attempt))
+        self.turn(Location::caller(), |db| {
+            let access = db.access.clone();
+            db.write(|tx| {
+                let (owner, stored, prior) = lookup(tx, &attempt.attempt_id)?
+                    .ok_or_else(|| anyhow::anyhow!("unknown attempt"))?;
+                ensure!(owner == scope && stored == *attempt, "attempt mismatch");
+                if prior.as_ref() == Some(outcome) {
+                    return access.extension(|| apply(tx, attempt));
+                }
+                ensure!(
+                    matches!(prior, None | Some(Outcome::Unknown(_))),
+                    "already settled"
+                );
+                report(tx, &attempt.attempt_id, outcome, &bytes)?;
+                access.extension(|| apply(tx, attempt))
+            })
         })
     }
 }
@@ -175,7 +186,8 @@ fn reserve(
     let item = bound;
     ensure!(
         !tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM attempts WHERE destination=? AND scope<>?)",
+            "SELECT EXISTS(SELECT 1 FROM attempts WHERE destination=?1 AND scope<?2)
+             OR EXISTS(SELECT 1 FROM attempts WHERE destination=?1 AND scope>?2)",
             params![reference.session, scope],
             |r| r.get::<_, bool>(0)
         )?,
@@ -259,12 +271,12 @@ pub(crate) fn recover(tx: &rusqlite::Transaction<'_>) -> Result<()> {
 }
 
 pub(crate) fn item(
-    db: &crate::database::Database,
+    db: &Connection,
+    blocked: bool,
     actor: &str,
     input_id: &str,
 ) -> Result<Option<Item>> {
     let row = db
-        .db
         .query_row(
             "SELECT d.payload,attempt_id,consumed,answer,parked,
              EXISTS(SELECT 1 FROM effects WHERE item=d.id AND held=1),d.reason
@@ -287,13 +299,13 @@ pub(crate) fn item(
         let status = match key {
             Some(key) => {
                 let (_, a, outcome) =
-                    lookup(&db.db, &key)?.ok_or_else(|| anyhow::anyhow!("missing reservation"))?;
+                    lookup(db, &key)?.ok_or_else(|| anyhow::anyhow!("missing reservation"))?;
                 match outcome {
                     None => Status::Possible(a),
                     Some(result) => Status::Recorded(a, result),
                 }
             }
-            None if db.blocked || held => Status::Held(
+            None if blocked || held => Status::Held(
                 reason
                     .filter(|value| !value.trim().is_empty())
                     .unwrap_or_else(|| "review required".into()),

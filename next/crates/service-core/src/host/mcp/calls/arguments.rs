@@ -14,7 +14,7 @@ fn arguments(name: &str) -> &'static [Argument] {
             (
                 "provider",
                 true,
-                "codex or antigravity, for purpose review also auto",
+                "codex, antigravity or claude-code, for purpose review also auto",
             ),
             ("purpose", true, "task or review"),
             ("title", true, "text of 1 to 512 characters"),
@@ -139,7 +139,7 @@ pub fn problem(name: &str, args: &Value) -> Option<String> {
     })
 }
 fn provider(id: &str, review: bool) -> bool {
-    matches!(id, "codex" | "antigravity") || (id == "auto" && review)
+    matches!(id, "codex" | "antigravity" | "claude-code") || (id == "auto" && review)
 }
 
 fn result(v: &Value) -> bool {
@@ -228,8 +228,8 @@ mod argument_tests {
             (json!({"text":7}), "text is refused"),
             (json!({"preset":"no spaces"}), "preset is refused"),
             (
-                json!({"provider":"claude-code"}),
-                "provider is refused: codex or antigravity",
+                json!({"provider":"claude"}),
+                "provider is refused: codex, antigravity or claude-code",
             ),
             (json!({"provider":"auto"}), "provider is refused"),
             (

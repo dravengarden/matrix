@@ -19,7 +19,7 @@ pub(super) const WITHIN: usize = 64;
 /// A page alone does not store less than this.
 const WORTH: u64 = 256;
 /// Turns that the totals cover.
-const KEPT: usize = 1000;
+pub(super) const KEPT: usize = 1000;
 /// Prompts that a digest quotes besides the first.
 const LAST: usize = 3;
 /// The quotes of these names are escaped inside any text an agent wrote.
@@ -434,30 +434,60 @@ pub(super) struct Totals {
     pub oldest_ms: Option<u64>,
 }
 
-pub(super) fn totals(tx: &Transaction<'_>, session: &str) -> Result<Totals> {
-    Ok(tx.query_row(
-        "SELECT count(*),count(input),count(cached),coalesce(sum(renewed),0),coalesce(sum(compacted),0),
-           coalesce(sum(input),0),coalesce(sum(output) FILTER(WHERE input NOT NULL),0),
-           coalesce(sum(thought) FILTER(WHERE input NOT NULL),0),
-           coalesce(sum(input) FILTER(WHERE cached NOT NULL),0),coalesce(sum(cached),0),min(ended_ms)
-         FROM (SELECT * FROM service_cache_turns WHERE session=? AND ended>? ORDER BY ended DESC LIMIT ?)",
-        (session, clearing::position(tx, session)?, KEPT),
-        |r| {
-            Ok(Totals {
-                turns: r.get(0)?,
-                measured: r.get(1)?,
-                hits: r.get(2)?,
-                renewed: r.get(3)?,
-                compacted: r.get(4)?,
-                input: r.get(5)?,
-                output: r.get(6)?,
-                thought: r.get(7)?,
-                covered: r.get(8)?,
-                cached: r.get(9)?,
-                oldest_ms: r.get(10)?,
-            })
-        },
-    )?)
+/// Unmeasured turns count as turns only.
+pub(super) fn totals<'a>(turns: impl IntoIterator<Item = &'a Turn>) -> Totals {
+    let mut all = Totals::default();
+    for t in turns {
+        all.turns += 1;
+        all.renewed += u64::from(t.renewed);
+        all.compacted += u64::from(t.compacted);
+        if let Some(input) = t.input {
+            all.measured += 1;
+            all.input = all.input.saturating_add(input);
+            all.output = all.output.saturating_add(t.output.unwrap_or(0));
+            all.thought = all.thought.saturating_add(t.thought.unwrap_or(0));
+            if let Some(cached) = t.cached {
+                all.hits += 1;
+                all.covered = all.covered.saturating_add(input);
+                all.cached = all.cached.saturating_add(cached);
+            }
+        }
+        all.oldest_ms = Some(all.oldest_ms.map_or(t.ended_ms, |at| at.min(t.ended_ms)));
+    }
+    all
+}
+
+/// Reports of the options that are looked at for the model of a turn.
+const REPORTS: usize = 256;
+
+/// The models that the worker reported and since which position, newest first.
+pub(super) fn models(tx: &Transaction<'_>, session: &str) -> Result<Vec<(u64, String)>> {
+    let mut q = tx.prepare(
+        "SELECT f.position,(SELECT json_extract(o.value,'$.currentValue')
+             FROM json_each(CASE WHEN json_valid(e.frame) THEN e.frame ELSE '{}' END,'$.frame.event.options') o
+             WHERE json_extract(o.value,'$.id')='model' LIMIT 1)
+         FROM (SELECT session,epoch,seq,position FROM service_frames INDEXED BY service_frame_kind
+           WHERE session=?1 AND kind='config_options' ORDER BY position DESC LIMIT ?2) f
+         CROSS JOIN transcript_events e ON e.session=f.session AND e.epoch=f.epoch AND e.seq=f.seq
+         ORDER BY f.position DESC",
+    )?;
+    let rows = q
+        .query_map((session, REPORTS), |r| {
+            Ok((r.get(0)?, r.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(at, model)| Some((at, model?)))
+        .collect())
+}
+
+/// The model that was reported last before the end of this turn.
+pub(super) fn model_of<'a>(models: &'a [(u64, String)], turn: &Turn) -> Option<&'a str> {
+    models
+        .iter()
+        .find(|(at, _)| *at < turn.ended)
+        .map(|(_, model)| model.as_str())
 }
 
 impl Joined {
@@ -499,7 +529,7 @@ impl Joined {
         let mut after = String::new();
         while !*stop.borrow() {
             let (service, last) = (self.clone(), after.clone());
-            let next = tokio::task::spawn_blocking(move || -> Result<Option<(String, bool)>> {
+            let next = tasks::blocking(move || -> Result<Option<(String, bool)>> {
                 let next: Option<String> = service.db.read_with(|tx| {
                     Ok(tx
                         .query_row(
@@ -525,7 +555,7 @@ impl Joined {
                 _ => return,
             }
             tokio::select! {
-                () = tokio::time::sleep(pause) => {}
+                () = clock::sleep(pause) => {}
                 _ = stop.changed() => {}
             }
         }
@@ -640,7 +670,9 @@ mod tests {
             if next.facts.through > from {
                 save(&tx, "s", from, &next)?;
             }
-            let found = (load(&tx, "s")?, recent(&tx, "s", 100)?, totals(&tx, "s")?);
+            let turns = recent(&tx, "s", 100)?;
+            let sums = totals(&turns);
+            let found = (load(&tx, "s")?, turns, sums);
             tx.commit()?;
             if next.all {
                 return Ok(found);
@@ -672,6 +704,30 @@ mod tests {
         assert_eq!((sums.covered, sums.cached), (2900, (0..29).sum()));
         assert_eq!((turns[0].cached, turns[0].gap_ms), (Some(28), Some(1000)));
         assert!(!turns[0].person || turns[0].ended == 290);
+        Ok(())
+    }
+
+    #[test]
+    fn a_turn_has_the_model_that_was_reported_before_its_end() -> Result<()> {
+        let mut c = db()?;
+        conversation(&c, 3)?;
+        // As the index of the frames names it.
+        for (at, model) in [(3, "small"), (15, "large")] {
+            let options =
+                json!([{"id":"mode","currentValue":"x"},{"id":"model","currentValue":model}]);
+            c.execute(
+                "UPDATE service_frames SET kind='config_options' WHERE session='s' AND position=?",
+                [at],
+            )?;
+            c.execute(
+                "UPDATE transcript_events SET frame=? WHERE session='s' AND seq=(SELECT seq FROM service_frames WHERE session='s' AND position=?)",
+                (json!({"frame":{"event":{"event":"config_options","options":options}}}).to_string(), at),
+            )?;
+        }
+        let (_, turns, _) = read(&mut c, 64)?;
+        let models = models(&c.transaction()?, "s")?;
+        let of: Vec<_> = turns.iter().map(|t| model_of(&models, t)).collect();
+        assert_eq!(of, [Some("large"), Some("small")]);
         Ok(())
     }
 

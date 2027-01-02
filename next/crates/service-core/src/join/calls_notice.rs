@@ -3,21 +3,44 @@
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 
-/// The tables whose rows can owe a session a notice, with the same columns.
-const OWERS: [&str; 3] = ["agent_calls", "agent_watches", "agent_call_asks"];
+/// The asks among the receipts of their caller, who is in the place of a child.
+macro_rules! asks {
+    () => {
+        "SELECT json_extract(receipt,'$.call') call,caller,caller child,
+           json_extract(receipt,'$.notice') notice,
+           json_extract(receipt,'$.notice_text') notice_text,created_ms"
+    };
+}
+macro_rules! of_asks {
+    () => {
+        " FROM agent_operations WHERE operation GLOB 'ask/*'"
+    };
+}
+/// Whose rows can owe a session a notice, with the same columns.
+const OWERS: [&str; 3] = [
+    "agent_calls",
+    "agent_watches",
+    concat!("(", asks!(), ",rowid", of_asks!(), ")"),
+];
 /// Their rows as one table.
-pub(super) const OWING: &str =
+pub(super) const OWING: &str = concat!(
     "(SELECT call,caller,child,notice,notice_text,created_ms FROM agent_calls
  UNION ALL SELECT call,caller,child,notice,notice_text,created_ms FROM agent_watches
- UNION ALL SELECT call,caller,child,notice,notice_text,created_ms FROM agent_call_asks)";
+ UNION ALL ",
+    asks!(),
+    of_asks!(),
+    ")"
+);
 
 /// Moves the debt of one notice on. An ID is in one of the tables only.
 fn mark(tx: &Transaction<'_>, id: &str, parent: &str, from: &str, to: &str) -> Result<bool> {
-    for table in OWERS {
-        if tx.execute(
-            &format!("UPDATE {table} SET notice=? WHERE call=? AND caller=? AND notice=?"),
-            (to, id, parent, from),
-        )? == 1
+    for update in [
+        "UPDATE agent_calls SET notice=? WHERE call=? AND caller=? AND notice=?",
+        "UPDATE agent_watches SET notice=? WHERE call=? AND caller=? AND notice=?",
+        "UPDATE agent_operations SET receipt=json_set(receipt,'$.notice',?) WHERE operation='ask/'||?
+         AND caller=? AND json_extract(receipt,'$.notice')=?",
+    ] {
+        if tx.execute(update, (to, id, parent, from))? == 1
         {
             return Ok(true);
         }
@@ -86,12 +109,19 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
         WHERE call=? AND state='open'",
         (state, now, notice("call_id"), notice("call"), id),
     )?;
-    if changed == 0 && matches!(state, "finished" | "failed" | "stopped") {
-        tx.execute(
-            "UPDATE agent_calls SET state=? WHERE call=? AND state IN ('unclear','needs_person')",
-            (state, id),
-        )?;
-    }
+    let ends = matches!(state, "finished" | "failed" | "stopped");
+    // The call owes one notice. While nothing of it was handed over, it tells
+    // the end. Afterwards its operation has the earlier words and keeps them.
+    let later = changed == 0
+        && ends
+        && tx.execute(
+            "UPDATE agent_calls SET state=?1,notice_text=CASE
+             WHEN notice<>'owed' OR EXISTS(SELECT 1 FROM service_ops
+                WHERE session=caller AND id='command:notice:'||call) THEN notice_text
+             WHEN input_digest GLOB 'notify:image_*:*' THEN ?2 ELSE ?3 END
+             WHERE call=?4 AND state IN ('unclear','needs_person')",
+            (state, notice("call_id"), notice("call"), id),
+        )? == 1;
     // Its result is stored, so the worker of the child gives its place back at
     // once. The dispatcher ends it once it is idle, also one whose start left
     // while the prompt was taken back. A newer prompt takes this back, and after one that came before the end the usual idle time counts.
@@ -101,7 +131,7 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
             [Clock::row(id)],
         )?;
     }
-    if changed == 1 && matches!(state, "finished" | "failed" | "stopped") {
+    if later || (changed == 1 && ends) {
         // The stop of this call is a newer command of the child too.
         let stop = tx
             .query_row(
@@ -185,7 +215,7 @@ pub(super) fn outcome(
     };
     let id:Option<String>=tx.query_row("SELECT c.call FROM agent_calls c JOIN service_ops o
         ON o.session=c.child AND o.id='command:'||c.prompt
-        WHERE c.child=?1 AND (o.attempt=?2 OR (o.attempt IS NULL AND c.state='open' AND EXISTS(
+        WHERE c.child=?1 AND (o.attempt=?2 OR (o.attempt IS NULL AND c.state IN ('open','needs_person') AND EXISTS(
             SELECT 1 FROM effects e JOIN log l ON e.receipt=l.receipt JOIN service_runs r ON r.revision=l.revision
             WHERE e.effect_id=?2 AND l.actor='session:'||?1 AND r.session=?1)))",
         (&attempt.session,&attempt.attempt_id),|r|r.get(0)).optional()?;
@@ -520,7 +550,7 @@ impl Joined {
         self.check_provider(&reg)?;
         if !reg.owner.signed_in()
             || !self.host_idle(&reg)
-            || self.execution.is_some()
+            || self.dedicated_relay()
             || !matches!((self.gate)(parent), StartGate::Open)
             || self.blocked(parent)?
             || self.login_block(parent, &reg)?.is_some()
@@ -614,7 +644,7 @@ impl Joined {
         ensure!(
             reg.owner.signed_in()
                 && !self.person_only(&reg.provider, Some(&reg.digest))
-                && self.execution.is_none()
+                && !self.dedicated_relay()
                 && matches!((self.gate)(parent), StartGate::Open)
                 && !self.blocked(parent)?
                 && self.db.read_with(|tx| available(tx, parent))?,
@@ -782,6 +812,9 @@ impl Joined {
         })? {
             return Ok(Some("stopped"));
         }
+        if self.interrupted(child, prompt)? {
+            return Ok(Some("needs_person"));
+        }
         let reg = self.registration(child)?;
         let summary = self.summary(child, &reg)?;
         if let Start::Unknown(ref u) = summary.start {
@@ -822,6 +855,39 @@ impl Joined {
                     && i.input_id != "floor"
             }))
         .then_some("needs_person"))
+    }
+
+    /// The prompt waits behind a full stop of the turn before it, or behind a
+    /// worker that ended in that turn. Only a person ends this. A pause, an
+    /// edit of the queue and every step that still goes on are not meant, and
+    /// neither is the first prompt of a child: its start has its own limit.
+    pub(super) fn interrupted(&self, child: &str, prompt: &str) -> Result<bool> {
+        let (_, state) = self.latest(child)?;
+        let cursor = &state["cursor"];
+        let cold = cursor["phase"] == "cold";
+        if !pausing::stands(&state)
+            || !cursor["current"].is_null()
+            || !(cold || (cursor["phase"] == "ready" && state["paused_by_stop"] == true))
+            || !pausing::queue(&state).iter().any(|id| id == prompt)
+        {
+            return Ok(false);
+        }
+        let now = (self.now)();
+        let rests = self.db.read_with(|tx| {
+            Ok(!again::wished(tx, child)?
+                && pausing::mark(tx, child)?.is_none()
+                && queue_lease::current(tx, child, now)?.is_none()
+                && !clearing::waits(tx, child)?
+                && (!cold || machine::view(tx, child)?.is_some_and(|v| v.exited))
+                && tx.query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM service_reloads WHERE session=?1)
+                     AND EXISTS(SELECT 1 FROM agent_calls WHERE child=?1 AND prompt<>?2
+                     AND state NOT IN ('open','needs_person'))",
+                    (child, prompt),
+                    |r| r.get::<_, bool>(0),
+                )?)
+        })?;
+        Ok(rests && !self.finishing_end(child)?)
     }
 
     /// The only prompt of this child was taken back before its worker started.
@@ -993,6 +1059,7 @@ impl Joined {
                 }
             }
         }
+        self.settle_waiting(now)?;
         self.stop_wished().await?;
         let before = {
             let mut rt = self.runtime.lock().unwrap();
@@ -1025,6 +1092,48 @@ impl Joined {
             self.queue_owed(table, &before).await?;
         }
         Ok(())
+    }
+
+    /// A call that waits for a person ends once its prompt is out of the queue,
+    /// whoever took it out, or once the start that the person asked for was
+    /// refused. At most 32 rows in one read, by their own index.
+    fn settle_waiting(&self, now: u64) -> Result<()> {
+        let mut after = 0u64;
+        loop {
+            let rows = self.db.read_with(|tx| {
+                let mut stmt = tx.prepare(
+                    "SELECT rowid,call,child,prompt,EXISTS(SELECT 1 FROM service_dropped
+                        WHERE session=c.child AND id='command:'||c.prompt)
+                     OR EXISTS(SELECT 1 FROM service_ops o JOIN service_retired r ON r.effect=o.attempt
+                        WHERE o.session=c.child AND o.id='command:'||c.prompt AND r.reason=?)
+                     FROM agent_calls c WHERE account=? AND state='needs_person' AND rowid>?
+                     ORDER BY rowid LIMIT 32",
+                )?;
+                let mut rows = stmt
+                    .query_map((calls::TAKEN_BACK, &self.scope, after), |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<(u64, String, String, String, bool)>>>()?;
+                for (_, _, child, _, over) in &mut rows {
+                    *over = *over || refused_start(tx, child)?;
+                }
+                Ok(rows)
+            })?;
+            let Some(last) = rows.last() else {
+                return Ok(());
+            };
+            after = last.0;
+            for (_, id, child, prompt, _) in rows.into_iter().filter(|row| row.4) {
+                if let Ok(Some(state @ ("stopped" | "failed"))) =
+                    self.resting(&id, &child, &prompt, now)
+                {
+                    let done = self.db.write_with(|tx| rest(tx, &id, state, now));
+                    if self.apart(&child, "notices", done).is_some() {
+                        self.changed(&child);
+                    }
+                }
+            }
+        }
     }
 
     async fn queue_owed(&self, table: &str, before: &BTreeMap<String, &'static str>) -> Result<()> {
@@ -1162,6 +1271,7 @@ impl Joined {
         }
         Ok(Some(Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
+            stopping: None,
             session: s.clone(),
             operation: q.operation.clone(),
             start: None,

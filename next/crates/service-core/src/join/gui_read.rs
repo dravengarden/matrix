@@ -47,7 +47,7 @@ async fn page(s: &Joined, body: Value) -> Transcript {
     assert_eq!(r.status(), 200);
     serde_json::from_slice(&to_bytes(r.into_body(), 8 << 20).await.unwrap()).unwrap()
 }
-#[tokio::test]
+#[tasks::test]
 async fn pages() -> Result<()> {
     let (_root, s) = fixture(1)?;
     assert!(page(&s, json!({"session":"n-0"})).await.events.is_empty());
@@ -76,7 +76,7 @@ async fn notices() -> Result<()> {
     assert_eq!(lines.next().await.unwrap()?, "{}\n");
     Ok(())
 }
-#[tokio::test]
+#[tasks::test]
 async fn entire_list() -> Result<()> {
     let (_root, s) = fixture(200)?;
     let Response::Listing(list) = s
@@ -109,7 +109,7 @@ fn raw(epoch: &str, seq: u64) -> String {
     )
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn twenty_thousand_frames() -> Result<()> {
     let (_root, s) = fixture(1)?;
     s.db.write_with(|tx| {
@@ -171,7 +171,7 @@ async fn twenty_thousand_frames() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn private_and_strict() -> Result<()> {
     let (_root, s) = fixture(1)?;
     for p in ["/v1/transcript", "/v1/watch"] {
@@ -197,7 +197,7 @@ async fn private_and_strict() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn live_and_late() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let r = post(&s, "/v1/watch", json!({}), true).await;
@@ -210,7 +210,7 @@ async fn live_and_late() -> Result<()> {
         })?;
         s.follow("n-0", epoch, n + 1).await?;
         assert_eq!(
-            tokio::time::timeout(std::time::Duration::from_secs(1), lines.next())
+            clock::timeout(std::time::Duration::from_secs(1), lines.next())
                 .await?
                 .unwrap()?,
             "{\"session\":\"n-0\"}\n"
@@ -224,7 +224,7 @@ async fn live_and_late() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn one_large_event_is_never_skipped() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let large = raw("z", 1).replace(
@@ -262,7 +262,7 @@ fn generated_limits() {
     assert!(serde_json::from_value::<Summary>(summary).is_err());
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn metadata_uses_only_applied_frames() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let options = json!([{"id":"mode","values":["fast","slow"]}]);
@@ -441,7 +441,7 @@ async fn slow_prior_input_refuses_before_admission() -> Result<()> {
     };
     let mut pending = Vec::new();
     for n in 0..16 {
-        pending.push(tokio::spawn(send(json!({"tag":"prompt","session":"n-0","operation":format!("second-{n}"),"text":"private"}))));
+        pending.push(tasks::spawn(send(json!({"tag":"prompt","session":"n-0","operation":format!("second-{n}"),"text":"private"}))));
     }
     s.dispatch.notified().await;
     let lookup = |n| json!({"tag":"lookup","session":"n-0","operation":format!("second-{n}")});
@@ -466,12 +466,12 @@ async fn slow_prior_input_refuses_before_admission() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn receipt_guard_survives_a_panicking_holder() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let service = s.clone();
     assert!(
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             let _guard = service.active.lock().unwrap();
             panic!("scripted registry failure")
         })
@@ -540,7 +540,7 @@ fn chunk(kind: &str, message: &str, text: &str) -> Value {
 
 /// The words of a message arrive in pieces, and the oldest one counts as much
 /// as the newest.
-#[tokio::test]
+#[tasks::test]
 async fn a_whole_conversation_is_searched() -> Result<()> {
     let (_root, mut s) = fixture(1)?;
     let ask = async |s: &Joined, body: Value| -> Result<SearchResult> {
@@ -673,7 +673,7 @@ async fn a_whole_conversation_is_searched() -> Result<()> {
 }
 
 /// What a person did not write is never told as theirs.
-#[tokio::test]
+#[tasks::test]
 async fn a_search_names_who_wrote_a_message() -> Result<()> {
     let (_root, mut s) = fixture(1)?;
     s.offers.transcript_search = true;
@@ -740,7 +740,7 @@ async fn a_search_names_who_wrote_a_message() -> Result<()> {
 }
 
 /// The clear between two reads of one question.
-#[tokio::test]
+#[tasks::test]
 async fn a_clear_during_a_search_takes_back_what_was_found() -> Result<()> {
     let (_root, s) = fixture(1)?;
     history(&s, 1, 300, |seq| {
@@ -760,7 +760,7 @@ async fn a_clear_during_a_search_takes_back_what_was_found() -> Result<()> {
 
 /// A page compares states by their numbers. One with a higher number than a
 /// notice has what the notice is about.
-#[tokio::test]
+#[tasks::test]
 async fn states_and_notices_have_one_order() -> Result<()> {
     let (_root, mut s) = fixture(1)?;
     s.offers.transcript_follow = true;
@@ -802,7 +802,7 @@ async fn states_and_notices_have_one_order() -> Result<()> {
 }
 
 /// Every frame once, in order, without a question for each.
-#[tokio::test]
+#[tasks::test]
 async fn an_open_conversation_is_sent_as_it_grows() -> Result<()> {
     let (_root, mut s) = fixture(1)?;
     let body = json!({"session":"n-0","after":0});
@@ -831,7 +831,7 @@ async fn an_open_conversation_is_sent_as_it_grows() -> Result<()> {
     assert_eq!(r.status(), 200);
     let mut lines = r.into_body().into_data_stream();
     let mut line = async || -> Result<Followed> {
-        let next = tokio::time::timeout(std::time::Duration::from_secs(2), lines.next()).await?;
+        let next = clock::timeout(std::time::Duration::from_secs(2), lines.next()).await?;
         let bytes = next.context("ended")??;
         assert_eq!(bytes.last(), Some(&b'\n'));
         Ok(serde_json::from_slice(&bytes)?)
@@ -855,11 +855,7 @@ async fn an_open_conversation_is_sent_as_it_grows() -> Result<()> {
     // With the real follow stream caught up, only its idle deadline
     // should end this read. A closed stream is not a quiet one.
     tokio::time::pause();
-    assert!(
-        line()
-            .await
-            .is_err_and(|e| e.is::<tokio::time::error::Elapsed>())
-    );
+    assert!(line().await.is_err_and(|e| e.is::<clock::Elapsed>()));
     tokio::time::resume();
     // A missed notice ends the stream.
     for _ in 0..300 {
@@ -932,7 +928,7 @@ fn call_start_refuses_drift_from_the_saved_child_rule() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn text_work_stops_at_a_control_and_at_the_received_prefix() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let stream = transcript::Stream::new("n-0", "z")?;
@@ -973,7 +969,7 @@ async fn text_work_stops_at_a_control_and_at_the_received_prefix() -> Result<()>
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn quiet_list_rechecks_access_and_keeps_fresh_orders_without_a_body() -> Result<()> {
     let (_root, service) = fixture(2)?;
     let read = |subject: &str, known: &str| {
@@ -1019,7 +1015,53 @@ async fn quiet_list_rechecks_access_and_keeps_fresh_orders_without_a_body() -> R
     Ok(())
 }
 
-#[tokio::test]
+/// A page that asks for its list together with the notices reads it again only
+/// when the list may have begun before the notices did.
+#[tasks::test]
+async fn a_list_tells_which_changes_it_cannot_miss() -> Result<()> {
+    let (_root, service) = fixture(1)?;
+    let app = crate::http::router(service.clone())
+        .merge(service.clone().read_routes())
+        .layer(Extension(Caller::Person {
+            subject: "reader".into(),
+        }));
+    let ask = async |path: &str, body: &'static str, reads: &str| {
+        let request = HttpRequest::post(path)
+            .header("content-type", "application/json")
+            .header("matrix-reads", reads)
+            .body(Body::from(body))?;
+        anyhow::Ok(app.clone().oneshot(request).await?)
+    };
+    let began = async |known: &str| -> Result<u64> {
+        let list = ask(crate::PATH, r#"{"tag":"list"}"#, known).await?;
+        Ok(list.headers()["matrix-began"].to_str()?.parse()?)
+    };
+    let greeting = async || -> Result<u64> {
+        // As the page asks.
+        let reply = ask("/v1/watch", "{}", "order,began,beat").await?;
+        let mut watch = reply.into_body().into_data_stream();
+        let line: Value = serde_json::from_slice(&watch.next().await.unwrap()?)?;
+        line["order"].as_u64().context("no order")
+    };
+    // Both were asked for at once, and nothing changed between them.
+    let list = began("began").await?;
+    assert!(list > greeting().await?);
+    // This change is in neither.
+    service.changed("n-0");
+    assert!(list < greeting().await?);
+    assert!(began("began").await? > greeting().await?);
+    // An older page meets neither.
+    let old = ask(crate::PATH, r#"{"tag":"list"}"#, "order").await?;
+    assert!(!old.headers().contains_key("matrix-began"));
+    let mut old = ask("/v1/watch", "{}", "order")
+        .await?
+        .into_body()
+        .into_data_stream();
+    assert_eq!(&old.next().await.unwrap()?[..], b"{}\n");
+    Ok(())
+}
+
+#[tasks::test]
 async fn quiet_recent_list_starts_with_the_newest_and_visits_every_row_once() -> Result<()> {
     let (_root, service) = fixture(59)?;
     let mut request = json!({"tag":"list"});
@@ -1055,7 +1097,7 @@ async fn quiet_recent_list_starts_with_the_newest_and_visits_every_row_once() ->
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn quiet_record_preserves_notices_and_recovery_text() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let request = serde_json::from_value(json!({"tag":"history","session":"n-0"}))?;
@@ -1097,7 +1139,7 @@ fn antigravity_reports_its_own_command_list_only_when_offered() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn saved_tail_requires_exact_overlap() -> Result<()> {
     use sha2::{Digest, Sha256};
     let (_root, s) = fixture(1)?;
@@ -1163,7 +1205,7 @@ fn event(tx: &rusqlite::Transaction<'_>, seq: u64, raw: String) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_deep_event_hides_only_itself() -> Result<()> {
     for (depth, text, readable) in [
         (200, "plain", true),
@@ -1208,7 +1250,7 @@ async fn a_deep_event_hides_only_itself() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_deep_event_beside_a_picture_an_inline_answer_and_a_link() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let call = |seq, body: Value| {
@@ -1228,8 +1270,16 @@ async fn a_deep_event_beside_a_picture_an_inline_answer_and_a_link() -> Result<(
         json!({"document":{"schema":"cowboy.widget/1","title":"t","root":
             {"type":"image","alt":"a","src":{"kind":"event","seq":seq}}}})
     };
-    let publish =
-        |op, seq| s.write_widget("n-0", op, "widgets.publish", &picture(seq), |_| Ok(true));
+    let publish = |op, seq| {
+        s.write_widget(
+            "n-0",
+            op,
+            "widgets.publish",
+            &picture(seq),
+            &Default::default(),
+            |_| Ok(true),
+        )
+    };
     assert_eq!(publish("one", 1)?["state"], "ok");
     assert_eq!(publish("two", 3)?["error"]["code"], "invalid_widget");
     let source = serde_json::from_value(json!({"session":"n-0","before":4,"available":true}))?;
@@ -1241,12 +1291,19 @@ async fn a_deep_event_beside_a_picture_an_inline_answer_and_a_link() -> Result<(
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_widget_is_sent_at_its_first_and_latest_position() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let document = |n: u64| json!({"schema":"cowboy.widget/1","title":format!("step {n}"),"root":{"type":"text","text":"x".repeat(4000)}});
     let write = |n: u64, action, args| -> Result<()> {
-        let done = s.write_widget("n-0", &format!("op{n}"), action, &args, |_| Ok(true))?;
+        let done = s.write_widget(
+            "n-0",
+            &format!("op{n}"),
+            action,
+            &args,
+            &Default::default(),
+            |_| Ok(true),
+        )?;
         assert_eq!(done["state"], "ok", "{done}");
         Ok(())
     };
@@ -1302,7 +1359,7 @@ fn sidebar_open_watches_match_the_sender_only() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn sidebar_sender_sees_watched_resolution_and_end() -> Result<()> {
     let (_dir, s) = fixture(3)?;
     s.db.write_with(|tx| {
@@ -1357,7 +1414,7 @@ impl Joined {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn reply_boundary_text_runs_keep_exact_frame_bytes() -> Result<()> {
     let (_root, s) = fixture(1)?;
     history(&s, 1, 150, |i| {
@@ -1404,7 +1461,7 @@ async fn reply_boundary_text_runs_keep_exact_frame_bytes() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn reply_boundary_complete_small_opening_only_by_agreement() -> Result<()> {
     let (_root, s) = fixture(1)?;
     history(&s, 1, 80, |i| {
@@ -1437,7 +1494,7 @@ async fn reply_boundary_complete_small_opening_only_by_agreement() -> Result<()>
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn reply_boundary_phone_takes_thirteen_short_exchanges_in_one_read() -> Result<()> {
     let (_root, s) = fixture(1)?;
     history(&s, 1, 660, |i| {
@@ -1467,7 +1524,7 @@ async fn reply_boundary_phone_takes_thirteen_short_exchanges_in_one_read() -> Re
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn reply_boundary_packed_tail_matches_service_37() -> Result<()> {
     let (_root, s) = fixture(1)?;
     history(&s, 1, 3, |i| {
@@ -1521,7 +1578,7 @@ async fn reply_boundary_packed_tail_matches_service_37() -> Result<()> {
 }
 
 /// A report replaces the tasks of its owner, and a daemon is no reason to wait.
-#[tokio::test]
+#[tasks::test]
 async fn daemons_are_counted_apart_from_other_work() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let report = |seq: u64, owner: &str, tasks: &[(&str, &str)]| {
@@ -1581,7 +1638,7 @@ async fn daemons_are_counted_apart_from_other_work() -> Result<()> {
 }
 
 /// The reports of earlier workers are never searched for those of this one.
-#[tokio::test]
+#[tasks::test]
 async fn old_reports_do_not_make_the_daemons_dearer() -> Result<()> {
     let (_root, s) = fixture(1)?;
     s.db.write_with(|tx| {
@@ -1600,7 +1657,7 @@ async fn old_reports_do_not_make_the_daemons_dearer() -> Result<()> {
             )?;
             Ok(())
         })?;
-        let begun = std::time::Instant::now();
+        let begun = clock::Instant::now();
         steps.push(s.db.read_with(|tx| {
             let mut q = tx.prepare(states::REPORTED)?;
             assert!(q.query(("n-0", states::REPORTS))?.next()?.is_none());
@@ -1613,7 +1670,7 @@ async fn old_reports_do_not_make_the_daemons_dearer() -> Result<()> {
 }
 
 /// Nothing was ever begun: the child never started. A call has its own row.
-#[tokio::test]
+#[tasks::test]
 async fn a_child_that_never_worked_failed_to_start() -> Result<()> {
     let (_root, s) = fixture(1)?;
     let mut row = s.summary("n-0", &s.registration("n-0")?)?;

@@ -6,9 +6,12 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import tomllib
 
 def run(binary, name, root, cut):
-    env = dict(os.environ, JOIN_TEST_ROOT=str(root), JOIN_CUT=str(cut))
+    # No cargo starts it, so it gets the stack for a test from here.
+    stack = tomllib.loads(Path(".cargo/config.toml").read_text())["env"]["RUST_MIN_STACK"]
+    env = dict(os.environ, JOIN_TEST_ROOT=str(root), JOIN_CUT=str(cut), RUST_MIN_STACK=stack)
     child = subprocess.Popen([binary, "--ignored", "--exact", name, "--nocapture"],
                              env=env, start_new_session=True, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT)
@@ -63,7 +66,7 @@ with tempfile.TemporaryDirectory() as folder:
                 std::process::Command::new("kill").arg("-KILL").arg(std::process::id().to_string()).status().unwrap();
                 panic!("kill failed");"""
     before='if let Ok(cut)=std::env::var("JOIN_CUT") && cut=="before" {'+kill+'}'
-    after='?; if let Ok(cut)=std::env::var("JOIN_CUT") && cut=="after" {'+kill+'} Ok(())'
+    after='.and_then(|()| {if let Ok(cut)=std::env::var("JOIN_CUT") && cut=="after" {'+kill+'} Ok(())})'
     pages.write_text(head+marker+before+rest.replace(end,end+after,1))
     build=subprocess.check_output(["cargo","test","--locked","-p","service","--test","joined",
         "--no-run","--message-format=json","--target-dir",str(Path.cwd()/"target/kill-test")],cwd=root)

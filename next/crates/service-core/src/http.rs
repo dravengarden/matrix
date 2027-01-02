@@ -40,6 +40,8 @@ pub(crate) fn reads(headers: &HeaderMap, field: &str) -> bool {
     let named = headers.get(READS).and_then(|v| v.to_str().ok());
     named.is_some_and(|v| v.split(',').any(|name| name == field))
 }
+/// The number of the count of notices at which the read of a list began.
+pub(crate) const BEGAN: &str = "matrix-began";
 pub(crate) const LEDGER_HEADER: &str = "matrix-ledger";
 pub(crate) const IN_PROGRESS: &str = "still in progress";
 
@@ -289,7 +291,7 @@ async fn command<B: Backend>(
         _ if request.key().is_some() => "write",
         _ => "read",
     };
-    let task = tokio::spawn(timings::carry(REASON.scope(
+    let task = tasks::spawn(timings::carry(REASON.scope(
         std::cell::Cell::new("backend_error"),
         async move {
             let _slot = slot;
@@ -323,6 +325,10 @@ async fn command<B: Backend>(
                     .unwrap_or_default()
                     .to_owned()
             });
+            // Before the list is read: it has all that was changed until then.
+            let began = (matches!(input, Request::ListSessions(_)) && reads(&headers, "began"))
+                .then(|| backend.order())
+                .flatten();
             let outcome = BROWSER
                 .scope(
                     browser.map(|Extension(b)| (b, request.clone())),
@@ -378,6 +384,9 @@ async fn command<B: Backend>(
             }
             if let Some(order) = order {
                 response.headers_mut().insert("matrix-order", order.into());
+            }
+            if let Some(began) = began.filter(|_| response.status().is_success()) {
+                response.headers_mut().insert(BEGAN, began.into());
             }
             if allowed {
                 response.extensions_mut().insert(ReadOnly);
@@ -597,6 +606,11 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
                 }
             }
         }
+    }
+    if !reads("stopping")
+        && let Response::Accepted(accepted) = response
+    {
+        accepted.stopping = None;
     }
     if !reads("pause_mark") {
         match response {
@@ -826,13 +840,13 @@ fn classify(error: &anyhow::Error) -> &'static str {
         _ if error.is::<serde_json::Error>() => "invalid_json",
         "review required" => "review_required",
         _ if error.is::<pack_host::Rejected>() => "pack_rejected",
-        _ if error.is::<tokio::time::error::Elapsed>() => "deadline",
+        _ if error.is::<clock::Elapsed>() => "deadline",
         _ if error.is::<std::io::Error>() => "io_error",
         _ => "backend_error",
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn diagnostic_codes_do_not_include_error_text() {
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     drop(tx);
@@ -840,7 +854,7 @@ async fn diagnostic_codes_do_not_include_error_text() {
         classify(&anyhow::Error::new(rx.await.unwrap_err()).context("private")),
         "channel_closed"
     );
-    let task = tokio::spawn(std::future::pending::<()>());
+    let task = tasks::spawn(std::future::pending::<()>());
     task.abort();
     assert_eq!(classify(&task.await.unwrap_err().into()), "inner_cancelled");
     assert_eq!(classify(&anyhow::anyhow!("private")), "backend_error");
@@ -871,7 +885,7 @@ fn quiet_list_changes_in_timestamps_need_no_second_body() {
     assert_eq!(versioned("reader", &mut view, known, true).status(), 200);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn list_choices_once() {
     let mut rows = Vec::new();
     for (i, mode) in ["a", "b", "a", "b"].iter().enumerate() {

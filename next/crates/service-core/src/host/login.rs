@@ -13,6 +13,7 @@ mod shared;
 use super::{Account, Authority, Route, ac, now, protected};
 use crate::account_client::generated::{AccountCommand as Command, LoginView};
 use anyhow::{Context, Result, ensure};
+use aside::Mutex;
 use ledger::Journal;
 pub(in crate::host) use limits::Answer;
 use machine_wire::{
@@ -24,9 +25,10 @@ use records::{Records, Row};
 pub(in crate::host) use resets::{Order as ResetOrder, Spent, credit as reset_credit};
 use sha2::{Digest, Sha256};
 pub(in crate::host) use shared::{Shared, google_ready, usage_ready};
+use std::collections::BTreeMap;
 use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 #[derive(Default)]
@@ -57,6 +59,8 @@ pub(in crate::host) struct Login {
     signer: Option<portable::SigningKey>,
     generation: AtomicU64,
     live: Mutex<Live>,
+    /// As in `live`, which stays locked while a row is written.
+    installed: AtomicBool,
     limits: Mutex<Option<limits::Reading>>,
     resets: Mutex<resets::Resets>,
     /// One sign-in serves this and other Machines.
@@ -64,7 +68,7 @@ pub(in crate::host) struct Login {
 }
 fn nonce() -> Result<String> {
     let mut id = [0; 16];
-    getrandom::fill(&mut id).map_err(|_| anyhow::anyhow!("randomness unavailable"))?;
+    ids::fill(&mut id).map_err(|_| anyhow::anyhow!("randomness unavailable"))?;
     Ok(format!("control-{:032x}", u128::from_be_bytes(id)))
 }
 type SendFrame<'a> = dyn Fn(Out) -> bool + 'a;
@@ -144,6 +148,7 @@ impl Login {
             binding: b,
             generation,
             live: Mutex::default(),
+            installed: AtomicBool::default(),
             limits: Mutex::default(),
             resets: Mutex::default(),
             place: None,
@@ -156,7 +161,7 @@ impl Login {
         self.binding.automation_subscription()
     }
     pub fn installed(&self) -> bool {
-        self.live.try_lock().is_ok_and(|live| live.installed)
+        self.installed.load(Ordering::Acquire)
     }
     pub fn current(&self) -> Option<u64> {
         let n = self.generation.load(Ordering::Acquire);
@@ -242,13 +247,17 @@ impl Login {
         let mut live = self.live.lock().unwrap();
         let before = live.installed;
         live.installed = plugins.iter().any(|p| self.active_package(p));
+        self.installed.store(live.installed, Ordering::Release);
         if let Some(place) = self.place.as_ref().filter(|_| live.installed && !before) {
             self.one_reconnected(place);
         }
     }
     pub fn disconnected(&self) {
         self.taken();
-        *self.live.lock().unwrap() = Live::default();
+        let mut live = self.live.lock().unwrap();
+        *live = Live::default();
+        self.installed.store(false, Ordering::Release);
+        drop(live);
         // A lost line ends the reading. It is never repeated on the next one.
         *self.limits.lock().unwrap() = None;
     }
@@ -393,11 +402,10 @@ impl Login {
     ) -> Result<Option<LoginView>> {
         let fresh = route.account.as_ref().is_some_and(|a| a.fresh());
         let _opening = if fresh && matches!(cmd, Command::BeginLogin(_)) {
-            ensure!(
-                route.account.as_ref().is_some_and(|a| !a.admitted),
-                "close admission before sign-in"
-            );
-            Some(self.browser_change.try_lock()?)
+            let change = self.browser_change.try_lock()?;
+            let account = route.account.as_ref().context("no placement")?;
+            protected::open(account, &route.authority, &route.scope, who)?;
+            Some(change)
         } else {
             None
         };
@@ -797,9 +805,7 @@ impl Login {
                 let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&identity)?));
                 ensure!(
                     !protected::covers(&row.binding.provider)
-                        || (!account.admitted
-                            && !row.binding.adopted
-                            && protected::independent(account, &state))
+                        || (!row.binding.adopted && protected::independent(account, &state))
                         || old.is_some_and(|it| it.identity == hash),
                     "another identity"
                 );
@@ -856,22 +862,24 @@ fn known_reason(detail: Option<&str>) -> &str {
 fn google_address(url: &str) -> bool {
     browser_address("antigravity", url)
 }
+/// The sign-in pages that the official programs name, host and path. The page
+/// reads the same list. Claude Code holds two: it printed the first one without
+/// a network, and names the second one as its address for subscriptions.
+static SIGN_IN: std::sync::LazyLock<BTreeMap<String, Vec<String>>> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../service/account/sign-in.json"))
+            .expect("a list of addresses")
+    });
 fn browser_address(provider: &str, url: &str) -> bool {
-    let addresses: &[&str] = match provider {
-        "antigravity" => &[
-            "https://accounts.google.com/o/oauth2/v2/auth?",
-            "https://accounts.google.com/o/oauth2/auth?",
-        ],
-        "claude-code" => &["https://claude.ai/oauth/authorize?"],
-        _ => return false,
+    let Some(addresses) = SIGN_IN.get(provider) else {
+        return false;
     };
     url.len() <= 8192
         && url
             .bytes()
             .all(|b| b.is_ascii_graphic() && !matches!(b, b'#' | b'\\'))
-        && addresses.iter().any(|prefix| {
-            url.strip_prefix(prefix)
-                .is_some_and(|query| !query.is_empty())
+        && url.split_once('?').is_some_and(|(page, query)| {
+            !query.is_empty() && addresses.iter().any(|known| known == page)
         })
 }
 

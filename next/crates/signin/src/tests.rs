@@ -470,7 +470,7 @@ fn agent(session: &str) -> Result<Who, Refusal> {
     })
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn the_owner_signs_in_and_stays_signed_in_after_a_restart() {
     let mut w = World::new();
     let started = w.start().await;
@@ -493,7 +493,7 @@ async fn the_owner_signs_in_and_stays_signed_in_after_a_restart() {
     assert_eq!(w.who(Ask::default().session(&token)), owner());
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_callback_that_does_not_belong_to_the_started_sign_in_is_refused() {
     let w = World::new();
     for case in 0..7 {
@@ -527,7 +527,7 @@ async fn a_callback_that_does_not_belong_to_the_started_sign_in_is_refused() {
     assert_eq!((w.sessions(), w.token_requests()), (0, 0));
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_sign_in_works_once_and_only_for_five_minutes() {
     let w = World::new();
     let started = w.start().await;
@@ -560,7 +560,7 @@ async fn a_sign_in_works_once_and_only_for_five_minutes() {
 
 /// An installed app has no address bar: a refusal leads back into it, with a
 /// word it knows, and never to the issuer.
-#[tokio::test]
+#[tasks::test]
 async fn a_refused_sign_in_returns_to_the_app() {
     async fn word(response: Response) -> String {
         let body = axum::body::to_bytes(response.into_body(), 4096)
@@ -587,7 +587,7 @@ async fn a_refused_sign_in_returns_to_the_app() {
     assert_eq!(word(full).await, "/?sign-in=busy");
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn only_a_correct_id_token_of_the_owner_counts() {
     let w = World::new();
     let good = Token::default;
@@ -716,7 +716,7 @@ async fn only_a_correct_id_token_of_the_owner_counts() {
     assert_eq!(clocks_apart.status(), StatusCode::SEE_OTHER);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn only_the_present_keys_of_the_issuer_count() {
     let w = World::new();
     w.sign_in().await;
@@ -747,7 +747,7 @@ async fn only_the_present_keys_of_the_issuer_count() {
     assert_eq!(failed.status(), StatusCode::UNAUTHORIZED);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_flood_of_starts_never_reaches_the_limit_of_the_issuer() {
     let w = World::new();
     let begin = || call(w.signin.routes(), Method::GET, SIGN_IN, Ask::default());
@@ -778,7 +778,7 @@ async fn a_flood_of_starts_never_reaches_the_limit_of_the_issuer() {
     assert_eq!(done.status(), StatusCode::SEE_OTHER);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn only_a_person_who_opens_the_address_starts_a_sign_in() {
     let w = World::new();
     let from = |site: &'static str, mode: &'static str, dest: &'static str| {
@@ -817,7 +817,7 @@ async fn only_a_person_who_opens_the_address_starts_a_sign_in() {
     assert!(cookie_of(&done, SESSION_COOKIE).is_some());
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn strangers_have_three_starts_and_leave_one_to_a_signed_in_browser() {
     let w = World::new();
     let token = w.sign_in().await;
@@ -838,7 +838,7 @@ async fn strangers_have_three_starts_and_leave_one_to_a_signed_in_browser() {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_session_ends_by_time_by_sign_out_and_by_configuration() {
     let mut w = World::new();
     let token = w.sign_in().await;
@@ -897,7 +897,7 @@ async fn a_session_ends_by_time_by_sign_out_and_by_configuration() {
     assert_eq!(w.who(Ask::default().session(&second)), owner());
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_cookie_of_another_name_never_decides() {
     let w = World::new();
     let token = w.sign_in().await;
@@ -926,7 +926,7 @@ async fn a_cookie_of_another_name_never_decides() {
     assert_eq!(who(&["x=ü".as_bytes()]), none);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_changing_request_of_a_browser_must_come_from_the_own_page() {
     let w = World::new();
     let token = w.sign_in().await;
@@ -959,7 +959,7 @@ async fn a_changing_request_of_a_browser_must_come_from_the_own_page() {
     assert_eq!(ask(Method::POST, program()), agent("s1"));
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_program_has_its_own_revocable_credential_and_is_never_a_person() {
     let mut w = World::new();
     let person = w.sign_in().await;
@@ -1024,7 +1024,7 @@ async fn a_program_has_its_own_revocable_credential_and_is_never_a_person() {
     assert_eq!(w.who(kept), agent("host.a:1"));
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn nothing_behind_the_guard_runs_without_a_verified_asker() {
     let w = World::new();
     let ran = Arc::new(AtomicU64::new(0));
@@ -1054,7 +1054,7 @@ async fn nothing_behind_the_guard_runs_without_a_verified_asker() {
     assert!(String::from_utf8_lossy(&body).contains(OWNER));
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_store_that_cannot_be_read_signs_nobody_in() {
     let w = World::new();
     let token = w.sign_in().await;
@@ -1148,7 +1148,7 @@ async fn the_way_out_takes_no_redirect_no_large_answer_and_no_plain_text() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let hits = Arc::new(AtomicU64::new(0));
     let count = hits.clone();
-    std::thread::spawn(move || {
+    tasks::thread(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             count.fetch_add(1, Ordering::SeqCst);
@@ -1191,7 +1191,7 @@ async fn the_way_out_takes_no_redirect_no_large_answer_and_no_plain_text() {
     assert!(oidc::unix_now() > 1_700_000_000);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn r10_browser_session() {
     let mut w = World::new();
     w.reopen(|c| c.session_seconds = 43_200);
@@ -1240,7 +1240,7 @@ async fn r10_browser_session() {
     );
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn r10_origin_bound_sign_in() {
     let mut w = World::new();
     let other = "https://second.test:8443";
@@ -1332,7 +1332,7 @@ fn primary_host() -> Ask {
     Ask::default().with(header::HOST, &ORIGIN["https://".len()..])
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn dd1_me_rejects_the_other_configured_origin() {
     let mut w = World::new();
     let token = w.sign_in().await;
@@ -1345,7 +1345,7 @@ async fn dd1_me_rejects_the_other_configured_origin() {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn dd1_sign_in_rejects_the_other_configured_origin_before_contacting_issuer() {
     let mut w = World::new();
     let other = "https://second.test";
@@ -1357,7 +1357,7 @@ async fn dd1_sign_in_rejects_the_other_configured_origin_before_contacting_issue
     w.start_at(primary_host().origin(ORIGIN)).await;
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn dd1_me_rejects_bearer_alongside_valid_browser_cookie() {
     let w = World::new();
     let token = w.sign_in().await;
@@ -1383,7 +1383,7 @@ fn dd1_single_origin_outer_guard_requires_host() {
 
 mod revocation;
 
-#[tokio::test]
+#[tasks::test]
 async fn all_browsers_requires_recent_approval_and_ends_other_browsers_first() {
     let w = World::new();
     let old = w.sign_in().await;
@@ -1425,7 +1425,7 @@ async fn all_browsers_requires_recent_approval_and_ends_other_browsers_first() {
     assert_eq!(w.who(ask(&later)), owner());
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_browser_cannot_register_while_all_sessions_are_ending() {
     let w = World::new();
     let token = w.sign_in().await;
@@ -1444,7 +1444,7 @@ async fn a_browser_cannot_register_while_all_sessions_are_ending() {
     );
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn browser_inventory_is_private_scoped_and_expires() {
     let w = World::new();
     let old = w.sign_in().await;
@@ -1509,7 +1509,7 @@ async fn browser_inventory_is_private_scoped_and_expires() {
     );
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn only_the_recent_browser_can_widen_an_edit() {
     let w = World::new();
     let old = w.sign_in().await;
@@ -1536,7 +1536,7 @@ async fn only_the_recent_browser_can_widen_an_edit() {
         .unwrap();
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn extension_proof_is_the_same_recent_browser_as_global_logout() {
     let w = World::new();
     let cookie = w.sign_in().await;
@@ -1554,7 +1554,7 @@ async fn extension_proof_is_the_same_recent_browser_as_global_logout() {
     );
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn selected_profile_only_and_sessions_are_bound_to_its_issuer() {
     use cardea_core::{installation::STANDARD_ISSUER, kernel_v4::machine};
     use serde_json::{Value, json};

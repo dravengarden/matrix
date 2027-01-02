@@ -1391,10 +1391,10 @@ fn a_confirmed_gateway_passes_start_and_first_prompt_and_keeps_the_bound_launch(
     request.attempt.attempt_id = "prompt".into();
     // A worker can still report exit for one second after key delivery.
     if matches!(route.guard(&request), Err(machine_link::Error::Busy)) {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let end = clock::Instant::now() + std::time::Duration::from_secs(2);
         while !w.login(NEAR).released() {
-            assert!(std::time::Instant::now() < end, "prompt never released");
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert!(clock::Instant::now() < end, "prompt never released");
+            clock::block(std::time::Duration::from_millis(20));
         }
     }
     assert!(route.guard(&request).is_ok());
@@ -1656,7 +1656,7 @@ fn an_unfinished_native_login_cannot_block_or_replace_shared_delivery() -> Resul
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn shared_google_on_two_authorized_machines() -> Result<()> {
     let root = tempfile::tempdir()?;
     let w = World::provider(root.path(), "antigravity")?;
@@ -2136,7 +2136,7 @@ fn claim_never_waits_for_delivery_while_holding_the_link() -> Result<()> {
         scope.spawn(move || {
             let _ = tx.send(login.confirmed_credential());
         });
-        let result = rx.recv_timeout(std::time::Duration::from_secs(2));
+        let result = clock::recv_timeout(&rx, std::time::Duration::from_secs(2));
         drop(guard);
         assert_eq!(result, Ok(None));
     });
@@ -2289,7 +2289,7 @@ impl World {
 
 /// One confirmed reset is one frame to one Machine, recorded before it
 /// leaves. Its end is never called "not spent" unless that is certain.
-#[tokio::test]
+#[tasks::test]
 async fn a_confirmed_reset_is_sent_once_and_never_again_by_itself() -> Result<()> {
     use super::super::super::dashboard::quotas::{Answer, resets::Reset};
     let root = tempfile::tempdir()?;
@@ -2392,7 +2392,7 @@ impl World {
 
 /// The quota vanished: the account moved to the shared sign-in, and no
 /// session of it ran on any Machine. Its reader needs none.
-#[tokio::test]
+#[tasks::test]
 async fn codex_is_read_without_a_worker_after_the_shared_sign_in() -> Result<()> {
     use super::super::super::dashboard::quotas::Answer;
     let root = tempfile::tempdir()?;
@@ -2436,7 +2436,7 @@ fn codex_world(root: &Path) -> Result<(World, Arc<CodexReader>, CodexQuotas)> {
     Ok((w, reader, q))
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn codex_asks_the_other_machine_only_while_one_is_away() -> Result<()> {
     use super::super::super::dashboard::quotas::Answer;
     let root = tempfile::tempdir()?;
@@ -2476,7 +2476,7 @@ async fn codex_asks_the_other_machine_only_while_one_is_away() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn codex_asks_the_machine_with_the_most_live_sessions() -> Result<()> {
     use super::super::super::dashboard::quotas::{Answer, Quotas};
     let root = tempfile::tempdir()?;
@@ -2501,7 +2501,7 @@ async fn codex_asks_the_machine_with_the_most_live_sessions() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn an_expired_codex_access_is_shown_and_renews_nothing() -> Result<()> {
     use super::super::super::dashboard::quotas::Answer;
     let root = tempfile::tempdir()?;
@@ -2537,7 +2537,7 @@ async fn an_expired_codex_access_is_shown_and_renews_nothing() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_used_up_codex_limit_is_read_and_other_holds_stop_the_question() -> Result<()> {
     use super::super::super::dashboard::quotas::Answer;
     let root = tempfile::tempdir()?;
@@ -2555,7 +2555,7 @@ async fn a_used_up_codex_limit_is_read_and_other_holds_stop_the_question() -> Re
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn the_codex_quota_comes_back_after_a_restart_and_a_new_sign_in() -> Result<()> {
     use super::super::super::dashboard::quotas::Answer;
     let root = tempfile::tempdir()?;
@@ -2661,7 +2661,7 @@ fn the_codex_question_passes_the_line_only_for_its_current_replica() -> Result<(
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn codex_after_37_replaces_place_generation_and_verifies_storage() -> Result<()> {
     use super::super::super::dashboard::quotas::Answer;
     let root = tempfile::tempdir()?;

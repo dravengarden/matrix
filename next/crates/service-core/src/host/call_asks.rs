@@ -15,14 +15,14 @@ pub(super) fn routes(cfg: &Config, root: Joined, mut stop: watch::Receiver<bool>
     };
     let allowed = Arc::new(Notify::new());
     let (live, starter, wake) = (cfg.everyday.clone(), root.clone(), allowed.clone());
-    tokio::spawn(async move {
+    tasks::spawn(async move {
         loop {
             // An error leaves it for the next look.
             let _ = starter.start_approved(live.calls(policy).limits).await;
             tokio::select! {
                 _ = stop.changed() => return,
                 () = wake.notified() => {}
-                () = tokio::time::sleep(AGAIN) => {}
+                () = clock::sleep(AGAIN) => {}
             }
         }
     });
@@ -33,7 +33,7 @@ pub(super) fn routes(cfg: &Config, root: Joined, mut stop: watch::Receiver<bool>
                 if !root.owns_session(who.clone(), &q.session) {
                     return Err(Code::FORBIDDEN);
                 }
-                let decided = tokio::task::spawn_blocking(move || root.decide_asks(who, &q))
+                let decided = tasks::blocking(move || root.decide_asks(who, &q))
                     .await
                     .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
                 match decided {

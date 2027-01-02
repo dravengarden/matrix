@@ -187,6 +187,9 @@ const OPEN_EFFORTS: &[&str] = &["low", "medium", "high", "default", "none", "min
 
 /// Retired models, and efforts that only a person may choose.
 fn allowed(choice: &Choice) -> Result<()> {
+    if agent_use::persons_model(&choice.provider, choice.model.as_deref()) {
+        return Err(No(agent_use::PERSONS_MODEL, None).into());
+    }
     if choice.provider != "codex" {
         return Ok(());
     }
@@ -329,18 +332,25 @@ impl Joined {
         if !self.agent_profiles {
             return Ok(Vec::new());
         }
-        let (agents, choices) = self
-            .db
-            .read_with(|tx| Ok((profiles::list(tx, &owner)?, agent_use::read(tx, &owner)?)))?;
+        let (agents, choices, begins) = self.db.read_with(|tx| {
+            Ok((
+                profiles::list(tx, &owner)?,
+                agent_use::read(tx, &owner)?,
+                Self::begins(tx, caller)?,
+            ))
+        })?;
         agents
             .iter()
             .filter(|agent| !agent.archived())
             .map(|agent| {
                 let mut row = serde_json::to_value(agent)?;
-                let account = agent.runs().1;
+                let (provider, account, ..) = agent.runs();
                 if choices.denies(&self.db.account(&account)) {
                     row["usable"] = json!(false);
                     row["unusable_reason"] = json!(agent_use::DENIED);
+                } else if !begins.with(&provider) {
+                    row["usable"] = json!(false);
+                    row["unusable_reason"] = json!(agent_use::UNTICKED);
                 }
                 Ok(row)
             })
@@ -407,11 +417,13 @@ impl Joined {
 
     fn choice_here(
         &self,
-        owner: &str,
+        (caller, owner): (&str, &str),
         w: &Wanted,
         matches_project: &impl Fn(&project::Project) -> bool,
     ) -> Result<Choice> {
-        let choices = self.db.read_with(|tx| agent_use::read(tx, owner))?;
+        let (choices, begins) = self
+            .db
+            .read_with(|tx| Ok((agent_use::read(tx, owner)?, Self::begins(tx, caller)?)))?;
         let eligible = |provider: &str, account: &str| {
             let runs = |service: &Joined| {
                 service.scope == account
@@ -421,7 +433,9 @@ impl Joined {
                         .as_ref()
                         .is_some_and(|projects| projects.values().any(&matches_project))
             };
-            if self.members.is_empty() {
+            if !begins.with(provider) {
+                false
+            } else if self.members.is_empty() {
                 self.catalog.pin(provider).is_ok() && runs(self)
             } else {
                 self.members.values().any(|(p, s)| p == provider && runs(s))
@@ -441,8 +455,8 @@ impl Joined {
         let here = |p: &project::Project| {
             own.as_deref() == Some(p.machine.as_str()) && reg.project() == Some(p.name.as_str())
         };
-        let choice = self.choice_here(owner, w, &here)?;
-        if choice.provider.starts_with("claude") || self.person_only_account(&choice.provider) {
+        let choice = self.choice_here((caller, owner), w, &here)?;
+        if self.person_only_account(&choice.provider) {
             return Err(No("provider_refused", None).into());
         }
         let (model, effort) = (choice.model.as_deref(), choice.effort.as_deref());
@@ -518,22 +532,15 @@ impl Joined {
         else {
             return Err(No(ELSEWHERE, None).into());
         };
-        if w.runtime
-            .as_ref()
-            .is_some_and(|runtime| *runtime != machine)
-        {
-            return no(
-                "runtime_policy",
-                "an agent runs on the Machine of its checkout here; omit runtime_machine_id",
-            );
-        }
         let Some(cwd) = w.project.as_deref().or_else(|| reg.project()) else {
             return no("unknown_workspace", "give cwd, the name of a project");
         };
         let matches_project =
             |p: &project::Project| p.machine == machine && (p.name == cwd || p.source_path == cwd);
-        let choice = self.choice_here(owner, w, &matches_project)?;
-        if choice.provider.starts_with("claude") || self.person_only_account(&choice.provider) {
+        let choice = self.choice_here((caller, owner), w, &matches_project)?;
+        if (choice.provider.starts_with("claude") && choice.provider != "claude-code")
+            || self.person_only_account(&choice.provider)
+        {
             return Err(No(PERSON_ONLY, None).into());
         }
         allowed(&choice)?;
@@ -560,6 +567,23 @@ impl Joined {
         if of.is_empty() {
             return Err(No("provider_not_installed", None).into());
         }
+        let all: Vec<_> = of.iter().map(|(_, s, _)| *s).collect();
+        let fitting: Vec<_> = match w.runtime.as_deref() {
+            Some(runtime) => (all.iter().copied())
+                .filter(|s| s.head.as_deref().unwrap_or(&machine) == runtime)
+                .collect(),
+            None if choice.account.is_some() => all,
+            None => Self::nearest(all),
+        };
+        if fitting.is_empty() {
+            return no(
+                "runtime_policy",
+                "this agent does not run there for this project; omit runtime_machine_id",
+            );
+        }
+        let of: Vec<_> = (of.into_iter())
+            .filter(|(_, s, _)| fitting.iter().any(|f| f.scope == s.scope))
+            .collect();
         let wanted = choice.account.as_deref().or_else(|| {
             let own = reg.account().unwrap_or(&self.original);
             of.iter().any(|(_, s, _)| s.scope == own).then_some(own)
@@ -580,7 +604,6 @@ impl Joined {
                 "this account does not run the project on this Machine",
             );
         };
-        service.may_start(&Principal::Agent(caller.to_owned()))?;
         let title = w.title.as_deref().map(str::trim);
         if title == Some("") {
             return no("invalid_argument", "title must not be empty");
@@ -599,6 +622,7 @@ impl Joined {
             effort: choice.effort,
             mode: None,
         };
+        service.may_begin(&Principal::Agent(caller.to_owned()), &request, None, false)?;
         if Request::Create(request.clone()).validate().is_err() {
             return no(
                 "invalid_argument",

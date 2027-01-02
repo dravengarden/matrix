@@ -2,6 +2,8 @@
 pub(super) mod fleet;
 #[path = "quotas.rs"]
 pub(super) mod quotas;
+#[path = "usage_range.rs"]
+mod usage_range;
 use super::*;
 use crate::{account_contract::*, http::Caller};
 use anyhow::Context;
@@ -72,7 +74,7 @@ fn read_with<T: serde::Serialize + Send + 'static>(
                 if !matches!(caller, Caller::Person { .. }) {
                     return Err(StatusCode::FORBIDDEN);
                 }
-                let data = tokio::task::spawn_blocking(move || snapshot(headers))
+                let data = tasks::blocking(move || snapshot(headers))
                     .await
                     .ok()
                     .and_then(Result::ok)
@@ -103,6 +105,7 @@ pub(super) fn routes(
                 api = api.merge(quotas::resets::routes(quotas.clone()));
             }
         }
+        api = api.merge(usage_range::ranges(all.clone(), db.clone()));
         let db = db.clone();
         let accounts = all.clone();
         api = api.merge(read_with("/v1/settings/usage", move |headers| {
@@ -384,7 +387,9 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
         .logins
         .get(&r.machine)
         .is_some_and(|l| a.holds_login(l));
-    let available = installed && !uncertain && state.owner == ac::Owner::New;
+    // The first sign-in of an account of its own is what opens it.
+    let unopened = a.fresh() && !signed_in && state.owner != ac::Owner::New;
+    let available = installed && !uncertain && (state.owner == ac::Owner::New || unopened);
     let mut holds: Vec<String> = state
         .holds
         .iter()
@@ -416,7 +421,7 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
             group: h.group.clone(),
         })
         .collect();
-    if state.owner != ac::Owner::New || !a.admitted || state.admitted != Some(true) {
+    if !unopened && (state.owner != ac::Owner::New || !a.admitted || state.admitted != Some(true)) {
         holds.push("Account not admitted".into());
     }
     if state.brake_unseen || state.looping {
@@ -439,8 +444,7 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
         pending,
         uncertain,
         can_login: available
-            && ((a.fresh() && !a.admitted)
-                || matches!(a.provider.as_str(), "codex" | "antigravity" | "grok"))
+            && (a.fresh() || matches!(a.provider.as_str(), "codex" | "antigravity" | "grok"))
             && sign_in
             && (!signed_in
                 || pending
@@ -575,7 +579,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn only_people_read_settings() {
         for (caller, status) in [
             (

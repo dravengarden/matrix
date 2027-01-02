@@ -64,10 +64,10 @@ async fn rv_others(host: &Process) -> Result<Vec<String>> {
         .collect())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_handoff_race_and_kill() -> Result<()> {
-    for delay in [0u64, 1, 3, 6, 10, 20, 40, 80] {
+    for steps in [0, 32, 512, 2048] {
         let root = tempfile::tempdir()?;
         let (mut host, cfg, key, enc, _ws, start, seq) = rv_ready(root.path(), "read-only").await?;
         let (c, b) = handoff_call(&host, rv_stage(0, json!(["n-a"]), "fixture")).await?;
@@ -77,13 +77,9 @@ async fn rv_handoff_race_and_kill() -> Result<()> {
             handoff_call(&host, x.clone()),
             handoff_call(&host, y.clone()),
             async {
-                tokio::time::sleep(Duration::from_millis(delay)).await;
-                // SIGKILL in the middle
-                let pid = host.child.id().unwrap();
-                std::process::Command::new("kill")
-                    .args(["-KILL", &pid.to_string()])
-                    .status()
-                    .unwrap();
+                stand::steps(steps).await;
+                // It ends in the middle.
+                host.child.cut();
             }
         );
         let first: Vec<_> = [&rx, &ry]
@@ -99,7 +95,7 @@ async fn rv_handoff_race_and_kill() -> Result<()> {
             }
         }
         let made = rv_others(&host).await?;
-        println!("RV race delay {delay} first {first:?} retry {codes:?} made {made:?}");
+        println!("RV race steps {steps} first {first:?} retry {codes:?} made {made:?}");
         ensure!(made.len() == 1, "destinations {made:?}");
         ensure!(codes.iter().filter(|c| **c == 200).count() == 2);
         let page = api(&host, &json!({"tag":"history","session":made[0]})).await?;
@@ -147,7 +143,7 @@ async fn rv_handoff_race_and_kill() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_handoff_rights() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -283,7 +279,7 @@ async fn rv_handoff_rights() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_handoff_to_held_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -351,8 +347,8 @@ async fn rv_handoff_to_held_account() -> Result<()> {
         .unwrap()
         .to_owned();
     // The checkout may be prepared, but no worker starts.
-    let end = tokio::time::Instant::now() + Duration::from_millis(3000);
-    while let Ok(f) = tokio::time::timeout_at(end, read(&mut ws)).await {
+    let end = clock::Instant::now() + Duration::from_millis(3000);
+    while let Ok(f) = clock::timeout_at(end, read(&mut ws)).await {
         let Ok(f) = f else { break };
         println!("RV held wire {}", f["command"]["command"]);
         ensure!(f["frame"]["type"] != "core_command", "{f}");
@@ -425,7 +421,7 @@ async fn rv_tools(host: &Process, q: Value) -> Result<Value> {
     ensure!(c == 200, "{c} {b}");
     Ok(serde_json::from_str(&b)?)
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_copy_keeps_the_call_switch() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -501,7 +497,7 @@ async fn rv_copy_keeps_the_call_switch() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn late_handoff_after_restaging_keeps_first_receipt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -538,7 +534,7 @@ async fn late_handoff_after_restaging_keeps_first_receipt() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn cross_provider_replace_without_history_retains_limits() -> Result<()> {
     let root = tempfile::tempdir()?;

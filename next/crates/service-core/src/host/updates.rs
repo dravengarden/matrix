@@ -147,13 +147,13 @@ pub(super) fn mount(
     }
     let listener = UnixListener::bind(&socket)?;
     fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
-    tokio::spawn(async move {
+    tasks::spawn(async move {
         loop {
             tokio::select! {
                 _=stop.changed()=>return,
                 accepted=listener.accept()=>{
                     let Ok((mut peer,_))=accepted else {return};
-                    let ok=matches!(tokio::time::timeout(Duration::from_secs(30),updates.request(&mut peer)).await,Ok(Ok(())));
+                    let ok=matches!(clock::timeout(Duration::from_secs(30),updates.request(&mut peer)).await,Ok(Ok(())));
                     let _=peer.write_all(if ok {b"ok"}else{b"no"}).await;
                 }
             }
@@ -166,7 +166,7 @@ pub(super) fn mount(
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tasks::test]
     async fn replacing_page_preserves_chunks_and_failed_candidate_leaves_old_routes() -> Result<()>
     {
         use axum::{

@@ -12,7 +12,7 @@ async fn summary(l: &Lab) -> Result<Value> {
 async fn idle(l: &Lab) -> Result<()> {
     awaited(async {
         while summary(l).await?["activity"] != "idle" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
@@ -21,7 +21,7 @@ async fn idle(l: &Lab) -> Result<()> {
 async fn forgotten(l: &Lab) -> Result<()> {
     awaited(async {
         while !older(l.root())?.is_empty() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
@@ -59,7 +59,7 @@ async fn clears(kill: usize) -> Result<()> {
     idle(&l).await?;
     awaited(async {
         while summary(&l).await?["context"]["used"] != 70 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         anyhow::Ok(())
     })
@@ -104,12 +104,12 @@ async fn clears(kill: usize) -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn clearing_starts_a_new_conversation() -> Result<()> {
     clears(usize::MAX).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn clearing_the_conversation_survives_a_kill_at_each_step() -> Result<()> {
     for kill in 0..3 {
@@ -119,7 +119,7 @@ async fn clearing_the_conversation_survives_a_kill_at_each_step() -> Result<()> 
 }
 
 /// The worker already rests, so the next start is the first of a new one.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn clearing_a_resting_session() -> Result<()> {
     let mut l = lab_with(100, false, true).await?;
@@ -163,7 +163,7 @@ async fn told_thread(ws: &mut Socket) -> Result<()> {
     .await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn clearing_belongs_to_a_person_and_an_offer() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;

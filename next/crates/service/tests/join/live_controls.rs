@@ -35,7 +35,7 @@ async fn post(host: &Process, path: &str, q: Value) -> Result<(u16, String)> {
     .await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -53,7 +53,7 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
                 assert!(body.contains("\"status\":\"running\""));
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;
@@ -75,7 +75,7 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
             .1
             .contains("\"rows\":[]")
         {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;
@@ -94,13 +94,13 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn side_question_only_on_advertised_worker() -> Result<()> {
     question(false, false).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn side_question_disconnect_is_unknown_after_restart() -> Result<()> {
     question(true, false).await
@@ -115,7 +115,7 @@ async fn no_second_question(ws: &mut Socket) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn side_question_followup_and_cancel_are_bound_to_the_worker() -> Result<()> {
     question(false, true).await
@@ -152,7 +152,7 @@ async fn question(disconnect: bool, follow: bool) -> Result<()> {
             .1
             .contains("\"worker\"")
         {
-            tokio::time::sleep(Duration::from_millis(20)).await
+            clock::sleep(Duration::from_millis(20)).await
         }
     })
     .await;
@@ -180,7 +180,7 @@ async fn question(disconnect: bool, follow: bool) -> Result<()> {
                 if r["partial"] == "part" {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                clock::sleep(Duration::from_millis(20)).await;
             }
             Ok::<_, anyhow::Error>(())
         })
@@ -244,7 +244,7 @@ async fn question(disconnect: bool, follow: bool) -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pin_completed_reply_once() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -280,7 +280,7 @@ async fn pin_completed_reply_once() -> Result<()> {
             if code == 200 {
                 break s;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            clock::sleep(Duration::from_millis(50)).await;
         }
     })
     .await;
@@ -332,7 +332,7 @@ async fn pin_completed_reply_once() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -358,12 +358,12 @@ async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
                     if !answer.contains(state)
                         || body.contains("Check files") != (state == "running")
                     {
-                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        clock::sleep(Duration::from_millis(30)).await;
                         continue;
                     }
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(30)).await;
+                clock::sleep(Duration::from_millis(30)).await;
             }
         })
         .await;
@@ -382,7 +382,7 @@ async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
             if page.contains("child only") {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
     })
     .await;
@@ -396,7 +396,7 @@ async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn observing_children_alone_never_authorizes_terminal_control() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -416,7 +416,7 @@ async fn observing_children_alone_never_authorizes_terminal_control() -> Result<
             if page.contains("Read") {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
     })
     .await;
@@ -439,7 +439,7 @@ async fn observing_children_alone_never_authorizes_terminal_control() -> Result<
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn linked_creation_uses_one_frozen_reply() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -505,7 +505,7 @@ async fn linked_creation_uses_one_frozen_reply() -> Result<()> {
 async fn reply_chunk(ws: &mut Socket, seq: u64, text: &str) -> Result<()> {
     event(ws, seq, json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}})).await
 }
-async fn wait_for_position(host: &Process, session: &str, n: u64) -> Result<()> {
+pub(super) async fn wait_for_position(host: &Process, session: &str, n: u64) -> Result<()> {
     awaited(async {
         while api(host, &json!({"tag":"history","session":session}))
             .await
@@ -514,7 +514,7 @@ async fn wait_for_position(host: &Process, session: &str, n: u64) -> Result<()> 
             .unwrap_or(0)
             < n
         {
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            clock::sleep(Duration::from_millis(25)).await;
         }
     })
     .await;
@@ -535,7 +535,7 @@ async fn place_linked(ws: &mut Socket, session: &str) -> Result<()> {
 }
 
 /// Source trashed between Create and delivery; agents and other people as source or caller.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn linked_rights_and_trash() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -604,16 +604,22 @@ async fn linked_rights_and_trash() -> Result<()> {
         &json!({"tag":"trash","session":"n-a","operation":"bin"}),
     )
     .await?;
-    let b = loop {
+    // The worker of the source goes to sleep at the same time.
+    let (mut start, mut asleep) = (None, false);
+    while start.is_none() || !asleep {
         let f = super::read(&mut ws).await?;
         if f["command"]["command"] == "adapter_request" {
             let r = f["command"]["request_id"].clone();
             reply(&mut ws, r, "/worktrees/n-b", true).await?;
         }
-        if f["frame"]["command"]["command"] == "ensure_session" {
-            break f["frame"]["command"].clone();
+        let command = &f["frame"]["command"];
+        match command["command"].as_str() {
+            Some("ensure_session") => start = Some(command.clone()),
+            Some("hibernate_session") => asleep = true,
+            _ => {}
         }
-    };
+    }
+    let b = start.context("start")?;
     let p = workers::ready(&mut ws, &b, "wb").await?;
     let text = p["content"][0]["text"].as_str().unwrap().to_owned();
     ensure!(
@@ -654,7 +660,7 @@ async fn linked_rights_and_trash() -> Result<()> {
 }
 
 /// The first prompt alone carries the excerpt, including after a lost answer.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn linked_once() -> Result<()> {
     for case in ["next", "uncertain", "big"] {
@@ -743,7 +749,7 @@ async fn linked_once() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn only_an_authorized_background_read_can_accept_an_absent_report() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -753,7 +759,7 @@ async fn only_an_authorized_background_read_can_accept_an_absent_report() -> Res
     let list = json!({"session":"n-a"});
     awaited(async {
         while post(&host, path, list.clone()).await.unwrap().0 != 409 {
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            clock::sleep(Duration::from_millis(30)).await;
         }
     })
     .await;

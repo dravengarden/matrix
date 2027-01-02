@@ -19,7 +19,7 @@ fn mutation(id: &str, op: &str, rev: u64, change: Value) -> Option<Value> {
     Some(json!({"document_id":id,"operation_id":op,"expected_revision":rev,"change":change}))
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn library_batch_purge_and_restart() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -189,7 +189,7 @@ async fn other_owner(
     host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn moving_rights_race_and_limits() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -322,7 +322,7 @@ fn open_ledger(root: &std::path::Path) -> Result<Journal> {
     Journal::open(&root.join("ledger"), &root.join("witness"))
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn moving_refuses_another_owner() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -355,7 +355,7 @@ async fn moving_refuses_another_owner() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn library_purge_overwrites_body_history_and_discarded_pages() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -380,15 +380,20 @@ async fn library_purge_overwrites_body_history_and_discarded_pages() -> Result<(
         let (status, doc) =
             library(&l.host, "/mutations", mutation(id, op, rev, change), &me).await?;
         assert_eq!(status, 200, "{op}");
+        // The open ledger is two files. The purge has to clear both.
+        let both = || -> Result<Vec<u8>> {
+            let log = ledger.with_file_name("ledger.sqlite-wal");
+            Ok([fs::read(&ledger)?, fs::read(log)?].concat())
+        };
         if op == "expand" {
-            assert!(has(&fs::read(&ledger)?, markers[0]))
+            assert!(has(&both()?, markers[0]))
         }
         if op == "trash" {
             assert_eq!(
                 library(&l.host, "/gone/history/1", None, &me).await?.1["body"],
                 markers[1]
             );
-            let before = fs::read(&ledger)?;
+            let before = both()?;
             assert!(has(&before, markers[1]) && has(&before, markers[2]));
             let purge = json!({"targets":[{"id":id,"expected_revision":doc["revision"],"expected_trashed_at_ms":doc["trashed_at_ms"]}]});
             assert_eq!(library(&l.host, "/purge", Some(purge), &me).await?.0, 200);
@@ -414,7 +419,7 @@ async fn library_purge_overwrites_body_history_and_discarded_pages() -> Result<(
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn library_live_flag_blocks_purge_even_with_matching_timestamp() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;

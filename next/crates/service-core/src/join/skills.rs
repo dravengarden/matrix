@@ -33,15 +33,22 @@ const SKILLS: [(&str, &str, &str); 5] = [
     ("perf", "perf", include_str!("skills/perf.md")),
     ("upgrade", "upgrade", include_str!("skills/upgrade.md")),
 ];
-/// What those texts name and this Matrix does not have. The only place for it:
-/// it goes beside the text in skills.load and into help("skills").
-pub(crate) const HERE: &str = "skill_md is the text of the first Matrix, unchanged. Different in this one: \
-(1) Providers are codex and antigravity. Claude, its presets and Fable cannot be called, reviewed with or delegated to, and there is no claude-code plugin. \
+/// The operations that those texts name and this Matrix does not have. A test
+/// compares them with the operations it offers.
+pub const GONE: &[&str] = &["plugins.recovery_assessment"];
+/// What else is different here. The only place for it: it goes beside the
+/// text in skills.load and into help("skills").
+pub(crate) fn here() -> String {
+    format!(
+        "skill_md is the text of the first Matrix, unchanged. Different in this one: \
+(1) Providers are codex, antigravity and claude-code. Claude is called only where the person chose it as a target, with opus-default, or opus-high in a review tier that names it. Fable and opus-max cannot be called. \
 (2) routing_source is always skills. \
-(3) calls.capabilities shows no presets, round budgets, quota or tier routing yet; calls.start refuses a preset that is not allowed and names the allowed ones. \
-(4) For a review, give only the keys that help(\"review\") declares; root, base, task and files are refused where it does not name them. \
-(5) Use diagnostics.*, plugins.*, machines.* and sessions.reload_plan only where control.list names them. \
-(6) `cowboy operator`, docs/upgrades/README.md and `just check-compact` belong to the first Matrix: never use them to change or release this one. Its releases are described in next/overlay/README.md and next/release/README.md of the matrix repository.";
+(3) For a review, give only the keys that help(\"review\") declares; root, base, task and files are refused where it does not name them. \
+(4) These operations are not here, and help of each says why: {}. \
+(5) `cowboy operator`, docs/upgrades/README.md and `just check-compact` belong to the first Matrix: never use them to change or release this one. Its releases are described in next/overlay/README.md and next/release/README.md of the matrix repository.",
+        GONE.join(", ")
+    )
+}
 
 pub fn requested(code: &str) -> Option<&'static str> {
     SKILLS.iter().find_map(|(id, ..)| {
@@ -97,7 +104,7 @@ fn unique<T: Eq>(items: &[T]) -> bool {
 fn valid(c: &Configs) -> bool {
     let r = &c.review;
     let d = &c.delegation;
-    let supported = |p: &str| matches!(p, "codex" | "antigravity");
+    let supported = |p: &str| super::agent_defaults::supported(p);
     let check = |v: &Candidates, explicit: bool| {
         unique(v)
             && v.iter().all(|t| {
@@ -261,7 +268,7 @@ pub(crate) fn load(skill: &Skill, revision: u64, c: &Configs) -> Value {
     let id = &skill.id;
     let group = &skill.config_group;
     json!({"id":id,"slash_command":format!("/matrix:{id}"),"legacy_slash_commands":[format!("/cowboy:{id}")],
- "skill_md":skill.skill_md,"digest":skill.digest,"uri":uri(skill),"config_group":group,"config":configuration(c,group),"config_revision":revision,"routing_source":"skills","migrated":true,"here":HERE})
+ "skill_md":skill.skill_md,"digest":skill.digest,"uri":uri(skill),"config_group":group,"config":configuration(c,group),"config_revision":revision,"routing_source":"skills","migrated":true,"here":here()})
 }
 
 #[cfg(test)]
@@ -376,7 +383,7 @@ mod tests {
         assert_eq!(write(&tx, "owner", q.clone(), false)?, None);
         assert_eq!(snapshot(&tx, "owner")?.revision, 1);
         assert_eq!(snapshot(&tx, "other")?.configs.review.rounds.high_max, 3);
-        q.changes.review.as_mut().unwrap().tiers.high[0].provider = "claude-code".into();
+        q.changes.review.as_mut().unwrap().tiers.high[0].provider = "claude".into();
         assert_eq!(
             write(&tx, "owner", q.clone(), false)?,
             Some("operation_conflict")

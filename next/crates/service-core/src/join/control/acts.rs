@@ -213,6 +213,11 @@ impl Joined {
         Ok(())
     }
 
+    /// Takes back what was chosen since the last message.
+    pub fn restore_now(&self, session: &str, id: &str, order: &Order) -> Result<()> {
+        self.lane(session)?.restore_options(session, id, order)
+    }
+
     /// Starts the worker of a sleeping session without a prompt. It never
     /// lifts a pause and never sends what waits.
     pub async fn wake_now(&self, session: &str, id: &str, order: &Order) -> Result<()> {

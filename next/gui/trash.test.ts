@@ -1,5 +1,6 @@
 import { matcher, objectValue } from "./fixture/inspect.ts";
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { decodeSummary, Refusal } from "../crates/service/contract.generated.ts";
 import { TrashView } from "./trash.ts";
 import { Both } from "./both.ts";
@@ -235,7 +236,7 @@ test("child first and a later root paint use one clock reading", async () => {
   if (child instanceof Refusal || root instanceof Refusal) throw new Error("Invalid fixture");
   view.learn([child, root]);
   const time = view.show(child, "Child")["trashed_at_ms"];
-  await Bun.sleep(5);
+  await sleep(5);
   expect(view.show(root, "Root")["trashed_at_ms"]).toBe(time);
 });
 

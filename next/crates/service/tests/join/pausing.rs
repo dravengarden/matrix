@@ -56,7 +56,7 @@ pub(super) async fn state(l: &Lab, prompt: &str) -> Result<Value> {
 pub(super) async fn running(l: &Lab, prompt: &str) -> Result<()> {
     awaited(async {
         while state(l, prompt).await?["tag"] != "running" {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
@@ -149,12 +149,12 @@ async fn holds(kill: usize) -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pausing_holds_the_queue() -> Result<()> {
     holds(usize::MAX).await
 }
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pausing_survives_a_kill_at_each_step() -> Result<()> {
     for kill in 0..=5 {
@@ -163,7 +163,7 @@ async fn pausing_survives_a_kill_at_each_step() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pausing_belongs_to_a_person_and_an_offer() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -202,7 +202,7 @@ async fn pausing_belongs_to_a_person_and_an_offer() -> Result<()> {
 }
 
 /// A question of the running turn can still be answered.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pausing_keeps_questions_open() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -215,7 +215,7 @@ async fn pausing_keeps_questions_open() -> Result<()> {
             if state["approval"].is_object() {
                 return Ok::<_, anyhow::Error>(state["approval"].clone());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            clock::sleep(Duration::from_millis(20)).await;
         }
     })
     .await?;
@@ -225,7 +225,7 @@ async fn pausing_keeps_questions_open() -> Result<()> {
 }
 
 /// A stopped queue keeps waiting behind the one prompt a person sends.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pausing_after_a_stop() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -256,7 +256,7 @@ async fn pausing_after_a_stop() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn clearing_keeps_every_text() -> Result<()> {
     for kill in [false, true] {
@@ -283,7 +283,7 @@ async fn clearing_keeps_every_text() -> Result<()> {
 }
 
 /// What the pause held has left the queue. After it the next prompt goes.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn an_emptied_pause_holds_nothing_back() -> Result<()> {
     for (rests, cleared) in [(false, true), (false, false), (true, true), (true, false)] {
@@ -325,7 +325,7 @@ async fn an_emptied_pause_holds_nothing_back() -> Result<()> {
 }
 
 /// The worker is gone. The chosen prompt starts it, the others still wait.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn sending_now_starts_the_worker() -> Result<()> {
     for kill in 0..3 {
@@ -368,7 +368,7 @@ async fn sending_now_starts_the_worker() -> Result<()> {
 }
 
 /// Paused before the worker answers, so its first prompt waits too.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pausing_holds_the_first_prompt() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -394,7 +394,7 @@ async fn pausing_holds_the_first_prompt() -> Result<()> {
 
 /// The worker takes longer to start than the person needs to pause and to
 /// release. Each decision counts, whatever the start is doing.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pausing_and_releasing_while_the_worker_starts() -> Result<()> {
     for (paused_late, released_early) in [(false, true), (true, true), (true, false)] {
@@ -425,7 +425,7 @@ async fn pausing_and_releasing_while_the_worker_starts() -> Result<()> {
                 if phase == "uncertain" {
                     return Ok::<_, anyhow::Error>(());
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                clock::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
@@ -455,7 +455,7 @@ fn first(operation: &str) -> Value {
 }
 
 /// Before the waiting prompts, behind the running turn, and held by a pause.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn sending_first_changes_only_the_order() -> Result<()> {
     for kill in 0..3 {
@@ -488,7 +488,7 @@ async fn sending_first_changes_only_the_order() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn sending_first_belongs_to_a_person_and_an_offer() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -523,7 +523,7 @@ async fn lease(l: &Lab, action: &str, id: &str, token: &str, owner: &str) -> Res
         .0)
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn editing_lease_holds_automatic_drain_without_pausing() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -554,7 +554,7 @@ async fn editing_lease_holds_automatic_drain_without_pausing() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn editing_lease_is_independent_of_pause_and_replacement() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -574,7 +574,7 @@ async fn editing_lease_is_independent_of_pause_and_replacement() -> Result<()> {
     l.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn editing_lease_release_never_releases_stop() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -604,7 +604,7 @@ async fn editing_lease_release_never_releases_stop() -> Result<()> {
 
 /// The installed client sends headerless commands. The next client also
 /// fences its requests across restores, even with the same valid cookie.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn dp_socket_cuts_close_and_restart() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -635,17 +635,18 @@ async fn dp_socket_cuts_close_and_restart() -> Result<()> {
                     more(&op)
                 }
                 .to_string();
-                let delay = draw() % 30;
+                let delay = u32::try_from(draw() % 30)?;
                 let cut = draw() % 3;
                 let packet = format!(
                     "POST {} HTTP/1.1\r\nHost: {NAME}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     service::PATH,
                     body.len()
                 );
-                let addr = l.host.addr;
+                let address = l.host.address();
                 requests.spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(delay)).await;
-                    let mut stream = TcpStream::connect(addr).await?;
+                    // In steps, or each request would be over before the next.
+                    stand::steps(delay).await;
+                    let mut stream = address.connect().await?;
                     if cut == 0 && copy > 1 {
                         stream
                             .write_all(&packet.as_bytes()[..packet.len() - 1])
@@ -752,7 +753,7 @@ fn marked(mut command: Value, mark: &Value) -> Value {
     command
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pause_mark_direct_and_actor_release_only_the_seen_pause() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -804,7 +805,7 @@ async fn pause_mark_direct_and_actor_release_only_the_seen_pause() -> Result<()>
     check_previous(l).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pause_mark_full_stop_and_later_pause_both_fence_resume() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -833,7 +834,7 @@ async fn pause_mark_full_stop_and_later_pause_both_fence_resume() -> Result<()> 
     check_previous(l).await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn pause_mark_is_checked_inside_the_actor_commit() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -865,7 +866,7 @@ async fn pause_mark_is_checked_inside_the_actor_commit() -> Result<()> {
 
 /// "Send & pause": the text goes only into the paused queue. Another device
 /// that resumes in between turns the text away, also at the last moment.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_text_for_a_paused_queue_never_enters_a_resumed_one() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -899,7 +900,7 @@ async fn a_text_for_a_paused_queue_never_enters_a_resumed_one() -> Result<()> {
 }
 
 /// A text written without a network arrives after a Stop on another device.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn a_later_stop_or_pause_holds_a_late_text() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
@@ -1002,7 +1003,7 @@ async fn the_order_of_presses_holds_for_every_text() -> Result<()> {
     let mut lines = BufReader::new(page.stdout.take().context("stdout")?).lines();
     let mut seq = 4;
     let mut current = Some(json!({"command_id":l.start["turn"]}));
-    let mut beat = tokio::time::interval(Duration::from_secs(5));
+    let mut beat = clock::interval(Duration::from_secs(5));
     loop {
         tokio::select! {
             // A queue that stays paused for long is no silent machine.
@@ -1077,7 +1078,7 @@ async fn check_previous(mut l: Lab) -> Result<()> {
 }
 
 async fn assert_reply_mark(l: &Lab, command: &Value, expected: &Value) -> Result<()> {
-    let mut stream = TcpStream::connect(l.host.addr).await?;
+    let mut stream = l.host.connect().await?;
     let body = command.to_string();
     let request = format!(
         "POST {} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nMatrix-Reads: pause_mark,order\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

@@ -37,3 +37,9 @@ export function resourceWaitLabel(session: WaitingSession): string | undefined {
     return reason;
   return `Waiting for resources: ${reason}`;
 }
+
+/** The wait is the session's own, so managing its account does not help. Named
+ * here and not in `protocol.ts`, which every worker is built from. */
+export function isSessionWait(session: SessionMeta & { resource_wait_scope?: "session" }): boolean {
+  return session.resource_wait_scope === "session";
+}

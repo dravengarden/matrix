@@ -41,7 +41,6 @@ const PARKED: &[(&str, Park)] = &[
     }),
     ("draft_timers", |tx, _| timers::park(tx)),
     ("agent_calls", calls_notice::park),
-    ("agent_call_asks", |tx, _| calls::asks::park(tx)),
     ("agent_watches", control::park),
     // Its definition stays. A person resumes it with a new confirmation.
     ("automations", |tx, _| {
@@ -207,8 +206,6 @@ const QUIET: &[(&str, &[&str])] = &[
             "reader_receipts",
             "selection_reviews",
             "agent_image_rounds",
-            "agent_read_ends",
-            "agent_read_rounds",
             "service_image_cleanup",
             "service_agent_receipts",
             "service_answer_refusals",
@@ -349,10 +346,20 @@ fn inventory(db: &Connection) -> Result<(Vec<String>, Option<String>)> {
     Ok((found, None))
 }
 
+/// A release before this one would leave the rest of a half-done deletion.
 pub(crate) fn backup_reader(db: &Connection) -> Result<ledger::BackupReader> {
-    Ok(match inventory(db)?.1 {
-        Some(_) => ledger::BackupReader::NewerRelease,
-        None => ledger::BackupReader::Current,
+    let half = || -> Result<bool> {
+        Ok(db.table_exists(None, "service_deletions")?
+            && db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_deletions WHERE cleaned<0)",
+                [],
+                |r| r.get(0),
+            )?)
+    };
+    Ok(if inventory(db)?.1.is_some() || half()? {
+        ledger::BackupReader::NewerRelease
+    } else {
+        ledger::BackupReader::Current
     })
 }
 

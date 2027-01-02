@@ -56,7 +56,7 @@ def run(plan, head, logs, work, args):
                 if name == "browser":
                     browser(plan, work, logs, args.wait_jobs, args.shards)
                 else:
-                    subprocess.run(["bash", HERE / "steps", name], env=env, check=True,
+                    subprocess.run(["next/tools/with-llvm", "bash", HERE / "steps", name], env=env, check=True,
                                    stdout=stream, stderr=subprocess.STDOUT)
                 ok = True
             except Exception:

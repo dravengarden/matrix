@@ -234,9 +234,10 @@ impl Room {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clock::timeout;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
-        time::{Duration, timeout},
+        time::Duration,
     };
 
     fn room(free: u64, most: u64) -> (tempfile::TempDir, Room) {
@@ -306,7 +307,7 @@ mod tests {
         fn open(&mut self) -> DuplexStream {
             let (client, server) = tokio::io::duplex(4096);
             let serving = super::super::connection(server, self.app.clone(), self.closing.clone());
-            tokio::spawn(self.newest.serve(serving));
+            tasks::spawn(self.newest.serve(serving));
             client
         }
 
@@ -366,7 +367,7 @@ mod tests {
         }
         // The person in turn takes none of the last places for Machines.
         held.truncate(CONNECTIONS - SIGNED_IN - MACHINES);
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        clock::sleep(Duration::from_secs(1)).await;
         for _ in 0..2 * SIGNED_IN {
             let answer = host.ask("/slow", "person: yes\r\n").await;
             held.push(answer.0);
@@ -406,7 +407,7 @@ mod tests {
         assert!(good(&host.ask("/healthz", "").await.1));
         // Ended connections, answered or not, give their places back.
         drop(held);
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        clock::sleep(Duration::from_secs(1)).await;
         let (_, answer) = host.ask("/", "").await;
         assert!(
             good(&answer) && !answer.contains("connection: close"),

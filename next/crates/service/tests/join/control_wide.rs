@@ -9,6 +9,7 @@ const FLAGS: &[&str] = &[
     "draft_library",
     "folders",
     "folder_defaults",
+    "rename",
     "call_view",
     "call_stop",
     "hibernate",
@@ -67,7 +68,7 @@ fn set(revision: &Value, changes: Value) -> Value {
     )
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn the_service_file_changes_only_by_its_revision_and_within_reach() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -134,7 +135,7 @@ async fn the_service_file_changes_only_by_its_revision_and_within_reach() -> Res
 
 /// The owner lowered them in the file. No session raises, lowers or clears
 /// one, also not beside a setting that it may change or under an old number.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_lowered_limit_stays_whatever_a_session_sends() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -205,7 +206,7 @@ async fn a_lowered_limit_stays_whatever_a_session_sends() -> Result<()> {
 }
 
 /// What the turns read from the prompt cache, and the choice of one session.
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn the_cache_of_a_session_is_read_and_its_renewal_chosen() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -239,6 +240,7 @@ async fn the_cache_of_a_session_is_read_and_its_renewal_chosen() -> Result<()> {
     assert_eq!(seen["totals"]["cached_read_tokens"], 80, "{seen}");
     assert_eq!(seen["totals"]["cached_input_share"], 0.8, "{seen}");
     assert_eq!(seen["recent_turns"][0]["inclusive_input_tokens"], 100);
+    assert_eq!(seen["by_model"][0]["totals"]["total_turns"], 1, "{seen}");
     for key in ["capabilities", "strategy", "coverage", "idle_ms"] {
         ensure!(!seen[key].is_null(), "{key} {seen}");
     }
@@ -248,6 +250,25 @@ async fn the_cache_of_a_session_is_read_and_its_renewal_chosen() -> Result<()> {
     let seen = r.seen("accounts.cache_metrics", of).await?;
     assert_eq!(seen["totals"]["cached_read_tokens"], 80, "{seen}");
     assert_eq!(seen["by_model"], json!([]));
+    let now = seen["to_ms"].as_u64().context("no time")?;
+    let exact = json!({"from_ms":now - 3_600_000,"to_ms":now + 60_000});
+    let of = json!({"account":account,"query":exact});
+    let seen = r.seen("accounts.cache_metrics", of.clone()).await?;
+    assert_eq!(seen["totals"]["cached_read_tokens"], 80, "{seen}");
+    let seen = r.seen("usage.activity", of).await?;
+    assert_eq!(seen["totals"]["input"], 100, "{seen}");
+    assert_eq!(seen["timeline"].as_array().map(Vec::len), Some(1), "{seen}");
+    // The log of the old Matrix had the turns that failed.
+    r.ledger("UPDATE transcript_events SET frame=replace(frame,'\"EndTurn\"','\"error: context window is full\"')")?;
+    let seen = r.seen("diagnostics.logs", json!({})).await?;
+    let row = &seen["items"][0];
+    assert_eq!(row["classification"], "provider_context_limit", "{seen}");
+    assert_eq!(row["session_ref"], TARGET);
+    let one = r.seen("diagnostics.log", json!({"id":row["id"]})).await?;
+    assert_eq!(one["summary"], "context window is full", "{one}");
+    let filtered = json!({"query":{"kind":"cache_anomaly","window":"24h"}});
+    let seen = r.seen("diagnostics.logs", filtered).await?;
+    assert_eq!(seen["items"], json!([]), "{seen}");
     let b = json!({"session_id":TARGET});
     let usual = r.seen("sessions.context_rollover", b.clone()).await?;
     ensure!(usual["policy"]["session_override"].is_null(), "{usual}");
@@ -283,7 +304,7 @@ async fn the_cache_of_a_session_is_read_and_its_renewal_chosen() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn the_other_reads_answer_from_what_the_page_shows() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -377,7 +398,7 @@ async fn the_other_reads_answer_from_what_the_page_shows() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn folders_belong_to_sessions_that_reach_every_machine() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -416,6 +437,21 @@ async fn folders_belong_to_sessions_that_reach_every_machine() -> Result<()> {
 
     let root = tempfile::tempdir()?;
     let mut r = rig(root.path(), false).await?;
+    // Elsewhere a session files and orders those of its own Machine, no more.
+    let sync = |state: &str, name: &str, args: Value| {
+        on("sync.apply", json!({"state":state,"name":name,"args":args}))
+    };
+    for (op, args) in [
+        ("s1", sync("folders", "remove", json!({"id":"x"}))),
+        (
+            "s2",
+            sync("workspace-order", "reorder", json!({"order":[]})),
+        ),
+    ] {
+        assert_eq!(r.code(op, args).await?, "machine_scope_denied", "{op}");
+    }
+    let own = sync("order", "reorder", json!({"order":["n-b","n-a"]}));
+    assert_eq!(r.code("s3", own).await?, "accepted");
     for (op, args) in [
         ("f1", on("folders.create", json!({"body":{"name":"x"}}))),
         (
@@ -432,7 +468,67 @@ async fn folders_belong_to_sessions_that_reach_every_machine() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
+#[ignore = "staged service"]
+async fn the_session_list_is_arranged_in_the_old_words() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = rig(root.path(), true).await?;
+    for (n, (state, name, args)) in [
+        (
+            "folders",
+            "create",
+            json!({"id":"up","name":"Up","parent":null,"project":null,"defaults":{}}),
+        ),
+        (
+            "folders",
+            "create",
+            json!({"id":"in","name":"In","parent":"up"}),
+        ),
+        ("folders", "rename", json!({"id":"in","name":"Inside"})),
+        (
+            "folders",
+            "place",
+            json!({"session_ids":["n-b"],"folder":"in"}),
+        ),
+        ("folders", "remove", json!({"id":"in"})),
+        ("order", "reorder", json!({"order":["n-b"]})),
+        (
+            "title",
+            "rename",
+            json!({"session_id":"n-b","title":"Named"}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let input = json!({"state":state,"name":name,"args":args});
+        let code = r.code(&format!("o{n}"), on("sync.apply", input)).await?;
+        assert_eq!(code, "accepted", "{state} {name}");
+    }
+    let now = r.seen("sync.read", json!({"state":"folders"})).await?;
+    let up = json!([{"id":"up","name":"Up","parent":null,"position":0,"project":null}]);
+    let mut folders = now["folders"].clone();
+    folders[0]
+        .as_object_mut()
+        .context("folder")?
+        .remove("defaults");
+    assert_eq!(folders, up, "{now}");
+    assert_eq!(now["placement"]["n-b"], "up", "{now}");
+    let order = r.seen("sync.read", json!({"state":"order"})).await?;
+    ensure!(
+        order
+            .as_array()
+            .is_some_and(|all| all.contains(&json!("n-b"))),
+        "{order}"
+    );
+    let titles = r.seen("sync.read", json!({"state":"title"})).await?;
+    assert_eq!(titles["n-b"], "Named");
+    let queue = json!({"state":"queue:n-b","name":"reorder","args":{}});
+    assert_eq!(r.code("queue", on("sync.apply", queue)).await?, "rejected");
+    r.host.stop().await
+}
+
+#[tasks::test]
 #[ignore = "staged service"]
 async fn a_subagent_ends_while_its_turn_goes_on() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -465,7 +561,7 @@ async fn a_subagent_ends_while_its_turn_goes_on() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn only_an_untouched_copy_is_taken_back() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -498,7 +594,7 @@ async fn only_an_untouched_copy_is_taken_back() -> Result<()> {
     r.host.stop().await
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged service"]
 async fn what_only_a_person_decides_is_refused_before_anything_else() -> Result<()> {
     let root = tempfile::tempdir()?;

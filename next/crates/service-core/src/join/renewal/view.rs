@@ -28,10 +28,10 @@ fn share(part: u64, whole: u64) -> Option<f64> {
     (whole > 0).then_some(part as f64 / whole as f64)
 }
 
-fn row(t: &facts::Turn) -> Value {
+fn row(t: &facts::Turn, model: Option<&str>) -> Value {
     let both = t.input.zip(t.cached);
     json!({
-        "turn_end_seq":t.ended - 1,"occurred_at_ms":t.ended_ms,"model":null,
+        "turn_end_seq":t.ended - 1,"occurred_at_ms":t.ended_ms,"model":model,
         "stop_reason":t.reason,"prompt_origin":if t.person {"human"} else {"agent"},
         "idle_gap_ms":t.gap_ms,"new_worker":t.new_worker,
         "renewed":t.renewed,"compacted":t.compacted,"usage_observed":t.input.is_some(),
@@ -58,6 +58,23 @@ fn sums(t: &facts::Totals) -> Value {
     })
 }
 
+/// Most input first, as in the old Matrix.
+fn by_model(turns: &[facts::Turn], models: &[(u64, String)]) -> Vec<Value> {
+    let mut all = std::collections::BTreeMap::<&str, Vec<&facts::Turn>>::new();
+    for turn in turns {
+        let model = facts::model_of(models, turn).unwrap_or("unknown");
+        all.entry(model).or_default().push(turn);
+    }
+    let mut all: Vec<_> = all
+        .into_iter()
+        .map(|(model, turns)| (model, facts::totals(turns)))
+        .collect();
+    all.sort_by_key(|(_, t)| std::cmp::Reverse(t.input));
+    all.iter()
+        .map(|(model, t)| json!({"model":model,"totals":sums(t)}))
+        .collect()
+}
+
 impl Joined {
     fn cache_view(&self, session: &str, limit: usize) -> Result<Value> {
         let reg = self.registration(session)?;
@@ -75,18 +92,19 @@ impl Joined {
             .is_some_and(|(_, n)| *n > 0);
         let config = self.everyday.current();
         let (facts, all) = self.cache_facts(session, false)?;
-        let (policy, found, turns, totals, view, open, fork) = self.db.read_with(|tx| {
+        let (policy, found, turns, models, view, open, fork) = self.db.read_with(|tx| {
             let (policy, found) = decide(tx, session, &reg, &facts, now)?;
             Ok((
                 policy,
                 found,
-                facts::recent(tx, session, limit)?,
-                facts::totals(tx, session)?,
+                facts::recent(tx, session, facts::KEPT)?,
+                facts::models(tx, session)?,
                 machine::view(tx, session)?,
                 unfinished(tx, session)?,
                 excluded(tx, session, &reg)?,
             ))
         })?;
+        let totals = facts::totals(&turns);
         let due = found.outcome == RENEWED;
         let active = view.as_ref().is_some_and(|v| v.turn.is_some() && !v.exited);
         let dormant = view.as_ref().is_none_or(|v| v.exited);
@@ -114,12 +132,16 @@ impl Joined {
             "usage_coverage_ratio":share(totals.measured,totals.turns),
             "cache_coverage_ratio":share(totals.hits,totals.turns),
         });
-        let recent: Vec<_> = turns.iter().map(row).collect();
+        let recent: Vec<_> = turns
+            .iter()
+            .take(limit)
+            .map(|t| row(t, facts::model_of(&models, t)))
+            .collect();
         Ok(json!({
             "metrics":{
                 "session_id":session,"provider":reg.provider,
                 "provider_account_id":reg.account().unwrap_or(&self.original),
-                "totals":sums(&totals),"by_model":[],"recent_turns":recent,"coverage":coverage,
+                "totals":sums(&totals),"by_model":by_model(&turns, &models),"recent_turns":recent,"coverage":coverage,
                 "capabilities":{"telemetry_level":"turn","observed_cache_read":totals.hits > 0,
                     "observed_cache_write":false,"supports_idle_rollover":fork.is_none() && usual.is_some(),
                     "policy_restricted":false,"supports_gateway_keepalive":false,
@@ -251,7 +273,7 @@ impl Joined {
 async fn answer(
     work: impl FnOnce() -> Result<(Code, Value)> + Send + 'static,
 ) -> axum::response::Response {
-    match tokio::task::spawn_blocking(work).await {
+    match tasks::blocking(work).await {
         Ok(Ok((code, body))) => {
             (code, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
         }

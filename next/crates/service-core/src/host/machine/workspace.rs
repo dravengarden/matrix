@@ -5,8 +5,8 @@ use crate::join::{
     Joined,
     project::{self, Checkout},
 };
+use clock::Instant;
 use machine_wire::execution as ex;
-use std::time::Instant;
 
 pub(super) type Pending = BTreeMap<String, Preparation>;
 pub(super) struct Preparation {
@@ -48,7 +48,7 @@ impl Machines {
         };
         let mut state = peer.presence.lock().unwrap();
         let (root, name, operation, attest) = match service.checkout(session) {
-            Ok(Checkout::Legacy) => return true,
+            Ok(Checkout::Legacy | Checkout::Remote(_)) => return true,
             Ok(Checkout::Ready(cwd)) => {
                 let Some(account) = account else { return true };
                 match service.attestation(session, machine, account, cwd) {
@@ -102,7 +102,7 @@ impl Machines {
             return false;
         }
         let mut bytes = [0; 16];
-        if state.preparing.len() >= 16 || getrandom::fill(&mut bytes).is_err() {
+        if state.preparing.len() >= 16 || ids::fill(&mut bytes).is_err() {
             return false;
         }
         let Ok(base) = attest
@@ -178,17 +178,17 @@ impl Machines {
         let copies = self.copies.clone();
         let (id, machine, service) = (self.service_id.clone(), machine.to_owned(), service.clone());
         let (child, call) = (child.to_owned(), call.to_owned());
-        tokio::spawn(async move {
+        tasks::spawn(async move {
             let asked = service.clone();
             let (of, which) = (child.clone(), call.clone());
             // Reading what it names can take a while, so no other start waits.
-            let round = spawn_blocking(move || asked.read_round(&of, &which)).await;
+            let round = tasks::blocking(move || asked.read_round(&of, &which)).await;
             let pause = match round {
                 Ok(Ok(None)) => false,
                 Ok(Ok(Some(round))) => match peer.link.read_round(conn, &id, round.clone()) {
                     Ok(answer) => match timeout(COPY, answer).await {
                         Ok(Ok(ex::Response::ManagedRound { prepared })) => {
-                            let kept = spawn_blocking({
+                            let kept = tasks::blocking({
                                 let service = service.clone();
                                 move || service.round_ready(&machine, &round, &prepared)
                             });
@@ -208,7 +208,7 @@ impl Machines {
                 _ => true,
             };
             if pause {
-                tokio::time::sleep(AGAIN).await;
+                clock::sleep(AGAIN).await;
             }
             copies.lock().unwrap().remove(&child);
             service.wake_dispatch();

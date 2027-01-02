@@ -6,10 +6,10 @@ pub use service_core::{execution, fake, http};
 pub mod join {
     pub use service_core::join::{
         AccountRefusal, Joined, MachineJournal, MachineRoute, PrivatePlacement, ProviderKind,
-        Reservation, StartGate, account_policy, account_refusal, return_check,
+        Reservation, StartGate, account_policy, account_refusal, finish_deletions, return_check,
     };
     pub mod calls {
-        pub use service_core::join::calls::{Limits, invoke};
+        pub use service_core::join::calls::{Limits, Moved, invoke};
     }
 }
 #[cfg(feature = "server")]
@@ -18,7 +18,7 @@ pub mod host {
     pub use service_core::host::protect;
     pub use service_core::host::{
         Config, carry, check_backup, check_signed_out, credential, initialize, release_restored,
-        restore,
+        restore, runtime,
     };
 
     pub async fn serve(cfg: Config) -> anyhow::Result<()> {

@@ -1,0 +1,188 @@
+# What the live release reads back: release 42, main 2334e9859095912154065520491f18b65aec60d6.
+# tools/live-tables moves it forward after a release went live. Never by hand.
+agent_call_models: preset session
+agent_call_wait: attempt since_ms
+agent_calls: account call caller cancel_digest cancel_operation child created_ms ended_ms input_digest notice notice_text operation prompt purpose state text_digest
+agent_image_rounds: artifacts binding call failure
+agent_operations: caller created_ms digest operation receipt
+agent_watches: call caller child created_ms notice notice_text prompt state
+attempts: attempt_id destination epoch item number outcome scope
+automation_ops: digest operation owner result
+automation_proposals: id owner revision
+automation_revisions: binding id owner plan revision
+automation_runs: account binding created due id owner plan revision seen session state title
+automation_spent: created due id owner
+automations: account binding challenge due every_ms expires id operation owner plan revision state title window_ms
+backup_history: completed_ms singleton
+call_visibility_receipts: operation request result session
+checkpoint_live: session
+child_positions: child position session snapshot
+deliveries: answer consumed critical due_at_ms id input_id origin parked payload raw reason recipient tries
+draft_departures: id revision session
+draft_moves: operation request session
+draft_timer_ops: digest operation session
+draft_timers: account due id operation revision schedule session
+effects: effect_id held item payload receipt
+execution_operations: body epoch operation session
+execution_pending: operation session ticket
+execution_recovery: operation previous session
+execution_routes: reason request session target
+execution_sessions: binding epoch intent service session state stored
+hidden_calls: call
+home: blocked generation singleton
+interruptions: effect_id held_input
+library_documents: document id metadata owner
+library_history: document id owner revision summary updated
+library_operations: digest operation owner
+library_purged: id owner revision
+link_private: raw
+link_reports: body scope
+link_targets: action id proof reviewed turn worker
+link_views: body session
+log: actor body input_id receipt revision source_pos
+message_pins: first id last metadata session
+native_logins: binding created generation identity_hash request scope state who
+presented_files: content id operation position request session
+push_choices: completed endpoint error input
+push_devices: endpoint generation keys
+push_operations: intent operation
+push_queue: body generation id
+push_scope: id stamp
+push_seen: event
+queue_edit_wakes: person session
+queue_leases: expires id owner person session token
+reader_dataset: id
+reader_receipts: digest operation owner
+reader_sent: erased id library person pin place session
+reader_settings: owner prefs revision
+reviews: floor generation reviewer
+selection_reviews: call command metadata parent task
+service_about_layout: body owner request revision
+service_activity: changed created session title
+service_again: caller epoch operation session
+service_agent_bindings: body session
+service_agent_budget: attempt session used
+service_agent_defaults: owner policy provider
+service_agent_receipts: answer hash operation owner
+service_agent_routes: agent_ids class id overlay owner pinned_revisions revision role schema_version
+service_agent_seeds: owner provider scope
+service_agents: body id owner slug
+service_answer_refusals: id position session worker
+service_answers: content id session
+service_auto_hold: epoch machine session target until_ms
+service_auto_policy: enabled revision session
+service_begin: attempt position session worker
+service_cache_boundaries: at_ms context_used idle_ms position preamble session
+service_cache_choices: enabled session
+service_cache_decisions: at_ms context_used epoch idle_ms outcome session
+service_cache_facts: body session through
+service_cache_settings: body owner request revision
+service_cache_turns: began cached compacted ended ended_ms gap_ms input new_worker output person reason renewed session thought
+service_changes: after_seq again id name repeated session value worker
+service_checkout_cleanup: checkout machine owner project proof session
+service_checkpoints: effect
+service_cleared: done epoch position session
+service_closed: operation session
+service_closed_questions: request session through turn
+service_colocated: binding session
+service_continuations: session source
+service_creation_titles: digest session
+service_cursor: active seq session
+service_deletions: archive before cleaned machine session source tree
+service_delivery_policy: policy session
+service_detached: session
+service_direct_turns: at attempt scope
+service_dispatch_errors: session
+service_draft_order: revision session
+service_draft_positions: id rank session
+service_drafts: body id revision session
+service_dropped: decision id session
+service_duplicates: intent session
+service_end: attempt position session worker
+service_end_returns: effect session
+service_ends: effect epoch reported session target worker
+service_exits: epoch session
+service_extension_operations: completed digest id kind machine plugin receipt started version
+service_folder_defaults: folder settings
+service_folder_lifts: batch id metadata owner revision
+service_folder_ops: intent operation revision
+service_folder_trash: batch folder lifted previous_project since
+service_folder_trash_items: batch folder implicit lifted session
+service_folders: id name parent position project
+service_forced_ends: effect epoch session worker
+service_forks: before intent message session source thread tree
+service_frames: changed epoch kind position seq session
+service_handoff_receipts: body destination digest operation session
+service_handoffs: active body digest session
+service_hibernated: effect position session worker
+service_identity: id original service
+service_idle_queue: epoch session
+service_image_cleanup: child machine parent retired
+service_invalid_events: issue
+service_late_events: id raw session worker
+service_link_uploads: bytes digest person session
+service_links: carrier cutoff session source
+service_missing_output: first last session worker
+service_modes: after_seq desired initial name revision sent sent_revision session
+service_muted: session
+service_ops: attempt id principal session
+service_options: after_seq desired initial name revision sent sent_revision session
+service_orders: keys name
+service_past_workers: body session worker
+service_paused: next session since
+service_places: folder session
+service_projects: cwd failure machine root session
+service_prompt_more: body id session
+service_provider_updates: caller epoch operation session source started target
+service_reasked: answer
+service_reloads: caller epoch operation session
+service_replacements: decision id session
+service_reported_crashes: detail epoch scope session worker
+service_rest: epoch session
+service_retired: effect item pending reason session
+service_reviews: input_id operation principal session
+service_routes: account machine provider scope
+service_runs: epoch exited idle_position restart revision session worker
+service_session_tools: policy session
+service_sessions: registration session
+service_skill_config: configs owner revision
+service_skill_dataset: id
+service_skill_receipts: digest operation owner
+service_skips: sequence session skipped
+service_steers: effect ended epoch google negative operation person prompt scope session state stopped text turn worker
+service_trash: session since
+service_trash_children: child_version root_version session
+service_trash_count: id last
+service_trash_moves: operation session since version waited
+service_trash_plans: done operation owner plan
+service_trash_policy: days id operation revision
+service_trash_waits: folder id kind mark owner waited
+service_tree_names: name
+service_unbound: id position session worker
+service_uploads: data digest media
+service_workspace_upgrade: done
+service_worktrees: candidate name session ticket
+service_wrap_live: scope session turn worker
+service_wrap_pending: effect revision session
+session_images: body media name position session
+session_widgets: body id position session
+settings_logout: confirmed generation operation scope
+settings_observed: at cached generation input output scope
+settings_quota: at attempted generation reading reply scope
+settings_quota_worker: epoch session
+settings_turn: generation reading scope
+side_questions: answer created effect epoch operation question scope session state worker
+snapshots: reviewed scope state
+steer_live: scope session turn
+steer_reservations: body id operation session
+steer_sources: operation queued session source
+subscription_resets: scope
+transcript_events: epoch frame seq session
+transcript_heads: applied bytes epoch observed received session
+transcript_numbers: epoch number seq session
+transcript_opaque: epoch seq session
+transcript_streams: epoch ordinal session
+widget_receipts: digest operation response session
+work_events: epoch seq session
+work_scan: epoch seq session
+work_stops: epoch operation seq session slot

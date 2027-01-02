@@ -1,8 +1,9 @@
 //! The rules of the present file picker: ignored and hidden files stay out,
 //! links are not followed, and the most central files come first.
+use clock::Instant;
 use std::{
     path::Path,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
 use ignore::WalkBuilder;

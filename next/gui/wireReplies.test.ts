@@ -1,7 +1,8 @@
 import { asking } from "./wireFixtures.ts";
 import { matcher, fieldAt, textBody, objects } from "./fixture/inspect.ts";
 import { createHash } from "node:crypto";
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import { record } from "../crates/service/contract.generated.ts";
 import forms from "./fixture/forms.json";
 import { Matrix } from "./line.ts";
@@ -59,7 +60,7 @@ test("a reload during the busy pause may post the same operation, never an unkno
   const one = await open();
   const posting = one.receive(message);
   await first.promise;
-  await Bun.sleep(10);
+  await sleep(10);
   one.close();
   for (let i = 0; i < 2; i++) {
     const line = await open();
