@@ -174,6 +174,7 @@ pub struct Joined {
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
     gateway_account: bool,
+    own_subscription: bool,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
     person_prompts: bool,
     session_options: bool,
@@ -409,6 +410,7 @@ impl Joined {
             roots: Default::default(),
             projects: None,
             gateway_account: false,
+            own_subscription: false,
             provider_kinds: Arc::default(),
             person_prompts: false,
             session_options: false,
@@ -716,10 +718,11 @@ impl Joined {
                 caller.signed_in() || !self.person_only(&c.provider, None),
                 "person required"
             );
-            match &control {
-                Some(order) => self.may_start(&Principal::Agent(order.caller.clone()))?,
-                None if !caller.signed_in() => self.may_start(&caller)?,
-                None => {}
+            // The session that gave the order, never the person it works for.
+            let starter = (control.as_ref()).map_or_else(|| caller.clone(), control::Order::by);
+            if !starter.signed_in() {
+                let source = fork.as_ref().map(|order| &order.q);
+                self.may_begin(&starter, c, source, call.is_some())?;
             }
             if !(self.gateway_account && c.provider == "claude-deepseek") {
                 Self::check_name(&c.provider)?;
@@ -740,6 +743,7 @@ impl Joined {
                 creation: op.into(),
                 idle_restart: !caller.automated()
                     && idle::permits_idle(&c.provider)
+                    && !self.person_only(&c.provider, Some(provider.digest()))
                     && self.idle_plugins.contains(provider.digest()),
             });
         }
@@ -800,7 +804,7 @@ impl Joined {
             );
             self.check_provider(reg)?;
         }
-        self.check_command(reg, request)?;
+        self.check_command(reg, request, caller.signed_in() && control.is_none())?;
         ensure!(
             !matches!(request, Request::SendNow(_) | Request::Clear(_))
                 || self.offers.queue_control

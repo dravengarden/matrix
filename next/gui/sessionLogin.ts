@@ -27,7 +27,7 @@ function placements(raw: unknown, all = false): Placement[] {
     const { provider, scope, machine, version, digest } = item;
     if (provider !== "codex" && provider !== "antigravity" && provider !== "grok" &&
       !(provider === "claude-code" && item["fresh_subscription"] === true &&
-        item["machine_browser"] === true && item["account"] === undefined)) continue;
+        item["account"] === undefined)) continue;
     if (typeof scope !== "string" || !/^[A-Za-z0-9_-]{1,48}$/.test(scope) ||
       result.some(p => p.scope === scope) || typeof machine !== "string" ||
       typeof version !== "string" || typeof digest !== "string") return [];
@@ -189,7 +189,7 @@ export async function sessionLogin(req: Request, raw: unknown, dataset: Json, ca
     if (login?.request_id !== id) return refusal();
     bind(id);
     if (event == null) return json(observation(p,login,req.method === "DELETE"));
-    const c = challenge(p.provider,login,Date.now(),p.browser);
+    const c = challenge(p.provider,login,Date.now(),p.provider === "claude-code");
     // SubscriptionAuthorization renders user_code as text in the scoped
     // challenge. Let the page own its lifetime, including unmount and expiry.
     // Keep the device code on its own line. Never put the URL in recovery data.

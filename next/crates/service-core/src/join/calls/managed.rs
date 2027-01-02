@@ -131,12 +131,20 @@ impl Start {
         let review = self.purpose != "analysis" && self.image.is_none();
         let provider = if self.provider == "auto" && (!review || !root.review_routing) {
             root.preferred_target(parent)?
-                .unwrap_or_else(|| source.into())
+                // Claude is a target only by choice. Its sessions ask Codex.
+                .unwrap_or_else(|| {
+                    if source == "claude-code" {
+                        "codex"
+                    } else {
+                        source
+                    }
+                    .into()
+                })
         } else {
             self.provider.clone()
         };
         ensure!(
-            matches!(provider.as_str(), "codex" | "antigravity" | "auto")
+            (provider == "auto" || agent_defaults::supported(&provider))
                 && !root.person_only_account(&provider),
             "provider refused"
         );

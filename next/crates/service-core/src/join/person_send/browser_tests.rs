@@ -217,7 +217,6 @@ async fn claude_safety_tests_no_background_authority_or_substitution() -> Result
     };
     Arc::make_mut(&mut service.provider_kinds).insert(reg.digest.clone(), ProviderKind::Claude);
     assert!(service.only_person(&reg));
-    assert!(!idle::permits_idle(&reg.provider));
     assert!(!service.host_idle(&reg));
     assert_eq!(service.held_epoch("n-a", &reg)?, None);
     assert!(timers::permitted(&service, &reg).is_err());

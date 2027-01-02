@@ -91,10 +91,13 @@ const FORCE = "worker:force:";
 const RETURNED = "worker:returned:";
 const LATE = "worker:late:";
 
+/** The providers whose lost starts the service settles. */
+const settles = (provider: string) => ["codex", "antigravity", "claude-code"].includes(provider);
+
 /** Reload is only the entry point. Each action requires a separate decision. */
 export function launchAction(row: Summary): "End" | "End again" | "End anyway" | "Resume" | "新建工作目录" | "重试准备" | undefined {
   if (row.trashed_ms !== undefined || isTruthy(row.holds?.length) ||
-      (row.provider !== "codex" && row.provider !== "antigravity")) return;
+      !settles(row.provider)) return;
   const key: string | undefined = row.issue?.input_id;
   if (row.issue?.state === "held" && key?.startsWith("worktree-") === true && row.worker == null) {
     if (row.issue.reason.startsWith("The worktree existed already")) return row.provider === "antigravity" ? "重试准备" : "新建工作目录";
@@ -121,7 +124,7 @@ export function launchAction(row: Summary): "End" | "End again" | "End anyway" |
  * Only for the providers whose lost starts the service settles. */
 export function startGap(row: Summary): "failed" | "checking" | undefined {
   if (row.trashed_ms !== undefined || isTruthy(row.holds?.length) ||
-      (row.provider !== "codex" && row.provider !== "antigravity")) return;
+      !settles(row.provider)) return;
   if (row.start.tag === "refused")
     return row.issue?.input_id.startsWith(LATE) === true || row.worker?.state === "ending" ? undefined : "failed";
   const action = launchAction(row);

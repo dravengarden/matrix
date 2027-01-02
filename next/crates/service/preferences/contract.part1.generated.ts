@@ -59,7 +59,7 @@ export type T_Providers = readonly T_Id[];
 
 export function decodeProviders(raw: unknown): T_Providers | Refusal {
   if (!array(raw)) return new Refusal("", "array", raw);
-  if (raw.length > 2) return new Refusal("", "length <= 2", raw.length);
+  if (raw.length > 3) return new Refusal("", "length <= 3", raw.length);
   const values = new Array<T_Id>();
   for (const item of raw) {
     const value = decodeId(item);
@@ -69,16 +69,18 @@ export function decodeProviders(raw: unknown): T_Providers | Refusal {
   return values;
 }
 
-export type T_CallDefaults = { readonly codex_preset?: T_Id; readonly antigravity_preset?: T_Id; readonly enabled: T_Flag; readonly targets: T_Providers; readonly preferred: T_Id; readonly concurrent: T_Count; readonly per_turn: T_Count };
+export type T_CallDefaults = { readonly codex_preset?: T_Id; readonly antigravity_preset?: T_Id; readonly claude_preset?: T_Id; readonly enabled: T_Flag; readonly targets: T_Providers; readonly preferred: T_Id; readonly concurrent: T_Count; readonly per_turn: T_Count };
 
 export function decodeCallDefaults(raw: unknown): T_CallDefaults | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["codex_preset", "antigravity_preset", "enabled", "targets", "preferred", "concurrent", "per_turn"];
+  const keys: readonly string[] = ["codex_preset", "antigravity_preset", "claude_preset", "enabled", "targets", "preferred", "concurrent", "per_turn"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   const v_codex_preset = Object.hasOwn(raw, "codex_preset") ? decodeId(raw["codex_preset"]) : undefined;
   if (v_codex_preset instanceof Refusal) return v_codex_preset.at("codex_preset");
   const v_antigravity_preset = Object.hasOwn(raw, "antigravity_preset") ? decodeId(raw["antigravity_preset"]) : undefined;
   if (v_antigravity_preset instanceof Refusal) return v_antigravity_preset.at("antigravity_preset");
+  const v_claude_preset = Object.hasOwn(raw, "claude_preset") ? decodeId(raw["claude_preset"]) : undefined;
+  if (v_claude_preset instanceof Refusal) return v_claude_preset.at("claude_preset");
   if (!Object.hasOwn(raw, "enabled")) return new Refusal("enabled", "required");
   const v_enabled = decodeFlag(raw["enabled"]);
   if (v_enabled instanceof Refusal) return v_enabled.at("enabled");
@@ -94,7 +96,7 @@ export function decodeCallDefaults(raw: unknown): T_CallDefaults | Refusal {
   if (!Object.hasOwn(raw, "per_turn")) return new Refusal("per_turn", "required");
   const v_per_turn = decodeCount(raw["per_turn"]);
   if (v_per_turn instanceof Refusal) return v_per_turn.at("per_turn");
-  return { ...(v_codex_preset === undefined ? {} : { codex_preset: v_codex_preset }), ...(v_antigravity_preset === undefined ? {} : { antigravity_preset: v_antigravity_preset }), enabled: v_enabled, targets: v_targets, preferred: v_preferred, concurrent: v_concurrent, per_turn: v_per_turn };
+  return { ...(v_codex_preset === undefined ? {} : { codex_preset: v_codex_preset }), ...(v_antigravity_preset === undefined ? {} : { antigravity_preset: v_antigravity_preset }), ...(v_claude_preset === undefined ? {} : { claude_preset: v_claude_preset }), enabled: v_enabled, targets: v_targets, preferred: v_preferred, concurrent: v_concurrent, per_turn: v_per_turn };
 }
 
 export type T_AgentPolicy = { readonly memory_tools?: T_Flag; readonly memory_recall?: T_Flag; readonly provider: T_Id; readonly revision: T_Count; readonly settings?: T_CallDefaults };
@@ -122,7 +124,7 @@ export type T_Policies = readonly T_AgentPolicy[];
 
 export function decodePolicies(raw: unknown): T_Policies | Refusal {
   if (!array(raw)) return new Refusal("", "array", raw);
-  if (raw.length > 2) return new Refusal("", "length <= 2", raw.length);
+  if (raw.length > 3) return new Refusal("", "length <= 3", raw.length);
   const values = new Array<T_AgentPolicy>();
   for (const item of raw) {
     const value = decodeAgentPolicy(item);
@@ -722,16 +724,18 @@ export function decodeReaderWrite(raw: unknown): T_ReaderWrite | Refusal {
   return { dataset: v_dataset, operation: v_operation, expected_revision: v_expected_revision, values: v_values };
 }
 
-export type T_SessionRules = { readonly codex_preset?: T_Id; readonly antigravity_preset?: T_Id; readonly memory_tools?: T_Flag; readonly memory_recall?: T_Flag; readonly enabled?: T_Flag; readonly self_calls?: T_Flag; readonly targets?: T_Providers; readonly preferred?: T_Id; readonly per_turn?: T_Count };
+export type T_SessionRules = { readonly codex_preset?: T_Id; readonly antigravity_preset?: T_Id; readonly claude_preset?: T_Id; readonly memory_tools?: T_Flag; readonly memory_recall?: T_Flag; readonly enabled?: T_Flag; readonly self_calls?: T_Flag; readonly targets?: T_Providers; readonly preferred?: T_Id; readonly per_turn?: T_Count };
 
 export function decodeSessionRules(raw: unknown): T_SessionRules | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["codex_preset", "antigravity_preset", "memory_tools", "memory_recall", "enabled", "self_calls", "targets", "preferred", "per_turn"];
+  const keys: readonly string[] = ["codex_preset", "antigravity_preset", "claude_preset", "memory_tools", "memory_recall", "enabled", "self_calls", "targets", "preferred", "per_turn"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   const v_codex_preset = Object.hasOwn(raw, "codex_preset") ? decodeId(raw["codex_preset"]) : undefined;
   if (v_codex_preset instanceof Refusal) return v_codex_preset.at("codex_preset");
   const v_antigravity_preset = Object.hasOwn(raw, "antigravity_preset") ? decodeId(raw["antigravity_preset"]) : undefined;
   if (v_antigravity_preset instanceof Refusal) return v_antigravity_preset.at("antigravity_preset");
+  const v_claude_preset = Object.hasOwn(raw, "claude_preset") ? decodeId(raw["claude_preset"]) : undefined;
+  if (v_claude_preset instanceof Refusal) return v_claude_preset.at("claude_preset");
   const v_memory_tools = Object.hasOwn(raw, "memory_tools") ? decodeFlag(raw["memory_tools"]) : undefined;
   if (v_memory_tools instanceof Refusal) return v_memory_tools.at("memory_tools");
   const v_memory_recall = Object.hasOwn(raw, "memory_recall") ? decodeFlag(raw["memory_recall"]) : undefined;
@@ -746,7 +750,7 @@ export function decodeSessionRules(raw: unknown): T_SessionRules | Refusal {
   if (v_preferred instanceof Refusal) return v_preferred.at("preferred");
   const v_per_turn = Object.hasOwn(raw, "per_turn") ? decodeCount(raw["per_turn"]) : undefined;
   if (v_per_turn instanceof Refusal) return v_per_turn.at("per_turn");
-  return { ...(v_codex_preset === undefined ? {} : { codex_preset: v_codex_preset }), ...(v_antigravity_preset === undefined ? {} : { antigravity_preset: v_antigravity_preset }), ...(v_memory_tools === undefined ? {} : { memory_tools: v_memory_tools }), ...(v_memory_recall === undefined ? {} : { memory_recall: v_memory_recall }), ...(v_enabled === undefined ? {} : { enabled: v_enabled }), ...(v_self_calls === undefined ? {} : { self_calls: v_self_calls }), ...(v_targets === undefined ? {} : { targets: v_targets }), ...(v_preferred === undefined ? {} : { preferred: v_preferred }), ...(v_per_turn === undefined ? {} : { per_turn: v_per_turn }) };
+  return { ...(v_codex_preset === undefined ? {} : { codex_preset: v_codex_preset }), ...(v_antigravity_preset === undefined ? {} : { antigravity_preset: v_antigravity_preset }), ...(v_claude_preset === undefined ? {} : { claude_preset: v_claude_preset }), ...(v_memory_tools === undefined ? {} : { memory_tools: v_memory_tools }), ...(v_memory_recall === undefined ? {} : { memory_recall: v_memory_recall }), ...(v_enabled === undefined ? {} : { enabled: v_enabled }), ...(v_self_calls === undefined ? {} : { self_calls: v_self_calls }), ...(v_targets === undefined ? {} : { targets: v_targets }), ...(v_preferred === undefined ? {} : { preferred: v_preferred }), ...(v_per_turn === undefined ? {} : { per_turn: v_per_turn }) };
 }
 
 export type T_SessionPolicy = { readonly session: T_Id; readonly provider: T_Id; readonly base: T_Count; readonly revision: T_Count; readonly rules?: T_SessionRules };

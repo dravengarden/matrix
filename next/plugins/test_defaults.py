@@ -20,6 +20,15 @@ def test_worker():
     assert 'provider_id != "codex-deepseek"\n        && crate::provider::uses_config_full_access' in worker
 
 
+def test_one_prompt_goes_out_once():
+    """Only this worker. Legacy's keeps what its signed packages ask for."""
+    name = "src/provider/mod.rs"
+    once = "let second_try = false;\n    second_try\n        && !visible_update"
+    assert once in patched(name, "nix/next-machine-copy/once.patch")
+    assert "second_try" not in Path(name).read_text()
+    assert "./once.patch ]" in Path("nix/next-machine-copy/worker.nix").read_text()
+
+
 def test_deepseek():
     spec = manifest("codex-deepseek")
     rt = spec["runtime"]
