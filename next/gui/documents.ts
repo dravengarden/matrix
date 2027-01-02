@@ -13,19 +13,21 @@ import type { Call } from "./service.ts";
 
 function metadata(m: T_PinMeta, ranges?: ReplyRanges) {
   const file = m.presentation;
+  // A presented message has its name in place of a path.
+  const message = file?.path.startsWith("message:") === true ? file.path.slice("message:".length) : null;
   return {
     id: m.id,
     session_id: m.session,
     owner_user_id: "",
     presented_by: file != null ? "agent" : "human",
     status: m.unpinned === true ? "unpinned" : "active",
-    source_kind: file != null ? "workspace_file" : "session_message",
+    source_kind: file != null && message === null ? "workspace_file" : "session_message",
     title: m.title,
     title_source: file?.agent_title === true ? "agent" : "controller",
     summary: file?.summary ?? null,
     change_id: null,
-    workspace_path: file?.path ?? null,
-    message_id: file != null ? null : ranges?.message(m) ?? `reply-${m.first}-${m.last}`,
+    workspace_path: message === null ? file?.path ?? null : null,
+    message_id: file != null ? message : ranges?.message(m) ?? `reply-${m.first}-${m.last}`,
     draft_id: null,
     machine_id: null,
     branch: null,

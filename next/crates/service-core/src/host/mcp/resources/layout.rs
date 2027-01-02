@@ -6,7 +6,7 @@ pub const FAMILY: Family = Family {
     open: |d| d.sources.layout_write && d.policy.mode != Mode::List,
     answer: |d, q| Box::pin(async move { answer(&d, q) }),
 };
-const GUIDE: &str = "// matrix_execute({action:'preferences.update',operation,arguments:{scope:'about',expected_revision,changes}}) edits layout only. Check matrix_receipt({domain:'preferences',operation}) with the same operation.\n";
+const GUIDE: &str = "// matrix_execute({action:'preferences.update',operation,arguments:{scope:'about',expected_revision,changes}}) edits the layout.\n// Review folders: arguments {scope:'code',folder_id,expected:Override,change:{inherit:true}|Override}. Override = {} (inherit) | {directory:null|string};\n// null = Automatic, string = 'project' | 'workspace::<machine>::<workspace>' | 'session::<id>'. Copy expected exactly from the folder in preferences.get('code').\n// The Review folder of this session alone lives in the open page and cannot be set here. Check matrix_receipt({domain:'preferences',operation}) with the same operation.\n";
 pub const TOPIC: Topic = Topic {
     actions: |d| {
         if (FAMILY.open)(d) {
@@ -57,6 +57,13 @@ fn answer(d: &Door, q: Ask) -> Value {
         if receipt {
             return Ok(ok(json!({"status":"unknown"})));
         }
+        if q.arguments["scope"] == "code" {
+            let done = review_folder(d, tx, &key, &q.arguments)?;
+            if done["state"] == "ok" {
+                tx.execute("INSERT INTO agent_operations(caller,operation,digest,created_ms,receipt) VALUES(?,?,?,?,?)",(caller,&operation,&digest,crate::host::now(),done["value"].to_string()))?;
+            }
+            return Ok(done);
+        }
         let (status, data) =
             crate::host::storage::layout::agent_edit(tx, &d.sources.owner, &key, &q.arguments)?;
         match status.as_u16() {
@@ -75,10 +82,75 @@ fn answer(d: &Door, q: Ask) -> Value {
     if db.needs_review() {
         return unknown();
     }
-    if receipt {
+    let done = if receipt {
         db.read_with(run)
     } else {
         db.write_with(run)
     }
-    .unwrap_or_else(|_| unknown())
+    .unwrap_or_else(|_| unknown());
+    if !receipt && q.arguments["scope"] == "code" && done["state"] == "ok" {
+        // Names no session: every open page reads its folders again.
+        d.root.changed("");
+    }
+    done
+}
+
+/// A missing override inherits, null is Automatic.
+fn directory(value: &Value) -> Option<Option<Option<String>>> {
+    let map = value.as_object()?;
+    match map.get("directory") {
+        None if map.is_empty() => Some(None),
+        Some(Value::Null) if map.len() == 1 => Some(Some(None)),
+        Some(Value::String(path)) if map.len() == 1 && !path.is_empty() && path.len() <= 1024 => {
+            Some(Some(Some(path.clone())))
+        }
+        _ => None,
+    }
+}
+
+fn review_folder(
+    d: &Door,
+    tx: &rusqlite::Transaction<'_>,
+    key: &str,
+    args: &Value,
+) -> anyhow::Result<Value> {
+    if !d.sources.code {
+        return Ok(no("capability_disabled"));
+    }
+    if super::super::calls::window::only_keys(args, &["scope", "folder_id", "expected", "change"])
+        .is_err()
+    {
+        return Ok(no("invalid_argument"));
+    }
+    let Some(folder) = args["folder_id"].as_str() else {
+        return Ok(refused(
+            "capability_disabled",
+            "The new Matrix keeps the Review folder of one session in the open page only. Give folder_id to change what a folder of preferences.get('code') gives its sessions.",
+        ));
+    };
+    let change = if args["change"] == json!({"inherit":true}) {
+        Some(None)
+    } else {
+        // An empty change is not one.
+        directory(&args["change"]).filter(Option::is_some)
+    };
+    let (Some(expected), Some(change)) = (directory(&args["expected"]), change) else {
+        return Ok(no("invalid_argument"));
+    };
+    let owner = &d.sources.owner;
+    Ok(
+        match d
+            .root
+            .review_folder(tx, owner, key, folder, &expected, change)
+        {
+            Ok(Ok(())) => ok(json!({"status":"committed","scope":"code","durable_receipt":true})),
+            Ok(Err(current)) => {
+                let current = current.map_or_else(|| json!({}), |v| json!({"directory":v}));
+                json!({"schema":1,"state":"error","error":{"code":"revision_conflict","admission":"not_submitted"},"current":current})
+            }
+            Err(e) if e.to_string().contains("no longer exists") => no("not_found"),
+            Err(e) if e.to_string().starts_with("not accepted") => no("invalid_argument"),
+            Err(e) => return Err(e),
+        },
+    )
 }

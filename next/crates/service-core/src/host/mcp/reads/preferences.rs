@@ -29,6 +29,9 @@ fn read(r: &Reader, op: &str, args: &Value) -> Read {
         if d.sources.code {
             scopes["code"] = json!({"meaning":"Review directory defaults: the code context Review opens for a session","storage":"database via existing folder/mobile-review sync","ownership":"calling session or its owner's folder","read":"cowboy.preferences.get('code')"});
         }
+        if d.sources.code && (super::super::resources::layout::FAMILY.open)(d) {
+            scopes["code"]["write"] = json!("preferences.update with folder_id");
+        }
         return Ok(json!({"scopes":scopes}));
     }
     only_keys(args, &["scope"])?;
