@@ -96,8 +96,8 @@ async fn only_a_person_gives_an_account_more() -> Result<()> {
     }
     for (change, why) in [
         (
-            json!({"type":"rename","id":"other","label":"New"}),
-            "deployed_configuration",
+            json!({"type":"rename","id":"other","label":" "}),
+            "invalid_account",
         ),
         (
             json!({"type":"set_enabled","id":"other","enabled":false}),
@@ -113,6 +113,28 @@ async fn only_a_person_gives_an_account_more() -> Result<()> {
         let said = r.act("less", "accounts.update", args).await?;
         assert_eq!(code(&said), why, "{change} {said}");
     }
+    let new =
+        json!({"expected_revision":0,"change":{"type":"rename","id":"other","label":" New "}});
+    let done = json!({"status":"committed","revision":1,"account_id":"other"});
+    for _ in 0..2 {
+        let said = r.act("name", "accounts.update", new.clone()).await?;
+        assert_eq!(said["value"], done, "{said}");
+    }
+    let said = r.act("late", "accounts.update", new).await?;
+    assert_eq!(code(&said), "revision_conflict", "{said}");
+    let asked = json!({"domain":"accounts","operation":"name"});
+    assert_eq!(r.look("receipts.get", asked).await?, done);
+    let registry = r.look("accounts.list", json!({})).await?["registry"].clone();
+    assert_eq!(registry["revision"], 1);
+    let rows = registry["accounts"].as_array().context("no accounts")?;
+    ensure!(
+        rows.iter()
+            .any(|a| a["id"] == "other" && a["label"] == "New")
+    );
+    let person = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (_, list) = r.host.request("/v1/projects", None, &person).await?;
+    let list: Value = serde_json::from_str(&list)?;
+    assert_eq!(list["display_names"]["accounts"]["other"], "New");
     for action in ["admit", "clear", "unblock", "logout"] {
         let said = r
             .apply(action, of("fixture", "control", json!({"action":action})))

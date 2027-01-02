@@ -13,19 +13,31 @@ pub struct Account {
     pub(super) enabled: bool,
     pub(super) login: Option<Weak<crate::host::storage::login::Login>>,
     pub(super) primary: bool,
+    /// The account of which this is one place more. It carries the name.
+    pub(super) named: Option<String>,
 }
-/// Label, whether it is signed in, and whether work may start on it.
-pub fn state<'a>(sources: &'a Sources, id: &'a str, a: &Account) -> (&'a str, bool, bool) {
-    let label = sources.names["accounts"][id].as_str().unwrap_or(id);
+impl Sources {
+    pub fn label<'a>(&'a self, given: &'a Names, id: &'a str) -> &'a str {
+        given
+            .get(self.named(id))
+            .or(self.names["accounts"][id].as_str())
+            .unwrap_or(id)
+    }
+    /// The account that carries the name of this one.
+    pub fn named<'a>(&'a self, id: &'a str) -> &'a str {
+        let account = self.accounts.get(id).and_then(|a| a.named.as_deref());
+        account.unwrap_or(id)
+    }
+}
+/// Whether it is signed in, and whether work may start on it.
+pub fn state(a: &Account) -> (bool, bool) {
     let login = a.login.as_ref().and_then(Weak::upgrade);
     let ready = login.is_some_and(|login| login.current().is_some());
-    (label, ready, ready && a.enabled)
+    (ready, ready && a.enabled)
 }
 impl Reader<'_> {
     pub(super) fn label<'a>(&'a self, id: &'a str) -> &'a str {
-        self.door.sources.names["accounts"][id]
-            .as_str()
-            .unwrap_or(id)
+        self.door.sources.label(&self.given, id)
     }
     pub(super) fn quota(&self, id: &str, a: &Account) -> Read {
         let Some(g) = a
@@ -66,6 +78,6 @@ fn read(r: &Reader, op: &str, args: &Value) -> Read {
  json!({"id":id,"provider_id":a.provider,"label":r.label(id),"enabled":a.enabled,"revoking":false})
  }).collect::<Vec<_>>();
     Ok(
-        json!({"registry":{"revision":0,"accounts":rows,"defaults":defaults},"session_admission":if providers.is_empty(){"not_enabled"}else{"enabled"},"session_providers":providers,"retired_default_providers":[]}),
+        json!({"registry":{"revision":r.given.revision,"accounts":rows,"defaults":defaults},"session_admission":if providers.is_empty(){"not_enabled"}else{"enabled"},"session_providers":providers,"retired_default_providers":[]}),
     )
 }
