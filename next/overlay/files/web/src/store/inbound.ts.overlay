@@ -320,8 +320,8 @@ function handleSessionsMessage(msg: Extract<Outbound, { type: "sessions" }>): vo
       const prev = rt.rawSessions;
       seededCreatedLineage.clear();
       rt.rawSessions = msg.sessions;
-      if (!rt.state.sessionsLoaded || rt.state.sessionsSource !== "live") {
-        setState({ ...withoutReplicaSyncedAt(rt.state), sessionsLoaded: true, sessionsSource: "live" });
+      if (!rt.state.sessionsLoaded || rt.state.sessionsSource !== "live" || !rt.state.sessionsListed) {
+        setState({ ...withoutReplicaSyncedAt(rt.state), sessionsLoaded: true, sessionsSource: "live", sessionsListed: true });
       }
       commitSessions();
       rt.ops.reportRetainedClosures(msg.sessions);
