@@ -47,7 +47,7 @@ import type { Edit, Edited } from "./queue.ts";
 import { type Change, type Changed } from "./manage.ts";
 import { signedTransport } from "./proof.ts";
 import { browsersOffered, browserStream } from "./machineBrowser.ts";
-import { deviceDataset, localTransport, openMain, validDataset } from "./off.ts";
+import { deviceDataset, keepStorage, localTransport, openMain, validDataset } from "./off.ts";
 import { movedAccounts } from "../install/claude-guard.ts";
 import type { PageContext } from "./pageContext.ts";
 import { Line } from "./pageSocket.ts";
@@ -79,7 +79,6 @@ const Native = globalThis.WebSocket;
 /** The conversation of the address. The page takes it out before its line starts. */
 const asked = !migrating && (main != null && main !== "") && isTruthy(globalThis.location) ? openingSession(new URL(location.href)) :
   globalThis.location?.search !== "" ? new URLSearchParams(location.search).get("session") ?? undefined : undefined;
-
 // Plain text, like the refusals of the old server. The page shows it as it is.
 const no = (error: string, status = 503): Response => new Response(error, { status });
 let active: Line | undefined;
@@ -302,7 +301,7 @@ function tailScope(): string | undefined {
   try {
     const user = principal();
     return !migrating && (user != null && user !== "") && !page.left ? JSON.stringify([user, page.mark]) : undefined;
-  } catch { return undefined; }
+  } catch { return; }
 }
 function principal(): string | undefined {
   const raw: unknown = JSON.parse(localStorage.getItem(IDENTITY) ?? "null");
@@ -426,6 +425,7 @@ async function check(signal: AbortSignal): Promise<boolean> {
     if ((identity != null && identity !== "")) offerApproval(identity);
     routes.recallCreation();
     started = true;
+    keepStorage();
     void routes.settleCreation().catch(error => globalThis.reportError(error));
   }
   return next === "ready";

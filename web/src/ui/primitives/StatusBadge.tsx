@@ -71,6 +71,8 @@ export interface LoadingMarkProps {
   label?: string | undefined;
   /** When a surrounding status row or glyph already supplies the name. */
   decorative?: boolean | undefined;
+  /** The work is the one of the last contact, not of now. */
+  still?: boolean | undefined;
 }
 
 /**
@@ -82,6 +84,7 @@ export function LoadingMark({
   size = "sm",
   label = "Running",
   decorative = false,
+  still = false,
 }: LoadingMarkProps): React.JSX.Element {
   const tokens = useUiTokens();
   const color = tokens.tones[tone].solid;
@@ -104,7 +107,7 @@ export function LoadingMark({
         boxSizing: "border-box",
         contain: "layout style",
         transformOrigin: "center",
-        animation: "matrix-loading-rotate 780ms linear infinite",
+        animation: still ? "none" : "matrix-loading-rotate 780ms linear infinite",
         animationPlayState: "inherit",
         "@media (prefers-reduced-motion: reduce)": { animation: "none" },
       }}

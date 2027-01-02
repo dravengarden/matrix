@@ -78,6 +78,10 @@ export function statusLabel(s: Status): string {
   }
 }
 
+function delegatedLabel(awaiting: SessionAwaiting | undefined): string {
+  return awaiting?.needs_owner ? "Delegated tasks need you" : "Waiting for delegated tasks";
+}
+
 export const STARTUP_FAILURE_LABEL = "Failed to start before first turn";
 
 /** A failed launch is inspectable history, not a pending owner action. */
@@ -115,8 +119,11 @@ export function StatusDot({
   resourceWaitAction,
   sx,
   desktop = false,
+  lastKnown = false,
 }: {
   desktop?: boolean;
+  /** This device has no live line: work is what it was at the last contact. */
+  lastKnown?: boolean | undefined;
   status: Status;
   startupFailed?: boolean | undefined;
   awaiting?: SessionAwaiting | undefined;
@@ -184,14 +191,9 @@ export function StatusDot({
     );
   }
   const shown: Status = delegated || waiting ? "busy" : status;
-  const label = delegated
-    ? awaiting?.needs_owner
-      ? "Delegated tasks need you"
-      : "Waiting for delegated tasks"
-    : waiting
-      ? backgroundTasksLabel(waitingCount)
-      : statusLabel(status);
   const active = shown === "busy" || shown === "starting";
+  const meaning = delegated ? delegatedLabel(awaiting) : waiting ? backgroundTasksLabel(waitingCount) : statusLabel(status);
+  const label = active && lastKnown ? `${meaning.replace(/…$/, "")} at the last contact` : meaning;
   const indicator =
     active && desktop ? (
       <Box
@@ -208,6 +210,7 @@ export function StatusDot({
               : "accent"
           }
           label={label}
+          still={lastKnown}
         />
       </Box>
     ) : active ? (
@@ -222,6 +225,7 @@ export function StatusDot({
         sx={{
           flexShrink: 0,
           color: delegated && awaiting?.needs_owner ? "warning.main" : statusColor(shown),
+          ...(lastKnown ? { "&, & *": { animation: "none !important" } } : {}),
         }}
       />
     ) : (
