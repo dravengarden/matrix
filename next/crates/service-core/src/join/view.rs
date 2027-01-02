@@ -841,8 +841,9 @@ impl Joined {
             Request::SendNow(_)
                 if {
                     let reg = self.registration(session)?;
+                    let may = self.permit(session, &reg);
                     self.db
-                        .read_with(|tx| self.revives(tx, session, &reg))?
+                        .read_with(|tx| again::revives(tx, session, &may))?
                         .is_some()
                 } =>
             {

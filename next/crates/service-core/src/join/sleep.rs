@@ -258,7 +258,7 @@ impl Joined {
             session: s.into(),
             attempt_id: target,
         };
-        self.enqueue_end(&q, &v, operation, |tx| {
+        self.enqueue_end(&q, &v, operation, &again::Ending::Decided, |tx| {
             // A future lookup timer is not queued work. Any due input,
             // concurrent command or unprocessed frame invalidates this choice.
             let p = transcript::Stream::new(s, w)?.position(tx)?;

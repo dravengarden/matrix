@@ -112,7 +112,7 @@ impl Joined {
             session: s.into(),
             attempt_id: target,
         };
-        self.enqueue_end(&q, &v, operation, |tx| {
+        self.enqueue_end(&q, &v, operation, &again::Ending::Decided, |tx| {
             let reg = Self::registration_in(tx, s)?.context("no registration")?;
             ensure!(
                 eligible(tx, &reg, b)? == q.attempt_id

@@ -456,10 +456,11 @@ impl Ledger for Host {
                         .context("missing start epoch")
                 })
                 .transpose()?;
+            let state: Value = serde_json::from_str(&p.state)?;
             let emptied = matches!(i.edit, Some(Request::Withdraw(_) | Request::Clear(_)))
-                && serde_json::from_str::<Value>(&p.state)?["cursor"]["queue"] == json!([]);
+                && state["cursor"]["queue"] == json!([]);
             let revision = turn.expected_rev + 1;
-            let state = p.state.clone();
+            let may = self.service.permit_for(session, i)?;
             let renewal = self.service.plan_renewal(session, i, start);
             let service = self.service.clone();
             // Read at the revision this turn is committed for.
@@ -564,7 +565,10 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                     service.renew(tx, session, &i.registration, epoch, plan)?;
                 }
                 Joined::record_start(tx, session, i, revision, start)?;
-                service.revive(tx, session, i, &state)?;
+                again::settle(tx, session, i, &state)?;
+                if let Some(may) = &may {
+                    again::revive(tx, session, i, &state, (service.now)(), may)?;
+                }
                 save(tx)
             });
         }

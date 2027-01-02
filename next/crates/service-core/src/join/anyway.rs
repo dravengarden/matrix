@@ -15,7 +15,7 @@ pub(super) fn closed(tx: &Transaction<'_>, s: &str, w: &str) -> Result<bool> {
 
 pub(super) fn latest(tx: &Transaction<'_>, s: &str, v: &View) -> Result<Option<String>> {
     let mut stmt = tx.prepare(
-        "SELECT id,action FROM link_targets JOIN attempts ON attempt_id=id
+        "SELECT id,action FROM attempts INDEXED BY link_runs JOIN link_targets ON id=attempt_id
         WHERE destination=? AND epoch=? AND reviewed=0 ORDER BY number DESC",
     )?;
     let mut rows = stmt.query((s, v.binding.epoch))?;
@@ -125,9 +125,6 @@ impl Joined {
     /// its Machine was away.
     pub(super) fn lose(&self, v: &View) -> Result<()> {
         let s = &v.binding.launch.session_id;
-        let state = self.db.read(&key(s), None)?;
-        let state: Value =
-            state.map_or(Ok(Value::Null), |t| serde_json::from_str(&t.proposal.state))?;
         let owner = self.registration(s)?.owner;
         self.db.write_with(|tx| {
             if machine::view(tx, s)?.as_ref() != Some(v) || !gone(v) || !drained(tx, s, v)? {
@@ -145,8 +142,13 @@ impl Joined {
                 return Ok(());
             }
             close(tx, s, &format!("lost:{s}:{}", v.binding.epoch), v, false)?;
+            let state: Value = Journal::read_in(tx, &key(s), None)?
+                .map_or(Ok(Value::Null), |t| serde_json::from_str(&t.proposal.state))?;
             if owner.signed_in()
                 && v.turn.is_none()
+                // Nothing leaves after an accepted Stop or End.
+                && state["cursor"]["stopped"] != true
+                && !again::ended_by_decision(tx, s, v)?
                 && !again::wished(tx, s)?
                 && pausing::mark(tx, s)?.is_none()
                 && again::certain(tx, s, v)?
@@ -552,6 +554,7 @@ impl Joined {
                         "INSERT INTO service_reviews VALUES(?,?,?,?)",
                         (s, &q.operation, &q.end_id, &by),
                     )?;
+                    again::drop_wish(tx, s)?;
                     close(tx, s, &q.end_id, &v, false)
                 });
                 let ok = r.is_ok();

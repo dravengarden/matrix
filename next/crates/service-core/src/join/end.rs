@@ -174,7 +174,12 @@ impl Joined {
         })
     }
 
-    pub(super) fn end_worker(&self, owner: &Principal, q: &EndWorker) -> Result<Response> {
+    pub(super) fn end_worker(
+        &self,
+        owner: &Principal,
+        q: &EndWorker,
+        by: &again::Ending<'_>,
+    ) -> Result<Response> {
         ensure!(matches!(owner, Principal::Person(_)), "person required");
         let s = &q.session;
         let reg = self.registration(s)?;
@@ -222,7 +227,11 @@ impl Joined {
         // A new personal decision may acknowledge an existing control, including
         // one created by account protection. Never authorize a different sequence
         // or replace a control that raced this decision and was already claimed.
-        if let Some(n) = v.uncertain_sequence
+        // The same for the End that only makes room for a start: it stays, and
+        // the start is no longer wanted.
+        let replaces =
+            matches!(by, again::Ending::Decided) && self.db.read_with(|tx| again::wished(tx, s))?;
+        if (v.uncertain_sequence.is_some() || replaces)
             && !v.exited
             && !v.unreachable
             && let Some((epoch, id, _)) = self.pending_end(s)?
@@ -243,13 +252,17 @@ impl Joined {
                     "End changed"
                 );
                 record(tx)?;
+                by.settle(tx, s)?;
+                let Some(n) = v.uncertain_sequence else {
+                    return Ok(());
+                };
                 let mut granted = v.clone();
                 granted.drain_ack = Some((id, n));
                 machine::save(tx, Some(&v), &granted)
             })?;
             self.wake_dispatch();
         } else {
-            self.enqueue_end(q, &v, command(&q.operation), record)?;
+            self.enqueue_end(q, &v, command(&q.operation), by, record)?;
         }
         Ok(receipt)
     }
@@ -259,6 +272,7 @@ impl Joined {
         q: &EndWorker,
         v: &View,
         input_id: String,
+        by: &again::Ending<'_>,
         check: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<()> {
         let s = &q.session;
@@ -304,6 +318,7 @@ impl Joined {
             |tx| {
                 ensure!(machine::view(tx, s)?.as_ref() == Some(v), "worker changed");
                 check(tx)?;
+                by.settle(tx, s)?;
                 // Repoint only after the prior control has a durable attempt.
                 // Its receipt remains available under the original operation.
                 ensure!(tx.execute(
@@ -365,7 +380,7 @@ impl Joined {
             session: s.into(),
             attempt_id: target,
         };
-        self.enqueue_end(&q, &v, operation, |tx| {
+        self.enqueue_end(&q, &v, operation, &again::Ending::Decided, |tx| {
             ensure!(
                 suspended(tx, &self.account_scope())?
                     && !tx.query_row(

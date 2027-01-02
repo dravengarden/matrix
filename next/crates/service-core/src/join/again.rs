@@ -11,11 +11,11 @@ use rusqlite::{OptionalExtension, Transaction};
 pub(super) const RELEASE: &str =
     "not accepted: the account is on hold, look at it with the provider first";
 
+mod wish;
+pub(super) use wish::{Ending, drop as drop_wish, store as store_wish};
+
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS service_again(session TEXT PRIMARY KEY,epoch INTEGER NOT NULL,operation TEXT NOT NULL,caller BLOB NOT NULL) STRICT;",
-    )?;
-    Ok(())
+    wish::install(tx)
 }
 
 /// The End that a Resume writes for a dead worker.
@@ -31,6 +31,8 @@ pub(super) fn dead(v: &View) -> bool {
 /// The repeated Send now of a wish, see `again`.
 const SEND: &str = "again-send.";
 const MESSAGE: &str = "again-message.";
+/// The command with which a wish starts the session.
+const START: &str = "command:again/";
 /// A wish made by a message. It is also the token of an End, which older
 /// services read again, so it has their form and length.
 pub(super) fn by_message(prompt: &str) -> String {
@@ -39,29 +41,32 @@ pub(super) fn by_message(prompt: &str) -> String {
 
 /// Whether the worker surely got every prompt or surely did not, and did all
 /// that it began. What may have been sent waits for a person's decision.
+/// Reads the first attempt of this run and the kind of those without an answer.
 pub(super) fn certain(tx: &Transaction<'_>, s: &str, v: &View) -> Result<bool> {
-    use a::Outcome::{Unknown, Written};
     if v.uncertain_effect || v.uncertain_sequence.is_some() {
         return Ok(false);
     }
-    let mut stmt = tx.prepare(
-        "SELECT action,outcome FROM attempts JOIN link_targets ON id=attempt_id
-         WHERE destination=? AND epoch=? AND reviewed=0",
-    )?;
-    let mut rows = stmt.query((s, v.binding.epoch))?;
-    let mut started = false;
-    while let Some(row) = rows.next()? {
-        let outcome: Option<Vec<u8>> = row.get(1)?;
-        let outcome = outcome.map(|o| a::decode::<a::Outcome>(&o)).transpose()?;
-        match serde_json::from_slice(&row.get::<_, Vec<u8>>(0)?)? {
-            machine_link::Action::Start => started |= matches!(outcome, Some(Written(_))),
-            machine_link::Action::Prompt(_) if matches!(outcome, None | Some(Unknown(_))) => {
-                return Ok(false);
-            }
-            _ => {}
-        }
+    let Some(start) = machine::start_id(tx, &v.binding)? else {
+        return Ok(false);
+    };
+    let started: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT outcome FROM attempts JOIN link_targets ON id=attempt_id
+             WHERE attempt_id=? AND reviewed=0",
+            [&start],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let started = started.map(|o| a::decode::<a::Outcome>(&o)).transpose()?;
+    if !matches!(started, Some(a::Outcome::Written(_))) {
+        return Ok(false);
     }
-    Ok(started)
+    Ok(
+        !tx.query_row(&machine::prompt_open(), (s, v.binding.epoch), |r| {
+            r.get::<_, bool>(0)
+        })?,
+    )
 }
 
 /// Its provider refused the login. Only a newer one starts it again by itself
@@ -107,11 +112,7 @@ pub(super) fn wish(
         "INSERT INTO service_reviews VALUES(?,?,'resume',?)",
         (s, op, receipt::Control::Resume.encode(caller)?),
     )?;
-    tx.execute(
-        "INSERT OR REPLACE INTO service_again VALUES(?,?,?,?)",
-        (s, v.binding.epoch, op, serde_json::to_vec(caller)?),
-    )?;
-    Ok(())
+    store_wish(tx, s, v.binding.epoch, op, &serde_json::to_vec(caller)?)
 }
 
 pub(super) fn ending(tx: &Transaction<'_>, s: &str, v: &View) -> Result<bool> {
@@ -123,16 +124,117 @@ pub(super) fn ending(tx: &Transaction<'_>, s: &str, v: &View) -> Result<bool> {
 }
 
 pub(super) fn wished(tx: &Transaction<'_>, s: &str) -> Result<bool> {
+    Ok(wish::stored(tx, s)?.is_some())
+}
+
+/// A person or the account ended this run. A hibernation is no such decision.
+pub(super) fn ended_by_decision(tx: &Transaction<'_>, s: &str, v: &View) -> Result<bool> {
     Ok(tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM service_again WHERE session=?)",
-        [s],
+        "SELECT EXISTS(SELECT 1 FROM service_ends
+         WHERE session=? AND epoch=? AND effect NOT GLOB 'end:idle:*')",
+        (s, v.binding.epoch),
         |r| r.get(0),
     )?)
 }
 
-pub(super) fn drop_wish(tx: &Transaction<'_>, s: &str) -> Result<()> {
-    tx.execute("DELETE FROM service_again WHERE session=?", [s])?;
+/// Every command of a person settles the wish in its own commit: a Stop ends
+/// it, and so does taking back the message that made it. The start of the wish
+/// itself takes it, and is refused once something else did.
+pub(super) fn settle(tx: &Transaction<'_>, s: &str, i: &Intake, state: &Value) -> Result<()> {
+    if let Some(op) = i.id.strip_prefix(START) {
+        ensure!(wish::finish(tx, s, op)?, CHANGED);
+        return Ok(());
+    }
+    if i.stop.is_some() {
+        return drop_wish(tx, s);
+    }
+    let Some(op) = wish::stored(tx, s)? else {
+        return Ok(());
+    };
+    let cursor = &state["cursor"];
+    if let Some(prompt) = op.strip_prefix(MESSAGE)
+        && cursor["current"] != prompt
+        && !cursor["queue"]
+            .as_array()
+            .is_some_and(|q| q.iter().any(|id| id == prompt))
+    {
+        drop_wish(tx, s)?;
+    }
     Ok(())
+}
+
+/// What the account and the registration say about a start. Asked before a
+/// ledger call, because the gate of an account may read the ledger itself.
+pub(super) struct Permit {
+    scope: String,
+    open: bool,
+}
+
+/// The failed worker of a session which a person's message may start again.
+/// It gets no service, so that nothing here can ask the account.
+pub(super) fn revives(tx: &Transaction<'_>, s: &str, may: &Permit) -> Result<Option<View>> {
+    let Some(v) = failed(tx, s)?.filter(|v| may.open && v.binding.account == may.scope) else {
+        return Ok(None);
+    };
+    if clearing::waits(tx, s)? || waking::pending(tx, s)?.is_some() || refused_login(tx, s)? {
+        return Ok(None);
+    }
+    Ok(certain(tx, s, &v)?.then_some(v))
+}
+
+fn failed(tx: &Transaction<'_>, s: &str) -> Result<Option<View>> {
+    Ok(machine::view(tx, s)?
+        .filter(|v| dead(v) || anyway::gone(v) || (v.exited && !v.missing_conversation())))
+}
+
+fn asks(i: &Intake) -> bool {
+    (matches!(i.edit, Some(Request::SendNow(_))) || i.submits())
+        && i.caller.signed_in()
+        && !i.create
+        && i.restart.is_none()
+        && !i.order.late
+        && i.notice.is_none()
+        && i.call.is_none()
+        && i.control.is_none()
+}
+
+/// Of one commit with the text, or with Send now. What waited before the
+/// worker failed waits on: as in the old Matrix, only an empty queue lets a
+/// message start the session, and Send now names the one that goes first.
+pub(super) fn revive(
+    tx: &Transaction<'_>,
+    s: &str,
+    i: &Intake,
+    state: &Value,
+    now: u64,
+    may: &Permit,
+) -> Result<()> {
+    let send = matches!(i.edit, Some(Request::SendNow(_)));
+    if wished(tx, s)?
+        || (!send
+            && (pausing::mark(tx, s)?.is_some() || queue_lease::current(tx, s, now)?.is_some()))
+    {
+        return Ok(());
+    }
+    let cursor = &state["cursor"];
+    let failed =
+        cursor["phase"] == "cold" && cursor["stopped"] == true && state["normal_idle"] != true;
+    if !failed && machine::view(tx, s)?.is_none_or(|v| v.exited) {
+        return Ok(());
+    }
+    let Some(v) = revives(tx, s, may)? else {
+        return Ok(());
+    };
+    let op = i.id.strip_prefix("command:").context("invalid command")?;
+    if send {
+        return wish(tx, s, &v, &format!("{SEND}{op}"), &i.caller);
+    }
+    let waiting = cursor["queue"].as_array().into_iter().flatten();
+    let first = unclaimed_prompt(tx, s, state)?.map(|(prompt, _)| json!(prompt));
+    if waiting.chain(&first).any(|id| id != op) {
+        return Ok(());
+    }
+    wish(tx, s, &v, &by_message(op), &i.caller)
 }
 
 pub(super) fn unclaimed_prompt<'a>(
@@ -316,104 +418,38 @@ impl Joined {
         Ok(true)
     }
 
-    /// The failed worker of a session which a person's message may start again.
-    pub(super) fn revives(
-        &self,
-        tx: &Transaction<'_>,
-        s: &str,
-        reg: &Registration,
-    ) -> Result<Option<View>> {
-        let failed = machine::view(tx, s)?.filter(|v| {
-            v.binding.account == self.scope
-                && (dead(v) || anyway::gone(v) || (v.exited && !v.missing_conversation()))
-        });
-        let Some(v) = failed else { return Ok(None) };
-        if self.only_person(reg)
-            || self.paid_api(reg)
-            || matches!(
-                (self.gate)(s),
-                StartGate::AccountHold | StartGate::LoginPending | StartGate::Held
-            )
-            || clearing::waits(tx, s)?
-            || waking::pending(tx, s)?.is_some()
-            || refused_login(tx, s)?
-        {
-            return Ok(None);
+    pub(super) fn permit(&self, s: &str, reg: &Registration) -> Permit {
+        Permit {
+            scope: self.scope.clone(),
+            open: !self.only_person(reg)
+                && !self.paid_api(reg)
+                && !matches!(
+                    (self.gate)(s),
+                    StartGate::AccountHold | StartGate::LoginPending | StartGate::Held
+                ),
         }
-        Ok(certain(tx, s, &v)?.then_some(v))
     }
 
-    /// Of one commit with the text, or with Send now. What waited before the
-    /// worker failed waits on: as in the old Matrix, only an empty queue lets a
-    /// message start the session, and Send now names the one that goes first.
-    pub(super) fn revive(
-        &self,
-        tx: &Transaction<'_>,
-        s: &str,
-        i: &Intake,
-        state: &str,
-    ) -> Result<()> {
-        let send = matches!(i.edit, Some(Request::SendNow(_)));
-        if !(send || i.submits())
-            || !i.caller.signed_in()
-            || i.create
-            || i.restart.is_some()
-            || i.order.late
-            || i.notice.is_some()
-            || i.call.is_some()
-            || i.control.is_some()
-            || wished(tx, s)?
-            || (!send
-                && (pausing::mark(tx, s)?.is_some()
-                    || queue_lease::current(tx, s, (self.now)())?.is_some()))
-        {
-            return Ok(());
-        }
-        let state: Value = serde_json::from_str(state)?;
-        let cursor = &state["cursor"];
-        let failed =
-            cursor["phase"] == "cold" && cursor["stopped"] == true && state["normal_idle"] != true;
-        if !failed && machine::view(tx, s)?.is_none_or(|v| v.exited) {
-            return Ok(());
-        }
-        let Some(v) = self.revives(tx, s, &i.registration)? else {
-            return Ok(());
-        };
-        let op = i.id.strip_prefix("command:").context("invalid command")?;
-        if send {
-            return wish(tx, s, &v, &format!("{SEND}{op}"), &i.caller);
-        }
-        let waiting = cursor["queue"].as_array().into_iter().flatten();
-        let first = unclaimed_prompt(tx, s, &state)?.map(|(prompt, _)| json!(prompt));
-        if waiting.chain(&first).any(|id| id != op) {
-            return Ok(());
-        }
-        wish(tx, s, &v, &by_message(op), &i.caller)
+    /// Only for a command that can start a failed session.
+    pub(super) fn permit_for(&self, s: &str, i: &Intake) -> Result<Option<Permit>> {
+        Ok(
+            (asks(i) && self.db.read_with(|tx| failed(tx, s))?.is_some())
+                .then(|| self.permit(s, &i.registration)),
+        )
     }
 
     /// One step of every stored wish. An account that is held meanwhile ends
     /// the wish, so its release starts nothing by itself.
     pub(super) async fn start_again(&self) -> Result<()> {
-        let wishes = self.db.read_with(|tx| {
-            let mut q = tx.prepare("SELECT session,epoch,operation,caller FROM service_again")?;
-            Ok(q.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, u64>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, Vec<u8>>(3)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
-        })?;
-        for (s, epoch, op, caller) in wishes {
+        for w in self.db.read_with(wish::all)? {
+            let (s, op) = (w.session, w.operation);
             if !self.mine(&s, "again") {
                 continue;
             }
             // Nobody knows who wished it. Like a failed one it ends here, and a
             // dead worker asks for the next Resume by itself.
-            let done = match apart::read_principal(&caller) {
-                Ok(caller) => self.again(&s, epoch, &op, caller).await,
+            let done = match apart::read_principal(&w.caller) {
+                Ok(caller) => self.again(&s, w.epoch, &op, caller).await,
                 Err(e) => {
                     self.apart::<()>(&s, "again", Err(e));
                     Ok(false)
@@ -423,7 +459,7 @@ impl Joined {
                 Ok(true) => {}
                 Err(e) if matches!(e.to_string().as_str(), BUSY | CHANGED) => {}
                 Ok(false) | Err(_) => {
-                    let dropped = self.db.write_with(|tx| drop_wish(tx, &s));
+                    let dropped = self.db.write_with(|tx| wish::finish(tx, &s, &op));
                     self.apart(&s, "again", dropped);
                     self.changed(&s);
                 }
@@ -490,6 +526,7 @@ impl Joined {
                     session: s.into(),
                     attempt_id: self.latest_target(s, &v)?,
                 },
+                &Ending::Wished(op),
             )?;
             return Ok(true);
         }
@@ -538,7 +575,7 @@ impl Joined {
             session: s.into(),
             attempt_id: self.latest_target(s, &v)?,
         };
-        self.enqueue_end(&q, &v, operation, |tx| {
+        self.enqueue_end(&q, &v, operation, &Ending::Decided, |tx| {
             ensure!(!ending(tx, s, &v)?, "worker changed");
             Ok(())
         })?;
@@ -573,6 +610,7 @@ impl Joined {
                 session: s.clone(),
                 attempt_id: self.latest_target(s, &v)?,
             },
+            &Ending::Decided,
         )?;
         Ok(())
     }
@@ -586,6 +624,10 @@ impl Joined {
             return Ok(());
         }
         let reg = self.registration(s)?;
+        let may = self
+            .db
+            .read_with(|tx| failed(tx, s))?
+            .map(|_| self.permit(s, &reg));
         let (view, ends, wish, sure, forced, login) = self.db.read_with(|tx| {
             let view = machine::view(tx, s)?;
             let ends = match &view {
@@ -599,7 +641,10 @@ impl Joined {
             }
             let (sure, forced) = match &view {
                 Some(v) => (
-                    self.revives(tx, s, &reg)?.is_some(),
+                    match &may {
+                        Some(may) => revives(tx, s, may)?.is_some(),
+                        None => false,
+                    },
                     anyway::closed(tx, s, &v.end_epoch())?,
                 ),
                 None => (false, false),
@@ -710,4 +755,59 @@ impl Joined {
         };
         Ok(())
     }
+}
+
+/// A session lives for months. Its answered prompts hold here what nobody can
+/// read, so this fails as soon as one of them is touched.
+#[test]
+fn answered_prompts_are_never_read() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("db"), &dir.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    let view = View::new(machine_link::Session {
+        account: "account".into(),
+        epoch: 2,
+        worker: Some("worker".into()),
+        launch: machine_wire::StartSession {
+            session_id: "n-a".into(),
+            provider: "codex".into(),
+            provider_version: "1".into(),
+            provider_generation_digest: "digest".into(),
+            generation: "worker".into(),
+            provider_auth_generation: Some(1),
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    let written = br#"{"tag":"written"}"#.as_slice();
+    drop(db);
+    let mut db = rusqlite::Connection::open(dir.path().join("db/ledger.sqlite"))?;
+    db.pragma_update(None, "foreign_keys", false)?;
+    let mut sure = |rows: &[(&[u8], Option<&[u8]>)]| -> Result<bool> {
+        let tx = db.transaction()?;
+        for (n, (action, outcome)) in (1..).zip(rows) {
+            tx.execute(
+                "INSERT INTO attempts VALUES('a'||?1,'account',?1,'n-a',2,?1,?2)",
+                (n, outcome),
+            )?;
+            tx.execute(
+                "INSERT INTO link_targets(id,worker,action) VALUES('a'||?,'worker',?)",
+                (n, action),
+            )?;
+        }
+        certain(&tx, "n-a", &view)
+    };
+    let start = (br#""Start""#.as_slice(), Some(written));
+    let prompt = serde_json::to_vec(&machine_link::Action::Prompt(serde_json::from_value(
+        json!("hello"),
+    )?))?;
+    let unknown = serde_json::to_vec(&a::Outcome::Unknown(a::Unknown {
+        tag: a::UnknownTag::Unknown,
+    }))?;
+    assert!(sure(&[start, (b"no action", Some(written))])?);
+    assert!(sure(&[start, (br#""Cancel""#, None)])?);
+    assert!(!sure(&[start, (&prompt, None)])?);
+    assert!(!sure(&[start, (&prompt, Some(&unknown))])?);
+    assert!(!sure(&[(br#""Start""#, Some(&unknown))])?);
+    Ok(())
 }

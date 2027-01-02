@@ -389,10 +389,12 @@ impl Joined {
         let later = matches!(
             (self.gate)(&q.session),
             StartGate::Spacing | StartGate::Brake | StartGate::CrashUntil(_)
-        ) && self
-            .db
-            .read_with(|tx| self.revives(tx, &q.session, reg))?
-            .is_some();
+        ) && {
+            let may = self.permit(&q.session, reg);
+            self.db
+                .read_with(|tx| again::revives(tx, &q.session, &may))?
+                .is_some()
+        };
         if self.latest(&q.session)?.1["cursor"]["phase"] == "cold" && !later {
             let restart = self
                 .resume_start(&q.session, reg)?

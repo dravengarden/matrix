@@ -4,19 +4,26 @@
 use super::*;
 use crate::InventoryCheck::{Finished, Waiting};
 use account_authority::Reported;
-use std::{collections::BTreeSet, time::Duration};
+use std::time::Duration;
+
+/// The last thing that this Machine said about a session. One word replaces the
+/// one before, so a worker that is gone cannot also count as seen.
+enum Sight {
+    /// A worker of its own, also one that reported its crash.
+    Live,
+    /// No worker yet: the Machine still works on its launch.
+    Launching,
+    /// No worker, since this moment.
+    Gone(Instant),
+}
 
 #[derive(Default)]
 pub(super) struct Evidence {
     welcome: Option<Instant>,
-    live: BTreeSet<String>,
+    sights: BTreeMap<String, Sight>,
     stops: BTreeMap<String, (String, Instant, Connection)>,
     detached: BTreeMap<String, (String, Connection)>,
     opened: Option<Instant>,
-    /// Launches the Machine still works on.
-    launching: BTreeSet<String>,
-    /// Its last word about a session that has no worker.
-    spoke: BTreeMap<String, Instant>,
 }
 
 /// A worker that outlived a restart of its Machine reports within this time.
@@ -25,36 +32,40 @@ const SETTLE: Duration = Duration::from_secs(60);
 impl Evidence {
     pub(super) fn inventory(&mut self, at: Instant, workers: &[WorkerSnapshot]) {
         self.welcome = Some(at);
-        self.live.clear();
+        self.sights.clear();
         self.detached.clear();
-        self.launching.clear();
-        self.spoke.clear();
         for w in workers {
             self.snapshot(w);
         }
     }
+    /// The Machine lists the session without a worker.
     pub(super) fn placeholder(&mut self, w: &WorkerSnapshot, now: Instant) {
         use machine_wire::WorkerState::{Crashed, Exited};
-        if matches!(w.state, Crashed | Exited) {
-            self.answered(&w.session_id, now);
+        let sight = if matches!(w.state, Crashed | Exited) {
+            Sight::Gone(now)
         } else {
-            self.launching.insert(w.session_id.clone());
-        }
+            Sight::Launching
+        };
+        self.sights.insert(w.session_id.clone(), sight);
     }
+    /// It refused a start. That says nothing about a worker that it listed.
     pub(super) fn answered(&mut self, id: &str, now: Instant) {
-        self.launching.remove(id);
-        self.spoke.insert(id.to_owned(), now);
+        if !self.live(id) {
+            self.sights.insert(id.to_owned(), Sight::Gone(now));
+        }
     }
     /// This line listed every worker, and for the whole time since then, and
     /// since the last word about this session, none of them was its own.
     fn absent(&self, id: &str, now: Instant) -> bool {
-        let Some(listed) = self.welcome else {
-            return false;
+        let since = match (self.welcome, self.sights.get(id)) {
+            (Some(listed), None) => listed,
+            (Some(listed), Some(Sight::Gone(at))) => listed.max(*at),
+            _ => return false,
         };
-        let since = self.spoke.get(id).map_or(listed, |at| listed.max(*at));
         now.saturating_duration_since(since) >= SETTLE
-            && !self.live.contains(id)
-            && !self.launching.contains(id)
+    }
+    fn live(&self, id: &str) -> bool {
+        matches!(self.sights.get(id), Some(Sight::Live))
     }
     pub(super) fn snapshot(&mut self, w: &WorkerSnapshot) {
         if wire::live(w) {
@@ -62,20 +73,25 @@ impl Evidence {
         }
     }
     pub(super) fn ended(&mut self, id: &str) {
-        self.live.remove(id);
+        if self.live(id) {
+            self.sights.remove(id);
+        }
     }
     pub(super) fn detached(&mut self, id: &str, command: &str, line: Connection, now: Instant) {
-        self.live.remove(id);
-        self.spoke.insert(id.to_owned(), now);
+        self.sights.insert(id.to_owned(), Sight::Gone(now));
         self.detached
             .insert(id.to_owned(), (command.to_owned(), line));
     }
     pub(super) fn seen(&mut self, id: &str) {
         self.detached.remove(id);
-        if self.live.len() >= super::MAX_WORKERS && !self.live.contains(id) {
+        let full = || {
+            let live = self.sights.values().filter(|s| matches!(s, Sight::Live));
+            live.count() >= super::MAX_WORKERS
+        };
+        if !self.live(id) && full() {
             self.welcome = None;
         } else {
-            self.live.insert(id.into());
+            self.sights.insert(id.into(), Sight::Live);
         }
     }
     pub(super) fn acknowledged(&mut self, session: &str, id: &str, now: Instant, line: Connection) {
@@ -218,7 +234,7 @@ impl<L: Ledger + 'static> Link<L> {
                             }
                             return Ok(Finished);
                         }
-                        if !inner.evidence.live.contains(session) && decide(true) {
+                        if !inner.evidence.live(session) && decide(true) {
                             inner.retry_reports()?;
                         }
                         Ok(Finished)

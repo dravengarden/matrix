@@ -60,10 +60,29 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
             id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), worker TEXT,
             action BLOB NOT NULL, turn TEXT, reviewed INTEGER NOT NULL DEFAULT 0, proof TEXT
         ) STRICT;
+        CREATE INDEX IF NOT EXISTS link_runs ON attempts(destination,epoch,number);
         CREATE TABLE IF NOT EXISTS link_reports(scope TEXT NOT NULL, body BLOB NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS link_private(raw TEXT NOT NULL) STRICT;",
     )?;
+    tx.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS link_open ON attempts(destination,epoch) WHERE {OPEN};"
+    ))?;
     Ok(())
+}
+
+/// An attempt without an answer, or whose delivery nobody knows. The bytes are
+/// `{"tag":"unknown"}`, as the ledger writes them.
+const OPEN: &str = "outcome IS NULL OR outcome=x'7b22746167223a22756e6b6e6f776e227d'";
+
+/// Whether nobody knows if a prompt of this run arrived, and no person has
+/// settled it. The index holds only open attempts, a few for each run, so the
+/// answered ones of a long session and their texts are never read.
+pub(super) fn prompt_open() -> String {
+    format!(
+        "SELECT EXISTS(SELECT 1 FROM attempts INDEXED BY link_open JOIN link_targets ON id=attempt_id
+         WHERE destination=? AND epoch=? AND ({OPEN}) AND reviewed=0
+         AND substr(action,1,10)=CAST('{{\"Prompt\":' AS BLOB))"
+    )
 }
 
 /// Host-owned placement, access guard and signal classification. Supply the
@@ -454,9 +473,10 @@ pub(super) fn check_source(tx: &Transaction<'_>, attempt: &a::Attempt, worker: &
 pub(super) fn start_id(tx: &Transaction<'_>, b: &Session) -> Result<Option<String>> {
     let id: Option<String> = tx
         .query_row(
-            "SELECT id FROM attempts JOIN link_targets ON id=attempt_id
+            // A run begins with its only start.
+            "SELECT id FROM attempts INDEXED BY link_runs JOIN link_targets ON id=attempt_id
                  WHERE scope=? AND destination=? AND epoch=? AND action=?
-                 ORDER BY number DESC LIMIT 1",
+                 ORDER BY number LIMIT 1",
             (
                 &b.account,
                 &b.launch.session_id,
@@ -1233,7 +1253,13 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         };
         self.db()
             .write_with(|tx| {
-                Ok(Stream::new(&v.binding.launch.session_id, w)?.observe(tx, position)?)
+                let s = &v.binding.launch.session_id;
+                // What a worker says after its run was closed is kept apart,
+                // so nobody waits for it.
+                if super::anyway::closed(tx, s, w)? {
+                    return Ok(());
+                }
+                Ok(Stream::new(s, w)?.observe(tx, position)?)
             })
             .map_err(storage)
     }

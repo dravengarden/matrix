@@ -1375,7 +1375,7 @@ impl Joined {
         } else if let Request::EndAnyway(q) = request {
             self.end_anyway(&owner, q).await
         } else if let Request::EndWorker(q) = request {
-            self.end_worker(&owner, q)
+            self.end_worker(&owner, q, &again::Ending::Decided)
         } else if let Request::Dismiss(q) = request {
             self.dismiss(&owner, q)
         } else if let Request::Reevaluate(q) = request {

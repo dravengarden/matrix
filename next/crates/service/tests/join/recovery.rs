@@ -5,6 +5,11 @@ use idle_recovery::*;
 use std::collections::BTreeMap;
 use trash::{again as kill, change, refused, soon};
 
+/// As the page reads it.
+async fn history(host: &Process, session: &str) -> Result<Value> {
+    api_reading(host, &json!({"tag":"history","session":session}), "cut").await
+}
+
 /// The Machine's side: what it was told, over every line and service process.
 struct Run {
     l: Lab,
@@ -500,4 +505,92 @@ async fn stop_while_the_machine_is_away_is_kept() -> Result<()> {
     r.told("cancel_turn").await?;
     r.until(|s| s["issue"].is_null()).await?;
     r.done(&["hello"]).await
+}
+
+/// The worker reports its crash under its own name. Then its process is gone,
+/// and the Machine, still on the same line, lists the session without one.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_dead_process_is_over_while_its_machine_stays() -> Result<()> {
+    let mut r = Run::new(lab_with(600_000, false, true).await?).await;
+    let first = r.l.start["turn"].clone();
+    r.crash("w", 5, &first).await?;
+    let dead = reported(&r.l.start, "w", 5, "crashed");
+    send(&mut r.l.ws, json!({"type":"snapshot","worker":dead})).await?;
+    let gone = reported(&r.l.start, "broker-n-a", 0, "crashed");
+    send(&mut r.l.ws, json!({"type":"snapshot","worker":gone})).await?;
+    r.until(|s| s["worker"]["state"] != "available").await?;
+    r.send("second").await?;
+    r.until(|s| s["again"] == "going").await?;
+    r.beat(60).await?;
+    r.starts("w2", "second").await?;
+    r.done(&["hello", "second"]).await
+}
+
+/// The gate of a Google account reads the ledger itself.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_crash_on_a_google_account_leaves_the_list_readable() -> Result<()> {
+    let l = lab_of("antigravity", 600_000, false, true, false, |_| {}).await?;
+    let mut r = Run::new(l).await;
+    let first = r.l.start["turn"].clone();
+    r.crash("w", 5, &first).await?;
+    let list = api(&r.l.host, &json!({"tag":"list"})).await?;
+    assert_eq!(list["sessions"][0]["again"], "offered", "{list}");
+    r.send("second").await?;
+    r.told("drain_crashed_worker").await?;
+    r.exit("w", 5).await?;
+    r.starts("w2", "second").await?;
+    r.done(&["hello", "second"]).await
+}
+
+async fn end(r: &Run) -> Result<()> {
+    let page = history(&r.l.host, "n-a").await?;
+    let target = page["summary"]["worker"]["attempt_id"].clone();
+    let end = json!({"tag":"end_worker","session":"n-a","operation":"end","attempt_id":target});
+    assert_eq!(soon(&r.l.host, &end).await?["tag"], "accepted", "{page}");
+    Ok(())
+}
+
+/// The person changes the mind: the accepted End is the newer decision. The
+/// message stays and leaves once, when the person says so.
+async fn ends(process: bool) -> Result<()> {
+    let mut r = Run::new(lab_with(600_000, false, true).await?).await;
+    let first = r.l.start["turn"].clone();
+    if process {
+        r.crash("w", 5, &first).await?;
+        r.send("second").await?;
+        r.told("drain_crashed_worker").await?;
+        end(&r).await?;
+        for _ in frames(&mut r.l.ws, 500).await? {}
+        r.exit("w", 5).await?;
+    } else {
+        r.ends("w", 4, &first).await?;
+        r.until(|s| s["activity"] == "idle").await?;
+        r.machine(vec![]).await?;
+        r.until(|s| reason(&json!({"summary":s})).contains("Send a message"))
+            .await?;
+        r.send("second").await?;
+        r.until(|s| s["again"] == "going").await?;
+        end(&r).await?;
+        let told = r.told("hibernate_session").await?;
+        send(&mut r.l.ws, json!({"type":"command_ack","command_id":told["command_id"],"session_id":"n-a","accepted":false,"reason":"session has no live worker"})).await?;
+        r.beat(65).await?;
+    }
+    r.until(|s| s["worker"]["state"] != "available" && s["queued"] == 1)
+        .await?;
+    r.kill(true, vec![]).await?;
+    r.silent().await?;
+    let page = history(&r.l.host, "n-a").await?;
+    assert_ne!(page["summary"]["again"], "going", "{page}");
+    soon(&r.l.host, &now("second", "now")).await?;
+    r.starts("w2", "second").await?;
+    r.done(&["hello", "second"]).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn nothing_leaves_after_an_accepted_end() -> Result<()> {
+    ends(true).await.context("after a crash")?;
+    ends(false).await.context("after a Machine restart")
 }

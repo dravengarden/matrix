@@ -656,6 +656,9 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
             row.broken = None;
             row.updating = None;
         }
+        if !reads("cut") {
+            row.cut = None;
+        }
         if row.call.is_none() && !reads("planner") {
             row.parent = None;
         }

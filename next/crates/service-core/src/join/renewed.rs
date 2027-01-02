@@ -280,10 +280,7 @@ impl Joined {
             )? != 0
             {
                 changed = true;
-                tx.execute(
-                    "INSERT INTO service_again VALUES(?,?,?,?)",
-                    (s, t.epoch, &op, &owner),
-                )?;
+                again::store_wish(tx, s, t.epoch, &op, &owner)?;
             }
             tx.execute(
                 "DELETE FROM service_reviews WHERE session=? AND operation=?",
