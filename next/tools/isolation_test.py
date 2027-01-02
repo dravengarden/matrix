@@ -50,12 +50,6 @@ edition = "2024"
         (self.root / "link").symlink_to("local.rs")
         self.verify()
 
-    def test_a_skill_has_one_text(self):
-        self.put("src/cowboy_skills_catalog/review/SKILL.md", "text")
-        self.verify("different text")
-        self.put("next/crates/service-core/src/join/skills/review.md", "text")
-        self.verify()
-
     def test_a_package_inside_names_its_own_imports(self):
         self.put("next/package.json", '{"dependencies":{"outer":"1"}}')
         self.put("next/part/package.json", '{"dependencies":{"inner":"1"}}')

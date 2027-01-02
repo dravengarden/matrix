@@ -20,18 +20,6 @@ def shared(root, package):
             and all(Path(t["src_path"]).resolve().is_relative_to(root.parent / folder)
                     for t in package["targets"]))
 
-# Texts that both systems serve under the same name. Neither side may read the
-# other's file, so each has its own copy and this check keeps them one text.
-TEXTS = "src/cowboy_skills_catalog", "crates/service-core/src/join/skills"
-
-
-def texts(root):
-    old, new = root.parent / TEXTS[0], root / TEXTS[1]
-    for file in sorted(old.glob("*/SKILL.md")):
-        copy = new / f"{file.parent.name}.md"
-        if not copy.exists() or copy.read_bytes() != file.read_bytes():
-            yield f"different text: {copy}: copy {file}"
-
 
 def cargo(root):
     data = json.loads(subprocess.check_output(
@@ -130,7 +118,7 @@ if __name__ == "__main__":
     root = Path.cwd().resolve()
     if root.name != "next":
         sys.exit("run from next/")
-    errors = [*cargo(root), *sources(root), *texts(root)]
+    errors = [*cargo(root), *sources(root)]
     if errors:
         sys.exit("\n".join(errors))
     print("isolation ok")

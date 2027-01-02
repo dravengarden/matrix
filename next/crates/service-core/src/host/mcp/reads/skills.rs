@@ -13,7 +13,7 @@ export type DelegationSkillConfig={executors:Record<"simple"|"standard"|"complex
 export type PerfSkillConfig={default_window:"24h";default_surface:"all";include_lab_checks:true};
 export type UpgradeSkillConfig={default_mode:"dry_run_first";canary_strategy:"controller_host_first_then_registry";preserve_busy_workers:true;include_session_drift:true};
 export type SkillConfig={group:SkillGroup;revision:number;migrated:boolean;routing_source:"skills"|"legacy_tools";read_only?:true;config:ReviewSkillConfig|DelegationSkillConfig|PerfSkillConfig|UpgradeSkillConfig};
-export type SkillLoad={id:SkillId;slash_command:string;legacy_slash_commands:string[];uri:string;digest:string;skill_md:string;config_group:SkillGroup;config_revision:number;migrated:boolean;routing_source:"skills"|"legacy_tools";config:SkillConfig["config"];here:string};
+export type SkillLoad={id:SkillId;slash_command:string;legacy_slash_commands:string[];uri:string;digest:string;skill_md:string;config_group:SkillGroup;config_revision:number;migrated:boolean;routing_source:"skills"|"legacy_tools";config:SkillConfig["config"]};
 export interface Cowboy{skills:{
   list():Promise<SkillCache&{skills:Skill[];prompts:SkillPromptMeta[]}>;
   get(uriOrId:string):Promise<SkillCache&{skill:Skill}>;
@@ -121,7 +121,7 @@ fn read(r: &Reader, op: &str, args: &Value) -> Read {
     let settings = || skills::read(r.tx, r.owner).map_err(|_| "preferences_unavailable");
     let config = |id: &str| -> Read {
         let (revision, c) = settings()?;
-        let group = by_id(id).map_or(id, |s| &s.config_group);
+        let group = by_id(id).map(skills::group).unwrap_or(id);
         let config = skills::configuration(&c, group).ok_or("skill_not_found")?;
         let mut view = json!({"group":group,"revision":revision,"migrated":true,"routing_source":"skills","config":config});
         if matches!(group, "perf" | "upgrade") {

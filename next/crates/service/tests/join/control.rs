@@ -1178,14 +1178,13 @@ async fn a_message_leaves_its_machine_only_from_a_named_one() -> Result<()> {
     Ok(())
 }
 
-/// The same requests as the recording of the old Matrix (444e09200a; the
-/// skills come from its catalog code), with
+/// The same requests as the recording of the old Matrix (444e09200a), with
 /// its answers in control-answers.json. Every difference is named here.
 #[tokio::test]
 #[ignore = "staged service"]
 async fn answers_are_those_of_the_old_matrix() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let mut r = pair(root.path(), |v| v["settings_integration"] = json!(true)).await?;
+    let mut r = pair(root.path(), |_| {}).await?;
     let requests: Vec<(String, String, Value, Option<String>)> =
         serde_json::from_str(include_str!("../data/control-requests.json"))?;
     let old: BTreeMap<String, Value> =

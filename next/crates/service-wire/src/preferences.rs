@@ -1479,9 +1479,9 @@ impl<'de> serde::Deserialize<'de> for Skill {
                 wire.digest.chars().count()
             )));
         }
-        if wire.skill_md.chars().count() > 8192 {
+        if wire.skill_md.chars().count() > 4096 {
             return Err(serde::de::Error::custom(format!(
-                "Skill.skill_md: expected length <= 8192, got {:?}",
+                "Skill.skill_md: expected length <= 4096, got {:?}",
                 wire.skill_md.chars().count()
             )));
         }

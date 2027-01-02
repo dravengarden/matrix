@@ -855,6 +855,22 @@ impl Joined {
     }
 }
 
+/// Whether this agent sent the prompt with a call of its own. Only then may it
+/// end that turn without a hold on the queue. By the key of caller and child.
+pub(super) fn asked(
+    tx: &Transaction<'_>,
+    by: &Principal,
+    child: &str,
+    prompt: &str,
+) -> Result<bool> {
+    let Principal::Agent(caller) = by else {
+        return Ok(false);
+    };
+    Ok(tx
+        .prepare_cached("SELECT 1 FROM agent_calls WHERE caller=? AND child=? AND prompt=?")?
+        .exists((caller, child, prompt))?)
+}
+
 /// How far the prompt of a call is.
 #[derive(PartialEq)]
 enum Point {
@@ -890,14 +906,16 @@ impl Point {
         matches!(self, Self::Queued | Self::Bound(_))
     }
     fn request(&self, operation: String, child: &str, prompt: &str) -> Result<Request> {
-        let tag = if *self == Self::Queued {
-            "withdraw"
+        let mut request = json!({"operation":operation,"session":child,"prompt":prompt});
+        if *self == Self::Queued {
+            request["tag"] = json!("withdraw");
         } else {
-            "stop"
-        };
-        Ok(serde_json::from_value(
-            json!({"tag":tag,"operation":operation,"session":child,"prompt":prompt}),
-        )?)
+            // As in the old system a stop ends this one turn. The queue of the
+            // child is not held: what the caller sends after it is a new prompt.
+            request["tag"] = json!("stop");
+            request["turn_only"] = json!(true);
+        }
+        Ok(serde_json::from_value(request)?)
     }
 }
 

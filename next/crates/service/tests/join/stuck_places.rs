@@ -175,6 +175,71 @@ async fn a_stopped_call_gives_its_place_back_at_once() -> Result<()> {
     r.host.stop().await
 }
 
+/// The caller stops the turn and goes on with the same child, as in the old
+/// system. The new prompt waits for no person, and the stopped one stays so.
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_call_stopped_in_its_turn_can_be_continued() -> Result<()> {
+    // At once while the worker still ends, after it slept, and over a restart.
+    for (wait, restart) in [(0, false), (1500, false), (1500, true)] {
+        let root = tempfile::tempdir()?;
+        let mut r = ready(root.path(), |v| {
+            v["account"]["policy"]["limits"]["sessions_at_once"] = json!(3);
+            v["idle_hibernate_ms"] = json!(3_600_000);
+        })
+        .await?;
+        let a = r.ask("n-a", "one", "calls.start", job("look")).await?;
+        let child = a["value"]["child"].as_str().context("child")?.to_owned();
+        r.until("the child did not start", |r| r.texts(&child) == ["look"])
+            .await?;
+        r.pump(300).await?;
+        let first = json!({"call":a["value"]["call"]});
+        let stop = r.ask("n-a", "stop", "calls.cancel", first.clone()).await?;
+        ensure!(stop["state"] == "ok", "{stop}");
+        r.until("the turn did not hear of its stop", |r| !r.other.is_empty())
+            .await?;
+        r.holds = wait == 0;
+        r.finish(&child, "Cancelled").await?;
+        for n in 0.. {
+            let end = r.ask("n-a", "read", "calls.get", first.clone()).await?;
+            if end["value"]["state"] == "stopped" {
+                break;
+            }
+            ensure!(n < 100, "{end}");
+        }
+        r.pump(wait).await?;
+        if restart {
+            again(&mut r, Path::new(BIN), &["n-a"]).await?;
+            r.pump(3000).await?;
+        }
+        let mut more = first.clone();
+        more["text"] = json!("more");
+        let next = r.ask("n-a", "more", "calls.continue", more).await?;
+        ensure!(next["state"] == "ok", "{next}");
+        if r.holds {
+            // The Machine ends the worker only now, after the new prompt.
+            r.pump(300).await?;
+            r.holds = false;
+            r.asleep(child.clone()).await?;
+        }
+        r.until("the child did not go on", |r| r.texts(&child).len() > 1)
+            .await?;
+        r.pump(300).await?;
+        r.finish(&child, "EndTurn").await?;
+        r.pump(1500).await?;
+        ensure!(r.texts(&child) == ["look", "more"], "{:?}", r.prompts);
+        for (call, want) in [
+            (first, "stopped"),
+            (json!({"call":next["value"]["call"]}), "finished"),
+        ] {
+            let end = r.ask("n-a", "read", "calls.get", call).await?;
+            ensure!(end["value"]["state"] == want, "{end}");
+        }
+        r.host.stop().await?;
+    }
+    Ok(())
+}
+
 /// The caller reads that its call only waits, for whom and since when.
 #[tokio::test]
 #[ignore = "staged service"]

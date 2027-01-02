@@ -35,10 +35,5 @@
  ["surplus-input","control.apply",{"name":"queue.submit","input":{"session_id":"PEER","text":"x","extra":1}},"surplus-input"],
  ["front-turn","control.apply",{"name":"queue.submit","input":{"session_id":"PEER","text":"x","delivery":"current_turn","front":true}},"front-turn"],
  ["wrap-up","control.apply",{"name":"queue.submit","input":{"session_id":"PEER","text":"x","delivery":"wrap_up"}},"wrap-up"],
- ["late-turn","control.apply",{"name":"queue.submit","input":{"session_id":"PEER","text":"x","delivery":"current_turn"}},"late-turn"],
- ["skills-list","skills.list",{},null],
- ["skills-get","skills.get",{"uri":"dispatch-plan"},null],
- ["skills-read","skills.read",{"uri":"skill://dispatch-plan/SKILL.md"},null],
- ["skills-load","skills.load",{"id":"perf"},null],
- ["skills-prompt","skills.prompt",{"name":"dispatch-plan","args":{"request":"go"}},null]
+ ["late-turn","control.apply",{"name":"queue.submit","input":{"session_id":"PEER","text":"x","delivery":"current_turn"}},"late-turn"]
 ]

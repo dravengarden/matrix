@@ -941,7 +941,13 @@ impl Joined {
             Request::Stop(c) => {
                 let mut body = json!({"tag":"stop","prompt":c.prompt});
                 if c.turn_only == Some(true) {
-                    ensure!(caller.signed_in(), "person required");
+                    ensure!(
+                        caller.signed_in()
+                            || self
+                                .db
+                                .read_with(|tx| calls::asked(tx, &caller, session, &c.prompt))?,
+                        "person required"
+                    );
                     body["turn_only"] = json!(true);
                 }
                 body
