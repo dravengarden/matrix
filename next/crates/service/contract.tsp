@@ -403,7 +403,7 @@ alias AcceptedTag = "accepted";
 alias ListingTag = "listing";
 alias RecordTag = "record";
 alias ErrorTag = "error";
-model Accepted { tag: AcceptedTag; session: Id; operation: Id; start?: Start; }
+model Accepted { tag: AcceptedTag; session: Id; operation: Id; start?: Start; stopping?: Detail; }
 model Listing { tag: ListingTag; sessions: Sessions; next?: PageCursor; }
 model RecordPage { tag: RecordTag; summary: Summary; items: Entries; next?: PageCursor; stopped_queue?: QueueView; queue?: QueueView; pause_mark?: UploadDigest; }
 model Problem { tag: ErrorTag; field: Detail; rule: Detail; value: Detail; }

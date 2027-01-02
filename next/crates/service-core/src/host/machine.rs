@@ -497,7 +497,7 @@ impl Machines {
         let connecting = clock::Instant::now();
         let random = || -> Result<String> {
             let mut bytes = [0; 32];
-            getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;
+            ids::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;
             Ok(super::trust::digest(&format!("{bytes:?}")))
         };
         // Only the signed wall-clock expiry includes skew. The service

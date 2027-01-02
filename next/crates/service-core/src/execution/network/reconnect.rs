@@ -4,7 +4,26 @@ use super::*;
 use rusqlite::{OptionalExtension, Transaction, params};
 
 impl Network {
+    /// Nothing if its place was taken out of the configuration: that holds
+    /// this session and no other one of the same Machine.
     pub(super) fn saved(&self, s: &str, line: &Line) -> Checked<Option<Relay>> {
+        let Some((target, mut relay)) = self.stored(s)? else {
+            return Ok(None);
+        };
+        if !self.configured(&target) {
+            return Ok(None);
+        }
+        if target.worker != line.machine {
+            return Err(Error::Stale);
+        }
+        if let Some((worker, _)) = &mut relay.worker {
+            *worker = line.clone();
+        }
+        Ok(Some(relay))
+    }
+
+    /// As it was committed, whatever is configured now. Without a line.
+    pub(super) fn stored(&self, s: &str) -> Checked<Option<(Target, Relay)>> {
         self.db
             .read_with(|tx| {
                 let mut q = tx.prepare(
@@ -25,8 +44,7 @@ impl Network {
                     .transpose()?;
                 let epoch: String = row.get::<_, Option<String>>(5)?.unwrap_or_default();
                 ensure!(
-                    target == self.target
-                        && service == target.service
+                    service == target.service
                         && intent.runtime.machine_id == target.worker
                         && intent.machine_id == target.code
                         && intent.workspace_id == target.workspace
@@ -38,22 +56,35 @@ impl Network {
                             .is_none_or(|b| intent.accepts(b) && b.workspace.worktree_id == s),
                     "execution placement changed"
                 );
-                Ok(Some(Relay {
-                    db: self.db.clone(),
-                    session: s.into(),
-                    service,
-                    intent,
-                    binding,
-                    state,
-                    code: None,
-                    worker: Some((line.clone(), epoch)),
-                    pending: HashMap::new(),
-                }))
+                let line = Line {
+                    machine: target.worker.clone(),
+                    generation: 0,
+                };
+                Ok(Some((
+                    target,
+                    Relay {
+                        db: self.db.clone(),
+                        session: s.into(),
+                        service,
+                        intent,
+                        binding,
+                        state,
+                        code: None,
+                        worker: Some((line, epoch)),
+                        pending: HashMap::new(),
+                        ended: Vec::new(),
+                        again: None,
+                    },
+                )))
             })
-            .map_err(|_| Error::Untrusted)
+            .map_err(|_| Error::Stale)
     }
 
     pub(super) fn capacity(&self, s: &str) -> Checked<()> {
+        let target = self
+            .target(s)
+            .map_err(|_| Error::Storage)?
+            .ok_or(Error::Untrusted)?;
         self.db
             .write_with(|tx| {
                 tx.execute(
@@ -62,7 +93,7 @@ impl Network {
                  ON CONFLICT(session) DO UPDATE SET reason=excluded.reason",
                     params![
                         s,
-                        serde_json::to_vec(&self.target)?,
+                        serde_json::to_vec(&target)?,
                         serde_json::to_vec(&Reason::Capacity)?
                     ],
                 )?;
@@ -127,7 +158,10 @@ impl Network {
         };
         let s = &v.binding.launch.session_id;
         let mut t = self.lock()?;
-        let Some(line) = t.lines.current(&self.target.worker) else {
+        let Some(target) = self.target(s).map_err(|_| Error::Storage)? else {
+            return Ok(());
+        };
+        let Some(line) = t.lines.current(&target.worker) else {
             return Err(Error::Closed);
         };
         let Some(r) = self.saved(s, &line)? else {
@@ -144,7 +178,7 @@ impl Network {
     }
 
     pub(super) fn observe(&self, t: &mut Table, line: &Line, v: &View) -> Checked<()> {
-        if line.machine != self.target.worker || !current(&t.lines, line) {
+        if !self.works(&line.machine) || !current(&t.lines, line) {
             return Err(Error::Stale);
         }
         let s = &v.binding.launch.session_id;
@@ -178,7 +212,8 @@ impl Network {
         if r.state == State::Recovering {
             return if v.exited { Ok(()) } else { Err(Error::Stale) };
         }
-        if r.binding.as_ref() != v.binding.launch.split_binding()
+        if r.intent.runtime.machine_id != line.machine
+            || r.binding.as_ref() != v.binding.launch.split_binding()
             || r.binding.is_none()
             || epoch.is_empty()
             || epoch.len() > 256
@@ -249,7 +284,7 @@ impl Relay {
             self.state = State::Held(Reason::CodeOffline);
             return Ok(());
         };
-        if peer.out.len() >= LIMIT {
+        if peer.out.len() >= QUEUE {
             self.state = State::Held(Reason::CodeOffline);
             return Ok(());
         }

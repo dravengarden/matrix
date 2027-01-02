@@ -291,7 +291,7 @@ impl Row {
       "provider_account_id":self.account,"runtime_machine_id":machine,
       "preset":route_review::preset_of(&provider,&set),"configuration":set,
       "has_result":self.state=="finished","usage":usage,"cancel_requested":stopping});
-        if state == "queued" {
+        if view["reason"].is_string() {
             value["waiting"] = json!({"reason":view["reason"],"since_ms":created});
         }
         if let Some(code) = view.get("error") {

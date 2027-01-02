@@ -82,7 +82,7 @@ impl Login {
 
     pub fn recipient(&self, key: Option<&str>) {
         let mut live = self.live.lock().unwrap();
-        live.line = getrandom::u64().unwrap_or_default();
+        live.line = ids::u64().unwrap_or_default();
         live.recipient = key.and_then(|s| STANDARD.decode(s).ok()?.try_into().ok());
     }
     pub(super) fn pending(

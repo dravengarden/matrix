@@ -1,5 +1,6 @@
 import { fieldAt, readObject, textBody, required, invokeHook } from "./fixture/inspect.ts";
-import {expect,test} from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import {BrowserJournal, confirmedTakeBack, Delivery, openWaiting, restored, type Entry, type Decision} from "./dispatch.ts";
 import {Memory,locks} from "./fixture/journal.ts";
 import type {Observed} from "./holds.ts";
@@ -16,7 +17,7 @@ const ok = {tag:"accepted",...key};
 const reply = (body: unknown,status=200,stamp=mark) => Response.json(body,{status,headers:{"Matrix-Ledger":stamp}});
 const fail = (rule: string,status=409) => reply({tag:"error",field:"operation",rule,value:""},status);
 const post = (q: unknown): RequestInit => ({method:"POST",body:JSON.stringify(q)});
-const wait = () => Bun.sleep(1);
+const wait = () => sleep(1);
 const box = (call: Call, memory = new Memory(), alive = ()=>true) =>
   new Delivery("me",mark,memory,call,alive,()=>undefined,locks(),wait);
 
@@ -82,7 +83,7 @@ test("an open page and a reload never adopt a restored ledger or another account
   const fresh=new Delivery("me","b".repeat(24),journal,send,()=>true,()=>undefined,locks(),wait);
   await fresh.resume();
   expect((await fresh.call(path,post(prompt))).status).toBe(409);
-  await Bun.sleep(20); // resume schedules the owner of each lane.
+  await sleep(20); // resume schedules the owner of each lane.
   expect(notices).toEqual([restored,restored]);
   expect(journal.rows[0]?.mark).toBe(mark);
   expect(n).toBe(1);
@@ -250,7 +251,7 @@ test("a live second tab takes over on owner exit without a reload or overlapping
     return reply(ok);
   },()=>true,()=>undefined,lock,wait);
   await replacement.resume();
-  await Bun.sleep(10);
+  await sleep(10);
   disconnect.resolve();
   await done;
   for(let i=0; i<100 && journal.rows.length > 0; i++) await wait();
@@ -268,9 +269,9 @@ test("an offline burst leaves a slot for Stop and never runs more than four requ
     return reply({tag:"accepted",session:q["session"],operation:q["operation"]});
   });
   const work=Array.from({length:8},(_,i)=>delivery.call(path,post({...prompt,session:"n-"+i})));
-  await Bun.sleep(20);
+  await sleep(20);
   work.push(delivery.call(path,post({tag:"stop",session:"n-0",prompt:"op",operation:"stop"})));
-  await Bun.sleep(20);
+  await sleep(20);
   const initial=started.slice();
   release.resolve();
   await Promise.all(work);
@@ -326,7 +327,7 @@ test("an unmarked answer is inconclusive, a refused write survives a lost close 
   await box(endpoint,journal,()=>live).call(path,post(prompt));
   expect(journal.rows).toHaveLength(1);
   await box(endpoint,journal).resume();
-  await Bun.sleep(30);
+  await sleep(30);
   expect(steps).toEqual(["prompt","prompt","close","close"]);
   expect(journal.rows).toHaveLength(0);
 });
@@ -367,7 +368,7 @@ for(const again of [true,false]) test("restore decision survives reload and belo
   expect(sent).toHaveLength(0);
   if(a == null||b == null)throw new Error("Missing restore choices");
   await Promise.all([a.decide(again),b.decide(true)]);
-  await Bun.sleep(20);
+  await sleep(20);
   expect(await tab()).toBeUndefined();
   expect(journal.rows).toHaveLength(0);
   expect(sent).toHaveLength(Number(again));
@@ -389,7 +390,7 @@ test("120 waiting sessions share three slots and reserve one for Stop",async()=>
     return reply({tag:"stored",operation:q["operation"],session:q["session"]});
   },journal);
   const writing=Array.from({length:120},(_,i)=>sender.call(path,post({tag:"rename",title:"one",session:"n-"+i,operation:"edit-"+i})));
-  await Bun.sleep(20);
+  await sleep(20);
   expect(open).toBe(3);
   expect(journal.rows.length).toBe(120);
   await sender.call(path,post({tag:"stop",session,operation:"stop",prompt:operation}));
@@ -450,7 +451,7 @@ for (const status of [507,502,413]) test("slow prompt explains "+status+" and co
   await blocked.promise;
   const later=delivery.call(path,post({...prompt,operation:"second"}));
   expect((await delivery.call(path,post({...prompt,session:"n-other"}))).ok).toBe(true);
-  await Bun.sleep(20);
+  await sleep(20);
   resume.resolve();
   await Promise.all([first,later]);
   live=false;
@@ -571,7 +572,7 @@ test("after a way back a waiting text is confirmed once by a service without mar
   },journal);
   back.older=true;
   await back.resume();
-  await Bun.sleep(30);
+  await sleep(30);
   expect(journal.rows).toHaveLength(0);
   expect([...taken]).toEqual([operation]);
   expect((await back.call(path,post({...prompt,operation:"next"}))).status).toBe(200);
@@ -597,7 +598,7 @@ test("a service without marks never runs what was taken back, nor an unchecked R
   await back.resume();
   const resume=await back.call(path,post({tag:"resume",session:"n-other",operation:"r",pause_mark:"a".repeat(64)}));
   expect(resume.status).toBe(409);
-  await Bun.sleep(20);
+  await sleep(20);
   live=false;
   expect(sent).toEqual([]);
   expect(journal.rows.map(r=>fieldAt(JSON.parse(String(r.body)), "operation"))).toEqual(["taken"]);
@@ -616,7 +617,7 @@ test("a frozen lock holder cannot strand the head or let the next prompt pass it
     return reply({...ok,operation:q["operation"]});
   },()=>true,()=>undefined,lock,wait,100,20);
   try {
-    await Promise.race([delivery.call(path,post({...prompt,operation:"later"})),Bun.sleep(500)]);
+    await Promise.race([delivery.call(path,post({...prompt,operation:"later"})),sleep(500)]);
     expect(seen).toEqual(["op","later"]);
     expect(journal.rows).toEqual([]);
   } finally { release.resolve(); await frozen; }

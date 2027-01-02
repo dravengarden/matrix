@@ -148,6 +148,7 @@ impl Joined {
             let reg = self.registration(&q.session)?;
             return Ok(Response::Accepted(Accepted {
                 tag: AcceptedTag::Accepted,
+                stopping: None,
                 session: q.session.clone(),
                 operation: q.operation.clone(),
                 start: Some(self.summary(&q.session, &reg)?.start),

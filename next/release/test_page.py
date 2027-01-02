@@ -17,6 +17,7 @@ import service
 class Test(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(page, "worker_proof", return_value="fixture"))
+        self.enterContext(patch.object(service, "pack_digest", return_value=None))
 
     def test_page_reader_across_service_move(self):
         for crate in ("service", "service-core"):
@@ -240,6 +241,12 @@ class Test(unittest.TestCase):
         new = service.moved(now, "/a", "/b")
         self.assertEqual(new, {"page": "/p/page", "places": 8, "plugins": [{"directory": "/b/session", "replay": "/b/replay", "digest": "d"}]})
         self.assertEqual(service.moved(new, "/b", "/a"), now)
+        # A release with its own session Pack: both ways name the Pack that lies there, and no other Pack changes.
+        other = {"directory": "/a/provider", "digest": "p"}
+        two = {"plugins": [*now["plugins"], other]}
+        there = service.moved(two, "/a", "/b", "f")
+        self.assertEqual([p["digest"] for p in there["plugins"]], ["f", "p"])
+        self.assertEqual(service.moved(there, "/b", "/a", "d"), two)
         own = {"plugins": [{"directory": "/opt/matrix-next/provider/3.7.28-one-signin/pack", "digest": "e"}, now["plugins"][0]]}
         self.assertEqual(service.moved(own, "/a", "/b")["plugins"], [own["plugins"][0], {"directory": "/b/session", "replay": "/b/replay", "digest": "d"}])
         for other in ("/c/provider", "/opt/matrix-next/releases/x/provider"):

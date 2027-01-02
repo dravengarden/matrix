@@ -236,7 +236,6 @@ impl<L: Ledger> Inner<L> {
             && id
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-            && b.launch.split_binding().is_none()
             && !matches!(
                 b.launch.execution_binding.as_deref(),
                 Some(ex::LaunchBinding::Image(_))
@@ -276,7 +275,7 @@ impl<L: Ledger> Inner<L> {
             return Ok(());
         }
         let mut random = [0; 16];
-        if getrandom::fill(&mut random).is_err() {
+        if ids::fill(&mut random).is_err() {
             return Ok(());
         }
         // The nonce is always fresh. Only the scope may survive a line cut.
@@ -505,7 +504,7 @@ impl<L: Ledger + 'static> Link<L> {
         action: ex::Action,
     ) -> Result<ex::Response, Error> {
         let mut random = [0; 16];
-        getrandom::fill(&mut random).map_err(|_| Error::Closed)?;
+        ids::fill(&mut random).map_err(|_| Error::Closed)?;
         let id = format!("img-{:032x}", u128::from_be_bytes(random));
         let (send, recv) = tokio::sync::oneshot::channel();
         self.with(|i| {

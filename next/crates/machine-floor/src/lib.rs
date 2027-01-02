@@ -79,7 +79,7 @@ impl Connection {
         let mut bytes = [0; 16];
         self.core.issue(
             now,
-            getrandom::fill(&mut bytes)
+            ids::fill(&mut bytes)
                 .map(|()| u128::from_be_bytes(bytes))
                 .map_err(|_| Refusal::Challenge),
         )

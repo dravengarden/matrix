@@ -412,6 +412,19 @@ async fn line_loss_keeps_edited_queue_until_same_worker_returns() -> Result<()> 
         &json!({"tag":"withdraw","session":"n-a","operation":"remove","prompt":"withdrawn"}),
     )
     .await?;
+    // A normal sleep is a step, and a warning a minute after the decision.
+    let issue =
+        async |host: &Process| anyhow::Ok(history(host, "n-a").await?["summary"]["issue"].clone());
+    assert_eq!(issue(&l.host).await?["state"], "waiting");
+    rusqlite::Connection::open(l._root.path().join("ledger/ledger.sqlite"))?
+        .execute("UPDATE service_idle_ends SET at_ms=at_ms-60000", [])?;
+    let late = issue(&l.host).await?;
+    assert_eq!(late["state"], "held");
+    assert!(
+        late["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("over a minute"))
+    );
     // An ambiguous reply, a refusal for the wrong attempt, and a pre-End
     // snapshot on the same line cannot undo this request.
     for (id, reason) in [
@@ -426,10 +439,23 @@ async fn line_loss_keeps_edited_queue_until_same_worker_returns() -> Result<()> 
     )
     .await?;
     quiet(&mut l.ws).await?;
+    let mut changes = watch(&l.host).await?;
     drop(l.ws);
+    awaited(async {
+        while !issue(&l.host).await?["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("disconnected"))
+        {
+            use tokio::io::AsyncBufReadExt;
+            changes.read_line(&mut String::new()).await?;
+        }
+        anyhow::Ok(())
+    })
+    .await?;
     let mut ws = line(&l.host, &l.key, &l.enc, vec![worker(&l.start, 4)]).await?;
     let prompt = workers::next(&mut ws, "prompt").await?;
     assert_eq!(prompt["content"][0]["text"], "later");
+    assert!(issue(&l.host).await?.is_null());
     quiet(&mut ws).await?;
     l.host.stop().await
 }

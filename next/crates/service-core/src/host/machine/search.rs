@@ -272,7 +272,7 @@ impl Machines {
             return Err(Refusal::Full);
         }
         let mut bytes = [0; 16];
-        getrandom::fill(&mut bytes).map_err(|_| Refusal::Unavailable)?;
+        ids::fill(&mut bytes).map_err(|_| Refusal::Unavailable)?;
         let id = format!("{}{:032x}", asked.prefix, u128::from_be_bytes(bytes));
         match peer.link.search_files(conn, id.clone(), payload) {
             Ok(()) => {}

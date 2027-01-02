@@ -79,6 +79,7 @@ folders
 fork
 forkReconnect
 forkReconnectDown
+freshSignIn
 gap-antigravity-1-180-open
 gap-antigravity-1-180-reload
 gap-antigravity-1-30-open
@@ -134,6 +135,7 @@ gap-codex-8-30-reload
 gap-codex-8-5-open
 gap-codex-8-5-reload
 glance
+headCreate
 heldReload
 heliumTools
 hibernate

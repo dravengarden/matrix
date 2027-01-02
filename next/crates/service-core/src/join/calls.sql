@@ -22,6 +22,8 @@ CREATE INDEX IF NOT EXISTS agent_call_budget ON agent_calls(caller,created_ms);
 -- Accepted stops that their turn may still have to hear of.
 CREATE INDEX IF NOT EXISTS agent_call_stops ON agent_calls(account)
  WHERE cancel_operation IS NOT NULL AND state IN ('open','unclear','needs_person');
+-- Calls that wait for a person, in the order of their rows.
+CREATE INDEX IF NOT EXISTS agent_call_waits ON agent_calls(account) WHERE state='needs_person';
 CREATE INDEX IF NOT EXISTS agent_call_due ON agent_calls(notice) WHERE notice='owed';
 
 -- Per-attempt deadlines survive restart and unrelated session activity.

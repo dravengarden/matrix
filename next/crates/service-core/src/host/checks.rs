@@ -32,7 +32,7 @@ type Reply = Result<Json<Value>, Code>;
 
 pub(super) fn routes(service: Joined, peers: Arc<Machines>) -> anyhow::Result<Router> {
     let mut boot = [0; 16];
-    getrandom::fill(&mut boot).map_err(|_| anyhow::anyhow!("check epoch unavailable"))?;
+    ids::fill(&mut boot).map_err(|_| anyhow::anyhow!("check epoch unavailable"))?;
     let client = move |session: String, who: Caller| Client {
         service: service.clone(),
         peers: peers.clone(),

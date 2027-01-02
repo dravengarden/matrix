@@ -13,6 +13,9 @@ pub(crate) struct Project {
 }
 
 pub(crate) enum Checkout {
+    /// The worker runs on another Machine. The execution line prepares the
+    /// worktree there and nothing is ever prepared beside the worker.
+    Remote(Option<String>),
     Legacy,
     Prepare(String, String, String),
     Ready(String),
@@ -69,12 +72,18 @@ impl Joined {
         self.projects.as_ref().is_some_and(|p| p.contains_key(name))
     }
 
+    /// The projects with files on this Machine. An account of a worker Machine
+    /// without files serves those of the Machines where its commands run.
     pub(crate) fn with_projects(mut self, projects: &[Project], machine: &str) -> Self {
         if !projects.is_empty() {
+            let remote = self.execution.clone();
             self.projects = Some(Arc::new(
                 projects
                     .iter()
-                    .filter(|p| p.machine == machine)
+                    .filter(|p| match &remote {
+                        Some(n) => n.serves(machine, &p.machine, &p.source_path),
+                        None => p.machine == machine,
+                    })
                     .map(|p| (p.name.clone(), p.clone()))
                     .collect(),
             ));
@@ -87,7 +96,8 @@ impl Joined {
     fn remote_source(&self, c: &Create) -> bool {
         self.execution
             .as_ref()
-            .is_some_and(|network| c.project.as_deref() == Some(network.workspace()))
+            .and_then(|network| network.workspace())
+            .is_some_and(|name| c.project.as_deref() == Some(name))
     }
 
     /// The project with a checkout on the worker Machine.
@@ -103,7 +113,7 @@ impl Joined {
             (None, None) => Ok((self.scope != self.original).then(|| self.scope.clone())),
             (Some(projects), Some(name)) if projects.contains_key(name) => {
                 ensure!(
-                    self.execution.is_none(),
+                    self.execution.as_ref().is_none_or(|n| !n.dedicated()),
                     "not accepted: project requires a local workspace on the worker Machine"
                 );
                 ensure!(
@@ -142,6 +152,10 @@ impl Joined {
                 "INSERT INTO service_projects(session,machine,root) VALUES(?,?,?)",
                 (s, &p.machine, &p.source_path),
             )?;
+            if let Some(network) = &self.execution {
+                let head = self.head.as_deref().context("no worker Machine")?;
+                network.choose(tx, s, head, &p.machine, &p.source_path)?;
+            }
             tx.execute("INSERT INTO service_worktrees VALUES(?1,?1,NULL,'worktree-'||lower(hex(randomblob(16))))",[s])?;
         }
         Ok(())
@@ -157,6 +171,13 @@ impl Joined {
         // and checks the committed project again before the first byte.
         if !Self::registration_in(tx, s)?.is_some_and(|reg| reg.project().is_some()) {
             return Ok(Checkout::Legacy);
+        }
+        if crate::execution::reserved_in(tx, s)? {
+            return Ok(Checkout::Remote(tx.query_row(
+                "SELECT cwd FROM service_projects WHERE session=?",
+                [s],
+                |r| r.get(0),
+            )?));
         }
         tx.kept_row(
             "SELECT root,cwd,failure,name,ticket FROM service_projects JOIN service_worktrees USING(session) WHERE session=?",
@@ -185,7 +206,7 @@ impl Joined {
         }
         Ok(match self.checkout(s)? {
             Checkout::Failed(reason) => Some(reason),
-            Checkout::Prepare(..) if starting => {
+            Checkout::Prepare(..) | Checkout::Remote(None) if starting => {
                 Some("Preparing the session Git worktree on the Machine.".into())
             }
             _ => None,
@@ -406,4 +427,62 @@ impl Joined {
         ensure!(tx.execute("UPDATE service_projects SET cwd=?, failure=NULL WHERE session=? AND cwd IS NULL AND failure IS NOT NULL",(cwd,s))?==1,"worktree changed");
         Ok(())
     }
+}
+
+#[test]
+fn an_account_beside_the_files_comes_before_one_that_is_away() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("ledger"), &dir.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let projects = ["one", "two"].map(|machine| Project {
+        name: format!("on-{machine}"),
+        machine: machine.into(),
+        source_path: format!("/{machine}"),
+    });
+    let targets = projects.iter().map(|p| crate::execution::Target {
+        service: "service".into(),
+        worker: "head".into(),
+        code: p.machine.clone(),
+        workspace: "root".into(),
+        source_path: p.source_path.clone(),
+        executor_digest: format!("sha256:{}", "a".repeat(64)),
+        worker_service: None,
+    });
+    let network = Arc::new(crate::execution::Network::heads(
+        db.clone(),
+        targets.collect(),
+        "near".into(),
+    )?);
+    let account = |scope: &str| Joined::new(db.clone(), Arc::default(), scope.into());
+    let near = |gate: fn() -> StartGate| {
+        account("near")
+            .with_projects(&projects, "one")
+            .with_admission(move |_| gate())
+    };
+    let far = |gate: fn() -> StartGate| -> Result<Joined> {
+        Ok(account("far")
+            .with_head(&network, "head")?
+            .with_projects(&projects, "head")
+            .with_admission(move |_| gate()))
+    };
+    let away = far(|| StartGate::Open)?;
+    // Each account has the projects it can work in, the head those of its hands.
+    let open = near(|| StartGate::Open);
+    assert!(open.has_project("on-one") && !open.has_project("on-two"));
+    assert!(away.has_project("on-one") && away.has_project("on-two"));
+    let first = |all: Vec<&Joined>| {
+        let found = Joined::nearest(all);
+        assert_eq!(found.len(), 1);
+        found[0].scope.clone()
+    };
+    assert_eq!(first(vec![&away, &open]), "near");
+    assert_eq!(first(vec![&away]), "far");
+    let signed_out = near(|| StartGate::LoginPending);
+    assert_eq!(first(vec![&signed_out, &away]), "far");
+    // Nothing is won by going away to an account that is not ready either.
+    let held = near(|| StartGate::Held);
+    let mut both_held = away.clone();
+    both_held.gate = Arc::new(|_| StartGate::Held);
+    assert_eq!(first(vec![&held, &both_held]), "near");
+    Ok(())
 }

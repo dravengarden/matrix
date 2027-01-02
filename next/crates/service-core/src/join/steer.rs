@@ -223,6 +223,7 @@ impl Joined {
         let person = serde_json::to_vec(owner)?;
         let receipt = Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
+            stopping: None,
             session: s.clone(),
             operation: q.operation.clone(),
             start: None,
