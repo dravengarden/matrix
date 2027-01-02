@@ -353,14 +353,20 @@ fn a_witness_that_cannot_be_written_blocks_nothing() {
         fs::rename(dir.path().join(name), aside.join(name)).unwrap();
     }
     let db = Journal::open(&path, &stamp).unwrap();
+    while !prepared_ahead(&db) {
+        std::thread::yield_now();
+    }
     let mode = |bits| fs::set_permissions(&aside, fs::Permissions::from_mode(bits)).unwrap();
     // Nobody but root can make the new file now. No descriptor left looks the same.
     mode(0o500);
     if fs::write(aside.join("probe"), "").is_ok() {
         return;
     }
-    assert!(db.accept("a", "i", &input()).is_err());
-    assert!(!db.needs_review());
+    // Once with the files made ahead, once without.
+    for _ in 0..2 {
+        assert!(db.accept("a", "i", &input()).is_err());
+        assert!(!db.needs_review());
+    }
     mode(0o700);
     db.accept("a", "i", &input()).unwrap();
 }

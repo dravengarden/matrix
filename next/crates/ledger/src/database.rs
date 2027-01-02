@@ -638,10 +638,13 @@ impl Database {
                 (new, pair, next)
             };
             ensure!(room(&self.witness.parent)? >= FLOOR, "storage full");
-            self.blocked = true;
             #[cfg(test)]
             crate::tests::cut("before");
-            self.witness.replace(pair)?;
+            // Files made ahead say nothing about the directory of now. Without
+            // the new name the witness is as before, so this only refuses.
+            pair.persist(&self.witness.path)?;
+            self.blocked = true;
+            self.witness.parent.sync_all()?;
             #[cfg(test)]
             crate::tests::cut("published");
             tx.commit()?;
