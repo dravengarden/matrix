@@ -4,6 +4,7 @@ import { pinnedDocId } from "../pinnedDocs/model";
 import { executePinnedDocRow } from "./pinnedDocRowCommands";
 import type React from "react";
 import { useEffect, useLayoutEffect, useRef } from "react";
+import { writingHoldsFocus } from "../composer/mobileComposerFocus";
 import { desktopImeOwnsKey } from "../desktop/commands/imeShortcut";
 import {
   DESKTOP_MOVE_PICK_EVENT,
@@ -514,7 +515,7 @@ function useSessionListScrollEffects({
           item.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop,
         itemHeight: item.offsetHeight,
       });
-      if (desktop) item.focus({ preventScroll: true });
+      if (desktop && !writingHoldsFocus()) item.focus({ preventScroll: true });
       setMovedRow(null);
     });
     return () => cancelAnimationFrame(frame);

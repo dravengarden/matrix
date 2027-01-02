@@ -425,9 +425,10 @@ export const ComposerTextarea = forwardRef<
       lastNativeValueRef.current = edit.value;
       ta.setSelectionRange(prefix, previous.length - suffix);
       const doc = ta.ownerDocument;
-      const applied = inserted === ""
+      // The command edits whatever field has the focus, so never another one.
+      const applied = doc.activeElement === ta && (inserted === ""
         ? doc.execCommand("delete")
-        : doc.execCommand("insertText", false, inserted);
+        : doc.execCommand("insertText", false, inserted));
       if (!applied || ta.value !== edit.value) ta.value = edit.value;
     }
     ta.setSelectionRange(edit.from, edit.to);
