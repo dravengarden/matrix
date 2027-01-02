@@ -5,7 +5,7 @@ use crate::join::{
     Joined,
     project::{self, Checkout},
 };
-use std::time::Instant;
+use clock::Instant;
 
 pub(super) type Pending = BTreeMap<String, Preparation>;
 pub(super) struct Preparation {

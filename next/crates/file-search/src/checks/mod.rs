@@ -3,6 +3,7 @@
 mod format;
 mod runner;
 use anyhow::{Context, Result, ensure};
+use clock::Instant;
 use format::Check;
 pub(crate) use runner::unit;
 use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
@@ -16,7 +17,7 @@ use std::{
     os::unix::{fs::MetadataExt, net::UnixStream},
     path::Path,
     sync::{LazyLock, Mutex},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, UNIX_EPOCH},
 };
 
 #[derive(Deserialize)]
@@ -56,7 +57,7 @@ fn nonce() -> Result<String> {
     Ok(format!("{:032x}", u128::from_ne_bytes(bytes)))
 }
 fn now() -> u64 {
-    SystemTime::now()
+    clock::wall()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64

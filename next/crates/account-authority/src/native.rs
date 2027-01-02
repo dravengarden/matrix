@@ -1,11 +1,12 @@
 //! The actors of the accounts, and the only way from a decision to a byte.
+use clock::Instant;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::poll_fn;
 use std::io;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::task::{Context, Poll, Waker};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::policy::{Extra, Policy};
 use crate::rules::{Answer, Op, Reason, Refusal, apply, left, look, over, see_brake};
@@ -309,11 +310,7 @@ impl Account {
                 inner.wake();
                 return;
             };
-            inner = self
-                .ended
-                .wait_timeout(inner, rest)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            inner = clock::wait(&self.ended, inner, rest);
         }
     }
 }

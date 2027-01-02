@@ -6,10 +6,7 @@ use p256::{
     ecdsa::{Signature, SigningKey, signature::Signer},
 };
 use reqwest::Url;
-use std::{
-    os::unix::fs::PermissionsExt,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{os::unix::fs::PermissionsExt, time::UNIX_EPOCH};
 use web_push_native::{Auth, WebPushBuilder};
 
 pub(super) struct Sender {
@@ -86,7 +83,7 @@ impl Push {
         let (key, auth) = self.sender.validate(&item.endpoint, &item.keys)?;
         let url = Url::parse(&item.endpoint)?;
         let header = URL_SAFE_NO_PAD.encode(br#"{"typ":"JWT","alg":"ES256"}"#);
-        let exp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 3600;
+        let exp = clock::wall().duration_since(UNIX_EPOCH)?.as_secs() + 3600;
         let claims=URL_SAFE_NO_PAD.encode(serde_json::to_vec(&serde_json::json!({"aud":url.origin().ascii_serialization(),"exp":exp,"sub":self.sender.subject}))?);
         let unsigned = format!("{header}.{claims}");
         let signature: Signature = self.sender.key.sign(unsigned.as_bytes());

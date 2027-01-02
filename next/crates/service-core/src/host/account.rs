@@ -371,7 +371,7 @@ pub(super) fn routes(
                         let Ok((stream, _)) = accepted else { return };
                         if stream.peer_cred().is_ok_and(|c| c.uid() == uid) {
                             let request = local(stream, operator.clone(),peers.clone());
-                            let _ = tokio::time::timeout(Duration::from_secs(5), request).await;
+                            let _ = clock::timeout(Duration::from_secs(5), request).await;
                         }
                     }
                 }

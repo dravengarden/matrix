@@ -173,7 +173,7 @@ impl Client {
     }
     async fn renew(self, place: Place, worker: String, operation: String, ticket: String) {
         for _ in 0..1801 {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            clock::sleep(Duration::from_secs(1)).await;
             let Ok((p, Some(w))) = self.access().await else {
                 break;
             };

@@ -6,6 +6,7 @@ version = 4
 name = "account-authority"
 version = "0.1.0"
 dependencies = [
+ "clock",
  "serde",
  "serde_json",
 ]
@@ -17,6 +18,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chacha20poly1305",
+ "clock",
  "getrandom 0.3.4",
  "machine-wire",
  "provider-plugins",
@@ -426,11 +428,20 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "clap",
+ "clock",
  "reqwest",
  "rustix",
  "serde_json",
  "service",
  "service-wire",
+ "tokio",
+]
+
+[[package]]
+name = "clock"
+version = "0.1.0"
+dependencies = [
+ "clock",
  "tokio",
 ]
 
@@ -826,6 +837,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "clock",
  "getrandom 0.4.4",
  "ignore",
  "nucleo-matcher",
@@ -1394,6 +1406,7 @@ dependencies = [
  "account-authority",
  "actor-contract",
  "anyhow",
+ "clock",
  "rusqlite",
  "rustix",
  "serde",
@@ -1459,6 +1472,7 @@ version = "0.1.0"
 dependencies = [
  "account-authority",
  "actor-contract",
+ "clock",
  "machine-link",
  "machine-wire",
  "serde_json",
@@ -1471,6 +1485,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "clock",
  "ed25519-dalek",
  "getrandom 0.3.4",
  "serde",
@@ -1487,6 +1502,7 @@ version = "0.1.0"
 dependencies = [
  "account-authority",
  "actor-contract",
+ "clock",
  "getrandom 0.4.4",
  "machine-floor",
  "machine-wire",
@@ -1664,6 +1680,7 @@ version = "0.1.0"
 dependencies = [
  "actor-contract",
  "anyhow",
+ "clock",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -1812,6 +1829,7 @@ dependencies = [
 name = "program-runner"
 version = "0.1.0"
 dependencies = [
+ "clock",
  "futures-util",
  "getrandom 0.4.4",
  "libc",
@@ -2352,6 +2370,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "clap",
+ "clock",
  "futures-util",
  "ledger",
  "machine-fake",
@@ -2387,6 +2406,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
+ "clock",
  "flate2",
  "futures-util",
  "getrandom 0.4.4",
@@ -2427,6 +2447,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "clock",
  "futures-util",
  "getrandom 0.4.4",
  "hmac 0.12.1",
@@ -2470,6 +2491,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "clock",
  "ledger",
  "p256",
  "reqwest",
@@ -2578,6 +2600,7 @@ dependencies = [
  "base64 0.22.1",
  "cardea-core",
  "cardea-oidc-client",
+ "clock",
  "cookie",
  "getrandom 0.3.4",
  "percent-encoding",
@@ -2787,6 +2810,7 @@ name = "timings"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "clock",
  "flate2",
  "futures-util",
  "http-body",

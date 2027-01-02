@@ -28,6 +28,7 @@
 //! repeated kills reach only the original group, and a directory is removed
 //! only while its path still names that same group.
 
+use clock::Instant;
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
@@ -35,7 +36,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rustix::fs::{Mode, OFlags};
 
@@ -523,7 +524,7 @@ fn wait_populated(group: &Group, want: bool, until: Instant) -> bool {
         if Instant::now() >= until {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(2));
+        clock::block(Duration::from_millis(2));
     }
 }
 
@@ -533,7 +534,7 @@ fn reap(child: &mut Child) -> bool {
     while Instant::now() < until {
         match child.try_wait() {
             Ok(Some(_)) => return true,
-            Ok(None) => std::thread::sleep(Duration::from_millis(2)),
+            Ok(None) => clock::block(Duration::from_millis(2)),
             Err(_) => return false,
         }
     }
@@ -581,7 +582,7 @@ pub fn watchdog_main(args: &[String]) -> ! {
         if kill.write_all(b"1").is_ok() {
             std::process::exit(0)
         }
-        std::thread::sleep(Duration::from_millis(100));
+        clock::block(Duration::from_millis(100));
     }
     std::process::exit(1)
 }
@@ -811,7 +812,7 @@ impl Delegated {
             let pid = child.id().to_string();
             let until = Instant::now() + CLEANUP;
             while !group.contains(&pid) && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(1));
+                clock::block(Duration::from_millis(1));
             }
             let evidence = group.contains(&pid)
                 && group.populated() == Some(true)
@@ -856,7 +857,7 @@ impl Delegated {
             if Instant::now() >= until {
                 return false;
             }
-            std::thread::sleep(Duration::from_millis(20));
+            clock::block(Duration::from_millis(20));
         }
     }
 
@@ -1022,13 +1023,8 @@ fn arm_watchdog(
         let mut line = [0u8; 6];
         let _ = tx.send(stdout.read_exact(&mut line).is_ok() && &line == b"armed\n");
     });
-    let armed = rx
-        .recv_timeout(
-            deadline
-                .saturating_duration_since(Instant::now())
-                .min(CLEANUP),
-        )
-        .unwrap_or(false);
+    let rest = deadline.saturating_duration_since(Instant::now());
+    let armed = clock::recv_timeout(&rx, rest.min(CLEANUP)).unwrap_or(false);
     if armed {
         Some(child)
     } else {
@@ -1082,7 +1078,7 @@ fn launch_and_wait(
         if matches!(child.try_wait(), Ok(Some(_))) {
             break false;
         }
-        std::thread::sleep(Duration::from_millis(1));
+        clock::block(Duration::from_millis(1));
     };
     if !placed || cancelled() || Instant::now() >= deadline {
         let _ = child.kill();
@@ -1118,7 +1114,7 @@ fn launch_and_wait(
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
             Ok(None) if Instant::now() >= deadline || cancelled() => break None,
-            Ok(None) => std::thread::sleep(Duration::from_millis(2)),
+            Ok(None) => clock::block(Duration::from_millis(2)),
             Err(_) => break None,
         }
     };
@@ -1133,12 +1129,12 @@ fn launch_and_wait(
     };
     // Close before draining so no descendant keeps the pipes open.
     let _ = group.kill();
-    let wrote = wrx.recv_timeout(CLEANUP).unwrap_or(false);
-    let Ok(output) = out.recv_timeout(CLEANUP) else {
+    let wrote = clock::recv_timeout(&wrx, CLEANUP).unwrap_or(false);
+    let Ok(output) = clock::recv_timeout(&out, CLEANUP) else {
         return Verdict::ContainmentFailure("output_not_closed");
     };
     let diagnostic = match diag {
-        Some(rx) => match rx.recv_timeout(CLEANUP) {
+        Some(rx) => match clock::recv_timeout(&rx, CLEANUP) {
             Ok(mut d) => {
                 d.truncate(MAX_DIAGNOSTIC as usize);
                 d

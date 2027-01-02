@@ -3,6 +3,7 @@
 use crate::{Limits, Pack, Sample, check_input, contract, wire};
 use actor_contract::{EffectClass, Proposal};
 use anyhow::{Context, Result, ensure};
+use clock::timeout;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::{
@@ -23,7 +24,6 @@ use tokio::{
     process::{Child, Command},
     runtime::Handle,
     sync::oneshot,
-    time::timeout,
 };
 
 pub(crate) const MAX_BUNDLE: usize = 16 << 20;
@@ -374,7 +374,7 @@ mod tests {
                     tokio::spawn(async move {
                         let _ = tx.send(());
                     });
-                    rx.recv_timeout(Duration::from_secs(3))
+                    clock::recv_timeout(&rx, Duration::from_secs(3))
                 })?;
                 Ok::<_, anyhow::Error>((h, thread))
             })
@@ -382,7 +382,7 @@ mod tests {
             let pid = h.idle.lock().unwrap()[0].child.id().unwrap();
             timeout(Duration::from_secs(3), async {
                 while thread.exists() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    clock::sleep(Duration::from_millis(10)).await;
                 }
             })
             .await
@@ -450,7 +450,7 @@ mod tests {
                 .await
                 .map(drop)
         });
-        tokio::time::sleep(limits.deadline + Duration::from_millis(100)).await;
+        clock::sleep(limits.deadline + Duration::from_millis(100)).await;
         assert!(!boot.is_finished(), "{:?}", boot.await?);
         fs::write(gate, "")?;
         boot.await?
@@ -476,7 +476,7 @@ mod tests {
                 .map(drop)
         });
         while !began.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            clock::sleep(Duration::from_millis(5)).await;
         }
         // From here only the limits are left to wait for: the clock jumps to them.
         tokio::time::pause();
@@ -547,7 +547,7 @@ mod tests {
                 {
                     return Ok::<_, anyhow::Error>(id);
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                clock::sleep(Duration::from_millis(10)).await;
             }
         })
         .await??;
@@ -560,7 +560,7 @@ mod tests {
         parent.kill().await?;
         timeout(Duration::from_secs(2), async {
             while state() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                clock::sleep(Duration::from_millis(10)).await;
             }
         })
         .await

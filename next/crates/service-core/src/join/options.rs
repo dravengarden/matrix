@@ -79,7 +79,7 @@ pub(super) fn desired(
     initial: bool,
     from: &str,
 ) -> Result<Map<String, Value>> {
-    let mut stmt = tx.prepare(&format!(
+    let mut stmt = tx.prepare_cached(&format!(
         "SELECT name,CASE WHEN ?2 THEN initial ELSE desired END
          FROM {from} WHERE session=?1"
     ))?;
@@ -650,14 +650,14 @@ pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<OptionWai
     let position = transcript::Stream::new(s, worker)?.position(tx)?;
     let caught_up = position.through == position.observed && position.through == v.position;
     let latest = tx
-        .query_row(LATEST, (s, worker), |r| {
+        .kept_row(LATEST, (s, worker), |r| {
             Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?))
         })
         .optional()?;
     let (seq, frame) = latest.unwrap_or_default();
     let frame: Value = serde_json::from_str(&frame).unwrap_or_default();
     for (name, value) in options {
-        let (revision, same_worker, after, same_revision) = tx.query_row(
+        let (revision, same_worker, after, same_revision) = tx.kept_row(
             &format!(
                 "SELECT revision,sent IS ?,coalesce(after_seq,0),sent_revision IS revision FROM {}
              WHERE session=? AND name=?",

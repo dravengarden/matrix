@@ -382,6 +382,27 @@ test("in any order the page ends with what the service has", async () => {
   if (seeds > 20) expect(anew).toBeGreaterThan(0);
 }, 120_000);
 
+test("a conversation read before the watch answers is read once more behind it", async () => {
+  const far = new Truth();
+  far.last = 5;
+  const line = new Matrix(new Service(far.call));
+  quick(line);
+  line.grows = false;
+  const screen = new Screen();
+  const greeting = Promise.withResolvers<void>();
+  const connected = line.connect(screen.take, {}, [], undefined, greeting.promise);
+  for (const message of objects((await line.bootstrap(session))?.["messages"])) screen.take(message);
+  far.change(0, true); // Only the state, and no watch is there to name it.
+  far.asked = [];
+  greeting.resolve();
+  await connected;
+  expect(line.behind).toBe(false);
+  // The list shows the new row. Queue and state come only with the record.
+  await until(() => far.asked.includes("commands history"));
+  expect(far.asked).toContain("commands history");
+  line.close();
+});
+
 test("a hidden tab keeps one selected stream with no extra requests on return", async () => {
   const far = new Truth();
   far.last = 5;

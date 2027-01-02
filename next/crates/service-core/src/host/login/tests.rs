@@ -834,7 +834,7 @@ async fn limits_are_read_at_start_and_again_after_a_lost_answer() -> Result<()> 
             if let Some(answer) = open.lock().unwrap().pop() {
                 return answer;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            clock::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("nobody asked")
     };
@@ -857,7 +857,7 @@ async fn limits_are_read_at_start_and_again_after_a_lost_answer() -> Result<()> 
         if !quotas.state("scope")?.unwrap().busy {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        clock::sleep(std::time::Duration::from_millis(10)).await;
     }
     let state = quotas.state("scope")?.unwrap();
     assert_eq!(state.failed.as_deref(), Some("no_reading"));
@@ -1003,7 +1003,7 @@ fn a_failed_question_for_limits_does_not_block_recovery() {
         });
         told.send(result).unwrap();
     });
-    let result = ended.recv_timeout(std::time::Duration::from_secs(10));
+    let result = clock::recv_timeout(&ended, std::time::Duration::from_secs(10));
     assert_eq!(
         result.expect("recovery hangs"),
         Err(machine_link::Error::Closed)

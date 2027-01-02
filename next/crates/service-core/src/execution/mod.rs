@@ -2,21 +2,17 @@
 //! including disconnects and a periodic tick. Never route by a payload address.
 use crate::join::ProviderKind;
 use anyhow::{Result, ensure};
+use clock::Instant;
 use ledger::Journal;
 use machine_wire::execution::{
     protocol::{self as p, Command, RuntimeReply, RuntimeRequest, Scope},
     *,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, time::Duration};
 
 mod storage;
 pub(crate) use storage::{SCHEMA, Stopped, closed, go_on, review, stopping, wish};
-#[cfg(test)]
-mod tests;
 
 mod network;
 pub use machine_link::Line;
@@ -631,12 +627,15 @@ pub(crate) fn reserved(db: &Journal, s: &str) -> Result<bool> {
 }
 pub(crate) fn reserved_in(tx: &rusqlite::Transaction<'_>, s: &str) -> Result<bool> {
     if !tx
-        .prepare("SELECT 1 FROM sqlite_master WHERE name='execution_routes'")?
+        .prepare_cached("SELECT 1 FROM sqlite_master WHERE name='execution_routes'")?
         .exists([])?
     {
         return Ok(false);
     }
     Ok(tx
-        .prepare("SELECT 1 FROM execution_routes WHERE session=?")?
+        .prepare_cached("SELECT 1 FROM execution_routes WHERE session=?")?
         .exists([s])?)
 }
+
+#[cfg(test)]
+mod tests;

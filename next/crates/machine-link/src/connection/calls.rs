@@ -1,12 +1,12 @@
 //! Private, line-local gateways. No request or reply enters the journal.
 use super::*;
+use clock::{Instant, timeout_at};
 use machine_wire::{Grant, MachineCommand, MachineEvent, WorkerState, execution as ex};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
-use tokio::time::{Instant, timeout_at};
 
 struct Job {
     paused: Option<Arc<AtomicBool>>,
@@ -553,7 +553,7 @@ impl<L: Ledger + 'static> Link<L> {
             i.calls.images.insert(id, send);
             Ok(())
         })?;
-        tokio::time::timeout(Duration::from_secs(30), recv)
+        clock::timeout(Duration::from_secs(30), recv)
             .await
             .map_err(|_| Error::Closed)?
             .map_err(|_| Error::Closed)

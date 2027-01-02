@@ -100,7 +100,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 
 fn chosen(tx: &Transaction<'_>, session: &str) -> Result<Option<Value>> {
     let text: Option<String> = tx
-        .query_row(
+        .kept_row(
             "SELECT desired FROM service_modes WHERE session=?",
             [session],
             |r| r.get(0),

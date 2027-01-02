@@ -707,7 +707,7 @@ pub(crate) struct Remains {
 }
 
 /// Deletions of the last minutes, and whether they were looked at again.
-pub(super) type Fresh = Arc<std::sync::Mutex<BTreeMap<String, (std::time::Instant, bool)>>>;
+pub(super) type Fresh = Arc<std::sync::Mutex<BTreeMap<String, (clock::Instant, bool)>>>;
 /// No request that began before the deletion takes this long.
 const LATE: std::time::Duration = std::time::Duration::from_secs(600);
 
@@ -1116,7 +1116,7 @@ impl Joined {
         let done = result?;
         let mut fresh = self.erased.lock().expect("fresh deletions");
         for s in &done.gone {
-            fresh.insert(s.clone(), (std::time::Instant::now(), false));
+            fresh.insert(s.clone(), (clock::Instant::now(), false));
             self.changed(s);
         }
         if !done.drafts.is_empty() {
@@ -1519,7 +1519,7 @@ impl Joined {
         if kept.is_empty() || kept.iter().any(|k| k.reason != CLOSES) {
             return Ok(false);
         }
-        let end = std::time::Instant::now() + wait;
+        let end = clock::Instant::now() + wait;
         loop {
             let (mut closed, mut offline) = (true, false);
             for item in kept {
@@ -1527,10 +1527,10 @@ impl Joined {
                 closed &= now == Closing::Done;
                 offline |= now == Closing::Offline;
             }
-            if closed || offline || std::time::Instant::now() >= end {
+            if closed || offline || clock::Instant::now() >= end {
                 return Ok(closed);
             }
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            clock::block(std::time::Duration::from_millis(200));
         }
     }
 
@@ -1556,7 +1556,7 @@ impl Joined {
         let left = self.remains()?;
         let mut fresh = self.erased.lock().expect("fresh deletions");
         for item in left {
-            fresh.insert(item.session, (std::time::Instant::now(), false));
+            fresh.insert(item.session, (clock::Instant::now(), false));
         }
         Ok(())
     }

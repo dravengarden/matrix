@@ -49,7 +49,7 @@ impl<L: Ledger> Link<L> {
             .name("execution-writer".into())
             .spawn(move || {
                 while !matches!(
-                    rx.recv_timeout(Duration::from_secs(1)),
+                    clock::recv_timeout(&rx, Duration::from_secs(1)),
                     Err(RecvTimeoutError::Disconnected)
                 ) {
                     let Some(link) = weak.upgrade() else { break };

@@ -7,14 +7,12 @@ use axum::{
     body::{Body, Bytes},
     http::{Method, StatusCode as Code, header},
 };
+use clock::{Instant, timeout, timeout_at};
 use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
-use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
-    time::{Instant, timeout, timeout_at},
-};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 const CONNECT: Duration = Duration::from_secs(3);
 /// For a whole answer, and for a stream to begin.
@@ -305,7 +303,7 @@ impl Client {
                 biased;
                 _ = stop.wait_for(|stopping| *stopping) => None,
                 () = tx.closed() => None,
-                () = tokio::time::sleep(LIFETIME) => None,
+                () = clock::sleep(LIFETIME) => None,
                 () = client.unwanted(wanted) => None,
                 fault = pump(reply, &tx) => fault,
             };
@@ -325,7 +323,7 @@ impl Client {
     /// Ends when the person turned translation off or a pause began.
     async fn unwanted(&self, wanted: impl Fn() -> bool) {
         loop {
-            tokio::time::sleep(LOOK).await;
+            clock::sleep(LOOK).await;
             if !wanted() || self.health().paused() {
                 return;
             }

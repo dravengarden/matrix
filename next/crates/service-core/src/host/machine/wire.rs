@@ -2,9 +2,9 @@
 //! finished before any other byte, also before an automatic Pong. A slow
 //! reader costs one unfinished frame and a bounded queue on its own line only.
 use super::*;
+use clock::Instant;
 use std::collections::VecDeque;
 use std::task::Waker;
-use std::time::Instant;
 use tokio::io::{AsyncRead, ReadBuf};
 
 /// Controls that may wait behind a slow reader. One larger frame may wait

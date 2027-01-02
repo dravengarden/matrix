@@ -54,7 +54,7 @@ impl Joined {
                 Some(ProviderKind::Codex | ProviderKind::Antigravity | ProviderKind::Claude)
             )
         {
-            row.commands = Some(tx.query_row(
+            row.commands = Some(tx.kept_row(
                 "SELECT coalesce(max(position),0) FROM service_frames WHERE session=? AND kind=?",
                 (&row.session, KIND),
                 |r| r.get(0),

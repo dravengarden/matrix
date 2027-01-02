@@ -13,7 +13,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 
 pub(super) fn read(tx: &Transaction<'_>, s: &str) -> Result<DeliveryPolicy> {
     let stored: Option<Vec<u8>> = tx
-        .query_row(
+        .kept_row(
             "SELECT policy FROM service_delivery_policy WHERE session=?",
             [s],
             |r| r.get(0),

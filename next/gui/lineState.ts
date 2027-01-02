@@ -567,6 +567,8 @@ export abstract class LineState {
   /** Where the pages of the list began last time. */
   listPages: Pages = new Pages();
   protected prefetched = false;
+  /** Whether the watch of this line has answered. What was read before may miss a change. */
+  protected greeted = false;
   paid?: PaidReturns;
   stopMissing?: () => void;
   readable?: () => void;
