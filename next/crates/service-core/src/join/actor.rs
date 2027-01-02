@@ -200,6 +200,19 @@ impl TurnHost for Host {
         let mut current: Value = serde_json::from_str(&state).unwrap_or_default();
         self.others = pausing::others(&current)
             && (self.editing.is_none() || current["paused_by_stop"] == true);
+        // The worker was going to sleep when this prompt was taken, and it no
+        // longer is. The same operation finds it awake.
+        if let a::Input::Message(m) = &input {
+            let cmd: Value = serde_json::from_str(&m.payload)?;
+            let cursor = &current["cursor"];
+            ensure!(
+                cmd["tag"] != "submit"
+                    || cmd["defer"].is_null()
+                    || (cmd["defer"] == cursor["epoch"]
+                        && matches!(cursor["phase"].as_str(), Some("ready" | "cold"))),
+                BUSY
+            );
+        }
         if self.editing.is_some()
             && let a::Input::Message(m) = &input
         {
