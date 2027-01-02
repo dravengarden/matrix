@@ -165,7 +165,7 @@ def add(cfg, scope, alias, place, cwd, generation, floor, seats):
     c = copy.deepcopy(cfg)
     rows, machine = shared_rows(c, scope), place['machine']
     need(scope < alias and alias not in c['accounts'] and alias != c['scope'], 'secondary scope')
-    need(machine in c['machines'] and place['network'] == 'ipv4_only_v1' and place['exit']
+    need(machine in c['machines'] and place['network'] and place['exit']
          and machine not in [a['place']['machine'] for a in rows.values()], 'unexpected placement')
     need(isinstance(seats, int) and 1 <= seats <= 10, 'seats of the Machine')
     entry = {'path': str(floor), 'digest': hashlib.sha256(floor.read_bytes()).hexdigest()}
