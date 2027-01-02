@@ -242,9 +242,12 @@ async fn application(
         traces,
     )?;
     if let Some(timings) = &timings {
-        let (journal, machines, room) = (db.clone(), peers.clone(), room.clone());
+        // The sampler never ends by itself, and the Machines hold the signal
+        // of the stop. With them it would hold up every stop until its limit.
+        let machines = Arc::downgrade(&peers);
+        let (journal, room) = (db.clone(), room.clone());
         timings.sample(move || {
-            let away = machines.away();
+            let away = machines.upgrade().map(|m| m.away()).unwrap_or_default();
             let online = away.values().filter(|since| since.is_none()).count();
             let mut all = vec![
                 ("machines", away.len() as u64),
@@ -649,11 +652,11 @@ where
                 } else {
                     let journal = db.clone();
                     let path = directory.clone();
-                    let during = room.clone();
+                    let (during, ending) = (room.clone(), stopping.clone());
                     let copy = move || {
                         journal.backup_checked(
                             &path,
-                            || during.copy_goes_on(),
+                            || !*ending.borrow() && during.copy_goes_on(),
                             crate::join::restored::backup_reader,
                         )
                     };
@@ -670,6 +673,8 @@ where
                             }
                             "ok"
                         }
+                        // Given up for the stop. The next start makes one at once.
+                        Ok(Err(_)) if *stopping.borrow() => return,
                         Ok(Err(e)) if e.to_string() == "backup stopped" => "low space",
                         _ => "could not publish a verified restorable copy",
                     }
