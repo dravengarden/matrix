@@ -7,6 +7,8 @@
 #                                              beside /etc/matrix-place/{main.json,node.key}; needs no gateway.
 #                                              With shadow it compares four reads a second with the main;
 #                                              without, one a minute
+# install far on|off                           at the place: far devices go to the service itself. Only when each
+#                                              device of PLACE_FROM knows a second address for the name
 # install watch on|off                         at the place: timings, apart from all others
 # The files under /etc/matrix-place come first; this names what is missing. It
 # changes no network setting and starts nothing that is not of the place.
@@ -37,11 +39,11 @@ case ${1:-} in
     # Also keeps the collector of the store away from it.
     ln -sfn "$caddy" /opt/matrix-place/caddy
     ln -sfn /opt/matrix-place/caddy /nix/var/nix/gcroots/matrix-place
-    install -m 644 "$here"/{Caddyfile,prefer.py,watch.py,lines.env,line-*.env} /opt/matrix-place/
+    install -m 644 "$here"/{Caddyfile,prefer.py,far.py,watch.py,lines.env,line-*.env} /opt/matrix-place/
     chmod 755 /etc/matrix-place; chmod 700 /etc/matrix-place/tls
     chmod 600 /etc/matrix-place/tls/* /etc/matrix-place/link.key
     chmod 644 /etc/matrix-place/{gateway.env,link.env,known_hosts}
-    install -m 644 "$here"/matrix-place-{gateway,prefer,watch}.service "$here/matrix-place-link@.service" /etc/systemd/system/
+    install -m 644 "$here"/matrix-place-{gateway,prefer,far,watch}.service "$here/matrix-place-link@.service" /etc/systemd/system/
     systemctl daemon-reload
     systemctl enable "${lines[@]}" matrix-place-prefer.service matrix-place-gateway.service
     systemctl restart "${lines[@]}" matrix-place-prefer.service matrix-place-gateway.service
@@ -108,6 +110,12 @@ MAKE
     systemctl enable matrix-place-node.service
     systemctl restart matrix-place-node.service
     ;;
+  far)
+    case ${2:-} in
+      on) need /usr/sbin/nft /usr/bin/ss; systemctl enable --now matrix-place-far.service ;;
+      off) systemctl disable --now matrix-place-far.service ;;
+      *) echo "on or off" >&2; exit 2 ;;
+    esac ;;
   watch)
     case ${2:-} in
       on) need /etc/matrix-place/exits.json; getent group matrix-timings >/dev/null || { echo "the collector comes first" >&2; exit 1; }; user matrix-place-watch; chmod 600 /etc/matrix-place/exits.json
@@ -115,5 +123,5 @@ MAKE
       off) systemctl disable --now matrix-place-watch.service ;;
       *) echo "on or off" >&2; exit 2 ;;
     esac ;;
-  *) sed -n 2,12p "$0" >&2; exit 2 ;;
+  *) sed -n 2,14p "$0" >&2; exit 2 ;;
 esac
