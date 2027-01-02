@@ -1,4 +1,5 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, spyOn } from "bun:test";
+import { test } from "./fixture/time.ts";
 import { Attachments } from "./uploads.ts";
 
 test("old line stays usable after sign-out, no automatic create or draft replay on return", async () => {

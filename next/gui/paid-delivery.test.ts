@@ -1,5 +1,6 @@
 import { readCommand } from "./fixture/inspect.ts";
-import {expect,test} from "bun:test";
+import { expect } from "bun:test";
+import { sleep, test } from "./fixture/time.ts";
 import {Delivery} from "./dispatch.ts";
 import {Memory,locks} from "./fixture/journal.ts";
 import {Service} from "./service.ts";
@@ -32,7 +33,7 @@ for (const again of [true,false]) test("refused paid send then " + (again ? "Sen
       }
       if(got.get(operation)!==tag) return bad("operation conflict");
       return receipt(tag==="prompt"?"accepted":"stored");
-    },()=>true,()=>undefined,locks(),()=>Bun.sleep(1));
+    },()=>true,()=>undefined,locks(),()=>sleep(1));
     return new Service((p,i)=>d.call(p,i));
   };
   const item=decodeEntry({prompt:"two",text:"queued",state:{tag:"kept",reason:"Paid prompt not sent."}});
