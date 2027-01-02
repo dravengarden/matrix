@@ -92,15 +92,16 @@ python3() {
                 with self.subTest(path=path, mode=mode):
                     self.run_kit(path,mode)
 
-    def leaving(self, call, left, signed_out):
+    def leaving(self, call, left, signed_out, runs="new"):
         """A kit function with an account that is, or is not, in the next configuration."""
         def config(*names):
             return json.dumps(dict(account=dict(provider_account_id="main", one_sign_in="main"), accounts={
                 name + end: dict(provider_account_id=name, one_sign_in=name) for name in names for end in ("", "-far")}))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root/"releases/new").mkdir(parents=True)
-            (root/"current").symlink_to("releases/new")
+            for name in ("new", "old"):
+                (root/"releases"/name).mkdir(parents=True)
+            (root/"current").symlink_to("releases/" + runs)
             (root/"step").write_text("back new old none\n")
             for name in ("service", "service.of-new"):
                 (root/(name+".json")).write_text(config("kept", "extra"))
@@ -125,6 +126,12 @@ python3() {
                 self.assertEqual([allowed.stdout.count(text) for text in ("asked", then + " ")], [1, 1])
                 kept = self.leaving(call, False, False)
                 self.assertEqual((kept.returncode, "asked" in kept.stdout), (0, False), kept)
+
+    def test_a_cut_way_back_asks_the_release_that_knows_the_account(self):
+        # Killed after `current` names the release before, which has no such command.
+        result = self.leaving('settled_ledger old "$E/service.of-old.json"', True, True, runs="old")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIn("/releases/new/service/bin/service extra", result.stdout)
 
 
 if __name__ == "__main__":
