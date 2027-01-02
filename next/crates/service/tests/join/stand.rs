@@ -55,6 +55,14 @@ pub fn simulated() -> bool {
     clock::Clock::current().is_simulated()
 }
 
+/// Every other task of the program does so many steps. Time stands still
+/// meanwhile, so a kill in the middle of some work is counted in these.
+pub async fn steps(number: u32) {
+    for _ in 0..number {
+        tokio::task::yield_now().await;
+    }
+}
+
 /// Makes the files of a new service, with the clock of the test.
 pub fn init(binary: &Path, config: &Path) -> Result<()> {
     if simulated() {
@@ -162,6 +170,13 @@ impl Program {
         match self {
             Self::Process(_) => Address::Socket(addr),
             Self::Task(task) => Address::Memory(task.door.clone()),
+        }
+    }
+    /// It ends where it stands, also while others still talk to it.
+    pub fn cut(&self) {
+        match self {
+            Self::Process(_) => panic!("a process ends by kill()"),
+            Self::Task(task) => task.group.abort(),
         }
     }
     /// Ends at once. What it wrote until then is there.

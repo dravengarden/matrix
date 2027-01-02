@@ -64,10 +64,10 @@ async fn rv_others(host: &Process) -> Result<Vec<String>> {
         .collect())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "staged Pack"]
 async fn rv_handoff_race_and_kill() -> Result<()> {
-    for delay in [0u64, 1, 3, 6, 10, 20, 40, 80] {
+    for steps in [0, 32, 512, 2048] {
         let root = tempfile::tempdir()?;
         let (mut host, cfg, key, enc, _ws, start, seq) = rv_ready(root.path(), "read-only").await?;
         let (c, b) = handoff_call(&host, rv_stage(0, json!(["n-a"]), "fixture")).await?;
@@ -77,13 +77,9 @@ async fn rv_handoff_race_and_kill() -> Result<()> {
             handoff_call(&host, x.clone()),
             handoff_call(&host, y.clone()),
             async {
-                clock::sleep(Duration::from_millis(delay)).await;
-                // SIGKILL in the middle
-                let pid = host.child.id().unwrap();
-                std::process::Command::new("kill")
-                    .args(["-KILL", &pid.to_string()])
-                    .status()
-                    .unwrap();
+                stand::steps(steps).await;
+                // It ends in the middle.
+                host.child.cut();
             }
         );
         let first: Vec<_> = [&rx, &ry]
@@ -99,7 +95,7 @@ async fn rv_handoff_race_and_kill() -> Result<()> {
             }
         }
         let made = rv_others(&host).await?;
-        println!("RV race delay {delay} first {first:?} retry {codes:?} made {made:?}");
+        println!("RV race steps {steps} first {first:?} retry {codes:?} made {made:?}");
         ensure!(made.len() == 1, "destinations {made:?}");
         ensure!(codes.iter().filter(|c| **c == 200).count() == 2);
         let page = api(&host, &json!({"tag":"history","session":made[0]})).await?;
