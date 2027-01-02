@@ -2,13 +2,14 @@
 use crate::packed;
 use crate::{BackupReader, Journal};
 use anyhow::{Result, ensure};
+use clock::Instant;
 use rusqlite::{
     Connection, OpenFlags,
     backup::{Backup, StepResult},
 };
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 /// The owner's connection opens the ledger with the same cache flag.
 const SOURCE: OpenFlags = OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -200,9 +201,9 @@ impl Journal {
                 StepResult::More => {
                     ensure!(go_on(), "backup stopped");
                     file.sync_data()?;
-                    std::thread::sleep(PAUSE);
+                    clock::block(PAUSE);
                 }
-                _ => std::thread::sleep(Duration::from_millis(10)),
+                _ => clock::block(Duration::from_millis(10)),
             }
             ensure!(
                 start.elapsed() < Duration::from_secs(1200),
@@ -236,7 +237,7 @@ fn next_publication(directory: &Path) -> Result<u64> {
 }
 
 fn now_ms() -> Result<u64> {
-    Ok(SystemTime::now()
+    Ok(clock::wall()
         .duration_since(UNIX_EPOCH)?
         .as_millis()
         .try_into()?)

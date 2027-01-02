@@ -178,7 +178,7 @@ impl Quotas {
                 for (_, label) in accounts {
                     self.refresh(&label).await;
                 }
-                tokio::time::sleep(LOOK).await;
+                clock::sleep(LOOK).await;
             };
             tokio::select! { _ = stop.changed() => break, () = round => {} }
         }
@@ -367,7 +367,7 @@ impl Quotas {
             Ok(Ok(None)) => return Answer::NotDue,
             _ => return Answer::Unavailable,
         };
-        match tokio::time::timeout(wait, answer).await {
+        match clock::timeout(wait, answer).await {
             Ok(Ok(Ok(quota))) => {
                 let db = self.db.clone();
                 let saved = tokio::task::spawn_blocking(move || {
@@ -436,7 +436,7 @@ impl Quotas {
         }
         // Wait only for the answer to this question. Never ask again on timeout.
         for _ in 0..110 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            clock::sleep(Duration::from_millis(100)).await;
             match quota::answered(&self.db, &scope, at) {
                 Ok(Some(true)) => return Answer::Read,
                 Ok(None) => {}

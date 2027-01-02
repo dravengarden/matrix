@@ -1,5 +1,6 @@
 //! What one request costs, also in the tasks it starts.
 use crate::Clock;
+use clock::Instant;
 use std::{
     pin::Pin,
     sync::{
@@ -7,7 +8,6 @@ use std::{
         atomic::{AtomicU64, Ordering::Relaxed},
     },
     task::{Context, Poll},
-    time::Instant,
 };
 
 /// Nanoseconds.

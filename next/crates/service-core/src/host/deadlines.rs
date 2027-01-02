@@ -1,9 +1,10 @@
 // The real HTTP driver and body middleware share the test clock. In-memory
 // transport lets Tokio advance only when both ends are waiting.
 use super::{Router, connection, requests, watch};
+use clock::{Instant, timeout};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    time::{Duration, Instant, timeout},
+    time::Duration,
 };
 
 async fn partial(request: &[u8], seconds: u64, body: bool) -> String {
@@ -102,7 +103,7 @@ async fn shutdown_waits_for_the_admitted_write_only() {
         let recorded = recorded.clone();
         move || async move {
             entered.notify_one();
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            clock::sleep(Duration::from_secs(1)).await;
             recorded.notify_one();
             vec![1_u8; 4096]
         }
@@ -166,7 +167,7 @@ async fn disconnected_write_still_holds_the_drain_until_commit() {
     drop(client);
     // The connection must still own the admitted request after EOF.
     let drain = tokio::spawn(super::drain(shutdown));
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    clock::sleep(Duration::from_millis(5)).await;
     assert!(!drain.is_finished());
     commit.notify_one();
     drain.await.unwrap();
@@ -201,7 +202,7 @@ async fn shutdown_flushes_a_committed_receipt() {
     let mut rest = Vec::new();
     loop {
         // Slow but progressing for much longer than the nonreader allowance.
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        clock::sleep(Duration::from_millis(10)).await;
         if client.read_buf(&mut rest).await.unwrap() == 0 {
             break;
         }
@@ -231,7 +232,7 @@ async fn nonreader_cannot_cut_another_reply_or_hold_shutdown() {
     drop(closing);
     let start = Instant::now();
     let drain = tokio::spawn(super::drain(shutdown));
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    clock::sleep(Duration::from_millis(5)).await;
     let mut rest = String::new();
     clients[1].read_to_string(&mut rest).await.unwrap();
     assert!(rest.ends_with(&"receipt".repeat(512)));
@@ -270,7 +271,7 @@ async fn shutdown_ends_streams_with_the_terminal_chunk() {
             .unwrap();
         client.read_exact(&mut [0; 1]).await.unwrap();
         shutdown.send_replace(true);
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        clock::sleep(Duration::from_millis(5)).await;
         let mut rest = String::new();
         client.read_to_string(&mut rest).await.unwrap();
         assert!(rest.ends_with("0\r\n\r\n"), "{path}: {rest:?}");
@@ -365,7 +366,7 @@ async fn only_a_write_goes_on_when_its_client_leaves() {
         client.write_all(request.as_bytes()).await.unwrap();
         admission.recv().await.unwrap();
         drop(client);
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        clock::sleep(Duration::from_secs(1)).await;
         assert_eq!(given.load(Ordering::SeqCst), usize::from(!write), "{line}");
         commit.notify_one();
         task.await.unwrap();
@@ -383,7 +384,7 @@ async fn a_command_that_only_reads_ends_with_its_client() {
     impl Backend for Slow {
         async fn execute(&self, _: Caller, _: Command) -> Result<Response, Problem> {
             self.0.send(()).await.unwrap();
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            clock::sleep(Duration::from_secs(5)).await;
             Err(crate::problem("operation", "never accepted", ""))
         }
     }
@@ -422,7 +423,7 @@ async fn a_command_that_only_reads_ends_with_its_client() {
         client.write_all(request.as_bytes()).await.unwrap();
         admission.recv().await.unwrap();
         drop(client);
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        clock::sleep(Duration::from_secs(1)).await;
         assert_eq!(!task.is_finished(), waits, "{body}");
         task.await.unwrap();
     }
@@ -447,7 +448,7 @@ async fn shutdown_waits_for_an_answer_that_is_still_being_packed() {
         async move {
             let response = next.run(req).await;
             packing.send(()).await.unwrap();
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            clock::sleep(Duration::from_millis(500)).await;
             response
         }
     }));

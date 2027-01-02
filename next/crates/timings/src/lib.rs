@@ -18,6 +18,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
 };
+use clock::Instant;
 use serde_json::{Map, Value, json};
 use std::{
     io::Read,
@@ -25,7 +26,7 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex, atomic::Ordering},
     task::{Context, Poll},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, UNIX_EPOCH},
 };
 
 pub use host::Packed;
@@ -126,7 +127,7 @@ impl Row {
 }
 
 pub fn now_ms() -> u64 {
-    SystemTime::now()
+    clock::wall()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |t| t.as_millis() as u64)
 }
@@ -210,7 +211,7 @@ impl Timings {
             while let Some(thread) = beaten.upgrade() {
                 lock(&thread).beat();
                 drop(thread);
-                tokio::time::sleep(BEAT).await;
+                clock::sleep(BEAT).await;
             }
         });
         Self {

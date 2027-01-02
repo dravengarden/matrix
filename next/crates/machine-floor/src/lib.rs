@@ -7,12 +7,13 @@ mod signature;
 #[cfg(test)]
 mod tests;
 
+use clock::Instant;
 use observation::{PREFIX, Reply};
 use policy::Policy;
 pub use policy::Vendor;
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use uuid::Uuid;
 

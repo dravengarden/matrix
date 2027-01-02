@@ -95,7 +95,7 @@ impl Machines {
         })
         .await
         .map_err(|_| unavailable)??;
-        tokio::time::timeout(limit, wait)
+        clock::timeout(limit, wait)
             .await
             .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
             .map_err(|_| unavailable)
