@@ -444,16 +444,22 @@ impl Machines {
             .with_state(self)
     }
 
-    pub fn stopping(&self) -> bool {
+    pub(super) fn draining(&self) -> bool {
         self.draining.load(std::sync::atomic::Ordering::Acquire)
-            || self.outgoing.try_read().is_err()
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.draining() || self.outgoing.try_read().is_err()
+    }
+
+    pub(super) fn close_admission(&self) {
+        self.draining
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     // Keep authorities and dispatch alive until admitted gateway requests
     // have sent their replies. Never wait indefinitely for a stuck program.
     pub(super) async fn drain_gateway(&self) {
-        self.draining
-            .store(true, std::sync::atomic::Ordering::Release);
         let until = tokio::time::Instant::now() + Duration::from_secs(1);
         while self.peers.values().any(|p| p.link.gateway_pending()) {
             if tokio::time::Instant::now() >= until {

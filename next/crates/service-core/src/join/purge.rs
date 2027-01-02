@@ -168,6 +168,11 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_begin", SESSION),
     ("service_changes", SESSION),
     ("service_cleared", SESSION),
+    ("service_cache_boundaries", SESSION),
+    ("service_cache_choices", SESSION),
+    ("service_cache_decisions", SESSION),
+    ("service_cache_facts", SESSION),
+    ("service_cache_turns", SESSION),
     ("service_closed_questions", SESSION),
     ("service_colocated", SESSION),
     ("service_creation_titles", SESSION),
@@ -267,6 +272,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_agents", Not),
     // How a person arranged the list.
     ("service_about_layout", Not),
+    ("service_cache_settings", Not),
     // The time of each turn of an account counts against its limit.
     ("service_direct_turns", Not),
     ("service_extension_operations", Not),
@@ -1806,6 +1812,8 @@ pub(crate) mod tests {
             db.write_with(project::install_cleanup)?;
             db.write_with(|tx| {
                 tx.execute_batch(include_str!("../host/login/schema.sql"))?;
+                tx.execute_batch(include_str!("../host/login/resets.sql"))?;
+                super::super::renewal::install(tx)?;
                 crate::host::install_reader_schema(tx)?;
                 Ok(tx.execute_batch(session_push::SCHEMA)?)
             })?;

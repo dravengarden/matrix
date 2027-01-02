@@ -178,6 +178,7 @@ mod tests {
     async fn retry_has_the_same_body_budget_as_a_prompt() {
         for uploads in [true, false] {
             let app = super::super::requests(
+                || false,
                 Router::new().fallback(|| async { "ok" }),
                 uploads,
                 |_| true,
@@ -205,6 +206,7 @@ mod tests {
     #[tokio::test]
     async fn only_an_identified_caller_sends_a_large_body() {
         let app = super::super::requests(
+            || false,
             Router::new().fallback(|| async { "guard" }),
             true,
             |_| true,
@@ -348,6 +350,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn partial_bodies_expire_and_leave_person_routes_available() {
         let router = super::super::requests(
+            || false,
             Router::new().fallback(|| async { "ok" }),
             true,
             |_| true,
@@ -469,6 +472,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn only_a_person_upload_gets_fifteen_seconds_between_chunks() {
         let router = super::super::requests(
+            || false,
             Router::new().fallback(|| async { "ok" }),
             true,
             |_| true,
@@ -516,6 +520,7 @@ mod tests {
         use crate::join::uploads::LIMIT;
         let app = limit(
             super::super::requests(
+                || false,
                 Router::new()
                     .fallback(|bytes: axum::body::Bytes| async move {
                         assert_eq!(bytes.len(), LIMIT);

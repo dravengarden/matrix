@@ -235,6 +235,8 @@ export abstract class Conversation extends Following {
       const result = this.shown(session, event);
       switch (result.tag) {
         case "envelope":
+          // A fresh conversation has not measured anything yet.
+          if (updateOf(result.envelope) === "context_rolled_over") known.context = {};
           if (updateOf(result.envelope) === "context_cleared") {
             known.context = {};
             known.cleared = Math.max(known.cleared, event.position);

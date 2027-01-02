@@ -7,7 +7,8 @@ import { updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
 import { deliveryAttempt, endDelivery, launchAction, recoverLaunch, reload } from "./reload.ts";
 import { queuedEnd, type Outcome } from "./actions.ts";
-import { array, record } from "../crates/service/contract.generated.ts";
+import { configRevert } from "./configRevert.ts";
+import { array, decodeDeliveryTarget, record, Refusal, type T_Entry } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { pageEdit, queueFrame, sameParts } from "./pageQueue.ts";
 import { editQueue, type Edit, type Edited } from "./queue.ts";
@@ -137,11 +138,20 @@ export abstract class Controls extends Conversation {
       }
       case "permission": {
         const key = await questionKey(message["request_id"]);
-        const matches = this.known(session).record?.items.filter(
-          (entry) => waitingApproval(entry)?.request === key,
-        );
+        const named = (items: readonly T_Entry[] | undefined) =>
+          items?.filter((entry) => waitingApproval(entry)?.request === key);
+        let matches = named(this.known(session).record?.items);
+        // A child is answered from its parent before anybody opened it.
+        if (matches?.length !== 1)
+          matches = named((await this.history(session).catch(() => undefined))?.items);
         const item = matches?.length === 1 ? matches[0] : undefined;
         const question = item === undefined ? undefined : waitingApproval(item);
+        // The ID alone can name a later question of a new worker. The place
+        // of the one on the screen goes with the answer.
+        const seq = message["seq"];
+        const position = typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0 ? seq : undefined;
+        if (this.actions.answerPosition && position === undefined)
+          return this.error(session, "Read this question again before you answer it. Nothing was sent.");
         const choice =
           question === undefined ? undefined : chosen(question.options, message["option_id"]);
         if (question === undefined || choice === undefined)
@@ -156,6 +166,7 @@ export abstract class Controls extends Conversation {
           sequence: question.sequence,
           request: question.request,
           ...choice,
+          ...(this.actions.answerPosition && position !== undefined ? { position } : {}),
         });
         return;
       }
@@ -285,16 +296,40 @@ export abstract class Controls extends Conversation {
       const generation = this.generation;
       const answer = await this.service.command({tag:"history",session}).catch(() => undefined);
       const latest = answer?.tag === "ok" && answer.response.tag === "record" ? answer.response.summary : undefined;
-      if (latest?.session === session && latest.activity === "busy" && latest.steer?.target != null &&
+      const live = latest?.steer?.target ?? latest?.wrap;
+      if (latest?.session === session && latest.activity === "busy" && live != null &&
           latest.provider === shown.provider && !isTruthy(latest.holds?.length) && latest.issue == null && latest.last >= shown.last &&
-          (shown.wrap == null || (shown.wrap.worker_epoch === latest.steer.target.worker_epoch &&
-            shown.wrap.turn_id === latest.steer.target.turn_id)) &&
+          (shown.wrap == null || (shown.wrap.worker_epoch === live.worker_epoch && shown.wrap.turn_id === live.turn_id)) &&
           !req.signal.aborted && generation === this.generation && this.actions.row(session) === shown)
-        this.send?.({type:"session_updated",session:this.meta({...shown,steer:latest.steer})});
+        this.send?.({type:"session_updated",session:this.meta({...shown,...(latest.steer == null ? {} : {steer:latest.steer}),...(latest.wrap == null ? {} : {wrap:latest.wrap})})});
     }
     return delivery(this.service, this.actions.row(session), path, operation, req, this.posted, this.receipts,
       this.steerSource ? { history: known.record, drafts: known.drafts.items } : undefined,
-      known.record?.queue?.editing, this.actions.deliveryPolicy, this.canSubmit, known.refusedSteers);
+      known.record?.queue?.editing, this.actions.deliveryPolicy, this.canSubmit, known.refusedSteers, this.actions.wrapWaiting);
+  }
+  /** A queued text goes first, and the agent is asked to come to an end for it. */
+  async wrapUp(session: string, prompt: string, asked: unknown): Promise<Response> {
+    const refuse = (reason: string, status = 409) => new Response(reason, { status });
+    const wrap = record(asked) ? decodeDeliveryTarget(asked["target"]) : undefined;
+    if (!this.actions.wrapWaiting || !record(asked) || wrap === undefined || wrap instanceof Refusal) return refuse(LATER);
+    const history = this.known(session).record ?? await this.history(session);
+    const { queue, items } = history;
+    if (queue?.prompts.some(id => id === prompt) !== true) return refuse("queued message no longer exists", 404);
+    if (items.some(item => item.prompt === prompt && (item.origin !== undefined || item.from_session !== undefined)))
+      return refuse("Only your own messages can request wrap-up");
+    const { editing } = queue;
+    if (editing != null && (editing.id !== prompt || editing.token !== asked["editing_token"]))
+      return refuse("Finish editing queued message first");
+    const result = await this.edit(session, { kind: "send_now", prompt, wrap });
+    if (result.state !== "done") return refuse(result.reason ?? LATER, result.state === "refused" ? 409 : 503);
+    // The service asks only while this text is first and that turn runs.
+    const after = this.known(session).record;
+    const now = after?.summary.wrap;
+    const hinted = after?.queue?.prompts[0] === prompt && now?.worker_epoch === wrap.worker_epoch && now.turn_id === wrap.turn_id;
+    return Response.json({ status: "queued", delivery: "wrap_up", hinted }, { status: 202 });
+  }
+  revert(session: string, method: string): Promise<Response> {
+    return configRevert(this.actions, session, method);
   }
   async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {
     const row = this.actions.row(session);

@@ -815,6 +815,90 @@ fn check_shared_key(provider: &str) -> Result<()> {
     assert_eq!(w.waiting(), Some(Vec::new()));
     Ok(())
 }
+/// The page can close at any point between the two steps of a key entry.
+fn check_unfinished_key(provider: &str) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let w = World::provider(dir.path(), provider)?;
+    let begin = |w: &World, id: &str| w.op(json!({"tag":"begin_login","operation":id}));
+    let status = |w: &World, id: &str| w.op(json!({"tag":"login_status","request_id":id}));
+    let enter = |w: &World, id: &str| {
+        w.op(json!({"tag":"submit_login_code","request_id":id,"code":"synthetic-answer"}))
+    };
+    let pending = |w: &World| -> Result<bool> { Ok(w.login(NEAR).status()?.1) };
+    let local = |w: &World, cmd: Value| {
+        let (route, send) = (&w.routes[NEAR], w.send(NEAR));
+        let cmd = serde_json::from_value(cmd)?;
+        w.login(NEAR).operate(route, cmd, "local", false, &send)
+    };
+
+    // A later entry replaces the one that was left, and only that one counts.
+    begin(&w, "left")?;
+    assert!(pending(&w)?);
+    assert_eq!(begin(&w, "later")?.input_required, Some(true));
+    assert_eq!(status(&w, "left")?.state, "cancelled");
+    assert!(enter(&w, "left").is_err());
+    assert_eq!(enter(&w, "later")?.state, "completed");
+    let saved = w.generation();
+    for at in [NEAR, FAR] {
+        assert_eq!(w.settle(at)?, Some(saved));
+    }
+
+    // It ends by itself, and is not shown as open from then on.
+    begin(&w, "old")?;
+    w.routes[NEAR].service.journal().write_with(|tx| {
+        tx.execute(
+            "UPDATE native_logins SET created=created-900001 WHERE state='sent'",
+            [],
+        )?;
+        Ok(())
+    })?;
+    assert!(!pending(&w)?);
+    assert!(enter(&w, "old").is_err());
+    assert_eq!(status(&w, "old")?.state, "cancelled");
+
+    // The operator finds it and ends it. A Machine never heard of it.
+    begin(&w, "stuck")?;
+    let sent = w.sent[NEAR].borrow().len();
+    let found = local(&w, json!({"tag":"login_status"}))?.unwrap();
+    assert_eq!(
+        (&*found.request_id, &*found.state),
+        ("stuck", "sent"),
+        "{provider}"
+    );
+    let ended = local(&w, json!({"tag":"cancel_login","request_id":"stuck"}))?.unwrap();
+    assert_eq!(ended.state, "cancelled");
+    assert_eq!(w.sent[NEAR].borrow().len(), sent);
+    assert!(!pending(&w)? && enter(&w, "stuck").is_err());
+
+    // A restart forgets the field of the page, so nothing can follow.
+    begin(&w, "cut")?;
+    drop(w);
+    let w = World::provider(dir.path(), provider)?;
+    assert!(!pending(&w)?);
+    assert_eq!(status(&w, "cut")?.state, "cancelled");
+
+    // A sign-out never waits for an entry, and that entry saves nothing after.
+    begin(&w, "open")?;
+    assert!(w.login(NEAR).shared().unwrap().can_sign_out()?);
+    w.sign_out("person:owner", saved)?;
+    assert!(enter(&w, "open").is_err());
+    assert_eq!(w.waiting().unwrap(), ["far", "node"]);
+    Ok(())
+}
+
+#[test]
+fn a_key_entry_that_was_left_blocks_nothing() -> Result<()> {
+    for provider in [
+        "matrix-pi-openai",
+        "matrix-pi-deepseek",
+        "codex-deepseek",
+        "deepseek-harness",
+    ] {
+        check_unfinished_key(provider)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn pi_openai_uses_only_a_persons_key() -> Result<()> {
     check_shared_key("matrix-pi-openai")
@@ -823,6 +907,11 @@ fn pi_openai_uses_only_a_persons_key() -> Result<()> {
 #[test]
 fn codex_deepseek_uses_only_a_persons_key() -> Result<()> {
     check_shared_key("codex-deepseek")
+}
+
+#[test]
+fn pi_deepseek_uses_only_a_persons_key() -> Result<()> {
+    check_shared_key("matrix-pi-deepseek")
 }
 
 #[test]
@@ -1700,6 +1789,7 @@ fn a_replacement_key_requires_confirmation_on_each_machine() -> Result<()> {
         "codex-deepseek",
         "claude-deepseek",
         "deepseek-harness",
+        "matrix-pi-deepseek",
     ] {
         let dir = tempfile::tempdir()?;
         let w = World::provider(dir.path(), provider)?;

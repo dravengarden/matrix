@@ -233,6 +233,7 @@ pub(super) fn routes(
                                         | "grok"
                                         | "codex-deepseek"
                                         | "deepseek-harness"
+                                        | "matrix-pi-deepseek"
                                         | "claude-deepseek"
                                         | "matrix-pi-openai"
                                 ))

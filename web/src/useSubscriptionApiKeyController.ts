@@ -32,6 +32,8 @@ const ERRORS: Record<string, string> = {
   authentication_method_unavailable:
     "This Provider no longer accepts this key type. Refresh and try again.",
   portable_account_provider_unavailable: "This Provider no longer accepts account API keys.",
+  key_unconfirmed:
+    "The answer was lost. Reload and check the key state before you enter it again.",
   credential_rejected: "The key does not match this Provider's credential contract.",
 };
 

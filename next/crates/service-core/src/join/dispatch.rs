@@ -456,6 +456,7 @@ impl Joined {
                     "grok"
                         | "codex-deepseek"
                         | "deepseek-harness"
+                        | "matrix-pi-deepseek"
                         | "claude-deepseek"
                         | "matrix-pi-openai"
                 )
@@ -573,6 +574,20 @@ impl Joined {
             if !person {
                 return Ok(None);
             }
+        }
+        if effect.kind == "start_worker" && self.call_withdrawn(session)? {
+            // It no longer asks anyone for a place.
+            if self
+                .runtime
+                .lock()
+                .unwrap()
+                .waiting
+                .remove(session)
+                .is_some()
+            {
+                self.changed(session);
+            }
+            return Ok(None);
         }
         if effect.kind == "start_worker" {
             let gate = (self.gate)(session);

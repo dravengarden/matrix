@@ -279,7 +279,7 @@ function taskActivity(task: TaskSummary, status: WorkStatus): string {
     );
   }
   if (task.health || status === "queued" || task.group === "stopping")
-    return task.health || task.chip;
+    return task.health || oneLine(task.call?.waiting?.reason ?? "") || task.chip;
   const activity = task.subagent?.activity;
   if (activity?.length && status === "running") {
     const activeTool = activity.findLast(

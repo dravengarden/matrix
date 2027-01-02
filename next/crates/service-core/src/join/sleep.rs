@@ -76,6 +76,7 @@ impl Joined {
         let mut leaving = self.leaving_workers().unwrap_or_default();
         leaving.extend(self.clearing_workers().unwrap_or_default());
         if !self.offers.automations
+            && !self.offers.renewal
             && self.idle_delay().is_none()
             && owners.is_empty()
             && leaving.is_empty()
@@ -83,11 +84,16 @@ impl Joined {
             return;
         }
         let candidates = link.idle_workers();
-        self.runtime
-            .lock()
-            .unwrap()
-            .idle
-            .retain(|s, (w, _, _)| candidates.iter().any(|(id, worker)| id == s && w == worker));
+        {
+            let mut rt = self.runtime.lock().unwrap();
+            rt.idle.retain(|s, (w, _, _)| {
+                candidates.iter().any(|(id, worker)| id == s && w == worker)
+            });
+            rt.cache_look
+                .retain(|s, _| candidates.iter().any(|(id, _)| id == s));
+            rt.cache_due
+                .retain(|s| candidates.iter().any(|(id, _)| id == s));
+        }
         let owners = self.yielding(owners).unwrap_or_default();
         let mut pressure = !owners.is_empty();
         // The dispatcher ends no crashed worker as an idle one.
@@ -115,10 +121,15 @@ impl Joined {
             {
                 continue;
             }
-            if !leaving && self.idle_delay().is_none() && (!pressure || !owners.contains(&s)) {
+            let rested = !leaving && self.renewal_due(&s);
+            if !leaving
+                && !rested
+                && self.idle_delay().is_none()
+                && (!pressure || !owners.contains(&s))
+            {
                 continue;
             }
-            match self.sleep_one(&s, &w, pressure && owners.contains(&s), leaving) {
+            match self.sleep_one(&s, &w, pressure && owners.contains(&s), leaving, rested) {
                 Ok(true) => pressure = false,
                 Ok(false) => {}
                 Err(_) => {
@@ -166,7 +177,14 @@ impl Joined {
         })
     }
 
-    fn sleep_one(&self, s: &str, w: &str, pressure: bool, leaving: bool) -> Result<bool> {
+    fn sleep_one(
+        &self,
+        s: &str,
+        w: &str,
+        pressure: bool,
+        leaving: bool,
+        rested: bool,
+    ) -> Result<bool> {
         let v = self
             .db
             .read_with(|tx| machine::view(tx, s))?
@@ -199,7 +217,7 @@ impl Joined {
         let c = &state["cursor"];
         // After a stop only a person's next prompt starts the worker again.
         // Until then it must not keep a place that another session waits for.
-        let rests = pressure
+        let rests = (pressure || rested)
             && state["paused_by_stop"] == true
             && c["stop_id"].is_null()
             && c["queue"] == json!([]);
@@ -226,7 +244,7 @@ impl Joined {
             }
             entry.2.elapsed()
         };
-        if !pressure && !leaving && !self.idle_delay().is_some_and(|d| age >= d) {
+        if !pressure && !leaving && !rested && !self.idle_delay().is_some_and(|d| age >= d) {
             return Ok(false);
         }
         let target = self

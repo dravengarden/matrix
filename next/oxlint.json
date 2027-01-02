@@ -58,6 +58,14 @@
   "overrides": [
     {
       "files": [
+        "**/*.generated.ts"
+      ],
+      "rules": {
+        "max-lines-per-function": "off"
+      }
+    },
+    {
+      "files": [
         "packs/**/*.ts"
       ],
       "rules": {

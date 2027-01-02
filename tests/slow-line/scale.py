@@ -5,7 +5,7 @@ import sqlite3,sys,shutil,time,json
 src,dst,want=sys.argv[1],sys.argv[2],int(sys.argv[3])
 kept=int(sys.argv[4]) if len(sys.argv)>4 else 256
 shutil.copytree(src,dst,ignore=lambda d,n:[x for x in n if x.endswith(".sock") or x.startswith("ledger-")])
-for n in ("config","machine"):
+for n in ("settings.json","machine"):
     p=f"{dst}/{n}"; s=open(p).read().replace(src,dst); open(p,"w").write(s)
 c=sqlite3.connect(f"{dst}/ledger/ledger.sqlite",isolation_level=None)
 c.execute("pragma journal_mode=OFF"); c.execute("pragma synchronous=OFF"); c.execute("pragma foreign_keys=OFF"); c.execute("pragma cache_size=-400000")

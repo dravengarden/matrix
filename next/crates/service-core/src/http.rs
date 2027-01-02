@@ -275,6 +275,9 @@ async fn command<B: Backend>(
         )
             .into_response();
     }
+    if request.key().is_none() {
+        crate::host::only_reads();
+    }
     // Once dispatched, the turn has its own lifetime. Losing the socket
     // cannot cancel it. A failed task gives no evidence of a refusal.
     let input = request.clone();
@@ -646,6 +649,12 @@ pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
             row.split_place = None;
             row.background = None;
             row.watching = None;
+        }
+        if !reads("child_states") {
+            row.task = None;
+            row.passive = None;
+            row.broken = None;
+            row.updating = None;
         }
         if row.call.is_none() && !reads("planner") {
             row.parent = None;
