@@ -4,6 +4,7 @@
 // out only while nobody waits for anything, and nothing here ever waits.
 import { decodeBatch, Refusal } from "../crates/timings/contract.generated.ts";
 import { record } from "../crates/service/contract.generated.ts";
+import { ways } from "./place.ts";
 
 const PATH = "/v1/timings";
 const STORE = "matrix:timings";
@@ -404,6 +405,8 @@ export class Timings {
       row.event["first"] = whole(now() - row.from);
       this.#trip = Math.min(this.#trip, now() - row.from);
       row.event["status"] = reply.status;
+      const way = ways.get(reply);
+      if (way !== undefined) row.event["way"] = way;
       const stage = reply.ok && action !== undefined && action === this.#line ? ANSWERS[route] : undefined;
       if ((stage != null && stage !== "")) this.#stage(action, stage);
       if (route === "watch" || route === "transcript/follow") {

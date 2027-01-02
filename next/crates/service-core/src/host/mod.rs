@@ -30,6 +30,7 @@ pub(crate) use translation::{forget_pin, forget_session, install_reader_schema};
 mod machine;
 mod pack;
 mod page;
+mod place;
 mod proof;
 mod push;
 mod storage;
@@ -349,14 +350,23 @@ async fn application(
     };
     let router = doors
         .merge(browser_end)
+        .merge(match &cfg.place_origin {
+            Some(_) => auth.place_routes(),
+            None => Router::new(),
+        })
         .merge(routes)
         .merge(pictures)
         .merge(health);
     let guard = auth.clone();
     let admission = machines.clone();
+    let router = updates::mount(router, cfg, selection, stop)?;
+    let router = match &cfg.place_origin {
+        Some(origin) => place::allow(router, origin),
+        None => router,
+    };
     let app = requests(
         move || admission.draining(),
-        updates::mount(router, cfg, selection, stop)?,
+        router,
         cfg_uploads,
         move |headers| hosts.accepts_host(headers),
         move |req| guard.identify(req.method(), req.headers()).map(drop),

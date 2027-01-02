@@ -90,6 +90,10 @@ impl Inner {
         })
     }
 
+    pub fn now(&self) -> u64 {
+        (self.clock)()
+    }
+
     fn scope<'a>(&self, origin: &'a str) -> &'a str {
         if origin == self.config.public_origin {
             ""
@@ -337,7 +341,8 @@ async fn end(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Respons
     if !signin.origin(&headers)? {
         return Err(Refusal::WrongOrigin);
     }
-    let tokens = cookies(&headers, SESSION_COOKIE)?;
+    let mut tokens = cookies(&headers, SESSION_COOKIE)?;
+    tokens.extend(crate::place::shown(&headers)?);
     let scope = signin.0.scope(signin.address(&headers)?).to_owned();
     let inner = Arc::clone(&signin.0);
     tokio::task::spawn_blocking(move || {
@@ -353,6 +358,7 @@ async fn end(State(signin): State<SignIn>, headers: HeaderMap) -> Result<Respons
     response
         .headers_mut()
         .append(header::SET_COOKIE, set_cookie(SESSION_COOKIE, "", 0)?);
+    crate::place::clear(&signin, &headers, &mut response)?;
     Ok(response)
 }
 
@@ -546,6 +552,7 @@ impl SignIn {
             header::SET_COOKIE,
             set_cookie(SESSION_COOKIE, "", 0).map_err(|_| unavailable)?,
         );
+        crate::place::clear(self, &headers, &mut response).map_err(|_| unavailable)?;
         Ok(response)
     }
 }
