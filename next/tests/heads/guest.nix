@@ -2,6 +2,8 @@
 # Machine without files and two Machines with files, each enrolled by itself.
 { pkgs, service, previous, machine, worker, workerd, executor, content, session, provider, cuts ? "3" }:
 let
+  inherit (pkgs) lib;
+  claude = provider == "claude-code";
   python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
   program = pkgs.runCommand "guest-service" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
     mkdir -p "$out/bin"
@@ -29,11 +31,12 @@ in pkgs.testers.runNixOSTest {
     environment.etc = {
       "guest-python" = { source = "${python}/bin/python3"; };
       "heads.py".source = ./driver.py;
+      "claude.py".source = ./claude.py;
       "driver.py".source = ../claude/whole/driver.py;
       "floor.sh".source = ../claude/whole/floor.sh;
       "client.json".source = ../../crates/signin/testdata/client.json;
-      "policy.json".source = ../../host/accounts + "/${provider}.json";
-      "account.json".source = ../../plugins + "/${provider}/account.json";
+      "policy.json".source = ../../host/accounts + "/${if claude then "claude-own" else provider}.json";
+      "account.json".source = ../../plugins + "/${provider}/account${lib.optionalString claude "-own"}.json";
       "manifest.json".source = ../../plugins + "/${provider}/manifest.json";
       "program.json".source = ../../plugins + "/${provider}/program.json";
       "replay.jsonl".source = ../../crates/service/tests/join/replay.jsonl;
@@ -55,7 +58,7 @@ in pkgs.testers.runNixOSTest {
     guest.succeed("touch /run/real-program-guest", "test \"$(ls /sys/class/net)\" = lo",
                   "test -z \"$(ip -4 route show)\"", "test -z \"$(ip -6 route show default)\"")
     guest.succeed("VENDORS='anthropic google' bash /etc/floor.sh")
-    status, output = guest.execute("${python}/bin/python3 -u /etc/heads.py 2>&1", timeout=4800)
+    status, output = guest.execute("${python}/bin/python3 -u /etc/${if claude then "claude" else "heads"}.py 2>&1", timeout=4800)
     print(output)
     assert status == 0
   '';

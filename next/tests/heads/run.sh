@@ -11,7 +11,9 @@ cargo build --quiet --locked -p cowboy-plugin-sdk --bin cowboy-plugin-pack
 python3 "$here/content.py" "${CARGO_TARGET_DIR:-target}/debug/cowboy-plugin-pack" "$work/package" "$PROVIDER"
 (
   cd next
-  cargo build --quiet --locked -p service --bin service
+  open=()
+  if [[ $PROVIDER == claude-code ]]; then open=(--features claude-open); fi
+  cargo build --quiet --locked -p service --bin service "${open[@]}"
   wasm=$(bash crates/session-core/build-wasm.sh | tail -1)
   bash packs/session/stage.sh "$wasm" "$work/session"
   target=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
