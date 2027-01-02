@@ -709,6 +709,19 @@ export function decodeCapacityRows(raw: unknown): T_CapacityRows | Refusal {
   return values;
 }
 
+export type T_CardName = string & { readonly [brand]: "Account.CardName" };
+
+export function isCardName(raw: unknown): raw is T_CardName {
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 2048;
+}
+export function makeCardName(raw: unknown): T_CardName | Refusal {
+  return isCardName(raw) ? raw : new Refusal("", "CardName", raw);
+}
+
+export function decodeCardName(raw: unknown): T_CardName | Refusal {
+  return makeCardName(raw);
+}
+
 export type T_Contract = { readonly command: T_AccountCommand; readonly state: T_AccountView };
 
 export function decodeContract(raw: unknown): T_Contract | Refusal {
@@ -770,20 +783,4 @@ export function decodeExtensionRemoval(raw: unknown): T_ExtensionRemoval | Refus
   const v_confirm_active_sessions = decodeFlag(raw["confirm_active_sessions"]);
   if (v_confirm_active_sessions instanceof Refusal) return v_confirm_active_sessions.at("confirm_active_sessions");
   return { plan_id: v_plan_id, confirm_active_sessions: v_confirm_active_sessions };
-}
-
-export type T_ExtensionAction = { readonly target: T_Id; readonly install?: T_ExtensionInstall; readonly removal?: T_ExtensionRemoval };
-
-export function decodeExtensionAction(raw: unknown): T_ExtensionAction | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["target", "install", "removal"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "target")) return new Refusal("target", "required");
-  const v_target = decodeId(raw["target"]);
-  if (v_target instanceof Refusal) return v_target.at("target");
-  const v_install = Object.hasOwn(raw, "install") ? decodeExtensionInstall(raw["install"]) : undefined;
-  if (v_install instanceof Refusal) return v_install.at("install");
-  const v_removal = Object.hasOwn(raw, "removal") ? decodeExtensionRemoval(raw["removal"]) : undefined;
-  if (v_removal instanceof Refusal) return v_removal.at("removal");
-  return { target: v_target, ...(v_install === undefined ? {} : { install: v_install }), ...(v_removal === undefined ? {} : { removal: v_removal }) };
 }

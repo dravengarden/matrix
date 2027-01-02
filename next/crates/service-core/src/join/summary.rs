@@ -226,6 +226,9 @@ impl Joined {
             if self.offers.drafts {
                 row.drafts = Some(drafts::changes(tx, &row.session)?);
             }
+            if self.offers.installs {
+                row.installs = Some(control::installs::waiting(tx, &row.session)?).filter(|n| *n > 0);
+            }
             self.describe_clear(row, reg);
             fork::describe(tx, row)?;
             let (files, tree) = (&self.offers.files, &self.offers.tree);

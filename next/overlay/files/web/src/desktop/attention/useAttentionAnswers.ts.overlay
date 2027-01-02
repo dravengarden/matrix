@@ -40,7 +40,7 @@ function stillCurrent(request: AttentionRequest): boolean {
     const current = currentCallApproval(sessionId);
     return !!current && callRevision(current) === callRevision(request.approval);
   }
-  if (request.kind === "unavailable") return false;
+  if (request.kind === "unavailable" || request.kind === "install") return false;
   const timeline = canonicalTimeline(sessionId) ?? [];
   const pending = permissionsForOwner(request.owner, timeline);
   if (request.source === "watch") {
