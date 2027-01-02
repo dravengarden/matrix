@@ -85,3 +85,12 @@ test("only what the person wrote stays of the page's database", () => {
   for (const gone of ["title", "order", "folders", "workspace-order", "machines", "drafts"]) expect(remains("service:" + gone, {})).toBeUndefined();
   expect(remains("service:sessions", { receivedAt: 1, sessions: [row("n-a"), row("old")] })).toEqual({ receivedAt: 1, sessions: [row("old")] });
 });
+
+test("after a sign-out nothing of the service stays, and the unsent texts do", () => {
+  const queue = { base: { version: 9, value: { queue: [1], drafts: [], inFlight: [] } }, pending: [{ id: "t" }] };
+  for (const gone of ["service:sessions", "service:title", "session:n-a:tail", "session:old:tail"]) expect(remains(gone, {}, true)).toBeUndefined();
+  expect(remains("document:d:entry", { base: {}, pending: [] }, true)).toBeUndefined();
+  expect(remains("session:old:queue", queue, true)).toMatchObject({ base: { version: 0 }, pending: [{ id: "t" }] });
+  // `delivery` names the texts that must not go out by themselves.
+  for (const kept of ["session:n-a:draft", "session:n-a:delivery"]) expect(remains(kept, "kept", true)).toBe("kept");
+});
