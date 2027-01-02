@@ -349,6 +349,40 @@ pub(super) fn completed(tx: &Transaction<'_>, s: &str, pos: &events::Position) -
     Ok(())
 }
 
+/// Refusal 1 came before the turn began, refusal 2 inside it. The renewed
+/// credential answers only the second one.
+#[test]
+fn an_older_open_refusal_holds_whatever_was_reviewed_later() -> Result<()> {
+    let mut conn = rusqlite::Connection::open_in_memory()?;
+    let tx = conn.transaction()?;
+    tx.execute_batch("CREATE TABLE attempts(destination TEXT,outcome BLOB)")?;
+    manage::install(&tx)?;
+    machine::install(&tx)?;
+    tx.execute_batch(
+        "CREATE TABLE service_reviews(session TEXT,operation TEXT,input_id TEXT,principal BLOB);
+         INSERT INTO service_answer_refusals VALUES(1,'n-test','w',4),(2,'n-test','w',6);
+         INSERT INTO service_reviews VALUES('n-test','renewed/2/7','refusal:2',NULL);",
+    )?;
+    let sent = SentPrompt {
+        worker: "w".into(),
+        epoch: 1,
+        attempt: "a".into(),
+        position: 7,
+        warnings: vec![6],
+        manual: Default::default(),
+    };
+    let state = json!({"cursor":{"queue":["next"]}});
+    let open = machine::pending_review(&tx, "n-test")?;
+    assert_eq!(open.as_deref(), Some("refusal:1"));
+    assert!(!can_release(&tx, "n-test", &state, &sent)?);
+    tx.execute(
+        "INSERT INTO service_reviews VALUES('n-test','dismiss','refusal:1',NULL)",
+        [],
+    )?;
+    assert!(can_release(&tx, "n-test", &state, &sent)?);
+    Ok(())
+}
+
 #[test]
 fn unbound_waits_without_writes_and_only_success_restores_release() -> Result<()> {
     let mut conn = rusqlite::Connection::open_in_memory()?;

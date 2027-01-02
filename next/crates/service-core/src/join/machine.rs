@@ -113,7 +113,7 @@ pub(super) struct Claimed {
 }
 impl Claimed {
     /// If this prompt may not leave any more. The bound: rows by their key and
-    /// one row for each option of the session.
+    /// one row for each option and each problem of the session.
     fn refuses(&self, tx: &Transaction<'_>, a: &a::Attempt, v: &View) -> Result<bool> {
         Ok(super::manage::resting(tx, &a.session)?
             || ends(tx, a)?
@@ -487,58 +487,18 @@ pub(super) fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Opt
     }))
 }
 
-/// A person reviews the problems of one table in their order, so behind the
-/// newest reviewed one all are reviewed. This reads the open ones and one more.
-fn oldest_problem(tx: &Transaction<'_>, problem: Problem, session: &str) -> Result<Option<String>> {
-    let mut oldest = None;
-    let mut rows = tx.prepare_cached(problem.newest_first)?;
-    let mut rows = rows.query([session])?;
-    while let Some(row) = rows.next()? {
-        let id: String = row.get(0)?;
-        if reviewed(tx, session, &id)? {
-            break;
-        }
-        oldest = Some(id);
-    }
-    Ok(oldest)
-}
-#[derive(Clone, Copy)]
-struct Problem {
-    newest_first: &'static str,
-}
-const REFUSAL: Problem = Problem {
-    newest_first: "SELECT 'refusal:'||id FROM service_answer_refusals INDEXED BY refusal_order
-        WHERE session=? ORDER BY id DESC",
-};
-const UNBOUND: Problem = Problem {
-    newest_first: "SELECT 'unbound:'||id FROM service_unbound INDEXED BY unbound_order
-        WHERE session=? ORDER BY id DESC",
-};
-fn reviewed(tx: &Transaction<'_>, session: &str, id: &str) -> Result<bool> {
-    Ok(tx
-        .prepare_cached("SELECT 1 FROM service_reviews WHERE session=? AND input_id=?")?
-        .exists((session, id))?)
-}
-/// If a problem waits for a person. Reads the newest one of each table.
-pub(super) fn troubled(tx: &Transaction<'_>, session: &str) -> Result<bool> {
-    for problem in [REFUSAL, UNBOUND] {
-        let newest: Option<String> = tx
-            .prepare_cached(problem.newest_first)?
-            .query_row([session], |r| r.get(0))
-            .optional()?;
-        if let Some(id) = newest
-            && !reviewed(tx, session, &id)?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 // A transcript position stays bound to the original evidence even if the
 // command ID is assigned later. Dismissal records a separate person receipt.
+//
+// Problems are not reviewed in their order: a renewed credential reviews only
+// those of its own turn. So each one is asked for, and an older open one
+// always holds. The bound: one index lookup for each problem of this session.
 pub(super) fn answer_refusal(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
-    oldest_problem(tx, REFUSAL, session)
+    Ok(tx.kept_row(
+        "SELECT 'refusal:' || u.id FROM service_answer_refusals u WHERE u.session=? AND NOT EXISTS
+         (SELECT 1 FROM service_reviews r WHERE r.session=u.session AND r.input_id='refusal:' || u.id)
+         ORDER BY u.id LIMIT 1", [session], |r|r.get(0)
+    ).optional()?)
 }
 
 pub(super) fn pending_review(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
@@ -549,7 +509,11 @@ pub(super) fn pending_review(tx: &Transaction<'_>, session: &str) -> Result<Opti
 }
 
 pub(super) fn unbound(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
-    oldest_problem(tx, UNBOUND, session)
+    Ok(tx.kept_row(
+        "SELECT 'unbound:' || u.id FROM service_unbound u WHERE u.session=? AND NOT EXISTS
+         (SELECT 1 FROM service_reviews r WHERE r.session=u.session AND r.input_id='unbound:' || u.id)
+         ORDER BY u.id LIMIT 1", [session], |r|r.get(0)
+    ).optional()?)
 }
 
 pub(super) fn flag(tx: &Transaction<'_>, session: &str, worker: &str, position: u64) -> Result<()> {
