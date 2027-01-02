@@ -282,6 +282,11 @@ pub trait Ledger: Send {
     fn lost_starts(&self) -> Result<Vec<String>, Error> {
         Ok(Vec::new())
     }
+    /// Sessions of this line with the idle End that was sent for their worker
+    /// and that nobody has confirmed.
+    fn idle_ends(&self) -> Result<Vec<(String, String)>, Error> {
+        Ok(Vec::new())
+    }
     /// Validate the committed payload, epoch, open attempts and permission
     /// uniqueness. Only a fresh exclusive claim can return a write guard.
     fn claim(&mut self, req: &Request, view: &View) -> Result<Self::Guard, Error>;

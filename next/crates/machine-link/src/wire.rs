@@ -62,6 +62,15 @@ pub fn reviewed(ledger: &impl crate::Ledger, session: &str, worker: &str) -> Opt
     ledger.execution()?.reviewed(session, worker)
 }
 
+pub fn hibernate(session_id: String, command_id: String, worker: String) -> CoreCommand {
+    CoreCommand::HibernateSession {
+        ended_questions: None,
+        expected_worker_epoch: Some(worker),
+        session_id,
+        command_id,
+    }
+}
+
 pub fn command(
     ledger: &impl crate::Ledger,
     req: &Request,
@@ -83,12 +92,7 @@ pub fn command(
         && (stream.unreachable || stream.binding.worker.is_none())
         && !snapshot.is_some_and(live)
     {
-        CoreCommand::HibernateSession {
-            ended_questions: None,
-            expected_worker_epoch: Some(stream.end_epoch()),
-            session_id,
-            command_id,
-        }
+        hibernate(session_id, command_id, stream.end_epoch())
     } else {
         let s = snapshot.ok_or(Error::Stale)?;
         if !stream.accepts(s)
