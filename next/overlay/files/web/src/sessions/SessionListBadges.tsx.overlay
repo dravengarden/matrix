@@ -16,13 +16,14 @@ import { SessionUpdateBadge } from "../SessionUpdateBadge";
 import type { SubscriptionSnapshot } from "../subscriptionAccounts";
 import { LoadingMark, MetricTooltipWidget, MicroBadgeLine, type MicroBadgeSpec } from "../ui";
 import { HintTooltip } from "../HintTooltip";
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useExploreSessionState } from "../explore/exploreStore";
 import type { SessionMeta } from "../protocol";
 import { statusColor } from "../SessionStatusDot";
 import { useSyncLive } from "../store/replica";
 import type { FolderActivity } from "../sessionTree";
+import { useLineWait } from "../lineWait";
 import { glyphSize } from "../surface/desktopSize";
 import { LoadingSurface, SkeletonBlock, SkeletonLine } from "../ui/primitives/Loading";
 
@@ -306,21 +307,26 @@ export function SessionsSpotlight({
 }
 
 export function LoadingState({ compact = false }: { compact?: boolean }): React.JSX.Element {
-  const [stalled, setStalled] = useState(false);
-  useEffect(() => {
-    const t = globalThis.setTimeout(() => setStalled(true), 8000);
-    return () => globalThis.clearTimeout(t);
-  }, []);
-  const reloadButton = stalled ? (
-    <Button
-      size="small"
-      variant="outlined"
-      onClick={(): void => globalThis.location.reload()}
-      sx={{ alignSelf: compact ? "stretch" : "center", mt: 0.5, textTransform: "none" }}
-    >
-      Taking a while — reload
-    </Button>
-  ) : null;
+  const wait = useLineWait();
+  const notice = wait === "short" ? null : (
+    <Stack spacing={1} role="status" data-line-wait={wait} sx={{ alignItems: compact ? "stretch" : "center", mt: 0.5 }}>
+      <Typography sx={{ color: "text.secondary", fontSize: UI_TYPE.sm, textAlign: "center" }}>
+        {wait === "slow"
+          ? "The connection is slow. Matrix is still loading."
+          : "Nothing more has come for 25 seconds. Matrix keeps trying."}
+      </Typography>
+      {wait === "silent" && (
+        <Button
+          size="small"
+          variant="outlined"
+          onClick={(): void => globalThis.location.reload()}
+          sx={{ textTransform: "none" }}
+        >
+          Reload
+        </Button>
+      )}
+    </Stack>
+  );
   // Sidebar: a short stack of rounded rows standing in for session items, fading
   // down so the list reads as "settling" rather than a wall of identical bars.
   if (compact) {
@@ -330,7 +336,7 @@ export function LoadingState({ compact = false }: { compact?: boolean }): React.
           {[0, 1, 2, 3, 4].map((i) => (
             <SkeletonBlock key={i} height={24} sx={{ opacity: 1 - i * 0.16 }} />
           ))}
-          {reloadButton}
+          {notice}
         </Stack>
       </LoadingSurface>
     );
@@ -357,7 +363,7 @@ export function LoadingState({ compact = false }: { compact?: boolean }): React.
             <SkeletonBlock height={row % 2 === 0 ? 46 : 34} radius="bubble" />
           </Stack>
         ))}
-        {reloadButton}
+        {notice}
       </Stack>
     </LoadingSurface>
   );

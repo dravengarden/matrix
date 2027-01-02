@@ -102,7 +102,7 @@ const post = (body: unknown, patience: number | AbortSignal = 15000, reads = REA
 
 import { saw } from "./seen.ts";
 import { Covered } from "./covered.ts";
-import { download, policy, type Link } from "./link.ts";
+import { askedAgain, download, policy, type Link } from "./link.ts";
 import { put, restore, Attachments } from "./uploads.ts";
 import type { Shelved } from "./trash.ts";
 /** Held by one signed-in page through reconnects. No row is used before
@@ -314,6 +314,8 @@ export class Service {
     return found?.reply.ok === true ? found : undefined;
   }
 
+  /** Whether somebody still waits for what is read here. */
+  wanted: () => boolean = () => true;
   // Only reads feed the estimator. No command can be retried here.
   async #readBody(path: string, request: unknown, brief = false, call = this.#call, cancel?: AbortSignal, purpose?: string): Promise<ReadBody> {
     const link = this.#link;
@@ -332,7 +334,7 @@ export class Service {
     const known = list ? this.#lists.get(JSON.stringify(request)) : undefined;
     const start = link != null ? performance.now() : 0;
     try {
-      const { reply, data } = await download(
+      const { reply, data } = await askedAgain(() => download(
         (signal) => {
           const init = post(request, cancel != null ? AbortSignal.any([signal, cancel]) : signal, reads);
           const headers = new Headers(init.headers);
@@ -346,7 +348,7 @@ export class Service {
         path === "/v1/transcript" ? 2 ** 27 : 8_388_608,
         this.#heard,
         list,
-      );
+      ), () => cancel?.aborted !== true && this.wanted());
       if (known != null && reply.status === 204 && reply.headers.get("matrix-version") === known.version) {
         const raw = reply.headers.get("matrix-orders");
         const orders = (raw != null && raw !== "") ? raw.split(",") : [];

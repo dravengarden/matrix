@@ -3,11 +3,17 @@
 // next connection. So a refusal, a cut or a page of the edge is no answer, and
 // the line is complete only with a good one.
 import { record } from "../crates/service/contract.generated.ts";
+import { download } from "./link.ts";
 
 const FIRST_MS = 500;
 const PAUSE_MS = 15_000;
-/** A slow line gets more time with every attempt. */
+/** A slow line gets more time for the first byte with every attempt. */
 const LONGEST_MS = 60_000;
+const LARGEST = 8_388_608;
+
+function parsed(data: ArrayBuffer): unknown {
+  try { return JSON.parse(new TextDecoder().decode(data)); } catch { return undefined; }
+}
 
 /** The network coming back ends the pause, so does the end of the line. */
 export function rest(ms: number, end: AbortSignal): Promise<void> {
@@ -30,9 +36,21 @@ export interface Ask {
   readonly limit: number;
   /** Told before each attempt how long it may take. */
   began?(limit: number): void;
+  /** Told when more of the list has come. */
+  progress?(): void;
   /** Sees every answer first. True ends the asking without a list. */
   ends(reply: Response): boolean;
   pause?(ms: number, end: AbortSignal): Promise<void>;
+}
+
+/** An answer that another signal governs, for as long as this one allows. */
+export function unlessEnded<T>(answer: Promise<T>, end: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const ended = (): void => { reject(end.reason); };
+    end.addEventListener("abort", ended, { once: true });
+    if (end.aborted) ended();
+    answer.then(resolve, reject).finally(() => end.removeEventListener("abort", ended));
+  });
 }
 
 /** Asks until a good list has arrived whole. Undefined only at the end of the
@@ -41,16 +59,20 @@ export async function untilOffered(
   read: (signal: AbortSignal) => Promise<Response>,
   ask: Ask,
 ): Promise<{ reply: Response; list: unknown } | undefined> {
+  let refused = false;
   for (let pause = FIRST_MS, { limit } = ask; !ask.end.aborted;
     pause = Math.min(pause * 2, PAUSE_MS), limit = Math.min(limit * 2, Math.max(ask.limit, LONGEST_MS))) {
     ask.began?.(limit);
-    const reply = await read(AbortSignal.any([ask.end, AbortSignal.timeout(limit)])).catch(() => undefined);
-    if (ask.end.aborted) return;
-    if (reply != null) {
-      if (ask.ends(reply)) return;
-      const list: unknown = reply.ok ? await reply.json().catch(() => undefined) : undefined;
-      if (ask.end.aborted) return;
-      if (record(list)) return { reply, list };
+    // While bytes of the list come, the attempt goes on. Only silence ends it.
+    const found = await download(async (signal) => {
+      const reply = await read(AbortSignal.any([ask.end, signal]));
+      refused = ask.ends(reply);
+      return reply;
+    }, limit, LARGEST, () => ask.progress?.(), true).catch(() => undefined);
+    if (ask.end.aborted || refused) return;
+    if (found?.reply.ok === true) {
+      const list = parsed(found.data);
+      if (record(list)) return { reply: found.reply, list };
     }
     ask.began?.(limit + pause);
     await (ask.pause ?? rest)(pause, ask.end);

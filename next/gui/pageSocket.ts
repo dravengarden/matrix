@@ -406,6 +406,7 @@ export class Line extends EventTarget {
         this.#patience = limit > this.#app.ANSWER_MS ? limit : 0;
         if (Boolean(this.#patience) === true) this.#answered();
       },
+      progress: () => this.#matrix.progress?.(),
       ends: (reply) => {
         if (reply.status === 401) this.#app.publish("signed-out");
         return reply.status === 401;
