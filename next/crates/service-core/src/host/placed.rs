@@ -347,6 +347,16 @@ impl Ledger for Placed {
             None => Ok(None),
         }
     }
+    fn unsent(&self, r: &Request) -> Result<Option<View>, Error> {
+        let Some(l) = self.lookup(&r.attempt.session)? else {
+            return Ok(None);
+        };
+        let v = l.unsent(r)?;
+        if let Some(v) = &v {
+            self.target(&v.binding)?;
+        }
+        Ok(v)
+    }
     fn start_for(&self, b: &Session) -> Result<Option<Receipt>, Error> {
         self.target(b)?.start_for(b)
     }

@@ -462,3 +462,11 @@ test("orchestratorPresetAccepted and anyOrchestratorPresetAccepted fail closed u
     false,
   );
 });
+
+test("a pending account has neither Clear state nor Block and a clearable hold has only Clear", () => {
+  for (const clear of [false, true]) {
+    const result = controlActions(control({ state: "needs_attention", actions: { clear, block: false, pending: !clear } }));
+    assertEquals(result.clear, clear);
+    assertEquals(result.block, false);
+  }
+});

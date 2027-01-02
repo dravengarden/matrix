@@ -161,6 +161,7 @@ function registry(raw: unknown, dataset: Json, rows: readonly T_ProviderRow[]) {
         admitted: !r.holds.some((reason) => reason === "Account not admitted"),
         requires_admission: false,
         supports_logout: r.can_logout,
+        actions: { clear: clearable(r) != null, block: false, pending: r.pending },
         ...(r.sign_out === undefined ? {} : { shared_sign_in: true }),
         ...(r.sign_out?.waiting === undefined ? {} : { logout: signedOut(raw, r.sign_out.waiting, r.signed_in) }),
         state: isTruthy(hold(r)) ? "needs_attention" : "ok",

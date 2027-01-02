@@ -3,11 +3,7 @@ pub(in crate::websocket) async fn frames(ws: &mut Socket, ms: u64) -> Result<Vec
     let end = tokio::time::Instant::now() + Duration::from_millis(ms);
     let mut out = vec![];
     while let Ok(f) = tokio::time::timeout_at(end, read(ws)).await {
-        // read() gives up after 4 quiet seconds.
-        let f = match f {
-            Err(error) if error.is::<tokio::time::error::Elapsed>() => continue,
-            frame => frame?,
-        };
+        let f = f?;
         if f["frame"]["type"] == "core_command" {
             out.push(f["frame"]["command"].clone());
         }
@@ -157,7 +153,7 @@ pub(super) async fn lab_of(
     // the actor to consume turn_started too, or the test's next request
     // can race that revision and get a legitimate busy refusal.
     let db = rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?;
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM service_begin b
              JOIN log l ON l.input_id='result:written:' || b.attempt
@@ -170,7 +166,7 @@ pub(super) async fn lab_of(
         anyhow::Ok(())
     })
     .await
-    .context("waiting for turn_started")??;
+    .context("waiting for turn_started")?;
     drop(db);
     let mut start = start;
     start["turn"] = id.clone();
@@ -296,7 +292,7 @@ async fn brake_covers_a_prompt_queued_during_hibernation() -> Result<()> {
 // Wait for both pieces of evidence for this worker, even on a busy host.
 pub(super) async fn confirmed_sleep(root: &Path) -> Result<()> {
     let db = rusqlite::Connection::open(root.join("ledger/ledger.sqlite"))?;
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         while !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM service_runs JOIN service_hibernated USING(session,worker)
              WHERE session='n-a' AND worker='w' AND exited=1 AND restart=1)",
@@ -308,7 +304,6 @@ pub(super) async fn confirmed_sleep(root: &Path) -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .context("waiting for the committed idle exit")?
 }
 
 fn account_snapshot(root: &Path) -> Result<account_authority::State> {
@@ -525,12 +520,12 @@ async fn brake_expiry_cannot_release_an_account_hold() -> Result<()> {
 async fn a_stopped_session_keeps_no_place_from_another_one() -> Result<()> {
     let mut l = lab_with(600_000, false, false).await?;
     let stop = json!({"tag":"stop","session":"n-a","operation":"halt","prompt":"first"});
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         while api(&l.host, &stop).await.is_err() {
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
     })
-    .await?;
+    .await;
     workers::next(&mut l.ws, "cancel_turn").await?;
     finish(&mut l).await?;
     quiet(&mut l.ws).await?;
@@ -582,13 +577,13 @@ async fn held_wake(asleep: bool) -> Result<()> {
     event(&mut l.ws,4,json!({"event":"turn_ended","turn_id":id,"stop_reason":r#"error: Internal error: {"codexErrorInfo":"usageLimitExceeded"}"#})).await?;
     let holds = wait_holds(&l.host).await?;
     // The hold comes before the end of the refused turn is recorded.
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         while history(&l.host, "n-a").await?["items"][0]["state"]["tag"] == "running" {
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     if asleep {
         hibernate_held(&mut l).await?;
     }
@@ -631,7 +626,7 @@ async fn before_claim_live_inventory_withdraws_unsent_idle_end() -> Result<()> {
         "CREATE TRIGGER pause_sleep BEFORE INSERT ON attempts
         WHEN NEW.attempt_id GLOB 'end:idle:*' BEGIN SELECT RAISE(ABORT,'before claim'); END;",
     )?;
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session='n-a')",
             [],
@@ -641,7 +636,7 @@ async fn before_claim_live_inventory_withdraws_unsent_idle_end() -> Result<()> {
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     l.host.child.kill().await?;
     drop(l.ws);
     db.execute_batch("DROP TRIGGER pause_sleep")?;
@@ -768,7 +763,12 @@ async fn watch_closes_on_shutdown() -> Result<()> {
     let host = Process::start(&config(root.path(), None, 1)?).await?;
     let mut w = watch(&host).await?;
     assert_eq!(heard(&mut w, 100).await, ["{}"]);
-    timeout(Duration::from_secs(4), host.stop()).await??;
+    within(
+        Duration::from_secs(8),
+        "an open watch does not hold up the stop for its 10 s",
+        host.stop(),
+    )
+    .await?;
     assert!(heard(&mut w, 500).await.iter().any(|line| line == "END"));
     Ok(())
 }
@@ -900,7 +900,7 @@ async fn checkpoint_is_not_downgraded_before_the_worker_offers_it() -> Result<()
     let target = json!({"worker_epoch":"w","turn_id":id});
     let ask = json!({"tag":"steer","operation":"one","session":"n-a","text":"more","prompt":"first","checkpoint":true,"target":target});
     let wait = async |offered: bool| {
-        timeout(Duration::from_secs(6), async {
+        awaited(async {
             loop {
                 let page =
                     api_reading(&host, &json!({"tag":"history","session":"n-a"}), "delivery")
@@ -913,7 +913,7 @@ async fn checkpoint_is_not_downgraded_before_the_worker_offers_it() -> Result<()
             }
             Ok::<_, anyhow::Error>(())
         })
-        .await??;
+        .await?;
         Ok::<_, anyhow::Error>(())
     };
     wait(false).await?;

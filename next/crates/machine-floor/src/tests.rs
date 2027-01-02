@@ -200,6 +200,32 @@ fn enrollment_digest_and_network_are_independent_pins() {
     }
 }
 
+/// What `next/install/floor.nix` writes for a host whose Google traffic has its own exit.
+#[test]
+fn an_exit_profile_serves_google_only_and_must_be_whole() {
+    let text = FRAMES["policy"].clone()
+        + r#"egress_profile = "google"
+
+[egress_profiles.google]
+kind = "unix_http_netns_v1"
+launcher = "/usr/local/libexec/matrix-warp-enter"
+proxy_socket = "/run/matrix-warp/http-proxy.sock"
+health_file = "/run/matrix-warp/health.json"
+max_health_age_secs = 180
+"#;
+    let parse =
+        |s: &str| Policy::parse(s, &FRAMES["key"], &format!("{:x}", Sha256::digest(s))).is_ok();
+    assert!(parse(&text));
+    for (from, to) in [
+        ("profiles.google", "profiles.other"),
+        ("\"/usr/", "\"usr/"),
+        ("= 180", "= 0"),
+        ("unix_http_netns_v1", "none"),
+    ] {
+        assert!(!parse(&text.replace(from, to)), "{to}");
+    }
+}
+
 #[test]
 fn refresh_cannot_extend_evidence_by_itself() {
     let now = Instant::now();

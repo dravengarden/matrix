@@ -16,17 +16,14 @@ pub(in crate::websocket) async fn refused(
 /// Accepted as soon as the evidence before it was processed.
 pub(in crate::websocket) async fn soon(host: &Process, request: &Value) -> Result<Value> {
     let mut last = String::new();
-    timeout(Duration::from_secs(5), async {
-        loop {
-            match api(host, request).await {
-                Ok(receipt) => return receipt,
-                Err(error) => last = format!("{error:#}"),
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+    for () in asking() {
+        match api(host, request).await {
+            Ok(receipt) => return Ok(receipt),
+            Err(error) => last = format!("{error:#}"),
         }
-    })
-    .await
-    .with_context(|| last)
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    anyhow::bail!(last)
 }
 pub(super) fn older(root: &Path) -> Result<String> {
     // The fixture is still writing. Snapshot one committed SQLite state
@@ -133,13 +130,13 @@ async fn waiting(kill: usize) -> Result<()> {
     } else {
         send(&mut l.ws, json!({"type":"snapshot","worker":gone[0]})).await?;
     }
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while history(&l.host, "n-a").await?["summary"]["worker"]["state"] != "ended" {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     again(&mut l, kill == 2, gone.clone()).await?;
     quiet(&mut l.ws).await?;
     let page = history(&l.host, "n-a").await?;
@@ -243,7 +240,8 @@ async fn trash_restored_before_the_worker_ended() -> Result<()> {
         workers::next(&mut l.ws, "hibernate_session").await?;
         api(&l.host, &change("restore_shown", "back")).await?;
         if stop {
-            refused(&l.host, &more("later"), "busy").await?;
+            let busy = api_once(&l.host, &more("later")).await.unwrap_err();
+            ensure!(busy.to_string().contains("session busy"), "{busy}");
         } else {
             api(&l.host, &more("later")).await?;
         }

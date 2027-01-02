@@ -659,6 +659,20 @@ as it was. To add it, extend the private configuration in one change.
 
 The person signs in on the account page and types the code back. The sign-in
 belongs to this service and Machine only. Never copy a login from another one.
+
+One Google sign-in can serve several Machines. `google_share.py` prepares the
+settings: `switch` shares the account between the first two, `add` gives it to one
+more at any time and `remove` takes that one away. An added Machine needs its
+place in `approved-provider-machines.json`, the signed package and a network rule
+of its own. It then gets the stored sign-in, and nobody signs in again. The limit
+of the account is the sum of what its Machines announce. After `remove` keep the
+Machine enrolled until the account no longer waits for it, so that its copy is
+cleared. The release kit refuses to drop its enrolment before that. Before `back`
+remove every added Machine, sign out and wait until no Machine is named any more;
+the kit refuses it otherwise. In an emergency `WITH_COPIES=1` in the
+environment of the kit lets it go back while signed in. The copies then stay until the shared settings are back and the
+person signs out.
+
 A hold for one usage group closes only the models of that group. A prompt sent
 during a hold waits in the queue without keeping the worker's place. A prompt
 that was queued while the refused turn still ran keeps the place until the
@@ -817,6 +831,12 @@ key=$(cut -d' ' -f2 state/identity_ed25519.pub | base64 -d | sha256sum | cut -d'
 nix-build -E 'with import <nixpkgs> {};
   callPackage ./next/install/floor.nix { key = "'"$key"'"; address = "'"$address"'"; }'
 ```
+
+On a host whose Google traffic leaves through an exit of its own, pass it too, as
+`exit = { launcher = ...; proxy_socket = ...; health_file = ...; max_health_age_secs = 180; }`.
+The Machine then closes Google while that exit is not healthy, and it runs only
+sessions whose files are on another Machine. The user of the Machine must be
+able to open the socket and read the health file.
 
 The service needs the same file in a store of its own. Add it there with
 `nix-store --add` under the same name and compare both. Name its path and

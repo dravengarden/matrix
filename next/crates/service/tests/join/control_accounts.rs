@@ -56,7 +56,7 @@ impl Rig {
         let frame = json!({"type":"event","event":event}).to_string();
         Ok(self.ws.send(Message::Text(frame.into())).await?)
     }
-    fn asked(&self, what: &str) -> usize {
+    fn commands(&self, what: &str) -> usize {
         self.other.iter().filter(|k| k.starts_with(what)).count()
     }
 }
@@ -215,7 +215,7 @@ async fn a_sign_in_is_observed_and_cancelled() -> Result<()> {
         .request("/v1/account/other", Some(&begin), &person)
         .await?;
     ensure!(status == 200, "{status} {body}");
-    r.until("no sign-in", |r| r.asked("begin_native_login") == 1)
+    r.until("no sign-in", |r| r.commands("begin_native_login") == 1)
         .await?;
     let began = r.other.last().context("no sign-in")?;
     let began: Value = serde_json::from_str(began.trim_start_matches("begin_native_login "))?;
@@ -249,9 +249,9 @@ async fn a_sign_in_is_observed_and_cancelled() -> Result<()> {
         .act("stop", "accounts.login_cancel_request", named)
         .await?;
     assert_eq!(said["value"]["status"], "cancellation_requested", "{said}");
-    r.until("no cancellation", |r| r.asked("cancel_login_request") == 1)
+    r.until("no cancellation", |r| r.commands("cancel_login_request") == 1)
         .await?;
-    assert_eq!(r.asked("begin_native_login"), 1);
+    assert_eq!(r.commands("begin_native_login"), 1);
     r.host.stop().await
 }
 
@@ -271,7 +271,7 @@ async fn a_machine_browser_is_opened_and_stopped() -> Result<()> {
     let opened = r.apply("open", open.clone()).await?;
     assert_eq!(code(&opened), "accepted", "{opened}");
     assert_eq!(r.apply("open", open).await?, opened);
-    assert_eq!(r.asked("browser {\"account_id\""), 1, "{:?}", r.other);
+    assert_eq!(r.commands("browser {\"account_id\""), 1, "{:?}", r.other);
     let seen = r
         .look("accounts.browser", json!({"account_id":"fixture"}))
         .await?;
