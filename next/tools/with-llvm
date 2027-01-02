@@ -3,5 +3,7 @@
 # guest runs. Cargo then calls the compiler with the flags of before.
 export CARGO_PROFILE_DEV_CODEGEN_BACKEND=llvm
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc
+export CARGO_RESOLVER_FEATURE_UNIFICATION=selected
+export CARGO_BUILD_FINGERPRINT=mtime
 export NEXTEST_PROFILE=llvm
 exec "$@"

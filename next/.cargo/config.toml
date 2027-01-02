@@ -3,6 +3,18 @@
 # hold it, and the release gate runs behind tools/with-llvm. See tools/native.md.
 [unstable]
 codegen-backend = true
+feature-unification = true
+checksum-freshness = true
+
+# A dependency has the features that the whole workspace asks for, whatever
+# packages a command names. Otherwise each selection compiled its own tokio and
+# every crate above it: one crate once had 467 build directories.
+[resolver]
+feature-unification = "workspace"
+
+# A source is new when its content is, not its time. A fresh checkout is not.
+[build]
+fingerprint = "content"
 
 [profile.dev]
 codegen-backend = "cranelift"

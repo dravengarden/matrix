@@ -7,12 +7,29 @@ bun install --frozen-lockfile
 (cd next && just setup)
 mkdir -p tests/session-choice/node_modules
 ln -sfn "${MATRIX_VISUAL_PLAYWRIGHT:?}/playwright" tests/session-choice/node_modules/playwright
-node_modules/.bin/tsc --noEmit -p tests/session-choice
-python3 -B tests/next-release/browser.py
-(cd web && bun run typecheck && bun run lint)
-next/node_modules/.bin/oxlint --deny-warnings tests/session-choice/*.mts tools/provider-marks.ts next/install/*.js next/install/bundle/*.js
-bun next/tools/test-time.ts
-cd next
-node_modules/.bin/tsc -p gui
-node_modules/.bin/tsc --noEmit -p gui/worker
-node_modules/.bin/oxlint --deny-warnings --disable-nested-config --type-aware --tsconfig gui/tsconfig.json -c oxlint.json gui install/*.ts
+
+# All checks side by side. A red one shows its output. Type checks go on from the
+# last one: what they know lies in next/target and comes with the warm build.
+logs=$(mktemp -d) known=$PWD/next/target/warm/types
+trap 'rm -rf "$logs"' EXIT
+mkdir -p "$known"
+names=() pids=()
+check() { # NAME DIRECTORY COMMAND...
+  (cd "$2" && "${@:3}") >"$logs/$1" 2>&1 &
+  names+=("$1") pids+=($!)
+}
+types() { node_modules/.bin/tsc --noEmit --incremental --tsBuildInfoFile "$known/$1" -p "$2"; }
+check choice . types choice tests/session-choice
+check browser . python3 -B tests/next-release/browser.py
+check web web bun x tsc --noEmit --incremental --tsBuildInfoFile "$known/web"
+check web-lint web bun run lint
+check lint . next/node_modules/.bin/oxlint --deny-warnings tests/session-choice/*.mts tools/provider-marks.ts next/install/*.js next/install/bundle/*.js
+check time . bun next/tools/test-time.ts
+check gui next types gui gui
+check worker next types worker gui/worker
+check gui-lint next node_modules/.bin/oxlint --deny-warnings --disable-nested-config --type-aware --tsconfig gui/tsconfig.json -c oxlint.json gui install/*.ts
+red=0
+for at in "${!pids[@]}"; do
+  wait "${pids[at]}" || { red=1; echo "--- ${names[at]}"; cat "$logs/${names[at]}"; }
+done
+exit $red

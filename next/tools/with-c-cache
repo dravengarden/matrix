@@ -2,7 +2,8 @@
 # Share Rust dependencies, SQLite and TLS objects across disposable builds. A private
 # socket avoids changing or stopping the user's Rust compiler cache server.
 set -euo pipefail
-if ! command -v sccache >/dev/null || [[ ${CC:-cc} == *" "* ]]; then
+# A warm build compiles no dependency. See tools/warm.py.
+if [[ -n ${NEXT_WARM:-} ]] || ! command -v sccache >/dev/null || [[ ${CC:-cc} == *" "* ]]; then
     exec "$@"
 fi
 tmp=$(mktemp -d)
