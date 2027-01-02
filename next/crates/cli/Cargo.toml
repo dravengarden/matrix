@@ -20,6 +20,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 tokio = { version = "1", features = ["rt", "macros", "time", "net", "io-util"] }
 
 [dev-dependencies]
+futures-util = { version = "0.3", default-features = false }
 net = { path = "../net", features = ["simulated"] }
 tasks = { path = "../tasks", features = ["simulated"] }
 service = { path = "../service", features = ["server"] }
