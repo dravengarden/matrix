@@ -8,19 +8,27 @@ thread_local! {
 /// Writes the rule for the key this test enrolls with and returns its part
 /// of the configuration.
 pub fn set(root: &Path) -> Result<Value> {
+    set_for(root, "google")
+}
+/// The same for a worker of this vendor, and of no other.
+pub fn set_for(root: &Path, vendor: &'static str) -> Result<Value> {
     let key = root.join("key");
     let public = if key.exists() {
         fs::read_to_string(key.with_extension("pub"))?
     } else {
         keypair(&key)?
     };
-    let (path, digest) = Floor::policy(root, public.trim())?;
-    let rule = json!({"path":path,"digest":digest});
+    let (path, digest) = Floor::policy(root, public.trim(), vendor)?;
+    let mut rule = json!({"path":path,"digest":digest});
+    if vendor == "anthropic" {
+        rule["anthropic"] = json!(true);
+    }
     let connection = String::new();
     RULE.set(Some(Floor {
         key,
         digest,
         connection,
+        vendor,
     }));
     Ok(rule)
 }
@@ -42,15 +50,21 @@ pub struct Floor {
     pub key: PathBuf,
     pub digest: String,
     pub connection: String,
+    pub vendor: &'static str,
 }
 impl Floor {
     const ADDRESS: &str = "192.0.2.10";
     /// The service reads the rule from the Nix store only.
-    pub fn policy(root: &Path, public: &str) -> Result<(String, String)> {
+    pub fn policy(root: &Path, public: &str, vendor: &str) -> Result<(String, String)> {
+        let denied = if vendor == "google" {
+            "anthropic"
+        } else {
+            "google"
+        };
         let body = public.split(' ').nth(1).context("key")?;
         let pin = format!("{:x}", Sha256::digest(STANDARD.decode(body)?));
         let text = format!(
-            "version = 1\nenrollment_key_sha256 = \"{pin}\"\ndeny_vendors = [\"anthropic\"]\n[vendor.google]\nipv4_egress = \"{}\"\nrequire_network = \"ipv4_only_v1\"\n",
+            "version = 1\nenrollment_key_sha256 = \"{pin}\"\ndeny_vendors = [\"{denied}\"]\n[vendor.{vendor}]\nipv4_egress = \"{}\"\nrequire_network = \"ipv4_only_v1\"\n",
             Self::ADDRESS
         );
         let file = root.join("image-test-floor.toml");
@@ -76,7 +90,9 @@ impl Floor {
             .as_millis();
         // The signature covers the fields in this order.
         let facts = format!(
-            r#"{{"authorized":{{"anthropic":false,"google":true}},"ipv4_egress":"{}","global_ipv6_route":false,"floor_file_digest":"{}","confinement_capable":true,"boot_id":"e2c77538-2aa4-46df-9642-540c4782d297","observed_at_ms":{now}}}"#,
+            r#"{{"authorized":{{"anthropic":{},"google":{}}},"ipv4_egress":"{}","global_ipv6_route":false,"floor_file_digest":"{}","confinement_capable":true,"boot_id":"e2c77538-2aa4-46df-9642-540c4782d297","observed_at_ms":{now}}}"#,
+            self.vendor == "anthropic",
+            self.vendor == "google",
             Self::ADDRESS,
             self.digest
         );
