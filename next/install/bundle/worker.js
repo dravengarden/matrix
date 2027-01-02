@@ -1,17 +1,11 @@
-// The only code that contacts the asset host. All browser-facing URLs, including
-// relative imports and fonts, keep their local identity. Never forward a Request.
-globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
-  let unavailableUntil = 0;
+// Checks every program file of a page against the digests that came with it. All
+// of them come from the address of the page: the service, or the place near the
+// person that stands in front of it.
+globalThis.verifiedBundle = function verifiedBundle(hashes, types) {
   // Undefined until we see the service shell. A plain release permits only
   // local delivery. Only its boot files may use the ordinary offline cache.
   let plainBoot;
   let restoring;
-  // One silence for the whole host: files that share a slow line wait for each
-  // other, so a single one says nothing about it.
-  let heardAt = 0;
-  // A place near the person served this page. It has the files too, and the
-  // static host can be far away or silent from there.
-  let placed = false;
   async function restore() {
     if (plainBoot !== undefined) return;
     restoring ??= (async () => {
@@ -26,123 +20,31 @@ globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
   const pathOf = (url) => new URL(url.url ?? url, self.location.origin).pathname;
   const valid = (digest) => typeof digest === "string" && /^[A-Za-z0-9+/]{43}=$/.test(digest);
   const has = (path) => Object.hasOwn(hashes, path) && valid(hashes[path]);
-  const checked = async (url, response, heard, signal) => {
-    const path = pathOf(url);
-    if (!has(path) || response.status !== 200) return undefined;
-    const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
-    if (!types[path.split(".").pop()]?.includes(mime)) return undefined;
-    const reader = response.body?.getReader();
-    if (!reader) return undefined;
-    // WebKit goes on with a download whose request alone was aborted.
-    signal?.addEventListener("abort", () => void reader.cancel().catch(() => undefined), { once: true });
-    const parts = [];
-    let size = 0;
-    for (;;) {
-      const { value, done } = await reader.read();
-      heard?.(size + (value?.byteLength ?? 0));
-      if (done) break;
-      size += value.byteLength;
-      if (size > 25 * 1024 * 1024) {
-        void reader.cancel().catch(() => undefined);
-        return undefined;
-      }
-      parts.push(value);
-    }
-    const bytes = await new Blob(parts).arrayBuffer();
-    const digest = await crypto.subtle.digest("SHA-256", bytes);
-    return hashes[path] === btoa(String.fromCharCode(...new Uint8Array(digest))) ? bytes : undefined;
-  };
   async function matches(url, response) {
     try {
-      return Boolean(await checked(url, response.clone()));
+      const path = pathOf(url);
+      if (!has(path) || response.status !== 200) return false;
+      const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+      if (!types[path.split(".").pop()]?.includes(mime)) return false;
+      const digest = await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer());
+      return hashes[path] === btoa(String.fromCharCode(...new Uint8Array(digest)));
     } catch {
       return false;
     }
   }
-  async function remote(path, cache, signal, progress) {
-    const response = await fetch(origin + path, {
-      cache, signal, credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", mode: "cors",
-    });
-    heardAt = Date.now();
-    const headers = response.headers;
-    if (headers.get("access-control-allow-origin") !== self.location.origin ||
-        headers.get("cross-origin-resource-policy") !== "cross-origin" ||
-        headers.get("x-content-type-options") !== "nosniff") throw new TypeError("Invalid bundle headers");
-    const bytes = await checked(path, response, (size) => { heardAt = Date.now(); progress?.(size); }, signal);
-    if (!bytes) throw new TypeError("Invalid bundle file");
-    // Rebuild from bytes. Neither foreign headers nor the final URL can
-    // affect script execution, relative imports or the local cache key.
-    return new Response(bytes, {
-      headers: { "Content-Type": types[path.split(".").pop()][0] },
-    });
-  }
-  /** Resolves once the host has said nothing for a while. */
-  async function silence(signal) {
-    const started = Date.now();
-    while (!signal.aborted) {
-      const heard = Date.now() - heardAt < 60_000;
-      const left = Math.max(started, heardAt) + (heard ? 6000 : 3000) - Date.now();
-      if (left <= 0) return;
-      await new Promise((done) => setTimeout(done, left));
-    }
-  }
-  async function nearby(path, cache, local, signal) {
-    const response = await local(path, cache, signal);
-    if (!await matches(path, response)) throw new TypeError("Invalid local file");
-    return response;
-  }
   async function download(url, cache, read, signal, progress) {
-    const local = (file, mode, stop) => read(file, mode, stop, progress);
     const path = pathOf(url);
     await restore();
-    if (plainBoot && !has(path)) return local(path, cache);
+    if (plainBoot && !has(path)) return read(path, cache);
     if (!has(path)) throw new TypeError("Missing release digest");
-    if (!plainBoot && placed) {
-      try {
-        return await nearby(path, cache, local, signal);
-      } catch {
-        signal?.throwIfAborted();
-      }
-    }
-    if (!plainBoot && Date.now() >= unavailableUntil) {
-      const stop = new AbortController();
-      const end = () => stop.abort();
-      if (signal?.aborted) end();
-      signal?.addEventListener("abort", end, { once: true });
-      try {
-        const far = remote(path, cache, stop.signal, progress);
-        const first = await Promise.race([
-          far.then((response) => ({ response }), () => ({})),
-          silence(stop.signal),
-        ]);
-        if (first?.response) return first.response;
-        signal?.throwIfAborted();
-        // A dead host must not cost this wait at each level of imports.
-        unavailableUntil = Date.now() + 60_000;
-        // Silent, not refused: what has arrived may still become the file.
-        if (!first) {
-          const near = nearby(path, cache, local, stop.signal);
-          return await Promise.any([
-            Promise.race([
-              far.then((response) => {
-                unavailableUntil = 0;
-                return response;
-              }),
-              // Neither has it. The caller asks again, a silent host never would end.
-              near.then(() => new Promise(() => undefined), async (error) => {
-                await silence(stop.signal);
-                throw error;
-              }),
-            ]),
-            near,
-          ]);
-        }
-      } finally {
-        signal?.removeEventListener("abort", end);
-        stop.abort();
-      }
-    }
-    return nearby(path, cache, local, signal);
+    const response = await read(path, cache, signal, progress);
+    if (await matches(path, response)) return response;
+    if (response.status !== 200) throw new TypeError("No file.");
+    // The place near the person hands out its own copy. This asks past it: the
+    // service checks its file at each read.
+    const own = await read(path + "?from=service", "reload", signal, progress);
+    if (!await matches(path, own)) throw new TypeError("Invalid file");
+    return own;
   }
   // Never replace an existing binding.
   function add(entries) {
@@ -160,7 +62,6 @@ globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
         source.origin !== self.location.origin || source.pathname !== "/") {
       throw new TypeError("Expected the service index");
     }
-    placed = response.headers.has("matrix-place");
     const block = /<script type="application\/json" id="bundle-hashes">([^<]+)<\/script>/.exec(html);
     if (!block) {
       // Never interpret an incomplete verified page as a switch back.
@@ -237,8 +138,7 @@ globalThis.verifiedBundle = function verifiedBundle(origin, hashes, types) {
     })().catch(() => { listedAt = 0; });
     return listing;
   }
-  // Check stored bytes before attempting any I/O over the network. Unknown
-  // names never reach the static host.
+  // Check stored bytes before attempting any I/O over the network.
   let refreshing;
   async function recover(path, local) {
     try {

@@ -536,7 +536,10 @@ dependencies = [
 name = "cron"
 version = "0.1.0"
 dependencies = [
+ "clock",
  "jiff",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,14 +1,13 @@
 // Which conversation is open and which one a prompt reaches. The page is the
 // assembled old-off build, the service is a small stand-in with a list that can
 // be held back. Only commands that arrive at the stand-in count as sent.
-import { assertPrivate, bundle, edgeRequests, fault, fonts, missing, remote, scenario, scenarios, secondServer } from "./bundle.mts";
 import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createSecureServer } from "node:http2";
-import type { OutgoingHttpHeaders, ServerResponse } from "node:http";
+import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { text as readText } from "node:stream/consumers";
@@ -32,6 +31,10 @@ assert(newest !== "", "PAGE is the assembled page directory");
 /** An earlier assembled page. The cases with an update need it. */
 let before = process.env["PAGE_BEFORE"];
 const transition = process.env["BUNDLE_TRANSITION"];
+/** The page checks its files (next/install/bundle). */
+const bundle = process.env["BUNDLE_TEST"] === "1";
+const scenarios = ["unlisted", "stored", "damaged"];
+let fault = "";
 let dist = newest;
 const results = process.env["RESULTS"];
 const rounds = Number(process.env["ROUNDS"] ?? "2");
@@ -749,7 +752,9 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
   }
 }
 const types: Readonly<Record<string, string>> = {
-  ...fonts,
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
   ".html": "text/html",
   ".js": "text/javascript",
   ".css": "text/css",
@@ -1527,12 +1532,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         if (e.data === "reset-installed-bundle") { ${init} e.ports[0].postMessage(true); }
       });`);
   }
-  if (bundle && file === "/sw.js" && dist === newest) {
-    const host = fault === "dns" ? missing : remote;
-    reply.setHeader("Content-Security-Policy", "connect-src 'self' " + host);
-    if (fault === "dns")
-      return void reply.writeHead(200, { "content-type": "text/javascript" }).end(bytes.toString().replaceAll(remote, missing));
-  }
+  if (bundle && file === "/sw.js" && dist === newest) reply.setHeader("Content-Security-Policy", "connect-src 'self'");
+  if (fault === "damaged" && file.endsWith(".ttf") && !(reply.req.url ?? "").includes("?from=service"))
+    return void reply.writeHead(200, { "content-type": "font/ttf" }).end("globalThis.corrupt = true;");
   if (rate !== undefined) return thin(file, bytes, reply);
   reply
     .writeHead(200, {
@@ -1561,7 +1563,7 @@ function cutsAssetRequest(path: string): boolean {
 /** As the service that brings the newest page. */
 const keep = (file: string): string =>
   dist === newest && file.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";
-/** What both hosts send: a file as the release packed it, else gzip. */
+/** What the service sends: a file as the release packed it, else gzip. */
 async function wire(file: string, bytes: Buffer, reply: ServerResponse): Promise<[Buffer, string]> {
   if (file.startsWith("/assets/") && /\bbr\b/.test(String(reply.req.headers["accept-encoding"])))
     for (const root of new Set([dist, newest])) {
@@ -1572,7 +1574,7 @@ async function wire(file: string, bytes: Buffer, reply: ServerResponse): Promise
   return [gzipSync(bytes), "gzip"];
 }
 /** One line for all files at once, 200 ms long. */
-async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?: OutgoingHttpHeaders): Promise<void> {
+async function thin(file: string, bytes: Buffer, reply: ServerResponse): Promise<void> {
   // The HTTP/2 compatibility response has no destroyed flag. A cut
   // must release the line for the next connection, including during RTT.
   let closed = false;
@@ -1581,7 +1583,7 @@ async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?
   if (closed || reply.destroyed) return;
   const [packed, coding] = await wire(file, bytes, reply);
   lineBytes.set(file, [lineBytes.get(file)?.[0] ?? 0, (lineBytes.get(file)?.[1] ?? 0) + 1]);
-  reply.writeHead(200, headers ? { ...headers, "content-encoding": coding } : {
+  reply.writeHead(200, {
     "content-type": types[extname(file)] ?? "application/octet-stream",
     "content-encoding": coding,
     "cache-control": keep(file),
@@ -3931,50 +3933,16 @@ const cases: Readonly<
     await reading();
     assert.deepEqual(prompts().map(q => [q["session"], q["text"]]), [["n-first", prompt]]);
   },
+  // Every file is checked against the digests of the page, wherever it comes from.
   ...Object.fromEntries((bundle ? scenarios : []).map((name) => ["bundle-" + name,
     async (context: BrowserContext, url: string, phone: boolean) => {
       start([]);
-      scenario(name);
-      if (name === "live") {
-        assert(before);
-        dist = before;
-      }
-      if (name === "fast" || name === "live") {
-        rate = 100_000;
-        slow = () => 300;
-        free = 0;
-      }
-      await context.addCookies([{ name: "probe", value: "private", url, secure: true }]);
+      fault = name;
       const page = context.pages()[0] ?? await context.newPage();
-      if (results) {
-        page.on("response", (response) => {
-          if (response.status() >= 400) console.log(response.status(), new URL(response.url()).pathname);
-        });
-      }
-      page.on("pageerror", (error) => console.error(error.message.slice(0, 180)));
       await page.goto(url + "?session=n-second", { waitUntil: "commit" });
-      await editorOf(page, phone).waitFor({ timeout: name === "live" ? 90_000 : 25_000 });
+      await editorOf(page, phone).waitFor({ timeout: 25_000 });
       await page.getByText(history("n-second")).first().waitFor({ timeout: 20_000 });
-      console.log(name, await page.evaluate(() => ({
-        paint: performance.getEntriesByType("paint").map((t) => [t.name, Math.round(t.startTime)]),
-        usable: Math.round(performance.now()),
-      })), "edge", edgeRequests.length, "local", requests.filter((p) => p.startsWith("/assets/")).length);
-      if (results && ["live", "fast"].includes(name))
-        await page.screenshot({ path: join(results, name + (phone ? "-phone.png" : "-desktop.png")) });
-      if (name === "live") return;
       assert.match(await page.locator('script[type="module"][src*="/assets/main-"]').last().getAttribute("integrity") ?? "", /^sha256-/);
-      if (name !== "dns") assert(edgeRequests.some((p) => p.startsWith("/assets/adapter-")));
-      if (["normal", "fast", "lazy", "privacy", "unlisted"].includes(name)) {
-        assert(edgeRequests.some((p) => p.startsWith("/assets/main-")));
-        assert(!requests.some((p) => p.startsWith("/assets/main-")));
-      } else {
-        assert(requests.some((p) => p.startsWith("/assets/adapter-")));
-      }
-      if (name === "fast") {
-        assert(edgeRequests.some(p => /^\/assets\/app-.*\.js$/.test(p)));
-        assert.deepEqual(requests.filter(p => p.startsWith("/assets/")), [], "unexpected service fallback");
-      }
-      if (name === "content") assert.equal(await page.evaluate(() => "corrupt" in globalThis), false);
       if (name === "unlisted") {
         const path = "/assets/unlisted-12345678.js";
         const refused = await page.evaluate(async (path) => {
@@ -3987,45 +3955,23 @@ const cases: Readonly<
           document.head.append(script);
           return (await failed) && !("unlisted" in globalThis) && !(await caches.match(path));
         }, path);
-        assert(refused && !edgeRequests.includes(path) && !requests.includes(path));
+        assert(refused && !requests.includes(path));
+        return;
       }
-      if (name === "privacy") {
-        const path = await page.evaluate(async () => {
-          const hashes = JSON.parse(document.getElementById("bundle-hashes")?.textContent ?? "{}");
-          const path = Object.keys(hashes).find((p) => p.endsWith(".ttf"));
-          if (!path) throw new Error("Expected a lazy font");
-          const response = await fetch(path + "?session=n-second&token=fixture", {
-            credentials: "include", headers: { Authorization: "Bearer fixture", "X-Session-Token": "fixture" },
-          });
-          await response.arrayBuffer();
-          return path;
-        });
-        assert(edgeRequests.includes(path));
-      }
-      if (name === "normal" || name === "lazy") {
-        // Cover corrupted stored bytes and an independently corrupted lazy response.
-        const lazy = await page.evaluate(async (corruptCache) => {
-          const hashes = JSON.parse(document.getElementById("bundle-hashes")?.textContent ?? "{}");
-          const path = Object.keys(hashes).find((p) => p.endsWith(".ttf"));
-          if (!path) throw new Error("Expected a lazy font");
-          const version = document.querySelector<HTMLMetaElement>('meta[name="cowboy-web-build"]')?.content;
-          const cache = await caches.open(version + "-assets");
-          if (corruptCache) await cache.put(path, new Response("bad", { headers: { "Content-Type": "font/ttf" } }));
-          const bytes = await (await fetch(path)).arrayBuffer();
-          const digest = await crypto.subtle.digest("SHA-256", bytes);
-          return { path, valid: btoa(String.fromCharCode(...new Uint8Array(digest))) === hashes[path] };
-        }, name === "normal");
-        assert(lazy.valid && edgeRequests.includes(lazy.path));
-        if (name === "lazy") assert(requests.includes(lazy.path));
-      }
-      await until("verified adapter in cache", () => page.evaluate(async () => {
-        const path = document.querySelector<HTMLScriptElement>("script[data-old]")?.src;
-        if (!path) return false;
-        const stored = await caches.match(path);
-        if (!stored) return false;
-        const digest = await crypto.subtle.digest("SHA-256", await stored.arrayBuffer());
-        return path.includes(Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, "0")).join(""));
-      }));
+      // A font the start does not need. Once the copy in the store is damaged, once what
+      // the place near the person hands out: then the service itself is asked.
+      const lazy = await page.evaluate(async (stored) => {
+        const all = await (await fetch("/bundle-hashes.json")).json() as Record<string, string>;
+        const path = Object.keys(all).find((p) => p.endsWith(".ttf"));
+        if (!path) throw new Error("Expected a lazy font");
+        const version = document.querySelector<HTMLMetaElement>('meta[name="cowboy-web-build"]')?.content;
+        const cache = await caches.open(version + "-assets");
+        if (stored) await cache.put(path, new Response("bad", { headers: { "Content-Type": "font/ttf" } }));
+        const bytes = await (await fetch(path)).arrayBuffer();
+        const digest = await crypto.subtle.digest("SHA-256", bytes);
+        return { path, valid: btoa(String.fromCharCode(...new Uint8Array(digest))) === all[path] };
+      }, name === "stored");
+      assert(lazy.valid && requests.includes(lazy.path));
     },
   ])),
   async workerCheck(context,url) {
@@ -8753,7 +8699,6 @@ const cases: Readonly<
     const page = await old(context, url, phone);
     await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
     requests = [];
-    edgeRequests.length = 0;
     renew();
     await until("the replacement shell", () => runs(page, newest));
     await editorOf(page, phone).waitFor();
@@ -8764,7 +8709,6 @@ const cases: Readonly<
     if (transition === "off") {
       const adapter = (await readFile(join(newest, "index.html"), "utf8")).match(/src="(\/assets\/adapter-[^"]+)"/)?.[1];
       assert(adapter && requests.includes(adapter));
-      assert.deepEqual(edgeRequests, []);
       return;
     }
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
@@ -9058,6 +9002,31 @@ const cases: Readonly<
     });
     assert.deepEqual(loaded, { ok: true, missing: 404 });
     console.log("new list read:", requests.filter((path) => path === "/bundle-hashes.json").length);
+  },
+  // A release goes live and is taken back. The open page follows both ways, and a
+  // file that the device holds under its digest never comes a second time.
+  async updateBack(context, url, phone) {
+    const page = await old(context, url, phone);
+    const earlier = dist;
+    for (const next of [newest, earlier]) {
+      const held = await page.evaluate(async () => {
+        const paths: string[] = [];
+        for (const name of await caches.keys())
+          for (const { url } of await (await caches.open(name)).keys()) paths.push(new URL(url).pathname);
+        return paths.filter((path) => path.startsWith("/assets/"));
+      });
+      requests = [];
+      renew();
+      dist = next;
+      await until("the other page", () => runs(page, next), 60_000);
+      await editorOf(page, phone).waitFor();
+      await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+      const wanted = build(await readFile(join(next, "index.html"), "utf8"));
+      await until("the stored page", () => page.evaluate(async (wanted) =>
+        (await (await caches.match("/"))?.text() ?? "").includes(wanted), wanted));
+      assert.deepEqual(requests.filter((path) => held.includes(path)), [], "a stored file came again");
+      console.log("held", held.length, "came", requests.filter((path) => path.startsWith("/assets/")).length);
+    }
   },
   async update(context, url, phone) {
     const page = await old(context, url, phone);
@@ -10121,21 +10090,8 @@ await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
 const address = server.address();
 assert(record(address));
 const url = `https://localhost:${String(address["port"])}/`;
-const edge = bundle ? await secondServer(await readFile(key), await readFile(cert), new URL(url).origin, newest, types, () => unreachable, (path, bytes, reply, headers) => {
-  if (cutsAssetRequest(path)) return;
-  if (gap !== undefined && gap.times > 0 && gap.file.test(path)) {
-    if (gap.how === "refused") reply.writeHead(503).end();
-    return;
-  }
-  // The speed comparison models the slow route to the service and
-  // a fast static host (next/install/bundle/README.md). Outage and
-  // shared phone-line cases still cut and throttle both origins.
-  if (rate !== undefined && fault !== "fast")
-    return void thin(path, bytes, reply, headers).catch(() => reply.destroy());
-  reply.writeHead(200, headers).end(bytes);
-}) : undefined;
-edge?.on("connection", reachable);
-edge?.on("secureConnection", counted);
+/** An earlier page can name a second host for its files. Here it must do without. */
+const elsewhere = before && /<meta name="matrix-bundle" content="([^"]+)"/.exec(await readFile(join(before, "index.html"), "utf8").catch(() => ""))?.[1];
 const chosen = process.argv.slice(2);
 const exact = chosen[0] === "--exact";
 if (exact) chosen.shift();
@@ -10156,7 +10112,7 @@ try {
         if (name.startsWith("gap-") && !chosen.some(part => part.includes("gap-"))) continue;
         if (exact ? !chosen.includes(label) : chosen.length > 0 && !chosen.some((part) => label.includes(part))) continue;
         for (let round = 1; round <= rounds; round++) {
-          scenario("");
+          fault = "";
           const context = await browser.launchPersistentContext(join(dir, label + String(round)), {
             args: engine === "chromium" ? ["--ignore-certificate-errors-spki-list=" + spki] : [],
             ignoreHTTPSErrors: true,
@@ -10180,18 +10136,17 @@ try {
           context.on("request", (asked) => {
             const { protocol, host, pathname } = new URL(asked.url());
             if (name.startsWith("loginChoices") && asked.isNavigationRequest() && [signInAddress,deviceAddress].includes(asked.url())) return;
-            if (bundle && [remote, missing].includes(new URL(asked.url()).origin)) return;
+            if (new URL(asked.url()).origin === elsewhere) return;
             if (/^https?:$/.test(protocol) && host !== new URL(url).host && pathname !== "/issuer" && !(name === "linkKinds" && host.endsWith(".example.invalid"))) foreign.push(asked.url());
           });
           try {
             await run(context, url, phone);
-            assertPrivate();
             assert.deepEqual([broken, foreign], [[], []], "policy or foreign requests");
             assert.deepEqual(requests.filter((path) => /^\/(api|ws|v1\/archive)/.test(path)), []);
             console.log("ok", label, round);
           } catch (error) {
             failed++;
-            if (bundle) console.error("edge", edgeRequests.slice(0, 3), "local", requests.slice(0, 6), "policy", broken.slice(0, 2));
+            if (bundle) console.error("requests", requests.slice(0, 6), "policy", broken.slice(0, 2));
             const sent = prompts().map((row) => row["session"]);
             console.log("FAILED", label, round, String(error).slice(0, 400), "prompts to:", sent);
             if (results !== undefined)
@@ -10200,20 +10155,12 @@ try {
             listGate?.resolve();
             listGate = undefined;
             await context.close();
-            // Include late requests and drain evidence even if the case itself failed.
-            try {
-              assertPrivate();
-            } catch (error) {
-              failed++;
-              console.error("Asset privacy failure", label, round, String(error));
-            }
           }
         }
       }
 } finally {
   clearInterval(beats);
   for (const line of lines) line.destroy();
-  edge?.close();
   server.close();
   await rm(dir, { recursive: true, force: true });
 }

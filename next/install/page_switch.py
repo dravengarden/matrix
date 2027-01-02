@@ -17,6 +17,7 @@ import tempfile
 
 LIST = "bundle-hashes.json"
 HISTORY = ".bundle-history"
+PACKED = "packed/hashes.json"
 
 
 def require(ok, why):
@@ -58,7 +59,7 @@ def checked(path):
     history = json.loads((path / HISTORY).read_bytes())
     require(1 <= len(history) <= 31 and all("/assets/" + name in hashes
             for names in history for name in names), "bad page history")
-    return hashes, history, (path / "sw.js").read_bytes().splitlines()[0]
+    return hashes, history
 
 
 def stage(root, target, current, cache):
@@ -66,9 +67,8 @@ def stage(root, target, current, cache):
     for path in (target, current):
         if path not in cache:
             cache[path] = checked(path)
-    new, history, origin = cache[target]
-    old, earlier, was = cache[current]
-    require(origin.startswith(b"// bundle https://") and origin == was, "different asset origin")
+    new, history = cache[target]
+    old, earlier = cache[current]
     require(all(old[k] == new[k] for k in old.keys() & new.keys()), "immutable asset changed")
     # Match bundle.history's 31-generation bound. Do not re-import a
     # generation the assembler deliberately retired on the next upgrade.
@@ -89,13 +89,21 @@ def stage(root, target, current, cache):
                 view.symlink_to(target)
             else:
                 shutil.copytree(target, view, copy_function=os.link,
-                                ignore=lambda d, names: [LIST, HISTORY] if Path(d) == target else [])
+                                ignore=lambda d, names: [LIST, HISTORY] if Path(d) == target
+                                else ["hashes.json"] if Path(d) == target / "packed" else [])
+                packed = json.loads((target / PACKED).read_bytes())
+                beside = json.loads((current / PACKED).read_bytes())
                 for name in old.keys() - new.keys():
                     os.link(current / name[1:], view / name[1:])
+                    small = name.removeprefix("/assets/") + ".br"
+                    if small in beside:
+                        os.link(current / "packed" / small, view / "packed" / small)
+                        packed[small] = beside[small]
+                (view / PACKED).write_text(json.dumps(packed, separators=(",", ":")))
                 (view / LIST).write_text(json.dumps(old | new, separators=(",", ":")))
                 generations = history[:1] + [row for row in earlier if row != history[0]]
                 (view / HISTORY).write_text(json.dumps(generations[:31], separators=(",", ":")))
-                for name in (HISTORY, LIST):
+                for name in (HISTORY, LIST, PACKED):
                     (view / name).chmod(0o644)
                     with (view / name).open("rb") as file:
                         os.fsync(file.fileno())
@@ -109,7 +117,7 @@ def stage(root, target, current, cache):
         require(payload.readlink() == target and old.keys() <= new.keys(), "wrong target")
         return ident, target
     cache[payload] = checked(payload)
-    merged, _, _ = cache[payload]
+    merged, _ = cache[payload]
     require(merged == old | new and all((payload / n).read_bytes() == (target / n).read_bytes()
             for n in ("index.html", "sw.js")), "wrong return view")
     return ident, payload

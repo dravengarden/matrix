@@ -40,6 +40,7 @@ for (const dir of dirs.stdout.toString().trim().split("\n")) {
           (path === "crates/service-core/src/host/storage.rs" && tag === "release") ||
           // Requests to the routes of the page. service-core stores what comes of them.
           path.startsWith("crates/service-mcp/src/host/mcp/control/") ||
+          (path === "crates/service-core/src/host/node/check.rs" && tag === "list") ||
           (path === "crates/service-core/src/http.rs" && ["listing", "ready"].includes(tag)) ||
           (path === "crates/cli/src/lib.rs" && tag === "timeout") ||
           (["crates/cli/src/main.rs", "crates/signin/src/lib.rs"].includes(path) && tag === "error")) continue;
