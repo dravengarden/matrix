@@ -298,11 +298,12 @@ async fn a_dead_worker_gives_its_place_after_the_release() -> Result<()> {
     );
     // The list is read beside the session. It may see an input that the session
     // is just taking, and then calls the worker ending until the notice of it.
-    let row = timeout(Duration::from_secs(5), async {
+    let (row, page) = timeout(Duration::from_secs(5), async {
         loop {
             let row = listed(&l.host, "n-a").await?;
+            let page = wait_again(&l.host, "offered").await?;
             if row["worker"] == page["summary"]["worker"] {
-                return anyhow::Ok(row);
+                return anyhow::Ok((row, page));
             }
             assert_eq!(row["worker"]["state"], "ending", "{row}");
             tokio::time::sleep(Duration::from_millis(20)).await;

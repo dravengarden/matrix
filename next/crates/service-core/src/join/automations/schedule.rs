@@ -223,7 +223,9 @@ impl Joined {
         })?;
         for (session, state) in rows {
             let done = self.run_status(&session).and_then(|next| {
-                if next != state {
+                // It is made of several reads. What happened between them
+                // shows in the second look.
+                if next != state && self.run_status(&session)? == next {
                     self.set_run(&session, &state, next)?;
                 }
                 Ok(())
