@@ -35,8 +35,9 @@ fn row(t: &facts::Turn, model: Option<&str>) -> Value {
         "stop_reason":t.reason,"prompt_origin":if t.person {"human"} else {"agent"},
         "idle_gap_ms":t.gap_ms,"new_worker":t.new_worker,
         "renewed":t.renewed,"compacted":t.compacted,"usage_observed":t.input.is_some(),
-        "inclusive_input_tokens":t.input,"cached_read_tokens":t.cached,"cache_write_tokens":null,
-        "uncached_input_tokens":both.map(|(n, hit)| n - hit),"other_uncached_input_tokens":null,
+        "inclusive_input_tokens":t.input,"cached_read_tokens":t.cached,"cache_write_tokens":t.written,
+        "uncached_input_tokens":both.map(|(n, hit)| n - hit),
+        "other_uncached_input_tokens":both.zip(t.written).map(|((n, hit), new)| n - hit - new),
         "output_tokens":t.output,"reasoning_tokens":t.thought,
         "cached_input_share":both.and_then(|(n, hit)| share(hit, n)),
     })
@@ -47,13 +48,15 @@ fn sums(t: &facts::Totals) -> Value {
     let missed = t.covered.saturating_sub(t.cached);
     json!({
         "total_turns":t.turns,"eligible_turns":t.turns,"observed_usage_turns":t.measured,
-        "observed_cache_turns":t.hits,"observed_cache_write_turns":0,
+        "observed_cache_turns":t.hits,"observed_cache_write_turns":t.writes,
         "renewed_turns":t.renewed,"compacted_turns":t.compacted,
         "inclusive_input_tokens":known(t.input,t.measured),"output_tokens":known(t.output,t.measured),
         "reasoning_tokens":known(t.thought,t.measured),
         "observed_cache_input_tokens":known(t.covered,t.hits),"cached_read_tokens":known(t.cached,t.hits),
         "uncached_input_tokens":known(missed,t.hits),
-        "cache_write_tokens":null,"other_uncached_input_tokens":null,
+        "cache_write_tokens":known(t.written,t.writes),
+        // Only when the parts of every turn are known.
+        "other_uncached_input_tokens":(t.hits > 0 && t.writes == t.hits).then(|| missed.saturating_sub(t.written)),
         "cached_input_share":share(t.cached,t.covered),"uncached_input_share":share(missed,t.covered),
     })
 }
@@ -143,7 +146,7 @@ impl Joined {
                 "provider_account_id":reg.account().unwrap_or(&self.original),
                 "totals":sums(&totals),"by_model":by_model(&turns, &models),"recent_turns":recent,"coverage":coverage,
                 "capabilities":{"telemetry_level":"turn","observed_cache_read":totals.hits > 0,
-                    "observed_cache_write":false,"supports_idle_rollover":fork.is_none() && usual.is_some(),
+                    "observed_cache_write":totals.writes > 0,"supports_idle_rollover":fork.is_none() && usual.is_some(),
                     "policy_restricted":false,"supports_gateway_keepalive":false,
                     "keepalive_capability_status":"unsupported","rollover_restriction":restriction},
                 "strategy":{"effective_mode":if policy.enabled {"rollover"} else {"off"},

@@ -89,7 +89,7 @@ impl Lab {
         }
         let key = root.path().join("key");
         let public = keypair(&key)?;
-        let (rule, digest) = Floor::policy(root.path(), &public)?;
+        let (rule, digest) = Floor::policy(root.path(), &public, "google")?;
         cfg["floors"] = json!({"fixture":{"path":rule,"digest":digest}});
         cfg["agent_calls"] = json!({"mode":"tasks"});
         cfg["image_generations"] = json!([cfg["account"]["provider_generation_digest"]]);
@@ -118,6 +118,7 @@ impl Lab {
             key: key.clone(),
             digest,
             connection: asked.1["challenge_id"].as_str().context("id")?.into(),
+            vendor: "google",
         };
         let roots = ["/", "/source"];
         let mut ws = prove_to(asked, &key, &encryption, false, "fixture", "test", &roots).await?;
