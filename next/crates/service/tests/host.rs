@@ -199,6 +199,58 @@ fn display_names_need_one_clear_target() -> Result<()> {
     Ok(())
 }
 
+/// Which Machines share the Google sign-in is a list in the settings, of any length.
+#[test]
+fn only_listed_and_proven_machines_share_the_google_sign_in() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let config = setup(temp.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&config)?)?;
+    let names = ["hawk", "falcon", "head", "later"];
+    let places: Vec<_> = names
+        .iter()
+        .map(|m| json!({"machine":m,"exit":"192.0.2.10","network":"ipv4_only_v1"}))
+        .collect();
+    let mut policy: Value =
+        serde_json::from_slice(include_bytes!("../../../host/accounts/antigravity.json"))?;
+    policy["places"] = json!(places);
+    policy["own_login_allowed"] = json!(true);
+    let plugin: Value =
+        serde_json::from_slice(include_bytes!("../../../plugins/antigravity/account.json"))?;
+    cfg["account_vault"] = json!(temp.path().join("vault"));
+    cfg["shared_provider_machines"] = json!(names);
+    for (i, name) in names.iter().enumerate() {
+        cfg["machines"][name] = json!(format!("{i}").repeat(64));
+        cfg["floors"][name] = json!({"path":"/fixture","digest":"a".repeat(64)});
+        let scope = if i == 0 {
+            "google".into()
+        } else {
+            format!("google-{name}")
+        };
+        cfg["accounts"][scope] = json!({
+            "policy":policy,"plugin":plugin,"place":places[i],"one_sign_in":"google",
+            "service_signer":"/signer","provider_directory":"/provider","provider_policy":"/grant",
+            "auth_contract_fingerprint":"contract","admitted":true,"provider":"antigravity",
+            "provider_account_id":"11111111-2222-4333-8444-555555555555","provider_version":"1",
+            "provider_generation_digest":"digest","generation":"worker","cwd":"/"});
+    }
+    let accepted = |cfg: &Value| -> Result<bool> {
+        fs::write(&config, cfg.to_string())?;
+        Ok(Config::read(&config).is_ok())
+    };
+    fs::write(&config, cfg.to_string())?;
+    Config::read(&config)?;
+    for name in names {
+        let mut bad = cfg.clone();
+        bad["shared_provider_machines"] =
+            json!(names.iter().filter(|n| **n != name).collect::<Vec<_>>());
+        assert!(!accepted(&bad)?, "{name} is not listed");
+        let mut bad = cfg.clone();
+        bad["floors"].as_object_mut().unwrap().remove(name);
+        assert!(!accepted(&bad)?, "{name} has no network rule");
+    }
+    Ok(())
+}
+
 async fn admin(cfg: &Path, action: &str, kind: &str, name: &str) -> Result<String> {
     let result = tokio::process::Command::new(BIN)
         .arg("credentials")
