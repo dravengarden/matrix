@@ -72,7 +72,7 @@ for (const [engine, phone] of [[chromium, false], [webkit, true]]) {
     await tick(1000);
     assert.match(await page.innerText("body"), /Starting Matrix/);
     assert.equal(await page.locator('[aria-valuenow="100"]').count(), 0);
-    await tick(12000);
+    await tick(26000);
     assert.ok(await page.getByText("Open again").isVisible());
     await page.evaluate(() => { document.querySelector("#root").innerHTML = "<main>Ready</main>"; });
     await tick(1000);

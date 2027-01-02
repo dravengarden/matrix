@@ -1,3 +1,4 @@
+import { heard } from "./heard.ts";
 import { bodies } from "./timings.ts";
 import {
   decodeLinkTable, record, Refusal, type T_LinkTable, type T_LinkStep,
@@ -52,6 +53,18 @@ export function transferMs(bytes: number): number {
   return Math.min(360_000, 30_000 + Math.ceil(bytes / 25));
 }
 
+/** A read on which nothing came within its time is asked once more, alone.
+ *  The other reads of the line go on. Never for a command. */
+export async function askedAgain<T>(read: () => Promise<T>, wanted: () => boolean): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    const silent = error instanceof DOMException && (error.message === "silent" || error.message === "no_answer");
+    if (!silent || !wanted()) throw error;
+    return read();
+  }
+}
+
 export async function download(
   fetchReply: (signal: AbortSignal) => Promise<Response>,
   headerMs: number,
@@ -83,6 +96,7 @@ export async function download(
         received += chunk.length;
         if (received > limit) throw new Error("Transfer too large");
         arm();
+        heard();
         progress?.();
         output.enqueue(chunk);
       },

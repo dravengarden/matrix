@@ -6,7 +6,7 @@ import { expect, jest } from "bun:test";
 import { test } from "./fixture/time.ts";
 import { Service } from "./service.ts";
 import { prepare, Attachments } from "./uploads.ts";
-import { policy } from "./link.ts";
+import { askedAgain, policy } from "./link.ts";
 
 test("passive observations need sustained improvement and obey bounds", () => {
   const link = policy({ link_v2: table });
@@ -769,4 +769,13 @@ test("text runs preserve every position and the exact worker frame before valida
     ({position: 7+i, frame: left + String(9+i) + middle + text + right})));
   await expect(read({...run, texts:Array.from({length:129}, () => '"x"')})).rejects.toThrow();
   await expect(read({...run, position: 6})).rejects.toThrow();
+});
+
+test("a silent read is asked once more, a broken or unwanted one is not", async () => {
+  for (const [reason, wanted, times] of [["silent", true, 2], ["no_answer", true, 2], ["too_slow", true, 1], ["silent", false, 1]] as const) {
+    let asked = 0;
+    const read = async () => { asked++; throw new DOMException(reason, "AbortError"); };
+    expect(await askedAgain(read, () => wanted).catch((error: unknown) => error)).toBeInstanceOf(DOMException);
+    expect(asked).toBe(times);
+  }
 });

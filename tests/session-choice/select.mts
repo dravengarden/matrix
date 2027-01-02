@@ -230,7 +230,7 @@ let cutAt: { readonly file: RegExp; times: number; readonly after: number; reado
 let gap: { readonly file: RegExp; times: number; readonly how: "silent" | "refused" | "later" } | undefined;
 let unreachable = false;
 /** The line is cut, and what is asked over it never gets an answer. */
-let hanging = false;
+let hanging: boolean | "all but the sign-in" = false;
 /** The next prompt is cut on its way and never reaches the service. */
 let dropped = false;
 const cuts: Json[] = [];
@@ -795,7 +795,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
   };
   if (unreachable) return void reply.destroy();
-  if (hanging && path.startsWith("/v1/")) return;
+  if (hanging !== false && path.startsWith("/v1/") && !(path === "/v1/me" && hanging !== true)) return;
   requests.push(path);
   if (path === "/v1/delivery-policy" && offers.has("lostPolicy")) return json({}, 503);
   if (path.startsWith("/v1/")) await pause(slow?.() ?? 0);
@@ -5993,6 +5993,29 @@ const cases: Readonly<
     }
     await page.getByText("Line 299.").filter({ visible: true }).first().waitFor({ timeout: 60_000 });
     await back(page, "Line 150.", 20_000);
+  },
+  // The first list of an empty device comes late. The page says so and stays:
+  // what has come already would be lost with a new start.
+  async firstListLate(context, url, phone) {
+    start([]);
+    const page = context.pages()[0] ?? await context.newPage();
+    let starts = 0;
+    page.on("domcontentloaded", () => starts++);
+    hanging = "all but the sign-in";
+    await page.goto(url, { waitUntil: "commit" });
+    const visible = (text: RegExp) => page.getByText(text).filter({ visible: true }).first();
+    const button = page.getByRole("button", { name: "Reload", exact: true }).filter({ visible: true });
+    await visible(/The connection is slow/).waitFor({ timeout: 20_000 });
+    assert.equal(await button.count(), 0);
+    await visible(/Nothing more has come for 25 seconds/).waitFor({ timeout: 30_000 });
+    assert(await button.count() > 0);
+    hanging = false;
+    slow = () => 6000;
+    // It answers now, only late. The offer goes and nobody has to press.
+    await visible(/^History of /).waitFor({ timeout: 60_000 });
+    await editorOf(page, phone).waitFor();
+    assert.equal(await button.count(), 0);
+    assert.equal(starts, 1);
   },
   // Every start meets another ledger. The page follows twice and then stays.
   async startsHeld(context, url, phone) {
