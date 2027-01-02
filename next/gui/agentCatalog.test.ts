@@ -145,13 +145,9 @@ test("review presets and the tier table are published together", () => {
 
 test("refused defaults name their reason and lead to the fresh sign-in only when that is missing", async () => {
   const path = "/api/agent-tools/codex";
-  const asked: Array<{ title: string }> = [];
-  const went: string[] = [];
-  let press = false;
+  const asked: unknown[] = [];
   let sent = 0;
-  const before = { ask: globalThis.matrixAsk, window: globalThis.window };
-  globalThis.matrixAsk = async (question) => { asked.push(question); return press; };
-  Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { assign: (to: string) => went.push(to) } } });
+  globalThis.matrixFreshSignIn = (where) => { asked.push(where); };
   // The page shows the text of a request that threw, and only the status of one that answered.
   const save = (reply: Response) => agentRequest(
     new Request("https://example.test" + path, { method: "PUT", body: JSON.stringify({ settings }) }),
@@ -161,23 +157,16 @@ test("refused defaults name their reason and lead to the fresh sign-in only when
   try {
     const fresh = "Defaults were not saved. This choice needs a sign-in from the last five minutes. Sign in again, then choose it again.";
     expect(await save(new Response("recent sign-in required", { status: 428 }))).toBe(fresh);
-    expect(asked.map((q) => q.title)).toEqual(["Verify with Cardea"]);
-    expect(went).toEqual([]);
-    press = true;
-    await save(new Response("recent sign-in required", { status: 428 }));
-    await Promise.resolve();
-    expect(went).toEqual(["/auth/sign-in"]);
+    expect(asked).toEqual([{ place: "defaults" }]);
     for (const [word, text] of [
       ["stale settings", "They were changed elsewhere. Open these settings again."],
       ["invalid settings", "The service does not accept these values. Open these settings again."],
       ["<private>", "Open these settings again and check them."],
     ] as const) expect(await save(new Response(word, { status: 409 }))).toBe("Defaults were not saved. " + text);
     expect(await save(new Response(null, { status: 503 }))).toBe(503);
-    expect(asked).toHaveLength(2);
-    // Each was one request, and nothing was sent again after the sign-in.
-    expect(sent).toBe(6);
+    expect(asked).toHaveLength(1);
+    expect(sent).toBe(5);
   } finally {
-    globalThis.matrixAsk = before.ask;
-    Object.defineProperty(globalThis, "window", { configurable: true, value: before.window });
+    globalThis.matrixFreshSignIn = undefined;
   }
 });

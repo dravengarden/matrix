@@ -51,3 +51,28 @@ test("a delegation edit carries the owner's Codex budget and launch defaults", a
   );
   expect(response?.ok).toBe(true);
 });
+
+test("a skill change that needs a fresh sign-in leads to one and is sent once", async () => {
+  const body = { scope: "skills", dataset: "owner", operation: "edit", expected_revision: 0, changes: {} };
+  const asked: unknown[] = [];
+  let sent = 0;
+  globalThis.matrixFreshSignIn = (where) => { asked.push(where); };
+  const ask = async (code: string) => {
+    const req = new Request("https://example.test/api/preferences", { method: "PUT", body: JSON.stringify(body) });
+    const reply = await skillRequest(req, "/api/preferences", { settings_integration: true }, async () => {
+      sent++;
+      return Response.json({ error: { code } }, { status: 409 });
+    });
+    const answer: unknown = await reply?.json();
+    return [reply?.status, answer];
+  };
+  try {
+    expect(await ask("revision_conflict")).toEqual([409, { error: { code: "revision_conflict" } }]);
+    expect(asked).toEqual([]);
+    expect(await ask("step_up_required")).toEqual([409, { error: { code: "Sign in again to confirm this change." } }]);
+    expect(asked).toEqual([{ place: "skills" }]);
+    expect(sent).toBe(2);
+  } finally {
+    globalThis.matrixFreshSignIn = undefined;
+  }
+});
