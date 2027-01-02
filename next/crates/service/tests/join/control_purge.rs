@@ -413,9 +413,15 @@ async fn a_deleted_session_takes_its_finished_calls_along() -> Result<()> {
             assert_eq!(said["value"]["result"]["in_trash"], true, "{said}");
             let kept = r.in_time("kept", these("purge", &[TARGET])).await?;
             assert_eq!(kept["value"]["status"], "rejected", "{kept}");
-            ensure!(kept.to_string().contains("call"), "{kept}");
+            ensure!(kept.to_string().contains("move that one first"), "{kept}");
             ensure!(kept.to_string().contains("sessions."), "{kept}");
-            assert_eq!(r.count(BIN_ROWS)?, 1);
+            let child = of("delete", json!({"session_id":"n-c"}));
+            let child = r.in_time("child", child).await?;
+            assert_eq!(status(&child), "accepted", "{child}");
+            let kept = r.in_time("both", these("purge", &[TARGET, "n-c"])).await?;
+            assert_eq!(kept["value"]["status"], "rejected", "{kept}");
+            ensure!(kept.to_string().contains("call between"), "{kept}");
+            assert_eq!(r.count(BIN_ROWS)?, 2);
         }
         r.host.stop().await?;
     }
