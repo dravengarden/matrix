@@ -7,7 +7,7 @@ here=next/tests/claude/whole
 work=$(mktemp -d -p "$(bash tools/gate-tmpdir.sh)")
 trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
 cargo build --quiet --locked -p cowboy-plugin-sdk --bin cowboy-plugin-pack
-(cd next/tools/cutover && cargo build --quiet --locked)
+(cd next/tools/cutover && ../with-llvm cargo build --quiet --locked)
 kind=strict
 [ "$SCENARIO" = shared ] && kind=shared
 python3 "$here/content.py" "${CARGO_TARGET_DIR:-target}/debug/cowboy-plugin-pack" "$work/package" "$kind"

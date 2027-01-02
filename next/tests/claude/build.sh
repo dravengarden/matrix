@@ -27,6 +27,7 @@ mkdir "$work/source"
 git archive HEAD next | tar -xC "$work/source" --strip-components=1
 cd "$work/source"
 python3 tests/claude/instrument.py "$work"
+export CARGO_PROFILE_DEV_CODEGEN_BACKEND=llvm CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc # as tools/with-llvm
 cargo clippy --offline --locked -p service -p service-core -p service-mcp -p account-authority -p machine-floor --tests -- -D warnings
 binary() {
     local name=$1

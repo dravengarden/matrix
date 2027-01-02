@@ -22,6 +22,8 @@ import build_log
 SOURCE = ["every_table_is_named_once", "every_table_of_the_service_is_known",
           "every_route_says_what_it_does_in_the_trash"]
 THREADS = "24" if platform.node().split(".")[0] == "hawk" else "8"
+# The release gate runs behind tools/with-llvm. Everything else is Cranelift.
+CODEGEN = os.environ.get("CARGO_PROFILE_DEV_CODEGEN_BACKEND", "cranelift")
 # One switch back to scratch files on disk.
 PLAIN = bool(os.environ.get("NEXT_TESTS_PLAIN"))
 RAM = Path("/dev/shm/next-tests")
@@ -421,7 +423,7 @@ def check(mode, base, record, lines):
 
 
 def main(mode, base):
-    record = dict(mode=mode, commit=git("rev-parse", "HEAD"), start=time.monotonic(),
+    record = dict(mode=mode, codegen=CODEGEN, commit=git("rev-parse", "HEAD"), start=time.monotonic(),
                   load=os.getloadavg()[0], threads=int(THREADS), result=1)
     lines = []
     try:
@@ -438,7 +440,8 @@ def main(mode, base):
 
 # Use a stable path for Cargo's incremental units, never a shared test result.
 # The caller's Git checkout and its tests see the same files inside this mount.
-POOL = Path("/srv/storage/fast0/agent/cache/next-related-v1")
+# Only Cranelift builds use it. v1 holds what LLVM built before.
+POOL = Path("/srv/storage/fast0/agent/cache/next-related-v2")
 LIMIT = 12 * 1024**3
 
 
@@ -554,7 +557,7 @@ def use_shared(mode):
     # Keep existing warm checkouts (including the landing checkout) on
     # their own incremental history. A shared run writes timings only in
     # the mount, so a new checkout continues to use the same slot.
-    return (mode == "related" and THREADS == "24" and not os.environ.get("CARGO_TARGET_DIR")
+    return (mode == "related" and THREADS == "24" and CODEGEN != "llvm" and not os.environ.get("CARGO_TARGET_DIR")
             and not Path("target/cargo-timings").is_dir() and shutil.which("bwrap"))
 
 
