@@ -21,7 +21,7 @@ pub(in crate::host::mcp) async fn invoke(door: &Door, action: &str, args: Value)
     .await
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn binding_and_owner_gate_every_target_before_reading() -> Result<()> {
     let (_dir, mut door) = fixture()?;
     for op in FAMILY.operations {
@@ -98,7 +98,7 @@ async fn binding_and_owner_gate_every_target_before_reading() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn event_selection_and_search_cannot_reveal_private_frames() -> Result<()> {
     let (_dir, door) = fixture()?;
     _dir.1.write_with(|tx| {
@@ -146,7 +146,7 @@ async fn event_selection_and_search_cannot_reveal_private_frames() -> Result<()>
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn queue_reads_follow_committed_order_and_replacement() -> Result<()> {
     let (_dir, door) = fixture()?;
     let mut db = _dir.1.clone();
@@ -196,7 +196,7 @@ async fn queue_reads_follow_committed_order_and_replacement() -> Result<()> {
 // main.json is the result of running requests.json through main 444e09200a
 // session_reads::{list,read}, event_reads::transcript and errors::call_error.
 // The Hub fixture has no store. Here every published frame is durable.
-#[tokio::test]
+#[tasks::test]
 async fn same_requests_as_main() -> Result<()> {
     let (_dir, door) = fixture()?;
     let requests: Vec<(String, Value)> = serde_json::from_str(include_str!("requests.json"))?;
@@ -219,7 +219,7 @@ async fn same_requests_as_main() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn clear_is_a_boundary_for_usage_and_for_every_transcript_read() -> Result<()> {
     let (_dir, door) = fixture()?;
     let db = &_dir.1;
@@ -263,7 +263,7 @@ async fn clear_is_a_boundary_for_usage_and_for_every_transcript_read() -> Result
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_deep_event_refuses_no_read() -> Result<()> {
     let (_dir, door) = fixture()?;
     let deep = (0..200).fold(json!("widget"), |v, _| json!([v]));

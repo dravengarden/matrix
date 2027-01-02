@@ -2,10 +2,11 @@ namespace Preferences;
 alias Id = Token<"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-", 128>;
 alias Count = Int<0, 9007199254740991>;
 alias Flag = Bool;
-alias Providers = List<Id, 2>;
+alias Providers = List<Id, 3>;
 model CallDefaults {
   codex_preset?: Id;
   antigravity_preset?: Id;
+  claude_preset?: Id;
   enabled: Flag;
   targets: Providers;
   preferred: Id;
@@ -13,10 +14,10 @@ model CallDefaults {
   per_turn: Count;
 }
 model AgentPolicy { memory_tools?: Flag; memory_recall?: Flag; provider: Id; revision: Count; settings?: CallDefaults; }
-alias Policies = List<AgentPolicy, 2>;
+alias Policies = List<AgentPolicy, 3>;
 model AgentCatalog { policies: Policies; open: Count; enabled: Flag; }
 model Contract { state: AgentCatalog; command: AgentPolicy; }
-model SessionRules { codex_preset?: Id; antigravity_preset?: Id; memory_tools?: Flag; memory_recall?: Flag; enabled?: Flag; self_calls?: Flag; targets?: Providers; preferred?: Id; per_turn?: Count; }
+model SessionRules { codex_preset?: Id; antigravity_preset?: Id; claude_preset?: Id; memory_tools?: Flag; memory_recall?: Flag; enabled?: Flag; self_calls?: Flag; targets?: Providers; preferred?: Id; per_turn?: Count; }
 model SessionPolicy { session: Id; provider: Id; base: Count; revision: Count; rules?: SessionRules; }
 model ToolRead { session: Id; change?: SessionPolicy; }
 

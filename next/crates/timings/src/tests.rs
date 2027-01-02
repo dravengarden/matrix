@@ -67,7 +67,7 @@ fn ask(path: &str) -> Request {
         .unwrap()
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_request_is_reported_with_its_template_database_and_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -116,7 +116,7 @@ async fn a_request_is_reported_with_its_template_database_and_bytes() {
     assert!(!log.to_string().contains("secret") && !log.to_string().contains("words"));
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_request_behind_a_held_thread_says_how_long_it_may_have_waited() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -151,7 +151,7 @@ async fn a_request_behind_a_held_thread_says_how_long_it_may_have_waited() {
     assert_eq!(field(&logs[1], "outcome"), "ok");
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_client_that_leaves_is_reported_as_aborted() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -216,7 +216,7 @@ async fn a_dead_or_silent_collector_costs_a_request_nothing() {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn what_was_lost_is_counted_once_the_collector_is_back() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -243,7 +243,7 @@ fn report(extra: Value) -> Vec<u8> {
     .into_bytes()
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_page_reports_ids_and_numbers_but_no_text() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -287,7 +287,7 @@ fn attribute(log: &Value, name: &str) -> Option<Value> {
 }
 
 /// A forged report of the signed-in person. Its numbers stay, its words do not.
-#[tokio::test]
+#[tasks::test]
 async fn an_id_field_keeps_only_what_the_page_and_the_service_make() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -353,7 +353,7 @@ async fn an_id_field_keeps_only_what_the_page_and_the_service_make() {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn the_build_of_a_page_is_the_one_of_its_file() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -373,7 +373,7 @@ async fn the_build_of_a_page_is_the_one_of_its_file() {
 }
 
 /// The way of a report on a slow line, its body above all, is not in the rows.
-#[tokio::test]
+#[tasks::test]
 async fn a_slow_body_does_not_move_what_the_page_measured() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -399,7 +399,7 @@ async fn a_slow_body_does_not_move_what_the_page_measured() {
     assert!(late < 200, "{late} ms late");
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn an_account_and_a_free_method_are_not_in_the_records() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -440,7 +440,7 @@ async fn an_account_and_a_free_method_are_not_in_the_records() {
 }
 
 /// Without a collector the rows wait in memory, whoever sent them.
-#[tokio::test]
+#[tasks::test]
 async fn what_waits_has_a_limit_in_bytes_and_so_has_each_text() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -480,7 +480,7 @@ async fn what_waits_has_a_limit_in_bytes_and_so_has_each_text() {
     assert!(lost > 500.0, "{lost} of 2000 lost");
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn runtime_rows_join_by_trace_and_exclude_free_text() {
     use runtime::{Measurement, ResultCode, Stage};
     let temp = tempfile::tempdir().unwrap();
@@ -508,7 +508,7 @@ async fn runtime_rows_join_by_trace_and_exclude_free_text() {
     assert!(!r.to_string().contains("private"));
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn faults_and_smoothness_of_a_page_arrive_without_any_text() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -549,7 +549,7 @@ async fn faults_and_smoothness_of_a_page_arrive_without_any_text() {
     assert_eq!(timings.status()["lost"], 0);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_compressed_answer_tells_its_size_before_and_the_time_it_took() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -582,7 +582,7 @@ async fn the_service_samples_itself_once_a_minute() {
     }
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_packed_report_is_read_and_cannot_grow_past_the_limit() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");
@@ -608,7 +608,7 @@ async fn a_packed_report_is_read_and_cannot_grow_past_the_limit() {
     assert_eq!(collected(&listener).await.len(), 1);
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn what_came_by_a_place_says_so_and_a_free_word_does_not() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("in.sock");

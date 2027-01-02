@@ -4,7 +4,7 @@ use super::{
     errors::{self, Error, argument, only_keys, text},
     patient, protected,
 };
-use crate::join::control::{INVALID, Target, acts, again, past::NEEDS_PERSON};
+use crate::join::control::{INVALID, Target, acts, again, create::No, past::NEEDS_PERSON};
 use serde_json::{Value, json};
 
 pub(super) const PART: Part = Part {
@@ -265,6 +265,16 @@ async fn single(write: Write) -> Value {
 pub(super) fn settle(write: &Write, done: anyhow::Result<()>, no: impl Fn(&str) -> Value) -> Value {
     let Err(error) = done else {
         return write.settled(None);
+    };
+    // A rule about what sessions may begin. It has a code and a reason.
+    let error = match error.downcast::<No>() {
+        Ok(No(code, detail)) => {
+            return write.refused(Error {
+                code: code.into(),
+                detail,
+            });
+        }
+        Err(error) => error,
     };
     let said = error.to_string();
     // The request itself was wrong, and stays so.

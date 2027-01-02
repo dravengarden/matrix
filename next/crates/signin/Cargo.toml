@@ -28,6 +28,7 @@ url = "2"
 zeroize = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
+tasks = { path = "../tasks", features = ["simulated"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "io-util", "rt-multi-thread"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }

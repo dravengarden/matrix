@@ -120,7 +120,7 @@ impl Joined {
         if self.memory.is_none()
             || self.memory_defaults.owner != *owner
             || reg.project().is_none()
-            || !matches!(reg.provider.as_str(), "codex" | "antigravity")
+            || !agent_defaults::supported(&reg.provider)
             || reg.account().unwrap_or(&self.original) != self.scope
             || manage::resting(tx, s)?
         {

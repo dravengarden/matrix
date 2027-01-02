@@ -122,7 +122,7 @@ mod tests {
         Ok(release)
     }
 
-    #[tokio::test]
+    #[tasks::test]
     async fn the_health_answer_does_not_wait_for_the_ledger() -> Result<()> {
         let root = tempfile::tempdir()?;
         let db = ledger(root.path())?;

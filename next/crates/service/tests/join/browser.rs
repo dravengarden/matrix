@@ -167,7 +167,7 @@ fn holds(path: &Path, text: &[u8]) -> bool {
     fs::read(path).is_ok_and(|all| all.windows(text.len()).any(|w| w == text))
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "requires the staged session Pack"]
 async fn browsers_stay_with_their_person_and_account() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -184,12 +184,7 @@ async fn browsers_stay_with_their_person_and_account() -> Result<()> {
     let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
     cfg["machine_browsers"] = json!({"fixture":"fixture","other":"fixture"});
     fs::write(&path, cfg.to_string())?;
-    let log = root.join("log");
-    let mut program = tokio::process::Command::new(BIN);
-    program
-        .env("RUST_LOG", "trace")
-        .stderr(fs::File::create(&log)?);
-    let host = Process::launch(&path, program).await?;
+    let host = Process::start(&path).await?;
     let list = host.request("/v1/projects", None, &person()).await?.1;
     assert_eq!(
         list.matches("\"machine_browser\":true").count(),

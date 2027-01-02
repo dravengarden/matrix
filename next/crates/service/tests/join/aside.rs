@@ -262,7 +262,7 @@ async fn rejected_valid_proposal_does_not_loop() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "killed by test-kills.py"]
 async fn recovery_interrupt() -> Result<()> {
     let path = std::path::PathBuf::from(std::env::var_os("JOIN_TEST_ROOT").unwrap());
@@ -273,7 +273,7 @@ async fn recovery_interrupt() -> Result<()> {
     anyhow::bail!("did not reach the cut")
 }
 
-#[tokio::test]
+#[tasks::test]
 #[ignore = "reopens the journal from test-kills.py"]
 async fn recovery_check() -> Result<()> {
     let path = std::path::PathBuf::from(std::env::var_os("JOIN_TEST_ROOT").unwrap());

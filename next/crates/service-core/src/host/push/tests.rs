@@ -150,7 +150,7 @@ fn rv_end_everywhere() -> Result<()> {
         })
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn a_sign_out_forgets_the_device_it_names() -> Result<()> {
     let root = tempfile::tempdir()?;
     let Fixture {
@@ -251,7 +251,7 @@ fn push_scope_survives_protocol_changes_only_for_the_same_installation_owner_and
     Ok(())
 }
 
-#[tokio::test]
+#[tasks::test]
 async fn only_the_person_looking_at_their_own_session_can_defer_push() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let Fixture { db, push, .. } = fixture(dir.path())?;

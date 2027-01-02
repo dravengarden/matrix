@@ -30,6 +30,7 @@ tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "signal",
 claude-open = ["service-core/claude-open"]
 
 [dev-dependencies]
+tasks = { path = "../tasks", features = ["simulated"] }
 png = "0.18"
 service-core = { path = "../service-core", features = ["mcp-fixture"] }
 ledger = { path = "../ledger" }

@@ -28,23 +28,19 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-/// The worker reads a prompt which starts with one of these as an order to
-/// sign out, or to sign in to a tool server. Its own reading: spaces around
-/// the slash do not count, nor does the case.
-fn changes_sign_in(text: &str) -> bool {
+/// The worker reads a prompt which starts with one of these as an order, for
+/// example to sign out, or to sign in to a tool server. Its own reading:
+/// spaces around the slash do not count, nor does the case.
+fn is_command(text: &str, names: &[&str]) -> bool {
     let space = |c: char| c.is_whitespace() || c == '\u{feff}';
     let Some(command) = text.trim_start_matches(space).strip_prefix('/') else {
         return false;
     };
     let name = command.trim_start_matches(space).split(space).next();
-    name.is_some_and(|name| ["logout", "mcp"].contains(&name.to_lowercase().as_str()))
+    name.is_some_and(|name| names.contains(&name.to_lowercase().as_str()))
 }
 
 impl Joined {
-    fn has_commands(&self, reg: &Registration) -> bool {
-        self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Codex)
-    }
-
     /// The position of the newest list, zero before the first one.
     pub(super) fn describe_commands(
         &self,
@@ -55,7 +51,7 @@ impl Joined {
         if self.offers.commands
             && matches!(
                 self.provider_kinds.get(&reg.digest),
-                Some(ProviderKind::Codex | ProviderKind::Antigravity)
+                Some(ProviderKind::Codex | ProviderKind::Antigravity | ProviderKind::Claude)
             )
         {
             row.commands = Some(tx.kept_row(
@@ -69,14 +65,34 @@ impl Joined {
 
     pub(super) fn check_text(&self, reg: &Registration, text: &str) -> Result<()> {
         ensure!(
-            !self.has_commands(reg) || !changes_sign_in(text),
+            !match self.provider_kinds.get(&reg.digest) {
+                Some(ProviderKind::Codex) => is_command(text, &["logout", "mcp"]),
+                Some(ProviderKind::Claude) => is_command(text, &["login", "logout", "mcp"]),
+                _ => false,
+            },
             "not accepted: this command can change a sign-in"
         );
         Ok(())
     }
 
+    /// The command would reach every model, also those that only a person
+    /// chooses. A session sets the model of another one by its option.
+    pub(super) fn check_agent_text(&self, reg: &Registration, text: &str) -> Result<()> {
+        ensure!(
+            self.provider_kinds.get(&reg.digest) != Some(&ProviderKind::Claude)
+                || !is_command(text, &["model"]),
+            "not accepted: only a person changes the model of Claude with a command"
+        );
+        Ok(())
+    }
+
     /// Never says so about a command which an earlier release has stored.
-    pub(super) fn check_command(&self, reg: &Registration, request: &Request) -> Result<()> {
+    pub(super) fn check_command(
+        &self,
+        reg: &Registration,
+        request: &Request,
+        person: bool,
+    ) -> Result<()> {
         let (Some((operation, session)), Some(text)) = (
             request.key(),
             match request {
@@ -91,6 +107,9 @@ impl Joined {
         if self.db.item(&key(session), &command(operation))?.is_some() {
             return Ok(());
         }
+        if !person {
+            self.check_agent_text(reg, text)?;
+        }
         self.check_text(reg, text)
     }
 }
@@ -104,7 +123,7 @@ fn reads_a_command_like_the_worker() {
         "\u{feff}/\u{a0}mcp\treconnect",
         "/mcp",
     ] {
-        assert!(changes_sign_in(text), "{text:?}");
+        assert!(is_command(text, &["logout", "mcp"]), "{text:?}");
     }
     for text in [
         "logout",
@@ -116,7 +135,7 @@ fn reads_a_command_like_the_worker() {
         "/",
         "",
     ] {
-        assert!(!changes_sign_in(text), "{text:?}");
+        assert!(!is_command(text, &["logout", "mcp"]), "{text:?}");
     }
 }
 
