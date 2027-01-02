@@ -400,6 +400,21 @@ impl Machines {
             route.send_login(&peer.link, active, c)
         })
     }
+    /// Send the one reset that a person confirmed to this Machine, or nothing.
+    pub(super) fn spend_reset(
+        &self,
+        route: &Route,
+        order: &super::storage::login::ResetOrder,
+    ) -> Result<tokio::sync::oneshot::Receiver<super::storage::login::Spent>> {
+        let peer = self.peers.get(&route.machine).context("unknown Machine")?;
+        let state = peer.presence.lock().unwrap();
+        let active = state
+            .active
+            .filter(|_| state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review())
+            .context("Machine offline")?;
+        let login = route.login().context("login unavailable")?;
+        login.spend_reset(order, &|c| route.send_login(&peer.link, active, c))
+    }
     pub(super) fn inventory(&self, generation: bool) -> Vec<crate::account_contract::MachineRow> {
         self.peers
             .iter()
@@ -424,6 +439,9 @@ impl Machines {
             .get(machine)
             .is_some_and(|p| p.presence.lock().unwrap().active.is_none())
     }
+    pub(super) fn timings(&self) -> Option<&timings::Timings> {
+        self.traces.as_ref().map(|t| t.timings())
+    }
     pub(super) fn away(&self) -> BTreeMap<String, Option<u64>> {
         self.peers
             .iter()
@@ -441,16 +459,22 @@ impl Machines {
             .with_state(self)
     }
 
-    pub fn stopping(&self) -> bool {
+    pub(super) fn draining(&self) -> bool {
         self.draining.load(std::sync::atomic::Ordering::Acquire)
-            || self.outgoing.try_read().is_err()
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.draining() || self.outgoing.try_read().is_err()
+    }
+
+    pub(super) fn close_admission(&self) {
+        self.draining
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     // Keep authorities and dispatch alive until admitted gateway requests
     // have sent their replies. Never wait indefinitely for a stuck program.
     pub(super) async fn drain_gateway(&self) {
-        self.draining
-            .store(true, std::sync::atomic::Ordering::Release);
         let until = tokio::time::Instant::now() + Duration::from_secs(1);
         while self.peers.values().any(|p| p.link.gateway_pending()) {
             if tokio::time::Instant::now() >= until {
@@ -597,6 +621,16 @@ impl Machines {
                 connecting,
             );
         }
+        let mut line = self.traces.as_ref().map(|traces| {
+            let number = self.peers.keys().take_while(|id| **id != *name).count() as u64 + 1;
+            let since = session.peer.presence.lock().unwrap().away;
+            traces.machine(number, since.map_or(0, |at| now().saturating_sub(at)))
+        });
+        let mut ended = |why| {
+            if let Some(line) = &mut line {
+                line.end = why;
+            }
+        };
         let mut refresh = session.refresh()?;
         let revoked = access.revoked();
         tokio::pin!(revoked);
@@ -605,11 +639,11 @@ impl Machines {
         while !ws.lock().unwrap().stuck(SILENCE) {
             tokio::select! {
                 biased;
-                _=&mut revoked=>break,
-                _=tokio::time::sleep_until(deadline)=>break,
-                _=&mut rx=>break,
+                _=&mut revoked=>{ended("revoked");break},
+                _=tokio::time::sleep_until(deadline)=>{ended("silent");break},
+                _=&mut rx=>{ended("replaced");break},
                 _=async { if let Some(at)=refresh {tokio::time::sleep_until(at).await} else {std::future::pending::<()>().await} }=>{refresh=session.refresh()?},
-                moved=poll_fn(|cx|ws.lock().unwrap().drain(cx))=>{if moved.is_err(){break}},
+                moved=poll_fn(|cx|ws.lock().unwrap().drain(cx))=>{if moved.is_err(){ended("broken");break}},
                 frame=poll_fn(|cx|ws.lock().unwrap().next(cx))=>{
                     match frame {
                         Some(Ok(Message::Text(text)))=>{
@@ -665,7 +699,7 @@ impl Machines {
                             if floor {refresh=session.refresh()?}
                         }
                         Some(Ok(Message::Ping(_) | Message::Pong(_)))=>{},
-                        _=>break,
+                        _=>{ended("closed");break},
                     }
                 }
             }

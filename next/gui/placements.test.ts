@@ -3,7 +3,7 @@ import { test, expect } from "bun:test";
 import { accounts as accounts_ } from "./accounts.ts";
 import { accountName } from "./names.ts";
 import { agents, choices, duplicateOptions, machines, options, placeIn, placement, wanted } from "./placements.ts";
-const placements = (raw: unknown) => ["codex", "antigravity", "deepseek-harness", "matrix-pi-openai", "claude-code"].flatMap((p) => choices(raw, p));
+const placements = (raw: unknown) => ["codex", "antigravity", "deepseek-harness", "matrix-pi-openai", "matrix-pi-deepseek", "claude-code"].flatMap((p) => choices(raw, p));
 const projects = [
   { name: "alpha", machine: "one" },
   { name: "beta", machine: "two" },
@@ -199,8 +199,7 @@ test("unconfirmed accounts remain available only to account settings", () => {
   expect(placements({ projects, accounts: [{ ...item, ready: true }] })).toHaveLength(1);
 });
 
-test("Pi requires a named placement on the selected Machine", () => {
-  const provider = "matrix-pi-openai";
+test.each(["matrix-pi-openai", "matrix-pi-deepseek"])("%s requires a named placement on the selected Machine", (provider) => {
   expect(placements({ projects, accounts: [{ provider, scope: "paid", machine: "two", ready: true }] })).toEqual([
     { provider, machine: "two", account: "paid", project: "beta" },
   ]);

@@ -60,7 +60,7 @@ function HeadingBadge({ n }: { n: number }): ReactNode {
   return (
     <span
       style={{
-        fontFamily: "ui-monospace, monospace",
+        fontFamily: "ui-monospace, SFMono-Regular, monospace",
         fontWeight: 700,
         fontSize: "0.8rem",
         lineHeight: 1,

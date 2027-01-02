@@ -12,6 +12,7 @@
 // hand every time. This module owns the two things that were implicit in that
 // hand-typed "continue": what the agent is told, and when offering it is honest.
 
+import { CONTEXT_FULL_COPY, LENGTH_LIMIT_COPY, prettifyCrashDetail } from "./crashDetail";
 import type { Status } from "./protocol";
 
 /**
@@ -37,6 +38,14 @@ export function canContinueFailedTurn(status: Status): boolean {
   // it, which is what the reader wants). `starting` is still booting, and
   // `exited`/`crashed`/`interrupted` have no worker to continue.
   return status === "running" || status === "busy";
+}
+
+/** A limit of the model ended the turn, not the transport. Continuing with the
+ *  words above would be false, and a full conversation would only fail again. */
+export function needsAnotherStep(detail: string | null): boolean {
+  if (detail === null) return false;
+  const text = prettifyCrashDetail(detail);
+  return text === LENGTH_LIMIT_COPY || text === CONTEXT_FULL_COPY;
 }
 
 /** Fields for the one telemetry event this surface emits. The point is to turn

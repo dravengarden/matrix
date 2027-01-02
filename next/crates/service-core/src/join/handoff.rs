@@ -125,6 +125,10 @@ pub(super) fn commit(tx: &Transaction<'_>, q: &Handoff, destination: &str, now: 
         "agent changed"
     );
     tx.execute("INSERT INTO service_continuations VALUES(?,?) ON CONFLICT(source) DO UPDATE SET session=excluded.session",(destination,&q.session))?;
+    // The person chose it for this work, whichever agent goes on with it.
+    if renewal::installed(tx)? {
+        tx.execute("INSERT OR IGNORE INTO service_cache_choices SELECT ?,enabled FROM service_cache_choices WHERE session=?",(destination,&q.session))?;
+    }
     tx.execute("INSERT INTO service_activity(session,created,changed,title) SELECT ?1,?2,?2,title FROM service_activity WHERE session=? AND title<>'' ON CONFLICT(session) DO UPDATE SET title=excluded.title",(destination,now,&q.session))?;
     v.operation = q.operation.clone();
     v.destination = Some(destination.into());

@@ -199,6 +199,58 @@ fn display_names_need_one_clear_target() -> Result<()> {
     Ok(())
 }
 
+/// Which Machines share the Google sign-in is a list in the settings, of any length.
+#[test]
+fn only_listed_and_proven_machines_share_the_google_sign_in() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let config = setup(temp.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&config)?)?;
+    let names = ["hawk", "falcon", "head", "later"];
+    let places: Vec<_> = names
+        .iter()
+        .map(|m| json!({"machine":m,"exit":"192.0.2.10","network":"ipv4_only_v1"}))
+        .collect();
+    let mut policy: Value =
+        serde_json::from_slice(include_bytes!("../../../host/accounts/antigravity.json"))?;
+    policy["places"] = json!(places);
+    policy["own_login_allowed"] = json!(true);
+    let plugin: Value =
+        serde_json::from_slice(include_bytes!("../../../plugins/antigravity/account.json"))?;
+    cfg["account_vault"] = json!(temp.path().join("vault"));
+    cfg["shared_provider_machines"] = json!(names);
+    for (i, name) in names.iter().enumerate() {
+        cfg["machines"][name] = json!(format!("{i}").repeat(64));
+        cfg["floors"][name] = json!({"path":"/fixture","digest":"a".repeat(64)});
+        let scope = if i == 0 {
+            "google".into()
+        } else {
+            format!("google-{name}")
+        };
+        cfg["accounts"][scope] = json!({
+            "policy":policy,"plugin":plugin,"place":places[i],"one_sign_in":"google",
+            "service_signer":"/signer","provider_directory":"/provider","provider_policy":"/grant",
+            "auth_contract_fingerprint":"contract","admitted":true,"provider":"antigravity",
+            "provider_account_id":"11111111-2222-4333-8444-555555555555","provider_version":"1",
+            "provider_generation_digest":"digest","generation":"worker","cwd":"/"});
+    }
+    let accepted = |cfg: &Value| -> Result<bool> {
+        fs::write(&config, cfg.to_string())?;
+        Ok(Config::read(&config).is_ok())
+    };
+    fs::write(&config, cfg.to_string())?;
+    Config::read(&config)?;
+    for name in names {
+        let mut bad = cfg.clone();
+        bad["shared_provider_machines"] =
+            json!(names.iter().filter(|n| **n != name).collect::<Vec<_>>());
+        assert!(!accepted(&bad)?, "{name} is not listed");
+        let mut bad = cfg.clone();
+        bad["floors"].as_object_mut().unwrap().remove(name);
+        assert!(!accepted(&bad)?, "{name} has no network rule");
+    }
+    Ok(())
+}
+
 async fn admin(cfg: &Path, action: &str, kind: &str, name: &str) -> Result<String> {
     let result = tokio::process::Command::new(BIN)
         .arg("credentials")
@@ -238,7 +290,7 @@ impl Process {
         harness: bool,
     ) -> Result<Self> {
         let mut lines = BufReader::new(child.stdout.as_mut().unwrap()).lines();
-        let addr = timeout(Duration::from_secs(15), async {
+        let addr = awaited(async {
             loop {
                 let line = lines.next_line().await?.context("no listener")?;
                 if harness && (line.is_empty() || line == "running 1 test") {
@@ -247,7 +299,7 @@ impl Process {
                 return Ok::<SocketAddr, anyhow::Error>(line.parse()?);
             }
         })
-        .await??;
+        .await?;
         let settings: Value = serde_json::from_slice(&fs::read(config)?)?;
         let ledger = PathBuf::from(settings["ledger"].as_str().context("fixture ledger")?)
             .join("ledger.sqlite");
@@ -295,7 +347,7 @@ impl Process {
         );
         stream.write_all(request.as_bytes()).await?;
         let mut text = String::new();
-        timeout(Duration::from_secs(5), stream.read_to_string(&mut text)).await??;
+        awaited(stream.read_to_string(&mut text)).await?;
         let (head, body) = text.split_once("\r\n\r\n").context("HTTP")?;
         Ok((head[9..12].parse()?, body.to_owned()))
     }
@@ -310,12 +362,12 @@ impl Process {
                 .status()?
                 .success()
         );
-        ensure!(
-            timeout(Duration::from_secs(15), self.child.wait())
-                .await??
-                .success(),
-            "unclean exit"
+        let ended = within(
+            Duration::from_secs(20),
+            "the limits of a stop add up to 14 s, whatever is still open",
+            self.child.wait(),
         );
+        ensure!(ended.await?.success(), "unclean exit");
         // Exercise the real return reader on every cleanly stopped test
         // service, including scenarios outside the all-offers fixture.
         let db = rusqlite::Connection::open_with_flags(
@@ -349,11 +401,20 @@ async fn read(socket: &mut Socket) -> Result<Value> {
 }
 /// Also the clean-up after a deletion for good. No other test may see that.
 async fn read_any(socket: &mut Socket) -> Result<Value> {
-    let text = timeout(Duration::from_secs(4), socket.next())
-        .await?
-        .context("closed")??;
-    let frame: Value = serde_json::from_str(text.to_text()?)?;
-    Ok(frame)
+    // One limit for all: the pings of the service must not stretch it.
+    awaited(async {
+        loop {
+            let message = socket.next().await.context("closed")??;
+            if let Message::Ping(bytes) = &message
+                && let Some(facts) = floor::reply(bytes)?
+            {
+                socket.send(Message::Text(facts.into())).await?;
+                continue;
+            }
+            return Ok(serde_json::from_str(message.to_text()?)?);
+        }
+    })
+    .await
 }
 fn keypair(path: &Path) -> Result<String> {
     ensure!(
@@ -396,6 +457,7 @@ async fn challenge(process: &Process) -> Result<(Socket, Value)> {
     let (mut socket, _) = connect_async(req).await?;
     let challenge = read(&mut socket).await?;
     assert_eq!(challenge["proof_version"], 3);
+    floor::connected(&challenge);
     Ok((socket, challenge))
 }
 async fn dial(process: &Process, key: &Path, encryption: &str) -> Result<Socket> {
@@ -527,18 +589,23 @@ async fn online(process: &Process, key: &Path, encryption: &str) -> Result<Socke
                 .into(),
         ))
         .await?;
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         while !process.health().await?["machine_away_since_ms"]["fixture"].is_null() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     Ok(socket)
 }
 async fn closed(socket: &mut Socket) -> Result<()> {
     assert!(matches!(
-        timeout(Duration::from_secs(3), socket.next()).await?,
+        within(
+            Duration::from_secs(8),
+            "closed by a decision, not by the 10 s for a proof or the 30 s of silence",
+            socket.next()
+        )
+        .await,
         None | Some(Err(_)) | Some(Ok(Message::Close(_)))
     ));
     Ok(())
@@ -607,9 +674,7 @@ async fn enrolled_identity_reconnect_health_and_sigterm() -> Result<()> {
     closed(&mut dial(&second, &key, &STANDARD.encode([2; 32])).await?).await?;
     a.send(Message::Ping(b"still here".to_vec().into())).await?;
     assert_eq!(
-        timeout(Duration::from_secs(2), a.next())
-            .await?
-            .context("live socket cut")??,
+        awaited(a.next()).await.context("live socket cut")??,
         Message::Pong(b"still here".to_vec().into())
     );
     assert!(second.health().await?["machine_away_since_ms"]["fixture"].is_null());
@@ -700,7 +765,7 @@ async fn a_lost_service_comes_back_from_its_copy_alone() -> Result<()> {
     ensure!(!run("--release-restored", &cfg)?.status.success());
     let host = Process::start(&cfg).await?;
     websocket::enroll(&host, old.path()).await?;
-    let copy = timeout(Duration::from_secs(5), async {
+    let copy = awaited(async {
         loop {
             for file in fs::read_dir(old.path().join("backups"))? {
                 let file = file?;
@@ -711,7 +776,7 @@ async fn a_lost_service_comes_back_from_its_copy_alone() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await??;
+    .await?;
     host.stop().await?;
 
     let new = tempfile::tempdir()?;
@@ -811,12 +876,12 @@ async fn backup_after_return_preserves_empty_and_populated_unknown_tables() -> R
     drop(db);
     let host = Process::start(&cfg).await?;
     let result = copies.join("backup-result");
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while !result.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await?;
+    .await;
     host.stop().await?;
     assert_eq!(fs::read_to_string(&result)?.trim(), "ok");
     let packed = fs::read_dir(&copies)?
@@ -836,12 +901,12 @@ async fn backup_after_return_preserves_empty_and_populated_unknown_tables() -> R
         fs::remove_file(&result)?;
         rusqlite::Connection::open(ledger.join("ledger.sqlite"))?.execute_batch(sql)?;
         let host = Process::start(&cfg).await?;
-        timeout(Duration::from_secs(5), async {
+        awaited(async {
             while !result.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
-        .await?;
+        .await;
         host.stop().await?;
         assert_eq!(fs::read_to_string(&result)?.trim(), "ok");
     }
@@ -909,7 +974,7 @@ async fn local_backup_on_start_and_request() -> Result<()> {
     );
     let host = Process::start(&cfg).await?;
     async fn next(host: &Process, previous: u64) -> Result<u64> {
-        timeout(Duration::from_secs(5), async {
+        awaited(async {
             loop {
                 if let Some(ms) = host.health().await?["last_backup_ms"]
                     .as_u64()
@@ -920,7 +985,7 @@ async fn local_backup_on_start_and_request() -> Result<()> {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
-        .await?
+        .await
     }
     let first = next(&host, 0).await?;
     ensure!(
@@ -989,7 +1054,12 @@ async fn only_verified_callers_read_data_and_admin_names_are_separate() -> Resul
         stream.write_all(head.as_bytes()).await?;
         stream.write_all(&[b'x'; 65537]).await?;
         let mut status = [0; 12];
-        timeout(Duration::from_secs(2), stream.read_exact(&mut status)).await??;
+        within(
+            Duration::from_secs(2),
+            "refused before the 3 s that a stranger's body may take",
+            stream.read_exact(&mut status),
+        )
+        .await?;
         assert_eq!(&status, b"HTTP/1.1 401", "{path}");
     }
     let large = "x".repeat(70_000);
@@ -1099,7 +1169,7 @@ async fn partial(host: &Process) -> Result<TcpStream> {
     let mut stream = TcpStream::connect(host.addr).await?;
     stream.write_all(format!("POST /api/machine/enroll HTTP/1.1\r\nHost: {NAME}\r\nContent-Length: 99\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").as_bytes()).await?;
     let mut response = [0; 25];
-    timeout(Duration::from_secs(2), stream.read_exact(&mut response)).await??;
+    awaited(stream.read_exact(&mut response)).await?;
     assert_eq!(&response, b"HTTP/1.1 100 Continue\r\n\r\n");
     stream.write_all(b"{").await?;
     Ok(stream)
@@ -1144,7 +1214,7 @@ impl Process {
     async fn advance(&self, elapsed: Duration) -> Result<()> {
         let mut clock = self.clock.as_ref().context("test clock")?.lock().await;
         clock.0.write_u64(elapsed.as_millis().try_into()?).await?;
-        ensure!(timeout(Duration::from_secs(15), clock.1.read_u8()).await?? == 1);
+        ensure!(awaited(clock.1.read_u8()).await? == 1);
         Ok(())
     }
 }
@@ -1196,8 +1266,9 @@ async fn one_small_hello_frame_before_proof() -> Result<()> {
         .get_mut()
         .write_all(&[0x81, 0xff, 0, 0, 0, 0, 0, 1, 0, 0])
         .await?;
+    let early = "the size is refused from the header, not after the 10 s for a proof";
     let Some(Ok(Message::Close(Some(close)))) =
-        timeout(Duration::from_secs(1), socket.next()).await?
+        within(Duration::from_secs(8), early, socket.next()).await
     else {
         anyhow::bail!("expected a size refusal")
     };
@@ -1208,7 +1279,7 @@ async fn one_small_hello_frame_before_proof() -> Result<()> {
         .get_mut()
         .write_all(&[0x01, 0xfe, 0x01, 0x00])
         .await?;
-    timeout(Duration::from_secs(1), closed(&mut socket)).await??;
+    closed(&mut socket).await?;
     host.stop().await
 }
 
@@ -1239,8 +1310,18 @@ async fn sign_in_requires_registration_counters_and_the_matching_export() -> Res
     service::host::initialize(&Config::read(&path)?).await
 }
 
+#[path = "join/awaited.rs"]
+mod awaited;
+use awaited::{NEVER, awaited, within};
+/// For a loop that asks again and has its own last words.
+fn asking() -> impl Iterator<Item = ()> {
+    let end = std::time::Instant::now() + NEVER;
+    std::iter::from_fn(move || (std::time::Instant::now() < end).then_some(()))
+}
 #[path = "join/extension_start.rs"]
 mod extension_start;
+#[path = "join/floor.rs"]
+mod floor;
 #[path = "join/websocket.rs"]
 mod websocket;
 

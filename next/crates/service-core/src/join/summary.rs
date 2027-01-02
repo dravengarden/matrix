@@ -190,6 +190,7 @@ impl Joined {
                 && tx.query_row("SELECT EXISTS(SELECT 1 FROM service_runs WHERE session=? AND worker=? AND exited=0)", (&row.session, worker), |r| r.get::<_,bool>(0))?
             {
                 row.background = Some(count.into());
+                row.passive = states::daemons(tx, &row.session, count)?;
             }
             if let Some(task) = &reg.delegation
                 && row.call.is_none()
@@ -248,6 +249,7 @@ impl Joined {
             self.describe_commands(tx, row, reg)?;
             self.describe_mode(tx, row, reg)
         })?;
+        row.task = self.task_name(row, reg)?;
         row.watching = self.sidebar_watches(&row.session, reg)?;
         let session = &row.session;
         let active = self.db.read_with(|tx| {
@@ -268,7 +270,7 @@ impl Joined {
                 row.last = last;
                 row.changed_ms = row.changed_ms.max(changed);
             }
-            if let Some(v) = latest_after(tx, session, "context_usage", clearing::position(tx, session)?)? {
+            if let Some(v) = latest_after(tx, session, "context_usage", renewal::context_start(tx, session)?)? {
                 let mut data=json!({"used":v["used"],"size":v["size"]});
                 if let Some(at) = v["observed_at_ms"].as_u64().filter(|t| *t > 0 && *t < (1<<53)) {data["observed_at_ms"]=json!(at);}
                 row.context=serde_json::from_value(data).ok();

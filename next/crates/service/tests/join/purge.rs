@@ -42,13 +42,13 @@ async fn kept(host: &Process, s: &str, version: &Value, why: &str) -> Result<()>
 }
 /// The same once the service has heard of all that goes before it.
 async fn at_last(host: &Process, s: &str, why: &str) -> Result<()> {
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while kept(host, s, &version(host, s).await?, why).await.is_err() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok(())
     })
-    .await?
+    .await
 }
 async fn version(host: &Process, s: &str) -> Result<Value> {
     let ask = json!({"tag":"history","session":s});
@@ -58,7 +58,7 @@ async fn version(host: &Process, s: &str) -> Result<Value> {
 }
 /// Gone as soon as its worker has ended.
 async fn erased(host: &Process, s: &str) -> Result<Value> {
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         loop {
             let at = version(host, s).await?;
             let answer = erase(host, s, &at).await?;
@@ -69,7 +69,6 @@ async fn erased(host: &Process, s: &str) -> Result<Value> {
         }
     })
     .await
-    .with_context(|| s.to_owned())?
 }
 async fn put(host: &Process, data: &str) -> Result<String> {
     let digest = format!("{:x}", Sha256::digest(data));
@@ -123,6 +122,18 @@ fn rows(root: &Path) -> Result<Rows> {
         list.sort();
     }
     Ok(all)
+}
+/// What the service noted of conversations that the provider still has.
+pub(super) fn remains(root: &Path) -> Result<Vec<Value>> {
+    let db = rusqlite::Connection::open_with_flags(
+        root.join("ledger/ledger.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    db.prepare("SELECT body FROM service_about_layout WHERE owner GLOB 'provider-conversation*' ORDER BY owner")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .map(|body| Ok(serde_json::from_str(&body?)?))
+        .collect()
 }
 /// What names this session, by table.
 fn naming(root: &Path, session: &str) -> Result<Vec<String>> {
@@ -243,14 +254,13 @@ async fn rest(l: &mut Lab, seq: u64) -> Result<()> {
 }
 
 async fn wait_for(root: &Path, table: &str, count: usize) -> Result<()> {
-    timeout(Duration::from_secs(10), async {
+    awaited(async {
         while rows(root)?.get(table).map_or(0, Vec::len) != count {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .with_context(|| table.to_owned())?
 }
 
 #[tokio::test]
@@ -287,14 +297,14 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
     worker["generation"] = next["session"]["generation"].clone();
     send(&mut l.ws, json!({"type":"snapshot","worker":worker})).await?;
     send(&mut l.ws, json!({"type":"worker_event","session_id":"n-b","worker_epoch":"other","runtime_seq":1,"event":{"event":"status","state":"running"}})).await?;
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while history(&l.host, "n-b").await?["summary"]["last"] != 1 {
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .context("waiting for the second worker's status")??;
+    .context("waiting for the second worker's status")?;
     let at = version(&l.host, "n-a").await?;
     let ask = plan("one", "n-a", &at).to_string();
     for headers in [agent.as_str(), ""] {
@@ -357,6 +367,8 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
         "deliveries",
         "effects",
         "log",
+        // Where its conversation is, see `remains`.
+        "service_about_layout",
         "service_trash_plans",
         "service_tree_names",
         "snapshots",
@@ -579,8 +591,19 @@ async fn an_unknown_outcome_keeps_a_session() -> Result<()> {
     lost["state"] = json!("exited");
     lost["exit_detail"] = json!("worker exited");
     again(&mut l, vec![lost]).await?;
-    let away = soon(&l.host, &change("trash", "away")).await;
-    if away.is_ok() {
+    // Either answer keeps the session, as soon as the loss was processed.
+    let mut away = None;
+    for () in asking() {
+        match api(&l.host, &change("trash", "away")).await {
+            Ok(_) => away = Some(true),
+            Err(e) if e.to_string().contains("unknown") => away = Some(false),
+            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+        if away.is_some() {
+            break;
+        }
+    }
+    if away.context("no answer to the deletion")? {
         for _ in 0..20 {
             let at = version(&l.host, "n-a").await?;
             let answer = erase(&l.host, "n-a", &at).await?;
@@ -716,9 +739,15 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     }
     let tree = copy_of(&host, &mut ws, "n-b").await?;
     event(&mut ws, 6, json!({"event":"error","message":SECRET})).await?;
+    for seq in [7, 8] {
+        event(&mut ws, seq, json!({"event":"update","update":{"sessionUpdate":"cowboy_subagent","sessionId":"helper","title":SECRET,"state":"completed"}})).await?;
+    }
+    assert!(remains(root.path())?.is_empty());
     soon(&host, &change("trash", "away")).await?;
     workers::next(&mut ws, "hibernate_session").await?;
-    send(&mut ws, json!({"type":"snapshot","worker":slept(&start,6)})).await?;
+    let mut rested = slept(&start, 8);
+    rested["agent_session_id"] = json!("thread");
+    send(&mut ws, json!({"type":"snapshot","worker":rested})).await?;
     at_last(&host, "n-a", "a copy of it has not started").await?;
     reply(&mut ws, tree, "/worktrees/n-b", true).await?;
     let copy = workers::next(&mut ws, "ensure_session").await?;
@@ -734,6 +763,28 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     let gone = erased(&host, "n-a").await?;
     assert_eq!(gone["gone"], json!([{"session":"n-a","archived":true}]));
     assert!(!mentions(root.path(), SECRET)?);
+    // The provider still has both. Where they are is known, and no word of them.
+    let left = remains(root.path())?;
+    assert_eq!(
+        left.iter()
+            .map(|r| (r["conversation"].as_str(), r["kind"].as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (Some("helper"), Some("helper")),
+            (Some("thread"), Some("own"))
+        ]
+    );
+    for row in &left {
+        let mut row = row.clone();
+        let fields = row.as_object_mut().context("row")?;
+        ensure!(fields.remove("at").is_some_and(|at| at.as_u64() > Some(0)));
+        fields.retain(|name, _| name != "conversation" && name != "kind");
+        assert_eq!(
+            row,
+            json!({"provider":start["session"]["provider"],"machine":"fixture","account":"fixture",
+                "account_id":start["session"]["provider_account_id"],"session":"n-a"})
+        );
+    }
     let read_source = |host: &Process| {
         let ask = json!({"session":"n-a","limit":50}).to_string();
         let headers = person();
@@ -762,7 +813,11 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     let stop = stopped(&mut ws).await?;
     assert_eq!(stop["session_id"], "n-a");
     send(&mut ws, json!({"type":"command_ack","command_id":stop["command_id"],"session_id":"n-a","accepted":true})).await?;
-    assert!(told(&mut ws).await.is_err());
+    assert!(
+        timeout(Duration::from_secs(4), told(&mut ws))
+            .await
+            .is_err()
+    );
     let (status, report) = host.request("/v1/trash/checkouts", None, &person()).await?;
     assert_eq!(status, 200);
     assert!(report.contains("linked copy"), "{report}");
@@ -774,7 +829,11 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     // After a restart it is asked again. A stranger's checkout is not removed.
     let stop = stopped(&mut ws).await?;
     send(&mut ws, json!({"type":"command_ack","command_id":stop["command_id"],"session_id":"n-a","accepted":true})).await?;
-    assert!(told(&mut ws).await.is_err());
+    assert!(
+        timeout(Duration::from_secs(4), told(&mut ws))
+            .await
+            .is_err()
+    );
     assert_eq!(rows(root.path())?["service_deletions"].len(), 1);
     assert!(read_source(&host).await?.contains("shown in the copy"));
 
@@ -793,6 +852,12 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
         .remove("native_fork");
     send(&mut ws, json!({"type":"snapshot","worker":done})).await?;
     erased(&host, "n-b").await?;
+    // The copy names what it was made from, which it can still need there.
+    let now = remains(root.path())?;
+    assert_eq!(now[..2], left[..]);
+    assert_eq!(now.len(), 3);
+    assert_eq!(now[2]["conversation"], "copy");
+    assert_eq!(now[2]["base"], "thread");
     assert!(!mentions(root.path(), "shown in the copy")?);
     assert!(read_source(&host).await?.starts_with("HTTP/1.1 409"));
     // Only the original proven workspace is eligible. The other Machine
@@ -814,7 +879,11 @@ async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     respond(&mut ws, &ask, json!({"retire":"n-a","outcome":"absent"})).await?;
     if link {
         respond(&mut ws, &again, json!({"retire":"n-b","outcome":"absent"})).await?;
-        assert!(told(&mut ws).await.is_err());
+        assert!(
+            timeout(Duration::from_secs(4), told(&mut ws))
+                .await
+                .is_err()
+        );
         assert_eq!(rows(root.path())?["service_deletions"].len(), 2);
     } else {
         respond(&mut ws, &again, json!({"retire":"n-a","outcome":"absent"})).await?;
@@ -1094,7 +1163,7 @@ async fn steer_survives_another_sessions_late_checkout() -> Result<()> {
     )
     .await?;
     api(&host,&json!({"tag":"create","provider":"codex","session":"n-gone","project":"demo","operation":"create-gone"})).await?;
-    let late = timeout(Duration::from_secs(5), async {
+    let late = awaited(async {
         loop {
             let cmd = read(&mut ws).await?["command"].clone();
             if cmd["adapter"] == "workspace" && cmd["payload"]["session_id"] == "n-gone" {
@@ -1102,7 +1171,7 @@ async fn steer_survives_another_sessions_late_checkout() -> Result<()> {
             }
         }
     })
-    .await??;
+    .await?;
     soon(
         &host,
         &json!({"tag":"trash","session":"n-gone","operation":"away"}),
@@ -1119,7 +1188,7 @@ async fn steer_survives_another_sessions_late_checkout() -> Result<()> {
     // Wait for the preceding inbound frame to be consumed. The control
     // response cannot overtake it on the same WebSocket.
     ws.send(Message::Ping(b"checkout".to_vec().into())).await?;
-    timeout(Duration::from_secs(3), async {
+    awaited(async {
         loop {
             match ws.next().await.context("checkout closed the line")?? {
                 Message::Pong(bytes) if bytes.as_ref() == b"checkout" => {
@@ -1129,10 +1198,13 @@ async fn steer_survives_another_sessions_late_checkout() -> Result<()> {
             }
         }
     })
-    .await??;
+    .await?;
     let ask = json!({"tag":"steer","operation":"move","session":"n-a","text":"more","prompt":target["prompt"],"target":target["target"]});
     assert_eq!(api(&host, &ask).await?["tag"], "accepted");
-    let sent = timeout(Duration::from_secs(5), workers::next(&mut ws, "steer")).await??;
+    let sent = awaited(workers::next(&mut ws, "steer")).await?;
     assert_eq!(sent["turn_id"], *id);
     host.stop().await
 }
+
+#[path = "way_back.rs"]
+mod way_back;

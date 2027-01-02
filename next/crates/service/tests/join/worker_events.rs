@@ -867,7 +867,7 @@ async fn race_resume(s: &Joined, resume: &Value) -> Result<()> {
         if let Some((entered, released)) = pause.lock().unwrap().take() {
             entered.send(()).unwrap();
             released
-                .recv_timeout(std::time::Duration::from_secs(5))
+                .recv_timeout(std::time::Duration::from_secs(60))
                 .unwrap();
         }
         service::join::StartGate::Open

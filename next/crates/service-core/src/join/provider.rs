@@ -41,8 +41,10 @@ impl Joined {
     // Independent of the temporary cutover gate. A host-approved digest
     // can identify Claude even when the plugin uses a different name.
     pub(crate) fn person_only(&self, provider: &str, digest: Option<&str>) -> bool {
-        matches!(provider, "grok" | "codex-deepseek" | "deepseek-harness")
-            || provider == "matrix-pi-openai"
+        matches!(
+            provider,
+            "grok" | "codex-deepseek" | "deepseek-harness" | "matrix-pi-deepseek"
+        ) || provider == "matrix-pi-openai"
             || digest.is_some_and(|d| {
                 matches!(
                     self.provider_kinds.get(d),

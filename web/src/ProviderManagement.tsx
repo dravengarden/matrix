@@ -1,3 +1,4 @@
+import { loginLink } from "./subscriptionLoginController";
 import { cssTint, tokenVar } from "./ui/themes/variables";
 import {
   logoutProviderServiceAuth,
@@ -422,8 +423,6 @@ function ProviderManagement({
   const copyAuthenticationCode = () => authenticationOwner?.copyCode();
   const signInBrowser = useServiceSignInBrowser(flow?.provider.provider_id);
   const openAuthenticationPage = () => {
-    // The device page exists only where no Machine browser serves the card.
-    if (signInBrowser?.kind !== "device") return;
     const current = authenticationOwner?.snapshot();
     const activeFlow = current?.value?.flow;
     const challenge = activeFlow?.events.findLast((event) => event.event === "login_challenge");
@@ -431,6 +430,7 @@ function ProviderManagement({
       !activeFlow ||
       current?.busy ||
       !challenge ||
+      !loginLink(challenge.verification_url) || Date.now() >= challenge.expires_at_ms ||
       providerAuthenticationCompleted(activeFlow.events) ||
       providerAuthenticationPromoting(activeFlow.events)
     )

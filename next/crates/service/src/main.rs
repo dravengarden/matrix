@@ -63,9 +63,22 @@ async fn run() -> Result<()> {
         };
         return credential(Config::read(Path::new(file))?.signin, issue, kind, name).await;
     }
+    // With a Machine: whether that one holds nothing, the account may go on.
+    if let [cmd, file, scope, machine @ ..] = args.as_slice()
+        && cmd == "--check-signed-out"
+        && machine.len() < 2
+    {
+        let machine = machine.first().map(String::as_str);
+        service::host::check_signed_out(&Config::read(Path::new(file))?, scope, machine)?;
+        println!(
+            "signed out on {}: {scope}",
+            machine.unwrap_or("every Machine")
+        );
+        return Ok(());
+    }
     let [mode, file] = &args[..] else {
         bail!(
-            "usage: service --config|--check-config|--init|--restore|--release-restored FILE or credentials FILE issue|revoke host|session NAME or account FILE [--scope SCOPE] ACTION"
+            "usage: service --config|--check-config|--init|--restore|--release-restored FILE or --check-signed-out FILE SCOPE [MACHINE] or credentials FILE issue|revoke host|session NAME or account FILE [--scope SCOPE] ACTION"
         )
     };
     match mode.as_str() {
@@ -195,7 +208,7 @@ fn check_call_rollback(path: &Path) -> Result<()> {
           JOIN service_ops o ON o.session=m.session AND o.id=m.id
           JOIN attempts a ON a.attempt_id=o.attempt
           WHERE json_extract(CAST(m.body AS TEXT),'$.content') IS NOT NULL
-        UNION SELECT session FROM service_sessions WHERE json_extract(CAST(registration AS TEXT),'$.provider') IN ('matrix-pi-openai','matrix-pi-anthropic')
+        UNION SELECT session FROM service_sessions WHERE json_extract(CAST(registration AS TEXT),'$.provider') GLOB 'matrix-pi-*'
         UNION SELECT session FROM service_colocated ORDER BY 1",
         &[],
     )?;

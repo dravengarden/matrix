@@ -324,6 +324,13 @@ impl Ledger for Placed {
     ) -> Result<(), Error> {
         self.target(&v.binding)?.bind(v, old, p)
     }
+    fn unreadable(&self, s: &str) {
+        // Without its registration nobody knows the account. Any one shows it.
+        let own = self.lookup(s).ok().flatten();
+        if let Some(l) = own.or_else(|| self.routes.values().next().map(Route::journal)) {
+            l.unreadable(s);
+        }
+    }
     fn view(&self, s: &str) -> Result<Option<View>, Error> {
         let Some(l) = self.lookup(s)? else {
             return Ok(None);
@@ -342,6 +349,16 @@ impl Ledger for Placed {
             Some(r) => r.journal().receipt(id),
             None => Ok(None),
         }
+    }
+    fn unsent(&self, r: &Request) -> Result<Option<View>, Error> {
+        let Some(l) = self.lookup(&r.attempt.session)? else {
+            return Ok(None);
+        };
+        let v = l.unsent(r)?;
+        if let Some(v) = &v {
+            self.target(&v.binding)?;
+        }
+        Ok(v)
     }
     fn start_for(&self, b: &Session) -> Result<Option<Receipt>, Error> {
         self.target(b)?.start_for(b)

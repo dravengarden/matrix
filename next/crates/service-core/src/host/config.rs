@@ -202,6 +202,9 @@ pub struct Config {
     pub(super) compact: bool,
     #[serde(default)]
     pub(super) clear_conversation: bool,
+    /// A long conversation whose prompt cache expired starts fresh.
+    #[serde(default)]
+    pub(super) cache_renewal: bool,
     #[serde(default)]
     pub(super) steer: bool,
     #[serde(default)]
@@ -257,6 +260,9 @@ pub struct Config {
     pub(super) settings_usage: bool,
     #[serde(default)]
     pub(super) settings_quota: bool,
+    /// A person can spend a banked reset of a Codex account.
+    #[serde(default)]
+    pub(super) settings_reset: bool,
     /// The calls of a session are shown beside it.
     #[serde(default)]
     pub(super) call_view: bool,
@@ -460,6 +466,10 @@ impl Config {
             schedule_draft: self.drafts && self.schedule_draft,
             automations: self.settings_automations && self.access_modes,
             clear: self.clear_conversation,
+            renewal: self.cache_renewal,
+            history_tools: self
+                .agent_calls
+                .is_some_and(|p| p.mode != super::calls::Mode::List),
             commands: self.slash_commands,
             usage: self.settings_usage,
             quota: self.settings_usage && self.settings_quota,

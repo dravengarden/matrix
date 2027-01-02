@@ -36,7 +36,7 @@ export function StructuredResult(
           color="text.secondary"
           sx={{
             overflowWrap: "anywhere",
-            fontFamily: "ui-monospace, monospace",
+            fontFamily: "ui-monospace, SFMono-Regular, monospace",
           }}
         >
           {id} · revision {revision}
@@ -103,7 +103,7 @@ export function StructuredResult(
                       color="text.secondary"
                       sx={{
                         display: "block",
-                        fontFamily: "ui-monospace, monospace",
+                        fontFamily: "ui-monospace, SFMono-Regular, monospace",
                         overflowWrap: "anywhere",
                       }}
                     >

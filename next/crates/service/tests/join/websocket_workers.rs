@@ -111,7 +111,7 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
     }
     // ACK 5 covers receipt. An ordinary exit removes the worker from history
     // before the session necessarily applies it. Check that commit too.
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         let db = rusqlite::Connection::open_with_flags(
             root.path().join("ledger/ledger.sqlite"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -132,7 +132,7 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
         }
     })
     .await
-    .context("waiting for the worker exit to commit")??;
+    .context("waiting for the worker exit to commit")?;
     if preferences {
         for value in ["low", "high", "low"] {
             let q = json!({"tag":"set_option","session":"n-a","operation":value,"option":"effort","value":value});
@@ -142,12 +142,12 @@ async fn resume(change: bool, preferences: bool) -> Result<()> {
     // Its Machine is away, so the start of this message waits for it.
     drop(ws);
     let prompt = json!({"tag":"prompt","session":"n-a","operation":"two","text":"second"});
-    timeout(Duration::from_secs(4), async {
+    awaited(async {
         while api(&host, &prompt).await.is_err() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await?;
+    .await;
     host.child.kill().await?;
     if change {
         let mut cfg_data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
@@ -233,7 +233,7 @@ async fn h5_untrusted_snapshot_is_local() -> Result<()> {
         event(&mut ws, 1, json!({"event":"status","state":"running"})).await?;
         let other = create(&host, &mut ws, "n-b").await?;
         assert_eq!(other["session"]["session_id"], "n-b");
-        timeout(Duration::from_secs(4), async {
+        awaited(async {
             loop {
                 let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
                 if page["summary"]["issue"]["state"] == "held" {
@@ -243,7 +243,7 @@ async fn h5_untrusted_snapshot_is_local() -> Result<()> {
             }
         })
         .await
-        .context("waiting for the snapshot issue in history")??;
+        .context("waiting for the snapshot issue in history")?;
         host.stop().await?;
     }
     Ok(())

@@ -214,6 +214,7 @@ async fn cd_person_only_claude() -> Result<()> {
         ("matrix-pi-openai", ProviderKind::PiOpenAi),
         ("codex-deepseek", ProviderKind::DeepSeek),
         ("deepseek-harness", ProviderKind::DeepSeek),
+        ("matrix-pi-deepseek", ProviderKind::DeepSeek),
         ("grok", ProviderKind::Grok),
         ("fixture", ProviderKind::Claude),
         ("matrix-pi.anthropic", ProviderKind::Codex),

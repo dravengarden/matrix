@@ -1,5 +1,6 @@
 import { translationRequest } from "./translation.ts";
 import { isTruthy } from "./truth.ts";
+import { more } from "./more.ts";
 import { artifactPath, widgetPath, widgetRequest } from "./widgets.ts";
 import { showLoginSteps } from "../install/login-guard.ts";
 import { catalog, hosts } from "./providerMarks.ts";
@@ -37,7 +38,10 @@ import { presence } from "./push.ts";
 import { creationOpen, creationTitle } from "../install/session-menu-guard.ts";
 import { conversationPaint } from "../install/prompt-guard.ts";
 import { LATER } from "./held.ts";
+import { accountRights, agentUse, markInitiated, rightsPath, withAgentUse } from "./accountRights.ts";
 import { browserRequest, withBrowsers } from "./machineBrowser.ts";
+import { cachePath, sessionCache } from "./cacheRenewal.ts";
+import { keyEntry } from "./keyEntry.ts";
 import type { PageContext } from "./pageContext.ts";
 
 export class PageRoutes {
@@ -100,7 +104,8 @@ export class PageRoutes {
         });
       case "GET /api/agents": {
         const read = await this.readChoice(req.signal).catch(() => false);
-        const list = read ? agents(this.app.choice) : [];
+        const list = read
+          ? markInitiated(agents(this.app.choice), await agentUse(this.app.choice, this.app.call)) : [];
         return list.length === 0
           ? this.app.no("No account of this service takes new sessions now.")
           : Response.json({ agents: labelled(this.app.choice, list) });
@@ -128,19 +133,20 @@ export class PageRoutes {
 
   // The old service invalidates layout readers on a confirmed write. Keep
   // the notice data-free: each tab reads its own current layout.
-  layoutChanged(revision: unknown): void {
+  layoutChanged(revision: unknown, scope: unknown = "about"): void {
     if (this.app.state === "ready" && this.app.descriptor != null && Date.now() < this.app.expires &&
         typeof revision === "number" && Number.isSafeInteger(revision) && revision > 0)
-      globalThis.dispatchEvent(new CustomEvent("cowboy:preferences-changed", { detail: { about: revision } }));
+      globalThis.dispatchEvent(new CustomEvent("cowboy:preferences-changed", { detail: { [scope === "context_rollover" ? scope : "about"]: revision } }));
   }
 
   async confirmLayout(owner: Json, response: Response): Promise<void> {
     const body: unknown = await response.clone().json();
     if (owner !== this.app.descriptor || !record(body) || !record(body["preferences"])) return;
     const saved = body["preferences"];
-    if (saved["scope"] !== "about") return;
-    this.layoutChanged(saved["revision"]);
-    this.app.layouts?.postMessage({dataset: owner["dataset_id"], revision: saved["revision"]});
+    const scope = saved["scope"];
+    if (scope !== "about" && scope !== "context_rollover") return;
+    this.layoutChanged(saved["revision"], scope);
+    this.app.layouts?.postMessage({dataset: owner["dataset_id"], revision: saved["revision"], scope});
   }
 
   /** The answers of this page alone. */
@@ -201,7 +207,7 @@ export class PageRoutes {
                 detail: { provider_accounts: 1 },
               }));
           });
-          return withBrowsers(this.app.choice, initial, this.app.call);
+          return withBrowsers(this.app.choice, await withAgentUse(this.app.choice, initial, principal ?? {}, this.app.call), this.app.call);
         }
       }
       const response = await dashboard(req, path, this.app.choice, this.app.descriptor, this.app.call).catch(() => this.app.no("Account status unavailable."));
@@ -209,7 +215,14 @@ export class PageRoutes {
         void this.confirmLayout(principal, response).catch(() => {});
       if (response != null)
         return path === "/api/provider-accounts" && req.method === "GET"
-          ? withBrowsers(this.app.choice, response, this.app.call).catch(() => this.app.no("Account status unavailable.")) : response;
+          ? withAgentUse(this.app.choice, response, principal ?? {}, this.app.call)
+            .then(reply => withBrowsers(this.app.choice, reply, this.app.call)).catch(() => this.app.no("Account status unavailable.")) : response;
+    }
+    if (rightsPath(path) && this.app.descriptor != null) {
+      if (this.app.choice === undefined) await this.readChoice(req.signal).catch(() => false);
+      const right = await accountRights({ req, path, raw: this.app.choice, dataset: this.app.descriptor,
+        call: this.app.call, tell: text => this.app.active?.tell(text) });
+      if (right !== undefined) return right;
     }
     if (path === "/api/automations" || path.startsWith("/api/automations/") || path === "/api/cards/query") {
       if (this.app.choice === undefined) await this.readChoice(req.signal).catch(() => false);
@@ -240,10 +253,13 @@ export class PageRoutes {
         ? { ...data, entries: entries.map(row => this.app.trashClock.display(row)) }
         : this.app.trashClock.display(data), {status:reply.status});
     }
-    if (path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
+    if (path === "/api/browsers" || path === "/api/browser-index" ||
+        path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
       if (this.app.choice === undefined) await this.readChoice(req.signal).catch(() => false);
       const browser = isTruthy(this.app.descriptor) ? await browserRequest(req, path, this.app.choice, this.app.descriptor, this.app.call) : undefined;
       if (browser != null) return browser;
+      const key = isTruthy(this.app.descriptor) ? await keyEntry(req, this.app.choice, this.app.call) : undefined;
+      if (key != null) return key;
       const login = await sessionLogin(req,this.app.choice,this.app.descriptor,this.app.call,sessionStorage,showLoginSteps);
       if (login != null) return path === "/api/provider-accounts" ? withBrowsers(this.app.choice, login, this.app.call) : login;
     }
@@ -607,12 +623,22 @@ export class PageRoutes {
       if (!req.signal.aborted && record(this.app.choice) && this.app.choice["session_tools"] === true)
         return this.app.sessionTools.answer(req, url.pathname.split("/")[3] ?? "", this.app.call);
     }
+    const cache = this.app.migrating ? null : cachePath.exec(url.pathname);
+    if (cache != null) {
+      // As above, a switch is never held or sent again over a reconnect.
+      // The list of offers can be late. Only one that says no is believed.
+      if (req.method === "GET") await this.waitForList(req.signal);
+      if (record(this.app.choice) && this.app.choice["cache_renewal"] !== true) return this.app.no("Cache view unavailable", 409);
+      return sessionCache(req, cache[1] ?? "", cache[2] ?? "", this.app.call).catch(() => this.app.no("Cache view unavailable", 503));
+    }
     if (allowLinks && record(this.app.choice) && this.app.choice["session_replace"] === true && url.search === "") {
       const match = /^\/api\/sessions\/(n-[A-Za-z0-9_.:-]+)\/(context|context\/send|continue-here)$/.exec(url.pathname);
       if (match != null) return handoff(this.app.call, match[1] ?? "",match[2] ?? "",req,this.app.choice);
     }
     if (allowLinks && req.method === "GET" && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/context$/.test(url.pathname) && url.search === "")
       return linked(this.app.call, url.pathname.split("/")[3] ?? "", req.signal);
+    const own = more({ req, url, app: this.app, ready: () => this.waitForList(req.signal) });
+    if (own !== undefined) return own;
     return this.sessionRoute(req,url,allowLinks,formText);
   }
 
@@ -693,6 +719,9 @@ export class PageRoutes {
         if (parts[4] === "prompt" && req.method === "POST") this.app.targetScreen?.postedSteer(session);
         if (parts[4] === "delivery-policy" || parts[4] === "delivery-options" || parts[4] === "delivery" || parts[4] === "prompt")
           return matrix.delivery(session, parts[4], parts[5], req);
+        if (parts[4] === "config-revert") return matrix.revert(session, req.method);
+        if (parts[4] === "queue" && parts[6] === "wrap-up")
+          return matrix.wrapUp(session, parts[5] ?? "", await req.json().catch(() => undefined));
         if (parts[4] === "duplicate" && parts[5] === "options") {
           const source = matrix.reviewSessions().find(row => row.session === session);
           const options = isTruthy(source) ? duplicateOptions(this.app.choice, await req.json().catch(() => undefined), source) : undefined;

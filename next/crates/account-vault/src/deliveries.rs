@@ -5,11 +5,12 @@
 //! Generation 0: the Machine may hold a copy and confirmed none. A Machine whose
 //! last number is that of a wipe holds nothing.
 use crate::{Account, State, files};
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::ErrorKind,
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -73,22 +74,40 @@ pub(crate) struct Deliveries(Entries<Observed>);
 
 impl Deliveries {
     pub fn load(root: &Path) -> Self {
-        let stored: Entries<Delivery> = fs::read(root.join(FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        Self::read(root).unwrap_or_default()
+    }
+
+    /// Without a file nothing ever left for a Machine.
+    pub fn read(root: &Path) -> Result<Self> {
+        let stored: Entries<Delivery> = match fs::read(root.join(FILE)) {
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|_| anyhow!("damaged delivery record"))?
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => Entries::default(),
+            Err(error) => return Err(error.into()),
+        };
         let observe = |machines: BTreeMap<String, Delivery>| {
             machines
                 .into_iter()
                 .map(|(machine, delivery)| (machine, Observed::new(delivery)))
                 .collect()
         };
-        Self(
+        Ok(Self(
             stored
                 .into_iter()
                 .map(|(provider, machines)| (provider, observe(machines)))
                 .collect(),
-        )
+        ))
+    }
+
+    pub fn unwiped(&self, provider: &str, out: bool, places: &BTreeSet<String>) -> Vec<String> {
+        let machines = self.0.get(provider).into_iter().flatten();
+        machines
+            .filter(|(machine, known)| {
+                !known.delivery.wiped() && (out || !places.contains(*machine))
+            })
+            .map(|(machine, _)| machine.clone())
+            .collect()
     }
 
     fn save(&self, root: &Path) -> Result<()> {
@@ -136,14 +155,10 @@ impl Account {
             return Vec::new();
         };
         let out = status.state == State::SignedOut;
-        let deliveries = self.deliveries.lock().unwrap();
-        let machines = deliveries.0.get(provider).into_iter().flatten();
-        machines
-            .filter(|(machine, known)| {
-                !known.delivery.wiped() && (out || !places.contains(*machine))
-            })
-            .map(|(machine, _)| machine.clone())
-            .collect()
+        self.deliveries
+            .lock()
+            .unwrap()
+            .unwiped(provider, out, places)
     }
 
     /// The last wipe that left for `machine`, or 0.

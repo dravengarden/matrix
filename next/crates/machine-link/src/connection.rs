@@ -84,6 +84,8 @@ pub(super) struct Inner<L> {
     pending: Option<String>,
     controls: std::collections::VecDeque<delivery::Control>,
     changed: bool,
+    /// A frame of its worker arrived. The claim is looked at again.
+    moved: bool,
 }
 
 /// Owned by a single service instance. Its generation token fences callbacks
@@ -146,6 +148,7 @@ impl<L: Ledger> Link<L> {
                 pending: None,
                 controls: Default::default(),
                 changed: false,
+                moved: false,
             }),
             waiter: Mutex::new(None),
         }))
@@ -343,7 +346,7 @@ impl<L: Ledger> Inner<L> {
     }
     fn invalidate(&mut self, id: &str) {
         if self.pending.as_deref() == Some(id) {
-            self.changed = true;
+            self.moved = true;
         }
     }
 
@@ -425,7 +428,10 @@ impl<L: Ledger> Inner<L> {
         self.calls.remove(id);
         let old = match self.ledger.view(id) {
             // Its own record cannot be read, so there is none to mark.
-            Err(Error::Conflict) => return Ok(()),
+            Err(Error::Conflict) => {
+                self.ledger.unreadable(id);
+                return Ok(());
+            }
             old => old?,
         };
         if let Some(old) = old
@@ -1077,6 +1083,8 @@ impl<L: Ledger> Inner<L> {
         }
         let cursor = stream.cursor();
         if runtime_seq > cursor.saturating_add(1) {
+            // What is missing may be a turn of its own or a crash.
+            self.invalidate(&session_id);
             self.ledger.observe(&stream, runtime_seq)?;
             return self.replay(&session_id, worker_epoch, cursor);
         }

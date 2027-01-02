@@ -133,6 +133,8 @@ function definition(row: T_AutomationInfo) {
   };
 }
 
+const NO_SESSION = "The account of this automation is owner-started only. No session was started.";
+
 function receipt(id: string, run: T_AutomationRun) {
   return {
     id: run.session,
@@ -143,6 +145,8 @@ function receipt(id: string, run: T_AutomationRun) {
     headline: run.title,
     created_at_ms: run.created,
     seen_at_ms: run.seen ?? null,
+    error_code: run.error ?? null,
+    error_detail: run.error === undefined ? null : NO_SESSION,
     url: "/?automation=" + id + "&run=" + run.session,
   };
 }
@@ -445,6 +449,7 @@ async function automationAction(
   );
   const run = result.runs[0];
   if (run == null || run.session !== key) return fail();
+  if (extra === "continue" && run.error !== undefined) return fail(NO_SESSION);
   if (extra === "continue")
     return ["completed", "ended", "failed", "running"].includes(run.state)
       ? Response.json({ session_id: key, url: "/?session=" + key })

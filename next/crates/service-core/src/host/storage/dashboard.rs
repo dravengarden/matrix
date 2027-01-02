@@ -99,6 +99,9 @@ pub(super) fn routes(
         let quota = quotas.is_some();
         if let Some(quotas) = &quotas {
             api = api.merge(refresh(all.clone(), quotas.clone()));
+            if cfg.settings_reset && !db.needs_review() {
+                api = api.merge(quotas::resets::routes(quotas.clone()));
+            }
         }
         let db = db.clone();
         let accounts = all.clone();
@@ -233,6 +236,7 @@ pub(super) fn routes(
                                         | "grok"
                                         | "codex-deepseek"
                                         | "deepseek-harness"
+                                        | "matrix-pi-deepseek"
                                         | "claude-deepseek"
                                         | "matrix-pi-openai"
                                 ))

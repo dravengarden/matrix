@@ -57,6 +57,23 @@ throughout. `matrix-next-backup.service` requests a copy and waits for the resul
 `/healthz` then also holds `"storage_low": true` and still answers 200, because a
 restart does not help. The limits are constants, so no setting closes a way back.
 
+`dispatch_faults` in the same answer, also with 200, says what the dispatcher
+leaves out: how many `sessions`, a `mark` for each (the first 8 hex digits of the
+SHA-256 of its ID), the failing `steps`, and in `whole` those that fail for every
+session of an account, in `stopped` with a mark of the account. The log names the
+session once. `records_checked` is false until every stored session record was
+read once after the start, also of sessions at rest. All of this comes from
+memory: `/healthz` needs no sign-in and never waits for the ledger. If nobody
+could read the ledger for 30 seconds, it answers 503.
+
+`release/page.py` and `release/service.py` compare this with the time right
+before the change. What is still broken after a short time and was not broken
+before sends the release back. A log line alone does not: it only makes them look
+for the whole time. If the log or `/healthz` cannot be read, the release stays
+and the tool ends with an error. A watch after a release uses the same rules from
+`release/kit/faults.py`: `settled`, or the command with the answer of `/healthz`
+before and after and the log.
+
 ### Daily ledger growth
 
 The first verified backup each UTC day samples the blocked snapshot. The
@@ -612,6 +629,20 @@ as it was. To add it, extend the private configuration in one change.
 
 The person signs in on the account page and types the code back. The sign-in
 belongs to this service and Machine only. Never copy a login from another one.
+
+One Google sign-in can serve several Machines. `google_share.py` prepares the
+settings: `switch` shares the account between the first two, `add` gives it to one
+more at any time and `remove` takes that one away. An added Machine needs its
+place in `approved-provider-machines.json`, the signed package and a network rule
+of its own. It then gets the stored sign-in, and nobody signs in again. The limit
+of the account is the sum of what its Machines announce. After `remove` keep the
+Machine enrolled until the account no longer waits for it, so that its copy is
+cleared. The release kit refuses to drop its enrolment before that. Before `back`
+remove every added Machine, sign out and wait until no Machine is named any more;
+the kit refuses it otherwise. In an emergency `WITH_COPIES=1` in the
+environment of the kit lets it go back while signed in. The copies then stay until the shared settings are back and the
+person signs out.
+
 A hold for one usage group closes only the models of that group. A prompt sent
 during a hold waits in the queue without keeping the worker's place. A prompt
 that was queued while the refused turn still ran keeps the place until the
@@ -770,6 +801,12 @@ key=$(cut -d' ' -f2 state/identity_ed25519.pub | base64 -d | sha256sum | cut -d'
 nix-build -E 'with import <nixpkgs> {};
   callPackage ./next/install/floor.nix { key = "'"$key"'"; address = "'"$address"'"; }'
 ```
+
+On a host whose Google traffic leaves through an exit of its own, pass it too, as
+`exit = { launcher = ...; proxy_socket = ...; health_file = ...; max_health_age_secs = 180; }`.
+The Machine then closes Google while that exit is not healthy, and it runs only
+sessions whose files are on another Machine. The user of the Machine must be
+able to open the socket and read the health file.
 
 The service needs the same file in a store of its own. Add it there with
 `nix-store --add` under the same name and compare both. Name its path and
