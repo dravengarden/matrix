@@ -347,7 +347,7 @@ async fn linked(write: &Write, session: &str, text: &str, queued: bool) -> Resul
     if root.waiting_messages(session)? > 0 {
         return Err(Stop::Said("queued prompts".into()));
     }
-    let message = Message::new(text, &[]).map_err(|said| argument(said))?;
+    let message = Message::new(text, &[]).map_err(argument)?;
     let order = write.order(json!({"status":"accepted","http_status":202,
         "result":{"destination":session,"operation":write.domain,
             "initial_prompt_id":write.domain}}));
