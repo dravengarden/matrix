@@ -567,8 +567,9 @@ export type Outbound =
   | { type: "bootstrap_complete" }
   // App-level heartbeat (see src/core.rs Outbound::Ping). Carries nothing; its
   // ARRIVAL is the signal — the client tracks the last-message time to detect a
-  // half-open socket that never fires `onclose` and reconnect.
-  | { type: "ping" }
+  // half-open socket that never fires `onclose` and reconnect. `age_ms`: what
+  // the service shows is so old, because it cannot hear of anything newer.
+  | { type: "ping"; age_ms?: number }
   | { type: "connection_probe"; nonce: number }
   // The RECENT log tail (last SNAPSHOT_TAIL events). `reached_start` = these are
   // the whole log (nothing older to page to). Older history is fetched on demand

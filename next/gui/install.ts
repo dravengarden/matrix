@@ -51,6 +51,7 @@ import { movedAccounts } from "../install/claude-guard.ts";
 import type { PageContext } from "./pageContext.ts";
 import { Line } from "./pageSocket.ts";
 import { PageRoutes } from "./pageRoutes.ts";
+import { saw, withSeen } from "./seen.ts";
 const extensionManager = new ExtensionManagement();
 let allBrowsers = false;
 // Installed before the GUI bundle. Keep the original signed line and request
@@ -67,7 +68,9 @@ else signedTransport(() => principal() !== undefined && saved().read("old") !== 
 const timings = new Timings(globalThis.fetch.bind(globalThis),
   /adapter-([0-9a-f]{12})/.exec(document.currentScript?.getAttribute?.("src") ?? "")?.[1] ?? "");
 const network: typeof timings.fetch = migrating ? globalThis.fetch.bind(globalThis) : async (input, init) => {
-  const reply = await timings.fetch(input, init);
+  const own = typeof input === "string" && input.startsWith("/v1/");
+  const reply = await timings.fetch(input, own ? withSeen(init) : init);
+  if (own) saw(reply.headers.get("matrix-seen"));
   if (active == null && watchFirst && (reply.ok || reply.status === 304) &&
       new URL(input instanceof Request ? input.url : input, location.href).origin === location.origin)
     globalThis.dispatchEvent(new Event("matrix:server-reached"));

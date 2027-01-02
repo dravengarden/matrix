@@ -518,6 +518,7 @@ export abstract class Directory extends LineState {
     this.generation++;
     this.send = undefined;
   }
+  get ageMs(): number { return this.service.ageMs; }
   async *watch(signal: AbortSignal): AsyncGenerator<string | null,void> {
     let initial = true;
     for await (const notice of this.service.watch(signal)) {

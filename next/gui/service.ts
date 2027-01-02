@@ -100,6 +100,7 @@ const post = (body: unknown, patience: number | AbortSignal = 15000, reads = REA
   body: JSON.stringify(body),
 });
 
+import { saw } from "./seen.ts";
 import { download, policy, type Link } from "./link.ts";
 import { put, restore, Attachments } from "./uploads.ts";
 import type { Shelved } from "./trash.ts";
@@ -700,9 +701,11 @@ export class Service {
     }
   }
 
+  /** How old the state is that the service shows, by its last beat. */
+  ageMs = 0;
   /** Names of sessions, `library`, `beat` for a sign of life, null for the rest. */
   async *watch(signal: AbortSignal): AsyncGenerator<string | null,void> {
-    const reply = await this.#call("/v1/watch", post({}, signal, READS + ",beat"));
+    const reply = await this.#call("/v1/watch", post({}, signal, READS + ",beat,age"));
     if (!reply.ok || reply.body === null) throw new Error(`watch ${String(reply.status)}`);
     const reader = reply.body.getReader();
     const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -746,7 +749,9 @@ export class Service {
             this.noticed.set(row.session, Math.max(row.order, this.noticed.get(row.session) ?? 0));
           // Yield the last member so the handler sees the whole group's order.
           if (this.#link != null && row.session !== undefined && batch[index + 1]?.session === row.session) continue;
+          saw(row.order);
           if (row.beat === true) {
+            this.ageMs = row.age_ms ?? 0;
             yield "beat";
             continue;
           }

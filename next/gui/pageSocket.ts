@@ -344,7 +344,7 @@ export class Line extends EventTarget {
       if (this.#matrix.behind) this.#following.take("");
       for await (const session of watch) {
         this.#heard = Date.now();
-        if (session === null || session === "beat") this.#both.receive("new", { type: "ping" });
+        if (session === null || session === "beat") this.#both.receive("new", { type: "ping", ...(this.#matrix.ageMs > 0 ? { age_ms: this.#matrix.ageMs } : {}) });
         if (session === "library") {
           if (!this.#app.migrating) void draftsChanged().catch(error => globalThis.reportError(error));
         } else if (session !== "beat") this.#following.take(session ?? "");

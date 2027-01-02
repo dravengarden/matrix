@@ -216,7 +216,7 @@ export function syncStatusDetail(status: SyncStatus, now: number): string {
     case "waiting":
       return "Another client holds this account's active seat. Matrix retries automatically.";
     case "degraded":
-      return `Last heard from Matrix ${relativeAge(now - 0, now) === "just now" ? "a moment ago" : "recently"}; waiting for a heartbeat.`;
+      return `What you see is from ${synced ?? "before"}. Newer changes are on their way.`;
     case "offline":
       return `This device is offline; check its network. ${synced ? `Last synced ${synced}. ` : ""}Everything you write is saved on this device.${queued}`;
     case "unreachable":
