@@ -62,7 +62,8 @@ export function staged(
     prompt = config["prompt"];
   if (
     !record(a) ||
-    !only(a, "provider execution_profile") ||
+    !only(a, "provider preset execution_profile") ||
+    (a["preset"] !== undefined && typeof a["preset"] !== "string") ||
     a["provider"] !== "codex" ||
     a["execution_profile"] !== "read_only_offline" ||
     !record(t) ||
@@ -119,6 +120,7 @@ export function staged(
       every_ms: every,
       window_ms: window,
       ...(cron ? { cron: t["expr"], timezone: t["timezone"] } : {}),
+      ...(a["preset"] === undefined ? {} : { preset: a["preset"] }),
     },
   };
 }
@@ -269,7 +271,7 @@ export async function automationRequest(
       body: JSON.stringify(q),
       signal: req.signal,
     });
-    if (response.status === 428) throw response;
+    if (response.status === 428 || response.status === 422) throw response;
     if (!response.ok) throw new Error("Refused");
     const data = decodeAutomationResult(await response.json());
     if (data instanceof Refusal) throw new Error("Invalid response");
@@ -374,6 +376,8 @@ export async function automationRequest(
   } catch (reason) {
     if (reason instanceof Response && reason.status === 428)
       return Response.json({ error: { message: "Sign in again to confirm this change." } }, { status: 428 });
+    if (reason instanceof Response && reason.status === 422)
+      return fail("This plan is not possible. Its times need a valid expression and time zone and five minutes between two runs. Its preset must be one that agents may use.");
     return fail("Automation unavailable. Check the revision and recent sign-in before continuing.");
   }
 }

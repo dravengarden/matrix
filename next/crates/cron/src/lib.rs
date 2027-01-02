@@ -28,6 +28,18 @@ impl Refusal {
             Self::TooOften => "below_min_interval",
         }
     }
+
+    /// The same for a reader.
+    #[must_use]
+    pub const fn said(self) -> &'static str {
+        match self {
+            Self::Invalid => {
+                "Give expr as five cron fields (minute, hour, day, month, weekday) and timezone as an IANA name such as Asia/Shanghai."
+            }
+            Self::Unreachable => "This expression names a date that never comes.",
+            Self::TooOften => "Two runs would be less than five minutes apart.",
+        }
+    }
 }
 
 impl fmt::Display for Refusal {

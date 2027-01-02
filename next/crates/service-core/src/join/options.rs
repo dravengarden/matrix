@@ -239,14 +239,27 @@ impl Joined {
                 let value = json!(s);
                 ensure!(valid(&value), "not accepted: invalid option value");
                 let name = if caller.automated() {
+                    // Its access is read-only. Its model is the one of the
+                    // approved plan, and never one that only a person picks.
+                    control::create::admitted(
+                        &reg.provider,
+                        c.model.as_deref(),
+                        c.effort.as_deref(),
+                    )?;
                     ensure!(
-                        self.access_modes
-                            && caller == &reg.owner
-                            && name == modes::OPTION
-                            && s == "read-only",
+                        caller == &reg.owner
+                            && reg.provider == "codex"
+                            && if name == modes::OPTION {
+                                self.access_modes && s == "read-only"
+                            } else {
+                                self.session_options
+                            },
                         "invalid automation option"
                     );
-                    name.to_owned()
+                    match name {
+                        "effort" => "reasoning_effort".into(),
+                        name => name.to_owned(),
+                    }
                 } else {
                     self.option_name(caller, reg, name)?
                 };

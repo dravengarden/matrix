@@ -677,7 +677,7 @@ fn a_cron_plan_runs_once_a_slot_and_an_older_release_never_starts_it() -> Result
     // Each day at nine in Shanghai is one in the morning in UTC.
     let mut q = command(json!({"action":"stage","id":"daily","expected":0,"plan":{
         "title":"Daily","account":"one","project":"demo","machine":"local","text":"report",
-        "every_ms":0,"window_ms":0,"cron":"0 9 * * *","timezone":"Asia/Shanghai"}}));
+        "every_ms":0,"window_ms":0,"cron":"0 9 * * *","timezone":"Asia/Shanghai","preset":"luna-6-low"}}));
     let asked = q.plan.clone().context("plan")?;
     timing::check(&asked)?;
     let (_, pin) = timing::stored(&asked, "pin".into())?;
@@ -697,7 +697,11 @@ fn a_cron_plan_runs_once_a_slot_and_an_older_release_never_starts_it() -> Result
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    assert!(!plan.contains("cron") && !plan.contains("timezone"));
+    assert!(
+        !["cron", "timezone", "preset"]
+            .iter()
+            .any(|key| plan.contains(key))
+    );
     assert!(binding != "pin" && binding.starts_with("pin "));
 
     let runs = |now| -> Result<(Vec<u64>, Option<u64>)> {

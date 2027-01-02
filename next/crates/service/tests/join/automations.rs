@@ -218,20 +218,25 @@ async fn due(
     v["push"] = json!({"private_key_file":key,"subject":"mailto:test@example.invalid","origins":["https://push.invalid"]});
     if capabilities {
         v["agent_calls"] = json!({"mode":"tasks"});
-        for field in ["settings_agents", "session_tools", "session_memory"] {
+        for field in [
+            "settings_agents",
+            "session_tools",
+            "session_memory",
+            "session_options",
+        ] {
             v[field] = json!(true);
         }
         v["memory_home"] = json!("fixture");
     }
     fs::write(&cfg, v.to_string())?;
     let host = Process::start(&cfg).await?;
-    automation(
-        &host,
-        json!({"action":"stage","id":"daily","operation":"stage","expected":0,
+    let mut ask = json!({"action":"stage","id":"daily","operation":"stage","expected":0,
        "plan":{"account":"fixture","machine":"fixture","title":"Daily","project":"demo",
-       "text":"report","every_ms":3600000,"window_ms":0}}),
-    )
-    .await?;
+       "text":"report","every_ms":3600000,"window_ms":0}});
+    if capabilities {
+        ask["plan"]["preset"] = json!("astra-6-3-medium");
+    }
+    automation(&host, ask).await?;
     host.stop().await?;
     Journal::open(&root.join("ledger"),&root.join("witness"))?.write_with(|tx|{
         if capabilities {
@@ -289,12 +294,21 @@ async fn automation_launch_has_no_memory_or_extensions() -> Result<()> {
         start["session"]["extensions"].is_null(),
         "inherited personal memory"
     );
+    let options = &start["session"]["initial_config_preferences"];
+    assert_eq!(options["model"], "gpt-6.3-astra", "{start}");
+    assert_eq!(options["reasoning_effort"], "medium", "{start}");
     // A mode-aware worker must confirm read-only before it can receive text.
-    let mut worker = snapshot(start);
+    let mut known = start.clone();
+    // A Machine keeps the launch without them.
+    known["session"]
+        .as_object_mut()
+        .context("no launch")?
+        .remove("initial_config_preferences");
+    let mut worker = snapshot(&known);
     worker["generation"] = start["session"]["generation"].clone();
     send(&mut ws, json!({"type":"snapshot","worker":worker})).await?;
     let event = |seq: u64, body: Value| json!({"type":"worker_event","session_id":s,"worker_epoch":"w","runtime_seq":seq,"event":body});
-    let mode = |current: &str| json!({"event":"config_options","options":[{"id":"mode","currentValue":current,"options":[{"value":"read-only","name":"read-only"},{"value":"agent-full-access","name":"agent-full-access"}]}]});
+    let mode = |current: &str| json!({"event":"config_options","options":[{"id":"mode","currentValue":current,"options":[{"value":"read-only","name":"read-only"},{"value":"agent-full-access","name":"agent-full-access"}]},{"id":"model","currentValue":"gpt-6.3-astra"},{"id":"reasoning_effort","currentValue":"medium"}]});
     send(&mut ws, event(1, mode("agent-full-access"))).await?;
     send(
         &mut ws,
