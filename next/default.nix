@@ -93,6 +93,8 @@ build {
   # setup hook requests system libraries after the initial environment.
   preBuild = "unset LIBSQLITE3_SYS_USE_PKG_CONFIG ZSTD_SYS_USE_PKG_CONFIG";
   preCheck = ''export SSL_CERT_FILE="${caFile}"'';
+  # The same as every build in this workspace: the source above has no `.cargo`.
+  env = { inherit ((fromTOML (builtins.readFile ./.cargo/config.toml)).env) LIBSQLITE3_FLAGS; };
   # One dependency is a pinned private repository, fetched as the caller.
   cargoLock = { lockFile = ./Cargo.lock; allowBuiltinFetchGit = true; };
   postInstall = ''

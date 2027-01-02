@@ -1,9 +1,21 @@
 #!/usr/bin/env bash
-# remove gateway | host: takes away what `install` brought. The files under
-# /etc/matrix-place stay, they hold the keys.
+# remove gateway | node | host: takes away what `install` brought. The files under
+# /etc/matrix-place stay, they hold the keys. The way back is the way here in
+# the other order: the gateway without the node, the node, its key at the main,
+# and last the role of the main. Only then an older release at the main.
 set -euo pipefail
 case ${1:-} in
+  node)
+    # First the two lines PLACE_ANSWERS and PLACE_NODE of gateway.env, or the
+    # gateway has nobody behind it. The copy goes too: it is made anew.
+    ! grep -q '^PLACE_ANSWERS=node' /etc/matrix-place/gateway.env || { echo "gateway.env still names the node" >&2; exit 1; }
+    systemctl disable --now matrix-place-node.service || true
+    rm -f /etc/systemd/system/matrix-place-node.service /opt/matrix-place/node /etc/matrix-place/node.json
+    rm -rf /nix/var/nix/gcroots/matrix-place-node /var/lib/matrix-place-node /opt/matrix-place/app
+    systemctl daemon-reload
+    echo "For good: credentials FILE revoke node NAME at the main, then delete main.json, node.key and the sign-in keys here." ;;
   gateway)
+    test ! -e /etc/systemd/system/matrix-place-node.service || { echo "first: remove node" >&2; exit 1; }
     units=(matrix-place-{gateway,watch,prefer}.service matrix-place-link@{a,b}-{calls,long}.service)
     systemctl disable --now "${units[@]}" || true
     rm -f /etc/systemd/system/matrix-place-{gateway,watch,prefer}.service /etc/systemd/system/matrix-place-link@.service /nix/var/nix/gcroots/matrix-place
@@ -15,5 +27,5 @@ case ${1:-} in
     systemctl reload ssh
     # Lines that are open know the old rules until they end.
     pkill -u matrix-place-link sshd || true ;;
-  *) sed -n 2,3p "$0" >&2; exit 2 ;;
+  *) sed -n 2,5p "$0" >&2; exit 2 ;;
 esac

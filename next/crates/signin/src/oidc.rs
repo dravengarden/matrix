@@ -63,7 +63,7 @@ struct Starts {
 pub struct Inner {
     pub config: Config,
     pub credentials: Credentials,
-    persons: Persons,
+    pub(crate) persons: Persons,
     issuer: Issuer,
     clock: Clock,
     starts: Mutex<Starts>,

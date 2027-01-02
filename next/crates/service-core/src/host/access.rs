@@ -18,6 +18,15 @@ fn caller(who: Who) -> Caller {
     }
 }
 
+const NODE: &str = "node:";
+
+/// Whether another host of this service asks. It proves that beside the person
+/// whose request it passes on.
+pub(super) fn of_node(auth: &SignIn, token: &axum::http::HeaderValue) -> bool {
+    let token = token.to_str().unwrap_or_default();
+    (auth.credentials().check(token)).is_ok_and(|name| name.starts_with(NODE))
+}
+
 // An upgraded socket outlives the HTTP response. Its handler must keep
 // this extension and race the socket against revoked(), just like a body.
 #[derive(Clone)]
@@ -115,8 +124,10 @@ pub async fn credential(
     ensure!(crate::id("name", name).is_ok(), "invalid credential name");
     let key = match kind {
         "host" => format!("host:{name}"),
-        "session" if !name.starts_with("host:") => name.to_owned(),
-        _ => anyhow::bail!("expected host or session, host: is reserved"),
+        // A host that keeps a copy of this service.
+        "node" => format!("{NODE}{name}"),
+        "session" if !name.starts_with("host:") && !name.starts_with(NODE) => name.to_owned(),
+        _ => anyhow::bail!("expected host, node or session, host: and node: are reserved"),
     };
     ensure!(crate::id("name", &key).is_ok(), "credential name too long");
     tasks::blocking(move || {
