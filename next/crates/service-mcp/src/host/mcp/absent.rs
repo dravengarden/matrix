@@ -9,7 +9,6 @@ const KEEPALIVE: &str = "No cache is kept warm by extra requests here, so there 
 const ADMISSION: &str = "Nothing here reads such a document. The environment of a project belongs to sessions whose agent and files are on different Machines (brain and hands), which are not here yet.";
 const TOOLS: &str = "Tools are set for a session here, not in shared profiles.";
 const SIGNALS: &str = "The daily digest keeps no state of a finding here. Read diagnostics.signal_digest again after a fix.";
-const REVERT: &str = "sessions.config_revert shows the values before a change; set each of them back with sessions.configure. The access mode is for a person.";
 const LINEAGE: &str = "Read the earlier session of sessions.lineage itself while it exists; there is no copy of it here once it was cleared or deleted.";
 
 /// What the help says once, so that nobody looks for it.
@@ -43,7 +42,6 @@ const ABSENT: &[(&str, &str)] = &[
     ("tools.profile_adopt", TOOLS),
     ("tools.profile_narrow", TOOLS),
     ("diagnostics.signal_triage", SIGNALS),
-    ("sessions.config_revert_restore", REVERT),
     ("sessions.lineage_history", LINEAGE),
     ("sessions.lineage_question_pages", LINEAGE),
     ("sessions.lineage_question_page", LINEAGE),

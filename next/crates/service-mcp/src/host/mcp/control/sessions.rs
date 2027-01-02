@@ -41,6 +41,11 @@ pub(super) const PART: Part = Part {
             input: "{session_id:string,config_id:'model'|'effort'|'reasoning_effort'|'thought_level',value:string}; from the next prompt on. The access mode is for a person",
         },
         Operation {
+            name: "sessions.config_revert_restore",
+            write: true,
+            input: "{session_id:string}; Back: sets the model and the effort of sessions.config_revert back, together; refused once a message was sent. The access mode stays as it is, for a person",
+        },
+        Operation {
             name: "sessions.cancel",
             write: true,
             input: "{session_id:string}; accepted means cancellation requested, not confirmed stopped",
@@ -105,6 +110,7 @@ enum Act {
     Resume,
     Rename(String),
     Configure(String, Value),
+    Restore,
 }
 
 /// Codes of the old Matrix that leave the operation unused.
@@ -152,6 +158,7 @@ fn act(write: &Write) -> Result<Act, Error> {
             }
             Act::Configure(option.into(), input["value"].clone())
         }
+        "sessions.config_revert_restore" => Act::Restore,
         "sessions.hibernate" => Act::Sleep { reload: false },
         "sessions.cancel" => Act::Cancel,
         _ => Act::Wake,
@@ -209,6 +216,7 @@ async fn single(write: Write) -> Value {
             Act::Pause => root.pause_now(session, id, order),
             Act::Resume => root.resume_now(session, id, order).await,
             Act::Rename(title) => root.rename_now(session, id, order, title),
+            Act::Restore => root.restore_now(session, id, order),
             Act::Configure(option, value) => {
                 root.choose_now(session, id, order, (option.as_str(), value))
             }

@@ -242,9 +242,26 @@ async fn a_session_gets_a_new_worker_a_title_and_its_model() -> Result<()> {
         .apply("mode", on("sessions.configure", TARGET, mode))
         .await?;
     assert_eq!(mode["value"]["status"], "rejected", "{mode}");
+    // Back: both at once what the worker still has, and only once.
+    let options = json!([{"id":"model","currentValue":"gpt-6.3-astra"},
+        {"id":"reasoning_effort","currentValue":"medium"}]);
+    r.ev(TARGET, json!({"event":"config_options","options":options}))
+        .await?;
+    r.pump(300).await?;
+    let back = on("sessions.config_revert_restore", TARGET, json!({}));
+    let set = r.apply("back", back.clone()).await?;
+    assert_eq!(set["value"]["status"], "accepted", "{set}");
+    let now = &r.hist(TARGET).await?["summary"]["options"];
+    for option in now.as_array().context("options")? {
+        ensure!(option["currentValue"] == option["nextValue"], "{now}");
+    }
+    assert_eq!(r.apply("back", back.clone()).await?, set);
+    let none = r.apply("none-back", back).await?;
+    assert_eq!(none["value"]["status"], "rejected", "{none}");
     let acts = r.acts(TARGET)?;
+    let set = ["set_option"; 4];
     ensure!(
-        acts == ["hibernate", "rename", "resume", "set_option", "set_option"],
+        acts == [&["hibernate", "rename", "resume"][..], &set].concat(),
         "{acts:?}"
     );
     r.host.stop().await

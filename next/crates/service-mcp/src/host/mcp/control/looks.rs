@@ -31,7 +31,7 @@ pub(super) const READS: &[(Operation, Read)] = &[
     ),
     looks!(
         "sessions.config_revert",
-        "{session_id:string}; values: what the worker still uses of the settings that were changed since the last sent message; empty once a message is sent. sessions.configure sets a value back",
+        "{session_id:string}; values: what the worker still uses of the settings that were changed since the last sent message; empty once a message is sent. sessions.config_revert_restore sets them back",
         replaced
     ),
     looks!(
