@@ -1,4 +1,5 @@
 access
+agentShows
 answers
 apiKey
 arrivalReleased
@@ -41,6 +42,7 @@ create
 createAlreadyOpen
 createEarly
 createImmediate
+createInSight
 createLateAlone
 createLateAloneMarked
 createLateReload
@@ -202,6 +204,7 @@ observeSessions
 offersLate
 offline
 offlineForms
+offlineFull
 offlineLate
 offlineLateEmptyReload
 offlineLateReload
@@ -213,6 +216,7 @@ offlineLateStopReload
 offlineLateTurn
 offlineLateUnmarked
 offlineOrder
+offlineRead
 offlineRefusal
 offlineRemoved
 offlineSteerKey

@@ -339,6 +339,17 @@ function useDetentDismiss({
   readonly onBeforeDismiss?: () => void;
 }): () => void {
   const timerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
+  // The owner may keep the sheet open: it asks about unsaved input first, or
+  // a request is still under way. The sheet has left the screen by then, and a
+  // cover's opaque backdrop would stay behind as an empty page. The count
+  // changes in the same commit as the owner's answer.
+  const [asked, setAsked] = useState(0);
+  useEffect(() => {
+    if (asked > 0 && open) {
+      paint(geomRef.current.detents.at(-1) ?? 0, true);
+    }
+    // Only a finished dismissal brings it back, not each opening.
+  }, [asked]);
   useEffect(() => () => {
     if (timerRef.current !== null) {
       globalThis.clearTimeout(timerRef.current);
@@ -364,6 +375,7 @@ function useDetentDismiss({
       }
       timerRef.current = null;
       onClose();
+      setAsked((count) => count + 1);
     }, SETTLE_MS);
     timerRef.current = timer;
   }, [onClose, paint, signRef, geomRef]);

@@ -15,11 +15,11 @@ const RECENT: usize = 700;
 const RECENT_COUNT: usize = 3;
 const REPLY: usize = 2_400;
 
-/// Measured over two months: one agent keeps its cache for an hour, the
-/// other for four.
+/// Measured over two months: two agents keep their cache for an hour, the
+/// third for four.
 pub(in crate::join) fn usual_minutes(provider: &str) -> Option<u64> {
     match provider {
-        "antigravity" => Some(60),
+        "claude-code" | "antigravity" => Some(60),
         "codex" => Some(240),
         _ => None,
     }
@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn the_thresholds_are_those_of_the_previous_matrix() {
-        for (provider, minutes) in [("antigravity", 60), ("codex", 240)] {
+        for (provider, minutes) in [("claude-code", 60), ("antigravity", 60), ("codex", 240)] {
             let p = Policy::of(&defaults(), None, provider);
             assert!(p.enabled);
             assert_eq!(

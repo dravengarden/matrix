@@ -126,11 +126,12 @@ fn choice(tx: &Transaction<'_>, session: &str) -> Result<Option<bool>> {
 }
 
 /// Work that refers to what the agent did before. Its end must find the
-/// conversation that began it. What ended and is only to be told does not count.
+/// conversation that began it. What ended and is only to be told does not
+/// count, nor does a session that this one wrote to: its report says by itself
+/// who did what, and the digest quotes what this one last said about it.
 fn unfinished(tx: &Transaction<'_>, session: &str) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=?1 AND state='open'
-         UNION ALL SELECT 1 FROM agent_watches WHERE caller=?1 AND state='open'
          UNION ALL SELECT 1 FROM side_questions WHERE session=?1 AND state IN ('waiting','pending')
          UNION ALL SELECT 1 FROM service_handoffs WHERE session=?1 AND active=1
          UNION ALL SELECT 1 FROM service_links WHERE session=?1 AND carrier IS NULL
@@ -146,7 +147,7 @@ fn excluded(
     session: &str,
     reg: &Registration,
 ) -> Result<Option<&'static str>> {
-    if !reg.owner.signed_in() || reg.delegation.is_some() {
+    if !reg.owner.signed_in() {
         return Ok(Some("ineligible"));
     }
     if clearing::position(tx, session)? == 0 && fork::source(tx, session)?.is_some() {
