@@ -10,13 +10,13 @@ fn rv_reload(op: &str) -> Value {
 async fn rv_reload_yields_to_prompt_and_second_device() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
     finish(&mut l).await?;
-    timeout(Duration::from_secs(5), async {
+    awaited(async {
         while history(&l.host, "n-a").await?["items"][0]["state"]["tag"] != "ended" {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         Ok::<_, anyhow::Error>(())
     })
-    .await??;
+    .await?;
     l.ws.close(None).await?;
     tokio::time::sleep(Duration::from_millis(200)).await;
     let r = soon(&l.host, &rv_reload("one")).await?;

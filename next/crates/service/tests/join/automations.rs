@@ -69,7 +69,7 @@ async fn held_automation_never_creates_a_session() -> Result<()> {
     fs::write(&cfg, config.to_string())?;
     let host = Process::start(&cfg).await?;
     let show = json!({"action":"show","id":"morning"}).to_string();
-    timeout(Duration::from_secs(6), async {
+    awaited(async {
         loop {
             let (status, body) = host.request(PATH, Some(&show), &headers).await?;
             assert_eq!(status, 200);
@@ -80,7 +80,7 @@ async fn held_automation_never_creates_a_session() -> Result<()> {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
-    .await??;
+    .await?;
     host.stop().await?;
     journal()?.read_with(|tx| {
         assert_eq!(
@@ -416,7 +416,7 @@ async fn state_of(host: &Process) -> Result<Value> {
 }
 async fn until(host: &Process, want: &str) -> Result<Value> {
     let mut last = Value::Null;
-    for _ in 0..140 {
+    for () in asking() {
         last = state_of(host).await?;
         if last["runs"][0]["state"] == want {
             return Ok(last);
@@ -446,12 +446,12 @@ async fn offline(root: &Path) -> Result<(PathBuf, Process)> {
     // transaction exists, otherwise this would exercise lost intake.
     let row = until(&host, "starting").await?;
     let history = json!({"tag":"history","session":row["runs"][0]["session"]});
-    timeout(Duration::from_secs(8), async {
+    awaited(async {
         while api(&host, &history).await.is_err() {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
     })
-    .await?;
+    .await;
     Ok((cfg, host))
 }
 fn activate(root: &Path) -> Result<()> {
@@ -834,7 +834,15 @@ async fn several_definitions_share_account_limit() -> Result<()> {
     let (key, enc) = enroll(&host, root.path()).await?;
     let mut ws = online(&host, &key, &enc).await?;
     let mut sent = vec![];
-    while let Ok(Ok(f)) = timeout(Duration::from_secs(3), read(&mut ws)).await {
+    // Both reports, and then nothing more for three seconds.
+    loop {
+        let f = if sent.len() < 2 {
+            read(&mut ws).await?
+        } else if let Ok(f) = timeout(Duration::from_secs(3), read(&mut ws)).await {
+            f?
+        } else {
+            break;
+        };
         let c = &f["command"];
         if c["command"] == "adapter_request" {
             let s = c["payload"]["session_id"].as_str().unwrap().to_owned();

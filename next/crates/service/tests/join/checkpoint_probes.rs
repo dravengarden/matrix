@@ -32,7 +32,7 @@ async fn rv_checkpoint_target() -> Result<()> {
     let target = json!({"worker_epoch":"w","turn_id":id});
     let ask = json!({"tag":"steer","operation":"one","session":"n-a","text":"more","prompt":"first","checkpoint":true,"target":target});
     let wait = async |offered: bool| {
-        timeout(Duration::from_secs(6), async {
+        awaited(async {
             loop {
                 let page =
                     api_reading(&host, &json!({"tag":"history","session":"n-a"}), "delivery")
@@ -45,7 +45,7 @@ async fn rv_checkpoint_target() -> Result<()> {
             }
             Ok::<_, anyhow::Error>(())
         })
-        .await??;
+        .await?;
         Ok::<_, anyhow::Error>(())
     };
     wait(false).await?;
